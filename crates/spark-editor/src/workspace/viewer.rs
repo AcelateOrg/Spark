@@ -31,6 +31,7 @@ use super::{Action, Tab};
 /// Draws the tabs; borrows the parts of the workspace the panels need.
 pub(super) struct Viewer<'a> {
     pub(super) root: &'a Path,
+    pub(super) drawer: Option<(Tab, bool)>,
     pub(super) tilemap: Option<&'a Path>,
     pub(super) asset: Option<&'a Path>,
     pub(super) play_panels: bool,
@@ -98,10 +99,16 @@ pub(super) fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
         (KeyboardShortcut::new(ctrl, Key::P), Action::TogglePlay),
         (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
         (KeyboardShortcut::new(ctrl_shift, Key::P), Action::TogglePause),
+        (KeyboardShortcut::new(ctrl, Key::F7), Action::FirstFrame),
         (KeyboardShortcut::new(none, Key::F7), Action::Step),
         (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
         (KeyboardShortcut::new(none, Key::F8), Action::Check),
         (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
+        (KeyboardShortcut::new(ctrl, Key::J), Action::ToggleDrawer),
+        (KeyboardShortcut::new(ctrl_shift, Key::E), Action::FocusProject),
+        (KeyboardShortcut::new(Modifiers::ALT, Key::Num1), Action::ShowTab(Tab::SceneView)),
+        (KeyboardShortcut::new(Modifiers::ALT, Key::Num2), Action::ShowTab(Tab::Viewport)),
+        (KeyboardShortcut::new(Modifiers::ALT, Key::Num3), Action::ShowScript),
         (KeyboardShortcut::new(ctrl, Key::K), Action::OpenPalette(palette::Mode::Commands)),
         (KeyboardShortcut::new(ctrl, Key::L), Action::ShowTab(Tab::Assistant)),
         (KeyboardShortcut::new(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)),
@@ -159,9 +166,15 @@ impl TabViewer for Viewer<'_> {
             Tab::Start => plain(icon::HOME, t("tab.start")),
             Tab::Explorer => plain(icon::FOLDER, t("tab.explorer")),
             Tab::Doc(path) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let duplicate = self.docs.iter().any(|d| d.path.as_path() != path.as_path() && d.path.file_name() == path.file_name());
+                let name = if duplicate {
+                    path.strip_prefix(self.root).unwrap_or(path).display().to_string()
+                } else {
+                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                };
                 let (glyph, _) = explorer::path_icon(path);
                 match self.docs.get(path) {
+                    Some(d) if d.conflict => RichText::new(format!("{}  {name}", icon::WARN)).color(theme::ERROR).into(),
                     Some(d) if d.is_dirty() => RichText::new(format!("{glyph}  {name} {}", icon::DOT)).color(theme::WARN).into(),
                     _ => plain(glyph, &name),
                 }
@@ -225,19 +238,29 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::Start => start_page(ui, self.actions),
             Tab::Explorer => self.explorer.ui(ui, self.settings.show_hidden_files, self.actions),
-            Tab::Doc(path) => match self.docs.get_mut(path) {
-                Some(doc) => {
-                    if let EditorEvent::Save = documents::editor_ui(ui, doc, self.root, self.drafts, self.settings.editor_font_size) {
-                        self.actions.push(Action::Save(path.clone()));
+            Tab::Doc(path) => {
+                ui.push_id(("document-tools", path.as_path()), |ui| {
+                    documents::toolbar(ui, path, self.root, self.docs, self.problems, self.actions);
+                });
+                match self.docs.get_mut(path) {
+                    Some(doc) => {
+                        if let EditorEvent::Save = documents::editor_ui(ui, doc, self.root, self.drafts, self.settings.editor_font_size) {
+                            self.actions.push(Action::Save(path.clone()));
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
                     }
                 }
-                None => {
-                    ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
-                }
-            },
+            }
             Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.docs, self.actions),
             Tab::Console => self.console.ui(ui, self.actions),
-            Tab::Problems => self.problems.ui(ui, self.actions),
+            Tab::Problems => self.problems.ui(
+                ui,
+                self.root,
+                self.docs.any_dirty() || self.scene.as_ref().is_some_and(SceneDocument::is_dirty),
+                self.actions,
+            ),
             Tab::Debug => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.game.debug_ui(ui, self.actions));
             }
@@ -317,12 +340,75 @@ impl TabViewer for Viewer<'_> {
             Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
             Tab::Assistant => {
                 let ready = self.ai_ready.as_ref().map(|_| ()).map_err(String::as_str);
-                self.assistant_action = self.assistant.ui(ui, ready);
+                use crate::ai::panel::Route;
+                let root = self.root;
+                let actions = &mut self.actions;
+                self.assistant_action = self.assistant.ui(ui, ready, |route| {
+                    actions.push(match route {
+                        Route::Check => Action::Check,
+                        Route::Play => Action::TogglePlay,
+                        Route::Game => Action::ShowTab(Tab::Viewport),
+                        Route::Scene => Action::ShowTab(Tab::SceneView),
+                        Route::Problems => Action::ShowTab(Tab::Problems),
+                        Route::File(rel) => match super::assistant::project_file(root, &rel) {
+                            Ok(path) if path.is_file() => {
+                                // Only an editor script opens. Other assets are revealed, not run.
+                                if matches!(path.extension().and_then(|e| e.to_str()), Some("lua" | "luau")) {
+                                    Action::OpenAt(path, 1)
+                                } else {
+                                    Action::Locate(path)
+                                }
+                            }
+                            Ok(_) => Action::Toast(true, t("ai.file_gone").into()),
+                            Err(message) => Action::Toast(true, message),
+                        },
+                    });
+                });
             }
         }
     }
 
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
+        let path = match tab {
+            Tab::Doc(path) | Tab::Asset(path) => Some(path.as_path()),
+            Tab::SceneView => self.scene.as_ref().map(|doc| doc.path()),
+            _ => None,
+        };
+        if let Some(path) = path {
+            if ui.button(t("asset_browser.locate")).clicked() {
+                self.actions.push(Action::Locate(path.to_owned()));
+                ui.close();
+            }
+            if ui.button(t("explorer.copy_path")).clicked() {
+                ui.ctx().copy_text(path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/"));
+                ui.close();
+            }
+            ui.separator();
+        }
+    }
+
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        if let Some((active, folded)) = &self.drawer
+            && super::drawer::is_panel(tab)
+        {
+            if response.clicked() {
+                if *active == *tab {
+                    self.actions.push(Action::ToggleDrawer);
+                } else if *folded {
+                    self.actions.push(Action::ShowTab(tab.clone()));
+                }
+            }
+            if *active == *tab {
+                response.clone().on_hover_text(if *folded { t("workbench.unfold") } else { t("workbench.fold") });
+            }
+        }
+        if response.clicked() {
+            match tab {
+                Tab::SceneView => self.clicked_scene = Some(true),
+                Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.clicked_scene = Some(false),
+                _ => {}
+            }
+        }
         // egui_dock already calls on_close for a middle click. A second action can close the next tab.
         if let Tab::Doc(path) | Tab::Asset(path) = tab {
             let rel = path.strip_prefix(self.root).unwrap_or(path);

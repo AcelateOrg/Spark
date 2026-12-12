@@ -90,7 +90,8 @@ enum BuildError {
 /// A build running on the worker thread.
 struct Pending {
     rx: std::sync::mpsc::Receiver<Result<Built, BuildError>>,
-    play: bool,
+    /// The new session owns its launch intent. A late worker must never pause the next game.
+    mode: Mode,
 }
 
 /// Who owns the mouse cursor.
@@ -372,7 +373,7 @@ impl Viewport {
 
     /// The panel still displays the previous frame until the replacement game is ready.
     pub fn is_starting_play(&self) -> bool {
-        self.pending.as_ref().is_some_and(|pending| pending.play)
+        self.pending.as_ref().is_some_and(|pending| pending.mode != Mode::Edit)
     }
 
     /// Stop and Restart must target the viewport even before the first Play frame arrives.
@@ -492,17 +493,22 @@ impl Viewport {
     /// Starts a fresh game; it plays as soon as it is built. A new game starts with an empty profile (the Profiler
     /// panel's numbers are this run's, never last run's).
     pub fn play(&mut self) {
-        self.build(true);
+        self.build(Mode::Play);
+    }
+
+    /// Build a real Play session, not the frozen Edit preview, then park on frame one.
+    pub fn first_frame(&mut self) {
+        self.build(Mode::Pause);
     }
 
     pub fn stop(&mut self) {
-        self.build(false);
+        self.build(Mode::Edit);
         self.mode = Mode::Edit;
     }
 
     /// Rebuilds from the files on disk: the frozen preview in Edit mode, a fresh Play otherwise.
     pub fn reload(&mut self) {
-        self.build(self.play_active());
+        self.build(if self.play_active() { Mode::Play } else { Mode::Edit });
     }
 
     pub fn toggle_pause(&mut self) {
@@ -536,13 +542,17 @@ impl Viewport {
         }
         if self.mode == Mode::Pause {
             self.advance(EDIT_DT);
+            if self.session.as_ref().is_some_and(|s| s.world.quit_requested()) {
+                self.stop();
+            }
         }
     }
 
     /// A fresh game (Play: hot reload + sound; Edit: `start` and one frame), built on a worker thread; see
     /// [`Self::poll_build`]. A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops,
     /// the editor lives.
-    fn build(&mut self, play: bool) {
+    fn build(&mut self, mode: Mode) {
+        let play = mode != Mode::Edit;
         // Disconnect the superseded worker even if spawning its replacement fails.
         self.pending = None;
         self.retry_blocked = false;
@@ -561,7 +571,7 @@ impl Viewport {
             let _ = tx.send(built);
         });
         match spawned {
-            Ok(_) => self.pending = Some(Pending { rx, play }),
+            Ok(_) => self.pending = Some(Pending { rx, mode }),
             Err(e) => self.on_panic("start", format!("cannot start the build thread: {e}")),
         }
     }
@@ -574,7 +584,8 @@ impl Viewport {
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(BuildError::Panic("the build thread ended without a game".into())),
         };
-        let play = pending.play;
+        let mode = pending.mode;
+        let play = mode != Mode::Edit;
         self.pending = None;
         match result {
             Ok(Built(session)) => {
@@ -591,8 +602,16 @@ impl Viewport {
                 }
                 if play {
                     self.render_history = Default::default();
-                    self.mode = Mode::Play;
-                    self.focus_next = true;
+                    self.mode = mode;
+                    self.focus_next = mode == Mode::Play;
+                    if mode == Mode::Pause {
+                        // Run exactly the same fixed tick as F7, with no keyboard capture
+                        // and no elapsed-time step from the asynchronous build.
+                        self.step();
+                        if self.session.is_none() {
+                            return true;
+                        }
+                    }
                 }
             }
             Err(BuildError::Manifest(message)) => {
@@ -790,11 +809,11 @@ impl Viewport {
         }
         // Do not retry a failed build every frame: Play, Stop or a saved file retries.
         if self.session.is_none() && !self.retry_blocked && self.pending.is_none() {
-            self.build(false);
+            self.build(Mode::Edit);
         }
         // A saved file never replaces a running Play build (Play would silently turn into Edit).
         if !self.play_active() && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY) {
-            self.build(false);
+            self.build(Mode::Edit);
         }
         self.poll_build();
         if self.stale_since.is_some() {
@@ -926,7 +945,13 @@ impl Viewport {
                         }
                     }
                 } else if self.mode == Mode::Pause {
-                    ui.label(RichText::new(t("viewport.mode_pause")).size(11.5).color(theme::WARN));
+                    let frame = self.session.as_ref().map_or(0, |s| s.world.time.frame);
+                    let status = tf("viewport.paused_frame", &[("frame", &frame)]);
+                    let hint = format!("{} · F7   {} · F6", t("game.step"), t("game.resume"));
+                    ui.add(egui::Label::new(RichText::new(status).size(11.5).color(theme::WARN)).truncate()).on_hover_text(&hint);
+                    if ui.available_width() > 200.0 {
+                        ui.add(egui::Label::new(RichText::new(hint).small().color(theme::TEXT_DIM)).truncate());
+                    }
                 }
             });
         });
@@ -1318,7 +1343,7 @@ mod tests {
         let entry = slow_game("slow", 0.6);
         let mut v = Viewport::new(&entry);
         let t = Instant::now();
-        v.build(false);
+        v.build(Mode::Edit);
         assert!(t.elapsed() < Duration::from_millis(300), "build blocked for {:?}", t.elapsed());
         assert!(v.session.is_none() && v.pending.is_some());
         finish(&mut v);
@@ -1360,7 +1385,7 @@ mod tests {
         let entry = slow_game("play", 0.2);
         let mut v = Viewport::new(&entry);
         v.mute = true;
-        v.build(false);
+        v.build(Mode::Edit);
         v.play();
         assert_eq!(v.mode, Mode::Edit, "not playing before the game exists");
         assert!(v.play_active() && v.is_starting_play());
@@ -1372,12 +1397,38 @@ mod tests {
     }
 
     #[test]
+    fn first_frame_waits_for_the_new_session_and_steps_exactly_once() {
+        let entry = slow_game("first-frame", 0.0);
+        let mut v = Viewport::new(&entry);
+        v.mute = true;
+        v.first_frame();
+        assert!(v.play_active() && v.is_starting_play());
+        // A key repeat during loading cannot advance a nonexistent game.
+        v.step();
+        finish(&mut v);
+        assert!(v.is_paused() && !v.wants_keyboard());
+        let frame = |v: &Viewport| v.session.as_ref().unwrap().world.time.frame;
+        assert_eq!(frame(&v), 1);
+        assert!(!v.poll_build());
+        assert_eq!(frame(&v), 1);
+        v.step();
+        assert_eq!(frame(&v), 2);
+        v.toggle_pause();
+        assert_eq!(v.mode, Mode::Play);
+        v.stop();
+        assert!(v.is_edit() && !v.play_active());
+        finish(&mut v);
+        assert!(v.is_edit());
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
+    }
+
+    #[test]
     fn reload_keeps_pending_play_and_stop_discards_it() {
         let entry = slow_game("restart", 0.0);
         let mut v = Viewport::new(&entry);
         v.mute = true;
         let (tx, rx) = std::sync::mpsc::channel();
-        v.pending = Some(Pending { rx, play: true });
+        v.pending = Some(Pending { rx, mode: Mode::Play });
         v.reload();
         assert!(v.is_edit() && v.is_starting_play());
         assert!(tx.send(Err(BuildError::Panic("late".into()))).is_err());
@@ -1387,7 +1438,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         v.focused = true;
         assert!(v.wants_keyboard());
-        v.pending = Some(Pending { rx, play: true });
+        v.pending = Some(Pending { rx, mode: Mode::Play });
         assert!(!v.wants_keyboard(), "Ctrl+F5 and F5 must reach the editor while restarting");
         v.toggle_pause();
         v.step();
@@ -1404,7 +1455,7 @@ mod tests {
     fn a_missing_renderer_cannot_leave_play_starting_forever() {
         let mut v = Viewport::new(Path::new("main.luau"));
         let (tx, rx) = std::sync::mpsc::channel();
-        v.pending = Some(Pending { rx, play: true });
+        v.pending = Some(Pending { rx, mode: Mode::Play });
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.ui(ui, &mut Vec::new()));
         out.textures_delta.clear();

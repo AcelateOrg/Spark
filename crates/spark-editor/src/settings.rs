@@ -4,9 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use engine::file_tx::{self, Revision, SaveError};
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::Lang;
+use crate::i18n::{Lang, t};
 
 const MAX_RECENT: usize = 30;
 
@@ -30,6 +31,9 @@ pub struct Settings {
     /// The assistant's OpenAI-compatible endpoint (URL, model, name of the key variable; never the key). `None` = the
     /// default (TokenRouter, or `SPARK_AI_BASE_URL` / `SPARK_AI_MODEL`).
     pub ai_endpoint: Option<crate::ai::openai::Endpoint>,
+    /// Retain new fields when opening a newer editor's local configuration.
+    #[serde(flatten)]
+    pub unrecognized: toml::Table,
 }
 
 impl Default for Settings {
@@ -45,8 +49,23 @@ impl Default for Settings {
             projects_dir: None,
             recent: Vec::new(),
             ai_endpoint: None,
+            unrecognized: toml::Table::new(),
         }
     }
+}
+
+/// Only preferences for the standard splits. Runtime objects, tabs and absolute desktop coordinates are not serialized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceLayout {
+    /// Logical points. Zero means responsive sizing, not a closed panel.
+    pub drawer_height: u16,
+    pub sidebar_width: u16,
+    /// Share of the right side used by Hierarchy, in thousandths.
+    pub hierarchy_share: u16,
+    pub folded: bool,
+    pub tree_view: bool,
+    pub hide_folders: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -59,11 +78,19 @@ pub struct RecentProject {
     /// Files open when the project was closed (restored on open), relative to the project.
     pub open_files: Vec<PathBuf>,
     pub active_file: Option<PathBuf>,
+    pub layout: WorkspaceLayout,
 }
 
 impl Default for RecentProject {
     fn default() -> Self {
-        Self { path: PathBuf::new(), title: String::new(), last_opened: 0, open_files: Vec::new(), active_file: None }
+        Self {
+            path: PathBuf::new(),
+            title: String::new(),
+            last_opened: 0,
+            open_files: Vec::new(),
+            active_file: None,
+            layout: WorkspaceLayout::default(),
+        }
     }
 }
 
@@ -76,37 +103,109 @@ impl Settings {
         dirs::config_dir().map(|d| d.join("Spark").join("editor.toml"))
     }
 
-    /// Settings from disk; defaults when missing or broken (a broken file is kept as `editor.toml.bak`).
-    pub fn load() -> Self {
-        let Some(path) = Self::file() else { return Self::default() };
-        let Ok(text) = std::fs::read_to_string(&path) else { return Self::default() };
-        match toml::from_str::<Self>(&text) {
-            Ok(mut s) => {
-                s.sanitize();
-                s
-            }
+    fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        let mut settings = toml::from_str::<Self>(text)?;
+        settings.sanitize();
+        Ok(settings)
+    }
+
+    /// Missing or invalid settings start a default session, never permission to overwrite a broken file.
+    pub fn load() -> Option<Self> {
+        let path = Self::file()?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        match Self::parse(&text) {
+            Ok(s) => Some(s),
             Err(e) => {
                 log::warn!("{}: {e} (using defaults)", path.display());
-                let _ = std::fs::copy(&path, path.with_extension("toml.bak"));
-                Self::default()
+                let _ = file_tx::save(&path.with_extension("toml.bak"), None, text.as_bytes());
+                None
             }
         }
     }
 
-    pub fn save(&self) {
-        let Some(path) = Self::file() else { return };
-        let result = toml::to_string_pretty(self).map_err(|e| e.to_string()).and_then(|text| {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            // Write + rename: a crash never leaves half a settings file.
-            let tmp = path.with_extension("toml.tmp");
-            std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
-        });
-        if let Err(e) = result {
-            log::warn!("cannot save {}: {e}", path.display());
+    pub fn save(&self, saved: &mut Option<Self>) -> Result<(), String> {
+        let path = Self::file().ok_or_else(|| t("preferences.no_config").to_owned())?;
+        self.save_to(&path, saved)
+    }
+
+    fn save_to(&self, path: &Path, saved: &mut Option<Self>) -> Result<(), String> {
+        let defaults = Self::default();
+        let base = saved.as_ref().unwrap_or(&defaults);
+        if self == base {
+            return Ok(());
         }
+        let bytes = file_tx::read_optional(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut disk = match bytes.as_deref() {
+            Some(raw) => {
+                std::str::from_utf8(raw).ok().and_then(|text| Self::parse(text).ok()).ok_or_else(|| t("preferences.invalid").to_owned())?
+            }
+            None if saved.is_none() => Self::default(),
+            None => return Err(t("preferences.stale").into()),
+        };
+        self.merge_into(base, &mut disk)?;
+        let text = toml::to_string_pretty(&disk).map_err(|e| e.to_string())?;
+        file_tx::save(path, bytes.as_deref().map(Revision::of), text.as_bytes()).map_err(|e| match e {
+            SaveError::Conflict { .. } => t("preferences.stale").to_owned(),
+            other => other.to_string(),
+        })?;
+        // Keep the baseline local too: a remote change must not look like the user's next edit.
+        *saved = Some(self.clone());
+        Ok(())
+    }
+
+    /// Preferences, opening a game, remembering tabs and quitting all share editor.toml.
+    /// Apply only this window's edits; reject a collision before committing any of them.
+    fn merge_into(&self, base: &Self, disk: &mut Self) -> Result<(), String> {
+        fn update<T: Clone + PartialEq>(old: &T, new: &T, current: &mut T) -> Result<(), String> {
+            if old != new && current != new {
+                if current != old {
+                    return Err(t("preferences.stale").into());
+                }
+                current.clone_from(new);
+            }
+            Ok(())
+        }
+        update(&base.language, &self.language, &mut disk.language)?;
+        update(&base.ui_scale, &self.ui_scale, &mut disk.ui_scale)?;
+        update(&base.editor_font_size, &self.editor_font_size, &mut disk.editor_font_size)?;
+        update(&base.spark_path, &self.spark_path, &mut disk.spark_path)?;
+        update(&base.save_before_run, &self.save_before_run, &mut disk.save_before_run)?;
+        update(&base.check_on_save, &self.check_on_save, &mut disk.check_on_save)?;
+        update(&base.show_hidden_files, &self.show_hidden_files, &mut disk.show_hidden_files)?;
+        update(&base.projects_dir, &self.projects_dir, &mut disk.projects_dir)?;
+        update(&base.ai_endpoint, &self.ai_endpoint, &mut disk.ai_endpoint)?;
+        update(&base.unrecognized, &self.unrecognized, &mut disk.unrecognized)?;
+        if self.recent == base.recent || disk.recent == self.recent {
+            return Ok(());
+        }
+        if disk.recent == base.recent {
+            disk.recent.clone_from(&self.recent);
+            return Ok(());
+        }
+        // Independent projects may both be open. A project's layout and tabs form one revision.
+        for old in &base.recent {
+            if self.recent(&old.path).is_none() {
+                if disk.recent(&old.path).is_some_and(|entry| entry != old) {
+                    return Err(t("preferences.stale").into());
+                }
+                disk.remove_recent(&old.path);
+            }
+        }
+        for next in self.recent.iter().rev() {
+            let old = base.recent(&next.path);
+            let current = disk.recent(&next.path);
+            if old == Some(next) || current == Some(next) {
+                continue;
+            }
+            if current != old {
+                return Err(t("preferences.stale").into());
+            }
+            disk.remove_recent(&next.path);
+            disk.recent.insert(0, next.clone());
+        }
+        disk.recent.sort_by_key(|project| std::cmp::Reverse(project.last_opened));
+        disk.recent.truncate(MAX_RECENT);
+        Ok(())
     }
 
     fn sanitize(&mut self) {
@@ -116,7 +215,7 @@ impl Settings {
     }
 
     pub fn language(&self) -> Lang {
-        self.language.unwrap_or(Lang::En)
+        self.language.unwrap_or_else(Lang::system)
     }
 
     /// Default parent folder for new games: the last used one, else `Documents/Spark Games`.
@@ -161,6 +260,40 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_language_matches_the_picker_until_explicitly_overridden() {
+        let settings = Settings::default();
+        assert_eq!(settings.language(), Lang::system());
+        for language in Lang::ALL {
+            assert_eq!(Settings { language: Some(language), ..Default::default() }.language(), language);
+        }
+    }
+
+    #[test]
+    fn opening_a_project_in_another_window_keeps_preferences_and_rejects_overlapping_edits() {
+        let root = std::env::temp_dir().join(format!("spark-settings-{}-{}", std::process::id(), UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+        let path = root.join("editor.toml");
+        let (mut a, mut b) = (None, None);
+        let mut editor = Settings { ui_scale: 1.5, ..Default::default() };
+        editor.touch_recent(Path::new("one"), "One");
+        editor.unrecognized.insert("future".into(), toml::Value::Boolean(true));
+        editor.save_to(&path, &mut a).unwrap();
+        let mut hub = Settings::default();
+        hub.touch_recent(Path::new("two"), "Two");
+        hub.save_to(&path, &mut b).unwrap();
+        editor.check_on_save = true;
+        editor.save_to(&path, &mut a).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let merged = Settings::parse(&before).unwrap();
+        assert_eq!(merged.ui_scale, 1.5);
+        assert!(merged.check_on_save && merged.recent(Path::new("one")).is_some() && merged.recent(Path::new("two")).is_some());
+        assert_eq!(merged.unrecognized, editor.unrecognized);
+        hub.ui_scale = 1.25;
+        assert!(hub.save_to(&path, &mut b).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn round_trip_and_recent_order() {

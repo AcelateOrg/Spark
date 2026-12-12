@@ -1,5 +1,4 @@
-//! The window chrome around the dock: the top bar (menus, work-area switch, play controls, palette), the ribbon
-//! (scene undo / redo / save, one-click insert) and the status bar, plus what the command palette lists.
+//! Menu, workspace switcher, play controls, status and command palette.
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
 
@@ -35,7 +34,16 @@ impl Workspace {
 
     /// Which work area the middle of the window shows.
     pub(super) fn work_area(&self) -> WorkArea {
-        if tab_visible(&self.dock, &Tab::Viewport) {
+        if self.scene_focus && tab_visible(&self.dock, &Tab::SceneView) {
+            WorkArea::Scene
+        } else if let Some(tab) = self.focused_work() {
+            match tab {
+                Tab::Viewport => WorkArea::Game,
+                Tab::SceneView => WorkArea::Scene,
+                Tab::Asset(_) => WorkArea::Asset,
+                _ => WorkArea::Script,
+            }
+        } else if tab_visible(&self.dock, &Tab::Viewport) {
             WorkArea::Game
         } else if tab_visible(&self.dock, &Tab::SceneView) {
             WorkArea::Scene
@@ -46,9 +54,7 @@ impl Workspace {
         }
     }
 
-    /// Strict 3-zone top bar (s&box style): Left (logo, menus, Save/Undo/Redo, project title),
-    /// Center (unified Play/Pause/Step/Restart), Right (status pill, Check/Build, Ctrl+K palette, AI, Settings).
-    /// Each zone is clipped to its own non-overlapping rectangle so controls never collide at any width.
+    /// The menu, play controls and project tools each have a reserved rectangle.
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let height = 28.0;
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
@@ -57,7 +63,14 @@ impl Workspace {
         let playing = state != GameState::Stopped;
 
         // Reserve guaranteed non-overlapping rects: center stays centered when wide, shifts cleanly when narrow.
-        let center_w = 138.0_f32.min((bar.width() * 0.25).max(116.0));
+        let wide = bar.width() >= 1080.0;
+        let center_w = if wide {
+            256.0
+        } else if bar.width() >= 760.0 {
+            172.0
+        } else {
+            118.0
+        };
         let ideal_center_left = bar.center().x - center_w * 0.5;
         let min_left_w = 240.0_f32.min(bar.width() * 0.42);
         let center_left = ideal_center_left.max(bar.left() + min_left_w + 6.0);
@@ -67,39 +80,74 @@ impl Workspace {
         let left_rect = egui::Rect::from_min_max(bar.min, egui::pos2((center_rect.left() - 6.0).max(bar.left()), bar.bottom()));
         let right_rect = egui::Rect::from_min_max(egui::pos2((center_rect.right() + 6.0).min(bar.right()), bar.top()), bar.max);
 
-        // Left zone: logo, menus, compact Save/Undo/Redo, truncated project title.
-        let open = self.scene.is_some();
-        let (can_undo, can_redo, dirty) = self.scene.as_ref().map_or((false, false, false), |d| (d.can_undo(), d.can_redo(), d.is_dirty()));
-        let label = |key: &'static str, l: Option<String>| l.map_or(t(key).to_string(), |l| format!("{}: {l}", t(key)));
-        let undo_hint = label("scene.undo", self.scene.as_ref().and_then(|d| d.undo_label()));
-        let redo_hint = label("scene.redo", self.scene.as_ref().and_then(|d| d.redo_label()));
         let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         left_ui.set_clip_rect(left_rect);
         left_ui.spacing_mut().item_spacing.x = 3.0;
-        crate::brand::mark(&mut left_ui, 16.0, theme::ACCENT);
-        left_ui.add_space(2.0);
-        self.menu_bar(&mut left_ui, actions);
-        if left_ui.available_width() > 90.0 {
+        if left_rect.width() > 284.0 {
+            crate::brand::mark(&mut left_ui, 16.0, theme::ACCENT);
+            left_ui.add_space(2.0);
+        }
+        // MenuBar otherwise consumes all available width even when only five short entries are painted.
+        let font = egui::TextStyle::Button.resolve(left_ui.style());
+        let menus = ["menu.file", "menu.scene", "menu.game", "menu.view", "menu.help"];
+        let menu_width: f32 = menus
+            .into_iter()
+            .map(|name| {
+                left_ui.painter().layout_no_wrap(t(name).into(), font.clone(), theme::TEXT).size().x
+                    + 2.0 * left_ui.spacing().button_padding.x
+                    + 5.0
+            })
+            .sum();
+        left_ui.allocate_ui_with_layout(
+            egui::vec2(menu_width.min(left_ui.available_width()), 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| self.menu_bar(ui, actions),
+        );
+        let area = self.work_area();
+        if left_ui.available_width() >= 226.0 {
             theme::divider(&mut left_ui);
-            left_ui.add_enabled_ui(open && dirty, |ui| {
-                if theme::icon_button_sized(ui, icon::SAVE, false, &format!("{} (Ctrl+S)", t("scene.save")), 22.0).clicked() {
-                    actions.push(Action::SaveScene);
+            for (mode, caption, hint, key, action) in [
+                (WorkArea::Scene, t("workspace.mode_scene"), t("workbench.scene_return"), "Alt+1", Action::ShowTab(Tab::SceneView)),
+                (WorkArea::Game, t("workspace.mode_game"), t("workbench.game_preview"), "Alt+2", Action::ShowTab(Tab::Viewport)),
+                (WorkArea::Script, t("workbench.code"), t("workspace.mode_script_hint"), "Alt+3", Action::ShowScript),
+            ] {
+                let active = mode == area;
+                let label = RichText::new(caption).color(if active { theme::ACCENT_HOVER } else { theme::TEXT_DIM });
+                if left_ui.selectable_label(active, label).on_hover_text(format!("{hint} ({key})")).clicked() {
+                    actions.push(action);
                 }
-            });
-            left_ui.add_enabled_ui(can_undo, |ui| {
-                if theme::icon_button_sized(ui, icon::UNDO, false, &format!("{undo_hint} (Ctrl+Z)"), 22.0).clicked() {
-                    actions.push(Action::SceneUndo);
-                }
-            });
-            left_ui.add_enabled_ui(can_redo, |ui| {
-                if theme::icon_button_sized(ui, icon::REDO, false, &format!("{redo_hint} (Ctrl+Y)"), 22.0).clicked() {
-                    actions.push(Action::SceneRedo);
+            }
+        }
+        if left_ui.available_width() > 44.0 {
+            theme::divider(&mut left_ui);
+            left_ui.add_enabled_ui(self.has_unsaved(), |ui| {
+                if theme::icon_button_sized(ui, icon::SAVE, false, &format!("{} (Ctrl+S)", t("menu.save")), 22.0).clicked() {
+                    actions.push(Action::SaveActive);
                 }
             });
         }
-        if left_ui.available_width() > 64.0 {
+        if area == WorkArea::Scene
+            && self.scene_commands()
+            && left_ui.available_width() > 54.0
+            && let Some(scene) = &self.scene
+        {
+            for (glyph, name, detail, enabled, keys, action) in [
+                (icon::UNDO, t("scene.undo"), scene.undo_label(), scene.can_undo(), "Ctrl+Z", Action::SceneUndo),
+                (icon::REDO, t("scene.redo"), scene.redo_label(), scene.can_redo(), "Ctrl+Y", Action::SceneRedo),
+            ] {
+                let caption = detail.map_or_else(|| name.to_owned(), |d| format!("{name}: {d}"));
+                left_ui.add_enabled_ui(enabled, |ui| {
+                    if theme::icon_button_sized(ui, glyph, false, &format!("{caption} ({keys})"), 22.0).clicked() {
+                        actions.push(action);
+                    }
+                });
+            }
+        }
+        if left_ui.available_width() > 80.0 {
             theme::divider(&mut left_ui);
-            left_ui.add(egui::Label::new(RichText::new(&self.project.title).size(12.5).strong().color(theme::TEXT_DIM)).truncate());
+            left_ui
+                .add(egui::Label::new(RichText::new(&self.project.title).size(12.5).strong().color(theme::TEXT_DIM)).truncate())
+                .on_hover_text(self.project.root.display().to_string());
         }
 
         // Center zone: single unified Play / Stop / Pause / Step / Restart group.
@@ -114,18 +162,40 @@ impl Workspace {
             } else {
                 (icon::RUN, theme::OK, format!("{} (F5)", t("game.run")), Action::TogglePlay)
             };
-            let button = egui::Button::new(theme::filled(glyph, 14.0).color(color)).frame(false).min_size(egui::vec2(26.0, 22.0));
+            let label = if center_w >= 170.0 {
+                let text = if playing { t("viewport.stop") } else { t("viewport.play") };
+                RichText::new(format!("{glyph}  {text}")).strong().color(color)
+            } else {
+                theme::filled(glyph, 14.0).color(color)
+            };
+            let button = egui::Button::new(label).frame(false).min_size(egui::vec2(26.0, 22.0));
             if ui.add(button).on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 actions.push(action);
             }
             let paused = state == GameState::Paused;
             ui.add_enabled_ui(matches!(state, GameState::Running | GameState::Paused), |ui| {
                 let hint = if paused { t("game.resume") } else { t("game.pause") };
-                if theme::icon_button_sized(ui, icon::PAUSE, paused, &format!("{hint} (F6)"), 22.0).clicked() {
+                let symbol = if paused { icon::RUN } else { icon::PAUSE };
+                let pause = if wide {
+                    ui.add(egui::Button::new(format!("{symbol}  {hint}")).frame(false).selected(paused))
+                        .on_hover_text(format!("{hint} (F6)"))
+                } else {
+                    theme::icon_button_sized(ui, symbol, paused, &format!("{hint} (F6)"), 22.0)
+                };
+                if pause.clicked() {
                     actions.push(Action::TogglePause);
                 }
-                if theme::icon_button_sized(ui, icon::STEP, false, &format!("{} (F7)", t("game.step")), 22.0).clicked() {
-                    actions.push(Action::Step);
+            });
+            let first = state == GameState::Stopped;
+            ui.add_enabled_ui(first || matches!(state, GameState::Running | GameState::Paused), |ui| {
+                let (hint, action) = if first {
+                    let shortcut = ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
+                    (format!("{} ({shortcut})", t("game.first_frame")), Action::FirstFrame)
+                } else {
+                    (format!("{} (F7)", t("game.step")), Action::Step)
+                };
+                if theme::icon_button_sized(ui, icon::STEP, false, &hint, 22.0).clicked() {
+                    actions.push(action);
                 }
             });
             ui.add_enabled_ui(playing && state != GameState::Stopping, |ui| {
@@ -144,15 +214,15 @@ impl Workspace {
         if theme::icon_button_sized(ui, icon::SETTINGS, false, &format!("{} (Ctrl+,)", t("menu.settings")), 22.0).clicked() {
             actions.push(Action::Settings);
         }
-        if theme::icon_button_sized(
-            ui,
-            icon::ASSISTANT,
-            tab_visible(&self.dock, &Tab::Assistant),
-            &format!("{} (Ctrl+L)", t("tab.assistant")),
-            22.0,
-        )
-        .clicked()
-        {
+        let pending = self.assistant.has_pending();
+        let hint = if pending { t("ai.review") } else { t("tab.assistant") };
+        let assistant =
+            theme::icon_button_sized(ui, icon::ASSISTANT, tab_visible(&self.dock, &Tab::Assistant), &format!("{hint} (Ctrl+L)"), 22.0);
+        if pending {
+            let at = assistant.rect.right_top() + egui::vec2(-3.0, 3.0);
+            ui.painter().circle_filled(at, 3.0, theme::WARN);
+        }
+        if assistant.clicked() {
             actions.push(Action::ShowTab(Tab::Assistant));
         }
         if ui.available_width() > 140.0 {
@@ -236,7 +306,19 @@ impl Workspace {
         };
         let work_area = self.work_area();
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some((_, folded)) = self.drawer_state() {
+                let (glyph, hint) =
+                    if folded { (icon::CARET_RIGHT, t("workbench.unfold")) } else { (icon::CARET_DOWN, t("workbench.fold")) };
+                let color = if folded { theme::ACCENT_HOVER } else { theme::TEXT };
+                if clickable(ui, small(format!("{glyph}  {}", t("workbench.panels")), color))
+                    .on_hover_text(format!("{hint} (Ctrl+J)\n{}", t("workbench.tab_toggle")))
+                    .clicked()
+                {
+                    actions.push(Action::ToggleDrawer);
+                }
+                theme::divider(ui);
+            }
             let external = self.game.state();
             if external != GameState::Stopped {
                 let (color, state) = game::state_label(external);
@@ -255,17 +337,40 @@ impl Workspace {
                 let (color, state) = game::state_label(self.transport_state());
                 ui.label(small(format!("{} · {state}", t("status.embedded")), color)).on_hover_text(t("status.embedded_hint"));
             }
-            if let Some(doc) = &self.scene {
-                let path = doc.game_path();
+            // Report the edit target of Ctrl+S. A clean scene does not mean an open script is saved.
+            let current = if work_area == WorkArea::Script {
+                self.active_doc
+                    .as_deref()
+                    .and_then(|p| self.docs.get(p))
+                    .filter(|doc| tab_visible(&self.dock, &Tab::Doc(doc.path.clone())))
+                    .map(|doc| {
+                        let path = doc.path.strip_prefix(&self.project.root).unwrap_or(&doc.path).to_string_lossy().replace('\\', "/");
+                        let icon = if doc.is_tilemap() { icon::BODY_2D } else { icon::SCRIPT };
+                        (path.clone(), doc.is_dirty(), icon, path, Tab::Doc(doc.path.clone()))
+                    })
+            } else if work_area == WorkArea::Scene {
+                self.scene.as_ref().map(|doc| {
+                    let path = doc.game_path();
+                    let nodes = tf("status.nodes", &[("count", &doc.node_count())]);
+                    let hint = format!("{path}\n{nodes}");
+                    (path, doc.is_dirty(), icon::SCENE, hint, Tab::SceneView)
+                })
+            } else {
+                None
+            };
+            if let Some((path, dirty, icon, hint, tab)) = current {
                 let name = path.rsplit('/').next().unwrap_or(&path);
-                let state = if doc.is_dirty() { t("status.unsaved") } else { t("status.saved_to_disk") };
-                let text = format!("{} {name} · {state}", icon::SCENE);
-                let nodes = tf("status.nodes", &[("count", &doc.node_count())]);
-                if clickable(ui, small(text, if doc.is_dirty() { theme::WARN } else { theme::TEXT_DIM }))
-                    .on_hover_text(format!("{path}\n{nodes}"))
+                let state = if dirty { t("status.unsaved") } else { t("status.saved_to_disk") };
+                let text = format!("{icon} {name} · {state}");
+                let max_width = (ui.available_width() - 230.0).clamp(54.0, 240.0);
+                let label = small(text, if dirty { theme::WARN } else { theme::TEXT_DIM });
+                if ui
+                    .add_sized([max_width, 18.0], egui::Label::new(label).truncate().sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(hint)
                     .clicked()
                 {
-                    actions.push(Action::ShowTab(Tab::SceneView));
+                    actions.push(Action::ShowTab(tab));
                 }
             }
             let problems = self.problems.count();
@@ -286,7 +391,9 @@ impl Workspace {
                 actions.push(Action::ShowTab(Tab::Console));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(small(format!("{} {}", t("app.name"), crate::VERSION), theme::TEXT_FAINT));
+                if ui.available_width() > 355.0 {
+                    ui.label(small(format!("{} {}", t("app.name"), crate::VERSION), theme::TEXT_FAINT));
+                }
                 if work_area == WorkArea::Asset
                     && let Some(path) = self.visible_asset()
                     && let Some(name) = path.file_name()
@@ -296,6 +403,7 @@ impl Workspace {
                 }
                 if let Some(doc) = self.active_doc.as_deref().and_then(|p| self.docs.get(p))
                     && work_area == WorkArea::Script
+                    && ui.available_width() > 230.0
                 {
                     if doc.is_tilemap() {
                         ui.label(small(format!("{}  {}", icon::BODY_2D, t("tiles.status")), theme::TEXT_DIM));
@@ -303,9 +411,6 @@ impl Workspace {
                         ui.label(small(doc.lang.name().to_string(), theme::TEXT_DIM));
                         ui.label(small("UTF-8".into(), theme::TEXT_DIM));
                         ui.label(small(tf("status.cursor", &[("line", &doc.cursor.0), ("col", &doc.cursor.1)]), theme::TEXT_DIM));
-                    }
-                    if doc.is_dirty() {
-                        ui.label(small(t("status.unsaved").to_string(), theme::WARN));
                     }
                 }
             });
@@ -353,24 +458,49 @@ impl Workspace {
             }
         } else {
             out.push(command(icon::RUN, t("game.run"), "F5".into(), Action::TogglePlay));
+            out.push(command(icon::STEP, t("game.first_frame"), fmt(ctrl, Key::F7), Action::FirstFrame));
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }
         out.push(command(icon::CHECK, t("game.check"), "F8".into(), Action::Check));
         out.push(command(icon::LIST, t("export.menu"), String::new(), Action::PreviewExport));
         out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build));
-        if self.scene.is_some() {
+        if let Some(scene) = self.scene.as_ref().filter(|_| self.scene_commands()) {
             out.push(command(icon::PLUS, t("insert.title"), fmt(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)));
-            out.push(command(icon::UNDO, t("scene.undo"), fmt(ctrl, Key::Z), Action::SceneUndo));
-            out.push(command(icon::REDO, t("scene.redo"), fmt(ctrl, Key::Y), Action::SceneRedo));
-            out.push(command(icon::COPY, t("hierarchy.duplicate"), fmt(ctrl, Key::D), Action::SceneDuplicate));
-            out.push(command(icon::TRASH, t("hierarchy.delete"), "Del".into(), Action::SceneDelete));
+            if scene.can_undo() {
+                out.push(command(icon::UNDO, t("scene.undo"), fmt(ctrl, Key::Z), Action::SceneUndo));
+            }
+            if scene.can_redo() {
+                out.push(command(icon::REDO, t("scene.redo"), fmt(ctrl, Key::Y), Action::SceneRedo));
+            }
+            if self.can_add_component() {
+                out.push(command(icon::PLUS, t("inspector.add_component"), String::new(), Action::AddComponent));
+            }
+            if scene.primary().is_some() {
+                out.push(command(icon::COPY, t("hierarchy.duplicate"), fmt(ctrl, Key::D), Action::SceneDuplicate));
+                out.push(command(icon::TRASH, t("hierarchy.delete"), "Del".into(), Action::SceneDelete));
+            }
             out.push(command(icon::SAVE, t("scene.save"), fmt(ctrl, Key::S), Action::SaveScene));
         }
         out.push(command(icon::SAVE, t("menu.save_all"), fmt(ctrl_shift, Key::S), Action::SaveAll));
-        out.push(command(icon::CODE, t("workspace.mode_script"), String::new(), Action::ShowScript));
+        out.push(command(icon::CODE, t("workbench.code"), fmt(Modifiers::ALT, Key::Num3), Action::ShowScript));
+        out.push(command(icon::SEARCH, t("workbench.files"), fmt(ctrl_shift, Key::E), Action::FocusProject));
+        if let Some((_, folded)) = self.drawer_state() {
+            out.push(command(
+                icon::LAYOUT,
+                if folded { t("workbench.unfold") } else { t("workbench.fold") },
+                fmt(ctrl, Key::J),
+                Action::ToggleDrawer,
+            ));
+        }
         out.push(command(icon::SCENE, t("scene.new"), String::new(), Action::NewScene(root.join("scenes"))));
-        out.push(command(icon::FILE_PLUS, t("menu.new_file"), String::new(), Action::NewFile(root.clone())));
-        out.push(command(icon::FOLDER_PLUS, t("menu.new_folder"), String::new(), Action::NewFolder(root.clone())));
+        out.push(command(icon::FILE_PLUS, t("menu.new_file"), String::new(), Action::NewFile(self.explorer.target_dir())));
+        out.push(command(icon::FOLDER_PLUS, t("menu.new_folder"), String::new(), Action::NewFolder(self.explorer.target_dir())));
+        out.push(command(
+            icon::FILE_PLUS,
+            t("intake.menu"),
+            String::new(),
+            Action::ImportAssets { dir: self.explorer.target_dir(), files: Vec::new() },
+        ));
         out.push(command(icon::FOLDER_PLUS, t("courier.menu"), String::new(), Action::AddCourier));
         for (glyph, tab, key) in [
             (icon::SCENE, Tab::SceneView, "tab.scene_view"),
@@ -388,10 +518,17 @@ impl Workspace {
             (icon::PARTICLES, Tab::ParticlePreview, "tab.particle_preview"),
             (icon::ASSISTANT, Tab::Assistant, "tab.assistant"),
         ] {
-            out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), String::new(), Action::ShowTab(tab)));
+            let shortcut = match tab {
+                Tab::SceneView => fmt(Modifiers::ALT, Key::Num1),
+                Tab::Viewport => fmt(Modifiers::ALT, Key::Num2),
+                Tab::Assistant => fmt(ctrl, Key::L),
+                _ => String::new(),
+            };
+            out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), shortcut, Action::ShowTab(tab)));
         }
         out.push(command(icon::LAYOUT, t("menu.reset_layout"), String::new(), Action::ResetLayout));
-        out.push(command(icon::SETTINGS, t("menu.settings"), fmt(ctrl, Key::Comma), Action::Settings));
+        out.push(command(icon::SETTINGS, t("project_options.title"), String::new(), Action::ProjectSettings));
+        out.push(command(icon::SETTINGS, t("settings.title"), fmt(ctrl, Key::Comma), Action::Settings));
         out.push(command(icon::EXTERNAL, t("menu.reveal_project"), String::new(), Action::Reveal(root.clone())));
         out.push(command(icon::HOME, t("menu.close_project"), String::new(), Action::CloseProject));
 

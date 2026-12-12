@@ -5,13 +5,73 @@ A game can be all code, or keep its levels in `.scene` / `.prefab` files that yo
 
 ![Scene editor](../../docs/assets/scene-editor.png)
 
+## Start or recover a project
+
+Choose a template or press Ctrl+N to start a game. **Editable scene** gives you a level and an
+attached script; **Blank script** starts with callbacks and no scene. Ctrl+O opens a game folder.
+If a game moved, expand **Unavailable projects** and choose **Locate folder**. Select the folder
+containing `main.luau` to keep the previous session's relative tabs. Removing a recent entry does
+not delete any files.
+
+**File → Editor Preferences** (Ctrl+,) affects all projects on this machine. Search by label or key,
+for example `check_on_save`, then choose **Apply**. **File → Project Settings** changes the game's
+window in `game.toml`, not the editor's size. Resolve any pending manifest edits or recovery draft
+first. **Extensions** shows the data-only `spark.import.toml` rules, not executable plugins.
+
+## Switch between editing and running
+
+Use **Alt+1** for Scene, **Alt+2** for Game and **Alt+3** for code. Switching to Game alone does not
+start the player. **F5** starts embedded Play, **F6** pauses or resumes, **F7** advances one paused
+frame and **Shift+F5** stops. Stop returns from Game to the editing tab you left. While the player
+has keyboard capture, release it before using editor shortcuts.
+
+To inspect setup or a moving object without chasing the Pause button, choose **Game → Start paused
+on the first frame** (Ctrl+F7) while stopped. This follows the same save rules as Play. The game runs
+its startup callback and one 1/60 s step, then waits in Game. Inspect the live hierarchy and
+properties, step with **F7**, or continue with **F6**.
+
+Play saves changes to the authored scene first. With `save_before_run` enabled, Play also saves the
+other edited documents. A failed save stops the launch. Inspect the running game's objects in Game;
+return to Scene to edit the source. Stopping is not a way to copy a simulated transform back into the file.
+
+**Ctrl+J** folds or restores the bottom dock. **Ctrl+Shift+E** brings back Project and focuses its
+search. Select the tree or tile view explicitly: shortening the dock does not choose a different view.
+Project remembers its view and dock sizes per recent project; resetting the layout does not close your files.
+
+## Fix a script error
+
+Click a diagnostic in **Problems** or open the warning menu in a code tab to jump to the file and
+line. The file menu in the code toolbar lists the open buffers by relative path. The function list
+navigates named Luau and WGSL declarations. **Ask about this line** prepares an assistant message
+for review; it does not send it.
+
+- Ctrl+F finds exact text. F3 and Shift+F3 repeat the search. Ctrl+G jumps to a line. Esc returns to code.
+- Ctrl+/ toggles line comments for Luau, WGSL and TOML. Ctrl+Z undoes the change.
+- Ctrl+Enter in Luau saves only this script and checks the **on-disk** project. Changes in other tabs
+  are not part of that check. Use F8 to save everything and check the whole project.
+
 ## Find a file in a large project
 
 Type a filename in **Project** to search across folders, or include part of a path such as `enemies/icon`
 to distinguish it from `hud/icon.png`. Both slash styles work. Results show the game-relative path.
+Start with `type:prefab front door` to find only matching prefabs, or `type:model` to see every
+model. The view menu lists the types in this project. Select a type again to remove just that
+filter. Drag the result onto a scene while holding Shift to place a prefab on a surface.
 Right-click and choose **Copy path** for Luau or **Copy absolute path** for a desktop tool. Creating or
 renaming a file clears the search and scrolls the browser to the result. From the command line,
 `spark editor assets/terrain/valley.tmj` opens the map directly in its project.
+
+Use **↓** to move from search into the results, **Enter** to open a file or folder, and **F2** to
+rename the selected entry. The extension stays outside the initial text selection. Pressing Delete in
+the list asks for confirmation; typing in the search box does not issue file commands.
+
+Drop files from the desktop into Project or choose the import action from its menu. Review the
+destination and remove any unwanted entries before confirming. The editor checks up to 512 files
+(128 MiB total) before copying. It accepts individual media files and self-contained GLB/glTF models,
+never infers sidecars, and does not replace existing files. For a model with external buffers or
+textures, copy the complete folder into the project with relative paths intact. If a late write fails,
+Project reports how many files it already copied. Import settings and refreshing a baked cache are
+separate operations.
 
 ## Add a first character, sprite and sound
 
@@ -115,9 +175,19 @@ Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
 - **Ctrl+Shift+A**: insert an object: shapes, lights, cameras and the `.prefab` files of the project, placed where the
   scene view looks.
 
-- **Ctrl+L**: the **Assistant** (Claude). It reads the open scene and the code, edits the scene with the same
-  commands as `spark mcp scene_apply` (each answer is one Ctrl+Z step, live in a running game), proposes code changes
-  that are written only after you press **Apply**, and checks the game with the engine's own MCP tools (`spark mcp`:
+- **Ctrl+L**: the **Assistant**. Start from the selected object, a line of code or a problem. The
+  reference appears in an editable draft; you decide whether to send it. Tool details are collapsed
+  under each step. Review the proposed scene operations or file diff before applying or rejecting
+  them. If the underlying document changed, request a fresh edit. Undo groups uninterrupted scene
+  operations within one answer; it does not revert separate file writes. Stop cancels a pending
+  proposal, not edits you already accepted. An in-flight network request can still finish, but Stop
+  prevents retries and a late response from starting another edit. Closing the workspace also stops
+  the turn. In a short Assistant dock, **+** contains references and local Check / Play actions,
+  leaving the conversation and composer visible. Changing providers starts a separate conversation
+  when you send, keeping an unsent draft. Assistant test runs compare snapshots without creating or
+  replacing baselines; use the
+  CLI yourself when you mean to update one. The assistant uses the same scene commands as
+  `spark mcp scene_apply` and checks the game with the engine's own MCP tools (`spark mcp`:
   check, test, screenshot, lint, diagnose, API search, guides). Sign in once with `ant auth login`, or set
   `ANTHROPIC_API_KEY`; the editor stores no key. If the presets are unavailable, select **Custom model ID**
   and enter an identifier supported by your account. The ID lasts for the current workspace session. Custom IDs
@@ -125,21 +195,30 @@ Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
   The **OpenAI-compatible** provider runs the same assistant on
   DeepSeek, TokenRouter or any other `/chat/completions` endpoint: base URL and model in the panel (presets included),
   the key in an environment variable (`SPARK_AI_API_KEY` by default). A busy free model is retried before the chat
-  reports it. **Undo the assistant's scene edits** takes back a whole answer.
+  reports it.
 
 Open any `.scene` / `.prefab` from the Project panel (a project opens `scenes/main.scene` by itself; new games made
 in the editor start from `spark new --template scene`).
 
 - **Hierarchy**: create (+ / right click), rename (F2), duplicate (Ctrl+D), delete (Del), drag to reparent or
   reorder, Ctrl / Shift multi-select, search. Drop a `.prefab` from the Project panel to place an instance.
+  Click a row to give the tree keyboard focus. Up/Down move between visible rows, Left/Right close or
+  expand a branch and navigate its parent or children, and Enter frames the object.
 - **Scene view**: the document drawn by the engine, with floating toolbars: the tools on the left (Q select,
   W / E / R move / rotate / scale gizmos, F frame), World / Local, snapping, grid and colliders on the right.
-  RMB + WASD fly, MMB pan, drop prefabs on the ground.
+  RMB + WASD fly, MMB pan. Drag a prefab from Project to the ground plane. Hold **Shift**
+  during the drop to put its pivot on the nearest visible mesh, without a physics collider.
+  For repeated placements choose **Snap → Drop prefabs on surfaces**; Shift then goes back to
+  the ground for one drag. No visible hit means no placement in surface mode. The authored
+  rotation and scale stay intact. A model with a pivot at its centre will straddle the surface:
+  place the pivot at its base if the object should stand on the ground.
   Turn on **Colliders** to see the selected bodies' collision shapes (green for solids, purple for sensors).
 - **Inspector**: generated from the component registry: every field of transform, mesh, material, body, light,
   camera, script (props too) with ranges and units, one card per component; vectors show their X / Y / Z in the gizmo
   colors; a filter finds a component by its name or a field; **Add component** searches the registry; nothing
-  selected = the environment.
+  selected = the environment. Filter by a property path such as `transform.position.x`, or right-click
+  a card header to copy a path. Adding a component to a mixed selection changes only objects that
+  lack it. Adding Script asks for the project script. Open the linked file from its card.
   Select one body to add, edit or remove its collider parts. The original `shape` is inactive while the list has
   parts and takes effect again when you remove the last part. A part's size or position drag is one undo step.
 - **Undo / redo** for every edit (Ctrl+Z / Ctrl+Y; a gizmo drag is one step), **Ctrl+S** writes the canonical
@@ -193,7 +272,9 @@ The editor runs games with the `spark` that started it (`SPARK_EXE`).
 For visual regression review set `SPARK_EDITOR_SCREENSHOT` to an output PNG and launch the editor with a project path.
 `SPARK_EDITOR_SHOT_SIZE=1366x768`, `SPARK_EDITOR_SHOT_LANG=ru` and `SPARK_EDITOR_SHOT_SCALE=1.5` exercise a compact Russian
 layout. This sets the editor UI scale, not the operating system DPI. Use `SPARK_EDITOR_SHOT_STATE=select`
-for a selected scene node, `tilemap:assets/terrain/valley.tmj` in the platformer, `asset:path/to/image.png` for a project preview,
+for a selected scene node, `select,components` for the picker, `drawer_short` or `drawer_tree` for Project,
+`preferences` or `project_settings` for an unapplied settings form, `assistant_demo` for an offline
+sample conversation, `tilemap:assets/terrain/valley.tmj` in the platformer, `asset:path/to/image.png` for a project preview,
 `play` for the embedded session,
 `play,profiler` for live CPU measurements, `game,play,profiler_gpu` for optional GPU timing, `courier` to preview
 the kit without installing, `export_plan` to preview the shipping inputs, or `external` to start the separate player.

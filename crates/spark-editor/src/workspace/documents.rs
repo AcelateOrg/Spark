@@ -1,13 +1,15 @@
 //! Open files and the code editor widget (syntax highlighting, line numbers, go-to-line).
 
+mod navigation;
+pub(super) use navigation::toolbar;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
-use eframe::egui::{self, Color32, FontId, RichText, TextBuffer, text::LayoutJob};
+use eframe::egui::{self, FontId, RichText, TextBuffer, text::LayoutJob};
 use engine::file_tx::{self, Revision};
 use spark_project::import_profile::{self, ImportProfile};
 
@@ -15,7 +17,6 @@ use super::ImportPin;
 use super::tilemap::{TileEditor, is_map};
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{t, tf};
-use crate::scene::document::is_scene_file;
 use crate::syntax::{self, Lang};
 use crate::theme;
 
@@ -36,17 +37,19 @@ pub struct Document {
     pub lang: Lang,
     /// The file used `\r\n`: kept on save (the editor works with `\n`).
     crlf: bool,
-    disk_mtime: Option<SystemTime>,
-    /// Exact bytes last loaded or saved, including when a text file is later renamed to `.scene` or `.prefab`.
+    /// Exact bytes on which this edit is based, including a restored draft's original revision.
     disk_revision: Option<Revision>,
     /// Changed on disk while it had unsaved edits: ask what to keep.
     pub conflict: bool,
     /// Unsaved text of an earlier session that ended without saving: offered above the editor.
-    draft: Option<Draft>,
+    draft: Option<SceneDraft>,
+    /// Ownership lasts for one tab, not for every future editor of the same path.
+    draft_slot: SceneDraftKind,
     /// Scroll to / put the cursor on this line (1-based) on the next frame.
     pub goto: Option<u32>,
     /// 1-based cursor line / column (status bar).
     pub cursor: (usize, usize),
+    navigation: navigation::Navigation,
     highlight: Option<(u64, Arc<egui::Galley>)>,
     tiles: Option<Box<TileEditor>>,
     json_history: JsonHistory,
@@ -88,12 +91,25 @@ fn editable_text(raw: String) -> (String, bool) {
     (if crlf { raw.replace("\r\n", "\n") } else { raw }, crlf)
 }
 
-enum Draft {
-    Text(String),
-    Scene(SceneDraft),
-}
-
 impl Document {
+    /// Older script-only games can create their first manifest from either
+    /// the text editor or Project Settings. A watcher reload remains strict.
+    pub(super) fn open_requested(path: &Path) -> Result<Self, String> {
+        if path.file_name().is_some_and(|name| name == spark_project::manifest::FILE) {
+            match std::fs::symlink_metadata(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::loaded(path, String::new(), None)),
+                Err(error) => return Err(error.to_string()),
+                Ok(metadata) if !metadata.is_file() => return Err(t("project_options.regular_file").into()),
+                Ok(_) => {}
+            }
+        }
+        Self::load(path)
+    }
+
+    pub(super) fn disk_version(&self) -> Option<Revision> {
+        self.disk_revision
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let meta = if is_profile(path) {
             match std::fs::symlink_metadata(path) {
@@ -101,7 +117,7 @@ impl Document {
                     // A clean in-memory starting point, not permission to replace a file
                     // another program may create before the user's first Save.
                     let header = format!("format_version = {}\n", import_profile::FORMAT_VERSION);
-                    return Ok(Self::loaded(path, header, None, None));
+                    return Ok(Self::loaded(path, header, None));
                 }
                 Err(e) => return Err(e.to_string()),
                 Ok(meta) if !meta.is_file() || meta.len() > MAX_PROFILE => return Err(t("asset.profile_invalid_file").into()),
@@ -116,10 +132,10 @@ impl Document {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let disk_revision = Some(Revision::of(&bytes));
         let raw = String::from_utf8(bytes).map_err(|_| t("editor.not_text").to_string())?;
-        Ok(Self::loaded(path, raw, disk_revision, meta.modified().ok()))
+        Ok(Self::loaded(path, raw, disk_revision))
     }
 
-    fn loaded(path: &Path, raw: String, disk_revision: Option<Revision>, disk_mtime: Option<SystemTime>) -> Self {
+    fn loaded(path: &Path, raw: String, disk_revision: Option<Revision>) -> Self {
         let (text, crlf) = editable_text(raw);
         Self {
             path: path.to_path_buf(),
@@ -127,12 +143,13 @@ impl Document {
             text,
             lang: Lang::from_path(path),
             crlf,
-            disk_mtime,
             disk_revision,
             conflict: false,
             draft: None,
+            draft_slot: SceneDraftKind::text_tab(),
             goto: None,
             cursor: (1, 1),
+            navigation: navigation::Navigation::default(),
             highlight: None,
             tiles: is_map(path).then(Box::default),
             json_history: JsonHistory::Fresh,
@@ -143,12 +160,12 @@ impl Document {
         self.saved.as_ref().is_none_or(|(text, crlf)| &self.text != text || self.crlf != *crlf)
     }
 
-    pub(super) fn requires_review(&self) -> bool {
-        self.is_dirty() || self.conflict
+    pub(super) fn has_recovery(&self) -> bool {
+        self.draft.is_some()
     }
 
-    fn revision_tracked(&self) -> bool {
-        is_scene_file(&self.path) || is_map(&self.path) || is_profile(&self.path)
+    pub(super) fn requires_review(&self) -> bool {
+        self.is_dirty() || self.conflict
     }
 
     /// A glTF preview and the editable JSON source may both be open.
@@ -240,11 +257,7 @@ impl Document {
 
     pub fn offer_draft(&mut self, drafts: &Drafts) {
         if !self.is_dirty() && self.draft.is_none() {
-            self.draft = if self.revision_tracked() {
-                drafts.read_scene(&self.path, SceneDraftKind::Text, self.disk_revision).map(Draft::Scene)
-            } else {
-                drafts.read(&self.path).filter(|d| *d != self.text).map(Draft::Text)
-            };
+            self.draft = drafts.read_scene(&self.path, self.draft_slot, self.disk_revision);
         }
     }
 
@@ -253,36 +266,26 @@ impl Document {
         if self.requires_review() {
             return;
         }
-        match self.draft.take() {
-            Some(Draft::Scene(draft)) => {
-                self.conflict = draft.base != self.disk_revision;
-                self.disk_revision = draft.base;
-                self.crlf = draft.text.contains("\r\n");
-                self.text = draft.text.replace("\r\n", "\n");
-                drafts.mark_restored(&self.path, SceneDraftKind::Text, &draft);
-            }
-            Some(Draft::Text(text)) => self.text = text,
-            None => return,
+        let Some(draft) = self.draft.take() else { return };
+        self.conflict = draft.base != self.disk_revision;
+        self.disk_revision = draft.base;
+        drafts.mark_restored(&self.path, self.draft_slot, &draft);
+        if draft.is_legacy() {
+            // Legacy drafts have no base revision or line-ending information.
+            self.text = editable_text(draft.text).0;
+        } else {
+            (self.text, self.crlf) = editable_text(draft.text);
         }
         self.tiles = is_map(&self.path).then(Box::default);
         self.json_history = JsonHistory::Fresh;
     }
 
     pub fn write_draft(&self, drafts: &Drafts, now: bool) -> Result<(), String> {
-        if self.revision_tracked() {
-            drafts.write_scene(&self.path, SceneDraftKind::Text, &self.text_for_disk(), self.disk_revision, now)?;
-        } else {
-            drafts.write(&self.path, &self.text);
-        }
-        Ok(())
+        drafts.write_scene(&self.path, self.draft_slot, &self.text_for_disk(), self.disk_revision, now)
     }
 
     pub fn remove_draft(&self, drafts: &Drafts) {
-        if self.revision_tracked() {
-            drafts.remove_scene(&self.path, SceneDraftKind::Text);
-        } else {
-            drafts.remove(&self.path);
-        }
+        drafts.remove_scene(&self.path, self.draft_slot);
     }
 
     pub fn save_with_recovery(&mut self, drafts: &Drafts) -> Result<(), String> {
@@ -292,8 +295,7 @@ impl Document {
                 Ok(())
             }
             Err(error) => {
-                if self.revision_tracked()
-                    && self.is_dirty()
+                if self.is_dirty()
                     && let Err(draft_error) = self.write_draft(drafts, true)
                 {
                     return Err(format!("{error}; cannot keep a recovery draft: {draft_error}"));
@@ -306,99 +308,65 @@ impl Document {
     /// Writes the file. A file that changed on disk since it was read is not replaced: `conflict` is set and the user
     /// decides ("keep mine" clears it).
     pub fn save(&mut self) -> Result<(), String> {
-        if self.revision_tracked() {
-            self.disk_revision = match file_tx::save(&self.path, self.disk_revision, self.text_for_disk().as_bytes()) {
-                Ok(revision) => Some(revision),
-                Err(e) => {
-                    self.conflict |= e.needs_review();
-                    return Err(e.to_string());
-                }
-            };
-        } else {
-            let mtime = std::fs::metadata(&self.path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
-            if mtime.is_some() && mtime != self.disk_mtime {
-                self.conflict = true;
-                self.disk_mtime = mtime;
-            }
-            if self.conflict {
-                return Err(format!("{}: {}", self.path.display(), t("editor.conflict")));
-            }
-            let text = self.text_for_disk();
-            crate::scene::document::write_atomic(&self.path, &text)?;
-            self.disk_revision = Some(Revision::of(text.as_bytes()));
+        if self.conflict {
+            return Err(format!("{}: {}", self.path.display(), t("editor.conflict")));
         }
+        self.disk_revision = match file_tx::save(&self.path, self.disk_revision, self.text_for_disk().as_bytes()) {
+            Ok(revision) => Some(revision),
+            Err(e) => {
+                self.conflict = e.needs_review();
+                return Err(e.to_string());
+            }
+        };
         self.saved = Some((self.text.clone(), self.crlf));
-        self.disk_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
-        self.conflict = false;
         Ok(())
     }
 
     /// Called when the file changed on disk: reloads clean documents, flags a conflict for dirty ones.
     /// Returns false when the file is gone.
     pub fn on_disk_change(&mut self) -> bool {
-        if (is_map(&self.path) || is_profile(&self.path))
-            && let Ok(bytes) = file_tx::read_optional(&self.path)
-            && bytes.as_deref().map(Revision::of) == self.disk_revision
-        {
-            // Our own save must not wipe the stroke history. An external writer
-            // can also restore the original revision after a conflict.
+        let Ok(fresh) = Self::load(&self.path) else {
+            let exists = self.path.exists();
+            self.conflict |= exists || self.is_dirty();
+            return exists;
+        };
+        if fresh.disk_revision == self.disk_revision {
+            // Our own save must not wipe the undo history. Another writer can
+            // also restore the original revision after a conflict.
             if self.conflict {
-                self.saved = bytes.and_then(|raw| String::from_utf8(raw).ok()).map(editable_text);
+                self.saved = fresh.saved;
                 self.conflict = false;
             }
-            return true;
-        }
-        if self.revision_tracked() {
-            if self.is_dirty() {
-                self.conflict = file_tx::read_revision(&self.path).map_or(true, |now| now != self.disk_revision);
-                return true;
-            }
-            if self.path.exists() || is_profile(&self.path) {
-                if !self.reload() && is_profile(&self.path) {
-                    self.conflict = true;
-                }
-                return true;
-            }
-            return false;
-        }
-        let Ok(meta) = std::fs::metadata(&self.path) else { return false };
-        let mtime = meta.modified().ok();
-        if mtime == self.disk_mtime {
-            return true; // our own save
-        }
-        if self.is_dirty() {
+        } else if self.is_dirty() {
             self.conflict = true;
-            self.disk_mtime = mtime;
         } else {
-            self.reload();
+            self.replace_from_disk(fresh);
         }
         true
     }
 
     pub fn reload(&mut self) -> bool {
-        if let Ok(mut fresh) = Self::load(&self.path) {
-            if is_profile(&self.path) {
-                fresh.draft = self.draft.take();
-            }
-            fresh.set_text_view(self.tiles.as_deref().is_some_and(|tiles| tiles.as_text));
-            let (goto, cursor) = (self.goto, self.cursor);
-            *self = fresh;
-            self.goto = goto;
-            self.cursor = cursor;
-            true
-        } else {
-            false
-        }
+        let Ok(fresh) = Self::load(&self.path) else { return false };
+        self.replace_from_disk(fresh);
+        true
+    }
+
+    pub(super) fn replace_from_disk(&mut self, mut fresh: Self) {
+        // A watcher reload isn't a decision about the recovery banner.
+        fresh.draft = self.draft.take();
+        fresh.draft_slot = self.draft_slot;
+        fresh.set_text_view(self.tiles.as_deref().is_some_and(|tiles| tiles.as_text));
+        fresh.goto = self.goto;
+        fresh.cursor = self.cursor;
+        *self = fresh;
     }
 
     pub fn keep_mine(&mut self) -> std::io::Result<()> {
-        if self.revision_tracked() {
-            // Save All and close use is_dirty(). Undoing back to the old disk
-            // text is still an edit relative to the revision just accepted.
-            let bytes = file_tx::read_optional(&self.path)?;
-            self.disk_revision = bytes.as_deref().map(Revision::of);
-            self.saved = bytes.and_then(|raw| String::from_utf8(raw).ok()).map(editable_text);
-        }
+        // Save All and close use is_dirty(). Undoing back to the old disk
+        // text is still an edit relative to the revision just accepted.
+        let bytes = file_tx::read_optional(&self.path)?;
+        self.disk_revision = bytes.as_deref().map(Revision::of);
+        self.saved = bytes.and_then(|raw| String::from_utf8(raw).ok()).map(editable_text);
         self.conflict = false;
         Ok(())
     }
@@ -422,7 +390,7 @@ impl Documents {
     /// Opens (or returns the already open) document.
     pub fn open(&mut self, path: &Path) -> Result<&mut Document, String> {
         if !self.docs.contains_key(path) {
-            let doc = Document::load(path)?;
+            let doc = Document::open_requested(path)?;
             self.docs.insert(path.to_path_buf(), doc);
         }
         Ok(self.docs.get_mut(path).expect("just inserted"))
@@ -455,6 +423,8 @@ impl Documents {
                 doc.lang = Lang::from_path(&new);
                 doc.tiles = is_map(&new).then(Box::default);
                 doc.json_history = JsonHistory::Fresh;
+                doc.highlight = None;
+                doc.navigation = navigation::Navigation::default();
                 self.docs.insert(new, doc);
             }
         }
@@ -470,7 +440,7 @@ pub enum EditorEvent {
 /// The code editor for one document.
 pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Drafts, font_size: f32) -> EditorEvent {
     if doc.conflict {
-        egui::Frame::new().fill(Color32::from_rgb(0x4a, 0x3a, 0x16)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        egui::Frame::new().fill(theme::WARN.gamma_multiply(0.13)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{} {}", theme::icon::WARN, t("editor.conflict"))).color(theme::WARN));
                 if ui.button(t("editor.reload_disk")).clicked() && doc.reload() {
@@ -486,7 +456,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
     }
 
     if doc.draft.is_some() {
-        egui::Frame::new().fill(Color32::from_rgb(0x1e, 0x33, 0x4a)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        egui::Frame::new().fill(theme::INFO.gamma_multiply(0.13)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t("draft.found")).color(theme::TEXT));
                 if ui
@@ -497,7 +467,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                     doc.restore_draft(drafts);
                 }
                 if ui.button(t("draft.discard")).clicked()
-                    && let Some(Draft::Scene(draft)) = doc.draft.take()
+                    && let Some(draft) = doc.draft.take()
                 {
                     drafts.discard_scene_draft(&draft);
                 }
@@ -512,83 +482,147 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
         doc.json_history.leave_text(&doc.text);
         return EditorEvent::None;
     }
-    if doc.tiles.is_some() || is_profile(&doc.path) {
-        doc.json_history.enter_text(ui.ctx(), id, &doc.text);
-    }
+    doc.json_history.enter_text(ui.ctx(), id, &doc.text);
 
     let font = FontId::monospace(font_size);
-    let row_height = ui.fonts_mut(|f| f.row_height(&font));
-    let lines = doc.text.split('\n').count().max(1);
+    let (row_height, char_width) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
+    let lines = doc.text.split('\n').count();
     let digits = lines.to_string().len().max(3);
-
+    let gutter_width = char_width * digits as f32 + 22.0;
     let mut scroll = egui::ScrollArea::both().id_salt(("code-scroll", &doc.path)).auto_shrink([false, false]);
-    let goto = doc.goto.take();
-    if let Some(line) = goto {
-        scroll = scroll.vertical_scroll_offset(((line.saturating_sub(1)) as f32 * row_height - 160.0).max(0.0));
+    let line = doc.goto.take();
+    let target = doc.navigation.selection.take().or_else(|| line.map(|n| navigation::line_start(&doc.text, n)));
+    if let Some(range) = target {
+        let start = range.sorted_cursors()[0];
+        let (x, y) = if let Some((_, galley)) = &doc.highlight {
+            let rect = galley.pos_from_cursor(start);
+            (rect.left(), rect.top())
+        } else {
+            (0.0, line.unwrap_or(1).saturating_sub(1).min(lines.saturating_sub(1) as u32) as f32 * row_height)
+        };
+        let left = (x - (ui.available_width() - gutter_width).max(0.0) * 0.25).max(0.0);
+        let top = (y - ui.available_height() * 0.32).max(0.0);
+        scroll = scroll.scroll_offset(egui::vec2(left, top));
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(range));
+        state.store(ui.ctx(), id);
     }
 
-    let Document { text, lang, highlight, cursor, tiles, .. } = doc;
+    let Document { text, lang, highlight, cursor, tiles, navigation, .. } = doc;
     let lang = *lang;
     let mut event = EditorEvent::None;
     egui::Frame::new().fill(theme::BG).show(ui, |ui| {
-        scroll.show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                // Line numbers: one monospace label, rows match the text rows exactly (no wrapping).
-                let numbers: String = (1..=lines).map(|n| format!("{n:>digits$}\n")).collect();
-                ui.add(egui::Label::new(RichText::new(numbers).font(font.clone()).color(Color32::from_gray(90))).selectable(false));
-
-                let mut layouter = |ui: &egui::Ui, buf: &dyn TextBuffer, _wrap: f32| {
-                    let src = buf.as_str();
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    src.hash(&mut h);
-                    font_size.to_bits().hash(&mut h);
-                    let key = h.finish();
-                    if let Some((k, galley)) = highlight.as_ref()
-                        && *k == key
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (_, gutter) = ui.allocate_space(egui::vec2(gutter_width, ui.available_height().max(1.0)));
+            let numbers = ui.painter_at(gutter);
+            numbers.rect_filled(gutter, 0.0, theme::PANEL);
+            let mut clicked = None;
+            let gutter_click = ui.interact(gutter, id.with("gutter"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.vertical(|ui| {
+                scroll.show(ui, |ui| {
+                    let active = ui.painter().add(egui::Shape::Noop);
+                    let mut layouter = |ui: &egui::Ui, buf: &dyn TextBuffer, _wrap: f32| {
+                        let src = buf.as_str();
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        src.hash(&mut h);
+                        lang.hash(&mut h);
+                        font_size.to_bits().hash(&mut h);
+                        ui.ctx().pixels_per_point().to_bits().hash(&mut h);
+                        let key = h.finish();
+                        if let Some((k, galley)) = highlight.as_ref()
+                            && *k == key
+                        {
+                            return galley.clone();
+                        }
+                        let galley = ui.fonts_mut(|f| f.layout_job(layout_job(src, lang, &font)));
+                        *highlight = Some((key, galley.clone()));
+                        galley
+                    };
+                    let output = egui::TextEdit::multiline(text)
+                        .id(id)
+                        .font(font.clone())
+                        .code_editor()
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(lines)
+                        .lock_focus(true)
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    if output.response.changed()
+                        && let Some(view) = tiles
                     {
-                        return galley.clone();
+                        **view = TileEditor::default();
+                        view.as_text = true;
                     }
-                    let galley = ui.fonts_mut(|f| f.layout_job(layout_job(src, lang, &font)));
-                    *highlight = Some((key, galley.clone()));
-                    galley
-                };
-                let output = egui::TextEdit::multiline(text)
-                    .id(id)
-                    .font(font.clone())
-                    .code_editor()
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(lines)
-                    .lock_focus(true)
-                    .layouter(&mut layouter)
-                    .show(ui);
+                    if let Some(range) = target {
+                        // Give focus back *after* code has processed this frame:
+                        // Enter in Find or Go to Line must never insert a newline.
+                        let mut state = output.state;
+                        state.cursor.set_char_range(Some(range));
+                        state.store(ui.ctx(), id);
+                        ui.memory_mut(|m| m.request_focus(id));
+                        ui.ctx().request_repaint();
+                    }
+                    if let Some(range) = target.or(output.cursor_range) {
+                        let at = output.galley.layout_from_cursor(range.primary);
+                        *cursor = (at.row + 1, at.column.0 + 1);
+                    }
 
-                if output.response.changed()
-                    && let Some(view) = tiles
-                {
-                    **view = TileEditor::default();
-                    view.as_text = true;
-                }
-                if let Some(range) = output.cursor_range {
-                    let idx = range.primary.index.0;
-                    let before: String = text.chars().take(idx).collect();
-                    let line = before.matches('\n').count() + 1;
-                    let col = before.rsplit('\n').next().map(|l| l.chars().count()).unwrap_or(0) + 1;
-                    *cursor = (line, col);
-                }
-                if let Some(line) = goto {
-                    let idx: usize = text.split('\n').take(line.saturating_sub(1) as usize).map(|l| l.chars().count() + 1).sum();
-                    let mut state = output.state;
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(idx))));
-                    state.store(ui.ctx(), id);
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
-                if output.response.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S)) {
-                    event = EditorEvent::Save;
-                }
+                    // The gutter stays put when scrolling sideways. Match actual
+                    // galley rows (DPI rounding, font fallback) and paint only
+                    // visible lines, rather than allocating a second document.
+                    let clip = ui.clip_rect();
+                    let origin = output.galley_pos.y;
+                    let rows = &output.galley.rows;
+                    let first = rows.partition_point(|row| origin + row.rect().bottom() < clip.top());
+                    for (i, row) in rows.iter().enumerate().skip(first) {
+                        let y = origin + row.rect().top();
+                        if y > clip.bottom() {
+                            break;
+                        }
+                        let n = i + 1;
+                        let row_rect =
+                            egui::Rect::from_min_size(egui::pos2(gutter.left(), y), egui::vec2(gutter.width(), row.rect().height()));
+                        let current = n == cursor.0;
+                        if current {
+                            numbers.rect_filled(row_rect, 0.0, theme::RAISED);
+                            let full = egui::Rect::from_x_y_ranges(clip.x_range(), row_rect.y_range());
+                            ui.painter().set(active, egui::Shape::rect_filled(full, 0.0, theme::PANEL));
+                        }
+                        let problem = navigation.markers.binary_search(&(n as u32)).is_ok();
+                        if problem {
+                            numbers.circle_filled(egui::pos2(gutter.left() + 6.0, row_rect.center().y), 3.0, theme::ERROR);
+                        }
+                        let color = if problem {
+                            theme::ERROR
+                        } else if current {
+                            theme::TEXT
+                        } else {
+                            theme::TEXT_DIM
+                        };
+                        numbers.text(
+                            egui::pos2(gutter.right() - 6.0, row_rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            n.to_string(),
+                            font.clone(),
+                            color,
+                        );
+                        if gutter_click.clicked() && gutter_click.interact_pointer_pos().is_some_and(|p| row_rect.contains(p)) {
+                            clicked = Some(n as u32);
+                        }
+                    }
+                    if output.response.has_focus() && ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::S))
+                    {
+                        event = EditorEvent::Save;
+                    }
+                });
             });
+            if let Some(n) = clicked {
+                navigation.selection = Some(navigation::line_start(text, n));
+                ui.ctx().request_repaint();
+            }
         });
     });
     event

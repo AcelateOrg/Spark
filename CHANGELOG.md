@@ -117,6 +117,19 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Editor and playable starters
 
+- Drag a prefab from Project with Shift held to place its pivot on a visible surface. Set this
+  as the default in the Snap menu. Each placement is a separate undo step.
+- Ctrl+F7 starts the game paused on frame one, using the same save rules as Play. Inspect the live
+  hierarchy before an object moves away. Press F7 for a 1/60 s step or F6 to continue.
+- Move between Scene, Game and Code with Alt+1/2/3. Ctrl+J folds the bottom dock; Ctrl+Shift+E
+  focuses Project search. Shortening Project no longer switches its view. Drop a desktop resource
+  for review before copying it into the game, without replacing existing files.
+- Locate moved projects from the launcher. Apply editor preferences separately from the game's
+  window settings. In code, search, jump to a function or line and use Ctrl+Enter to check the
+  saved script without saving unrelated tabs. Ctrl+S in a clean script leaves a dirty scene alone.
+- Navigate the hierarchy by keyboard. Find a property by path, add components only to objects
+  missing them, and open the attached script. Start an Assistant draft from a selection, problem
+  or line of code. Tool details fold away; inspect and accept or reject proposed scene edits.
 - Paint a runner start and pickups directly in the platformer map. The editor switches sheets when crossing
   between marker and terrain layers. Tiled `spark.markers` layers are readable, but omitted from default
   drawing and collision. Hover a cell for its Tiled GID and one-based Luau call.

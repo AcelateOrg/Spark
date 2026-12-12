@@ -25,6 +25,24 @@ impl Workspace {
             Action::Restart if self.viewport.play_active() => Action::ReloadViewport,
             other => other,
         };
+        // Repeat the context check at dispatch: palette and menu entries are
+        // not permission to change the selection later in a different workspace.
+        if self.scene.is_some()
+            && !self.scene_commands()
+            && matches!(
+                &action,
+                Action::AddComponent
+                    | Action::SceneCreate(_)
+                    | Action::SceneDuplicate
+                    | Action::SceneDelete
+                    | Action::SceneUndo
+                    | Action::SceneRedo
+                    | Action::OpenPalette(palette::Mode::Insert)
+            )
+        {
+            toasts.info(t("hierarchy.edit_scene"));
+            return None;
+        }
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {
             Action::OpenFile(path) => self.open_file(&path, None, toasts),
@@ -59,9 +77,12 @@ impl Workspace {
                 self.show_tab(Tab::Console);
             }
             Action::OpenAt(path, line) => {
-                let path = self.resolve(&path);
-                self.explorer.reveal(&path);
-                self.open_file(&path, Some(line), toasts);
+                if let Some(full) = self.resolve(&path) {
+                    self.explorer.reveal(&full);
+                    self.open_file(&full, Some(line.max(1)), toasts);
+                } else {
+                    toasts.warning(tf("code_tools.unavailable", &[("path", &path.display())]));
+                }
             }
             Action::Save(path) => {
                 self.save(&path, settings, toasts);
@@ -108,8 +129,19 @@ impl Workspace {
                     }
                     return None;
                 }
-                // Ctrl+S saves what the user works on: the scene after a click in a scene panel, or when the open code
-                // file has nothing to save; the code file otherwise.
+                // An explicit code focus wins, even when that file is clean.
+                // Ctrl+S in a split editor must not write an unrelated scene
+                // or the last tab focused in another dock leaf.
+                if !self.scene_focus
+                    && let Some((_, Tab::Doc(path))) = self.dock.find_active_focused()
+                {
+                    let path = path.clone();
+                    if self.docs.get(&path).is_some_and(|doc| doc.is_dirty() || (doc.disk_version().is_none() && !doc.has_recovery())) {
+                        self.save(&path, settings, toasts);
+                    }
+                    return None;
+                }
+                // Outside a document, retain scene and last-edited-file shortcuts.
                 let doc_dirty = self.active_doc.as_deref().and_then(|p| self.docs.get(p)).is_some_and(|d| d.is_dirty());
                 let scene_dirty = self.scene.as_ref().is_some_and(SceneDocument::is_dirty);
                 let inspecting_play = self.play_panels();
@@ -144,6 +176,15 @@ impl Workspace {
                     doc.remove_draft(&self.drafts);
                 }
                 self.close_doc(&path);
+            }
+            Action::ImportAssets { dir, files } => {
+                if self.dialog.is_none() {
+                    let files = if files.is_empty() { rfd::FileDialog::new().set_title(t("intake.title")).pick_files()? } else { files };
+                    if !files.is_empty() {
+                        let batch = super::intake::Batch::new(&self.project.root, dir, files);
+                        self.open_dialog(Dialog::ImportAssets(Box::new(batch)));
+                    }
+                }
             }
             Action::NewFile(dir) => self.open_dialog(Dialog::NewFile { dir, name: "new.luau".into(), error: None }),
             Action::NewFolder(dir) => self.open_dialog(Dialog::NewFolder { dir, name: String::new(), error: None }),
@@ -204,7 +245,11 @@ impl Workspace {
             Action::Reveal(path) => crate::os::reveal(&path),
             Action::OpenExternal(path) => crate::os::open_path(&path),
             Action::Run | Action::Restart => self.run_game(settings, toasts),
-            Action::TogglePlay => {
+            Action::TogglePlay | Action::FirstFrame => {
+                let first_frame = matches!(action, Action::FirstFrame);
+                if first_frame && self.transport_state() != super::game::GameState::Stopped {
+                    return None;
+                }
                 if !self.viewport.play_active() {
                     if !self.prepare_play(settings, toasts) {
                         return None;
@@ -215,11 +260,17 @@ impl Workspace {
                     }
                     // A new run measures from zero; the last run's report is not this one's.
                     self.profiler.on_play();
+                    self.before_play = self.editing_tab();
                     self.scene_focus = false;
-                    self.viewport.play();
+                    if first_frame {
+                        self.viewport.first_frame();
+                    } else {
+                        self.viewport.play();
+                    }
                     self.show_tab(Tab::Viewport);
                 } else {
                     self.viewport.stop();
+                    self.return_from_play();
                 }
             }
             Action::ReloadViewport => {
@@ -243,6 +294,7 @@ impl Workspace {
                     self.game.stop();
                 } else {
                     self.viewport.stop();
+                    self.return_from_play();
                 }
             }
             Action::TogglePause => {
@@ -266,6 +318,24 @@ impl Workspace {
                 self.game.reload();
             }
             Action::Check => self.check(settings, toasts, true),
+            Action::CheckDocument(path) => {
+                if self.game.is_checking() {
+                    toasts.info(t("problems.checking"));
+                    return None;
+                }
+                let doc = self.docs.get_mut(&path)?;
+                if doc.lang != crate::syntax::Lang::Luau || doc.conflict || doc.has_recovery() {
+                    toasts.warning(t("code_tools.resolve_first"));
+                    return None;
+                }
+                if doc.is_dirty()
+                    && let Err(error) = doc.save_with_recovery(&self.drafts)
+                {
+                    toasts.error(error);
+                    return None;
+                }
+                self.check(settings, toasts, false);
+            }
             Action::Build => {
                 // A palette command or another action in this frame can bypass
                 // the disabled toolbar. Refuse before Build's implicit Save All.
@@ -284,8 +354,25 @@ impl Workspace {
                     self.show_tab(Tab::Console);
                 }
             }
-            Action::ShowTab(tab) => self.show_tab(tab),
+            Action::ToggleDrawer => {
+                if let Some((_, folded)) = self.drawer_state() {
+                    self.fold_drawer(!folded);
+                }
+            }
+            Action::FocusProject => {
+                self.show_tab(Tab::Explorer);
+                self.explorer.focus_search();
+            }
+            Action::ShowTab(tab) => {
+                match &tab {
+                    Tab::SceneView => self.scene_focus = true,
+                    Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
+                    _ => {}
+                }
+                self.show_tab(tab);
+            }
             Action::ShowScript => {
+                self.scene_focus = false;
                 let tab = self.active_doc.clone().map(Tab::Doc).filter(|t| self.dock.find_tab(t).is_some()).unwrap_or(Tab::Start);
                 self.show_tab(tab);
             }
@@ -299,6 +386,7 @@ impl Workspace {
             Action::SceneSelect(id) => {
                 if let Some(doc) = &mut self.scene {
                     doc.select(id.clone());
+                    self.scene_focus = true;
                     self.scene_view.focus(doc, &id);
                     self.hierarchy.reveal(doc, &id);
                     self.show_tab(Tab::SceneView);
@@ -307,11 +395,16 @@ impl Workspace {
             Action::ScenePrefab(path) => {
                 let at = self.scene_view.spawn_point();
                 match &mut self.scene {
-                    Some(doc) => {
-                        if let Err(e) = doc.instantiate_prefab(&path, None, at) {
-                            toasts.error(e);
+                    Some(doc) => match crate::scene::view::place_prefab(doc, &path, at) {
+                        Ok(id) => {
+                            self.hierarchy.reveal(doc, &id);
+                            self.scene_view.focus(doc, &id);
+                            self.scene_focus = true;
+                            self.show_tab(Tab::SceneView);
+                            self.show_tab(Tab::Inspector);
                         }
-                    }
+                        Err(e) => toasts.error(e),
+                    },
                     None => toasts.info(t("scene.none_open")),
                 }
             }
@@ -344,6 +437,16 @@ impl Workspace {
             Action::SceneDelete => {
                 if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::delete_selected) {
                     toasts.error(e);
+                }
+            }
+            Action::AddComponent => {
+                if self.can_add_component() {
+                    self.show_tab(Tab::Inspector);
+                    if let Some(doc) = &mut self.scene {
+                        self.inspector.open_components(doc);
+                    }
+                } else {
+                    toasts.info(t("hierarchy.check_selection"));
                 }
             }
             Action::SceneDuplicate => {
@@ -398,14 +501,22 @@ impl Workspace {
                 }
             }
             Action::RestoreSceneDraft(draft) => {
-                if let Some(doc) = &mut self.scene {
+                if let Some(doc) = self.scene.as_mut().filter(|doc| doc.path() == draft.source) {
+                    if doc.is_dirty() || doc.conflict {
+                        toasts.warning(t("draft.restore_blocked"));
+                        return None;
+                    }
                     match doc.restore_draft(&draft.text, draft.base) {
                         Ok(()) => self.drafts.mark_restored(doc.path(), SceneDraftKind::Visual, &draft),
                         Err(e) => toasts.error(e),
                     }
                 }
             }
-            Action::DiscardSceneDraft(draft) => self.drafts.discard_scene_draft(&draft),
+            Action::DiscardSceneDraft(draft) => {
+                if self.scene.as_ref().is_some_and(|doc| doc.path() == draft.source) {
+                    self.drafts.discard_scene_draft(&draft);
+                }
+            }
             Action::SceneKeepMine => {
                 if let Some(doc) = &mut self.scene
                     && let Err(e) = doc.keep_mine()
@@ -415,15 +526,35 @@ impl Workspace {
                 }
             }
             Action::ResetLayout => {
+                let focused = if tab_visible(&self.dock, &Tab::Viewport) { Some(Tab::Viewport) } else { self.editing_tab() };
                 let open: Vec<Tab> =
                     self.dock.iter_all_tabs().filter(|(_, t)| matches!(t, Tab::Doc(_) | Tab::Asset(_))).map(|(_, t)| t.clone()).collect();
                 self.dock = default_layout();
                 self.dock_lang = None;
+                self.restore_layout(Default::default());
                 for tab in open {
                     self.add_code_tab(tab);
                 }
+                if let Some(tab) = focused {
+                    self.show_tab(tab);
+                }
             }
-            Action::Settings => self.open_dialog(Dialog::Settings),
+            Action::Settings => self.open_dialog(Dialog::Settings(Box::new(crate::welcome::Preferences::new(settings)))),
+            Action::ProjectSettings => {
+                let form = super::project_options::ProjectOptions::new(&self.project.root, &self.docs, &self.drafts);
+                self.open_dialog(Dialog::ProjectSettings(Box::new(form)));
+            }
+            Action::ApplyProjectSettings => {
+                if let Some(Dialog::ProjectSettings(form)) = self.dialog.as_mut()
+                    && form.apply(&mut self.project, &mut self.docs, &self.drafts, self.game.write_blocker())
+                {
+                    self.dialog = None;
+                    self.explorer.set_title(&self.project.title);
+                    settings.touch_recent(&self.project.root, &self.project.title);
+                    toasts.success(t("project_options.saved"));
+                    return Some(AppAction::SettingsChanged);
+                }
+            }
             Action::CloseProject => {
                 if self.has_unsaved() {
                     self.open_dialog(Dialog::CloseProject);
@@ -443,18 +574,16 @@ impl Workspace {
         toasts.error(text);
     }
 
-    /// `file` from a message (usually relative to the game) -> a path in the project.
-    fn resolve(&self, file: &Path) -> PathBuf {
-        if file.is_absolute() {
-            return file.to_path_buf();
-        }
-        let direct = self.project.root.join(file);
-        if direct.exists() {
-            return direct;
-        }
-        // `require` paths are sometimes reported without `src/`.
-        let in_src = self.project.root.join("src").join(file);
-        if in_src.exists() { in_src } else { direct }
+    /// Diagnostic paths come from process output. Never launch an associated
+    /// program or navigate through a symlink outside this game on a click.
+    fn resolve(&self, file: &Path) -> Option<PathBuf> {
+        let root = &self.project.root;
+        let direct = root.join(file);
+        let source = if direct.exists() || file.is_absolute() { direct } else { root.join("src").join(file) };
+        let canonical = source.canonicalize().ok()?;
+        let relative = canonical.strip_prefix(root.canonicalize().ok()?).ok()?;
+        let path = root.join(relative);
+        (path.is_file() && explorer::is_text_file(&path)).then_some(path)
     }
 
     pub(super) fn open_file(&mut self, path: &Path, line: Option<u32>, toasts: &mut Toasts) {
@@ -521,7 +650,7 @@ impl Workspace {
             && (assets::source_pending(&self.docs, asset)
                 || (self.docs.get(asset).is_none()
                     && asset.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))
-                    && self.drafts.read(asset).is_some()))
+                    && self.drafts.read_scene(asset, SceneDraftKind::Text, None).is_some()))
         {
             return Err(t("asset.model_pending").into());
         }
@@ -698,9 +827,13 @@ impl Workspace {
     }
 
     pub(super) fn show_tab(&mut self, tab: Tab) {
+        self.reveal_drawer_tab(&tab);
         match self.dock.find_tab(&tab) {
             Some(at) => {
                 let _ = self.dock.set_active_tab(at);
+                if matches!(tab, Tab::SceneView | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start) {
+                    self.dock.set_focused_node_and_surface(at.node_path());
+                }
             }
             None => match &tab {
                 Tab::Explorer | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
@@ -745,6 +878,10 @@ impl Workspace {
         match doc.save_with_recovery(&self.drafts) {
             Ok(()) => {
                 let script = matches!(doc.lang, crate::syntax::Lang::Luau);
+                if path == self.project.root.join(spark_project::manifest::FILE) {
+                    let parsed = spark_project::Manifest::parse(&doc.text);
+                    self.manifest_saved(parsed, toasts);
+                }
                 if script && settings.check_on_save && !self.game.is_running() {
                     self.check(settings, toasts, false);
                 }
@@ -789,6 +926,7 @@ impl Workspace {
                 // A failed external launch leaves the running embedded session intact.
                 if self.viewport.play_active() {
                     self.viewport.stop();
+                    self.return_from_play();
                 }
                 self.console.extend(lines);
             }

@@ -221,10 +221,76 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
+/// Commit only the desktop window fields exposed by the Project Settings form.
+/// Do not regenerate the manifest from its parsed values: doing so loses
+/// dependency declarations, comments, ordering and the legacy "name" spelling.
+pub fn with_window_settings(source: &str, next: &Manifest) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Value};
+
+    fn set(doc: &mut DocumentMut, key: &str, mut value: Value) {
+        if let Some(previous) = doc.get(key).and_then(Item::as_value) {
+            *value.decor_mut() = previous.decor().clone();
+        }
+        doc[key] = Item::Value(value);
+    }
+
+    let before = Manifest::parse(source)?;
+    if before == *next {
+        return Ok(source.to_owned());
+    }
+    let mut doc = source.parse::<DocumentMut>().map_err(|error| error.to_string())?;
+    if next.title != before.title {
+        if doc.contains_key("name") && doc.contains_key("title") {
+            return Err("Both 'title' and 'name' are set. Keep only one in game.toml before renaming the game.".into());
+        }
+        let title = next.title.as_deref().filter(|title| !title.trim().is_empty()).ok_or("title must not be empty")?;
+        let key = if doc.contains_key("name") { "name" } else { "title" };
+        set(&mut doc, key, Value::from(title));
+    }
+    for (key, old, new) in [("width", before.width, next.width), ("height", before.height, next.height)] {
+        if old != new {
+            set(&mut doc, key, Value::from(i64::from(new)));
+        }
+    }
+    for (key, old, new) in
+        [("fullscreen", before.fullscreen, next.fullscreen), ("vsync", before.vsync, next.vsync), ("splash", before.splash, next.splash)]
+    {
+        if old != new {
+            set(&mut doc, key, Value::from(new));
+        }
+    }
+    if before.show_fps != next.show_fps {
+        set(&mut doc, "show_fps", Value::from(next.show_fps.ok_or("show_fps must be true or false")?));
+    }
+    let mut result = doc.to_string();
+    if source.contains("\r\n") {
+        result = result.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    Manifest::parse(&result)?;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn window_changes_keep_comments_aliases_and_dependencies() {
+        let input = "# display\r\nname  = 'Game' # legacy\r\nwidth = 1024 # px\r\n\r\n[dependencies]\r\n# local packages\r\n";
+        let mut next = Manifest::parse(input).unwrap();
+        next.width = 1366;
+        next.title = Some("Игра".into());
+        next.vsync = false;
+        let result = with_window_settings(input, &next).unwrap();
+        assert_eq!(Manifest::parse(&result).unwrap(), next);
+        assert!(result.contains("name  = \"Игра\" # legacy\r\n"));
+        assert!(result.contains("width = 1366 # px\r\n"));
+        assert!(result.ends_with("[dependencies]\r\n# local packages\r\n"));
+        assert!(!result.contains("title ="));
+        assert!(!result.contains("height ="));
+        next.height = MAX_SIZE + 1;
+        assert!(with_window_settings(input, &next).is_err());
+    }
     #[test]
     fn parses_manifest() {
         let m = Manifest::parse(

@@ -6,8 +6,8 @@
 //!
 //! The loop runs on its own thread ([`Agent`]). Engine tools run there too. Editor tools (the open scene, project
 //! files) need the editor's state, so the thread asks the UI thread with an [`Event::Editor`] and waits for the
-//! answer: scene edits go through the same command history as the mouse (one undo step each), and writing a file
-//! waits for the user's approval in the panel.
+//! answer. The panel asks before changing files or scenes. Approved scene edits go through the same command
+//! history as the mouse (one undo step per answer).
 
 pub mod claude;
 pub mod mcp;
@@ -48,7 +48,7 @@ pub fn editor_tools() -> Vec<Value> {
         ),
         tool(
             "scene_apply",
-            "Edit the open scene in the editor; put every change of one request into ONE call (the user undoes it as one step). \
+            "Propose a change to the open scene for user approval; put every change of one request into ONE call (the user undoes it as one step). \
              Commands (all-or-nothing): \
              {\"op\":\"spawn\",\"node\":{\"name\":\"Red cube\",\"components\":{\"transform\":{\"position\":[0,0.5,0]},\
              \"mesh\":\"cube\",\"material\":{\"color\":[1,0,0,1]}}}} (mesh: cube, sphere, cylinder, plane, quad; colors are \
@@ -104,7 +104,7 @@ pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang) -> String 
          The user's game is the folder {root}. Engine tools take this folder as their `path`.\n\
          - Look before you act: editor_state and scene_read for the scene, read_file for code. Use spark_api_search / \
          spark_api_show / spark_guide instead of guessing engine API names.\n\
-         - Change the open scene only with scene_apply, all changes of a request in one call (one undo step, visible at once). Change code with write_file (the user \
+         - Change the open scene only with scene_apply, all changes of a request in one call (one undo step after approval). Change code with write_file (the user \
          approves it). If a file or scene edit fails or is declined, do not retry mutations until the next user message. \
          Report which changes actually succeeded. After changing code, run spark_check; run spark_test when the game has tests; use spark_screenshot to \
          look at the result when it matters.\n\
@@ -153,6 +153,14 @@ pub struct Agent {
     to_agent: Sender<(String, Setup)>,
     pub events: Receiver<Event>,
     stop: Arc<AtomicBool>,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        // Closing the project drops the UI channels, not the worker's current turn.
+        // Cancel before a pending tool reply disconnects and triggers a follow-up.
+        self.stop();
+    }
 }
 
 impl Agent {
@@ -234,6 +242,7 @@ impl Session {
         let tools = self.tools(setup);
         for _ in 0..40 {
             if stop.load(Ordering::Relaxed) {
+                self.discard_unanswered(initial_request);
                 return;
             }
             let request = claude::Request {
@@ -243,19 +252,35 @@ impl Session {
                 tools: &tools,
                 messages: &self.messages,
             };
-            let response = match self.transport.send(&claude::body(&request)) {
+            let reply = self.transport.send(&claude::body(&request), stop);
+            // Stop can arrive while a blocking provider is working. Do not display
+            // a late answer, enqueue new edits or keep a cancelled first prompt.
+            if stop.load(Ordering::Relaxed) {
+                self.discard_unanswered(initial_request);
+                return;
+            }
+            let response = match reply {
                 Ok(r) => r,
                 Err(e) => {
                     let _ = ui.send(Event::Error(e));
-                    // A first-request retry sends the user text again. A later error must keep
-                    // every tool_result paired with its tool_use, including writes already applied.
-                    if self.messages.len() == initial_request {
-                        self.messages.pop();
-                    }
+                    self.discard_unanswered(initial_request);
                     return;
                 }
             };
             let content = response.get("content").cloned().unwrap_or_else(|| json!([]));
+            let reason = response.get("stop_reason").and_then(Value::as_str);
+            let visible = content.as_array().into_iter().flatten().any(|block| {
+                if reason == Some("tool_use") {
+                    block["type"] == "tool_use"
+                } else {
+                    block["type"] == "text" && block["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                }
+            });
+            if !visible && !matches!(reason, Some("max_tokens" | "refusal")) {
+                self.discard_unanswered(initial_request);
+                let _ = ui.send(Event::Error(crate::i18n::t("ai.no_answer").into()));
+                return;
+            }
             // The whole content goes back, thinking blocks included, unchanged.
             self.messages.push(json!({ "role": "assistant", "content": content }));
             for block in content.as_array().into_iter().flatten() {
@@ -265,7 +290,7 @@ impl Session {
                     let _ = ui.send(Event::Text(t.to_string()));
                 }
             }
-            match response.get("stop_reason").and_then(Value::as_str) {
+            match reason {
                 Some("tool_use") => {}
                 Some("refusal") => {
                     let _ = ui.send(Event::Error(crate::i18n::t("ai.refusal").into()));
@@ -306,6 +331,17 @@ impl Session {
             // Every result of one assistant turn goes back in one user message.
             self.messages.push(json!({ "role": "user", "content": results }));
         }
+        if !stop.load(Ordering::Relaxed) {
+            let _ = ui.send(Event::Error(crate::i18n::t("ai.limit").into()));
+        }
+    }
+
+    // Only the very first unsuccessful request can be removed. Later errors must
+    // preserve paired tool calls and results, including edits already accepted.
+    fn discard_unanswered(&mut self, initial_request: usize) {
+        if self.messages.len() == initial_request {
+            self.messages.pop();
+        }
     }
 
     fn run_tool(&mut self, name: &str, input: Value, ui: &Sender<Event>) -> ToolOutput {
@@ -338,7 +374,7 @@ mod tests {
     }
 
     impl Transport for Script {
-        fn send(&mut self, body: &Value) -> Result<Value, String> {
+        fn send(&mut self, body: &Value, _stop: &AtomicBool) -> Result<Value, String> {
             self.sent.lock().unwrap().push(body.clone());
             self.answers.pop_front().ok_or_else(|| "no more answers".into())
         }
@@ -393,6 +429,50 @@ mod tests {
         assert_eq!(results[0]["content"][0]["text"], "editor_state answer");
         assert_eq!(results[1]["is_error"], true, "no spark: the engine tool reports why");
         assert!(sent[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "scene_apply"));
+    }
+
+    #[test]
+    fn stop_during_provider_call_drops_late_edits_and_retry_starts_clean() {
+        struct Late;
+        impl Transport for Late {
+            fn send(&mut self, _body: &Value, stop: &AtomicBool) -> Result<Value, String> {
+                stop.store(true, Ordering::Relaxed);
+                Ok(json!({ "stop_reason":"tool_use","content":[
+                    {"type":"text","text":"late answer"},
+                    {"type":"tool_use","id":"a","name":"scene_apply","input":{}}
+                ]}))
+            }
+        }
+        let flag = AtomicBool::new(false);
+        let mut session = Session::new(Box::new(Late));
+        let (tx, rx) = mpsc::channel();
+        session.turn("edit", &setup(), &tx, &flag);
+        assert!(session.messages.is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn closing_a_project_does_not_send_a_late_tool_result_to_the_provider() {
+        struct Observe(Sender<()>);
+        impl Transport for Observe {
+            fn send(&mut self, _body: &Value, _stop: &AtomicBool) -> Result<Value, String> {
+                self.0.send(()).unwrap();
+                Ok(json!({ "stop_reason": "tool_use", "content": [
+                    { "type": "tool_use", "id": "a", "name": "editor_state", "input": {} }
+                ]}))
+            }
+        }
+
+        let timeout = std::time::Duration::from_secs(5);
+        let (calls, sent) = mpsc::channel();
+        let agent = Agent::start(Box::new(Observe(calls)));
+        assert!(agent.send("inspect".into(), setup()));
+        sent.recv_timeout(timeout).unwrap();
+        assert!(matches!(agent.events.recv_timeout(timeout), Ok(Event::ToolStarted { .. })));
+        let Event::Editor { reply, .. } = agent.events.recv_timeout(timeout).unwrap() else { panic!("expected editor tool") };
+        drop(agent);
+        reply.send(ToolOutput::ok("old project")).unwrap();
+        assert_eq!(sent.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Disconnected), "worker must exit without another request");
     }
 
     #[test]

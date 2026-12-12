@@ -22,6 +22,7 @@ impl Workspace {
         let focus = std::mem::take(&mut self.focus_dialog);
         let modal = egui::Modal::new(egui::Id::new("workspace-dialog")).show(ctx, |ui| {
             let width = match dialog {
+                Dialog::Settings(_) | Dialog::ProjectSettings(_) => (ctx.content_rect().width() - 56.0).clamp(210.0, 620.0),
                 Dialog::Courier { .. } => (ctx.content_rect().width() - 48.0).clamp(180.0, 400.0),
                 Dialog::ExportPlan(_) => (ctx.content_rect().width() - 48.0).clamp(180.0, 540.0),
                 _ => 440.0,
@@ -32,7 +33,7 @@ impl Workspace {
                     ui.heading(t("export.title"));
                     ui.add(egui::Label::new(RichText::new(&self.project.title).strong()).truncate())
                         .on_hover_text(self.project.root.display().to_string());
-                    close = preview.ui(ui, &self.clock);
+                    close = preview.ui(ui, &self.clock, &self.project.root, actions);
                 }
                 Dialog::Courier { preview } => {
                     ui.heading(t("courier.title"));
@@ -72,6 +73,14 @@ impl Workspace {
                         }
                     }
                 }
+                Dialog::ImportAssets(batch) => {
+                    let running = batch.running();
+                    close = batch.ui(ui, &self.docs, self.game.write_blocker(), actions);
+                    if running && close {
+                        self.explorer.invalidate();
+                        self.explorer.focus_files();
+                    }
+                }
                 Dialog::NewFile { dir, name, error } | Dialog::NewFolder { dir, name, error } => {
                     ui.heading(if is_file { t("dialog.new_file") } else { t("dialog.new_folder") });
                     let rel = dir.strip_prefix(&self.project.root).unwrap_or(dir);
@@ -79,10 +88,7 @@ impl Workspace {
                         RichText::new(tf("dialog.in_folder", &[("path", &format!("/{}", rel.display()))])).small().color(theme::TEXT_DIM),
                     );
                     ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                    if focus {
-                        r.request_focus();
-                    }
+                    let r = name_field(ui, name, focus, is_file);
                     if let Some(e) = error {
                         ui.colored_label(theme::ERROR, e.as_str());
                     }
@@ -91,12 +97,15 @@ impl Workspace {
                     let (ok, cancel) = buttons(ui, t("dialog.create"));
                     if ok || enter {
                         let target = dir.join(name.trim());
-                        match create_entry(&target, name.trim(), is_file) {
+                        match create_entry(&self.project.root, &target, name.trim(), is_file) {
                             Ok(()) => {
                                 self.explorer.invalidate();
                                 self.explorer.locate(&target);
-                                if is_file {
+                                actions.push(Action::ShowTab(Tab::Explorer));
+                                if is_file && super::explorer::is_text_file(&target) {
                                     actions.push(Action::OpenFile(target));
+                                } else {
+                                    self.explorer.focus_files();
                                 }
                                 close = true;
                             }
@@ -107,11 +116,10 @@ impl Workspace {
                 }
                 Dialog::Rename { path, name, error } => {
                     ui.heading(t("dialog.rename"));
+                    let rel = path.strip_prefix(&self.project.root).unwrap_or(path);
+                    ui.add(egui::Label::new(RichText::new(rel.display().to_string()).small().color(theme::TEXT_DIM)).truncate());
                     ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                    if focus {
-                        r.request_focus();
-                    }
+                    let r = name_field(ui, name, focus, focus && path.is_file());
                     if let Some(e) = error {
                         ui.colored_label(theme::ERROR, e.as_str());
                     }
@@ -145,7 +153,7 @@ impl Workspace {
                                                 .as_ref()
                                                 .is_some_and(|doc| doc.path() == full && (doc.is_dirty() || doc.conflict));
                                         if changed {
-                                            return Err(format!("Save changes in '{file}' before renaming this asset."));
+                                            return Err(tf("intake.dirty", &[("name", file)]));
                                         }
                                     }
                                     spark_project::assets::rename(root, &old, &new, false)?;
@@ -170,8 +178,12 @@ impl Workspace {
                                     if let Some(a) = &mut self.active_doc {
                                         *a = moved(a, path, &target);
                                     }
+                                    if let Some(Tab::Doc(p) | Tab::Asset(p)) = &mut self.before_play {
+                                        *p = moved(p, path, &target);
+                                    }
                                     self.explorer.invalidate();
                                     self.explorer.locate(&target);
+                                    self.explorer.focus_files();
                                     close = true;
                                 }
                                 Err(e) => *error = Some(e),
@@ -236,10 +248,7 @@ impl Workspace {
                         RichText::new(tf("dialog.in_folder", &[("path", &format!("/{}", rel.display()))])).small().color(theme::TEXT_DIM),
                     );
                     ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                    if focus {
-                        r.request_focus();
-                    }
+                    let r = name_field(ui, name, focus, true);
                     if let Some(e) = error {
                         ui.colored_label(theme::ERROR, e.as_str());
                     }
@@ -252,7 +261,7 @@ impl Workspace {
                             file.push_str(".scene");
                         }
                         let target = dir.join(&file);
-                        if !valid_file_name(&file) {
+                        if matches!(file.as_str(), ".scene" | ".prefab") || !valid_file_name(&file) {
                             *error = Some(t("dialog.bad_name").into());
                         } else if target.exists() {
                             *error = Some(tf("dialog.exists", &[("name", &file)]));
@@ -347,16 +356,15 @@ impl Workspace {
                         }
                     });
                 }
-                Dialog::Settings => {
-                    egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.75).show(ui, |ui| {
-                        if crate::welcome::settings_page(ui, settings) {
-                            result = Some(AppAction::SettingsChanged);
-                        }
-                    });
-                    ui.add_space(8.0);
-                    if ui.add(theme::primary_button(t("dialog.done"))).clicked() {
-                        close = true;
+                Dialog::Settings(form) => {
+                    let decision = form.ui(ui, settings);
+                    if decision == crate::welcome::Decision::Applied {
+                        result = Some(AppAction::SettingsChanged);
                     }
+                    close = decision != crate::welcome::Decision::Editing;
+                }
+                Dialog::ProjectSettings(form) => {
+                    close = form.ui(ui, &self.project, self.game.write_blocker(), actions);
                 }
             }
         });
@@ -372,6 +380,24 @@ impl Workspace {
     }
 
     // ------------------------------------------------------------------ actions
+}
+
+/// F2 selects the stem only. egui cursor offsets are characters, not UTF-8 bytes.
+fn name_field(ui: &mut egui::Ui, name: &mut String, focus: bool, keep_extension: bool) -> egui::Response {
+    let mut field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY).show(ui);
+    if focus {
+        let selection = if keep_extension {
+            Path::new(name.as_str()).file_stem().and_then(|s| s.to_str()).unwrap_or(name.as_str())
+        } else {
+            name.as_str()
+        };
+        let start = egui::text::CCursor::new(0);
+        let end = egui::text::CCursor::new(selection.chars().count());
+        field.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+        field.state.store(ui.ctx(), field.response.id);
+        field.response.request_focus();
+    }
+    field.response.response
 }
 
 /// OK / Cancel row.
@@ -423,7 +449,7 @@ pub(super) fn prefab_game_path(root: &Path, typed: &str) -> Result<String, Strin
     Ok(path)
 }
 
-pub(super) fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), String> {
+pub(super) fn create_entry(root: &Path, target: &Path, name: &str, file: bool) -> Result<(), String> {
     if !valid_file_name(name) {
         return Err(t("dialog.bad_name").into());
     }
@@ -435,7 +461,8 @@ pub(super) fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), 
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         if is_scene_file(target) {
-            engine::file_tx::save(target, None, b"").map(|_| ()).map_err(|e| e.to_string())
+            // New File and New Scene must produce the same reopenable scene or rooted prefab.
+            SceneDocument::new_scene(root, target).save()
         } else {
             std::fs::OpenOptions::new().write(true).create_new(true).open(target).map(|_| ()).map_err(|e| e.to_string())
         }

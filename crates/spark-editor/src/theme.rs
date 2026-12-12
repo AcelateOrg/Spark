@@ -1,6 +1,9 @@
 //! The editor look: one dark theme ("Spark Night"), the Spark orange accent, Noto Sans (Latin + Cyrillic) for text
 //! and Phosphor for icons. Widgets that several panels share (icon buttons, toolbar groups, section cards, search
 //! fields, key chips) live here too, so every panel looks the same.
+//! Keyboard focus is transient and blue. Selection belongs to the underlying
+//! document and stays orange when focus moves to another dock. Hover must
+//! never transfer either. A search clear is an edit, not a navigation action.
 
 use std::sync::Arc;
 
@@ -36,7 +39,8 @@ pub const INPUT_BORDER: Color32 = Color32::from_rgb(0x2e, 0x32, 0x3c);
 pub const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x4a, 0x51, 0x60);
 pub const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xee);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(0x9a, 0xa1, 0xae);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5c, 0x63, 0x70);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x8c, 0x96, 0xa8);
+const FOCUS: Color32 = Color32::from_rgb(0x8b, 0xc6, 0xff);
 pub const OK: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x4a);
 pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
@@ -102,11 +106,9 @@ pub mod icon {
     pub const EYE_SLASH: &str = p::EYE_SLASH;
     pub const FILE_PLUS: &str = p::FILE_PLUS;
     pub const FOLDER_PLUS: &str = p::FOLDER_PLUS;
-    pub const COLLAPSE: &str = p::MINUS_SQUARE;
     pub const EXTERNAL: &str = p::ARROW_SQUARE_OUT;
     pub const KEYBOARD: &str = p::KEYBOARD;
     pub const LAYOUT: &str = p::LAYOUT;
-    pub const KEY: &str = p::KEY;
     pub const ARROW_LEFT: &str = p::ARROW_LEFT;
     pub const ARROW_RIGHT: &str = p::ARROW_RIGHT;
     pub const LOCK: &str = p::LOCK;
@@ -119,7 +121,6 @@ pub mod icon {
     pub const ASSISTANT: &str = p::SPARKLE;
     pub const TEXT_T: &str = p::CURSOR_TEXT;
     pub const ROOT: &str = p::ARROW_ELBOW_LEFT_UP;
-    pub const ROCKET: &str = p::ROCKET_LAUNCH;
 
     // Scene tools.
     pub const SELECT: &str = p::CURSOR;
@@ -131,7 +132,6 @@ pub mod icon {
     pub const SNAP: &str = p::MAGNET;
     pub const GRID: &str = p::GRID_FOUR;
     pub const MARKER: &str = p::MAP_PIN;
-    pub const COLLIDERS: &str = p::BOUNDING_BOX;
     pub const FRAME: &str = p::CORNERS_OUT;
     pub const CAMERA_RESET: &str = p::VIDEO_CAMERA;
     pub const SPIN: &str = p::ARROWS_COUNTER_CLOCKWISE;
@@ -287,6 +287,9 @@ fn visuals() -> Visuals {
     v.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(100) };
     v.menu_corner_radius = CornerRadius::same(8);
     v.hyperlink_color = INFO;
+    v.warn_fg_color = WARN;
+    v.error_fg_color = ERROR;
+    v.weak_text_color = Some(TEXT_FAINT);
     v.selection.bg_fill = SELECT;
     v.selection.stroke = Stroke::new(1.0, ACCENT);
     v.override_text_color = None;
@@ -321,7 +324,7 @@ fn visuals() -> Visuals {
 
     w.active.bg_fill = SELECT;
     w.active.weak_bg_fill = SELECT;
-    w.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    w.active.bg_stroke = Stroke::new(1.4, FOCUS);
     w.active.fg_stroke = Stroke::new(2.0, Color32::WHITE);
     w.active.corner_radius = r;
     w.active.expansion = 0.0;
@@ -351,6 +354,7 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, on: bool, hint: &str) -> Response {
 pub fn icon_button_sized(ui: &mut Ui, glyph: &str, on: bool, hint: &str, side: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
     let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, hint));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = if on {
@@ -371,6 +375,7 @@ pub fn icon_button_sized(ui: &mut Ui, glyph: &str, on: bool, hint: &str, side: f
             _ => TEXT_DIM,
         };
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(side * 0.62), color);
+        show_keyboard_focus(ui, &response);
     }
     let response = if hint.is_empty() { response } else { response.on_hover_text(hint) };
     response.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
@@ -382,6 +387,7 @@ pub fn tool_button(ui: &mut Ui, glyph: &str, label: &str, color: Color32, hint: 
     let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
     let width = galley.size().x + 34.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let hovered = response.hovered() && ui.is_enabled();
@@ -392,8 +398,22 @@ pub fn tool_button(ui: &mut Ui, glyph: &str, label: &str, color: Color32, hint: 
         painter.text(rect.left_center() + vec2(15.0, 0.0), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), tint);
         let text = if ui.is_enabled() { if hovered { Color32::WHITE } else { TEXT } } else { TEXT_FAINT };
         painter.galley(rect.left_center() + vec2(28.0, -galley.size().y * 0.5), galley, text);
+        show_keyboard_focus(ui, &response);
     }
     if hint.is_empty() { response } else { response.on_hover_text(hint) }
+}
+
+/// Paint *after* a custom row. Never expand the hit box or move adjacent rows.
+pub fn focus_ring(ui: &Ui, rect: egui::Rect) {
+    if ui.is_enabled() && rect.is_positive() && ui.is_rect_visible(rect) {
+        ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.5, FOCUS), egui::StrokeKind::Inside);
+    }
+}
+
+fn show_keyboard_focus(ui: &Ui, response: &Response) {
+    if response.has_focus() {
+        focus_ring(ui, response.rect);
+    }
 }
 
 /// A rounded group of toolbar controls (a "segment" of the top bar or of a floating viewport toolbar).
@@ -428,33 +448,41 @@ pub fn divider(ui: &mut Ui) {
 
 /// A search box with a magnifier and a clear button. Returns the text field's response.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    egui::Frame::new()
+    let width = width.min(ui.available_width()).max(0.0);
+    let field = egui::Frame::new()
         .fill(INPUT_BG)
         .stroke(Stroke::new(1.0, INPUT_BORDER))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::symmetric(6, 0))
         .show(ui, |ui| {
-            ui.set_width(width.min(ui.available_width()) - 14.0);
+            ui.set_width((width - 14.0).max(0.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(icon::SEARCH).color(TEXT_FAINT));
-                let clear = !text.is_empty();
-                let edit_width = ui.available_width() - if clear { 20.0 } else { 0.0 };
-                let response = ui.add(
+                if width >= 100.0 {
+                    ui.label(RichText::new(icon::SEARCH).color(TEXT_FAINT));
+                }
+                let clear = !text.is_empty() && width >= 64.0;
+                let edit_width = (ui.available_width() - if clear { 22.0 } else { 0.0 }).max(0.0);
+                let mut response = ui.add(
                     egui::TextEdit::singleline(text)
                         .hint_text(hint)
                         .frame(egui::Frame::NONE)
                         .desired_width(edit_width)
                         .margin(vec2(0.0, 4.0)),
                 );
-                if clear && icon_button_sized(ui, icon::CLOSE, false, "", 18.0).clicked() {
+                if clear && icon_button_sized(ui, icon::CLOSE, false, crate::i18n::t("common.clear_filter"), 18.0).clicked() {
                     text.clear();
+                    response.mark_changed();
+                    response.request_focus();
                 }
                 response
             })
             .inner
-        })
-        .inner
+        });
+    if field.inner.has_focus() {
+        focus_ring(ui, field.response.rect);
+    }
+    field.inner
 }
 
 /// A keyboard shortcut drawn as a little key cap: `Ctrl+K`.
@@ -468,20 +496,7 @@ pub fn key_chip(ui: &mut Ui, keys: &str) {
 
 /// A small uppercase caption above a group of controls ("TRANSFORM", "INSERT").
 pub fn caption(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(10.5).color(TEXT_FAINT).strong());
-}
-
-/// An empty state: a big faint icon, a title and a hint, centered.
-pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, hint: &str) {
-    ui.add_space((ui.available_height() * 0.22).min(80.0));
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(glyph).size(34.0).color(TEXT_FAINT));
-        ui.add_space(4.0);
-        ui.label(RichText::new(title).color(TEXT));
-        if !hint.is_empty() {
-            ui.label(RichText::new(hint).small().color(TEXT_DIM));
-        }
-    });
+    ui.label(RichText::new(text.to_uppercase()).size(11.0).color(TEXT_DIM).strong());
 }
 
 pub fn token_color(token: Token) -> Color32 {

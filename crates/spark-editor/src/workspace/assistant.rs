@@ -8,7 +8,7 @@ use spark_devtools::command_json::{command_from_json, widen_ints};
 
 use super::{Tab, Workspace, game, palette};
 use crate::ai::mcp::ToolOutput;
-use crate::ai::panel::{PanelAction, PendingWrite, SceneTarget};
+use crate::ai::panel::{self, PanelAction, PendingScene, PendingWrite, SceneTarget};
 use crate::ai::{self, Agent, Event, Setup, claude};
 use crate::i18n::{t, tf};
 use crate::scene::document::SceneDocument;
@@ -40,7 +40,7 @@ pub fn project_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 /// Check the nearest existing ancestor too: a new script can be under a linked directory.
 /// Re-run this at approval, not just when constructing the preview.
-fn project_file(root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(super) fn project_file(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let path = project_path(root, rel)?;
     let project = root.canonicalize().map_err(|e| e.to_string())?;
     for ancestor in path.ancestors() {
@@ -60,7 +60,7 @@ fn project_file(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 impl From<&SceneDocument> for SceneTarget {
     fn from(doc: &SceneDocument) -> Self {
-        Self { path: doc.path().into(), revision: doc.revision(), disk: doc.disk_revision() }
+        Self { path: doc.path().into(), revision: (doc.revision(), doc.world.scene.revision()), disk: doc.disk_revision() }
     }
 }
 
@@ -76,6 +76,16 @@ fn text_revision(text: &str) -> Revision {
     if text.contains("\r\n") { Revision::of(text.replace("\r\n", "\n").as_bytes()) } else { Revision::of(text.as_bytes()) }
 }
 
+/// Normalize once so the reviewed command list is exactly the one executed on approval.
+fn scene_batch(input: &Value) -> Result<Value, String> {
+    let raw = input.get("commands");
+    let parsed = raw.and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok());
+    match parsed.as_ref().or(raw) {
+        Some(Value::Array(list)) if !list.is_empty() => Ok(json!({ "op": "batch", "commands": list })),
+        _ => Err("commands must be a non-empty array of command objects".into()),
+    }
+}
+
 impl Workspace {
     /// Credentials for the assistant, looked up once (the `ant` CLI is slow to start).
     pub(super) fn assistant_credentials(&mut self) -> Result<(), &str> {
@@ -89,6 +99,15 @@ impl Workspace {
             PanelAction::Send(text) => self.assistant_send(text, settings, false),
             PanelAction::UndoTurn => self.undo_assistant_turn(),
             PanelAction::Write(write) => self.approve_write(write),
+            PanelAction::EditScene(scene) => {
+                // Check the editor-side target again when the user confirms, not just at preview time.
+                let output = if !self.assistant.is_busy() || self.assistant.is_stopped() {
+                    ToolOutput::error(t("ai.stopped"))
+                } else {
+                    self.editor_tool("scene_apply", &scene.batch)
+                };
+                let _ = scene.reply.send(output);
+            }
         }
     }
 
@@ -114,6 +133,13 @@ impl Workspace {
             return e.key().map(|_| ()).ok_or_else(|| crate::i18n::tf("ai.key_missing", &[("var", &e.key_var.trim())]));
         }
         self.assistant_credentials().map_err(str::to_string)
+    }
+
+    fn assistant_connection_changed(&self) -> bool {
+        self.assistant.agent.is_some()
+            && self.ai_agent_for.as_ref().is_none_or(|(provider, endpoint)| {
+                *provider != self.assistant.provider || (*provider == 1 && endpoint != &self.assistant.endpoint)
+            })
     }
 
     pub(super) fn assistant_send(&mut self, text: String, settings: &Settings, scripted: bool) {
@@ -143,8 +169,8 @@ impl Workspace {
         };
         // Another provider (or endpoint) is another conversation.
         let wanted = (self.assistant.provider, self.assistant.endpoint.clone());
-        if self.ai_agent_for.as_ref() != Some(&wanted) {
-            self.assistant.agent = None;
+        if self.assistant_connection_changed() {
+            self.assistant.new_chat();
         }
         if self.assistant.agent.is_none() {
             let transport: Box<dyn claude::Transport> = if openai {
@@ -173,6 +199,29 @@ impl Workspace {
 
     /// Events of the assistant: chat updates go to the panel, editor tools are answered here.
     pub(super) fn poll_assistant(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(draft) = panel::take_request(ctx, &self.project.root) {
+            self.assistant.suggest(draft);
+            self.show_tab(Tab::Assistant);
+        }
+        if super::tab_visible(&self.dock, &Tab::Assistant) {
+            let script = self
+                .active_doc
+                .as_deref()
+                .and_then(|path| self.docs.get(path))
+                .and_then(|doc| panel::script_anchor(&self.project.root, &doc.path, doc.cursor.0));
+            self.assistant.lens = panel::Lens {
+                scene: self.scene.as_ref().map(panel::scene_anchor),
+                script,
+                problems: self.problems.count(),
+                checking: self.problems.checking || self.game.is_checking(),
+                playing: self.viewport.play_active(),
+                external: self.game.is_running(),
+                blocked: self.game.write_blocker(),
+                last_check: self.problems.last_check,
+                dirty: self.has_unsaved(),
+                new_provider: self.assistant_connection_changed(),
+            };
+        }
         let Some(agent) = &self.assistant.agent else { return };
         let events: Vec<Event> = agent.events.try_iter().collect();
         for event in events {
@@ -183,14 +232,39 @@ impl Workspace {
                         let _ = reply.send(ToolOutput::error(t("ai.stopped")));
                         continue;
                     }
-                    if name == "write_file" {
+                    let scripted_approval =
+                        || shot_write_opt_in(self.shot_asked, std::env::var("SPARK_EDITOR_SHOT_APPROVE").ok().as_deref());
+                    if name == "scene_apply" && !scripted_approval() {
+                        let batch = self
+                            .scene
+                            .as_ref()
+                            .zip(self.assistant.scene_target.as_ref())
+                            .filter(|(doc, target)| target.matches(doc))
+                            .ok_or_else(|| t("ai.scene_changed").to_owned())
+                            .and_then(|(doc, _)| {
+                                let batch = scene_batch(&input)?;
+                                command_from_json(&batch, &|_| None).map_err(|e| format!("bad command: {e}"))?;
+                                Ok((doc.game_path(), batch))
+                            });
+                        match batch {
+                            Ok((path, batch)) => {
+                                self.assistant.ask_scene(PendingScene { path, batch, reply });
+                                self.show_tab(Tab::Assistant);
+                            }
+                            Err(e) => {
+                                let _ = reply.send(ToolOutput::error(e));
+                            }
+                        }
+                    } else if name == "write_file" {
                         match self.prepare_write(&input) {
                             Ok((path, content, old)) => {
                                 self.assistant.ask_write(PendingWrite { path, content, old, reply });
-                                if shot_write_opt_in(self.shot_asked, std::env::var("SPARK_EDITOR_SHOT_APPROVE").ok().as_deref())
+                                if scripted_approval()
                                     && let Some(w) = self.assistant.take_pending()
                                 {
                                     self.approve_write(w);
+                                } else {
+                                    self.show_tab(Tab::Assistant);
                                 }
                             }
                             Err(e) => {
@@ -250,6 +324,7 @@ impl Workspace {
                         "active_file": active,
                         "game": state,
                         "playing_in_editor": self.viewport.play_active(),
+                        "problems": self.problems.count(),
                     })
                     .to_string(),
                 )
@@ -263,13 +338,10 @@ impl Workspace {
             },
             "scene_apply" => {
                 let Some(doc) = &mut self.scene else { return ToolOutput::error("no scene is open in the editor") };
-                // Some models send the array as a JSON string: accept that too.
-                let parsed = input.get("commands").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok());
-                let commands = match parsed.as_ref().or(input.get("commands")) {
-                    Some(Value::Array(list)) if !list.is_empty() => list.clone(),
-                    _ => return ToolOutput::error("`commands` must be a non-empty array of command objects"),
+                let batch = match scene_batch(input) {
+                    Ok(batch) => batch,
+                    Err(error) => return ToolOutput::error(error),
                 };
-                let batch = json!({ "op": "batch", "commands": commands });
                 let cmd = match command_from_json(&batch, &|_| None) {
                     Ok(c) => c,
                     Err(e) => return ToolOutput::error(format!("bad command: {e}")),
@@ -454,7 +526,11 @@ mod tests {
         assert!(ws.editor_tool("scene_apply", &remove).is_error);
         assert!(ws.editor_tool("select", &json!({ "ids": ["door"] })).is_error);
         assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1, "same id and file contents, different scene");
+        ws.scene = Some(SceneDocument::open(&root, &original).unwrap());
+        assert_eq!(doc.revision(), ws.scene.as_ref().unwrap().revision());
+        assert!(ws.editor_tool("scene_apply", &remove).is_error, "same path and edit count, but a newly opened document");
         ws.scene = Some(doc);
+        assert!(ws.editor_tool("scene_read", &Value::Null).text.contains("Door"), "reads must not invalidate the target");
         let add = json!({ "commands": [{ "op": "spawn", "node": { "id": "key", "name": "Key" } }] });
         assert!(!ws.editor_tool("scene_apply", &add).is_error);
         assert!(!ws.editor_tool("scene_apply", &remove).is_error, "our own edit advances the target");

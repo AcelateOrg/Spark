@@ -36,6 +36,8 @@ enum Screen {
 
 pub struct EditorApp {
     settings: Settings,
+    /// What this window last loaded or saved, not the live state of other windows.
+    saved_settings: Option<Settings>,
     screen: Screen,
     toasts: Toasts,
     applied_scale: f32,
@@ -61,7 +63,8 @@ struct Shot {
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>, smoke: Option<Rc<Cell<bool>>>) -> Self {
         let screenshot = std::env::var_os("SPARK_EDITOR_SCREENSHOT");
-        let mut settings = if smoke.is_some() || screenshot.is_some() { Settings::default() } else { Settings::load() };
+        let saved_settings = if smoke.is_some() || screenshot.is_some() { None } else { Settings::load() };
+        let mut settings = saved_settings.clone().unwrap_or_default();
         if screenshot.is_some() {
             settings.language =
                 std::env::var("SPARK_EDITOR_SHOT_LANG").ok().and_then(|code| i18n::Lang::ALL.into_iter().find(|lang| lang.code() == code));
@@ -77,6 +80,7 @@ impl EditorApp {
             screen: Screen::Welcome(WelcomeScreen::new(&settings)),
             applied_scale: settings.ui_scale,
             settings,
+            saved_settings,
             toasts: Toasts::default(),
             window_title: String::new(),
             confirm_quit: false,
@@ -145,9 +149,13 @@ impl EditorApp {
         self.screen = Screen::Welcome(WelcomeScreen::new(&self.settings));
     }
 
-    fn save_settings(&self) {
-        if self.smoke.is_none() && self.shot.is_none() {
-            self.settings.save();
+    fn save_settings(&mut self) {
+        if self.smoke.is_none()
+            && self.shot.is_none()
+            && let Err(error) = self.settings.save(&mut self.saved_settings)
+        {
+            log::warn!("cannot save editor settings: {error}");
+            self.toasts.error(tf("preferences.not_saved", &[("error", &error)]));
         }
     }
 

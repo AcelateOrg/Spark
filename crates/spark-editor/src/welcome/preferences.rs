@@ -1,0 +1,207 @@
+//! Local-only editor preferences. The two entry points use one modal and one
+//! working copy: moving a scale slider cannot move the dialog under the pointer.
+
+use eframe::egui::{self, RichText};
+
+use crate::i18n::{t, tf};
+use crate::process;
+use crate::settings::Settings;
+use crate::theme::{self, icon};
+
+pub(crate) struct Preferences {
+    draft: Settings,
+    search: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Editing,
+    Applied,
+    Cancelled,
+}
+
+impl Preferences {
+    pub(crate) fn new(settings: &Settings) -> Self {
+        Self { draft: settings.clone(), search: String::new() }
+    }
+
+    /// The rest of Settings also holds live session state. Applying a preference
+    /// must never replace a newly opened tab, changed layout or AI endpoint.
+    fn apply(&self, settings: &mut Settings) {
+        let form = &self.draft;
+        settings.language = form.language;
+        settings.ui_scale = form.ui_scale;
+        settings.editor_font_size = form.editor_font_size;
+        settings.save_before_run = form.save_before_run;
+        settings.check_on_save = form.check_on_save;
+        settings.show_hidden_files = form.show_hidden_files;
+        settings.spark_path.clone_from(&form.spark_path);
+        settings.projects_dir.clone_from(&form.projects_dir);
+    }
+
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Decision {
+        ui.heading(t("preferences.title"));
+        ui.label(RichText::new(t("preferences.scope")).small().color(theme::TEXT_DIM));
+        let width = ui.available_width();
+        theme::search_field(ui, &mut self.search, t("preferences.search"), width);
+        ui.add_space(4.0);
+        let height = (ui.ctx().content_rect().height() - 172.0).max(86.0);
+        let query = self.search.trim().to_lowercase();
+        egui::ScrollArea::vertical().id_salt(("preferences", &query)).max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            self.fields(ui, &query);
+        });
+        ui.separator();
+        let mut decision = Decision::Editing;
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(theme::primary_button(t("preferences.apply"))).clicked() {
+                self.apply(settings);
+                decision = Decision::Applied;
+            }
+            if ui.button(t("common.cancel")).clicked() {
+                decision = Decision::Cancelled;
+            }
+            if let Some(path) = Settings::file() {
+                let storage = tf("settings.stored_in", &[("path", &path.display())]);
+                ui.add(egui::Label::new(RichText::new("editor.toml").small().color(theme::TEXT_DIM)).truncate()).on_hover_text(storage);
+            }
+        });
+        decision
+    }
+
+    fn fields(&mut self, ui: &mut egui::Ui, query: &str) {
+        let mut any = false;
+        let mut section = |labels: &[&str]| {
+            let show = query.is_empty() || labels.iter().any(|label| label.to_lowercase().contains(query));
+            any |= show;
+            show
+        };
+        let draft = &mut self.draft;
+        if section(&[
+            t("preferences.appearance"),
+            t("settings.language"),
+            t("settings.system"),
+            t("settings.ui_scale"),
+            t("settings.font_size"),
+            "language english русский ui_scale scale zoom editor_font_size font",
+        ]) {
+            section_heading(ui, icon::TEXT_T, t("preferences.appearance"));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("settings.language"));
+                super::language_picker(ui, draft);
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("settings.ui_scale"));
+                ui.add(egui::Slider::new(&mut draft.ui_scale, 0.75..=2.5).step_by(0.05).fixed_decimals(2).suffix("×"));
+                if theme::icon_button(ui, icon::UNDO, false, t("preferences.reset_scale")).clicked() {
+                    draft.ui_scale = 1.0;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("settings.font_size"));
+                ui.add(egui::Slider::new(&mut draft.editor_font_size, 8.0..=32.0).step_by(1.0).suffix(" px"));
+                if theme::icon_button(ui, icon::UNDO, false, t("preferences.reset_font")).clicked() {
+                    draft.editor_font_size = Settings::default().editor_font_size;
+                }
+            });
+            egui::Frame::new().fill(theme::PANEL).corner_radius(theme::RADIUS).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new("local speed = 8").monospace().size(draft.editor_font_size)).truncate());
+            });
+        }
+        if section(&[t("settings.explorer"), t("preferences.folder"), t("settings.show_hidden"), "projects_dir show_hidden_files folder"]) {
+            section_heading(ui, icon::FOLDER, t("settings.explorer"));
+            ui.label(t("preferences.folder"));
+            let dir = draft.projects_dir();
+            path_line(ui, &dir);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t("common.browse")).clicked()
+                    && let Some(path) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
+                {
+                    draft.projects_dir = Some(path);
+                }
+                if ui.add_enabled(draft.projects_dir.is_some(), egui::Button::new(t("preferences.default_folder"))).clicked() {
+                    draft.projects_dir = None;
+                }
+            });
+            ui.checkbox(&mut draft.show_hidden_files, t("settings.show_hidden"));
+        }
+        if section(&[
+            t("settings.run"),
+            t("settings.save_before_run"),
+            t("settings.check_on_save"),
+            t("settings.spark_path"),
+            "save_before_run check_on_save spark_path spark.exe cli",
+        ]) {
+            section_heading(ui, icon::RUN, t("settings.run"));
+            ui.checkbox(&mut draft.save_before_run, t("settings.save_before_run"));
+            ui.checkbox(&mut draft.check_on_save, t("settings.check_on_save"));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("settings.spark_path"));
+                if ui.button(t("common.browse")).clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_file()
+                {
+                    draft.spark_path = Some(path);
+                }
+                if ui.add_enabled(draft.spark_path.is_some(), egui::Button::new(t("preferences.detect"))).clicked() {
+                    draft.spark_path = None;
+                }
+            });
+            if let Some(path) = draft.spark_path.as_ref().filter(|path| !path.is_file()) {
+                ui.colored_label(theme::WARN, t("preferences.invalid_path"));
+                path_line(ui, path);
+            }
+            if let Some(found) = process::find_spark(draft.spark_path.as_deref()) {
+                let label = tf("settings.spark_found", &[("path", &found.display())]);
+                ui.add(egui::Label::new(RichText::new(&label).small().color(theme::OK)).truncate()).on_hover_text(label);
+            } else {
+                ui.colored_label(theme::WARN, t("settings.spark_missing"));
+            }
+        }
+        if !draft.unrecognized.is_empty() && (query.is_empty() || draft.unrecognized.keys().any(|name| name.to_lowercase().contains(query)))
+        {
+            any = true;
+            section_heading(ui, icon::INFO, t("preferences.unknown"));
+            ui.label(t("preferences.untouched"));
+            for key in draft.unrecognized.keys() {
+                ui.add(egui::Label::new(RichText::new(key).monospace()).truncate());
+            }
+        }
+        if !any {
+            ui.label(t("preferences.no_match"));
+        }
+    }
+}
+
+fn section_heading(ui: &mut egui::Ui, glyph: &str, text: &str) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("{glyph}   {text}")).strong().color(theme::TEXT));
+    ui.add_space(2.0);
+}
+
+fn path_line(ui: &mut egui::Ui, path: &std::path::Path) {
+    let label = path.display().to_string();
+    ui.add(egui::Label::new(RichText::new(&label).monospace().small().color(theme::TEXT_DIM)).truncate()).on_hover_text(label);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn applying_editor_preferences_preserves_a_new_session_and_future_keys() {
+        let mut settings: Settings = toml::from_str("future_option = 37\n").unwrap();
+        let mut form = Preferences::new(&settings);
+        form.draft.ui_scale = 1.5;
+        form.draft.check_on_save = true;
+        settings.touch_recent(Path::new("new"), "Game");
+        assert_eq!(settings.ui_scale, 1.0);
+        form.apply(&mut settings);
+        let saved = toml::to_string_pretty(&settings).unwrap();
+        let reopened: Settings = toml::from_str(&saved).unwrap();
+        assert_eq!(reopened.ui_scale, 1.5);
+        assert!(reopened.check_on_save);
+        assert!(reopened.recent(Path::new("new")).is_some());
+        assert_eq!(reopened.unrecognized["future_option"].as_integer(), Some(37));
+    }
+}

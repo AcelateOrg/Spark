@@ -44,7 +44,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 
 | ID | Work |
 |---|---|
-| R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). Left: wireframe, overdraw, light complexity |
+| R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). The light-complexity view counts clustered local lights whose range and cone reach the surface. Left: wireframe, overdraw |
 | R-GI | Screen-space GI (`graphics.ssgi`), runtime diffuse probes and box-projected reflection probes. The CLI records refresh p95/p99. Left: measured scene budgets, offline baking, volumes, streaming and coverage visualization |
 | R-VOLUME | Sun shafts, height fog and point/spot lights in the fog done. Left: light shadows inside the fog |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Left: contact shadows for point lights |
@@ -83,13 +83,14 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | E-TEMPLATES | The CLI ships 12 templates and all starter games include a scenario. The empty skeleton has no game scenario. Left: rpg, rts, card game |
 | E-WORLD | Scene streaming in 32 m cells with a background loader; seeded level generation with a completability check |
 
-## 6. Editor (the engine side only)
+## 6. Editor and authoring
 
 The desktop editor and the command layer ship together. A component needs more than an inspector row: a saved scene
 must activate it in a running game, and undo, replacement and reload must preserve or remove it consistently.
 
 | ID | Work |
 |---|---|
+| ED-WORKFLOW | Keep a single edit target across Scene, Game, Code and the side panels. Include a split layout and a short Project dock. Starting from a new game and an existing project, follow an imported resource through selection, component changes, a script error, Play / Pause / Stop, undo / redo, save and a separately launched build. Verify both cancelled and accepted changes; never count a screenshot as evidence of all input paths. |
 | ED-HOOKS | Scene components include vehicles, cloth, trails, splines, decals and probes. The editor, importer and both exporters share the v1 texture and glTF LOD profile. Left: nested prefab overrides, visual editing parity, extension points beyond import settings and stable asset browser/profiler APIs |
 | ED-2D | Finite orthogonal Tiled JSON maps: paint and flood fill, layered previews, undo, drafts, conflict checks, multiple embedded and shared `.tsj` atlases and Play. Left: editing the tileset descriptor itself, groups, infinite maps and object layers |
 | ED-DISPLAY | Check the native editor at multiple operating-system DPIs, narrow panels and both languages. A screenshot taken at a UI zoom factor is not a system-DPI test |

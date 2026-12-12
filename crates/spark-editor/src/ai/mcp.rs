@@ -74,10 +74,14 @@ pub fn output_of(result: &Value) -> ToolOutput {
     out
 }
 
-/// The embedded assistant may inspect the material on disk and preview a rename or installation.
+/// The embedded assistant may compare snapshots and preview a rename or installation.
 /// Publication belongs to the reviewed editor commands, not the MCP child working behind open drafts.
 fn preview_tool(name: &str) -> Option<(&'static [&'static str], &'static str)> {
     match name {
+        "spark_test" => Some((
+            &["path", "filter"],
+            "Run project scenarios headless. Compare snapshots without creating or replacing baselines. Missing baselines fail the test.",
+        )),
         "spark_assets" => Some((
             &["path", "validate", "export_plan", "rename_from", "rename_to", "starter"],
             "List project assets or validate references. Use export_plan=true to check shipping inputs without running the game. Use starter=courier or rename_from + rename_to to preview files only. Ask the author to use the editor or CLI to commit changes.",
@@ -94,6 +98,9 @@ fn preview_args(name: &str, args: &Value) -> Result<Value, &'static str> {
     let Some((allowed, _)) = preview_tool(name) else { return Ok(args.clone()) };
     let input = args.as_object().ok_or("expected an object of tool arguments")?;
     if input.keys().any(|key| !allowed.contains(&key.as_str())) {
+        if name == "spark_test" {
+            return Err("editor tests only accept path and filter; use the CLI to create or update snapshots");
+        }
         return Err("asset tools in the editor are preview-only; use File, Inspector or the CLI to publish changes");
     }
     let mut args = args.clone();
@@ -142,6 +149,9 @@ impl McpClient {
     /// Starts `spark mcp` in the game folder and lists its tools.
     pub fn start(spark: &Path, root: &Path) -> Result<Self, String> {
         let mut cmd = Command::new(spark);
+        // Even without --update, a local test would create missing snapshots.
+        // Set comparison-only mode for this child and its test runs, not for the editor.
+        cmd.env("CI", "1");
         cmd.arg("mcp").current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
@@ -247,11 +257,16 @@ mod tests {
         let tools = [
             json!({ "name": "spark_check", "description": "d", "inputSchema": { "type": "object" } }),
             json!({ "name": "scene_apply", "description": "d", "inputSchema": { "type": "object" } }),
+            json!({"name":"spark_test", "inputSchema":{"properties":{"path":{}, "filter":{}, "update":{}}}}),
         ];
         let out = claude_tools(&tools);
-        assert_eq!(out.len(), 1);
+        assert_eq!(out.len(), 2);
         assert_eq!(out[0]["name"], "spark_check");
         assert_eq!(out[0]["input_schema"]["type"], "object");
+        assert_eq!(out[1]["input_schema"]["properties"], json!({"path":{}, "filter":{}}));
+        let check = json!({"path":".","filter":"door"});
+        assert_eq!(preview_args("spark_test", &check).unwrap(), check);
+        assert!(preview_args("spark_test", &json!({"path":".","update":true})).is_err());
     }
 
     #[test]

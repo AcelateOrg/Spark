@@ -1,5 +1,5 @@
 //! Crash recovery: unsaved text is kept as a draft in the user's data folder (never next to the original), and offered
-//! when the file is opened again. A normal save, or a deliberate "discard", removes it.
+//! when the file is opened again. Save removes only this writer's draft and the exact recovery it restored.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,7 +24,7 @@ pub struct Drafts {
     written: RefCell<HashMap<PathBuf, u64>>,
     /// Writes the files off the UI thread (they are synced to disk).
     writer: Writer,
-    /// Scene writers in different editor sessions must not erase each other's recovery copies.
+    /// Writers in different editor sessions must not erase each other's recovery copies.
     scene_slot: String,
     restored: RefCell<HashMap<(PathBuf, SceneDraftKind), DraftFile>>,
 }
@@ -32,14 +32,22 @@ pub struct Drafts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SceneDraftKind {
     Visual,
+    /// Read all text recoveries without opening a tab (e.g. before asset import).
     Text,
+    /// A reopened tab must not own an earlier tab's unreviewed recovery, even in the same workspace.
+    TextTab(usize),
 }
 
 impl SceneDraftKind {
+    pub fn text_tab() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        Self::TextTab(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn suffix(self) -> &'static str {
         match self {
             Self::Visual => ".visual.scene-draft",
-            Self::Text => ".text.scene-draft",
+            Self::Text | Self::TextTab(_) => ".text.scene-draft",
         }
     }
 }
@@ -53,8 +61,17 @@ struct DraftFile {
 #[derive(Clone, Debug)]
 pub struct SceneDraft {
     file: DraftFile,
+    /// The original document, not the recovery slot. Different scenes may have identical bytes.
+    pub source: PathBuf,
     pub text: String,
     pub base: Option<Revision>,
+}
+
+impl SceneDraft {
+    /// Pre-revision text drafts stored LF-normalized editor buffers, not the original line endings.
+    pub fn is_legacy(&self) -> bool {
+        self.file.path.extension().is_some_and(|ext| ext == "draft")
+    }
 }
 
 /// A thread that writes draft files; `wait` returns when everything handed to it is on disk.
@@ -114,15 +131,11 @@ impl Writer {
 }
 
 fn write_draft(file: &Path, text: &str) -> Result<(), String> {
-    if file.extension().is_some_and(|ext| ext == "scene-draft") {
-        let dir = file.parent().ok_or("recovery file has no parent")?;
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        // Synchronize with another editor removing the exact draft it recovered.
-        let _guard = DirectoryGuard::acquire(dir).map_err(|e| e.to_string())?;
-        file_tx::write_atomic(file, text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", file.display()))
-    } else {
-        crate::scene::document::write_atomic(file, text)
-    }
+    let dir = file.parent().ok_or("recovery file has no parent")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // Synchronize with another editor removing the exact draft it recovered.
+    let _guard = DirectoryGuard::acquire(dir).map_err(|e| e.to_string())?;
+    file_tx::write_atomic(file, text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", file.display()))
 }
 
 impl Drop for Writer {
@@ -183,11 +196,10 @@ impl Drafts {
         Some(self.dir.as_ref()?.join(format!("{h:016x}.draft")))
     }
 
-    /// Keeps `text` as the draft of `path` (written by a thread; nothing happens when it is what was written last).
-    pub fn write(&self, path: &Path, text: &str) {
-        let Some(file) = self.file(path) else { return };
-        // The first line is the path: hashes may collide, and a person looking into the folder sees what is what.
-        self.queue(file, format!("{}\n{text}", name_of(path)));
+    /// Reproduce the shared recovery format written by older editors.
+    #[cfg(test)]
+    pub fn write_legacy(&self, path: &Path, text: &str) {
+        write_draft(&self.file(path).unwrap(), &format!("{}\n{text}", name_of(path))).unwrap();
     }
 
     fn queue(&self, file: PathBuf, all: String) {
@@ -198,16 +210,12 @@ impl Drafts {
         self.writer.send(file, all);
     }
 
-    /// The draft of `path`, when there is one.
-    pub fn read(&self, path: &Path) -> Option<String> {
-        self.writer.wait();
-        let all = std::fs::read_to_string(self.file(path)?).ok()?;
-        let (name, text) = all.split_once('\n')?;
-        (name == name_of(path)).then(|| text.to_string())
-    }
-
     fn scene_file(&self, path: &Path, kind: SceneDraftKind) -> Option<PathBuf> {
-        Some(self.file(path)?.with_extension(format!("{}{}", self.scene_slot, kind.suffix())))
+        let ext = match kind {
+            SceneDraftKind::TextTab(tab) => format!("{}-{tab}{}", self.scene_slot, kind.suffix()),
+            _ => format!("{}{}", self.scene_slot, kind.suffix()),
+        };
+        Some(self.file(path)?.with_extension(ext))
     }
 
     pub fn write_scene(&self, path: &Path, kind: SceneDraftKind, text: &str, base: Option<Revision>, now: bool) -> Result<(), String> {
@@ -228,11 +236,14 @@ impl Drafts {
     pub fn read_scene(&self, path: &Path, kind: SceneDraftKind, current: Option<Revision>) -> Option<SceneDraft> {
         self.writer.wait();
         let legacy = self.file(path)?;
+        // Re-selecting a tab after Undo must not offer its own last autosave as a new recovery.
+        let own = if matches!(kind, SceneDraftKind::TextTab(_)) { self.scene_file(path, kind) } else { None };
         let prefix = format!("{}.", legacy.file_stem()?.to_str()?);
         let files = std::fs::read_dir(self.dir.as_ref()?)
             .ok()?
             .filter_map(Result::ok)
             .map(|e| e.path())
+            .filter(|p| Some(p) != own.as_ref())
             .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(kind.suffix())));
         let name = name_of(path);
         files
@@ -250,13 +261,23 @@ impl Drafts {
                     let base = if revision == "missing" { None } else { Some(revision.parse().ok()?) };
                     (base, text)
                 };
-                if Some(Revision::of(text.as_bytes())) == current {
+                if let Some(current) = current
+                    && (Revision::of(text.as_bytes()) == current
+                        || (file == legacy
+                            && kind != SceneDraftKind::Visual
+                            && current == Revision::of(text.replace('\n', "\r\n").as_bytes())))
+                {
                     return None;
                 }
                 let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
                 Some((
                     modified,
-                    SceneDraft { file: DraftFile { path: file, revision: Revision::of(all.as_bytes()) }, text: text.to_owned(), base },
+                    SceneDraft {
+                        file: DraftFile { path: file, revision: Revision::of(all.as_bytes()) },
+                        source: path.to_path_buf(),
+                        text: text.to_owned(),
+                        base,
+                    },
                 ))
             })
             .max_by(|(a, da), (b, db)| a.cmp(b).then_with(|| da.file.path.cmp(&db.file.path)))
@@ -296,12 +317,6 @@ impl Drafts {
         }
     }
 
-    pub fn remove(&self, path: &Path) {
-        if let Some(file) = self.file(path) {
-            self.remove_file(&file);
-        }
-    }
-
     fn remove_file(&self, file: &Path) {
         self.writer.wait();
         self.written.borrow_mut().remove(file);
@@ -319,13 +334,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let d = Drafts::at(Some(dir.clone()));
         let (a, b) = (Path::new("/g/a.luau"), Path::new("/g/b.luau"));
-        assert!(d.read(a).is_none());
-        d.write(a, "one\ntwo\n");
-        assert_eq!(d.read(a).as_deref(), Some("one\ntwo\n"));
-        assert!(d.read(b).is_none());
-        d.remove(a);
-        assert!(d.read(a).is_none());
-        assert!(Drafts::at(None).read(a).is_none());
+        let tab = SceneDraftKind::text_tab();
+        assert!(d.read_scene(a, SceneDraftKind::Text, None).is_none());
+        d.write_scene(a, tab, "one\ntwo\n", None, false).unwrap();
+        assert!(d.read_scene(a, tab, None).is_none(), "a tab does not offer its own last autosave");
+        let reopened = SceneDraftKind::text_tab();
+        assert_eq!(d.read_scene(a, reopened, None).unwrap().text, "one\ntwo\n");
+        d.remove_scene(a, reopened); // Saving a reopened tab cannot retire a different tab's autosave.
+        assert_eq!(d.read_scene(a, SceneDraftKind::Text, None).unwrap().text, "one\ntwo\n");
+        assert!(d.read_scene(b, SceneDraftKind::Text, None).is_none());
+        d.remove_scene(a, tab);
+        assert!(d.read_scene(a, SceneDraftKind::Text, None).is_none());
+        assert!(Drafts::at(None).read_scene(a, SceneDraftKind::Text, None).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -335,18 +355,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let d = Drafts::at(Some(dir.clone()));
         let a = Path::new("/g/a.luau");
-        d.write(a, "x");
-        assert_eq!(d.read(a).as_deref(), Some("x"));
+        let tab = SceneDraftKind::text_tab();
+        let write = |text| d.write_scene(a, tab, text, None, false).unwrap();
+        let read = || d.read_scene(a, SceneDraftKind::Text, None).map(|draft| draft.text);
+        write("x");
+        assert_eq!(read().as_deref(), Some("x"));
         // Someone removes the file behind the editor's back: an unchanged text does not write it again.
-        std::fs::remove_file(d.file(a).unwrap()).unwrap();
-        d.write(a, "x");
-        assert!(d.read(a).is_none());
-        d.write(a, "y");
-        assert_eq!(d.read(a).as_deref(), Some("y"));
+        std::fs::remove_file(d.scene_file(a, tab).unwrap()).unwrap();
+        write("x");
+        assert!(read().is_none());
+        write("y");
+        assert_eq!(read().as_deref(), Some("y"));
         // After a remove the same text is a new draft.
-        d.remove(a);
-        d.write(a, "y");
-        assert_eq!(d.read(a).as_deref(), Some("y"));
+        d.remove_scene(a, tab);
+        write("y");
+        assert_eq!(read().as_deref(), Some("y"));
         assert_eq!(d.writes(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

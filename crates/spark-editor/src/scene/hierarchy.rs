@@ -157,6 +157,8 @@ enum Action {
     Range(NodeId),
     ClearSelection,
     Focus(NodeId),
+    Reveal(NodeId),
+    Script(NodeId),
     SetOpen(NodeId, usize, bool),
     SetVisible(NodeId, bool),
     Create(NewNode, Option<NodeId>),
@@ -186,6 +188,8 @@ pub struct HierarchyPanel {
     expanded: HashSet<NodeId>,
     collapsed_roots: HashSet<NodeId>,
     filter: String,
+    /// The whole tree is one tab stop, not one per currently painted row.
+    tree_focus: Option<egui::Id>,
     renaming: Option<Rename>,
     /// A node to scroll to on the next frame (set by [`HierarchyPanel::reveal`]).
     scroll_to: Option<NodeId>,
@@ -231,17 +235,107 @@ impl HierarchyPanel {
         }
     }
 
+    pub fn owns_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.tree_focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
+    /// The scene document remains the sole source of both primary and multi-selection.
+    /// No commands can affect hidden rows while a filter is active.
+    fn navigate(&mut self, ui: &egui::Ui, doc: &SceneDocument, rows: &[Row], actions: &mut Vec<Action>) {
+        let pressed = ui.input_mut(|input| {
+            [
+                Key::ArrowDown,
+                Key::ArrowUp,
+                Key::Home,
+                Key::End,
+                Key::ArrowLeft,
+                Key::ArrowRight,
+                Key::Enter,
+                Key::Space,
+                Key::Delete,
+                Key::D,
+                Key::F2,
+            ]
+            .into_iter()
+            .find(|k| input.consume_key(if *k == Key::D { Modifiers::COMMAND } else { Modifiers::NONE }, *k))
+        });
+        let Some(key) = pressed else { return };
+        if rows.is_empty() {
+            return;
+        }
+        let current = doc.primary().and_then(|id| rows.iter().position(|row| &row.id == id));
+        let next = match key {
+            Key::Home => 0,
+            Key::End => rows.len() - 1,
+            Key::ArrowUp => current.map_or(rows.len() - 1, |i| i.saturating_sub(1)),
+            Key::ArrowDown => current.map_or(0, |i| (i + 1).min(rows.len() - 1)),
+            Key::Enter | Key::Space if current.is_none() => 0,
+            _ => {
+                let Some(i) = current else { return };
+                let row = &rows[i];
+                let id = row.id.clone();
+                match key {
+                    Key::ArrowRight if row.has_children && !row.open => actions.push(Action::SetOpen(id, row.depth, true)),
+                    Key::ArrowLeft if row.open => actions.push(Action::SetOpen(id, row.depth, false)),
+                    Key::ArrowRight if row.open && row.has_children => {
+                        if let Some(child) = rows.get(i + 1) {
+                            self.scroll_to = Some(child.id.clone());
+                            actions.push(Action::Select(child.id.clone()));
+                        }
+                    }
+                    Key::ArrowLeft if self.filter.trim().is_empty() => {
+                        if let Some(parent) = &row.parent {
+                            self.scroll_to = Some(parent.clone());
+                            actions.push(Action::Select(parent.clone()));
+                        }
+                    }
+                    Key::Enter => actions.push(Action::Focus(id)),
+                    Key::Space => actions.push(Action::Select(id)),
+                    Key::F2 => actions.push(Action::StartRename(id)),
+                    Key::Delete | Key::D
+                        if doc.selection().len() == 1 || doc.selection().iter().all(|s| rows.iter().any(|r| &r.id == s)) =>
+                    {
+                        actions.push(if key == Key::D { Action::Duplicate } else { Action::Delete })
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        };
+        self.scroll_to = Some(rows[next].id.clone());
+        actions.push(Action::Select(rows[next].id.clone()));
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, failed: &HashSet<NodeId>, events: &mut Vec<SceneEvent>) {
         let mut actions = Vec::new();
-        let panel_id = ui.id().with("hierarchy");
-        let panel_rect = ui.available_rect_before_wrap();
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let add = theme::icon_button(ui, theme::icon::PLUS, false, t("hierarchy.create"));
-            egui::Popup::menu(&add).show(|ui| create_items(ui, None, &mut actions));
-            theme::search_field(ui, &mut self.filter, t("hierarchy.search"), ui.available_width());
-        });
+        let panel_id = ui.id().with(("hierarchy", doc.path()));
+        let search = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let add = theme::icon_button(ui, theme::icon::PLUS, false, t("hierarchy.create"));
+                egui::Popup::menu(&add).show(|ui| create_items(ui, None, &mut actions));
+                let reveal = !self.filter.is_empty() && doc.primary().is_some() && ui.available_width() >= 112.0;
+                let response = theme::search_field(
+                    ui,
+                    &mut self.filter,
+                    t("hierarchy.search"),
+                    ui.available_width() - if reveal { 28.0 } else { 0.0 },
+                );
+                if reveal
+                    && theme::icon_button_sized(ui, theme::icon::LOCAL, false, t("hierarchy.restore_selection"), 24.0).clicked()
+                    && let Some(id) = doc.primary()
+                {
+                    actions.push(Action::Reveal(id.clone()));
+                }
+                response
+            })
+            .inner;
+        if search.changed()
+            && self.filter.is_empty()
+            && let Some(id) = doc.primary()
+        {
+            self.reveal(doc, id);
+        }
         ui.add_space(4.0);
 
         // A rename starts with the current name; the node may be gone by now (undo).
@@ -253,35 +347,36 @@ impl HierarchyPanel {
             }
         }
 
-        // Keys act on the panel under the pointer, and never while text is being typed (search, rename, inspector).
-        if self.renaming.is_none() && ui.rect_contains_pointer(panel_rect) && !ui.ctx().text_edit_focused() {
-            let (delete, duplicate, rename) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::Delete),
-                    i.consume_key(Modifiers::COMMAND, Key::D),
-                    i.consume_key(Modifiers::NONE, Key::F2),
-                )
-            });
-            if delete {
-                actions.push(Action::Delete);
-            }
-            if duplicate {
-                actions.push(Action::Duplicate);
-            }
-            if let (true, Some(id)) = (rename, doc.primary()) {
-                actions.push(Action::StartRename(id.clone()));
-            }
-        }
-
         let filtering = !self.filter.trim().is_empty();
         let rows = if filtering { filter_rows(doc, &self.filter) } else { build_rows(doc, |id, depth| self.is_open(id, depth)) };
 
         // The empty space of the panel: made before the rows, so the rows are on top of it.
         let list_rect = ui.available_rect_before_wrap();
         let background = ui.interact(list_rect, panel_id.with("background"), Sense::click());
+        self.tree_focus = Some(background.id);
+        let valid = ui.is_enabled() && self.renaming.is_none() && !egui::Popup::is_any_open(ui.ctx());
+        if valid && search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some(row) = rows.first() {
+                actions.push(Action::Select(row.id.clone()));
+                self.scroll_to = Some(row.id.clone());
+                background.request_focus();
+            }
+        } else if valid && background.has_focus() && !ui.ctx().text_edit_focused() {
+            self.navigate(ui, doc, &rows, &mut actions);
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    background.id,
+                    egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() },
+                )
+            });
+        }
+        let focused = background.has_focus();
+        if focused && doc.primary().is_none() {
+            theme::focus_ring(ui, list_rect);
+        }
 
         ui.spacing_mut().item_spacing.y = 0.0;
-        let mut area = egui::ScrollArea::vertical().id_salt(panel_id).auto_shrink([false, false]);
+        let mut area = egui::ScrollArea::vertical().id_salt((panel_id, filtering)).auto_shrink([false, false]);
         if let Some(i) = self.scroll_to.take().and_then(|id| rows.iter().position(|r| r.id == id)) {
             area = area.vertical_scroll_offset((i as f32 * ROW - (list_rect.height() - ROW) * 0.5).max(0.0));
         }
@@ -290,12 +385,19 @@ impl HierarchyPanel {
         // A drop that a row took must not also count as a drop on the empty space behind it.
         let mut row_took_drop = false;
         area.show_rows(ui, ROW, rows.len(), |ui, range| {
-            if rows.is_empty() && filtering {
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| ui.colored_label(theme::TEXT_DIM, t("hierarchy.no_results")));
+            if rows.is_empty() {
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    if filtering {
+                        ui.colored_label(theme::TEXT_DIM, t("hierarchy.no_results"));
+                    } else {
+                        let add = ui.button(format!("{}  {}", theme::icon::PLUS, t("hierarchy.create_here")));
+                        egui::Popup::menu(&add).show(|ui| create_items(ui, None, &mut actions));
+                    }
+                });
             }
             for row in &rows[range] {
-                let ctx = RowCtx { doc, failed, filtering, panel_id };
+                let ctx = RowCtx { doc, failed, filtering, panel_id, focused };
                 let editing = renaming.as_mut().filter(|r| r.id == row.id);
                 let out = draw_row(ui, &ctx, row, editing, &mut actions);
                 rename_done |= out.rename_done;
@@ -303,11 +405,18 @@ impl HierarchyPanel {
             }
         });
         self.renaming = if rename_done { None } else { renaming };
+        if (rename_done && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape)))
+            || actions
+                .iter()
+                .any(|a| matches!(a, Action::Select(_) | Action::Range(_) | Action::Toggle(_) | Action::SetOpen(..) | Action::Reveal(_)))
+        {
+            background.request_focus();
+        }
 
-        if background.clicked() {
+        if background.clicked() && background.interact_pointer_pos().is_some() {
             actions.push(Action::ClearSelection);
         }
-        background.context_menu(|ui| node_menu(ui, doc, None, &mut actions));
+        background.context_menu(|ui| node_menu(ui, doc, None, filtering, &mut actions));
         if !row_took_drop {
             if let Some(drag) = background.dnd_release_payload::<NodeDrag>() {
                 actions.push(Action::Move { ids: drag.0.clone(), parent: None, index: None });
@@ -336,6 +445,16 @@ impl HierarchyPanel {
             Action::Range(id) => doc.select_range(order, &id),
             Action::ClearSelection => doc.clear_selection(),
             Action::Focus(id) => events.push(SceneEvent::Focus(id)),
+            Action::Reveal(id) => {
+                self.filter.clear();
+                doc.select(id.clone());
+                self.reveal(doc, &id);
+            }
+            Action::Script(id) => {
+                if let Some(script) = script_path(doc, &id) {
+                    events.push(super::open_script(doc.root(), script));
+                }
+            }
             Action::SetOpen(id, depth, open) => self.set_open(id, depth, open),
             Action::SetVisible(id, visible) => doc.set_property(&[id], "visible", Value::Bool(visible), false)?,
             Action::Create(what, parent) => {
@@ -389,6 +508,11 @@ struct RowCtx<'a> {
     failed: &'a HashSet<NodeId>,
     filtering: bool,
     panel_id: egui::Id,
+    focused: bool,
+}
+
+fn script_path<'a>(doc: &'a SceneDocument, id: &NodeId) -> Option<&'a str> {
+    doc.world.scene[doc.object(id)?].script().map(|script| script.path.as_str())
 }
 
 #[derive(Default)]
@@ -401,18 +525,18 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     let mut out = RowOut::default();
     let doc = ctx.doc;
     let id = &row.id;
-    let width = ui.available_width().max(120.0);
+    let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(vec2(width, ROW));
     // The id comes from the node, not from the position in the list: a drag survives scrolling.
     let key: &str = id.as_ref();
-    let mut resp = ui.interact(rect, ctx.panel_id.with(key), Sense::click_and_drag());
+    let mut resp = ui.interact(rect, ctx.panel_id.with(("row", key)), Sense::CLICK | Sense::DRAG);
     let selected = doc.is_selected(id);
     let is_failed = ctx.failed.contains(id);
     if is_failed {
         resp = resp.on_hover_text(t("hierarchy.script_failed"));
     }
 
-    let painter = ui.painter().clone();
+    let painter = ui.painter().with_clip_rect(rect);
     if selected {
         painter.rect_filled(rect, 4.0, theme::SELECT);
         painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(2.0, ROW - 10.0)), 1.0, theme::ACCENT);
@@ -420,13 +544,14 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         painter.rect_filled(rect, 4.0, Color32::from_white_alpha(9));
     }
     // Faint guides show the depth of nested rows.
-    for d in 0..row.depth {
+    let indent = row.depth.min(((width - 136.0) / INDENT).max(0.0) as usize);
+    for d in 0..indent {
         let gx = rect.left() + 10.0 + d as f32 * INDENT;
         painter.vline(gx, rect.y_range(), Stroke::new(1.0, Color32::from_white_alpha(12)));
     }
 
     let y = rect.center().y;
-    let mut x = rect.left() + 6.0 + row.depth as f32 * INDENT;
+    let mut x = rect.left() + 6.0 + indent as f32 * INDENT;
     let arrow_rect = Rect::from_min_size(pos2(x - 3.0, rect.top()), vec2(INDENT + 3.0, ROW));
     if row.has_children {
         let caret = if row.open { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT };
@@ -440,8 +565,10 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     x += 22.0;
 
     let eye_rect = Rect::from_min_max(pos2(rect.right() - EYE, rect.top()), rect.right_bottom());
-    let name_rect =
-        Rect::from_min_max(pos2(x, rect.top()), pos2((eye_rect.left() - if is_failed { 16.0 } else { 0.0 }).max(x), rect.bottom()));
+    let script = script_path(doc, id).filter(|_| width >= 152.0 && editing.is_none());
+    let script_rect = eye_rect.translate(vec2(-EYE, 0.0));
+    let name_right = if script.is_some() { script_rect.left() } else { eye_rect.left() };
+    let name_rect = Rect::from_min_max(pos2(x, rect.top()), pos2((name_right - if is_failed { 16.0 } else { 0.0 }).max(x), rect.bottom()));
     let visible = doc.object(id).is_some_and(|o| doc.world.scene[o].visible);
 
     if let Some(rename) = editing {
@@ -470,11 +597,28 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(13.5), color);
         job.sections[0].format.italics = member;
         let galley = painter.layout_job(job);
+        resp = resp.on_hover_ui(|ui| {
+            let pointer = ui.input(|i| i.pointer.hover_pos());
+            if pointer.is_some_and(|p| eye_rect.contains(p)) {
+                ui.label(t("hierarchy.visibility"));
+            } else if let Some(path) = script.filter(|_| pointer.is_some_and(|p| script_rect.contains(p))) {
+                ui.label(t("hierarchy.script"));
+                ui.monospace(path);
+            } else {
+                ui.strong(galley.text());
+                if let Some(parent) = &row.parent {
+                    ui.label(format!("{} / {}", doc.name(parent), key));
+                } else {
+                    ui.monospace(key);
+                }
+                ui.weak(t("hierarchy.keys"));
+            }
+        });
         let pos = pos2(name_rect.left(), y - galley.size().y * 0.5);
         painter.with_clip_rect(name_rect).galley(pos, galley, color);
     }
     if is_failed {
-        painter.text(pos2(eye_rect.left() - 2.0, y), Align2::RIGHT_CENTER, theme::icon::WARN, FontId::proportional(13.0), theme::ERROR);
+        painter.text(pos2(name_right - 2.0, y), Align2::RIGHT_CENTER, theme::icon::WARN, FontId::proportional(13.0), theme::ERROR);
     }
     // The eye shows only where it matters: on hidden nodes, and on the row under the pointer.
     if !visible || resp.hovered() {
@@ -484,11 +628,28 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         painter.text(eye_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
     }
 
+    if script.is_some() {
+        let hot = resp.hovered() && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| script_rect.contains(p)));
+        painter.text(
+            script_rect.center(),
+            Align2::CENTER_CENTER,
+            theme::icon::SCRIPT,
+            FontId::proportional(14.0),
+            if hot { theme::TEXT } else { theme::OK },
+        );
+    }
+    if ctx.focused && doc.primary() == Some(id) {
+        theme::focus_ring(ui, rect);
+    }
     let pointer = resp.interact_pointer_pos();
     let on_arrow = row.has_children && pointer.is_some_and(|p| arrow_rect.contains(p));
     let on_eye = pointer.is_some_and(|p| eye_rect.contains(p));
+    let on_script = script.is_some() && pointer.is_some_and(|p| script_rect.contains(p));
     if resp.clicked() {
-        if on_arrow {
+        if on_script {
+            actions.push(Action::Select(id.clone()));
+            actions.push(Action::Script(id.clone()));
+        } else if on_arrow {
             actions.push(Action::SetOpen(id.clone(), row.depth, !row.open));
         } else if on_eye {
             actions.push(Action::SetVisible(id.clone(), !visible));
@@ -503,14 +664,14 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             });
         }
     }
-    if resp.double_clicked() && !on_arrow && !on_eye {
+    if resp.double_clicked() && !on_arrow && !on_eye && !on_script {
         actions.push(Action::Focus(id.clone()));
     }
     // The menu acts on the selection: a right click on a row outside it selects that row first.
     if resp.secondary_clicked() && !selected {
         actions.push(Action::Select(id.clone()));
     }
-    resp.context_menu(|ui| node_menu(ui, doc, Some(id), actions));
+    resp.context_menu(|ui| node_menu(ui, doc, Some(id), ctx.filtering, actions));
 
     if resp.drag_started() {
         let ids = if selected { doc.selected_roots() } else { vec![id.clone()] };
@@ -569,8 +730,20 @@ fn create_items(ui: &mut egui::Ui, parent: Option<&NodeId>, actions: &mut Vec<Ac
 
 /// The context menu of a row (`target`) or of the empty space (`None`). Everything but "create" acts on the
 /// selection, which a right click on a row has already moved to that row.
-fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, actions: &mut Vec<Action>) {
+fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, filtering: bool, actions: &mut Vec<Action>) {
     use theme::icon;
+    if let Some(id) = target {
+        if filtering && ui.button(format!("{}  {}", icon::LOCAL, t("hierarchy.reveal_match"))).clicked() {
+            actions.push(Action::Reveal(id.clone()));
+        }
+        if ui.button(format!("{}  {}", icon::CAMERA, t("hierarchy.frame"))).clicked() {
+            actions.push(Action::Focus(id.clone()));
+        }
+        if script_path(doc, id).is_some() && ui.button(format!("{}  {}", icon::SCRIPT, t("hierarchy.script"))).clicked() {
+            actions.push(Action::Script(id.clone()));
+        }
+        ui.separator();
+    }
     ui.menu_button(format!("{}  {}", icon::PLUS, t("hierarchy.create")), |ui| create_items(ui, target, actions));
     ui.separator();
     let any = target.is_some() || !doc.selection().is_empty();
@@ -623,6 +796,60 @@ mod tests {
 
     fn root_names(doc: &SceneDocument) -> String {
         doc.roots().iter().map(|r| doc.name(r)).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn tree_keys_follow_the_clicked_row_not_a_hover_or_a_hidden_selection() {
+        use egui::{Event, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, 1.5);
+        let mut doc = doc();
+        let [group, cube, sphere, _, _] = sample(&mut doc);
+        doc.select(group.clone());
+        let mut panel = HierarchyPanel::default();
+        let mut events = Vec::new();
+        let mut draw = |panel: &mut HierarchyPanel, doc: &mut SceneDocument, input| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(235.0, 352.0))),
+                events: input,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| panel.ui(ui, doc, &HashSet::new(), &mut events));
+            out.textures_delta.clear();
+            out
+        };
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let _ = draw(&mut panel, &mut doc, vec![]);
+        let frame = draw(&mut panel, &mut doc, vec![]);
+        let pos = frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Cube" => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .expect("visible Cube row");
+        let _ = draw(&mut panel, &mut doc, vec![Event::PointerMoved(pos), key(Key::Delete)]);
+        assert_eq!(doc.node_count(), 5, "hover must not redirect Delete");
+        for pressed in [true, false] {
+            let _ = draw(
+                &mut panel,
+                &mut doc,
+                vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }],
+            );
+        }
+        assert_eq!(doc.primary(), Some(&cube));
+        assert!(panel.owns_keyboard(&ctx));
+        let _ = draw(&mut panel, &mut doc, vec![]);
+        let _ = draw(&mut panel, &mut doc, vec![key(Key::ArrowRight)]);
+        let _ = draw(&mut panel, &mut doc, vec![key(Key::ArrowRight)]);
+        assert_eq!(doc.primary(), Some(&sphere));
+        let _ = draw(&mut panel, &mut doc, vec![key(Key::Enter)]);
+        panel.filter = "light".into();
+        let _ = draw(&mut panel, &mut doc, vec![key(Key::Delete)]);
+        assert_eq!(doc.primary(), Some(&sphere));
+        assert_eq!(doc.node_count(), 5);
+        assert!(events.contains(&SceneEvent::Focus(sphere)));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! the error reaches the chat.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -196,11 +197,20 @@ pub fn retryable(status: u16, text: &str) -> bool {
 pub type Attempt = Result<(u16, String), String>;
 
 /// Runs `send` until it succeeds or the tries are used up, pausing `pause(n)` before try n+1.
-pub fn with_retries(tries: usize, mut send: impl FnMut() -> Attempt, mut pause: impl FnMut(usize)) -> Result<Value, String> {
+pub fn with_retries(
+    tries: usize,
+    stop: &AtomicBool,
+    mut send: impl FnMut() -> Attempt,
+    mut pause: impl FnMut(usize),
+) -> Result<Value, String> {
     let mut last = String::new();
     for attempt in 0..tries {
         if attempt > 0 {
             pause(attempt);
+        }
+        // A retry is a new HTTP request, even though it belongs to the same turn.
+        if stop.load(Ordering::Relaxed) {
+            return Err(crate::i18n::t("ai.stopped").into());
         }
         match send() {
             Ok((status, text)) if status < 400 => {
@@ -256,7 +266,7 @@ impl OpenAiHttp {
 }
 
 impl Transport for OpenAiHttp {
-    fn send(&mut self, body: &Value) -> Result<Value, String> {
+    fn send(&mut self, body: &Value, stop: &AtomicBool) -> Result<Value, String> {
         let payload = request(body, &self.model).to_string();
         let url = format!("{}/chat/completions", self.base);
         let send = || -> Attempt {
@@ -272,7 +282,15 @@ impl Transport for OpenAiHttp {
             let text = response.into_body().with_config().limit(64 << 20).read_to_string().map_err(|e| e.to_string())?;
             Ok((status, text))
         };
-        with_retries(3, send, |n| std::thread::sleep(Duration::from_secs(2 * n as u64)))
+        with_retries(3, stop, send, |n| {
+            // Same two/four second backoff, but Stop needn't wait for the full pause.
+            for _ in 0..20 * n {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
     }
 }
 
@@ -340,7 +358,8 @@ mod tests {
         let ok = r#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#;
         let mut answers = vec![Ok((503, "Service temporarily unavailable".to_string())), Ok((200, ok.to_string()))].into_iter();
         let mut pauses = Vec::new();
-        let r = with_retries(3, || answers.next().unwrap(), |n| pauses.push(n)).unwrap();
+        let stop = AtomicBool::new(false);
+        let r = with_retries(3, &stop, || answers.next().unwrap(), |n| pauses.push(n)).unwrap();
         assert_eq!(r["content"][0]["text"], "done");
         assert_eq!(pauses, [1], "one pause before the second try");
 
@@ -348,6 +367,7 @@ mod tests {
         let busy = r#"{"error":{"message":"No available workers"}}"#;
         let err = with_retries(
             3,
+            &stop,
             || {
                 tries += 1;
                 Ok((200, busy.to_string()))
@@ -361,6 +381,7 @@ mod tests {
         let mut tries = 0;
         let err = with_retries(
             3,
+            &stop,
             || {
                 tries += 1;
                 Ok((401, r#"{"error":{"message":"bad key"}}"#.to_string()))
@@ -369,6 +390,23 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!((tries, err.as_str()), (1, "HTTP 401: bad key"), "a wrong key is not retried");
+    }
+
+    #[test]
+    fn stop_during_backoff_prevents_the_next_request() {
+        let stop = AtomicBool::new(false);
+        let mut calls = 0;
+        let result = with_retries(
+            3,
+            &stop,
+            || {
+                calls += 1;
+                Ok((503, "busy".into()))
+            },
+            |_| stop.store(true, Ordering::Relaxed),
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
     }
 
     #[test]

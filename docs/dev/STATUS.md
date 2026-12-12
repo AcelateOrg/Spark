@@ -22,6 +22,15 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   colliders. The visual editor handles finite
   orthogonal maps with multiple embedded or linked `.tsj` tilesets and plain JSON tile arrays. Locked layers remain read-only in the visual
   editor. Unsupported maps open in the text editor.
+- **Editor workflow.** Scene, Game and Code share the project, not three separate copies of the game.
+  Selection and the focused document determine which object, file or import profile receives an edit.
+  Inspecting a running object is read-only. Ctrl+F7 starts a paused session on its first frame;
+  F7 advances it by a fixed tick. The Project browser keeps its view when the dock shrinks.
+  Desktop file drops open a review step and do not overwrite existing assets. The Inspector supports
+  property-path search, multi-object component insertion and opening the assigned script.
+  The Assistant accepts a draft reference from a selected object, a diagnostic or a script line.
+  Drafting the question does not contact a provider. Interactive scene edits and file writes require
+  review. See the [editor controls and save rules](../../crates/spark-editor/README.md).
 - **Streamed worlds.** A level can be a folder of `world/cell_X_Z.scene` cells: `world.stream` loads the cells around
   the camera on a background thread (parse, prefab expansion, texture and model decode), instantiates at most `budget`
   cells per frame and unloads beyond radius + 1, with `cell_loaded` / `cell_unloaded` events. `spark world split`
@@ -92,7 +101,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   excludes the editor UI and probe captures. Cascaded sun shadows,
   PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
   previous frame (`graphics.ssr`, `graphics.ssgi`), contact shadows, height fog, an atmosphere sky that follows the sun, volumetric sun
-  shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits) and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
+  shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits, local light complexity)
+  and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
   (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
   reordering or disabling a **post** pass is a data change (`Renderer::set_pass_enabled` reaches post effects; a new 3D
   pass still needs a `PassKind` variant and an executor arm in `scene.rs`). With `SPARK_PASS_TIMINGS=1` a debug build
@@ -171,6 +181,16 @@ D3D12 suite. A smoothly moving `always` probe published 39 captures with none st
 the teleport control rejected 239. A standalone player and the loose project matched after streaming,
 saving and restoring two primitives with two LODs each. The editor's Russian GPU profile, asset previews
 and mixed-atlas platformer were inspected at 1366×768 and 1.5× editor scale, not a change to OS DPI.
+
+On a Windows development build based on `ff5f835` (CLI SHA-256
+`e30bdf6f0d05ed48db04d8d26b539195b9668832ba732a807744e695685ce8f3`, no embedded revision), saving
+`main.luau` after validation aborted native, loose and web builds with `SPK-1607`. The two previously
+built players stayed byte-identical. This tests the web refusal, not a browser build. CLI and MCP
+reported the same v1 import schema. The eight texture role/codec combinations, 1 MiB boundary,
+selective reimport and rejection of an incompatible profile left unrelated caches and the last
+valid player intact. The `scene` template scenario observed its crate rotate; its standalone EXE
+ran 90 headless frames after extraction into a separate directory without the project. Luau and
+`spark screenshot --debug-view light_complexity` produced identical pixels for all six light-count bands.
 
 Earlier headless release runs on `bbea311` (GTX 1660 SUPER, Vulkan, NVIDIA 617.42) measured p95/p99
 after a 10% warm-up. The outdoor rig route at 1920×1080 took 8.350/8.823 ms over 1,383 frames. At 960×540

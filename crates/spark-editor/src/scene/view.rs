@@ -130,6 +130,7 @@ pub struct SceneView {
     tool: Tool,
     space: Space,
     snap: bool,
+    surface_drop: bool,
     grid: bool,
     colliders: Option<ColliderOverlay>,
     move_step: f32,
@@ -162,6 +163,7 @@ impl SceneView {
             tool: Tool::Move,
             space: Space::World,
             snap: false,
+            surface_drop: false,
             grid: true,
             colliders: None,
             move_step: 0.5,
@@ -293,14 +295,27 @@ impl SceneView {
         self.fly(ui, &response);
         self.keys(ui, &response, doc, events);
         self.mouse(ui, &response, rect, doc, events);
-        if let Some(path) = response.dnd_release_payload::<AssetDrag>() {
-            self.drop_asset(&path.0, rect, &response, doc, events);
-        }
+        let drop_hint = response.dnd_hover_payload::<AssetDrag>().and_then(|path| self.drop_asset(&path.0, &response, doc, events));
         self.render(doc);
         if let Some(target) = &self.target {
             ui.painter().image(target.id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.overlay(ui, rect, doc);
+        if let Some((pos, label, valid)) = drop_hint {
+            let paint = ui.painter_at(rect);
+            let color = if valid { theme::OK } else { theme::WARN };
+            paint.circle_stroke(pos, 7.0, Stroke::new(2.0, color));
+            if !valid {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            }
+            if rect.width() > 160.0 && rect.height() > 95.0 {
+                let text = paint.layout(label.to_owned(), FontId::proportional(12.0), color, rect.width() - 24.0);
+                let center = rect.center_bottom() - egui::vec2(0.0, text.size().y * 0.5 + 13.0);
+                let area = Rect::from_center_size(center, text.size());
+                paint.rect_filled(area.expand(5.0), theme::RADIUS, theme::PANEL);
+                paint.galley(area.min, text, color);
+            }
+        }
         self.orientation_gizmo(ui, rect);
         self.toolbars(ui, rect, doc, events);
     }
@@ -398,41 +413,149 @@ impl SceneView {
             }
         });
 
-        let bar = Rect::from_min_max(egui::pos2(rect.left() + 60.0, rect.top() + 10.0), egui::pos2(rect.right() - 10.0, rect.top() + 44.0));
+        let bar = rect.shrink(10.0);
+        if bar.width() < 90.0 || bar.height() < 34.0 {
+            return;
+        }
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)));
         theme::overlay_frame().show(&mut right, |ui| {
-            // The bar is laid out from the right edge: the controls are added right to left.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                theme::icon_button(ui, icon::KEYBOARD, false, t("sceneview.help"));
-                theme::divider(ui);
-                let colliders = self.colliders.is_some();
-                if theme::icon_button(ui, icon::COLLIDERS, colliders, t("sceneview.colliders_hint")).clicked() {
-                    self.colliders = (!colliders).then(ColliderOverlay::default);
-                }
-                if theme::icon_button(ui, icon::GRID, self.grid, t("sceneview.grid")).clicked() {
-                    self.grid = !self.grid;
-                }
-                // Always-visible compact numeric Angle & Grid snap controls (s&box style).
-                let field = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>, suffix: &str| {
-                    ui.add_sized([48.0, 20.0], egui::DragValue::new(value).speed(speed).range(range).suffix(suffix));
+                // Always keep both sets of controls available. On a narrow dock they share a single flyout.
+                let compact = bar.width() < 460.0;
+                let view = if bar.width() >= 160.0 {
+                    theme::tool_button(
+                        ui,
+                        icon::EYE,
+                        &format!("{} {}", t("menu.view"), icon::CARET_DOWN),
+                        theme::TEXT_DIM,
+                        t("view_tools.view"),
+                    )
+                } else {
+                    theme::icon_button(ui, icon::EYE, false, t("view_tools.view"))
                 };
-                if self.snap {
-                    field(ui, &mut self.scale_step, 0.01, 0.01..=10.0, "×");
-                }
-                field(ui, &mut self.rotate_step_deg, 0.5, 1.0..=180.0, "°");
-                field(ui, &mut self.move_step, 0.05, 0.01..=100.0, "m");
-                if theme::icon_button(ui, icon::SNAP, self.snap, t("sceneview.snap_hint")).clicked() {
-                    self.snap = !self.snap;
-                }
-                theme::divider(ui);
-                let (glyph, label) =
-                    if self.space == Space::World { (icon::WORLD, t("sceneview.world")) } else { (icon::LOCAL, t("sceneview.local")) };
-                if theme::tool_button(ui, glyph, label, theme::TEXT_DIM, t("sceneview.space_hint")).clicked() {
-                    self.space = if self.space == Space::World { Space::Local } else { Space::World };
+                egui::Popup::from_toggle_button_response(&view)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .width(260.0)
+                    .show(|ui| {
+                        ui.set_width(260.0);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        if compact {
+                            self.axes_controls(ui);
+                            ui.separator();
+                            self.snap_controls(ui);
+                            ui.separator();
+                        }
+                        ui.checkbox(&mut self.grid, t("sceneview.grid"));
+                        let mut colliders = self.colliders.is_some();
+                        if ui.checkbox(&mut colliders, t("sceneview.colliders")).on_hover_text(t("sceneview.colliders_hint")).changed() {
+                            self.colliders = colliders.then(ColliderOverlay::default);
+                        }
+                        ui.collapsing(format!("{}  {}", icon::KEYBOARD, t("view_tools.keys")), |ui| {
+                            ui.add(egui::Label::new(t("sceneview.help")).wrap());
+                        });
+                    });
+                if !compact {
+                    theme::divider(ui);
+                    let step = self.step_label();
+                    let snap = theme::tool_button(
+                        ui,
+                        icon::SNAP,
+                        &format!("{}: {step} {}", t("view_tools.snap"), icon::CARET_DOWN),
+                        if self.snap { theme::ACCENT } else { theme::TEXT_DIM },
+                        t("sceneview.snap_hint"),
+                    );
+                    egui::Popup::from_toggle_button_response(&snap)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .width(254.0)
+                        .show(|ui| {
+                            ui.set_width(254.0);
+                            self.snap_controls(ui);
+                        });
+                    theme::divider(ui);
+                    let (glyph, name) = match self.effective_space() {
+                        Space::World => (icon::WORLD, t("sceneview.world")),
+                        Space::Local => (icon::LOCAL, t("sceneview.local")),
+                    };
+                    let axes = theme::tool_button(
+                        ui,
+                        glyph,
+                        &format!("{}: {name} {}", t("view_tools.axes"), icon::CARET_DOWN),
+                        theme::TEXT_DIM,
+                        if self.tool == Tool::Scale { t("view_tools.own") } else { t("sceneview.space_hint") },
+                    );
+                    egui::Popup::from_toggle_button_response(&axes)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .width(242.0)
+                        .show(|ui| {
+                            ui.set_width(242.0);
+                            self.axes_controls(ui);
+                        });
                 }
             });
         });
+    }
+
+    /// The scale handles follow the selected object's axes; scaling must not change the move/rotate preference.
+    fn effective_space(&self) -> Space {
+        if self.tool == Tool::Scale { Space::Local } else { self.space }
+    }
+
+    fn axes_controls(&mut self, ui: &mut egui::Ui) {
+        ui.strong(t("view_tools.axes"));
+        if self.tool == Tool::Scale {
+            ui.add(egui::Label::new(t("view_tools.own")).wrap());
+        } else {
+            ui.radio_value(&mut self.space, Space::World, t("view_tools.world"));
+            ui.radio_value(&mut self.space, Space::Local, t("view_tools.local"));
+        }
+    }
+
+    fn step_label(&self) -> String {
+        if !self.snap {
+            return t("view_tools.off").into();
+        }
+        match self.tool {
+            Tool::Select => t("view_tools.on").into(),
+            Tool::Move => format!("{:.2} {}", self.move_step, t("view_tools.metres")),
+            Tool::Rotate => format!("{:.1}°", self.rotate_step_deg),
+            Tool::Scale => format!("{:.0}%", self.scale_step * 100.0),
+        }
+    }
+
+    fn snap_controls(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.checkbox(&mut self.snap, t("view_tools.enable"));
+        ui.checkbox(&mut self.surface_drop, t("view_tools.surface")).on_hover_text(t("view_tools.surface_hint"));
+        ui.separator();
+        let mut percent = self.scale_step * 100.0;
+        egui::Grid::new("snap-steps").spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
+            ui.label(t("sceneview.move"));
+            ui.add_sized(
+                [92.0, 23.0],
+                egui::DragValue::new(&mut self.move_step)
+                    .speed(0.05)
+                    .range(0.01..=100.0)
+                    .max_decimals(2)
+                    .suffix(format!(" {}", t("view_tools.metres"))),
+            );
+            ui.end_row();
+            ui.label(t("sceneview.rotate"));
+            ui.add_sized(
+                [92.0, 23.0],
+                egui::DragValue::new(&mut self.rotate_step_deg).speed(0.5).range(1.0..=180.0).max_decimals(1).suffix("°"),
+            );
+            ui.end_row();
+            ui.label(t("sceneview.scale"));
+            if ui
+                .add_sized([92.0, 23.0], egui::DragValue::new(&mut percent).speed(1.0).range(1.0..=1000.0).max_decimals(0).suffix("%"))
+                .changed()
+            {
+                self.scale_step = percent / 100.0;
+            }
+            ui.end_row();
+        });
+        ui.add(egui::Label::new(RichText::new(t("view_tools.ctrl")).small().color(theme::TEXT_DIM)).wrap());
     }
 
     fn fly(&mut self, ui: &egui::Ui, response: &egui::Response) {
@@ -441,7 +564,8 @@ impl SceneView {
             let keys = Vec3::new(k(egui::Key::D) - k(egui::Key::A), k(egui::Key::E) - k(egui::Key::Q), k(egui::Key::W) - k(egui::Key::S));
             (i.pointer.secondary_down(), i.pointer.delta(), i.smooth_scroll_delta.y, keys, i.modifiers.shift, i.stable_dt.min(0.1))
         });
-        let hovered = response.hovered() || response.contains_pointer();
+        // An open view menu owns the wheel and right button, not the camera behind it.
+        let hovered = !egui::Popup::is_any_open(ui.ctx()) && (response.hovered() || response.contains_pointer());
         if rmb && (hovered || self.looking) {
             self.looking = true;
             self.cam.yaw -= delta.x * 0.005;
@@ -468,7 +592,7 @@ impl SceneView {
     }
 
     fn keys(&mut self, ui: &egui::Ui, response: &egui::Response, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        if self.looking || !response.hovered() || ui.ctx().egui_wants_keyboard_input() {
+        if self.looking || !response.hovered() || ui.ctx().egui_wants_keyboard_input() || egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
         let pressed = |k| ui.input(|i| i.key_pressed(k) && !i.modifiers.command);
@@ -510,9 +634,7 @@ impl SceneView {
         }
         let oid = doc.object(doc.primary()?)?;
         let (_, rotation, origin) = doc.world.scene.world_matrix(oid).to_scale_rotation_translation();
-        // Scaling works along the node's own axes.
-        let space = if self.tool == Tool::Scale { Space::Local } else { self.space };
-        Some(Gizmo::new(origin, rotation, space, cam, screen.y))
+        Some(Gizmo::new(origin, rotation, self.effective_space(), cam, screen.y))
     }
 
     fn mouse(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
@@ -608,23 +730,55 @@ impl SceneView {
         doc.id_of(hit.object)
     }
 
-    fn drop_asset(&mut self, path: &Path, rect: Rect, response: &egui::Response, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+    fn drop_asset(
+        &self,
+        path: &Path,
+        response: &egui::Response,
+        doc: &mut SceneDocument,
+        events: &mut Vec<SceneEvent>,
+    ) -> Option<(Pos2, &'static str, bool)> {
+        let released = response.dnd_release_payload::<AssetDrag>().is_some();
         let Some(game) = super::hierarchy::prefab_game_path(doc.root(), path) else {
-            events.push(SceneEvent::Info(t("sceneview.drop_prefab_only").into()));
-            return;
+            if released {
+                events.push(SceneEvent::Info(t("sceneview.drop_prefab_only").into()));
+            }
+            return None;
         };
-        let cam = self.camera(doc);
-        let screen = Vec2::new(rect.width(), rect.height());
-        let at = response
-            .hover_pos()
-            .and_then(|p| {
-                let (o, d) = cam.screen_to_ray(Vec2::new(p.x - rect.min.x, p.y - rect.min.y), screen);
-                super::gizmo::plane_hit(Vec3::ZERO, Vec3::Y, o, d)
-            })
-            .unwrap_or_else(|| self.spawn_point());
-        if let Err(e) = doc.instantiate_prefab(&game, None, at) {
-            events.push(SceneEvent::Error(e));
+        // A drag started in Project never hovers Scene in egui's sense. The DnD
+        // response already checked contains_pointer; map the pointer to this dock.
+        let (pointer, shift) = response.ctx.input(|i| (i.pointer.latest_pos(), i.modifiers.shift));
+        let mut p = pointer?;
+        if let Some(transform) = response.ctx.layer_transform_from_global(response.layer_id) {
+            p = transform * p;
         }
+        let rect = response.rect;
+        let cam = self.camera(doc);
+        let (o, d) = cam.screen_to_ray(Vec2::new(p.x - rect.min.x, p.y - rect.min.y), Vec2::new(rect.width(), rect.height()));
+        let surface = self.surface_drop != shift;
+        let at = if surface {
+            surface_point(doc, o, d, cam.far)
+        } else {
+            Some(super::gizmo::plane_hit(Vec3::ZERO, Vec3::Y, o, d).unwrap_or_else(|| self.spawn_point()))
+        };
+        if released {
+            match at {
+                Some(at) => {
+                    if let Err(e) = place_prefab(doc, &game, at) {
+                        events.push(SceneEvent::Error(e));
+                    }
+                }
+                None => events.push(SceneEvent::Info(t("view_tools.no_surface").to_owned())),
+            }
+            return None;
+        }
+        let hint = if at.is_none() {
+            t("view_tools.no_surface")
+        } else if surface {
+            t("view_tools.surface_target")
+        } else {
+            t("view_tools.ground_target")
+        };
+        Some((p, hint, at.is_some()))
     }
 
     // ------------------------------------------------------------------ overlay
@@ -797,6 +951,31 @@ fn drag_command(tool: Tool, delta: Delta, pivot: Vec3, nodes: &[(NodeId, NodeSta
     Command::Batch(cmds)
 }
 
+/// Match object picking: snap to actual triangles of the frontmost visible mesh, not a collider or its AABB.
+fn surface_point(doc: &SceneDocument, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
+    doc.world.pick(origin, ray, far, None).map(|h| h.point).filter(|p| p.is_finite())
+}
+
+/// SceneDocument takes positions in the parent's space. A nested instance must hit the
+/// same displayed point even if the open prefab's own root is rotated, scaled or offset.
+pub(crate) fn place_prefab(doc: &mut SceneDocument, prefab: &str, position: Vec3) -> Result<NodeId, String> {
+    let local = if doc.kind() == engine::doc::FileKind::Prefab
+        && let Some(root) = doc.roots().first().and_then(|id| doc.object(id))
+    {
+        let parent = doc.world.scene.world_matrix(root);
+        if !parent.is_finite() || parent.determinant().abs() < 1e-12 {
+            return Err(t("view_tools.singular").to_owned());
+        }
+        parent.inverse().transform_point3(position)
+    } else {
+        position
+    };
+    if !local.is_finite() {
+        return Err(t("view_tools.singular").to_owned());
+    }
+    doc.instantiate_prefab(prefab, None, local)
+}
+
 /// Where new nodes go: the ground point the camera looks at, 3 to 30 m away (straight ahead at 8 m when the camera
 /// looks up or along the ground).
 pub fn spawn_point(pos: Vec3, forward: Vec3) -> Vec3 {
@@ -853,6 +1032,61 @@ const BOX_EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn twenty_prefab_pivots_follow_a_sloped_mesh_and_survive_save() {
+        use super::super::document::NewNode;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("spark-surface-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join("post.prefab"),
+            r#"[prefab]
+format_version = 2
+
+[[node]]
+id = "root"
+name = "Post"
+
+[[node]]
+id = "lamp"
+parent = "root"
+name = "Lamp"
+
+[node.mesh]
+primitive = "box"
+size = [0.1, 0.2, 0.1]
+"#,
+        )
+        .unwrap();
+        let scene = root.join("level.scene");
+        let mut doc = SceneDocument::new_scene(&root, &scene);
+        let ramp = doc.create(&NewNode::plane(), None, Vec3::new(0.0, 2.0, 0.0)).unwrap();
+        let angle = 0.18_f32;
+        doc.set_property(std::slice::from_ref(&ramp), "transform.rotation", euler_degrees(Quat::from_rotation_z(angle)), false).unwrap();
+        assert!(surface_point(&doc, Vec3::new(20., 12., 0.), -Vec3::Y, 100.).is_none());
+        let mut placed = Vec::new();
+        for i in 0..20 {
+            let x = (i % 5) as f32 * 1.5 - 3.;
+            let z = (i / 5) as f32 * 1.5 - 2.25;
+            let hit = surface_point(&doc, Vec3::new(x, 12., z), -Vec3::Y, 100.).unwrap();
+            assert!((hit.y - 2. - x * angle.tan()).abs() < 1e-4);
+            let id = place_prefab(&mut doc, "post.prefab", hit).unwrap();
+            placed.push((id, hit));
+        }
+        doc.undo().unwrap();
+        assert!(doc.object(&placed[19].0).is_none());
+        doc.redo().unwrap();
+        doc.set_property(std::slice::from_ref(&placed[7].0), "transform.scale", Value::Vec3([1.25; 3]), false).unwrap();
+        doc.save().unwrap();
+        let restored = SceneDocument::open(&root, &scene).unwrap();
+        for (i, (id, hit)) in placed.iter().enumerate() {
+            let oid = restored.object(id).unwrap();
+            assert!(restored.world.scene.world_position(oid).distance(*hit) < 0.001);
+            assert_eq!(restored.world.scene[oid].transform.scale, Vec3::splat(if i == 7 { 1.25 } else { 1.0 }));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn collider_overlay_follows_part_edits_undo_and_in_place_mesh_reload() {

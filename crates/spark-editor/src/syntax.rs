@@ -33,8 +33,7 @@ impl Lang {
         }
     }
 
-    /// Line comment prefix (for the upcoming Ctrl+/ toggle).
-    #[allow(dead_code)]
+    /// Line comment prefix used by the document-local comment command.
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
             Self::Luau => Some("--"),

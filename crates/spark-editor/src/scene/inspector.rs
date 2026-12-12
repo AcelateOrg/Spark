@@ -26,6 +26,9 @@ use super::document::SceneDocument;
 use crate::i18n::{t, tf};
 use crate::theme;
 
+mod material;
+mod picker;
+
 /// Width of the label column: a share of the panel, within limits.
 fn label_width(ui: &egui::Ui) -> f32 {
     (ui.available_width() * 0.38).clamp(78.0, 150.0)
@@ -293,7 +296,7 @@ struct Cx<'a> {
     /// A color button changed a value: the step ends when the mouse button is released (the picker popup gives no
     /// "drag stopped" of its own).
     color_dirty: &'a mut bool,
-    /// Numbers that differ between the selected nodes: the path, or `path#axis`. Shown as a dash.
+    /// Mixed values across the selection: the property path or a specific vector axis.
     mixed: HashSet<String>,
 }
 
@@ -311,8 +314,8 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// Adds the paths of the numbers that differ between two values of the same type (`path`, `path#axis`).
-fn mixed_numbers(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
+/// Adds the paths of the properties that differ between two values of the same type (`path`, `path#axis`).
+fn mixed_values(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
     let axes = |x: &[f32], y: &[f32], out: &mut HashSet<String>| {
         for i in 0..x.len().min(y.len()) {
             // What the inspector shows has 4 decimals; a rotation read back as angles carries float noise.
@@ -328,17 +331,29 @@ fn mixed_numbers(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
         (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) if as_f64(a) != as_f64(b) => {
             out.insert(path.to_string());
         }
+        (Value::Bool(x), Value::Bool(y)) if x != y => {
+            out.insert(path.to_owned());
+        }
+        (Value::Color(x), Value::Color(y)) if x != y => {
+            out.insert(path.to_owned());
+        }
+        (Value::Str(x), Value::Str(y)) if x != y => {
+            out.insert(path.to_owned());
+        }
+        (Value::Enum { variant, .. }, Value::Enum { variant: other, .. }) if variant != other => {
+            out.insert(path.to_owned());
+        }
         (Value::Map(x), Value::Map(_)) => {
             for (k, v) in x {
                 if let Some(w) = b.field(k) {
-                    mixed_numbers(&join_path(path, k), v, w, out);
+                    mixed_values(&join_path(path, k), v, w, out);
                 }
             }
         }
         (Value::Enum { variant, fields }, Value::Enum { variant: other, .. }) if variant == other => {
             for (k, v) in fields {
                 if let Some(w) = b.field(k) {
-                    mixed_numbers(&join_path(path, k), v, w, out);
+                    mixed_values(&join_path(path, k), v, w, out);
                 }
             }
         }
@@ -381,7 +396,8 @@ fn text_field(ui: &mut egui::Ui, buffer: &mut TextBuffer, key: &str, current: &s
     } else if buffer.as_ref().is_some_and(|(k, _)| k == key) {
         *buffer = None;
     }
-    (response.lost_focus() && text != current).then_some(text)
+    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    (response.lost_focus() && !cancelled && text != current).then_some(text)
 }
 
 /// A drag value in shown units. Returns the new stored value and whether the change is part of a drag / typing.
@@ -457,7 +473,7 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                             // Center the visible ink, not the font box: at fractional zoom the
                             // glyphs can have different ascenders after pixel snapping.
                             let ink = ui.painter().layout_no_wrap(
-                                AXIS_LABELS[i].to_owned(),
+                                if path == "material.tiling" && i < 2 { ["U", "V"][i].to_owned() } else { AXIS_LABELS[i].to_owned() },
                                 egui::FontId::proportional(10.5),
                                 egui::Color32::WHITE,
                             );
@@ -489,19 +505,37 @@ fn variant_combo(
 ) -> Option<&'static str> {
     let mut picked = None;
     ui.add_enabled_ui(enabled, |ui| {
-        egui::ComboBox::from_id_salt(("inspector-combo", salt)).selected_text(current).show_ui(ui, |ui| {
-            for name in names {
-                if ui.selectable_label(name == current, name).clicked() && name != current {
-                    picked = Some(name);
+        egui::ComboBox::from_id_salt(("inspector-combo", salt))
+            .width(ui.available_width().clamp(36.0, 170.0))
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for name in names {
+                    if ui.selectable_label(name == current, name).clicked() && name != current {
+                        picked = Some(name);
+                    }
                 }
-            }
-        });
+            });
     });
     picked
 }
 
-fn component_field(component: &str, field: &str) -> Option<&'static FieldInfo> {
-    registry().component(component)?.info().field(field)
+/// Resolve an existing, project-local resource before opening it or mutating the scene.
+/// The engine receives a portable relative path, not a canonical host path.
+fn checked_file(root: &std::path::Path, relative: &str, extensions: &[&str]) -> Option<String> {
+    let relative = relative.trim().replace('\\', "/");
+    let path = std::path::Path::new(&relative);
+    if relative.contains(':')
+        || path.components().any(|c| !matches!(c, std::path::Component::Normal(_)))
+        || !path.extension().is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+    {
+        return None;
+    }
+    let file = root.join(path).canonicalize().ok()?;
+    (file.starts_with(root.canonicalize().ok()?) && file.is_file()).then_some(relative)
+}
+
+fn checked_script(root: &std::path::Path, path: &str) -> Result<String, String> {
+    checked_file(root, path, &["luau", "lua"]).ok_or_else(|| t("inspect_ui.bad_script").to_owned())
 }
 
 /// Files of the project with one of the extensions, as game paths, sorted (generated and hidden folders left out).
@@ -515,9 +549,15 @@ fn project_files(root: &std::path::Path, exts: &[&str]) -> Vec<String> {
             if name.starts_with('.') || matches!(name.as_str(), "dist" | "target" | "screenshots") {
                 continue;
             }
-            if p.is_dir() && depth < 8 {
+            let Ok(kind) = e.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() && depth < 8 {
                 dirs.push((p, depth + 1));
-            } else if p.extension().is_some_and(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w))) {
+            } else if kind.is_file() && p.extension().is_some_and(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w))) {
                 out.push(p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
             }
         }
@@ -531,8 +571,10 @@ fn project_files(root: &std::path::Path, exts: &[&str]) -> Vec<String> {
 fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, path: &str, value: &Value) {
     match (ty, value) {
         (FieldType::Bool, Value::Bool(b)) => {
-            let mut on = *b;
-            if ui.add_enabled(!meta.read_only, egui::Checkbox::without_text(&mut on)).changed() {
+            let mixed = cx.mixed.contains(path);
+            let mut on = !mixed && *b;
+            let response = ui.add_enabled(!meta.read_only, egui::Checkbox::without_text(&mut on).indeterminate(mixed));
+            if response.changed() {
                 cx.push(path, Value::Bool(on), false);
             }
         }
@@ -547,7 +589,8 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
             }
         }
         (FieldType::Str, Value::Str(s)) => {
-            if let Some(text) = text_field(ui, cx.text, path, s, !meta.read_only, f32::INFINITY) {
+            let display = if cx.mixed.contains(path) { "" } else { s };
+            if let Some(text) = text_field(ui, cx.text, path, display, !meta.read_only, f32::INFINITY) {
                 cx.push(path, Value::Str(text), false);
             }
         }
@@ -617,7 +660,10 @@ fn transform_label(field: &str) -> Option<&'static str> {
 /// Display-only translations. Keep the reflection path in the tooltip and in every edit.
 fn field_label(path: &str, environment: bool) -> Option<&'static str> {
     if !environment {
-        return path.strip_prefix("transform.").and_then(transform_label);
+        return path
+            .strip_prefix("transform.")
+            .and_then(transform_label)
+            .or_else(|| path.strip_prefix("material.").and_then(material::label));
     }
     Some(match path {
         "ambient" => t("inspector.env_ambient"),
@@ -638,8 +684,15 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
     })
 }
 
-fn component_title(name: &str) -> String {
-    if name == "transform" { t("inspector.transform").to_owned() } else { theme::pretty(name) }
+/// A reset restores an identity vector, not a prefab's inherited value. The command is
+/// applied to all displayed targets together and is reversible, just like typing the vector.
+fn identity(path: &str) -> Option<Value> {
+    match path {
+        "transform.position" | "transform.rotation" => Some(Value::Vec3([0.0; 3])),
+        "transform.scale" => Some(Value::Vec3([1.0; 3])),
+        "material.tiling" => Some(Value::Vec2([1.0; 2])),
+        _ => None,
+    }
 }
 
 /// One field: its label row, plus an indented block for structs, data enums and options of them.
@@ -647,8 +700,16 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
     let (ty, meta) = (&f.ty, &Meta::of(f, read_only));
     let translated = field_label(path, cx.environment);
     let label = translated.unwrap_or(f.name);
-    let hint = translated.map(|_| if f.doc.is_empty() { path.to_owned() } else { format!("{path}\n\n{}", f.doc) });
-    let doc = hint.as_deref().unwrap_or(f.doc);
+    let doc = if path == "material.tiling" {
+        t("inspect_ui.axis_uv")
+    } else if translated.is_some() || f.doc.contains("ADR ") || f.doc.contains('[') || f.doc.contains('`') || f.doc.contains("::") {
+        path
+    } else {
+        f.doc
+    };
+    if cx.mixed.contains(path) && !matches!(ty, FieldType::Bool | FieldType::Float | FieldType::Int) {
+        ui.label(RichText::new(t("inspect_ui.mixed")).small().color(theme::WARN));
+    }
     // At 150% editor zoom a label beside Position can leave room for only one axis per row.
     // Give the vector the whole card width first; large values still wrap as complete controls.
     let axes = match ty {
@@ -657,7 +718,8 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
         FieldType::Vec4 => 4,
         _ => 0,
     };
-    if axes > 0 && ui.available_width() - label_width(ui) < 80.0 * axes as f32 {
+    let reset = identity(path);
+    if axes > 0 && (reset.is_some() || ui.available_width() - label_width(ui) < 80.0 * axes as f32) {
         ui.push_id(("inspector-vector", path), |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
             ui.spacing_mut().button_padding.x = 3.0;
@@ -668,7 +730,30 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
             } else {
                 format!("{}\n\n{doc}", f.name)
             };
-            ui.label(RichText::new(theme::pretty(label)).small().color(theme::TEXT_DIM)).on_hover_text(hint);
+            let caption = match path {
+                "transform.position" => format!("{} · {}", label, t("inspect_ui.metres")),
+                "transform.rotation" => format!("{label} · °"),
+                _ => theme::pretty(label),
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 14.0;
+                ui.label(RichText::new(caption).small().color(theme::TEXT_DIM)).on_hover_text(hint);
+                if let Some(default) = reset
+                    && !meta.read_only
+                    && (default != *value || (0..axes).any(|axis| cx.mixed.contains(&format!("{path}#{axis}"))))
+                {
+                    let tip = if matches!(path, "transform.scale" | "material.tiling") {
+                        t("inspect_ui.reset_one")
+                    } else {
+                        t("inspect_ui.reset_zero")
+                    };
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, 18.0).clicked() {
+                            cx.push(path, default, false);
+                        }
+                    });
+                }
+            });
             simple_widget(ui, cx, ty, meta, path, value);
         });
         return;
@@ -803,39 +888,127 @@ pub struct InspectorPanel {
     color_dirty: bool,
     /// The mesh recipe being dragged, not committed yet: `(node it was read from, recipe)`.
     mesh_pending: Option<(NodeId, MeshSource)>,
-    /// The path typed into "Add component > script".
-    new_script: String,
+    /// The picker belongs to the displayed selection, never to the live hierarchy selection.
+    picker: Option<picker::Picker>,
+    reveal: Option<&'static str>,
+    files: material::Files,
+    /// Reclaimed on a scene switch, even when node IDs are reused.
+    scene: std::path::PathBuf,
+    /// Keep a failed edit in context after the global toast disappears.
+    last_error: Option<String>,
     /// Shows only the components whose name or field names contain this text.
     filter: String,
     /// Short docks keep the component editors visible and reveal metadata / filter on demand.
     compact_details: bool,
     compact_filter: bool,
-    /// The search text of the "Add component" popup.
-    add_search: String,
+    /// Compact metadata is separate from changing values; toggling it never edits the object.
+    show_tags: bool,
     /// Locked target node: stays inspected even when the scene selection changes.
     locked: Option<NodeId>,
     /// Buffers from the previous node must never be applied to a newly selected node.
-    displayed: Option<NodeId>,
+    displayed: Vec<NodeId>,
     /// Recently inspected nodes for Back / Forward navigation.
     history: Vec<NodeId>,
     /// Current cursor inside `history`.
     history_pos: Option<usize>,
 }
 
-/// Whether a component is shown for the property filter: by its name or the name of one of its fields.
+/// Accept both display names and the canonical paths used by Spark's scene tools.
+/// A component match reveals the whole section; a field match narrows it to the relevant rows.
+fn property_term<'a>(component: &'static str, needle: &'a str) -> Option<&'a str> {
+    if needle.is_empty() {
+        return Some("");
+    }
+    let title = picker::describe(component).title.to_lowercase();
+    let friendly = theme::pretty(component).to_lowercase();
+    if let Some((owner, rest)) = needle.split_once('.') {
+        let owner = owner.trim();
+        return (component == owner || title == owner || friendly == owner).then_some(rest.trim());
+    }
+    if component.contains(needle) || title.contains(needle) || friendly.contains(needle) { Some("") } else { Some(needle) }
+}
+
+fn matches_field(component: &str, f: &FieldInfo, term: &str) -> bool {
+    if f.flags.contains(FieldFlags::HIDDEN) {
+        return false;
+    }
+    let field = term.split('.').next().unwrap_or_default();
+    if component == "material" {
+        return material::matches(f.name, field);
+    }
+    !f.flags.contains(FieldFlags::TRANSIENT)
+        && (field.is_empty()
+            || f.name.to_lowercase().contains(field)
+            || theme::pretty(f.name).to_lowercase().contains(field)
+            || (component == "transform" && transform_label(f.name).is_some_and(|s| s.to_lowercase().contains(field))))
+}
+
 pub fn component_matches(component: &ComponentInfo, filter: &str) -> bool {
     let needle = filter.trim().to_lowercase();
-    if needle.is_empty() {
-        return true;
+    let Some(term) = property_term(component.name, &needle) else {
+        return false;
+    };
+    term.is_empty() || component.info().fields.iter().any(|f| matches_field(component.name, f, term))
+}
+
+fn script_prop_matches(value: &Value, term: &str) -> bool {
+    let name = term.strip_prefix("props.").unwrap_or(term);
+    matches!(value.field("props"),Some(Value::Map(props)) if props.iter().any(|(key,_)|key.to_lowercase().contains(name)))
+}
+
+/// Paths in the menu are the same paths the filter and scene commands accept, not labels
+/// translated for display or snippets of implementation documentation.
+fn property_paths(component: &ComponentInfo, value: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for field in component.info().fields.iter().filter(|f| matches_field(component.name, f, "")) {
+        if component.name == "script" && field.name == "props" {
+            if let Some(Value::Map(props)) = value.field("props") {
+                paths.extend(
+                    props
+                        .iter()
+                        .filter(|(name, _)| !name.is_empty() && !name.contains('.'))
+                        .map(|(name, _)| format!("script.props.{name}")),
+                );
+            }
+        } else {
+            paths.push(join_path(component.name, field.name));
+        }
     }
-    let hit = |name: &str| name.to_lowercase().contains(&needle) || theme::pretty(name).to_lowercase().contains(&needle);
-    hit(component.name)
-        || (component.name == "transform" && hit(t("inspector.transform")))
-        || component
-            .info()
-            .fields
-            .iter()
-            .any(|f| hit(f.name) || (component.name == "transform" && transform_label(f.name).is_some_and(hit)))
+    paths
+}
+
+fn property_menu(header: &egui::Response, component: &ComponentInfo, value: &Value, events: &mut Vec<SceneEvent>) -> bool {
+    let mut focus = false;
+    header.context_menu(|ui| {
+        ui.set_width((ui.ctx().content_rect().width() - 56.0).clamp(124.0, 282.0));
+        if ui.button(format!("{}  {}", theme::icon::SEARCH, t("inspect_ui.focus_component"))).clicked() {
+            focus = true;
+            ui.close();
+        }
+        let paths = property_paths(component, value);
+        if paths.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(RichText::new(t("inspect_ui.copy_property")).small().color(theme::TEXT_DIM));
+        egui::ScrollArea::vertical()
+            .id_salt(("property-paths", component.name))
+            .max_height((ui.ctx().content_rect().height() * 0.5).min(300.0))
+            .show(ui, |ui| {
+                for path in paths {
+                    let button = egui::Button::selectable(false, RichText::new(format!("{}  {path}", theme::icon::COPY)).size(12.0))
+                        .right_text("")
+                        .truncate()
+                        .min_size(egui::vec2(ui.available_width(), 24.0));
+                    if ui.add(button).on_hover_text(&path).clicked() {
+                        ui.ctx().copy_text(path.clone());
+                        events.push(SceneEvent::Info(tf("inspect_ui.copied", &[("path", &path)])));
+                        ui.close();
+                    }
+                }
+            });
+    });
+    focus
 }
 
 /// A component section: a rounded card with the component's icon and name in its header.
@@ -843,7 +1016,7 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(theme::SURFACE.gamma_multiply(0.55))
         .stroke(egui::Stroke::new(1.0, theme::BORDER))
-        .corner_radius(egui::CornerRadius::same(8))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS + 2))
         .inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 6 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -865,7 +1038,7 @@ fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32,
         Align::Center,
     );
     RichText::new(title).strong().color(theme::TEXT).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-    let response = ui.add(egui::Label::new(job).sense(egui::Sense::click()).selectable(false));
+    let response = ui.add(egui::Label::new(job).truncate().sense(egui::Sense::click()).selectable(false));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if doc.is_empty() { response } else { response.on_hover_text(doc) }
 }
@@ -873,6 +1046,16 @@ fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32,
 impl InspectorPanel {
     fn targets<'a>(&'a self, doc: &'a SceneDocument) -> &'a [NodeId] {
         self.locked.as_ref().map_or_else(|| doc.selection(), std::slice::from_ref)
+    }
+
+    /// Global selection commands must never edit an unrelated pinned inspector.
+    /// The inspector's own controls still act on the pinned target and name it in the picker.
+    pub(crate) fn matches_selection(&self, doc: &SceneDocument) -> bool {
+        let selection = doc.selection();
+        !selection.is_empty()
+            && self.targets(doc) == selection
+            && (self.locked.is_none() || self.scene.as_os_str().is_empty() || self.scene == doc.path())
+            && selection.iter().all(|id| doc.object(id).is_some())
     }
 
     fn record_history(&mut self, id: &NodeId) {
@@ -906,7 +1089,7 @@ impl InspectorPanel {
         let name = doc.name(id);
         let caption = if count > 1 { tf("inspector.selected", &[("count", &count)]) } else { name.clone() };
         let hint = format!("{name}  #{id}\n{} · {} · {}", t("hierarchy.rename"), t("inspector.visible"), t("inspector.tags"));
-        let width = (ui.available_width() - 44.0).max(0.0);
+        let width = (ui.available_width() - 66.0).max(0.0);
         let details = ui
             .add_sized([width, 20.0], egui::Button::new(format!("{caret}  {caption}")).truncate().frame(false))
             .on_hover_text(hint)
@@ -923,13 +1106,53 @@ impl InspectorPanel {
         details || search
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        // Release lock automatically if the locked node was deleted.
-        if let Some(locked) = &self.locked
-            && doc.object(locked).is_none()
-        {
+    fn prepare_scene(&mut self, doc: &SceneDocument) {
+        if self.scene != doc.path() {
+            *self = Self { scene: doc.path().to_owned(), ..Self::default() };
+        }
+        if self.locked.as_ref().is_some_and(|id| doc.object(id).is_none()) {
             self.locked = None;
         }
+    }
+
+    fn synchronize(&mut self, doc: &mut SceneDocument, selection: &[NodeId]) -> bool {
+        if self.displayed == selection {
+            return false;
+        }
+        doc.end_interaction();
+        self.text = None;
+        self.color_dirty = false;
+        self.mesh_pending = None;
+        self.picker = None;
+        self.last_error = None;
+        self.reveal = None;
+        self.show_tags = false;
+        self.files = material::Files::default();
+        selection.clone_into(&mut self.displayed);
+        true
+    }
+
+    /// The toolbar, command palette and screenshot harness all enter the same non-mutating picker.
+    pub(crate) fn open_components(&mut self, doc: &mut SceneDocument) {
+        self.prepare_scene(doc);
+        let selection = self.targets(doc).to_vec();
+        self.synchronize(doc, &selection);
+        if !selection.is_empty() {
+            doc.end_interaction();
+            self.picker = Some(picker::Picker::new(missing_components(doc, &selection), &self.filter));
+        }
+    }
+
+    /// Populate the ordinary search field without choosing or attaching a component.
+    pub(crate) fn filter_components(&mut self, query: &str) {
+        if let Some(picker) = &mut self.picker {
+            picker.filter(query);
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        self.prepare_scene(doc);
+        let event_start = events.len();
         if self.locked.is_none()
             && let Some(primary) = doc.primary().cloned()
             && doc.object(&primary).is_some()
@@ -940,9 +1163,9 @@ impl InspectorPanel {
         // Compact navigation bar: Back / Forward selection history + Lock toggle.
         let can_back = self.history_pos.is_some_and(|p| p > 0);
         let can_fwd = self.history_pos.is_some_and(|p| p + 1 < self.history.len());
-        let target = self.targets(doc).last().cloned().filter(|id| doc.object(id).is_some());
         let compact = ui.available_height() < 240.0 && ui.available_width() >= 150.0;
         let mut reveal_header = false;
+        let mut add = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_enabled_ui(can_back, |ui| {
@@ -977,49 +1200,103 @@ impl InspectorPanel {
                     }
                 }
             });
+            let target = self.targets(doc).last().cloned().filter(|id| doc.object(id).is_some());
             if compact {
                 reveal_header = self.compact_controls(ui, doc, target.as_ref());
+            } else if ui.available_width() > 188.0 {
+                let context = if self.locked.is_some() {
+                    t("inspect_ui.edit_pinned")
+                } else if target.is_some() {
+                    t("inspect_ui.edit_object")
+                } else {
+                    t("inspect_ui.edit_scene")
+                };
+                ui.label(RichText::new(context).small().color(theme::TEXT_DIM));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let is_locked = self.locked.is_some();
                 let glyph = if is_locked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
-                ui.add_enabled_ui(target.is_some() || is_locked, |ui| {
+                let can_lock = self.targets(doc).len() == 1;
+                ui.add_enabled_ui(can_lock, |ui| {
                     if theme::icon_button_sized(ui, glyph, is_locked, t("editor_ui.inspector_lock"), 20.0).clicked() {
-                        if is_locked {
-                            self.locked = None;
-                        } else {
-                            self.locked = target.clone();
-                        }
+                        self.locked = if is_locked { None } else { target.clone() };
                     }
-                });
+                })
+                .response
+                .on_disabled_hover_text(t("inspect_ui.pin_one"));
+                if target.is_some() {
+                    let caption = t("inspector.add_component");
+                    add = if !compact && ui.available_width() > 226.0 {
+                        ui.add(theme::primary_button(format!("{}  {caption}", theme::icon::PLUS)).truncate()).clicked()
+                    } else {
+                        theme::icon_button_sized(ui, theme::icon::PLUS, self.picker.is_some(), caption, 20.0).clicked()
+                    };
+                    if !compact
+                        && self.matches_selection(doc)
+                        && theme::icon_button(ui, theme::icon::ASSISTANT, false, t("ai.ask_selection")).clicked()
+                    {
+                        crate::ai::panel::ask_selection(ui, doc);
+                    }
+                }
             });
         });
-        if !compact {
-            ui.separator();
-        }
 
         // Navigation and locking above may have changed both the node and the write targets.
         let selection = self.targets(doc).to_vec();
         let target = selection.last().cloned().filter(|id| doc.object(id).is_some());
-        if self.displayed != target {
-            doc.end_interaction();
-            reveal_header = true;
-            self.text = None;
-            self.color_dirty = false;
-            self.mesh_pending = None;
-            self.displayed.clone_from(&target);
+        reveal_header |= self.synchronize(doc, &selection);
+        if let Some(error) = &self.last_error {
+            let close = ui
+                .horizontal(|ui| {
+                    let width = (ui.available_width() - 30.0).max(1.0);
+                    ui.add_sized(
+                        [width, 20.0],
+                        egui::Label::new(RichText::new(format!("{}  {error}", theme::icon::WARN)).color(theme::WARN)).truncate(),
+                    )
+                    .on_hover_text(error);
+                    theme::icon_button_sized(ui, theme::icon::CLOSE, false, t("inspect_ui.close"), 20.0).clicked()
+                })
+                .inner;
+            if close {
+                self.last_error = None;
+            }
         }
         let mut scroll = egui::ScrollArea::vertical().auto_shrink(false).min_scrolled_height(ui.spacing().interact_size.y);
         if reveal_header {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
+        if add && target.is_some() {
+            self.open_components(doc);
+        }
         scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            match target {
-                Some(id) => self.node(ui, doc, &id, selection, events, compact),
+            // Keep focus, popups and pending drags private to the set of actual write targets.
+            ui.push_id(("inspected", &selection), |ui| match target {
+                Some(id) => self.node(ui, doc, &id, &selection, events, compact),
                 None => self.environment(ui, doc, events, compact),
-            }
+            });
         });
+        if let Some(message) = events[event_start..].iter().rev().find_map(|e| match e {
+            SceneEvent::Error(message) => Some(message),
+            _ => None,
+        }) {
+            self.last_error = Some(message.clone());
+            ui.ctx().request_repaint();
+        }
+        if let Some(picker) = &mut self.picker {
+            match picker.show(ui, doc, &selection) {
+                picker::Outcome::Waiting => {}
+                picker::Outcome::Cancelled => self.picker = None,
+                picker::Outcome::Attached(name) => {
+                    self.picker = None;
+                    self.last_error = None;
+                    self.filter.clear();
+                    self.compact_filter = false;
+                    self.reveal = Some(name);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
     }
 
     /// Closes the undo step when a widget finished its interaction (or a color drag was released).
@@ -1040,7 +1317,8 @@ impl InspectorPanel {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(t("inspector.environment")).strong().size(15.0).color(theme::TEXT));
-                    ui.label(RichText::new(doc.game_path()).small().color(theme::TEXT_DIM));
+                    ui.add(egui::Label::new(RichText::new(doc.game_path()).small().color(theme::TEXT_DIM)).truncate())
+                        .on_hover_text(doc.game_path());
                 });
             });
         }
@@ -1081,7 +1359,7 @@ impl InspectorPanel {
         ui: &mut egui::Ui,
         doc: &mut SceneDocument,
         id: &NodeId,
-        selection: Vec<NodeId>,
+        selection: &[NodeId],
         events: &mut Vec<SceneEvent>,
         compact: bool,
     ) {
@@ -1090,116 +1368,265 @@ impl InspectorPanel {
         // the user just collapsed the disclosure button or shortened the dock.
         let editing_header = self.text.as_ref().is_some_and(|(key, _)| matches!(key.as_str(), "name" | "tags"));
         if !compact || self.compact_details || editing_header {
-            self.header(ui, doc, id, &selection, events);
+            self.header(ui, doc, id, selection, events);
         }
 
-        let present: Vec<(&'static ComponentInfo, Value)> =
-            registry().components.iter().filter_map(|c| (c.get)(&doc.world.scene[oid]).map(|v| (c, v))).collect();
+        let mut expand = None;
         if !compact || self.compact_filter || !self.filter.is_empty() {
-            ui.add_space(2.0);
-            theme::search_field(ui, &mut self.filter, t("inspector.filter"), ui.available_width());
-            ui.add_space(2.0);
-        }
-        let mut shown = 0;
-        let filter = self.filter.clone();
-        for (component, value) in present.iter().filter(|(c, _)| component_matches(c, &filter)) {
-            shown += 1;
-            let state_id = ui.make_persistent_id(("inspector-component", component.name));
-            let mut remove = false;
-            card(ui, |ui| {
-                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
-                ui.horizontal(|ui| {
-                    let header = card_header(
-                        ui,
-                        state.is_open(),
-                        theme::component_icon(component.name),
-                        theme::component_color(component.name),
-                        &component_title(component.name),
-                        component.info().doc,
-                    );
-                    if header.clicked() {
-                        state.toggle(ui);
-                    }
-                    if !component.required {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let hint = format!("{} — {}", t("inspector.remove"), t("inspector.remove_hint"));
-                            remove = theme::icon_button_sized(ui, theme::icon::TRASH, false, &hint, 22.0).clicked();
-                        });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let width = (ui.available_width() - 30.0).max(46.0);
+                let search = theme::search_field(ui, &mut self.filter, t("inspect_ui.filter_fields"), width);
+                if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.filter.clear();
+                    self.compact_filter = false;
+                }
+                ui.menu_button(theme::icon::MENU, |ui| {
+                    for (state, key) in [(true, t("inspect_ui.expand_all")), (false, t("inspect_ui.hide_all"))] {
+                        if ui.button(key).clicked() {
+                            expand = Some(state);
+                            self.filter.clear();
+                            ui.close();
+                        }
                     }
                 });
-                state.store(ui.ctx());
-                if state.is_open() {
-                    ui.add_space(2.0);
-                    match component.name {
-                        "mesh" => self.mesh_section(ui, doc, id, &selection, events),
-                        "script" => self.script_section(ui, doc, &selection, value, events),
-                        _ => self.component_section(ui, doc, &selection, component, value, events),
-                    }
-                }
             });
-            if remove && let Err(error) = doc.remove_component(&selection, component.name) {
-                events.push(SceneEvent::Error(error));
-            }
         }
-        if shown == 0 && !present.is_empty() {
-            ui.vertical_centered(|ui| ui.label(RichText::new(t("hierarchy.no_results")).color(theme::TEXT_DIM)));
-        }
-
-        ui.add_space(6.0);
-        let missing: Vec<&'static str> = registry()
+        let filter = self.filter.clone();
+        let needle = filter.trim().to_lowercase();
+        let mut shown = 0;
+        // A non-empty filter temporarily opens matching sections without changing saved folds.
+        let reveal = self.reveal.take();
+        // Keep related appearance controls next to the mesh and the script in reach, rather than
+        // below an unbounded stack of parameters. New registry components still work automatically.
+        let mut common: Vec<_> = registry()
             .components
             .iter()
-            .filter(|c| !c.required && !present.iter().any(|(p, _)| p.name == c.name))
-            .map(|c| c.name)
+            .filter_map(|c| {
+                let show = component_matches(c, &filter);
+                if !show && c.name != "script" {
+                    return None;
+                }
+                let value = (c.get)(&doc.world.scene[oid])?;
+                if !show && !property_term("script", &needle).is_some_and(|term| script_prop_matches(&value, term)) {
+                    return None;
+                }
+                Some((c, value))
+            })
+            .filter(|(c, _)| c.required || selection.iter().all(|other| other == id || has_component(doc, other, c)))
             .collect();
-        self.add_component_menu(ui, doc, &selection, &missing, events);
+        common.sort_by_key(|(c, _)| match c.name {
+            "transform" => 0,
+            "script" => 1,
+            "mesh" => 2,
+            "material" => 4,
+            _ => 3,
+        });
+        for (component, value) in common {
+            shown += 1;
+            let name = component.name;
+            let info = picker::describe(name);
+            let replaced = selection.len() == 1 && whole_replacement(doc, id, name);
+            let mut remove = false;
+            ui.push_id(("inspector-component", name), |ui| {
+                let state_id = ui.make_persistent_id("section");
+                let default_open =
+                    name != "material" || selection.iter().all(|item| doc.object(item).is_some_and(|o| doc.world.scene[o].mesh.is_some()));
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, default_open);
+                if let Some(open) = expand {
+                    state.set_open(open);
+                }
+                if reveal == Some(name) {
+                    state.set_open(true);
+                }
+                let searching = !needle.is_empty();
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let reserve = if component.required { 0.0 } else { 28.0 };
+                        let available = (ui.available_width() - reserve).max(1.0);
+                        let title = if replaced { format!("{}  {}", info.title, theme::icon::PREFAB) } else { info.title.to_owned() };
+                        let hint = if replaced {
+                            format!("{}\n{}", info.summary, t("inspect_ui.replacement"))
+                        } else {
+                            format!("{}\n{name}", info.summary)
+                        };
+                        let hint = format!("{hint}\n{}", t("inspect_ui.right_click"));
+                        let header = ui
+                            .allocate_ui_with_layout(egui::vec2(available, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                                card_header(
+                                    ui,
+                                    searching || state.is_open(),
+                                    theme::component_icon(name),
+                                    theme::component_color(name),
+                                    &title,
+                                    &hint,
+                                )
+                            })
+                            .inner;
+                        if property_menu(&header, component, &value, events) {
+                            self.filter = name.to_owned();
+                            self.reveal = Some(name);
+                            self.compact_filter = compact;
+                        }
+                        if header.clicked() {
+                            if searching {
+                                self.filter.clear();
+                                state.set_open(true);
+                                self.reveal = Some(name);
+                            } else {
+                                state.toggle(ui);
+                            }
+                        }
+                        if reveal == Some(name) {
+                            header.scroll_to_me(Some(Align::Min));
+                        }
+                        if !component.required {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let button = theme::icon_button_sized(ui, theme::icon::TRASH, false, t("inspector.remove_hint"), 22.0);
+                                egui::Popup::menu(&button).width(230.0).show(|ui| {
+                                    let subject = if selection.len() == 1 {
+                                        doc.display_name(id)
+                                    } else {
+                                        tf("inspector.selected", &[("count", &selection.len())])
+                                    };
+                                    ui.label(tf("inspect_ui.confirm_remove", &[("component", &info.title), ("target", &subject)]));
+                                    ui.horizontal(|ui| {
+                                        if ui.button(t("inspect_ui.cancel")).clicked() {
+                                            ui.close();
+                                        }
+                                        if ui.button(RichText::new(t("inspector.remove")).color(theme::WARN)).clicked() {
+                                            remove = true;
+                                            ui.close();
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    });
+                    state.store(ui.ctx());
+                    if searching || state.is_open() {
+                        ui.add_space(2.0);
+                        match name {
+                            "mesh" => self.mesh_section(ui, doc, id, selection, events),
+                            "script" => self.script_section(ui, doc, selection, &value, events),
+                            _ => self.component_section(ui, doc, selection, component, &value, events),
+                        }
+                    }
+                });
+            });
+            if remove {
+                doc.end_interaction();
+                if let Err(error) = doc.remove_component(selection, name) {
+                    events.push(SceneEvent::Error(error));
+                }
+            }
+        }
+        if shown == 0 {
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(t("hierarchy.no_results")).color(theme::TEXT_DIM));
+                if ui.button(t("inspect_ui.show_all")).clicked() {
+                    self.filter.clear();
+                }
+            });
+        }
+        // Keep a full-size, named affordance at the end of long inspectors and in narrow docks.
+        let add = theme::primary_button(format!("{}  {}", theme::icon::PLUS, t("inspector.add_component")))
+            .min_size(egui::vec2(ui.available_width(), 26.0))
+            .truncate();
+        if ui.add(add).clicked() {
+            self.open_components(doc);
+        }
     }
 
     fn header(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, selection: &[NodeId], events: &mut Vec<SceneEvent>) {
-        let mut report = |result: Result<(), String>| {
-            if let Err(error) = result {
+        let Some(oid) = doc.object(id) else {
+            return;
+        };
+        let visible = |id: &NodeId| {
+            doc.object(id).is_some_and(|o| registry().get_prop(&doc.world.scene[o], "visible").ok() != Some(Value::Bool(false)))
+        };
+        let all_visible = selection.iter().all(visible);
+        let some_visible = !all_visible && selection.iter().any(visible);
+        let (glyph, color) = super::hierarchy::kind_icon(doc.node_kind(id));
+        if selection.len() > 1 {
+            ui.horizontal(|ui| {
+                let mut show = all_visible;
+                if ui.add(egui::Checkbox::new(&mut show, t("inspector.visible")).indeterminate(some_visible)).changed()
+                    && let Err(error) = doc.set_property(selection, "visible", Value::Bool(show), false)
+                {
+                    events.push(SceneEvent::Error(error));
+                }
+                ui.add(
+                    egui::Label::new(RichText::new(tf("inspector.selected", &[("count", &selection.len())])).color(theme::ACCENT))
+                        .truncate(),
+                );
+            });
+            ui.label(RichText::new(t("inspect_ui.multi")).small().color(theme::TEXT_DIM));
+            return;
+        }
+
+        let name = doc.name(id);
+        let tags = tags_text(&registry().get_prop(&doc.world.scene[oid], "tags").unwrap_or(Value::None));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(RichText::new(glyph).size(18.0).color(color));
+            let width = (ui.available_width() - 52.0).max(24.0);
+            if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, width)
+                && let Err(error) = doc.rename(id, &new)
+            {
                 events.push(SceneEvent::Error(error));
             }
-        };
-        let name = doc.name(id);
-        let (visible, tags) = match doc.object(id).map(|o| &doc.world.scene[o]) {
-            Some(o) => (
-                registry().get_prop(o, "visible").ok() != Some(Value::Bool(false)),
-                tags_text(&registry().get_prop(o, "tags").unwrap_or(Value::None)),
-            ),
-            None => (true, String::new()),
-        };
-        let (glyph, color) = super::hierarchy::kind_icon(doc.node_kind(id));
-        ui.horizontal(|ui| {
-            let (badge, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
-            ui.painter().rect_filled(badge, 8.0, color.gamma_multiply(0.16));
-            ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(20.0), color);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal(|ui| {
-                    let eye = if visible { theme::icon::EYE } else { theme::icon::EYE_SLASH };
-                    if theme::icon_button_sized(ui, eye, !visible, t("inspector.visible"), 22.0).clicked() {
-                        report(doc.set_property(selection, "visible", Value::Bool(!visible), false));
-                    }
-                    if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, f32::INFINITY) {
-                        report(doc.rename(id, &new));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("#{id}")).size(11.5).color(theme::TEXT_FAINT).monospace())
-                        .on_hover_text(t("inspector.id"));
-                    if selection.len() > 1 {
-                        ui.label(RichText::new(tf("inspector.selected", &[("count", &selection.len())])).size(11.5).color(theme::ACCENT));
-                    }
-                });
-            });
-        });
-        row(ui, t("inspector.tags"), t("inspector.tags_hint"), |ui| {
-            ui.label(RichText::new(theme::icon::TAG).color(theme::TEXT_FAINT));
-            if let Some(new) = text_field(ui, &mut self.text, "tags", &tags, true, f32::INFINITY) {
-                report(doc.set_property(selection, "tags", tags_value(&parse_tags(&new)), false));
+            let eye = if all_visible { theme::icon::EYE } else { theme::icon::EYE_SLASH };
+            if theme::icon_button_sized(ui, eye, !all_visible, t("inspector.visible"), 22.0).clicked()
+                && let Err(error) = doc.set_property(selection, "visible", Value::Bool(!all_visible), false)
+            {
+                events.push(SceneEvent::Error(error));
+            }
+            if theme::icon_button_sized(ui, theme::icon::FRAME, false, t("inspect_ui.locate"), 22.0).clicked() {
+                events.push(SceneEvent::Focus(id.clone()));
             }
         });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let width = (ui.available_width() - 34.0).max(18.0);
+            let identifier = egui::Button::new(RichText::new(format!("{}  #{id}", theme::icon::COPY)).size(11.5).color(theme::TEXT_DIM))
+                .right_text("")
+                .truncate()
+                .frame(false);
+            if ui.add_sized([width, 20.0], identifier).on_hover_text(format!("{}: {id}", t("inspect_ui.copy_id"))).clicked() {
+                ui.ctx().copy_text(id.to_string());
+            }
+            let tip = if tags.is_empty() { t("inspect_ui.show_tags").to_owned() } else { format!("{}: {tags}", t("inspector.tags")) };
+            if theme::icon_button_sized(ui, theme::icon::TAG, self.show_tags, &tip, 20.0).clicked() {
+                self.show_tags = !self.show_tags;
+            }
+        });
+        if self.show_tags || self.text.as_ref().is_some_and(|(key, _)| key == "tags") {
+            row(ui, t("inspector.tags"), t("inspector.tags_hint"), |ui| {
+                if let Some(new) = text_field(ui, &mut self.text, "tags", &tags, true, f32::INFINITY)
+                    && let Err(error) = doc.set_property(selection, "tags", tags_value(&parse_tags(&new)), false)
+                {
+                    events.push(SceneEvent::Error(error));
+                }
+            });
+        }
+        if let Some(root) = prefab_root(doc, id)
+            && let Some(instance) = doc.world.prefab_instance(&root)
+        {
+            let path = &instance.path;
+            let button = egui::Button::new(RichText::new(format!("{}  {path}", theme::icon::PREFAB)).color(theme::INFO))
+                .right_text("")
+                .truncate()
+                .min_size(egui::vec2(ui.available_width(), 22.0));
+            if ui.add(button).on_hover_text(format!("{path}\n{}", t("inspect_ui.prefab_hint"))).clicked() {
+                if let Some(relative) = checked_file(doc.root(), path, &["prefab"]) {
+                    events.push(SceneEvent::OpenFile(doc.root().join(relative)));
+                } else {
+                    events.push(SceneEvent::Error(format!("{}: {path}", t("inspect_ui.bad_asset"))));
+                }
+            }
+        }
     }
 
     /// A section generated from the component's reflected fields.
@@ -1213,11 +1640,13 @@ impl InspectorPanel {
         events: &mut Vec<SceneEvent>,
     ) {
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
-        for id in selection {
+        for id in selection.iter().rev().skip(1) {
             if let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) {
-                mixed_numbers(component.name, value, &other, &mut cx.mixed);
+                mixed_values(component.name, value, &other, &mut cx.mixed);
             }
         }
+        let needle = self.filter.trim().to_lowercase();
+        let term = property_term(component.name, &needle).unwrap_or_default();
         let body =
             if component.name == "body" { inspected_object(doc, selection).and_then(|id| doc.world.scene[id].body.as_ref()) } else { None };
         if let Some(body) = body {
@@ -1225,9 +1654,7 @@ impl InspectorPanel {
                 .iter()
                 .filter_map(|id| doc.object(id))
                 .any(|id| doc.world.scene[id].body.as_ref().is_some_and(|body| !body.colliders.is_empty()));
-            for field in
-                component.info().fields.iter().filter(|f| !f.flags.contains(FieldFlags::TRANSIENT) && !f.flags.contains(FieldFlags::HIDDEN))
-            {
+            for field in component.info().fields.iter().filter(|f| matches_field(component.name, f, term)) {
                 if field.name == "colliders" {
                     if let Err(error) = collider_widgets(ui, &mut cx, field, &body.colliders, selection.len() == 1) {
                         events.push(SceneEvent::Error(error));
@@ -1245,83 +1672,26 @@ impl InspectorPanel {
                 }
             }
         } else if component.name == "material" {
-            let none = Value::None;
-            let mut advanced: Vec<&'static FieldInfo> = Vec::new();
-            for f in component.info().fields {
-                if f.flags.contains(FieldFlags::HIDDEN) || f.flags.contains(FieldFlags::TRANSIENT) {
-                    continue;
-                }
-                if f.name == "data" {
-                    advanced.push(f);
-                } else {
-                    field_row(ui, &mut cx, f, false, &join_path("material", f.name), value.field(f.name).unwrap_or(&none));
-                }
-            }
-            if !advanced.is_empty() {
-                ui.add_space(2.0);
-                egui::CollapsingHeader::new(RichText::new(t("editor_ui.inspector_advanced")).size(12.0).color(theme::TEXT_DIM))
-                    .id_salt("inspector-material-advanced")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        for f in advanced {
-                            field_row(ui, &mut cx, f, false, &join_path("material", f.name), value.field(f.name).unwrap_or(&none));
-                        }
-                    });
-            }
-        } else {
+            material::fields(ui, &mut cx, component.info(), value, term.split('.').next().unwrap_or_default());
+        } else if term.is_empty() {
             struct_fields(ui, &mut cx, component.info(), component.name, value, false);
+        } else {
+            for field in component.info().fields.iter().filter(|f| matches_field(component.name, f, term)) {
+                field_row(
+                    ui,
+                    &mut cx,
+                    field,
+                    false,
+                    &join_path(component.name, field.name),
+                    value.field(field.name).unwrap_or(&Value::None),
+                );
+            }
         }
         let (edits, end) = cx.finish();
         if component.name == "material" {
-            self.material_assets(ui, doc, selection, events);
+            self.material_assets(ui, doc, selection, events, term.split('.').next().unwrap_or_default());
         }
         self.apply(ui, doc, selection, edits, end, events);
-    }
-
-    /// The textures and the shader of the material: typed, picked from the project, or dropped from the explorer.
-    fn material_assets(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, selection: &[NodeId], events: &mut Vec<SceneEvent>) {
-        let Some(oid) = inspected_object(doc, selection) else { return };
-        let material = doc.world.scene[oid].material;
-        for field in engine::MATERIAL_ASSETS {
-            let current = doc.world.material_asset(&material, field);
-            let info = component_field("material", field);
-            let mut picked: Option<Value> = None;
-            row(ui, field, info.map_or("", |f| f.doc), |ui| {
-                let shown = current.clone().unwrap_or_default();
-                if let Some(text) = text_field(ui, &mut self.text, &format!("material.{field}"), &shown, true, ui.available_width() - 54.0)
-                {
-                    picked = Some(if text.trim().is_empty() { Value::None } else { Value::Asset(text.trim().replace('\\', "/")) });
-                }
-                ui.menu_button(theme::icon::FOLDER, |ui| {
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for path in
-                            project_files(doc.root(), if field == "shader" { &["wgsl"] } else { engine::ImageData::SOURCE_EXTENSIONS })
-                        {
-                            if ui.button(&path).clicked() {
-                                picked = Some(Value::Asset(path));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                if current.is_some() && ui.small_button("\u{d7}").clicked() {
-                    picked = Some(Value::None);
-                }
-            });
-            let area = ui.min_rect();
-            let last = egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - ui.spacing().interact_size.y), area.right_bottom());
-            let drop = ui.interact(last, ui.id().with(("asset-drop", field)), egui::Sense::hover());
-            if let Some(dragged) = drop.dnd_release_payload::<super::AssetDrag>()
-                && let Ok(rel) = dragged.0.strip_prefix(doc.root())
-            {
-                picked = Some(Value::Asset(rel.to_string_lossy().replace('\\', "/")));
-            }
-            if let Some(value) = picked
-                && let Err(error) = doc.set_property(selection, &format!("material.{field}"), value, false)
-            {
-                events.push(SceneEvent::Error(error));
-            }
-        }
     }
 
     fn apply(
@@ -1355,6 +1725,10 @@ impl InspectorPanel {
         events: &mut Vec<SceneEvent>,
     ) {
         let Some(current) = doc.mesh_source(id) else { return };
+        if selection.iter().any(|other| other != id && doc.mesh_source(other).is_none_or(|s| s != current)) {
+            ui.label(RichText::new(t("inspect_ui.single_mesh")).small().color(theme::TEXT_DIM));
+            return;
+        }
         if self.mesh_pending.as_ref().is_some_and(|(node, _)| node != id) {
             self.mesh_pending = None;
         }
@@ -1364,7 +1738,7 @@ impl InspectorPanel {
         let mut changed = false;
         let mut commit = false;
 
-        row(ui, t("inspector.mesh_kind"), info.doc, |ui| {
+        row(ui, t("inspector.mesh_kind"), t("inspect_ui.about_mesh"), |ui| {
             let picked = variant_combo(ui, "mesh", source.variant_name(), MESH_PRIMITIVES.iter().copied(), true);
             if let Some(new) = picked.and_then(|p| variant_default(info, p)) {
                 value = new;
@@ -1409,21 +1783,38 @@ impl InspectorPanel {
         value: &Value,
         events: &mut Vec<SceneEvent>,
     ) {
+        if selection.len() != 1 {
+            ui.label(RichText::new(t("inspect_ui.single_script")).small().color(theme::TEXT_DIM));
+            return;
+        }
         let path = match value.field("path") {
             Some(Value::Str(s)) => s.clone(),
             _ => String::new(),
         };
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
-        row(ui, t("inspector.script_path"), t("inspector.script_path_hint"), |ui| {
-            if ui.small_button(t("inspector.open_script")).clicked() {
-                events.push(SceneEvent::OpenFile(doc.root().join(&path)));
-            }
-            if let Some(new) = text_field(ui, cx.text, "script.path", &path, true, f32::INFINITY) {
-                cx.push("script.path", Value::Str(new), false);
-            }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("inspector.script_path")).small().color(theme::TEXT_DIM))
+                .on_hover_text(t("inspector.script_path_hint"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button(format!("{}  {}", theme::icon::CODE, t("inspector.open_script"))).clicked() {
+                    events.push(crate::scene::open_script(doc.root(), &path));
+                }
+            });
         });
+        if let Some(new) = text_field(ui, cx.text, "script.path", &path, true, f32::INFINITY) {
+            match checked_script(doc.root(), &new) {
+                Ok(new) => cx.push("script.path", Value::Str(new), false),
+                Err(message) => events.push(SceneEvent::Error(message)),
+            }
+        }
         if let Some(Value::Map(props)) = value.field("props") {
+            let needle = self.filter.trim().to_lowercase();
+            let term = property_term("script", &needle).unwrap_or_default();
+            let field = term.strip_prefix("props.").unwrap_or(term);
             for (name, prop) in props {
+                if !term.is_empty() && term != "props" && !name.to_lowercase().contains(field) {
+                    continue;
+                }
                 let prop_path = format!("script.props.{name}");
                 row(ui, name, "", |ui| match prop_type(prop) {
                     Some(ty) => simple_widget(ui, &mut cx, &ty, &Meta::PLAIN, &prop_path, prop),
@@ -1436,119 +1827,31 @@ impl InspectorPanel {
         let (edits, end) = cx.finish();
         self.apply(ui, doc, selection, edits, end, events);
     }
+}
 
-    fn add_component_menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        doc: &mut SceneDocument,
-        selection: &[NodeId],
-        missing: &[&'static str],
-        events: &mut Vec<SceneEvent>,
-    ) {
-        ui.add_enabled_ui(!missing.is_empty(), |ui| {
-            let button = egui::Button::new(RichText::new(format!("{}  {}", theme::icon::PLUS, t("inspector.add_component"))).strong())
-                .min_size(egui::vec2(ui.available_width(), 30.0))
-                .corner_radius(egui::CornerRadius::same(8))
-                .stroke(egui::Stroke::new(1.0, theme::BORDER));
-            let response = ui.add(button);
-            if response.clicked() {
-                self.add_search.clear();
-            }
-            egui::Popup::menu(&response).width(response.rect.width()).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
-                |ui| {
-                    ui.set_min_width(response.rect.width() - 12.0);
-                    let search = theme::search_field(ui, &mut self.add_search, t("inspector.component_search"), ui.available_width());
-                    if !search.has_focus() && self.add_search.is_empty() {
-                        search.request_focus();
-                    }
-                    ui.add_space(4.0);
-                    let needle = self.add_search.trim().to_lowercase();
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        for &name in missing
-                            .iter()
-                            .filter(|n| needle.is_empty() || n.contains(&needle) || theme::pretty(n).to_lowercase().contains(&needle))
-                        {
-                            let doc_text = registry().component(name).map_or("", |c| c.info().doc);
-                            let result = match name {
-                                // A script needs its file: `{path: ""}` is not a valid component.
-                                "script" => {
-                                    let mut add = false;
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(theme::component_icon(name)).size(16.0).color(theme::component_color(name)));
-                                        ui.label(theme::pretty(name));
-                                        let enter = ui
-                                            .add(
-                                                egui::TextEdit::singleline(&mut self.new_script)
-                                                    .hint_text(t("inspector.new_script_hint"))
-                                                    .desired_width(ui.available_width() - 60.0),
-                                            )
-                                            .lost_focus()
-                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                        let ready = !self.new_script.trim().is_empty();
-                                        add = ui.add_enabled(ready, egui::Button::new(t("inspector.add"))).clicked() || (enter && ready);
-                                    });
-                                    if !add {
-                                        continue;
-                                    }
-                                    let path = std::mem::take(&mut self.new_script).trim().to_string();
-                                    doc.add_component(selection, name, Some(Value::Map(vec![("path".to_string(), Value::Str(path))])))
-                                }
-                                _ => {
-                                    if !component_choice(ui, name, doc_text).clicked() {
-                                        continue;
-                                    }
-                                    if name == "mesh" {
-                                        let targets: Vec<NodeId> =
-                                            selection.iter().filter(|n| doc.mesh_source(n).is_none()).cloned().collect();
-                                        doc.set_mesh(&targets, &MeshSource::Cube { size: 1.0 })
-                                    } else {
-                                        doc.add_component(selection, name, None)
-                                    }
-                                }
-                            };
-                            if let Err(error) = result {
-                                events.push(SceneEvent::Error(error));
-                            }
-                            ui.close();
-                        }
-                    });
-                },
-            );
-        });
+fn has_component(doc: &SceneDocument, id: &NodeId, component: &ComponentInfo) -> bool {
+    doc.object(id).is_some_and(|o| (component.get)(&doc.world.scene[o]).is_some())
+}
+
+fn missing_components(doc: &SceneDocument, selection: &[NodeId]) -> Vec<&'static str> {
+    registry().components.iter().filter(|c| !c.required && selection.iter().any(|id| !has_component(doc, id, c))).map(|c| c.name).collect()
+}
+
+fn prefab_root(doc: &SceneDocument, id: &NodeId) -> Option<NodeId> {
+    use super::document::PrefabRole;
+    match doc.prefab_role(id)? {
+        PrefabRole::Root(_) => Some(id.clone()),
+        PrefabRole::Member(root) => Some(root),
     }
 }
 
-/// One line of the "Add component" list: icon, name, first sentence of the doc.
-fn component_choice(ui: &mut egui::Ui, name: &str, doc: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, 6.0, theme::RAISED);
-    }
-    painter.text(
-        rect.left_center() + egui::vec2(16.0, 0.0),
-        egui::Align2::CENTER_CENTER,
-        theme::component_icon(name),
-        egui::FontId::proportional(18.0),
-        theme::component_color(name),
-    );
-    painter.text(
-        rect.left_top() + egui::vec2(36.0, 4.0),
-        egui::Align2::LEFT_TOP,
-        theme::pretty(name),
-        egui::FontId::proportional(13.5),
-        theme::TEXT,
-    );
-    let summary = doc.split(". ").next().unwrap_or("").trim_end_matches('.');
-    let clip = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 0.0), rect.right_bottom() - egui::vec2(6.0, 0.0));
-    painter.with_clip_rect(clip).text(
-        rect.left_bottom() + egui::vec2(36.0, -4.0),
-        egui::Align2::LEFT_BOTTOM,
-        summary,
-        egui::FontId::proportional(11.5),
-        theme::TEXT_DIM,
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+/// A whole-component replacement is different from a per-field instance override.
+/// Never infer one from a non-default numeric value.
+fn whole_replacement(doc: &SceneDocument, id: &NodeId, name: &str) -> bool {
+    prefab_root(doc, id)
+        .and_then(|root| doc.world.prefab_instance(&root))
+        .and_then(|inst| inst.replaced_components.get(id))
+        .is_some_and(|items| items.iter().any(|item| item == name))
 }
 
 /// Read from the same primary *inspected* node to which edits will be written, even when locked.
@@ -1599,6 +1902,16 @@ mod tests {
         assert!(component_matches(material, "rough"), "by a field: roughness");
         assert!(component_matches(material, "cast shadow"), "by a field as it is shown: cast_shadow");
         assert!(!component_matches(body, "rough"));
+        assert!(component_matches(material, "material.roughness"));
+        assert!(component_matches(material, "material.normal_map"));
+        assert!(component_matches(transform, "transform.position.x"));
+        assert!(!component_matches(body, "transform.position.x"));
+        assert!(!component_matches(material, "foo.roughness"));
+        for component in registry().components {
+            for path in property_paths(component, &Value::None) {
+                assert!(component_matches(component, &path), "cannot find a path offered by the inspector: {path}");
+            }
+        }
     }
 
     #[test]
@@ -1780,6 +2093,45 @@ mod tests {
         assert_eq!(doc.world.scene.fog.map(|f| f.near), Some(3.0));
         doc.set_environment("fog", Value::None, false).unwrap();
         assert_eq!(doc.world.scene.fog, None);
+    }
+
+    #[test]
+    fn picker_fills_only_missing_components_and_keeps_mixed_transforms_undoable() {
+        let mut doc = document();
+        let cube = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        let light = doc.create(&NewNode::PointLight, None, Vec3::new(4.0, 5.0, 6.0)).unwrap();
+        doc.set_property(std::slice::from_ref(&light), "light.intensity", Value::Float(3.0), false).unwrap();
+        let targets = [cube.clone(), light.clone()];
+        doc.set_selection(targets.to_vec());
+        let mut panel = InspectorPanel::default();
+        panel.open_components(&mut doc);
+        assert!(missing_components(&doc, &targets).contains(&"light"), "the primary already has a light");
+        picker::attach(&mut doc, &targets, "light", "").unwrap();
+        assert!(!missing_components(&doc, &targets).contains(&"light"));
+        assert_eq!(prop(&doc, &light, "light.intensity"), Value::Float(3.0));
+        doc.set_axis(&targets, "transform.position", 0, 10.0, false).unwrap();
+        assert_eq!(prop(&doc, &cube, "transform.position"), Value::Vec3([10.0, 2.0, 3.0]));
+        assert_eq!(prop(&doc, &light, "transform.position"), Value::Vec3([10.0, 5.0, 6.0]));
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert!(missing_components(&doc, &targets).contains(&"light"));
+        assert_eq!(prop(&doc, &light, "light.intensity"), Value::Float(3.0));
+        assert_eq!(prop(&doc, &cube, "transform.position"), Value::Vec3([1.0, 2.0, 3.0]));
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        assert!(!missing_components(&doc, &targets).contains(&"light"));
+        assert_eq!(prop(&doc, &light, "transform.position"), Value::Vec3([10.0, 5.0, 6.0]));
+        // Same primary, different target set: an open picker must never survive that transition.
+        doc.select(light.clone());
+        assert!(panel.synchronize(&mut doc, std::slice::from_ref(&light)));
+        assert!(panel.picker.is_none());
+        assert!(panel.matches_selection(&doc));
+        panel.locked = Some(cube.clone());
+        assert!(!panel.matches_selection(&doc));
+        doc.select(cube);
+        assert!(panel.matches_selection(&doc));
+        doc.clear_selection();
+        assert!(!panel.matches_selection(&doc));
     }
 
     #[test]

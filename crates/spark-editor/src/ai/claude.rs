@@ -5,6 +5,7 @@
 
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -83,7 +84,7 @@ pub fn body(r: &Request) -> Value {
 
 /// Sends Messages requests. A trait so the agent loop is tested without a network.
 pub trait Transport: Send {
-    fn send(&mut self, body: &Value) -> Result<Value, String>;
+    fn send(&mut self, body: &Value, stop: &AtomicBool) -> Result<Value, String>;
 }
 
 pub struct Http {
@@ -107,7 +108,7 @@ impl Http {
 }
 
 impl Transport for Http {
-    fn send(&mut self, body: &Value) -> Result<Value, String> {
+    fn send(&mut self, body: &Value, stop: &AtomicBool) -> Result<Value, String> {
         let mut req = self.agent.post(API_URL).header("content-type", "application/json").header("anthropic-version", API_VERSION);
         if body.get("fallbacks").is_some() {
             req = req.header("anthropic-beta", FALLBACK_BETA);
@@ -116,7 +117,11 @@ impl Transport for Http {
             Auth::ApiKey(k) => req.header("x-api-key", k),
             Auth::Bearer(t) => req.header("authorization", &format!("Bearer {t}")),
         };
-        let response = req.send(body.to_string()).map_err(|e| format!("HTTPS: {e}"))?;
+        let payload = body.to_string();
+        if stop.load(Ordering::Relaxed) {
+            return Err(crate::i18n::t("ai.stopped").into());
+        }
+        let response = req.send(payload).map_err(|e| format!("HTTPS: {e}"))?;
         let status = response.status().as_u16();
         let text = response.into_body().with_config().limit(64 << 20).read_to_string().map_err(|e| e.to_string())?;
         let json: Value =

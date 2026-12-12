@@ -39,3 +39,17 @@ pub enum SceneEvent {
 /// `Response::dnd_release_payload::<AssetDrag>()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetDrag(pub PathBuf);
+
+/// Both the tree and Inspector go to the project's script tab. Keep the
+/// project's spelling as its document key; resolve links only for the check.
+pub fn open_script(root: &std::path::Path, relative: &str) -> SceneEvent {
+    let path = engine::vfs::jail(root, relative).ok().filter(|path| {
+        path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("luau") || ext.eq_ignore_ascii_case("lua"))
+            && path.is_file()
+            && root.canonicalize().is_ok_and(|base| path.canonicalize().is_ok_and(|actual| actual.starts_with(base)))
+    });
+    match path {
+        Some(path) => SceneEvent::OpenFile(path),
+        None => SceneEvent::Error(crate::i18n::tf("hierarchy.missing_script", &[("path", &relative)])),
+    }
+}

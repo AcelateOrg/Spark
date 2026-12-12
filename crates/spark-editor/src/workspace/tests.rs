@@ -74,15 +74,38 @@ fn on_disk(root: &Path) -> (String, String) {
 }
 
 #[test]
+fn save_in_a_clean_script_does_not_write_the_dirty_scene() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("focused-code-save");
+    let script = root.join("main.luau");
+    let before = on_disk(&root);
+    ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+    ws.handle(Action::OpenText(script.clone()), &mut settings, &mut toasts);
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(on_disk(&root), before);
+    assert!(ws.scene.as_ref().unwrap().is_dirty());
+    ws.docs.get_mut(&script).unwrap().text = "-- edited\n".into();
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(on_disk(&root), (before.0, "-- edited\n".to_owned()));
+    assert!(ws.scene.as_ref().unwrap().is_dirty());
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn every_save_all_writes_scene_and_code() {
     for action in [Action::SaveAll, Action::SaveAllAndCloseProject] {
         let (root, mut ws, mut settings, mut toasts) = workspace("saveall");
         edit_both(&mut ws, &root);
+        let manifest = root.join("game.toml");
+        ws.open_file(&manifest, None, &mut toasts);
+        ws.docs.get_mut(&manifest).unwrap().text = "title = 'Switchyard'\nspark = '1.0'\n".into();
         let closes = matches!(action, Action::SaveAllAndCloseProject);
         let r = ws.handle(action, &mut settings, &mut toasts);
         assert_eq!(matches!(r, Some(AppAction::CloseProject)), closes);
         let (scene, code) = on_disk(&root);
         assert!(scene.contains("Cube") && code == "-- two\n", "{scene}{code}");
+        assert_eq!(ws.project.title, "Switchyard");
+        assert_eq!(ws.project.manifest.title.as_deref(), Some("Switchyard"));
         assert!(!ws.has_unsaved());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -119,12 +142,12 @@ fn a_failed_save_stops_close_run_check_and_build() {
     }
     // The other files were still written, and a retry works once the cause is gone.
     assert_eq!(std::fs::read_to_string(&code).unwrap(), "-- two\n");
-    unblock(&other, "a");
+    unblock(&other, "external change");
     // The file that came back is not the one that was read: asked about once, then written.
     ws.handle(Action::SaveAndClose(other.clone()), &mut settings, &mut toasts);
     let doc = ws.docs.get_mut(&other).expect("a conflict keeps the tab");
     assert!(doc.conflict);
-    doc.conflict = false;
+    doc.keep_mine().unwrap();
     ws.handle(Action::SaveAndClose(other.clone()), &mut settings, &mut toasts);
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "b");
     assert!(ws.docs.get(&other).is_none());
@@ -153,6 +176,7 @@ fn unsaved_work_survives_a_crash() {
     let (code, scene) = (root.join("main.luau"), root.join("scenes/main.scene"));
     let before = on_disk(&root);
     // The process dies: a new workspace finds the files untouched and the drafts next to them in the data folder.
+    drop(ws); // Join the draft writer before another workspace reads its files.
     let drafts = || Drafts::at(Some(root.join("drafts-of-the-test")));
     let mut again = Workspace::open(spark_project::detect(&root).unwrap(), &settings, &mut toasts);
     again.drafts = drafts();
@@ -165,11 +189,24 @@ fn unsaved_work_survives_a_crash() {
     let Some(Dialog::SceneDraft { draft }) = &again.dialog else { panic!("the scene draft is offered") };
     assert!(!dismissable(again.dialog.as_ref().unwrap()), "the draft question cannot be closed without an answer");
     assert!(dismissable(&Dialog::SceneConflict));
+    // The explicit startup scene takes precedence over main.scene, even for a byte-for-byte copy.
+    let stale = draft.clone();
+    let other = root.join("scenes/other.scene");
+    std::fs::copy(&scene, &other).unwrap();
+    again.open_startup_file(&other, &mut toasts);
+    assert_eq!(again.scene.as_ref().unwrap().path(), other);
+    assert!(again.dialog.is_none());
+    again.handle(Action::RestoreSceneDraft(stale.clone()), &mut settings, &mut toasts);
+    again.handle(Action::DiscardSceneDraft(stale), &mut settings, &mut toasts);
+    assert!(!again.scene.as_ref().unwrap().is_dirty());
+    again.open_file(&scene, None, &mut toasts);
+    let Some(Dialog::SceneDraft { draft }) = &again.dialog else { panic!("only the original scene can retire its draft") };
     again.handle(Action::RestoreSceneDraft(draft.clone()), &mut settings, &mut toasts);
     assert!(again.scene.as_ref().unwrap().is_dirty() && again.scene.as_ref().unwrap().node_count() == 2);
     again.handle(Action::SaveScene, &mut settings, &mut toasts);
     assert!(on_disk(&root).0.contains("Cube"));
-    assert!(drafts().read_scene(&scene, SceneDraftKind::Visual, None).is_none() && drafts().read(&code).is_some());
+    assert!(drafts().read_scene(&scene, SceneDraftKind::Visual, None).is_none());
+    assert!(drafts().read_scene(&code, SceneDraftKind::Text, None).is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -318,6 +355,60 @@ fn outside_edits_of_the_scene_are_followed_or_asked_about() {
     reopened.handle(Action::SaveScene, &mut settings, &mut toasts);
     assert_eq!(std::fs::read(&path).unwrap(), pending.as_bytes());
     assert!(!reopened.scene.as_ref().unwrap().is_dirty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn saving_luau_only_retires_the_draft_this_tab_restored() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("luau-draft-ownership");
+    settings.check_on_save = false;
+    let code = root.join("main.luau");
+    ws.handle(Action::CloseDoc(code.clone()), &mut settings, &mut toasts);
+    std::fs::write(&code, "-- disk\r\n").unwrap();
+    ws.drafts.write_legacy(&code, "-- recovered\n");
+    ws.open_file(&code, None, &mut toasts);
+    assert!(ws.docs.get(&code).unwrap().import_source_pending());
+
+    // Ctrl+S with the recovery question unanswered, then Ctrl+W and reopen.
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    ws.handle(Action::CloseActive, &mut settings, &mut toasts);
+    assert!(ws.docs.get(&code).is_none());
+    ws.open_file(&code, None, &mut toasts);
+    let doc = ws.docs.get_mut(&code).unwrap();
+    doc.restore_draft(&ws.drafts);
+    assert_eq!(doc.text, "-- recovered\n");
+    assert!(doc.conflict, "an older editor recorded no base revision");
+    assert!(doc.save_with_recovery(&ws.drafts).is_err());
+    assert_eq!(std::fs::read(&code).unwrap(), b"-- disk\r\n");
+    doc.keep_mine().unwrap();
+    doc.save_with_recovery(&ws.drafts).unwrap();
+    assert_eq!(std::fs::read(&code).unwrap(), b"-- recovered\r\n");
+    assert!(ws.drafts.read_scene(&code, SceneDraftKind::Text, None).is_none());
+
+    // A second window keeps editing while the first has an unanswered banner.
+    let peer_drafts = Drafts::at(Some(root.join("drafts-of-the-test")));
+    let mut peer = documents::Document::load(&code).unwrap();
+    peer.text = "-- peer v1\n".into();
+    peer.write_draft(&peer_drafts, true).unwrap();
+    doc.offer_draft(&ws.drafts);
+    doc.text = "-- local\n".into();
+    doc.write_draft(&ws.drafts, false).unwrap();
+    doc.save_with_recovery(&ws.drafts).unwrap();
+    assert_eq!(ws.drafts.read_scene(&code, SceneDraftKind::Text, None).unwrap().text, "-- peer v1\r\n");
+    std::fs::write(&code, "-- external\r\n").unwrap();
+    assert!(doc.on_disk_change());
+    doc.restore_draft(&ws.drafts);
+    assert_eq!(doc.text, "-- peer v1\n");
+    assert!(doc.conflict && doc.save_with_recovery(&ws.drafts).is_err());
+    assert_eq!(std::fs::read(&code).unwrap(), b"-- external\r\n");
+    peer.text = "-- peer v2\n".into();
+    // The peer missed the watcher event. Its stale Save must keep v2 in the peer's own slot.
+    assert!(peer.save_with_recovery(&peer_drafts).is_err() && peer.conflict);
+    assert_eq!(std::fs::read(&code).unwrap(), b"-- external\r\n");
+    doc.keep_mine().unwrap();
+    doc.save_with_recovery(&ws.drafts).unwrap();
+    assert_eq!(std::fs::read(&code).unwrap(), b"-- peer v1\r\n");
+    assert_eq!(ws.drafts.read_scene(&code, SceneDraftKind::Text, None).unwrap().text, "-- peer v2\r\n");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -837,7 +928,7 @@ fn closing_a_preview_and_recovering_a_draft_protect_edits_in_the_same_file() {
     let path = folder.join("tree.gltf");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(&path, "{}").unwrap();
-    ws.drafts.write(&path, "recovery copy");
+    ws.drafts.write_legacy(&path, "recovery copy");
     ws.handle(Action::OpenText(path.clone()), &mut settings, &mut toasts);
     ws.docs.get_mut(&path).unwrap().text = "still typing".into();
     ws.handle(Action::OpenFile(path.clone()), &mut settings, &mut toasts);
@@ -886,7 +977,7 @@ fn file_commands_open_save_close_and_ask_before_losing_edits() {
     assert!(matches!(ws.dialog, Some(Dialog::CloseUnsaved { .. })), "a dirty tab asks first");
     ws.handle(Action::ForceClose(code.clone()), &mut settings, &mut toasts);
     assert!(ws.docs.get(&code).is_none());
-    assert!(ws.drafts.read(&code).is_none());
+    assert!(ws.drafts.read_scene(&code, SceneDraftKind::Text, None).is_none());
 
     // The dialogs behind the menu entries; the workspace owns the work, not the widgets.
     ws.handle(Action::NewFile(root.clone()), &mut settings, &mut toasts);
@@ -895,6 +986,10 @@ fn file_commands_open_save_close_and_ask_before_losing_edits() {
     ws.handle(Action::NewFolder(root.clone()), &mut settings, &mut toasts);
     assert!(matches!(ws.dialog, Some(Dialog::NewFolder { .. })));
     ws.dialog = None;
+    // A project file created by typing its extension must reopen, including a prefab's single root.
+    let prefab = root.join("Новый дом.prefab");
+    dialogs::create_entry(&root, &prefab, "Новый дом.prefab", true).unwrap();
+    assert_eq!(SceneDocument::open(&root, &prefab).unwrap().node_count(), 1);
     ws.handle(Action::Rename(code.clone()), &mut settings, &mut toasts);
     assert!(matches!(ws.dialog, Some(Dialog::Rename { .. })));
     ws.dialog = None;
@@ -902,6 +997,34 @@ fn file_commands_open_save_close_and_ask_before_losing_edits() {
     std::fs::write(&other, "-- x\n").unwrap();
     ws.handle(Action::Delete(other), &mut settings, &mut toasts);
     assert!(matches!(ws.dialog, Some(Dialog::Delete { .. })));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn import_confirmation_preflights_the_whole_selection_and_never_fetches_model_siblings() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("asset-intake");
+    let dst = root.join("assets");
+    std::fs::create_dir_all(&dst).unwrap();
+    let files = [root.join("мост.gltf"), root.join("water.gltf")];
+    let embedded = br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":4}]}"#;
+    std::fs::write(&files[0], embedded).unwrap();
+    std::fs::write(&files[1], br#"{"asset":{"version":"2.0"},"images":[{"uri":"missing.png"}]}"#).unwrap();
+    let drop = Action::ImportAssets { dir: dst.clone(), files: files.to_vec() };
+    ws.handle(drop, &mut settings, &mut toasts);
+    assert!(matches!(&ws.dialog, Some(Dialog::ImportAssets(batch)) if !batch.running()));
+    ws.dialog = None;
+    let first = dst.join("мост.gltf");
+    assert!(!first.exists());
+    let mut count = 0;
+    assert!(intake::copy_files(&root, &dst, &files, &[], &mut count).is_err());
+    assert!(!first.exists(), "an unsupported second file must not leave the first one behind");
+    assert!(intake::copy_files(&root, &dst, &files[..1], std::slice::from_ref(&first), &mut count).is_err());
+    assert_eq!(count, 0);
+    intake::copy_files(&root, &dst, &files[..1], &[], &mut count).unwrap();
+    assert_eq!(count, 1);
+    std::fs::write(&files[0], br#"{"asset":{"version":"2.0"}}"#).unwrap();
+    assert!(intake::copy_files(&root, &dst, &files[..1], &[], &mut count).is_err());
+    assert_eq!(std::fs::read(first).unwrap(), embedded);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -943,8 +1066,19 @@ fn view_and_project_commands_show_tabs_reset_layout_and_leave() {
         assert!(ws.dock.find_tab(&tab).is_some(), "{tab:?}");
     }
 
+    // Folding must not close any tab. A request to reveal a file opens the drawer, even with no visible tab body.
+    settings.touch_recent(&root, "T");
+    ws.fit_dock(egui::vec2(910.7, 440.0)).unwrap();
+    ws.handle(Action::ToggleDrawer, &mut settings, &mut toasts);
+    ws.remember(&mut settings);
+    assert!(settings.recent(&root).unwrap().layout.folded);
+    ws.handle(Action::Locate(code.clone()), &mut settings, &mut toasts);
+    assert!(tab_visible(&ws.dock, &Tab::Explorer));
+    assert_eq!(ws.explorer.selected.as_deref(), Some(code.as_path()));
     // A reset keeps the documents that are open.
     ws.handle(Action::ResetLayout, &mut settings, &mut toasts);
+    assert!(tab_visible(&ws.dock, &Tab::Doc(code.clone())));
+    assert_eq!(ws.layout_preferences(), Default::default());
     assert!(ws.dock.iter_all_tabs().any(|(_, t)| matches!(t, Tab::Doc(p) if p == &code)));
 
     // Leaving with unsaved work asks first; discarding is an explicit answer.
@@ -1020,6 +1154,7 @@ fn the_play_keys_are_editor_wide_and_scene_undo_yields_to_text() {
     assert!(matches!(action_for(Modifiers::NONE, Key::F5), Some(a) if matches!(a, Action::TogglePlay)));
     assert!(matches!(action_for(Modifiers::COMMAND, Key::P), Some(a) if matches!(a, Action::TogglePlay)));
     assert!(matches!(action_for(Modifiers::COMMAND | Modifiers::SHIFT, Key::P), Some(a) if matches!(a, Action::TogglePause)));
+    assert!(matches!(action_for(Modifiers::COMMAND, Key::F7), Some(Action::FirstFrame)));
     assert!(matches!(action_for(Modifiers::NONE, Key::F7), Some(a) if matches!(a, Action::Step)));
     // A text field keeps its own undo, but editor-wide keys still work.
     assert!(!shortcut_fires(ShortcutScope::Scene, false, false, true));
@@ -1140,9 +1275,34 @@ fn the_insert_picker_needs_an_open_scene_and_the_work_areas_switch_the_middle() 
     assert_eq!(ws.work_area(), chrome::WorkArea::Game);
     ws.handle(Action::ShowScript, &mut settings, &mut toasts);
     assert_eq!(ws.work_area(), chrome::WorkArea::Script);
+    ws.handle(Action::TogglePlay, &mut settings, &mut toasts);
+    assert_eq!(ws.work_area(), chrome::WorkArea::Game);
+    ws.handle(Action::Stop, &mut settings, &mut toasts);
+    assert_eq!(ws.work_area(), chrome::WorkArea::Script);
     assert!(ws.active_doc.as_ref().is_none_or(|p| tab_visible(&ws.dock, &Tab::Doc(p.clone()))), "the code tab is in front");
     ws.handle(Action::ShowTab(Tab::SceneView), &mut settings, &mut toasts);
     assert_eq!(ws.work_area(), chrome::WorkArea::Scene);
+
+    // At the right of a still visible scene, Play belongs to the code
+    // tab we entered it from, not to the first leaf in dock order.
+    let code = Tab::Doc(root.join("main.luau"));
+    let at = ws.dock.find_tab(&code).unwrap();
+    ws.dock.remove_tab(at);
+    let scene_leaf = ws.dock.find_tab(&Tab::SceneView).unwrap().node;
+    ws.dock.main_surface_mut().split_right(scene_leaf, 0.5, vec![code.clone()]);
+    ws.handle(Action::ShowScript, &mut settings, &mut toasts);
+    assert_eq!(ws.work_area(), chrome::WorkArea::Script);
+    assert_eq!(ws.editing_tab().as_ref(), Some(&code));
+    ws.handle(Action::TogglePlay, &mut settings, &mut toasts);
+    assert_eq!(ws.work_area(), chrome::WorkArea::Game);
+    ws.handle(Action::Stop, &mut settings, &mut toasts);
+    assert_eq!(ws.focused_work(), Some(&code));
+    ws.handle(Action::ShowTab(Tab::SceneView), &mut settings, &mut toasts);
+    ws.handle(Action::TogglePlay, &mut settings, &mut toasts);
+    ws.handle(Action::ShowScript, &mut settings, &mut toasts);
+    assert!(tab_visible(&ws.dock, &Tab::Viewport));
+    ws.handle(Action::Stop, &mut settings, &mut toasts);
+    assert_eq!(ws.focused_work(), Some(&code), "Stop must not take focus from an intentional edit");
 
     ws.scene = None;
     ws.handle(Action::OpenPalette(palette::Mode::Insert), &mut settings, &mut toasts);

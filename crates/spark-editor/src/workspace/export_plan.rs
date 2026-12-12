@@ -1,5 +1,7 @@
 //! A preview of the default export, never a build or a request to save the workspace.
 
+use super::Action;
+use std::path::Path;
 use std::time::Instant;
 
 use eframe::egui::{self, RichText};
@@ -28,11 +30,24 @@ struct Finding {
     code: String,
     file: String,
     line: Option<u32>,
+    target: Option<String>,
     cause: String,
     repair: String,
 }
 
 impl Finding {
+    fn description(&self) -> (String, String) {
+        let local = match (self.code.as_str(), self.target.as_deref()) {
+            ("SPK-1606", Some(path)) => Some(("export.excluded", "export.include_hint", path)),
+            ("SPK-1103", Some(path)) => Some(("export.missing", "export.missing_hint", path)),
+            _ => None,
+        };
+        match local {
+            Some((cause, repair, path)) => (tf(cause, &[("path", &path)]), t(repair).to_string()),
+            None => (self.cause.clone(), self.repair.clone()),
+        }
+    }
+
     fn location(&self) -> String {
         match self.line {
             Some(line) => format!("{} · {}:{line}", self.code, self.file),
@@ -108,7 +123,7 @@ impl Preview {
     }
 
     /// The job's output stays in this dialog, never in the game log.
-    pub(super) fn ui(&mut self, ui: &mut egui::Ui, clock: &Instant) -> bool {
+    pub(super) fn ui(&mut self, ui: &mut egui::Ui, clock: &Instant, root: &Path, actions: &mut Vec<Action>) -> bool {
         ui.label(t("export.disk"));
         if self.drafts {
             ui.colored_label(ui.visuals().warn_fg_color, format!("{} {}", icon::WARN, t("export.drafts")));
@@ -154,15 +169,16 @@ impl Preview {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
         ui.separator();
+        let before = actions.len();
         scroll.show(ui, |ui| match result {
-            Ok(report) => report.list(ui, self.section),
+            Ok(report) => report.list(ui, self.section, root, actions),
             Err(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, t("export.unavailable"));
                 text(ui, error);
             }
         });
         ui.separator();
-        ui.button(t("dialog.done")).clicked()
+        ui.button(t("dialog.done")).clicked() || actions.len() > before
     }
 }
 
@@ -171,7 +187,7 @@ fn text(ui: &mut egui::Ui, value: &str) {
 }
 
 impl Report {
-    fn list(&self, ui: &mut egui::Ui, section: Section) {
+    fn list(&self, ui: &mut egui::Ui, section: Section, root: &Path, actions: &mut Vec<Action>) {
         let paths = match section {
             Section::Files => Some(&self.export_plan.files),
             Section::Links => Some(&self.export_plan.skipped_links),
@@ -186,7 +202,16 @@ impl Report {
         }
         if let Some(paths) = paths {
             for path in paths.paths.iter().take(shown) {
-                text(ui, path);
+                if section == Section::Files
+                    && let Ok(file) = engine::vfs::jail(root, path)
+                {
+                    let button = egui::Button::new(RichText::new(path).monospace().color(crate::theme::INFO)).frame(false).truncate();
+                    if ui.add(button).on_hover_text(format!("{}: {path}", t("export.locate"))).clicked() {
+                        actions.push(Action::Locate(file));
+                    }
+                } else {
+                    text(ui, path);
+                }
             }
         } else {
             for (index, item) in self.items.iter().take(shown).enumerate() {
@@ -194,8 +219,27 @@ impl Report {
                     ui.separator();
                 }
                 ui.add(egui::Label::new(RichText::new(item.location()).strong()).wrap().selectable(true));
-                text(ui, &item.cause);
-                text(ui, &tf("export.repair", &[("repair", &item.repair)]));
+                let (cause, repair) = item.description();
+                text(ui, &cause);
+                text(ui, &tf("export.repair", &[("repair", &repair)]));
+                ui.horizontal_wrapped(|ui| {
+                    if let Ok(source) = engine::vfs::jail(root, &item.file)
+                        && super::explorer::is_text_file(&source)
+                        && ui.button(format!("{}  {}", icon::CODE, t("export.source"))).clicked()
+                    {
+                        actions.push(Action::OpenAt(source, item.line.unwrap_or(1)));
+                    }
+                    if item.code == "SPK-1606" {
+                        if let Some(target) = item.target.as_deref().and_then(|path| engine::vfs::jail(root, path).ok())
+                            && ui.button(format!("{}  {}", icon::SEARCH, t("export.locate"))).clicked()
+                        {
+                            actions.push(Action::Locate(target));
+                        }
+                        if ui.button(t("export.manifest")).clicked() {
+                            actions.push(Action::OpenAt(root.join("game.toml"), 1));
+                        }
+                    }
+                });
             }
         }
     }
@@ -226,7 +270,7 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1366.0, 768.0) / 1.5);
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 ui.set_width(540.0);
-                assert!(!preview.ui(ui, &clock));
+                assert!(!preview.ui(ui, &clock, Path::new("demo"), &mut Vec::new()));
             });
             out.textures_delta.clear();
             out.shapes

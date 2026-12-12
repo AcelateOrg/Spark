@@ -319,6 +319,10 @@ pub struct CheckReport {
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct CheckProblem {
     #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+    #[serde(default)]
     pub file: String,
     pub line: Option<u32>,
     pub message: String,

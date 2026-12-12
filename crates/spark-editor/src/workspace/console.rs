@@ -21,6 +21,10 @@ pub struct Console {
     show_warn: bool,
     show_error: bool,
     search: String,
+    /// Absolute sequence numbers, so evicting older rows never shifts an index.
+    matches: VecDeque<usize>,
+    indexed_through: usize,
+    indexed_filter: (String, [bool; 4]),
     pub clear_on_run: bool,
     /// Lines with `Level::Warn` / `Level::Error` since the last clear.
     warnings: usize,
@@ -37,6 +41,9 @@ impl Default for Console {
             show_warn: true,
             show_error: true,
             search: String::new(),
+            matches: VecDeque::new(),
+            indexed_through: 0,
+            indexed_filter: Default::default(),
             clear_on_run: true,
             warnings: 0,
             errors: 0,
@@ -53,6 +60,9 @@ impl Console {
             _ => {}
         }
         if self.lines.len() >= MAX_LINES {
+            if self.matches.front() == Some(&self.dropped) {
+                self.matches.pop_front();
+            }
             self.lines.pop_front();
             self.dropped += 1;
         }
@@ -67,6 +77,8 @@ impl Console {
 
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.matches.clear();
+        self.indexed_through = 0;
         self.warnings = 0;
         self.errors = 0;
         self.dropped = 0;
@@ -77,50 +89,120 @@ impl Console {
         (self.warnings, self.errors)
     }
 
-    fn visible(&self, line: &LogLine) -> bool {
-        let level_ok = match line.level {
-            Level::Trace | Level::Debug => self.show_debug,
-            Level::Info => self.show_info,
-            Level::Warn => self.show_warn,
-            Level::Error => self.show_error,
-        };
-        level_ok && (self.search.is_empty() || line.text.to_lowercase().contains(&self.search.to_lowercase()))
+    fn update_filter(&mut self) {
+        let flags = [self.show_debug, self.show_info, self.show_warn, self.show_error];
+        let query = self.search.to_lowercase();
+        if self.indexed_filter.0 != query || self.indexed_filter.1 != flags {
+            self.matches.clear();
+            self.indexed_through = self.dropped;
+            self.indexed_filter = (query, flags);
+        }
+        let query = &self.indexed_filter.0;
+        for i in self.indexed_through.max(self.dropped)..self.dropped + self.lines.len() {
+            let line = &self.lines[i - self.dropped];
+            let flag = match line.level {
+                Level::Trace | Level::Debug => 0,
+                Level::Info => 1,
+                Level::Warn => 2,
+                Level::Error => 3,
+            };
+            if flags[flag] && (query.is_empty() || line.text.to_lowercase().contains(query)) {
+                self.matches.push_back(i);
+            }
+        }
+        self.indexed_through = self.dropped + self.lines.len();
+    }
+
+    fn level_filters(&mut self, ui: &mut egui::Ui, compact: bool) {
+        for (flag, glyph, label, count, color) in [
+            (&mut self.show_debug, icon::BUG, t("console.debug"), None, theme::TEXT_DIM),
+            (&mut self.show_info, icon::INFO, t("console.info"), None, theme::INFO),
+            (&mut self.show_warn, icon::WARN, t("console.warnings"), Some(self.warnings), theme::WARN),
+            (&mut self.show_error, icon::ERROR, t("console.errors"), Some(self.errors), theme::ERROR),
+        ] {
+            let text = match count {
+                Some(n) if !compact => format!("{glyph} {n}"),
+                Some(n) => format!("{glyph} {label} · {n}"),
+                None => format!("{glyph} {label}"),
+            };
+            let rich = RichText::new(text).size(12.5).color(if *flag { color } else { theme::TEXT_FAINT });
+            ui.toggle_value(flag, rich).on_hover_text(label);
+        }
+    }
+
+    fn reset_filter(&mut self) {
+        self.search.clear();
+        self.show_debug = true;
+        self.show_info = true;
+        self.show_warn = true;
+        self.show_error = true;
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let mut copy = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            theme::search_field(ui, &mut self.search, t("console.filter"), 220.0);
-            theme::divider(ui);
-            let pill = |ui: &mut egui::Ui, on: &mut bool, text: String, color: Color32| {
-                let rich = RichText::new(text).size(12.5).color(if *on { color } else { theme::TEXT_FAINT });
-                ui.toggle_value(on, rich);
-            };
-            pill(ui, &mut self.show_debug, format!("{} {}", icon::BUG, t("console.debug")), theme::TEXT_DIM);
-            pill(ui, &mut self.show_info, format!("{} {}", icon::INFO, t("console.info")), theme::INFO);
-            pill(ui, &mut self.show_warn, format!("{} {}", icon::WARN, self.warnings), theme::WARN);
-            pill(ui, &mut self.show_error, format!("{} {}", icon::ERROR, self.errors), theme::ERROR);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                if theme::icon_button(ui, icon::TRASH, false, t("console.clear")).clicked() {
-                    self.clear();
-                }
-                if theme::icon_button(ui, icon::COPY, false, t("console.copy_hint")).clicked() {
-                    let text: Vec<&str> = self.lines.iter().filter(|l| self.visible(l)).map(|l| l.text.as_str()).collect();
-                    ui.ctx().copy_text(text.join(
-                        "
-",
-                    ));
-                }
-                ui.add_space(6.0);
-                ui.checkbox(&mut self.clear_on_run, RichText::new(t("console.clear_on_run")).size(12.5).color(theme::TEXT_DIM));
-            });
+            let width = ui.available_width();
+            let compact = width < 740.0;
+            let reserve = if compact { if width < 210.0 { 30.0 } else { 90.0 } } else { 530.0 };
+            theme::search_field(ui, &mut self.search, t("console.filter"), (width - reserve).clamp(20.0, 240.0));
+            if compact {
+                let menu = theme::icon_button(ui, icon::MENU, false, t("console.options"));
+                egui::Popup::menu(&menu).show(|ui| {
+                    ui.set_min_width(148.0);
+                    self.level_filters(ui, true);
+                    ui.separator();
+                    ui.checkbox(&mut self.clear_on_run, t("console.clear_on_run"));
+                    if ui.button(t("console.show_all")).clicked() {
+                        self.reset_filter();
+                        ui.close();
+                    }
+                    if width < 210.0 {
+                        if ui.button(t("console.copy_hint")).clicked() {
+                            copy = true;
+                            ui.close();
+                        }
+                        if ui.button(t("console.clear")).clicked() {
+                            self.clear();
+                            ui.close();
+                        }
+                    }
+                });
+            } else {
+                theme::divider(ui);
+                self.level_filters(ui, false);
+            }
+            if width >= 210.0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if theme::icon_button(ui, icon::TRASH, false, t("console.clear")).clicked() {
+                        self.clear();
+                    }
+                    copy = theme::icon_button(ui, icon::COPY, false, t("console.copy_hint")).clicked();
+                    if !compact {
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut self.clear_on_run, RichText::new(t("console.clear_on_run")).size(12.5).color(theme::TEXT_DIM));
+                    }
+                });
+            }
         });
-
-        let filtered: Vec<usize> = (0..self.lines.len()).filter(|&i| self.visible(&self.lines[i])).collect();
-        if filtered.is_empty() {
-            ui.add_space(12.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(t("console.empty")).color(theme::TEXT_DIM)));
+        self.update_filter();
+        if copy && !self.matches.is_empty() {
+            let text = self.matches.iter().map(|&i| self.lines[i - self.dropped].text.as_str()).collect::<Vec<_>>().join("\n");
+            ui.ctx().copy_text(text);
+        }
+        if self.matches.is_empty() {
+            ui.add_space(6.0);
+            if self.lines.is_empty() {
+                ui.vertical_centered(|ui| ui.label(RichText::new(t("console.empty")).color(theme::TEXT_DIM)));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(t("console.no_matches"));
+                    if ui.button(t("console.show_all")).clicked() {
+                        self.reset_filter();
+                    }
+                });
+            }
             return;
         }
         if self.dropped > 0 {
@@ -128,33 +210,44 @@ impl Console {
         }
         let font = FontId::monospace(12.5);
         let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
-        egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, row_height, filtered.len(), |ui, rows| {
-            for &i in &filtered[rows] {
-                let line = &self.lines[i];
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new(format!("{:>8.2}", line.time)).font(font.clone()).color(Color32::from_gray(90)));
-                    ui.label(RichText::new(job_tag(line.job)).font(font.clone()).color(theme::TEXT_DIM));
-                    let color = level_color(line.level, line.stream);
-                    match &line.location {
-                        Some(loc) => {
-                            let r = ui.add(
-                                egui::Label::new(RichText::new(&line.text).font(font.clone()).color(color).underline())
-                                    .sense(egui::Sense::click()),
-                            );
-                            if r.clicked() {
-                                actions.push(Action::OpenAt(PathBuf::from(&loc.file), loc.line));
+        let narrow = ui.available_width() < 420.0;
+        egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(
+            ui,
+            row_height,
+            self.matches.len(),
+            |ui, rows| {
+                for &i in self.matches.range(rows) {
+                    let line = &self.lines[i - self.dropped];
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if !narrow {
+                            ui.label(RichText::new(format!("{:>8.2}", line.time)).font(font.clone()).color(theme::TEXT_FAINT));
+                            ui.label(RichText::new(job_tag(line.job)).font(font.clone()).color(theme::TEXT_DIM));
+                        }
+                        let color = level_color(line.level, line.stream);
+                        match &line.location {
+                            Some(loc) => {
+                                let r = ui.add(
+                                    egui::Label::new(RichText::new(&line.text).font(font.clone()).color(color).underline())
+                                        .sense(egui::Sense::click()),
+                                );
+                                if r.has_focus() {
+                                    theme::focus_ring(ui, r.rect);
+                                }
+                                if r.clicked() {
+                                    actions.push(Action::OpenAt(PathBuf::from(&loc.file), loc.line));
+                                }
+                                r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(tf("console.open_at", &[("file", &loc.file), ("line", &loc.line)]));
                             }
-                            r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(tf("console.open_at", &[("file", &loc.file), ("line", &loc.line)]));
+                            None => {
+                                ui.label(RichText::new(&line.text).font(font.clone()).color(color));
+                            }
                         }
-                        None => {
-                            ui.label(RichText::new(&line.text).font(font.clone()).color(color));
-                        }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            },
+        );
     }
 }
 

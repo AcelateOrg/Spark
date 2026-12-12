@@ -404,6 +404,16 @@ impl<'a> ModelSource<'a> {
     }
 }
 
+/// Whether the glTF 2.0 source can be copied without fetching sibling buffers or images.
+/// This checks packaging, not geometry; the model importer still validates the asset itself.
+pub fn standalone_model_source(bytes: &[u8]) -> bool {
+    let Some(mut source) = ModelSource::parse(bytes) else { return false };
+    if source.json.pointer("/asset/version").and_then(|v| v.as_str()) != Some("2.0") {
+        return false;
+    }
+    source.uris().all(|uri| uri.as_str().is_some_and(|text| text.starts_with("data:")))
+}
+
 fn model_target(folder: &str, uri: &str) -> Option<String> {
     let local = spark_core::model::external_model_path(uri)?;
     join(folder, &local.to_str()?.replace('\\', "/"))

@@ -1,54 +1,124 @@
-//! The welcome screen (`spark editor` without a project): recent projects, new game, open folder,
-//! editor settings. Laid out like the JetBrains project manager.
+//! Project Hub. Recent paths are cached for display, never deleted from disk.
+//! Templates dispatch to the same generators as spark new.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Margin, RichText, Sense, Stroke, vec2};
+use spark_project::template::Template;
 
 use crate::app::AppAction;
 use crate::i18n::{Lang, t, tf};
-use crate::process;
+mod preferences;
 use crate::settings::{Settings, now_unix};
 use crate::theme::{self, icon};
+pub(crate) use preferences::{Decision, Preferences};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Projects,
-    Settings,
     About,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Availability {
+    Ready,
+    Missing,
+    NoEntry,
+    Inaccessible,
+}
+
+impl Availability {
+    fn check(path: &Path) -> Self {
+        match std::fs::metadata(path.join(spark_project::ENTRY)) {
+            Ok(meta) if meta.is_file() => Self::Ready,
+            Ok(_) => Self::NoEntry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => match path.try_exists() {
+                Ok(true) => Self::NoEntry,
+                Ok(false) => Self::Missing,
+                Err(_) => Self::Inaccessible,
+            },
+            Err(_) => Self::Inaccessible,
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Ready => "",
+            Self::Missing => t("welcome.missing"),
+            Self::NoEntry => t("hub.no_entry"),
+            Self::Inaccessible => t("hub.unavailable"),
+        }
+    }
 }
 
 struct RecentRow {
     path: PathBuf,
     title: String,
-    exists: bool,
+    status: Availability,
     last_opened: u64,
+}
+
+impl RecentRow {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty() || self.title.to_lowercase().contains(query) || self.path.to_string_lossy().to_lowercase().contains(query)
+    }
 }
 
 struct NewProject {
     name: String,
     location: String,
-    template: spark_project::template::Template,
+    template: Template,
     error: Option<String>,
-    /// Focus the name field once when the dialog opens.
     focus: bool,
+}
+
+impl NewProject {
+    fn target(&self) -> Result<PathBuf, String> {
+        if !spark_project::valid_name(&self.name) {
+            return Err(t("welcome.bad_name").into());
+        }
+        let parent = Path::new(self.location.trim());
+        if self.location.trim().is_empty() || parent.is_file() {
+            return Err(t("hub.bad_location").into());
+        }
+        let target = parent.join(self.name.trim());
+        match target.try_exists() {
+            Ok(false) => {}
+            Ok(true) if std::fs::read_dir(&target).is_ok_and(|mut dir| dir.next().is_none()) => {}
+            Ok(true) => return Err(tf("welcome.exists", &[("path", &target.display())])),
+            Err(error) => return Err(error.to_string()),
+        }
+        Ok(target)
+    }
 }
 
 pub struct WelcomeScreen {
     page: Page,
     search: String,
     rows: Vec<RecentRow>,
+    show_unavailable: bool,
+    notice: Option<String>,
+    genre: Genre,
     new_project: Option<NewProject>,
+    preferences: Option<Box<Preferences>>,
 }
 
 impl WelcomeScreen {
     pub fn new(settings: &Settings) -> Self {
-        let mut s = Self { page: Page::Projects, search: String::new(), rows: Vec::new(), new_project: None };
-        s.refresh(settings);
-        s
+        let mut hub = Self {
+            page: Page::Projects,
+            search: String::new(),
+            rows: Vec::new(),
+            show_unavailable: false,
+            notice: None,
+            genre: Genre::All,
+            new_project: None,
+            preferences: None,
+        };
+        hub.refresh(settings);
+        hub
     }
 
-    /// Re-reads the recent list (and which projects still exist).
     pub fn refresh(&mut self, settings: &Settings) {
         self.rows = settings
             .recent
@@ -56,38 +126,99 @@ impl WelcomeScreen {
             .map(|r| RecentRow {
                 path: r.path.clone(),
                 title: r.title.clone(),
-                exists: r.path.join(spark_project::ENTRY).is_file(),
+                status: Availability::check(&r.path),
                 last_opened: r.last_opened,
             })
             .collect();
     }
 
+    fn start(&mut self, settings: &Settings, template: Template) {
+        self.new_project = Some(NewProject {
+            name: unique_name(settings),
+            location: settings.projects_dir().display().to_string(),
+            template,
+            error: None,
+            focus: true,
+        });
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Option<AppAction> {
         let mut action = None;
-        // A folder dropped on the window opens it.
-        if let Some(path) = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).next()) {
+        let shortcuts = self.new_project.is_none() && self.preferences.is_none() && self.page == Page::Projects;
+        if shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.preferences = Some(Box::new(Preferences::new(settings)));
+        }
+        if shortcuts && let Some(path) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
             action = Some(AppAction::OpenProject(path));
         }
-
-        egui::Panel::left("welcome-nav")
-            .exact_size(232.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(Margin::same(16)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
-            .show(ui, |ui| self.sidebar(ui, settings, &mut action));
-
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(28, 22))).show(ui, |ui| {
+        let mut new = shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N));
+        let mut open = shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O));
+        let inset = ((ui.available_width() - 1240.0) * 0.5).clamp(12.0, 120.0) as i8;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(inset, 12))).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                crate::brand::mark(ui, 24.0, theme::ACCENT);
+                ui.label(RichText::new(t("app.name")).strong().size(16.0).color(theme::TEXT));
+                if ui.available_width() > 610.0 {
+                    ui.label(RichText::new(crate::VERSION).small().color(theme::TEXT_DIM));
+                }
+                ui.add_space(6.0);
+                for (page, glyph, label) in
+                    [(Page::Projects, icon::FOLDER, t("welcome.projects")), (Page::About, icon::INFO, t("welcome.about"))]
+                {
+                    ui.selectable_value(&mut self.page, page, format!("{glyph}  {label}"));
+                }
+                if ui.button(format!("{}  {}", icon::SETTINGS, t("welcome.customize"))).on_hover_text("Ctrl+,").clicked() {
+                    self.preferences = Some(Box::new(Preferences::new(settings)));
+                }
+                if self.page == Page::Projects {
+                    // Wrapped layouts report the width of a *new* row. Adding
+                    // that much space here would widen the entire central panel.
+                    let remaining = ui.available_size_before_wrap().x;
+                    if remaining > 250.0 {
+                        ui.add_space(remaining - 240.0);
+                    }
+                    open |= ui
+                        .button(format!("{}  {}", icon::FOLDER_OPEN, t("welcome.open")))
+                        .on_hover_text(format!("{}  ·  Ctrl+O", t("welcome.open_hint")))
+                        .clicked();
+                    new |= ui
+                        .add(theme::primary_button(format!("{}  {}", icon::PLUS, t("welcome.new_project"))))
+                        .on_hover_text("Ctrl+N")
+                        .clicked();
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(8.0);
             match self.page {
                 Page::Projects => self.projects(ui, settings, &mut action),
-                Page::Settings => {
-                    if settings_page(ui, settings) {
-                        action = Some(AppAction::SettingsChanged);
-                    }
+                Page::About => {
+                    egui::ScrollArea::vertical().id_salt("hub-about").show(ui, about_page);
                 }
-                Page::About => about_page(ui),
             }
         });
-
-        if let Some(a) = self.new_project_dialog(ui.ctx(), settings) {
+        if new {
+            self.start(settings, Template::Scene);
+        } else if open
+            && let Some(dir) =
+                rfd::FileDialog::new().set_title(t("welcome.open_title")).set_directory(settings.projects_dir()).pick_folder()
+        {
+            action = Some(AppAction::OpenProject(dir));
+        }
+        if let Some(form) = self.preferences.as_mut() {
+            let modal = egui::Modal::new(egui::Id::new("hub-preferences")).show(ui.ctx(), |ui| {
+                ui.set_width((ui.ctx().content_rect().width() - 56.0).clamp(210.0, 620.0));
+                form.ui(ui, settings)
+            });
+            if modal.inner == Decision::Applied {
+                action = Some(AppAction::SettingsChanged);
+            }
+            if modal.should_close() || modal.inner != Decision::Editing {
+                self.preferences = None;
+            }
+        }
+        if let Some(a) = self.new_project_dialog(ui.ctx()) {
             action = Some(a);
         }
         if matches!(action, Some(AppAction::SettingsChanged)) {
@@ -96,291 +227,429 @@ impl WelcomeScreen {
         action
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>) {
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-            ui.painter().rect_filled(rect, 9.0, theme::ACCENT.gamma_multiply(0.16));
-            let inner = egui::Rect::from_center_size(rect.center(), vec2(22.0, 22.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| crate::brand::mark(ui, 22.0, theme::ACCENT));
-            ui.vertical(|ui| {
-                ui.label(RichText::new(t("app.name")).strong().size(15.0).color(Color32::WHITE));
-                ui.label(RichText::new(crate::VERSION).small().color(theme::TEXT_DIM));
-            });
-        });
-        ui.add_space(18.0);
-        for (page, glyph, label) in [
-            (Page::Projects, icon::FOLDER, t("welcome.projects")),
-            (Page::Settings, icon::SETTINGS, t("welcome.customize")),
-            (Page::About, icon::INFO, t("welcome.about")),
-        ] {
-            let selected = self.page == page;
-            let label = format!("{glyph}   {label}");
-            let text =
-                if selected { RichText::new(label).color(Color32::WHITE).strong() } else { RichText::new(label).color(theme::TEXT_DIM) };
-            if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(selected, text)).clicked() {
-                self.page = page;
-            }
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            if language_picker(ui, settings) {
-                *action = Some(AppAction::SettingsChanged);
-            }
-        });
-    }
-
     fn projects(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>) {
-        ui.horizontal(|ui| {
-            if self.rows.len() > 3 {
-                theme::search_field(ui, &mut self.search, t("welcome.search"), 280.0);
-            } else {
-                ui.label(RichText::new(t("welcome.projects")).strong().size(16.0).color(theme::TEXT));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(format!("{}  {}", icon::FOLDER_OPEN, t("welcome.open"))).on_hover_text(t("welcome.open_hint")).clicked()
-                    && let Some(dir) =
-                        rfd::FileDialog::new().set_title(t("welcome.open_title")).set_directory(settings.projects_dir()).pick_folder()
-                {
-                    *action = Some(AppAction::OpenProject(dir));
-                }
-                if ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("welcome.new_project")))).clicked() {
-                    self.new_project = Some(NewProject {
-                        name: unique_name(settings),
-                        location: settings.projects_dir().display().to_string(),
-                        template: spark_project::template::Template::Scene,
-                        error: None,
-                        focus: true,
-                    });
-                }
-            });
-        });
-        ui.add_space(14.0);
-
-        // Quick-start templates row so the Project Hub is actionable even with few or no recent projects.
-        theme::caption(ui, t("editor_ui.welcome_templates"));
-        ui.add_space(4.0);
-        use spark_project::template::Template;
-        let templates = [
-            (
-                icon::CUBE,
-                theme::ACCENT,
-                t("editor_ui.welcome_tpl_empty"),
-                t("editor_ui.welcome_tpl_empty_hint"),
-                "my_3d_game",
-                Template::Empty,
-            ),
-            (
-                icon::SCENE,
-                theme::INFO,
-                t("editor_ui.welcome_tpl_arena"),
-                t("editor_ui.welcome_tpl_arena_hint"),
-                "arena_game",
-                Template::Scene,
-            ),
-            (icon::SQUARES, theme::OK, t("editor_ui.welcome_tpl_2d"), t("editor_ui.welcome_tpl_2d_hint"), "my_2d_game", Template::D2),
-        ];
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let card_w = ((ui.available_width() - 20.0) / 3.0).clamp(150.0, 240.0);
-            for (glyph, color, title, hint, default_slug, template) in templates {
-                let (rect, resp) = ui.allocate_exact_size(vec2(card_w, 72.0), Sense::click());
-                let painter = ui.painter_at(rect);
-                let fill = if resp.hovered() { theme::RAISED } else { theme::SURFACE };
-                let stroke = if resp.hovered() { Stroke::new(1.0, theme::ACCENT) } else { Stroke::new(1.0, theme::BORDER) };
-                painter.rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
-                let badge = egui::Rect::from_min_size(rect.min + vec2(10.0, 14.0), vec2(32.0, 32.0));
-                painter.rect_filled(badge, 6.0, color.gamma_multiply(0.16));
-                painter.text(badge.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), color);
-                let tx = badge.right() + 10.0;
-                let clip = egui::Rect::from_min_max(egui::pos2(tx, rect.top() + 8.0), rect.right_bottom() - vec2(8.0, 6.0));
-                painter.with_clip_rect(clip).text(
-                    egui::pos2(tx, rect.top() + 14.0),
-                    Align2::LEFT_TOP,
-                    title,
-                    FontId::proportional(13.5),
-                    theme::TEXT,
-                );
-                painter.with_clip_rect(clip).text(
-                    egui::pos2(tx, rect.top() + 34.0),
-                    Align2::LEFT_TOP,
-                    hint,
-                    FontId::proportional(11.0),
-                    theme::TEXT_DIM,
-                );
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.new_project = Some(NewProject {
-                        name: default_slug.to_string(),
-                        location: settings.projects_dir().display().to_string(),
-                        template,
-                        error: None,
-                        focus: true,
-                    });
-                }
-            }
-        });
-        ui.add_space(16.0);
-        theme::caption(ui, t("editor_ui.welcome_recent"));
-        ui.add_space(4.0);
-
-        if self.rows.is_empty() {
-            theme::empty_state(ui, icon::ROCKET, t("welcome.empty_title"), t("welcome.empty_body"));
+        let body = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        if !body.is_positive() {
             return;
         }
-
-        let query = self.search.to_lowercase();
-        let mut remove = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (i, row) in self.rows.iter().enumerate() {
-                if !query.is_empty()
-                    && !row.title.to_lowercase().contains(&query)
-                    && !row.path.to_string_lossy().to_lowercase().contains(&query)
-                {
-                    continue;
-                }
-                match recent_row(ui, row) {
-                    RowAction::None => {}
-                    RowAction::Open => *action = Some(AppAction::OpenProject(row.path.clone())),
-                    RowAction::Remove => remove = Some(i),
-                    RowAction::Reveal => crate::os::reveal(&row.path),
-                }
-            }
-        });
-        if let Some(i) = remove {
-            let row = self.rows.remove(i);
-            settings.remove_recent(&row.path);
-            settings.save();
+        if body.width() >= 760.0 {
+            // Reserve both siblings before either can grow the parent's min_rect.
+            // A side panel followed by set_width() cannot shrink a painted header.
+            let mut templates = body;
+            templates.min.x = body.right() - (body.width() * 0.43).min(510.0);
+            let mut recent = body;
+            recent.max.x = templates.left() - 16.0;
+            ui.advance_cursor_after_rect(body);
+            ui.painter().rect_filled(templates, theme::RADIUS, theme::PANEL);
+            let mut column = |id, rect| {
+                let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(Layout::top_down(Align::Min)));
+                child.shrink_clip_rect(rect);
+                child
+            };
+            self.recent(&mut column("hub-library", recent), settings, action, true);
+            self.templates(&mut column("hub-start", templates.shrink(12.0)), settings, true);
+        } else {
+            egui::ScrollArea::vertical().id_salt("hub-narrow").show(ui, |ui| {
+                self.recent(ui, settings, action, false);
+                ui.add_space(12.0);
+                ui.separator();
+                self.templates(ui, settings, false);
+            });
         }
     }
 
-    fn new_project_dialog(&mut self, ctx: &egui::Context, settings: &Settings) -> Option<AppAction> {
+    fn templates(&mut self, ui: &mut egui::Ui, settings: &Settings, scroll: bool) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t("editor_ui.welcome_templates")).strong().size(15.0));
+            for (genre, title) in [(Genre::All, t("hub.all")), (Genre::D3, "3D"), (Genre::D2, "2D"), (Genre::Other, t("hub.other"))] {
+                ui.selectable_value(&mut self.genre, genre, title);
+            }
+        });
+        ui.add_space(6.0);
+        let mut rows = |ui: &mut egui::Ui| {
+            for template in TEMPLATES {
+                let (genre, glyph, title, hint) = template_info(template);
+                if self.genre != Genre::All && self.genre != genre {
+                    continue;
+                }
+                let color = match genre {
+                    Genre::D3 => theme::INFO,
+                    Genre::D2 => theme::OK,
+                    _ => theme::TEXT_DIM,
+                };
+                let response = ui
+                    .push_id(template as usize, |ui| {
+                        let rect = ui.available_rect_before_wrap();
+                        let id = ui.id().with("choose");
+                        let hot = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
+                        let frame = egui::Frame::new()
+                            .fill(if hot { theme::RAISED } else { theme::PANEL })
+                            .corner_radius(theme::RADIUS)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width((rect.width() - 16.0).max(1.0));
+                                ui.horizontal_top(|ui| {
+                                    ui.label(RichText::new(glyph).size(22.0).color(color));
+                                    let width = ui.available_size_before_wrap().x.max(1.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_width(width);
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.add(egui::Label::new(RichText::new(title).strong().color(theme::TEXT).size(14.0)).wrap());
+                                        ui.add(egui::Label::new(RichText::new(hint).small().color(theme::TEXT_DIM)).wrap());
+                                    });
+                                });
+                            });
+                        ui.interact(frame.response.rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand)
+                    })
+                    .inner;
+                if response.clicked() {
+                    self.start(settings, template);
+                }
+            }
+        };
+        if scroll {
+            egui::ScrollArea::vertical().id_salt("hub-templates").auto_shrink([false, false]).show(ui, rows);
+        } else {
+            rows(ui);
+        }
+    }
+
+    fn recent(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>, scroll: bool) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t("editor_ui.welcome_recent")).size(15.0).strong());
+            if theme::icon_button(ui, icon::RELOAD, false, t("hub.refresh")).clicked() {
+                self.notice = None;
+                self.refresh(settings);
+            }
+            if ui.available_size_before_wrap().x > 205.0 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if language_picker(ui, settings) {
+                        *action = Some(AppAction::SettingsChanged);
+                    }
+                });
+            }
+        });
+        ui.add_space(6.0);
+        let available = ui.available_width();
+        let search = theme::search_field(ui, &mut self.search, t("welcome.search"), available);
+        if self.new_project.is_none()
+            && self.preferences.is_none()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        {
+            search.request_focus();
+        }
+        if let Some(message) = &self.notice {
+            ui.colored_label(theme::WARN, message);
+        }
+        ui.add_space(4.0);
+        let query = self.search.trim().to_lowercase();
+        let mut pending = None;
+        let mut rows = |ui: &mut egui::Ui| {
+            let mut found = 0;
+            let mut missed = 0;
+            for row in &self.rows {
+                if !row.matches(&query) {
+                    continue;
+                }
+                if row.status != Availability::Ready {
+                    missed += 1;
+                    continue;
+                }
+                if let Some(cmd) = recent_row(ui, row, found == 0 && query.is_empty()) {
+                    pending = Some((row.path.clone(), cmd));
+                }
+                found += 1;
+            }
+            if found == 0 {
+                if query.is_empty() && missed == 0 {
+                    ui.add_space(12.0);
+                    ui.add(egui::Label::new(RichText::new(t("welcome.empty_title")).strong().size(16.0)).wrap());
+                    ui.add(egui::Label::new(RichText::new(t("welcome.empty_body")).color(theme::TEXT_DIM)).wrap());
+                    ui.add_space(8.0);
+                } else if missed == 0 {
+                    ui.label(t("hub.no_match"));
+                } else if query.is_empty() {
+                    ui.label(t("hub.only_missing"));
+                }
+            }
+            if missed > 0 {
+                ui.add_space(6.0);
+                ui.separator();
+                let expanded = self.show_unavailable || !query.is_empty();
+                let caret = if expanded { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+                let title = tf("hub.missing_group", &[("n", &missed)]);
+                if ui
+                    .add_enabled(query.is_empty(), egui::Button::new(format!("{caret}  {title}")).frame(false))
+                    .on_hover_text(t("hub.keep_history"))
+                    .clicked()
+                {
+                    self.show_unavailable = !expanded;
+                }
+                if expanded {
+                    ui.label(RichText::new(t("hub.keep_history")).small().color(theme::TEXT_DIM));
+                    for row in self.rows.iter().filter(|row| row.status != Availability::Ready && row.matches(&query)) {
+                        if let Some(cmd) = recent_row(ui, row, false) {
+                            pending = Some((row.path.clone(), cmd));
+                        }
+                    }
+                }
+            }
+        };
+        if scroll {
+            egui::ScrollArea::vertical().id_salt("hub-recent").auto_shrink([false, false]).show(ui, rows);
+        } else {
+            rows(ui);
+        }
+        if let Some((path, cmd)) = pending {
+            self.notice = None;
+            match cmd {
+                RowAction::Open => *action = Some(AppAction::OpenProject(path)),
+                RowAction::Reveal => crate::os::reveal(&path),
+                RowAction::Remove => {
+                    settings.remove_recent(&path);
+                    *action = Some(AppAction::SettingsChanged);
+                }
+                RowAction::Locate => {
+                    let Some(dir) = rfd::FileDialog::new().set_title(t("hub.locate")).set_directory(settings.projects_dir()).pick_folder()
+                    else {
+                        return;
+                    };
+                    match spark_project::detect(&dir) {
+                        Ok(project) if relocate(settings, &path, &project.root, &project.title) => {
+                            *action = Some(AppAction::OpenProject(project.root));
+                        }
+                        Ok(_) => self.notice = Some(t("hub.already_listed").into()),
+                        Err(e) => self.notice = Some(tf("hub.locate_error", &[("reason", &crate::app::describe(&e))])),
+                    }
+                }
+            }
+        }
+    }
+
+    fn new_project_dialog(&mut self, ctx: &egui::Context) -> Option<AppAction> {
         let np = self.new_project.as_mut()?;
         let mut result = None;
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("new-project")).show(ctx, |ui| {
-            ui.set_width(520.0);
+            ui.set_width((ctx.content_rect().width() - 56.0).clamp(210.0, 510.0));
             ui.heading(t("welcome.new_project"));
-            ui.add_space(10.0);
-            egui::Grid::new("new-project-grid").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+            ui.add_space(6.0);
+            let mut submit = false;
+            egui::ScrollArea::vertical().id_salt("new-fields").max_height((ctx.content_rect().height() - 138.0).max(85.0)).show(ui, |ui| {
+                ui.label(t("hub.template"));
+                egui::ComboBox::from_id_salt("template")
+                    .width(ui.available_width())
+                    .selected_text(template_info(np.template).2)
+                    .height((ctx.content_rect().height() * 0.45).max(100.0))
+                    .show_ui(ui, |ui| {
+                        for template in TEMPLATES {
+                            let (_, glyph, title, hint) = template_info(template);
+                            ui.selectable_value(&mut np.template, template, format!("{glyph}   {title}")).on_hover_text(hint);
+                        }
+                    });
+                ui.label(RichText::new(template_info(np.template).3).small().color(theme::TEXT_DIM));
+                ui.add_space(6.0);
                 ui.label(t("welcome.name"));
-                let r = ui.add(egui::TextEdit::singleline(&mut np.name).desired_width(360.0));
-                if r.changed() {
+                let name = ui.add(egui::TextEdit::singleline(&mut np.name).desired_width(f32::INFINITY));
+                if std::mem::take(&mut np.focus) {
+                    name.request_focus();
+                }
+                ui.label(t("welcome.location"));
+                let location = ui
+                    .horizontal(|ui| {
+                        let width = (ui.available_width() - 42.0).max(50.0);
+                        let response = ui.add(egui::TextEdit::singleline(&mut np.location).desired_width(width));
+                        if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("common.browse")).clicked()
+                            && let Some(dir) = rfd::FileDialog::new().set_directory(&np.location).pick_folder()
+                        {
+                            np.location = dir.display().to_string();
+                            np.error = None;
+                        }
+                        response
+                    })
+                    .inner;
+                if location.changed() || name.changed() {
                     np.error = None;
                 }
-                if std::mem::take(&mut np.focus) {
-                    r.request_focus();
+                let target = PathBuf::from(np.location.trim()).join(np.name.trim());
+                let preview = tf("welcome.will_create", &[("path", &target.display())]);
+                ui.add(egui::Label::new(RichText::new(&preview).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(preview);
+                if let Some(error) = &np.error {
+                    ui.colored_label(theme::ERROR, error);
                 }
-                ui.end_row();
-                ui.label(t("welcome.location"));
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut np.location).desired_width(270.0));
-                    if ui.button(t("common.browse")).clicked()
-                        && let Some(dir) = rfd::FileDialog::new().set_directory(&np.location).pick_folder()
-                    {
-                        np.location = dir.display().to_string();
-                    }
-                });
-                ui.end_row();
+                submit = (name.lost_focus() || location.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
-            let target = PathBuf::from(&np.location).join(np.name.trim());
-            ui.add_space(6.0);
-            ui.label(RichText::new(tf("welcome.will_create", &[("path", &target.display())])).small().color(theme::TEXT_DIM));
-            if let Some(e) = &np.error {
-                ui.colored_label(theme::ERROR, e);
-            }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.add(theme::primary_button(t("welcome.create"))).clicked() || enter {
-                    if !spark_project::valid_name(&np.name) {
-                        np.error = Some(t("welcome.bad_name").into());
-                    } else if target.exists() && std::fs::read_dir(&target).map(|mut d| d.next().is_some()).unwrap_or(true) {
-                        np.error = Some(tf("welcome.exists", &[("path", &target.display())]));
-                    } else {
-                        result = Some(AppAction::CreateProject {
-                            dir: target.clone(),
-                            title: np.name.trim().to_string(),
-                            template: np.template,
-                        });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(theme::primary_button(t("welcome.create"))).clicked() || submit {
+                    match np.target() {
+                        Err(error) => np.error = Some(error),
+                        Ok(dir) => result = Some(AppAction::CreateProject { dir, title: np.name.trim().to_owned(), template: np.template }),
                     }
                 }
-                if ui.button(t("common.cancel")).clicked() {
-                    close = true;
-                }
+                close = ui.button(t("common.cancel")).clicked();
             });
         });
         if modal.should_close() || close || result.is_some() {
             self.new_project = None;
         }
-        let _ = settings;
         result
     }
 }
 
+/// Update only the location and title of a validated project. Preserve tabs,
+/// selection and workspace layout, including fields added by future versions.
+fn relocate(settings: &mut Settings, from: &Path, to: &Path, title: &str) -> bool {
+    if from != to && settings.recent(to).is_some() {
+        return false;
+    }
+    let Some(recent) = settings.recent.iter_mut().find(|r| r.path == from) else { return false };
+    recent.path = to.to_owned();
+    recent.title = title.to_owned();
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Genre {
+    All,
+    D3,
+    D2,
+    Other,
+}
+
+const TEMPLATES: [Template; 12] = [
+    Template::Scene,
+    Template::D3,
+    Template::D2,
+    Template::Empty,
+    Template::Platformer,
+    Template::ThirdPerson,
+    Template::Racing,
+    Template::Puzzle,
+    Template::TopDown,
+    Template::Fps,
+    Template::Multiplayer,
+    Template::App,
+];
+
+fn template_info(template: Template) -> (Genre, &'static str, &'static str, &'static str) {
+    match template {
+        Template::Scene => (Genre::D3, icon::SCENE, t("hub.scene"), t("hub.scene_detail")),
+        Template::D3 => (Genre::D3, icon::CUBE, t("hub.d3"), t("hub.d3_detail")),
+        Template::D2 => (Genre::D2, icon::SQUARES, t("hub.d2"), t("hub.d2_detail")),
+        Template::Empty => (Genre::Other, icon::SCRIPT, t("hub.empty"), t("hub.empty_detail")),
+        Template::Platformer => (Genre::D2, icon::GRID, t("hub.platformer"), t("hub.platformer_detail")),
+        Template::ThirdPerson => (Genre::D3, icon::CAMERA, t("hub.thirdperson"), t("hub.thirdperson_detail")),
+        Template::Racing => (Genre::D3, icon::VEHICLE, t("hub.race"), t("hub.race_detail")),
+        Template::Puzzle => (Genre::D2, icon::MOVE, t("hub.puzzle"), t("hub.puzzle_detail")),
+        Template::TopDown => (Genre::D2, icon::QUAD, t("hub.topdown"), t("hub.topdown_detail")),
+        Template::Fps => (Genre::D3, icon::VIEWPORT, t("hub.fps"), t("hub.fps_detail")),
+        Template::Multiplayer => (Genre::D3, icon::WORLD, t("hub.multiplayer"), t("hub.multiplayer_detail")),
+        Template::App => (Genre::Other, icon::LAYOUT, t("hub.app"), t("hub.app_detail")),
+    }
+}
+
 enum RowAction {
-    None,
     Open,
+    Locate,
     Remove,
     Reveal,
 }
 
-fn recent_row(ui: &mut egui::Ui, row: &RecentRow) -> RowAction {
-    let mut out = RowAction::None;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
-    let painter = ui.painter_at(rect);
-    if resp.hovered() {
-        painter.rect_filled(rect, 8.0, theme::SURFACE);
-        painter.rect_stroke(rect.shrink(0.5), 8.0, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+fn recent_row(ui: &mut egui::Ui, row: &RecentRow, first: bool) -> Option<RowAction> {
+    let ready = row.status == Availability::Ready;
+    let mut cmd = None;
+    let id = ui.make_persistent_id(("recent", &row.path));
+    let hot = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
+    let fill = if hot {
+        theme::RAISED
+    } else if first {
+        theme::SURFACE
+    } else {
+        theme::BG
+    };
+    let frame = egui::Frame::new().fill(fill).corner_radius(theme::RADIUS).inner_margin(Margin::same(8));
+    let label = if ready { t("hub.resume") } else { t("hub.locate") };
+    let path = row.path.display().to_string();
+    let mut body = None;
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let wide = ui.available_width() > 400.0;
+            let show_action = (first || !ready) && wide;
+            let width = (ui.available_width()
+                - if show_action {
+                    160.0
+                } else if wide {
+                    135.0
+                } else {
+                    48.0
+                })
+            .max(98.0);
+            let region = ui.allocate_ui_with_layout(vec2(width, 42.0), Layout::left_to_right(Align::Center), |ui| {
+                if ui.available_width() > 165.0 {
+                    let (avatar, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                    let color = if ready { theme::avatar_color(&row.title) } else { theme::RAISED };
+                    ui.painter().rect_filled(avatar, theme::RADIUS, color);
+                    ui.painter().text(
+                        avatar.center(),
+                        Align2::CENTER_CENTER,
+                        if ready { theme::initials(&row.title) } else { icon::FOLDER_OPEN.to_owned() },
+                        FontId::proportional(14.0),
+                        if ready { Color32::WHITE } else { theme::WARN },
+                    );
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.set_width(ui.available_width().max(1.0));
+                    let title = RichText::new(&row.title).strong().color(if ready { theme::TEXT } else { theme::TEXT_DIM });
+                    ui.add(egui::Label::new(title).truncate());
+                    let sub = if ready { path.as_str() } else { row.status.reason() };
+                    ui.add(egui::Label::new(RichText::new(sub).color(theme::TEXT_DIM).small()).truncate());
+                });
+            });
+            let resp = ui
+                .interact(region.response.rect, id, Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{}\n{}\n{}", row.title, path, if ready { t("welcome.open") } else { t("hub.locate") }));
+            if resp.clicked() {
+                cmd = Some(if ready { RowAction::Open } else { RowAction::Locate });
+            }
+            body = Some(resp);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let menu = theme::icon_button(ui, icon::MENU, false, t("hub.options"));
+                egui::Popup::menu(&menu).show(|ui| row_menu(ui, ready, &mut cmd));
+                if show_action {
+                    let click = if first { ui.add(theme::primary_button(label)) } else { ui.button(label) };
+                    if click.clicked() {
+                        cmd = Some(if ready { RowAction::Open } else { RowAction::Locate });
+                    }
+                } else if ready && wide && row.last_opened > 0 {
+                    ui.add(egui::Label::new(RichText::new(ago(row.last_opened)).small().color(theme::TEXT_DIM)).truncate());
+                }
+            });
+        });
+    });
+    if let Some(response) = body {
+        response.context_menu(|ui| row_menu(ui, ready, &mut cmd));
     }
-    let avatar = egui::Rect::from_min_size(rect.min + vec2(8.0, 9.0), vec2(36.0, 36.0));
-    let color = if row.exists { theme::avatar_color(&row.title) } else { Color32::from_gray(70) };
-    painter.rect_filled(avatar, 8.0, color);
-    painter.text(avatar.center(), Align2::CENTER_CENTER, theme::initials(&row.title), FontId::proportional(14.0), Color32::WHITE);
-    let x = avatar.right() + 12.0;
-    painter.text(
-        egui::pos2(x, rect.top() + 9.0),
-        Align2::LEFT_TOP,
-        &row.title,
-        FontId::proportional(15.0),
-        if row.exists { Color32::WHITE } else { theme::TEXT_DIM },
-    );
-    let sub = if row.exists { row.path.display().to_string() } else { format!("{}  —  {}", row.path.display(), t("welcome.missing")) };
-    painter.text(
-        egui::pos2(x, rect.top() + 30.0),
-        Align2::LEFT_TOP,
-        sub,
-        FontId::proportional(12.0),
-        if row.exists { theme::TEXT_DIM } else { theme::ERROR },
-    );
-    if row.last_opened > 0 {
-        painter.text(
-            egui::pos2(rect.right() - 44.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            ago(row.last_opened),
-            FontId::proportional(12.0),
-            theme::TEXT_DIM,
-        );
-    }
-    // "⋯" menu on the right, the same menu on right click.
-    let menu_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 20.0, rect.center().y), vec2(26.0, 26.0));
-    let menu = ui.put(menu_rect, egui::Button::new(icon::MENU).frame(resp.hovered()));
-    let menu_ui = |ui: &mut egui::Ui, out: &mut RowAction| {
+    cmd
+}
+
+fn row_menu(ui: &mut egui::Ui, ready: bool, cmd: &mut Option<RowAction>) {
+    if ready {
         if ui.button(t("welcome.open_project")).clicked() {
-            *out = RowAction::Open;
+            *cmd = Some(RowAction::Open);
         }
         if ui.button(t("welcome.reveal")).clicked() {
-            *out = RowAction::Reveal;
+            *cmd = Some(RowAction::Reveal);
         }
-        ui.separator();
-        if ui.button(t("welcome.remove_recent")).clicked() {
-            *out = RowAction::Remove;
-        }
-    };
-    egui::Popup::menu(&menu).show(|ui| menu_ui(ui, &mut out));
-    resp.context_menu(|ui| menu_ui(ui, &mut out));
-    if resp.clicked() && row.exists {
-        out = RowAction::Open;
+    } else if ui.button(t("hub.locate")).clicked() {
+        *cmd = Some(RowAction::Locate);
     }
-    resp.on_hover_text(row.path.display().to_string());
-    out
+    ui.separator();
+    if ui.button(t("welcome.remove_recent")).on_hover_text(t("hub.remove_hint")).clicked() {
+        *cmd = Some(RowAction::Remove);
+    }
 }
 
 /// "5 min ago", "yesterday" ...
@@ -423,64 +692,6 @@ pub fn language_picker(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     before != settings.language
 }
 
-/// Editor settings (welcome screen "Customize" and the workspace settings window). True when changed.
-pub fn settings_page(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
-    let before = settings.clone();
-    ui.heading(t("settings.title"));
-    ui.add_space(12.0);
-    egui::Grid::new("settings-grid").num_columns(2).spacing([24.0, 12.0]).show(ui, |ui| {
-        ui.label(t("settings.language"));
-        language_picker(ui, settings);
-        ui.end_row();
-
-        ui.label(t("settings.ui_scale"));
-        ui.add(egui::Slider::new(&mut settings.ui_scale, 0.75..=2.0).step_by(0.05).suffix("×"));
-        ui.end_row();
-
-        ui.label(t("settings.font_size"));
-        ui.add(egui::Slider::new(&mut settings.editor_font_size, 9.0..=28.0).step_by(1.0).suffix(" px"));
-        ui.end_row();
-
-        ui.label(t("settings.spark_path"));
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                let mut text = settings.spark_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text(t("settings.auto")).desired_width(320.0));
-                if r.changed() {
-                    settings.spark_path = (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
-                }
-                if ui.button(t("common.browse")).clicked()
-                    && let Some(p) = rfd::FileDialog::new().pick_file()
-                {
-                    settings.spark_path = Some(p);
-                }
-            });
-            let found = process::find_spark(settings.spark_path.as_deref());
-            match found {
-                Some(p) => ui.label(RichText::new(tf("settings.spark_found", &[("path", &p.display())])).small().color(theme::OK)),
-                None => ui.label(RichText::new(t("settings.spark_missing")).small().color(theme::ERROR)),
-            };
-        });
-        ui.end_row();
-
-        ui.label(t("settings.run"));
-        ui.vertical(|ui| {
-            ui.checkbox(&mut settings.save_before_run, t("settings.save_before_run"));
-            ui.checkbox(&mut settings.check_on_save, t("settings.check_on_save"));
-        });
-        ui.end_row();
-
-        ui.label(t("settings.explorer"));
-        ui.checkbox(&mut settings.show_hidden_files, t("settings.show_hidden"));
-        ui.end_row();
-    });
-    if let Some(path) = crate::settings::Settings::file() {
-        ui.add_space(16.0);
-        ui.label(RichText::new(tf("settings.stored_in", &[("path", &path.display())])).small().color(theme::TEXT_DIM));
-    }
-    *settings != before
-}
-
 fn about_page(ui: &mut egui::Ui) {
     crate::brand::wordmark(ui, 34.0, Color32::WHITE);
     ui.add_space(6.0);
@@ -495,4 +706,90 @@ fn about_page(ui: &mut egui::Ui) {
         ui.label(RichText::new(t("about.cli_title")).strong());
         ui.monospace("spark editor              # → this screen\nspark editor .            # open the game in this folder\nspark new mygame          # new game from the terminal");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_launch_keeps_search_and_template_text_in_separate_columns() {
+        for (physical, scale) in [(vec2(1366.0, 768.0), 1.5), (vec2(1920.0, 1080.0), 1.0)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, scale);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, physical / scale);
+            let mut settings = Settings::default();
+            let mut hub = WelcomeScreen::new(&settings);
+            let mut render = || {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                    let _ = hub.ui(ui, &mut settings);
+                });
+                out.textures_delta.clear();
+                out.shapes
+            };
+            let _ = render(); // Allow fonts, zoom and scroll bars to settle.
+            let shapes = render();
+            let text_rect = |key| {
+                let text = t(key);
+                shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(label) if label.galley.text() == text => {
+                            let bounds = label.visual_bounding_rect();
+                            assert!(s.clip_rect.intersect(screen).expand(1.0).contains_rect(bounds), "clipped {key}: {bounds:?}");
+                            Some(bounds)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {key}"))
+            };
+            let templates = text_rect("editor_ui.welcome_templates");
+            let body = text_rect("welcome.empty_body");
+            let first = text_rect("hub.scene_detail");
+            let second = text_rect("hub.d3_detail");
+            assert!(body.right() < templates.left() && first.bottom() < second.top());
+            let hint = text_rect("welcome.search").center();
+            let field = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == theme::INPUT_BG && r.rect.contains(hint) => Some(r.rect),
+                    _ => None,
+                })
+                .expect("search field");
+            assert!(field.right() < templates.left() && field.bottom() < body.top());
+        }
+    }
+
+    #[test]
+    fn hub_lists_every_generator_once() {
+        assert_eq!(Template::NAMES.len(), TEMPLATES.len());
+        for name in Template::NAMES {
+            let template = Template::parse(name).unwrap();
+            assert_eq!(TEMPLATES.iter().filter(|t| **t == template).count(), 1);
+        }
+    }
+
+    #[test]
+    fn locating_keeps_the_session_and_never_replaces_another_project() {
+        let mut settings = Settings::default();
+        let old = Path::new("gone");
+        let taken = Path::new("other");
+        let new = Path::new("moved");
+        settings.touch_recent(old, "A");
+        settings.touch_recent(taken, "B");
+        let tabs = vec![PathBuf::from("src/map.luau"), PathBuf::from("main.luau")];
+        settings.remember_files(old, tabs.clone(), Some(tabs[0].clone()));
+        let before = settings.clone();
+        assert!(!relocate(&mut settings, old, taken, "A"));
+        assert_eq!(settings, before);
+        assert!(relocate(&mut settings, old, new, "A2"));
+        settings.touch_recent(new, "A2");
+        let saved = toml::to_string_pretty(&settings).unwrap();
+        let reopened: Settings = toml::from_str(&saved).unwrap();
+        let recent = reopened.recent(new).unwrap();
+        assert_eq!(recent.open_files, tabs);
+        assert_eq!(recent.active_file.as_ref(), tabs.first());
+        assert_eq!(reopened.recent.len(), 2);
+        assert!(reopened.recent(old).is_none());
+    }
 }

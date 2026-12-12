@@ -59,6 +59,9 @@ impl Workspace {
             }
         }
         self.poll(toasts);
+        if !self.viewport.play_active() && self.before_play.is_some() {
+            self.return_from_play();
+        }
         self.poll_assistant(&ctx);
         if let Some(text) = self.shot_ask.take() {
             self.show_tab(Tab::Assistant);
@@ -307,6 +310,16 @@ impl Workspace {
         tab_visible(&self.dock, &Tab::Doc(path.clone())).then(|| path.clone())
     }
 
+    /// These commands act on the editable scene only. In particular,
+    /// selecting a running object must not target a hidden edit selection.
+    pub(super) fn scene_commands(&self) -> bool {
+        self.scene.is_some() && !self.play_panels() && self.visible_asset().is_none() && self.visible_map().is_none()
+    }
+
+    pub(super) fn can_add_component(&self) -> bool {
+        self.scene_commands() && self.scene.as_ref().is_some_and(|doc| self.inspector.matches_selection(doc))
+    }
+
     pub(super) fn play_panels(&self) -> bool {
         show_play_panels(&self.dock, self.viewport.play_active(), self.scene_focus)
     }
@@ -335,7 +348,7 @@ impl Workspace {
         // being edited, editor-wide keys still work; only undoing the scene would steal the field's own undo.
         let dialog = self.dialog.is_some() || self.palette.mode().is_some();
         let game = self.viewport.wants_keyboard();
-        let typing = ui.ctx().egui_wants_keyboard_input();
+        let typing = ui.ctx().egui_wants_keyboard_input() && !self.hierarchy.owns_keyboard(ui.ctx());
         let active_map = self.visible_map();
         let has_history = match &active_map {
             // JSON mode leaves the key to TextEdit, never to a hidden scene.
@@ -386,6 +399,7 @@ impl Workspace {
         let sc_close = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W));
         let sc_settings = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma));
         let sc_restart = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F5));
+        let sc_first = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
         let sc_reload = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::R));
         let root = self.project.root.clone();
         let item = |ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool| -> bool {
@@ -398,21 +412,24 @@ impl Workspace {
         let state = self.transport_state();
         let running = self.game.state() != GameState::Stopped;
         let live = self.game.is_connected() && self.game.state() != GameState::Stopping;
-        let has_doc = self.active_doc.is_some();
+        let has_doc = self.active_doc.is_some() || self.visible_asset().is_some();
 
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(t("menu.file"), |ui| {
                 if item(ui, t("menu.new_file"), "", true) {
-                    actions.push(Action::NewFile(root.clone()));
+                    actions.push(Action::NewFile(self.explorer.target_dir()));
                 }
                 if item(ui, t("menu.new_folder"), "", true) {
-                    actions.push(Action::NewFolder(root.clone()));
+                    actions.push(Action::NewFolder(self.explorer.target_dir()));
+                }
+                if item(ui, t("intake.menu"), "", self.game.write_blocker().is_none()) {
+                    actions.push(Action::ImportAssets { dir: self.explorer.target_dir(), files: Vec::new() });
                 }
                 if item(ui, t("courier.menu"), "", self.game.write_blocker().is_none()) {
                     actions.push(Action::AddCourier);
                 }
                 ui.separator();
-                if item(ui, t("menu.save"), &sc_save, has_doc) {
+                if item(ui, t("menu.save"), &sc_save, has_doc || self.scene.is_some()) {
                     actions.push(Action::SaveActive);
                 }
                 if item(ui, t("menu.save_all"), &sc_save_all, self.has_unsaved()) {
@@ -428,7 +445,10 @@ impl Workspace {
                 if item(ui, t("menu.reveal_project"), "", true) {
                     actions.push(Action::Reveal(root.clone()));
                 }
-                if item(ui, t("menu.settings"), &sc_settings, true) {
+                if item(ui, t("project_options.title"), "", true) {
+                    actions.push(Action::ProjectSettings);
+                }
+                if item(ui, t("settings.title"), &sc_settings, true) {
                     actions.push(Action::Settings);
                 }
                 ui.separator();
@@ -440,7 +460,8 @@ impl Workspace {
                 }
             });
             ui.menu_button(t("menu.scene"), |ui| {
-                let open = self.scene.is_some();
+                let open = self.scene_commands();
+                let selected = open && self.scene.as_ref().is_some_and(|doc| doc.primary().is_some());
                 let (can_undo, can_redo, dirty) =
                     self.scene.as_ref().map_or((false, false, false), |d| (d.can_undo(), d.can_redo(), d.is_dirty()));
                 if item(ui, t("scene.new"), "", true) {
@@ -460,10 +481,10 @@ impl Workspace {
                     .as_ref()
                     .and_then(|d| d.redo_label())
                     .map_or(t("scene.redo").to_string(), |l| format!("{}: {l}", t("scene.redo")));
-                if item(ui, &undo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), can_undo) {
+                if item(ui, &undo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), open && can_undo) {
                     actions.push(Action::SceneUndo);
                 }
-                if item(ui, &redo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)), can_redo) {
+                if item(ui, &redo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)), open && can_redo) {
                     actions.push(Action::SceneRedo);
                 }
                 ui.separator();
@@ -481,10 +502,13 @@ impl Workspace {
                         ui.close();
                     }
                 });
-                if item(ui, t("hierarchy.duplicate"), &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)), open) {
+                if item(ui, t("inspector.add_component"), "", self.can_add_component()) {
+                    actions.push(Action::AddComponent);
+                }
+                if item(ui, t("hierarchy.duplicate"), &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)), selected) {
                     actions.push(Action::SceneDuplicate);
                 }
-                if item(ui, t("hierarchy.delete"), "Del", open) {
+                if item(ui, t("hierarchy.delete"), "Del", selected) {
                     actions.push(Action::SceneDelete);
                 }
             });
@@ -514,6 +538,9 @@ impl Workspace {
                 if item(ui, pause, "F6", can_control) {
                     actions.push(Action::TogglePause);
                 }
+                if item(ui, t("game.first_frame"), &sc_first, state == GameState::Stopped) {
+                    actions.push(Action::FirstFrame);
+                }
                 if item(ui, t("game.step"), "F7", can_control) {
                     actions.push(Action::Step);
                 }
@@ -532,26 +559,49 @@ impl Workspace {
                 }
             });
             ui.menu_button(t("menu.view"), |ui| {
-                for (tab, label) in [
-                    (Tab::SceneView, t("tab.scene_view")),
-                    (Tab::Hierarchy, t("tab.hierarchy")),
-                    (Tab::Inspector, t("tab.inspector")),
-                    (Tab::MaterialPreview, t("tab.material_preview")),
-                    (Tab::AnimationPreview, t("tab.animation_preview")),
-                    (Tab::ParticlePreview, t("tab.particle_preview")),
-                    (Tab::Assistant, t("tab.assistant")),
-                    (Tab::Explorer, t("tab.explorer")),
-                    (Tab::Console, t("tab.console")),
-                    (Tab::Problems, t("tab.problems")),
-                    (Tab::Debug, t("tab.debug")),
-                    (Tab::Profiler, t("tab.profiler")),
-                    (Tab::Scene, t("tab.scene")),
-                    (Tab::Viewport, t("tab.viewport")),
+                for (glyph, caption, shortcut, action) in [
+                    (icon::SCENE, t("workspace.mode_scene"), "Alt+1", Action::ShowTab(Tab::SceneView)),
+                    (icon::VIEWPORT, t("workspace.mode_game"), "Alt+2", Action::ShowTab(Tab::Viewport)),
+                    (icon::CODE, t("workbench.code"), "Alt+3", Action::ShowScript),
                 ] {
-                    if item(ui, label, "", true) {
+                    if item(ui, &format!("{glyph}  {caption}"), shortcut, true) {
+                        actions.push(action);
+                    }
+                }
+                ui.separator();
+                if let Some((_, folded)) = self.drawer_state()
+                    && item(ui, if folded { t("workbench.unfold") } else { t("workbench.fold") }, "Ctrl+J", true)
+                {
+                    actions.push(Action::ToggleDrawer);
+                }
+                if item(ui, t("tab.explorer"), "Ctrl+Shift+E", true) {
+                    actions.push(Action::FocusProject);
+                }
+                for (tab, label, shortcut) in [
+                    (Tab::Hierarchy, t("tab.hierarchy"), ""),
+                    (Tab::Inspector, t("tab.inspector"), ""),
+                    (Tab::Assistant, t("tab.assistant"), "Ctrl+L"),
+                    (Tab::Console, t("tab.console"), ""),
+                    (Tab::Problems, t("tab.problems"), ""),
+                    (Tab::Debug, t("tab.debug"), ""),
+                    (Tab::Profiler, t("tab.profiler"), ""),
+                    (Tab::Scene, t("tab.scene"), ""),
+                ] {
+                    if item(ui, label, shortcut, true) {
                         actions.push(Action::ShowTab(tab));
                     }
                 }
+                ui.menu_button(t("workbench.previews"), |ui| {
+                    for (tab, label) in [
+                        (Tab::MaterialPreview, t("tab.material_preview")),
+                        (Tab::AnimationPreview, t("tab.animation_preview")),
+                        (Tab::ParticlePreview, t("tab.particle_preview")),
+                    ] {
+                        if item(ui, label, "", true) {
+                            actions.push(Action::ShowTab(tab));
+                        }
+                    }
+                });
                 ui.separator();
                 if item(ui, t("menu.reset_layout"), "", true) {
                     actions.push(Action::ResetLayout);
@@ -590,6 +640,7 @@ impl Workspace {
 
     fn dock_ui(&mut self, ui: &mut egui::Ui, settings: &Settings, actions: &mut Vec<Action>) {
         self.localize_dock();
+        let geometry = self.fit_dock(ui.available_size());
         // Every leaf is a rounded card on the dark window background; the gaps between them are the separators.
         let mut style = egui_dock::Style::from_egui(ui.style());
         let top = egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
@@ -600,11 +651,8 @@ impl Workspace {
         style.tab_bar.height = 25.0;
         style.tab_bar.corner_radius = top;
         style.separator.width = 3.0;
-        // The default 175pt minimum reserves 263 physical pixels for every
-        // split at 150% zoom, starving the scene and inspector on a laptop.
-        if ui.available_height() < 600.0 {
-            style.separator.extra = 96.0;
-        }
+        // One-row browser + controls. The default 175 pt minimum made resized drawers snap back on large screens.
+        style.separator.extra = 96.0;
         style.separator.extra_interact_width = 4.0;
         style.separator.color_idle = theme::BG;
         style.separator.color_hovered = theme::ACCENT_DIM;
@@ -640,7 +688,9 @@ impl Workspace {
         // Only a *visible* tile map takes over the scene sidebars.
         let tilemap = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_tilemap()));
         let asset = self.visible_asset().map(std::path::Path::to_path_buf);
+        let drawer = self.drawer_state().map(|(tab, folded)| (tab.clone(), folded));
         let mut viewer = Viewer {
+            drawer,
             root: &self.project.root,
             tilemap: tilemap.as_deref(),
             asset: asset.as_deref(),
@@ -679,6 +729,7 @@ impl Workspace {
         let scene_events = std::mem::take(&mut viewer.scene_events);
         let clicked_scene = viewer.clicked_scene;
         let assistant_action = viewer.assistant_action.take();
+        self.resized_splits(geometry);
         if let Some(action) = assistant_action {
             self.assistant_action(action, settings);
         }
@@ -698,6 +749,8 @@ impl Workspace {
                     if let Some(doc) = &self.scene {
                         self.scene_view.focus(doc, &id);
                         self.hierarchy.reveal(doc, &id);
+                        self.scene_focus = true;
+                        self.show_tab(Tab::SceneView);
                     }
                 }
                 SceneEvent::OpenFile(path) => actions.push(Action::OpenFile(path)),

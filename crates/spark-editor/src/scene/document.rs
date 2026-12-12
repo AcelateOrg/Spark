@@ -1366,14 +1366,6 @@ fn collect_ids(n: &NodeDoc, out: &mut Vec<NodeId>) {
     }
 }
 
-/// Writes `text` through a temporary file and a rename.
-pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
-    }
-    file_tx::write_atomic(path, text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
