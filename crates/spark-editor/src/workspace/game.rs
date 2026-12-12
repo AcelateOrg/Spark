@@ -620,7 +620,7 @@ impl GameSession {
             };
             row(ui, t("stats.fps"), fps_label(s.fps));
             row(ui, t("stats.frame"), format!("{:.2} ms  ({:.2} – {:.2})", s.frame_ms, s.min_frame_ms, s.max_frame_ms));
-            row(ui, t("stats.objects"), s.objects.to_string());
+            row(ui, t("stats.engine_objects"), s.objects.to_string());
             row(ui, t("stats.draw_calls"), format!("{}  ({} {})", s.draw_calls, s.culled, t("stats.culled")));
             row(ui, t("stats.triangles"), group_digits(s.triangles));
             row(ui, t("stats.resolution"), format!("{} × {}", s.internal_size.0, s.internal_size.1));
@@ -654,7 +654,8 @@ impl GameSession {
         if let Some(object) = selected {
             runtime_object(ui, object);
         } else if let Some(stats) = &self.stats {
-            runtime_summary(ui, t("status.external"), stats);
+            let listed = self.scene.as_ref().map(game_object_count);
+            runtime_summary(ui, t("status.external"), stats, listed);
         } else {
             ui.weak(t("game.waiting"));
         }
@@ -724,7 +725,8 @@ impl GameSession {
                 ui.label(RichText::new(icon::CAMERA).color(theme::TEXT_DIM)).on_hover_text(&camera);
                 let (count, truncated) = scene_count(scene);
                 let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
-                ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate()).on_hover_text(count);
+                ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
+                    .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
                 if ui.available_width() > 265.0 {
                     ui.add(egui::Label::new(RichText::new(camera).small().color(theme::TEXT_DIM)).truncate());
                 }
@@ -770,6 +772,12 @@ impl GameSession {
     }
 }
 
+// Snapshots omit transient render/physics helpers. A large snapshot can be
+// truncated, in which case its total is still the authoritative game count.
+fn game_object_count(scene: &SceneSnapshot) -> usize {
+    scene.total.max(scene.objects.len())
+}
+
 fn scene_count(scene: &SceneSnapshot) -> (String, bool) {
     let shown = scene.objects.len();
     if scene.total > shown {
@@ -791,7 +799,8 @@ pub(super) fn runtime_filter(ui: &mut egui::Ui, id: egui::Id, filter: &mut Strin
             )
             .changed();
         let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
-        ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate()).on_hover_text(count);
+        ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
+            .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
         changed
     })
     .inner
@@ -831,13 +840,20 @@ pub(super) fn runtime_object(ui: &mut egui::Ui, object: &ObjectInfo) {
     );
 }
 
-pub(super) fn runtime_summary(ui: &mut egui::Ui, source: &str, stats: &Stats) {
+pub(super) fn runtime_summary(ui: &mut egui::Ui, source: &str, stats: &Stats, listed: Option<usize>) {
+    // Before the first external scene arrives only the raw engine count is known.
+    // Stats and Scene can arrive on separate frames. Never estimate a helper count
+    // by subtracting values from unrelated frames.
+    let count = match listed {
+        Some(n) => (t("stats.objects"), n.to_string()),
+        None => (t("stats.engine_objects"), stats.objects.to_string()),
+    };
     let state = if stats.paused { GameState::Paused } else { GameState::Running };
     runtime_properties(
         ui,
         format!("{source} · {}", state_label(state).1),
         &[
-            (t("stats.objects"), stats.objects.to_string()),
+            count,
             (t("stats.time"), format!("{:.1} s · #{}", stats.time, stats.frame)),
             (t("stats.resolution"), format!("{} × {}", stats.internal_size.0, stats.internal_size.1)),
             (t("stats.fps"), fps_label(stats.fps)),
@@ -1086,6 +1102,7 @@ fn live_scene_only_keeps_selection_for_the_same_object() {
     let object = ObjectInfo { id: 7, node_id: Some("cube".into()), ..Default::default() };
     let mut snapshot = SceneSnapshot { frame: 10, objects: vec![object.clone()], ..Default::default() };
     assert!(!scene_count(&snapshot).1);
+    assert_eq!(game_object_count(&snapshot), 1);
     game.accept_scene(snapshot.clone());
     game.selected = Some(7);
     snapshot.frame += 1;
@@ -1098,6 +1115,7 @@ fn live_scene_only_keeps_selection_for_the_same_object() {
     game.selected = Some(7);
     snapshot.objects = vec![ObjectInfo { id: 8, parent: Some(7), ..Default::default() }];
     snapshot.total = 20_001;
+    assert_eq!(game_object_count(&snapshot), 20_001);
     let (label, truncated) = scene_count(&snapshot);
     assert!(truncated && label.contains("20001"), "{label}");
     assert_eq!(scene_rows(&snapshot.objects, |_, _| true)[0].1, 0, "orphan must remain reachable");

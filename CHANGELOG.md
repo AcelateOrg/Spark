@@ -119,6 +119,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 - Drag a prefab from Project with Shift held to place its pivot on a visible surface. Set this
   as the default in the Snap menu. Each placement is a separate undo step.
+- Save and undo follow the focused scene or file, including in a split layout. Selecting objects through
+  the assistant focuses the same primary object in the hierarchy and viewport. During Play, the inspector
+  and hierarchy count game objects; the debug panel's engine total includes internal helpers.
 - Ctrl+F7 starts the game paused on frame one, using the same save rules as Play. Inspect the live
   hierarchy before an object moves away. Press F7 for a 1/60 s step or F6 to continue.
 - Move between Scene, Game and Code with Alt+1/2/3. Ctrl+J folds the bottom dock; Ctrl+Shift+E

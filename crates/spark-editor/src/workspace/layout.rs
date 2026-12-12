@@ -316,6 +316,12 @@ impl Workspace {
         self.scene.is_some() && !self.play_panels() && self.visible_asset().is_none() && self.visible_map().is_none()
     }
 
+    /// An explicit Scene menu action can edit an open scene. Save and undo
+    /// instead follow the clicked authoring panel or the current work area.
+    pub(super) fn scene_shortcuts(&self) -> bool {
+        (self.scene_focus || self.work_area() == super::chrome::WorkArea::Scene) && self.scene_commands()
+    }
+
     pub(super) fn can_add_component(&self) -> bool {
         self.scene_commands() && self.scene.as_ref().is_some_and(|doc| self.inspector.matches_selection(doc))
     }
@@ -341,7 +347,7 @@ impl Workspace {
         asset
     }
 
-    fn shortcuts(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    pub(super) fn shortcuts(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctrl = Modifiers::COMMAND;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         // A dialog is open, or the game in the viewport has the keyboard (F5 is its key then). While a text field is
@@ -349,12 +355,13 @@ impl Workspace {
         let dialog = self.dialog.is_some() || self.palette.mode().is_some();
         let game = self.viewport.wants_keyboard();
         let typing = ui.ctx().egui_wants_keyboard_input() && !self.hierarchy.owns_keyboard(ui.ctx());
-        let active_map = self.visible_map();
+        let active_map =
+            self.visible_map().filter(|path| self.focused_work().is_none_or(|tab| matches!(tab, Tab::Doc(current) if current == path)));
         let has_history = match &active_map {
             // JSON mode leaves the key to TextEdit, never to a hidden scene.
             Some(path) => self.docs.get(path).is_some_and(|d| d.is_tilemap()),
-            // Play inspection is read-only: Ctrl+Z must not quietly edit the hidden authoring document.
-            None => self.scene.is_some() && !self.play_panels() && self.visible_asset().is_none(),
+            // A script tab without keyboard focus is not permission to undo the scene.
+            None => self.scene_shortcuts(),
         };
         if has_history && !self.scene_view.wants_keyboard() {
             let scene_keys = [

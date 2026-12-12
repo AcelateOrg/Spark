@@ -192,6 +192,19 @@ valid player intact. The `scene` template scenario observed its crate rotate; it
 ran 90 headless frames after extraction into a separate directory without the project. Luau and
 `spark screenshot --debug-view light_complexity` produced identical pixels for all six light-count bands.
 
+Two separate Windows games also exercised the changes through `5aacafb` using development builds
+(no embedded revision, CLI SHA-256 `92a2eba8b61de187b8d46c1e31d227d99854decd8e30e9662922d7925f877e6b`).
+Both ran from an extracted EXE alone and showed the saved record on a second launch.
+
+- Ridge Post imported a seven-bone glTF character and a height map, edited one of two instances of
+  the same prefab, and delivered a parcel after climbing 2.29 m. A detached bag passed startup but
+  failed the movement scenario. Embedded Play also paused on frame one with the game inspector.
+- Tideway used two external Tiled atlases. Keyboard and virtual-stick scenarios delivered the tow.
+  Blocking one cell in the channel passed startup but prevented delivery. The second launch showed
+  the saved buoy setting and 5.05 s record. No physical controller was involved.
+
+These are authoring checks, not independent benchmark scores, release binaries or a second machine.
+
 Earlier headless release runs on `bbea311` (GTX 1660 SUPER, Vulkan, NVIDIA 617.42) measured p95/p99
 after a 10% warm-up. The outdoor rig route at 1920×1080 took 8.350/8.823 ms over 1,383 frames. At 960×540
 the harbour took 5.731/6.276 ms over 2,916 frames and the gallery 2.127/2.419 ms over 1,944 frames.

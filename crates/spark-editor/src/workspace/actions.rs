@@ -109,7 +109,7 @@ impl Workspace {
                 // belong to its profile, not to an unrelated hidden script or scene.
                 let preview = self.visible_asset().map(Path::to_path_buf).or_else(|| {
                     if !self.scene_focus
-                        && let Some((_, Tab::Asset(asset))) = self.dock.find_active_focused()
+                        && let Some(Tab::Asset(asset)) = self.focused_work()
                     {
                         Some(asset.clone())
                     } else {
@@ -129,30 +129,24 @@ impl Workspace {
                     }
                     return None;
                 }
-                // An explicit code focus wins, even when that file is clean.
-                // Ctrl+S in a split editor must not write an unrelated scene
-                // or the last tab focused in another dock leaf.
-                if !self.scene_focus
-                    && let Some((_, Tab::Doc(path))) = self.dock.find_active_focused()
-                {
-                    let path = path.clone();
-                    if self.docs.get(&path).is_some_and(|doc| doc.is_dirty() || (doc.disk_version().is_none() && !doc.has_recovery())) {
-                        self.save(&path, settings, toasts);
+                // Choose by focus, never by dirtiness. Saving a clean target
+                // must not write a different document in the background.
+                if self.scene_shortcuts() {
+                    if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) && self.save_scene(toasts) {
+                        toasts.success(t("scene.saved"));
                     }
                     return None;
                 }
-                // Outside a document, retain scene and last-edited-file shortcuts.
-                let doc_dirty = self.active_doc.as_deref().and_then(|p| self.docs.get(p)).is_some_and(|d| d.is_dirty());
-                let scene_dirty = self.scene.as_ref().is_some_and(SceneDocument::is_dirty);
-                let inspecting_play = self.play_panels();
-                if scene_dirty && !inspecting_play && self.visible_map().is_none() && (self.scene_focus || !doc_dirty) {
-                    if self.save_scene(toasts) {
-                        toasts.success(t("scene.saved"));
-                    }
-                } else if let Some(p) = self.active_doc.clone()
-                    && (!inspecting_play || tab_visible(&self.dock, &Tab::Doc(p.clone())))
+                let path = match self.focused_work() {
+                    Some(Tab::Doc(path)) => Some(path.clone()),
+                    // A side panel can own dock focus while a map or script is open.
+                    None => self.active_doc.clone().filter(|p| tab_visible(&self.dock, &Tab::Doc(p.clone()))),
+                    _ => None,
+                };
+                if let Some(path) = path
+                    && self.docs.get(&path).is_some_and(|doc| doc.is_dirty() || (doc.disk_version().is_none() && !doc.has_recovery()))
                 {
-                    self.save(&p, settings, toasts);
+                    self.save(&path, settings, toasts);
                 }
             }
             Action::SaveAll => {
@@ -363,14 +357,7 @@ impl Workspace {
                 self.show_tab(Tab::Explorer);
                 self.explorer.focus_search();
             }
-            Action::ShowTab(tab) => {
-                match &tab {
-                    Tab::SceneView => self.scene_focus = true,
-                    Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
-                    _ => {}
-                }
-                self.show_tab(tab);
-            }
+            Action::ShowTab(tab) => self.show_tab(tab),
             Action::ShowScript => {
                 self.scene_focus = false;
                 let tab = self.active_doc.clone().map(Tab::Doc).filter(|t| self.dock.find_tab(t).is_some()).unwrap_or(Tab::Start);
@@ -827,6 +814,12 @@ impl Workspace {
     }
 
     pub(super) fn show_tab(&mut self, tab: Tab) {
+        // Explorer and assistant reveals bypass Action::ShowTab.
+        match &tab {
+            Tab::SceneView => self.scene_focus = true,
+            Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
+            _ => {}
+        }
         self.reveal_drawer_tab(&tab);
         match self.dock.find_tab(&tab) {
             Some(at) => {

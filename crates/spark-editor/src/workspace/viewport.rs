@@ -389,12 +389,15 @@ impl Viewport {
         }
     }
 
-    pub(super) fn play_inspector_ui(&self, ui: &mut egui::Ui) {
+    pub(super) fn play_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) else {
             ui.weak(t("viewport.building"));
             return;
         };
         let world = &session.world;
+        // The Inspector may draw before the Hierarchy (or without it in a split layout).
+        // Reuse the same cached, generation-aware snapshot. Engine helpers are not game objects.
+        self.play_tree.refresh(world);
         if let Some(object) = self.play_tree.selected_object(world) {
             game::runtime_object(ui, &object);
         } else {
@@ -407,7 +410,7 @@ impl Viewport {
                 paused: self.is_paused(),
                 ..Default::default()
             };
-            game::runtime_summary(ui, t("status.embedded"), &stats);
+            game::runtime_summary(ui, t("status.embedded"), &stats, Some(self.play_tree.count));
         }
     }
 

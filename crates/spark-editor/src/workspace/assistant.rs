@@ -362,7 +362,7 @@ impl Workspace {
                 }
                 match result {
                     Ok(changed) => ToolOutput::ok(
-                        json!({ "ok": true, "scene": doc.game_path(), "changed": changed.iter().map(ToString::to_string).collect::<Vec<_>>(), "undo": "the user can press Ctrl+Z" })
+                        json!({ "ok": true, "scene": doc.game_path(), "changed": changed.iter().map(ToString::to_string).collect::<Vec<_>>(), "undo": "the user can press Ctrl+Z in the scene view" })
                             .to_string(),
                     ),
                     Err(e) => ToolOutput::error(json!({ "ok": false, "error": e }).to_string()),
@@ -382,11 +382,13 @@ impl Workspace {
                 if ids.is_empty() {
                     return ToolOutput::error("none of these ids is in the scene");
                 }
-                doc.set_selection(ids.clone());
-                self.scene_view.focus(doc, &ids[0]);
-                self.hierarchy.reveal(doc, &ids[0]);
+                doc.set_selection(ids);
+                let Some(primary) = doc.primary() else { return ToolOutput::error("the selection is no longer available") };
+                let count = doc.selection().len();
+                self.scene_view.focus(doc, primary);
+                self.hierarchy.reveal(doc, primary);
                 self.show_tab(Tab::SceneView);
-                ToolOutput::ok(format!("selected {}", ids.len()))
+                ToolOutput::ok(format!("selected {count}"))
             }
             "list_files" => {
                 let dir = input.get("dir").and_then(Value::as_str).unwrap_or("").trim().trim_matches('/').replace('\\', "/");

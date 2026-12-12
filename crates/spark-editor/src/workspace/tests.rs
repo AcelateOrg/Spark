@@ -76,6 +76,7 @@ fn on_disk(root: &Path) -> (String, String) {
 #[test]
 fn save_in_a_clean_script_does_not_write_the_dirty_scene() {
     let (root, mut ws, mut settings, mut toasts) = workspace("focused-code-save");
+    settings.check_on_save = false;
     let script = root.join("main.luau");
     let before = on_disk(&root);
     ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
@@ -87,6 +88,31 @@ fn save_in_a_clean_script_does_not_write_the_dirty_scene() {
     ws.handle(Action::SaveActive, &mut settings, &mut toasts);
     assert_eq!(on_disk(&root), (before.0, "-- edited\n".to_owned()));
     assert!(ws.scene.as_ref().unwrap().is_dirty());
+
+    // A click on a tab header focuses the script without focusing its TextEdit.
+    let history = |ws: &mut Workspace, key| {
+        let events = vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }];
+        let mut actions = Vec::new();
+        let mut out = egui::Context::default().run_ui(egui::RawInput { events, ..Default::default() }, |ui| ws.shortcuts(ui, &mut actions));
+        out.textures_delta.clear();
+        actions
+    };
+    assert!(history(&mut ws, Key::Z).is_empty());
+    assert!(history(&mut ws, Key::Y).is_empty());
+    ws.docs.get_mut(&script).unwrap().text = "-- still typing\n".into();
+    let panel = ws.dock.find_tab(&Tab::Hierarchy).unwrap();
+    ws.dock.set_focused_node_and_surface(panel.node_path());
+    ws.scene_focus = true;
+    assert!(matches!(history(&mut ws, Key::Z).as_slice(), [Action::SceneUndo]));
+    assert!(matches!(history(&mut ws, Key::Y).as_slice(), [Action::SceneRedo]));
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert!(on_disk(&root).0.contains("Cube"));
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    ws.handle(Action::OpenText(script.clone()), &mut settings, &mut toasts);
+    ws.handle(Action::OpenFile(root.join("scenes/main.scene")), &mut settings, &mut toasts);
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(on_disk(&root).1, "-- edited\n", "a clean scene must not flush the script");
+    assert!(ws.docs.get(&script).unwrap().is_dirty());
     drop(ws);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1293,6 +1319,7 @@ fn the_insert_picker_needs_an_open_scene_and_the_work_areas_switch_the_middle() 
     ws.handle(Action::ShowScript, &mut settings, &mut toasts);
     assert_eq!(ws.work_area(), chrome::WorkArea::Script);
     assert_eq!(ws.editing_tab().as_ref(), Some(&code));
+    assert!(!ws.scene_shortcuts(), "a scene in the other split does not own the keyboard");
     ws.handle(Action::TogglePlay, &mut settings, &mut toasts);
     assert_eq!(ws.work_area(), chrome::WorkArea::Game);
     ws.handle(Action::Stop, &mut settings, &mut toasts);
@@ -1345,6 +1372,11 @@ fn the_assistant_edits_the_open_scene_with_undo_and_writes_files_only_when_appro
     let out = ws.editor_tool("scene_apply", &spawn);
     assert!(!out.is_error, "{}", out.text);
     assert_eq!(ws.scene.as_ref().unwrap().node_count(), before + 1);
+    ws.handle(Action::ShowScript, &mut settings, &mut toasts);
+    let selected = ws.editor_tool("select", &serde_json::json!({ "ids": ["a1", "lamp", "lamp"] }));
+    assert_eq!(selected.text, "selected 2");
+    assert_eq!(ws.scene.as_ref().unwrap().primary().unwrap().to_string(), "lamp");
+    assert!(ws.scene_focus);
     let as_text =
         serde_json::json!({ "commands": "[{\"op\":\"set\",\"node\":\"lamp\",\"path\":\"transform.position\",\"value\":[0,1,0]}]" });
     assert!(!ws.editor_tool("scene_apply", &as_text).is_error, "commands sent as a JSON string are accepted");
