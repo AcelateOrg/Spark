@@ -1791,6 +1791,57 @@ mod tests {
     }
 
     #[test]
+    fn clearing_an_inherited_map_round_trips_only_the_selected_instance() {
+        let prefab = format!("{DOOR}texture = 'wood.png'\nnormal_map = 'wood.png'\n");
+        let game = Game::new(&[("door.prefab", &prefab)]);
+        engine::assets::ImageData::solid(Color::RED).save_png(&game.path("wood.png")).unwrap();
+        let path = game.path("level.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        let first = doc.instantiate_prefab("door.prefab", None, Vec3::ZERO).unwrap();
+        let second = doc.instantiate_prefab("door.prefab", None, Vec3::X).unwrap();
+        let other = doc.children(&second)[0].clone();
+        doc.set_property(&[other], "material.color", Value::Color([0.0, 0.0, 1.0, 1.0]), false).unwrap();
+        doc.save().unwrap();
+
+        let check = |doc: &SceneDocument, edited: bool| {
+            let a = &doc.world.scene[doc.object(&doc.children(&first)[0]).unwrap()];
+            let b = &doc.world.scene[doc.object(&doc.children(&second)[0]).unwrap()];
+            assert_eq!(a.material.texture.is_none(), edited);
+            assert!(a.material.normal_map.is_some());
+            assert_eq!(a.material.color, Color::hex(0xa67c52));
+            assert_eq!(a.transform.position, if edited { Vec3::Y } else { Vec3::ZERO });
+            assert_eq!(a.light.is_some(), edited);
+            assert!(b.material.texture.is_some() && b.material.normal_map.is_some());
+            assert_eq!(b.material.color, Color::rgb(0.0, 0.0, 1.0));
+            assert_eq!(b.transform.position, Vec3::ZERO);
+            assert!(b.light.is_none());
+        };
+        doc.select(doc.children(&first)[0].clone());
+        let target = doc.selection().to_vec();
+        doc.set_property(&target, "material.texture", Value::None, false).unwrap();
+        doc.set_axis(&target, "transform.position", 1, 1.0, true).unwrap();
+        doc.end_interaction();
+        doc.add_component(&target, "light", None).unwrap();
+        check(&doc, true);
+        for _ in 0..3 {
+            doc.undo().unwrap();
+        }
+        check(&doc, false);
+        assert!(!doc.is_dirty());
+        for _ in 0..3 {
+            doc.redo().unwrap();
+        }
+        check(&doc, true);
+        doc.save().unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(std::fs::read_to_string(game.path("door.prefab")).unwrap(), prefab);
+        check(&SceneDocument::open(&game.0, &path).unwrap(), true);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert_eq!(text.matches("\"leaf/material\" = ").count(), 1, "{text}");
+        assert_eq!(text.matches("\"leaf/material.color\" = ").count(), 1, "{text}");
+    }
+
+    #[test]
     fn prefab_collider_edits_leave_the_other_body_fields_inherited() {
         use spark_reflect::ReflectField;
 

@@ -223,6 +223,72 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_gltf_names_keep_distinct_meshes_and_animation_after_reload() {
+        use spark_core::{animation, model_import};
+
+        // Two different panels, only the wider one moves. A literal selector-shaped
+        // name on the third (instanced) panel must not steal the second one's recipe.
+        const MODEL: &str = r#"{
+            "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2]}],
+            "nodes":[{"name":"Panel","mesh":0},{"name":"Panel","mesh":1},{"name":"Panel@spark-node:2","mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":1}}]}],
+            "buffers":[{"uri":"panels.bin","byteLength":104}],
+            "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},
+                           {"buffer":0,"byteOffset":72,"byteLength":8},{"buffer":0,"byteOffset":80,"byteLength":24}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                         {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,1,0]},
+                         {"bufferView":2,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+                         {"bufferView":3,"componentType":5126,"count":2,"type":"VEC3"}],
+            "animations":[{"name":"slide","samplers":[{"input":2,"output":3}],
+                           "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}]
+        }"#;
+        let dir = std::env::temp_dir().join(format!("spark-scene-panels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("panels.gltf");
+        std::fs::write(&path, MODEL).unwrap();
+        let data = [
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, // narrow triangle
+            0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, // wide triangle
+            0.0, 1.0, // key times
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, // translations
+        ];
+        std::fs::write(dir.join("panels.bin"), data.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+        let check = |world: &World, root| {
+            let ids: [ObjectId; 3] = world.scene.children(root).try_into().unwrap();
+            assert_eq!(ids.map(|id| world.scene[id].name.as_str()), ["Panel", "Panel", "Panel@spark-node:2"]);
+            assert_eq!(ids.map(|id| world.assets.mesh_bounds(world.scene[id].mesh.unwrap()).max.x), [1.0, 2.0, 1.0]);
+            ids
+        };
+        let mut world = World::new();
+        world.assets.root = dir.clone();
+        let model = world.assets.load_model("panels.gltf").unwrap();
+        let root = animation::spawn_model(&mut world, model, None).unwrap();
+        let saved = save_scene(&mut world, &mut no_source).unwrap();
+        let cache = model_import::cache_path(&dir, &path).unwrap();
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let compiled = model_import::compile(&path, MODEL.as_bytes(), None).unwrap();
+        assert!(model_import::is_current(&path, MODEL.as_bytes(), &compiled, false));
+        std::fs::write(&cache, compiled).unwrap();
+        let (updated, errors) = world.assets.refresh_document_files(&[cache].into());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(updated.len(), 2);
+        check(&world, root);
+
+        let mut restored = World::new();
+        restored.assets.root = dir.clone();
+        let file = crate::parse(&saved.text).unwrap().file;
+        let root = load_scene(&mut restored, &file, &mut no_source, true).unwrap().roots[0];
+        let ids = check(&restored, root);
+        // Reorder the siblings in the editor before the first animation is attached.
+        restored.scene.set_parent(ids[0], None).unwrap();
+        restored.scene.set_parent(ids[0], Some(root)).unwrap();
+        animation::play(&mut restored, root, "slide", Default::default()).unwrap();
+        animation::seek(&mut restored, root, 0.5).unwrap();
+        assert_eq!(ids.map(|id| restored.scene[id].transform.position.x), [0.0, 0.5, 0.0]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn replace_prefab_by_plain_nodes_reusing_root_and_child_ids_round_trips() {
         let (mut world, root, child) = with_door();
         let mut next = plain(&root);

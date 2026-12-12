@@ -249,6 +249,13 @@ or a mesh of a loaded model: `asset = "assets/door.glb"`, `node = "Frame"` and, 
 `part = 1` (the primitive index, default 0). A mesh recipe always lists its parameters. A mesh made by `Mesh.custom`
 has no recipe and cannot be saved (see "Saving").
 
+For duplicate mesh node names, a plain name still picks the first match. Spark qualifies later occurrences
+in saved recipes only (for example, `Panel@spark-node:2` for the second `Panel`). Literal names take priority;
+the writer appends `@` as needed to avoid collisions. Object and animation names do not change. Keep the order
+of same-named mesh nodes in the source model stable across re-exports, or give them unique names. An older
+scene that already stored two different parts under the same bare name cannot distinguish them; re-add the
+affected part from the model.
+
 An imported LOD mesh uses the same `asset`, `node` and optional `part` plus `level` (zero-based among the
 **simplified** levels; omit `level` for the original mesh). For example:
 
@@ -341,8 +348,11 @@ name = "Knob"
   `visible` and `tags` of a prefab node (`"frame/node.name" = "Post"`, `"leaf/node.tags" = ["wood", "opens"]`). An override to a node, component or field that does not exist is
   an error with the line (unknown component or field) or with the prefab's node list.
 - **Saving**: Spark compares each instance with a fresh one made from its prefab. Field edits, including edits to the
-  instance root, leave other fields inherited. A field restored to the prefab value is omitted, except inside an
-  explicit whole-component replacement, which is kept as written. Overrides follow the order of the prefab's nodes. Nodes added to an
+  instance root, normally leave other fields inherited. Clearing an inherited texture, map or shader is an exception:
+  TOML has no null override, so Spark saves that node's whole material. Later prefab material edits no longer affect
+  that node in this instance. Other instances keep their own overrides and inheritance.
+  A field restored to the prefab value is omitted, except inside an explicit whole-component replacement, which is
+  kept as written. Overrides follow the order of the prefab's nodes. Nodes added to an
   instance are saved as normal nodes with `parent = "<instance id>"` or `"<instance id>/<node id>"`. The ids of the prefab's
   nodes in a running scene are derived from the instance, they are not written.
 - **Nested prefabs (format v2)**: a prefab may contain instances (`prefab = "..."` nodes with their own components and

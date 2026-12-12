@@ -1216,15 +1216,21 @@ fn attach_as(world: &mut World, root: ObjectId, path: &str) -> bool {
     let Some(model) = world.assets.model(model_id).cloned() else { return false };
     let mut nodes = vec![root; model.nodes.len()];
     let mut found = vec![false; model.nodes.len()];
-    let mut stack: Vec<(usize, ObjectId)> = model.roots.iter().map(|n| (*n, root)).collect();
+    // Match spawn order for identical siblings, including empty transforms and shared meshes.
+    let mut stack: Vec<(usize, ObjectId)> = model.roots.iter().rev().map(|n| (*n, root)).collect();
     let mut used = std::collections::HashSet::new();
     while let Some((n, parent)) = stack.pop() {
         let same = |id: &ObjectId| !used.contains(id) && world.scene.get(*id).is_some_and(|o| o.name == model.nodes[n].name);
-        let Some(id) = world.scene.children(parent).into_iter().find(same) else { continue };
+        // The scene may have reordered same-named mesh nodes. Prefer the actual loaded
+        // primitive, falling back to name/order for an edited or already deformed mesh.
+        let expected = model.nodes[n].mesh.and_then(|m| model.meshes[m].first()).map(|part| part.mesh);
+        let mut candidates = world.scene[parent].child_ids().iter().copied().filter(same);
+        let Some(first) = candidates.next() else { continue };
+        let id = std::iter::once(first).chain(candidates).find(|&id| world.scene[id].mesh == expected).unwrap_or(first);
         used.insert(id);
         nodes[n] = id;
         found[n] = true;
-        stack.extend(model.nodes[n].children.iter().map(|c| (*c, id)));
+        stack.extend(model.nodes[n].children.iter().rev().map(|c| (*c, id)));
     }
     // Every bone and every animated node has to be there.
     let needed = model.skins.iter().flat_map(|s| s.joints.iter().copied());

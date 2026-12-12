@@ -722,19 +722,19 @@ impl Assets {
         for (index, &id) in textures.iter().enumerate() {
             self.embedded.insert(format!("{rel}#{index}"), id);
         }
-        for node in &model.nodes {
-            let Some(prims) = node.mesh.and_then(|m| model.meshes.get(m)) else { continue };
+        for (mesh, node) in crate::mesh_source::recipe_nodes(&model) {
+            let Some(prims) = model.meshes.get(mesh) else { continue };
             for (pi, p) in prims.iter().enumerate() {
                 // The first node using a mesh names it; meshes shared by several nodes keep that recipe.
                 if self.mesh_source(p.mesh) == &MeshSource::RuntimeOnly {
-                    let source = MeshSource::Asset { asset: rel.clone(), node: node.name.clone(), primitive: pi as u32 };
+                    let source = MeshSource::Asset { asset: rel.clone(), node: node.to_string(), primitive: pi as u32 };
                     self.set_mesh_source(p.mesh, source);
                 }
                 for (level, &(_, mesh)) in p.lod.iter().enumerate() {
                     if self.mesh_source(mesh) == &MeshSource::RuntimeOnly {
                         self.set_mesh_source(
                             mesh,
-                            MeshSource::AssetLod { asset: rel.clone(), node: node.name.clone(), primitive: pi as u32, level: level as u32 },
+                            MeshSource::AssetLod { asset: rel.clone(), node: node.to_string(), primitive: pi as u32, level: level as u32 },
                         );
                     }
                 }
