@@ -41,6 +41,8 @@ const GROUND_ALBEDO: Vec3 = Vec3::new(0.12, 0.11, 0.10);
 const SUN_DISK: f32 = 0.009;
 /// Face size of the baked cube: enough for a smooth sky, small enough to bake in milliseconds.
 pub const DEFAULT_FACE_SIZE: u32 = 64;
+/// Small celestial features need more texels than the low-frequency scattering beneath them.
+const NIGHT_FACE_SIZE: u32 = 256;
 
 /// How the atmosphere looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,7 +68,7 @@ pub struct SkyDetails {
     pub clouds: f32,
     /// Brightness of the night stars, 0..1.
     pub stars: f32,
-    /// A moon opposite the sun.
+    /// A moon opposite the sun, with a cool skylight fill after sunset.
     pub moon: bool,
 }
 
@@ -99,28 +101,37 @@ fn cloud_noise(p: Vec2) -> f32 {
 impl SkyDetails {
     /// Overlay the same linear radiance on the background, diffuse IBL and reflection source.
     fn radiance(self, view: Vec3, sun: Vec3, mut sky: Vec3, exposure: f32) -> Vec3 {
+        let dusk = ramp((-sun.y - 0.015) / 0.17);
+        if dusk > 0.0 && self.moon {
+            // A disc alone contributes almost nothing to irradiance. Scatter a cool fill through the
+            // atmosphere, brightest at the horizon, with a much weaker return from the ground.
+            let horizon = Vec3::new(0.13, 0.17, 0.26);
+            let pole = if view.y > 0.0 { Vec3::new(0.031, 0.049, 0.107) } else { Vec3::new(0.017, 0.025, 0.044) };
+            let height = if view.y > 0.0 { view.y * 1.7 } else { -view.y * 6.0 };
+            sky += horizon.lerp(pole, ramp(height)) * (dusk * exposure);
+        }
         if view.y <= 0.0 {
             return sky;
         }
         let horizon = ramp(view.y / 0.13);
-        let night = ramp((-sun.y - 0.015) / 0.17) * horizon;
+        let night = dusk * horizon;
         if night > 0.0 && self.stars > 0.0 {
-            let p = view * 17.0;
+            let p = view * 45.0;
             let cell = p.round();
             let [x, y, z] = cell.as_ivec3().to_array();
             let seed = sky_hash(x, y, z);
-            if seed > 0.95 {
-                let brightness = (seed - 0.95) * 20.0;
-                let falloff = ramp(1.0 - (p - cell).length_squared() / 0.23);
+            if seed > 0.975 {
+                let brightness = (seed - 0.975) * 40.0;
+                let falloff = ramp(1.0 - (p - cell).length_squared() / 0.16);
                 let tint = Vec3::new(0.65, 0.8, 1.0).lerp(Vec3::new(1.0, 0.88, 0.72), sky_hash(z, x, y));
                 sky += tint * (night * self.stars.clamp(0.0, 1.0) * exposure * brightness * falloff);
             }
         }
         if night > 0.0 && self.moon {
-            // A slightly enlarged disk remains visible between texel centres at the 64 px face resolution.
+            // A soft edge about one texel wide and a much broader halo around the disc.
             let d2 = (view + sun).length_squared();
-            let disk = 1.0 - ramp((d2 - 0.0012) / 0.0024);
-            let glow = 0.045 / (1.0 + 80.0 * d2);
+            let disk = 1.0 - ramp((d2 - 0.0009) / 0.00065);
+            let glow = 0.16 / (1.0 + 105.0 * d2);
             sky += Vec3::new(0.77, 0.86, 1.0) * ((disk + glow) * night * exposure);
         }
         if self.clouds > 0.0 {
@@ -262,11 +273,34 @@ pub fn sky_face(face: usize, sun_direction: Vec3, atmosphere: &Atmosphere, size:
 fn detailed_face(face: usize, sun_direction: Vec3, atmosphere: &Atmosphere, size: u32, details: SkyDetails) -> ImageData {
     let size = size.clamp(4, 512);
     let to_sun = if sun_direction.length_squared() > 1e-12 { -sun_direction.normalize() } else { Vec3::Y };
+    // At night, resolve the stars and moon on a finer grid without multiplying the expensive
+    // scattering integrations. Include grid borders so adjacent faces interpolate the same edge.
+    let celestial = to_sun.y < -0.015 && (details.moon || details.stars > 0.0);
+    let size = if celestial { NIGHT_FACE_SIZE } else { size };
+    let n = LIVE_FACE_SIZE as usize;
+    let mut scattered = Vec::with_capacity(if celestial { (n + 1).pow(2) } else { 0 });
+    if celestial {
+        for y in 0..=n {
+            for x in 0..=n {
+                let dir = face_direction(face, x as f32 / n as f32, y as f32 / n as f32);
+                scattered.push(sky_radiance(dir, to_sun, atmosphere));
+            }
+        }
+    }
     let mut pixels = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
-            let dir = face_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
-            let c = sky_radiance(dir, to_sun, atmosphere);
+            let u = (x as f32 + 0.5) / size as f32;
+            let v = (y as f32 + 0.5) / size as f32;
+            let dir = face_direction(face, u, v);
+            let c = if celestial {
+                let (s, t) = (u * n as f32, v * n as f32);
+                let i = t as usize * (n + 1) + s as usize;
+                let row = |j: usize| scattered[j].lerp(scattered[j + 1], s.fract());
+                row(i).lerp(row(i + n + 1), t.fract())
+            } else {
+                sky_radiance(dir, to_sun, atmosphere)
+            };
             let c = if details == SkyDetails::default() { c } else { details.radiance(dir, to_sun, c, atmosphere.exposure) };
             let srgb = crate::color::Color::rgb(c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0));
             pixels.extend_from_slice(&linear_to_srgb8(srgb));
@@ -319,9 +353,12 @@ mod tests {
         assert!((1..512).contains(&count), "expected a sparse star field: {count}");
         assert_eq!(night.pixels, detailed_face(2, Vec3::Y, &a, 64, stars).pixels);
         let moonlit = detailed_face(2, Vec3::Y, &a, 64, moon);
-        assert!(moonlit.pixels[(32 * 64 + 32) * 4 + 2] > 230, "the moon should rise opposite the sun");
+        let width = moonlit.width as usize;
+        let center = (width / 2 * width + width / 2) * 4 + 2;
+        assert!(moonlit.pixels[center] > 230, "the moon should rise opposite the sun");
+        assert!(moonlit.pixels[center + 4 * (width / 4)] > 70, "moonlight also reaches the sky away from the disc");
         let overcast = SkyDetails { clouds: 1.0, ..moon };
-        assert!(detailed_face(2, Vec3::Y, &a, 64, overcast).pixels[(32 * 64 + 32) * 4 + 2] < 100);
+        assert!(detailed_face(2, Vec3::Y, &a, 64, overcast).pixels[center] < 100);
         assert_ne!(detailed_face(2, Vec3::NEG_Y, &a, 8, overcast).pixels, sky_face(2, Vec3::NEG_Y, &a, 8).pixels);
     }
 }
@@ -349,7 +386,7 @@ impl LiveSky {
     }
 
     fn face(&self, face: usize, sun: Vec3) -> ImageData {
-        // Keep the star lattice at the initial resolution through a day/night cycle, still one face per frame.
+        // Keep the optional layers at their initial resolution, still one face per frame.
         let size = if self.details == SkyDetails::default() { LIVE_FACE_SIZE } else { DEFAULT_FACE_SIZE };
         detailed_face(face, sun, &self.atmosphere, size, self.details)
     }

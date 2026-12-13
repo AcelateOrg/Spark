@@ -222,6 +222,47 @@ pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, first: u32
 /// Bytes of one instance record: group 1 is bound as a flat `array<Object>`, so the binding limit is a record count.
 pub(crate) const INSTANCE_RECORD_BYTES: u64 = size_of::<ObjectUniform>() as u64;
 
+/// CPU mirror of the object storage buffer, reused across frames. Draw order (including the shadow
+/// copies) is authoritative: a moved, reordered or re-skinned instance is compared in its new slot.
+/// Bound the upload to one queue write even when many non-adjacent slots change.
+pub(crate) struct InstanceWrites<'a> {
+    mirror: &'a mut Vec<u8>,
+    dirty: std::ops::Range<usize>,
+}
+
+impl<'a> InstanceWrites<'a> {
+    pub(crate) fn new(mirror: &'a mut Vec<u8>, needed: usize) -> Self {
+        mirror.truncate(needed);
+        mirror.reserve(needed - mirror.len());
+        Self { mirror, dirty: 0..0 }
+    }
+
+    /// Called in ascending slot order, once per record. Compare bytes, not floats or object IDs:
+    /// a material edit on a stationary object must reach the GPU too.
+    #[inline]
+    pub(crate) fn stage(&mut self, slot: usize, record: &[u8]) {
+        let start = slot * record.len();
+        let end = start + record.len();
+        if start == self.mirror.len() {
+            self.mirror.extend_from_slice(record);
+        } else {
+            let previous = &mut self.mirror[start..end];
+            if previous == record {
+                return;
+            }
+            previous.copy_from_slice(record);
+        }
+        if self.dirty.is_empty() {
+            self.dirty.start = start;
+        }
+        self.dirty.end = end;
+    }
+
+    pub(crate) fn finish(self, replaced: bool) -> std::ops::Range<usize> {
+        if replaced { 0..self.mirror.len() } else { self.dirty }
+    }
+}
+
 /// Bytes of the visible-index list (one u32 per instance record) for an object buffer of `record_bytes` bytes. The
 /// vertex and shadow shaders read this list to map `instance_index` to the record the color or shadow pass draws.
 pub(crate) fn visible_list_bytes(record_bytes: usize) -> usize {
@@ -417,6 +458,36 @@ mod tests {
             push_instance(&mut batches, key, first, capacity, false);
         }
         batches
+    }
+
+    #[test]
+    fn resident_instances_survive_edits_reordering_shrink_and_reallocation() {
+        const SIZE: usize = size_of::<ObjectUniform>();
+        let mut mirror = Vec::new();
+        let mut device = Vec::new();
+        let mut frame = |values: &[u8], replaced| {
+            let needed = values.len() * SIZE;
+            let mut writes = InstanceWrites::new(&mut mirror, needed);
+            for (slot, &value) in values.iter().enumerate() {
+                writes.stage(slot, &[value; SIZE]);
+            }
+            let range = writes.finish(replaced);
+            if replaced {
+                device.clear();
+            }
+            device.resize(needed, 0);
+            device[range.clone()].copy_from_slice(&mirror[range.clone()]);
+            assert_eq!(device, values.iter().flat_map(|&v| [v; SIZE]).collect::<Vec<_>>());
+            range
+        };
+        assert_eq!(frame(&[1, 2, 3, 4], false), 0..4 * SIZE);
+        assert!(frame(&[1, 2, 3, 4], false).is_empty());
+        assert_eq!(frame(&[1, 5, 3, 4], false), SIZE..2 * SIZE);
+        assert_eq!(frame(&[1, 4, 3, 5], false), SIZE..4 * SIZE);
+        assert!(frame(&[1, 4], false).is_empty());
+        assert_eq!(frame(&[1, 4, 3], false), 2 * SIZE..3 * SIZE);
+        assert_eq!(frame(&[1, 4, 3], true), 0..3 * SIZE);
+        assert!(frame(&[], false).is_empty());
     }
 
     /// 5000 copies of one mesh are one draw with 5000 instances, not 79 windows of 64.

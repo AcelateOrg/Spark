@@ -68,6 +68,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   same particles in every run. `obj:particles()` returns the emitter the object already has, the editor inspector and
   MCP `scene_apply` edit its `particles.*` paths, and the runtime starts a saved emitter before any script runs.
   Simulated on the CPU; a GPU simulation is not implemented.
+- **Cut-scenes.** A scripted `timeline` can coordinate camera shots, animation clips, sound and events.
+  The `examples/cutscene` sequence pauses and resumes its own tracks without stopping an entire audio bus.
 - **Animation machines.** A state machine is the object's `animator` component: authored in a scene file as
   `[node.animator]` with `initial`, `states` (a clip, or a `blend_space` with one or two axes and its samples),
   `transitions` (`when` conditions, `after`, `fade`), `triggers` and `events` (markers with a payload), saved and
@@ -115,7 +117,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
   previous frame (`graphics.ssr`, `graphics.ssgi`), moving diffuse probe grids, contact shadows, height fog, a sky that
   follows the sun with optional clouds, stars and moon, shadowed sun and local light shafts, PCSS soft shadows,
-  `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits, local light complexity)
+  `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits, local light complexity,
+  indexed wireframe and mesh overdraw before depth rejection)
   and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
   (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
   reordering or disabling a **post** pass is a data change (`Renderer::set_pass_enabled` reaches post effects; a new 3D

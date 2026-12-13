@@ -44,13 +44,13 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 
 | ID | Work |
 |---|---|
-| R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). The light-complexity view counts clustered local lights whose range and cone reach the surface. Left: wireframe, overdraw |
+| R-DEBUG | `graphics.debug_view` and `spark screenshot --debug-view` expose albedo, normals, roughness, metallic, lighting, SSR, local light complexity, indexed triangle edges (`wireframe`) and potential mesh overlap before depth rejection (`overdraw`) |
 | R-GI | Screen-space GI (`graphics.ssgi`), moving diffuse probe grids with overlap reuse and box-projected reflection probes. The CLI records refresh p95/p99. Left: measured scene budgets, offline baking, streamed baked volumes and coverage visualization |
 | R-VOLUME | Sun shafts, height fog and bounded point/spot scattering. Local shadows in fog use the allocated light shadow cubes |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Screen-space contacts also cover point and spot lights with a two-ray local budget per pixel |
 | R-MATERIAL | Clear coat, sheen, transmission and subsurface are implemented. Left: parity tests for glTF material extensions and representative production assets |
 | R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
-| R-GPU | GPU culling and indirect draws. Left: profiling with many unique meshes and materials, GPU-resident scene data, streaming budgets and meshlet LOD |
+| R-GPU | GPU culling, indirect draws and reuse of unchanged instance records. Left: profiling with many unique meshes and materials, fully GPU-resident scene data, streaming budgets and meshlet LOD |
 | R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `examples/showcase/day-cycle` |
 
 ## 3. Animation and physics
@@ -61,7 +61,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | A-IK | Two-bone, look-at, foot placement and scripted multi-target `full_body_ik`. Left: authored IK nodes |
 | A-RETARGET | `retarget_humanoid` transfers clips across bind axes and body proportions; explicit bone maps remain available |
 | A-MOTION | Root-motion locomotion with blend spaces and timed horizontal `motion_warp` targets |
-| A-TIMELINE | The editor can place events on an imported character clip. Left: a cut-scene timeline with coordinated animation, camera, audio and event tracks |
+| A-TIMELINE | Runtime `Cutscene` cues coordinate camera, animated clips, audio and events on a shared timeline (see `examples/cutscene`). The editor can place events on imported clips, not edit a whole cut-scene timeline |
 | P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation. Long rigid chains use multibody joints with impulse fallback for unsupported configurations |
 | P-CLOTH | Compliant cables and Verlet cloth. `pin_to` follows a skeletal joint or object on a separate cloth mesh, not a reskinned garment |
 

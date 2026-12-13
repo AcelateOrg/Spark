@@ -460,8 +460,8 @@ impl Renderer {
             }
         }
 
-        // User-defined post passes.
-        for p in &world.render.post {
+        // Geometry diagnostics show actual coverage, not a game's postprocessed colours.
+        for p in world.render.post.iter().filter(|_| geometry_variant(world.render.debug_view) == 0) {
             let Some(r) = self.asset_shader(Some(p.shader), ShaderKind::Post) else { continue };
             chain.push((r, if p.size == PassSize::Scene { scene_size } else { output }));
         }

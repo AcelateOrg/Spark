@@ -16,6 +16,7 @@ impl Renderer {
     /// different world must not feed its first capture the old world's geometry, cubemap or material bindings.
     pub(crate) fn forget_world_assets(&mut self) {
         self.meshes.clear();
+        self.wire_edges.clear();
         self.mesh_uids.clear();
         self.textures.clear();
         self.texture_uids.clear();

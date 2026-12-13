@@ -152,6 +152,8 @@ pub struct Renderer {
     /// GPU-driven culling: the compute pass, its indirect arguments and the compacted visible lists (see `gpu_cull.rs`).
     pub(crate) gpu_cull: crate::gpu_cull::GpuCull,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
+    /// Only while the wireframe view is active; keyed by the selected LOD mesh, not by instance.
+    pub(crate) wire_edges: HashMap<usize, crate::diagnostics::WireEdges>,
     pub(crate) textures: Vec<GpuTexture>,
     /// `Assets::*_uid` of the entries above and of `cubemaps` (what a reload keeps).
     pub(crate) mesh_uids: Vec<u64>,

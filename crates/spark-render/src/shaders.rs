@@ -181,8 +181,13 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         s.pipelines.insert(key, None);
         return;
     };
+    let wire = variant & VARIANT_WIREFRAME != 0;
+    let overdraw = variant & VARIANT_OVERDRAW != 0;
+    let diagnostic = wire || overdraw;
     let transparent = variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
-    let blend = if variant & VARIANT_ADDITIVE != 0 {
+    let blend = if wire {
+        None
+    } else if overdraw || variant & VARIANT_ADDITIVE != 0 {
         Some(wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -225,9 +230,9 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         },
         primitive: if surface {
             wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+                topology: if wire { wgpu::PrimitiveTopology::LineList } else { wgpu::PrimitiveTopology::TriangleList },
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: if variant & VARIANT_DOUBLE_SIDED != 0 { None } else { Some(wgpu::Face::Back) },
+                cull_mode: if wire || variant & VARIANT_DOUBLE_SIDED != 0 { None } else { Some(wgpu::Face::Back) },
                 ..Default::default()
             }
         } else {
@@ -235,15 +240,21 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         },
         depth_stencil: surface.then(|| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(!transparent),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
+            depth_write_enabled: Some(!transparent && !diagnostic),
+            depth_compare: Some(if diagnostic { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::Greater }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("spark_fs"),
+            entry_point: Some(if wire {
+                "spark_wire_fs"
+            } else if overdraw {
+                "spark_overdraw_fs"
+            } else {
+                "spark_fs"
+            }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),

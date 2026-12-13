@@ -776,6 +776,7 @@ impl Renderer {
             exposure: crate::exposure::Exposure::probe(adapter),
             gpu_cull,
             meshes: Vec::new(),
+            wire_edges: HashMap::new(),
             mesh_uids: Vec::new(),
             texture_uids: Vec::new(),
             cubemap_uids: Vec::new(),

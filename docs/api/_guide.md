@@ -1208,8 +1208,18 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
   lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered) or
   `"light_complexity"` (local light overlap). Built-in post effects and dithering are off: roughness 0.2 reads 51/255
-  on an opaque surface. Custom surface shaders can ignore the view and custom post passes can change its colors.
+  on an opaque surface. Custom shaders can change these lighting views. The two geometry views below instead use
+  their own fragment shaders and bypass custom post passes. Both keep the current vertex deformation and LOD.
   To inspect a game without editing it, use `spark screenshot . --debug-view light_complexity --out lights.png`.
+  - `"wireframe"`: cyan triangle edges on black, including hidden edges and the diagonals inside a quad.
+    This is an X-ray view of mesh topology, not a silhouette. It does not need a polygon-line GPU feature.
+    Example: `spark screenshot . --debug-view wireframe --out edges.png`.
+  - `"overdraw"`: mesh coverage before depth rejection, including opaque surfaces behind other objects.
+    Each surviving fragment contributes the same amount, even on blended objects. Normal material back-face
+    culling and alpha cutoffs apply; custom fragment discards do not. Black means no mesh. Linear red, green
+    and blue saturate at 4, 16 and 64 layers respectively, so orange turns yellow and then white as overlap
+    grows. This shows potential overdraw, not measured GPU time. The sky is excluded and 2D layers still draw
+    over both geometry views. Example: `spark screenshot . --debug-view overdraw --out layers.png`.
   - `graphics.debug_view = "light_complexity"` counts point and spot lights reaching each surface pixel after the
     renderer's light and cluster limits. **Black** = 0, **blue** = 1, **cyan** = 2–3, **green** = 4–7, **yellow** = 8–15,
     **red** = 16 or more. Check yellow and red areas for overlapping lights whose range or cone you could narrow.

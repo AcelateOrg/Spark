@@ -1021,6 +1021,23 @@ fn spark_fs(f: Fragment, @builtin(front_facing) front: bool) -> @location(0) vec
     return SPARK_FRAGMENT(spark_facing(f, front));
 }
 
+// Separate entry points keep diagnostic branches out of the lit shader and preserve vertex deformation.
+@fragment
+fn spark_wire_fs(f: Fragment) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.35, 0.85, 1.0, 1.0);
+}
+
+@fragment
+fn spark_overdraw_fs(f: Fragment) -> @location(0) vec4<f32> {
+    object = spark_objects[spark_visible[f.spark_instance]];
+    let alpha = surface_color(f.uv).a * f.vertex_color.a;
+    if (object.terrain.x < 0.5 && alpha < object.emissive.a) {
+        discard;
+    }
+    // Linear additive channels reach full scale at 4, 16 and 64 covering fragments respectively.
+    return vec4<f32>(0.25, 0.0625, 0.015625, 1.0);
+}
+
 // Depth of the surface as if the vertex shader had not moved it on screen (PS1 snapping, wobble):
 // the pixel's view ray hits the triangle's own plane (spanned by the interpolated world_pos).
 // Two nearly coplanar surfaces (a poster on a wall) then keep their true order instead of

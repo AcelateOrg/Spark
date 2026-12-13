@@ -46,17 +46,24 @@ fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
 
 impl Renderer {
     /// Validate the color pass and any single-sample probe captures before issuing either one.
-    fn prepare_surfaces(&mut self, candidates: &mut [Candidate], gpu: bool, capturing: bool, samples: u32) -> Result<(), String> {
+    fn prepare_surfaces(
+        &mut self,
+        candidates: &mut [Candidate],
+        gpu: bool,
+        capturing: bool,
+        samples: u32,
+        diagnostic: u8,
+    ) -> Result<(), String> {
         use std::collections::hash_map::Entry;
         let mut selected = HashMap::new();
         for c in candidates.iter_mut().filter(|c| c.in_view || gpu || capturing) {
             c.shader = match selected.entry((c.shader, c.variant)) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
-                    let shader = self.surface_pipeline(c.shader, (self.scene_format, c.variant, samples))?;
+                    let shader = self.surface_pipeline(c.shader, (self.scene_format, c.variant | diagnostic, samples))?;
                     // The capture skips transparent batches and always draws at one sample per pixel.
                     // A valid MSAA shader may still need the default for this pass only.
-                    if capturing && samples != 1 && c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0 {
+                    if capturing && (samples != 1 || diagnostic != 0) && c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0 {
                         self.surface_pipeline(shader, (self.scene_format, c.variant, 1))?;
                     }
                     *entry.insert(shader)
@@ -82,6 +89,8 @@ impl Renderer {
         self.sync_assets(&world.assets, world.time.frame);
         self.sync_shaders(&world.assets);
         let rs = &world.render;
+        let diagnostic = geometry_variant(rs.debug_view);
+        let geometry = diagnostic != 0;
         // Automatic exposure: poll last frame's meter and adapt before this frame's numbers are written. The result
         // reaches the shaders through the frame block (`fog_height.z`) and the `auto_exposure` post pass.
         if level != self.seen_level {
@@ -96,7 +105,7 @@ impl Renderer {
         if !taa {
             self.taa = None;
         }
-        self.ssr.sync(&self.device, rs.ssr > 0.0 || rs.ssgi > 0.0 || rs.contact_shadows > 0.0, internal, self.scene_format);
+        self.ssr.sync(&self.device, !geometry && (rs.ssr > 0.0 || rs.ssgi > 0.0 || rs.contact_shadows > 0.0), internal, self.scene_format);
         // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
         // against below. A failed readback only costs this frame's occlusion, never the frame.
         if let Err(err) = self.occlusion_begin() {
@@ -104,6 +113,12 @@ impl Renderer {
         }
         // The GPU cull pass reads its two counters a frame later: poll them without waiting, then build this frame.
         self.gpu_cull.begin_frame(&self.device);
+        if geometry {
+            // Count hidden layers too. Neither the old depth pyramid nor a compacted indirect draw
+            // may reject them. The diagnostic has no valid depth to leave for a subsequent lit frame.
+            self.forget_occlusion();
+            self.gpu_cull.clear_frame();
+        }
 
         let scene = &world.scene;
         let cam = &scene.camera;
@@ -163,7 +178,7 @@ impl Renderer {
                 }
             }
         }
-        let transmission_on = glass || (taa && blended);
+        let transmission_on = !geometry && (glass || (taa && blended));
         self.transmission.sync(&self.device, transmission_on, glass, internal, self.scene_format);
         let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests } = collect_lights(scene, &mats, &vis, &planes);
         let light_count = lights.len();
@@ -440,7 +455,7 @@ impl Renderer {
         };
         // GPU culling keeps every drawable object in the color order and lets the compute pass reject it, so the
         // stats above stay the CPU's decision while `gpu_*` report what the GPU actually did.
-        let gpu = self.gpu_cull.is_effective();
+        let gpu = self.gpu_cull.is_effective() && !geometry;
         let fallback = self.asset_shader(rs.shader, ShaderKind::Surface).unwrap_or(ShaderRef::Default);
         for (id, obj) in scene.iter() {
             if obj.mesh.is_none() {
@@ -476,7 +491,7 @@ impl Renderer {
             // Culling phase 2: the previous frame's depth can prove an in-view opaque object fully hidden. It leaves
             // the color pass exactly like a frustum-culled object would, so it still casts into the sun cascades and
             // the light cubes; only a drawable one is dropped here.
-            let hidden = in_view && !transparent && self.occluded(&bounds, &model, center, radius);
+            let hidden = !geometry && in_view && !transparent && self.occluded(&bounds, &model, center, radius);
             if !in_view {
                 stats.culled += 1;
             }
@@ -575,7 +590,10 @@ impl Renderer {
         self.world_matrices = mats;
         self.world_visible = vis;
 
-        if let Err(err) = self.prepare_surfaces(&mut cands, gpu, capturing, samples) {
+        if let Err(err) = self
+            .prepare_edges(world, &cands, diagnostic == VARIANT_WIREFRAME)
+            .and_then(|()| self.prepare_surfaces(&mut cands, gpu, capturing, samples, diagnostic))
+        {
             // The caller discards the encoder. Its skinning and motion history cannot be reused.
             self.skinning = None;
             self.forget_history();
@@ -659,8 +677,10 @@ impl Renderer {
             return Err(err);
         }
 
-        let mut scratch = std::mem::take(&mut self.scratch);
-        scratch.clear();
+        // The GPU only reads object records. Keep their previous bytes in scratch across frames;
+        // culling compacts the separate visible-index list, which still needs its identity seed.
+        let needed = frame_records * size_of::<ObjectUniform>();
+        let mut writes = InstanceWrites::new(&mut self.scratch, needed);
         let mut batches = std::mem::take(&mut self.batches);
         let mut shadow_batches = std::mem::take(&mut self.shadow_batches);
         let mut light_batches = std::mem::take(&mut self.light_batches);
@@ -719,7 +739,7 @@ impl Renderer {
             } else if light_part && let Some(last) = light_faces.last_mut() {
                 *last |= faces;
             }
-            scratch.extend_from_slice(bytemuck::bytes_of(&c.uniform));
+            writes.stage(slot, bytemuck::bytes_of(&c.uniform));
         }
         let color_batches =
             if color_count == scene_count { batches.len() } else { batches.partition_point(|b| (b.first as usize) < color_count) };
@@ -728,18 +748,18 @@ impl Renderer {
         self.order = order;
 
         // The instance buffer holds exactly this frame's records: the whole buffer is bound, no window behind it.
-        let needed = scratch.len();
-        if let Some(bytes) = grown_capacity(self.object_capacity, needed, instance_limit) {
+        let growth = grown_capacity(self.object_capacity, needed, instance_limit);
+        let dirty = writes.finish(growth.is_some());
+        if let Some(bytes) = growth {
             self.object_capacity = bytes;
             let (buffer, visible, bind_group) = object_buffer(&self.device, &self.object_layout, self.object_capacity);
             self.object_buffer = buffer;
             self.object_visible_buffer = visible;
             self.object_bind_group = bind_group;
         }
-        if !scratch.is_empty() {
-            self.queue.write_buffer(&self.object_buffer, 0, &scratch);
+        if !dirty.is_empty() {
+            self.queue.write_buffer(&self.object_buffer, dirty.start as u64, &self.scratch[dirty]);
         }
-        self.scratch = scratch;
 
         // The batches the pass executors read: they live in `self` (the color pass takes its own back out, see
         // `encode_scene_color`).
@@ -841,7 +861,7 @@ impl Renderer {
                 || world.render.ssgi > 0.0
                 || world.render.contact_shadows > 0.0,
             taa,
-            occlusion: self.occlusion_enabled(),
+            occlusion: !geometry && self.occlusion_enabled(),
             transmission: transmission_on,
         });
 
@@ -883,7 +903,9 @@ impl Renderer {
         }
         // Meter this frame's resolved scene for the next frame's exposure. The readback never blocks (see
         // `exposure.rs`); the pass reads the single-sample color, which the scene pass resolved above.
-        self.exposure_record(encoder, rs.postfx.auto_exposure.as_ref());
+        if !geometry {
+            self.exposure_record(encoder, rs.postfx.auto_exposure.as_ref());
+        }
         // The resolved image and depth of this frame become the next frame's reflection history.
         if let Some(target) = self.scene_target.as_ref() {
             self.ssr.record(encoder, &target._color, &target._depth, target.size);
@@ -918,9 +940,10 @@ impl Renderer {
             return;
         };
         let samples = target.samples;
-        let sky = world.scene.sky;
+        let diagnostic = geometry_variant(world.render.debug_view);
+        let sky = world.scene.sky.filter(|_| diagnostic == 0);
         let nearest = world.render.filter == TextureFilter::Nearest;
-        let bg = world.scene.background.to_linear();
+        let bg = if diagnostic == 0 { world.scene.background.to_linear() } else { [0.0; 4] };
         // The material bind groups were ensured with the frame's batches (see `ensure_batch_materials`), so the pass
         // only looks them up. The list is borrowed out because the draws read `self` while iterating it.
         let batches = std::mem::take(&mut self.batches);
@@ -975,7 +998,7 @@ impl Renderer {
             let mut last_skin: Option<ObjectId> = None;
             // Without a split this one pass draws both halves; with one, each phase draws only its own.
             for b in batches.iter().filter(|b| !split || blended(b) != opaque) {
-                let pipe_key = (self.scene_format, b.variant, samples);
+                let pipe_key = (self.scene_format, b.variant | diagnostic, samples);
                 if last_pipe != Some((b.shader, b.variant)) {
                     let Some(pipe) = self.try_pipeline(b.shader, pipe_key).or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key))
                     else {
@@ -1005,9 +1028,15 @@ impl Renderer {
                     pass.set_bind_group(2, group, &[]);
                     last_texture = Some(textures);
                 }
+                let (indices, count) = if diagnostic == VARIANT_WIREFRAME {
+                    let Some(edges) = self.wire_edges.get(&b.mesh) else { continue };
+                    (&edges.buffer, edges.count)
+                } else {
+                    (&mesh.indices, mesh.index_count)
+                };
                 if last_mesh != b.mesh || last_skin != b.skin {
                     pass.set_vertex_buffer(0, self.batch_vertices(b));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     last_mesh = b.mesh;
                     last_skin = b.skin;
                 }
@@ -1015,7 +1044,7 @@ impl Renderer {
                     // Instance count and first instance come from the cull pass's compacted list.
                     pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
                 } else {
-                    pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+                    pass.draw_indexed(0..count, 0, b.first..b.first + b.count);
                 }
             }
         }

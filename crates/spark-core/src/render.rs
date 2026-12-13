@@ -160,11 +160,15 @@ pub enum DebugView {
     Probes,
     /// Per-pixel overlap of point and spot light volumes after cluster selection, before shading or shadows.
     LightComplexity,
+    /// X-ray view of the current level of detail's triangle edges. No optional polygon-mode feature needed.
+    Wireframe,
+    /// Add one contribution for each covered mesh layer before depth rejection, after material cutouts.
+    Overdraw,
 }
 
 impl DebugView {
     /// Every view in shader order (index = the value the shader reads), with its script name.
-    pub const ALL: [(DebugView, &'static str); 9] = [
+    pub const ALL: [(DebugView, &'static str); 11] = [
         (DebugView::Off, "off"),
         (DebugView::Albedo, "albedo"),
         (DebugView::Normals, "normals"),
@@ -174,6 +178,8 @@ impl DebugView {
         (DebugView::Reflections, "reflections"),
         (DebugView::Probes, "probes"),
         (DebugView::LightComplexity, "light_complexity"),
+        (DebugView::Wireframe, "wireframe"),
+        (DebugView::Overdraw, "overdraw"),
     ];
 
     pub fn name(self) -> &'static str {

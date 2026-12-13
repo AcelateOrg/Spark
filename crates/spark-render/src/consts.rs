@@ -29,6 +29,17 @@ pub(crate) const CANVAS_MIN_FALLOFF: f32 = 0.1;
 pub(crate) const VARIANT_ALPHA: u8 = 1;
 pub(crate) const VARIANT_ADDITIVE: u8 = 2;
 pub(crate) const VARIANT_DOUBLE_SIDED: u8 = 4;
+pub(crate) const VARIANT_WIREFRAME: u8 = 8;
+pub(crate) const VARIANT_OVERDRAW: u8 = 16;
+
+pub(crate) fn geometry_variant(view: spark_core::render::DebugView) -> u8 {
+    use spark_core::render::DebugView;
+    match view {
+        DebugView::Wireframe => VARIANT_WIREFRAME,
+        DebugView::Overdraw => VARIANT_OVERDRAW,
+        _ => 0,
+    }
+}
 
 /// Pipeline cache key: output format, variant bits, MSAA sample count.
 pub(crate) type PipelineKey = (wgpu::TextureFormat, u8, u32);
