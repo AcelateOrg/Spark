@@ -90,6 +90,7 @@ fn create(args: &[String]) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use spark_project::template::write_template;
+    use std::path::Path;
 
     /// Every recipe of the guide for agents is a game that runs.
     #[test]
@@ -166,6 +167,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn check_template_export(dir: &Path, kind: &str) {
+        let dir = dir.canonicalize().unwrap();
+        // These are normal runtime files, even though their names resemble
+        // development content. Add them *after* the starter's scenario ran.
+        if kind == "scene" {
+            std::fs::write(dir.join("tests/helper.luau"), "return 42\n").unwrap();
+            std::fs::write(dir.join("assets/story.md"), "Story").unwrap();
+            let entry = dir.join("main.luau");
+            let code = std::fs::read_to_string(&entry).unwrap();
+            std::fs::write(entry, format!("{code}\nlocal answer = require(\"./tests/helper\")\n")).unwrap();
+        }
+        let mut m = spark_project::Manifest::load(&dir).unwrap();
+        let packages = crate::dist::ExportPackages::read(&dir).unwrap();
+        let selected = |m: &spark_project::Manifest| packages.files(&dir, m, &dir.join("dist")).unwrap().0;
+        let files = selected(&m);
+        let ships = |path: &str| files.iter().any(|f| f == Path::new(path));
+        assert!(ships("main.luau") && ships("game.toml"), "{kind}");
+        for name in ["AGENTS.md", "CLAUDE.md", "llms.txt", "docs/spark.d.luau", "tests/template_smoke.luau", "tests/duel.luau", "README.md"]
+        {
+            assert!(!ships(name), "{kind} shipped {name}");
+        }
+        assert!(dir.join("CLAUDE.md").is_file() && dir.join("llms.txt").is_file());
+        if kind == "scene" {
+            assert!(ships("src/spinner.luau") && ships("scenes/main.scene") && ships("tests/helper.luau") && ships("assets/story.md"));
+            let (mut report, dependencies) = spark_project::assets::validate::validate_for_export(&dir).unwrap();
+            dependencies.check(&files, &mut report);
+            assert!(report.ok(), "a starter can load ordinary modules under tests/");
+            m.exclude.retain(|name| name != "CLAUDE.md");
+            assert!(selected(&m).iter().any(|p| p == Path::new("CLAUDE.md")), "an explicit choice still ships");
+        }
+        if kind == "platformer" {
+            assert!(ships("assets/terrain/valley.tmj") && ships("assets/terrain/runner.png"));
+        }
+        packages.verify().unwrap();
+    }
+
     #[test]
     fn every_template_passes_spark_check() {
         for &flag in Template::NAMES {
@@ -187,6 +224,7 @@ mod tests {
                 // The starter scenario test passes against the starter game.
                 assert_eq!(crate::test::run(&[dir.to_string_lossy().into_owned()]), 0, "spark test on the {flag} template");
             }
+            check_template_export(&made, flag);
             let _ = std::fs::remove_dir_all(&dir);
         }
         assert!(create(&["--template".into(), "4d".into(), "x".into()]).is_err());

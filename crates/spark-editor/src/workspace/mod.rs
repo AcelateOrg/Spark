@@ -493,8 +493,13 @@ impl Workspace {
             "preferences" => {
                 self.handle(Action::Settings, settings, toasts);
             }
-            "project_settings" => {
+            "project_settings" | "project_settings:package" => {
                 self.handle(Action::ProjectSettings, settings, toasts);
+                if step.ends_with(":package")
+                    && let Some(Dialog::ProjectSettings(options)) = &mut self.dialog
+                {
+                    options.show_package();
+                }
             }
             "drawer_folded" => self.fold_drawer(true),
             "drawer_project" | "drawer_tree" | "drawer_short" => {
@@ -561,6 +566,22 @@ impl Workspace {
                 let tab = self.active_doc.clone().map(Tab::Doc).unwrap_or(Tab::Start);
                 self.show_tab(tab);
             }
+            "material_workbench" => self.show_tab(Tab::MaterialPreview),
+            "animation" | "animation:reverse" => {
+                if let Some(doc) = &mut self.scene {
+                    // Show an actual authored track if one exists. Do not insert a rig,
+                    // start the game or create an edit just to prepare a screenshot.
+                    if let Some(row) = crate::scene::hierarchy::build_rows(doc, |_, _| true).into_iter().find(|row| {
+                        doc.object(&row.id)
+                            .is_some_and(|id| doc.world.scene[id].animator.is_some() && doc.world.animator.instance(id).is_some())
+                    }) {
+                        doc.select(row.id.clone());
+                        self.hierarchy.reveal(doc, &row.id);
+                        self.animation_preview.prepare_shot(doc, step == "animation:reverse");
+                    }
+                }
+                self.show_tab(Tab::AnimationPreview);
+            }
             "select" => {
                 if let Some(doc) = &mut self.scene {
                     let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
@@ -606,7 +627,7 @@ impl Workspace {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        self.docs.any_dirty() || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
+        self.material_preview.pending() || self.docs.any_dirty() || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
     }
 
     /// Saves the scene document. `false` when it could not be written (the reason is shown).
@@ -682,6 +703,11 @@ impl Workspace {
     /// Saves the scene and every code file. `false` when something could not be written: whatever wanted to go on
     /// (close, quit, run, build) must stop then.
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
+        if self.material_preview.pending() {
+            self.show_tab(Tab::MaterialPreview);
+            toasts.warning(crate::i18n::t("surface_study.review"));
+            return false;
+        }
         let mut ok = self.scene.as_ref().is_none_or(|d| !d.is_dirty()) || self.save_scene(toasts);
         let manifest_path = self.project.root.join(spark_project::manifest::FILE);
         let mut saved_manifest = None;

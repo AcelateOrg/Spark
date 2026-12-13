@@ -23,6 +23,10 @@ use engine::NodeId;
 /// What a scene panel asks the workspace to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneEvent {
+    /// Keep save conflict handling and notifications in the workspace.
+    SaveScene,
+    MaterialWorkbench,
+    AnimationTimeline,
     /// Show an error toast (a command was rejected, a file could not be read).
     Error(String),
     /// Show an info toast.

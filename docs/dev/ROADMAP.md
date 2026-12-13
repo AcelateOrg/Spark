@@ -61,7 +61,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | A-IK | Two-bone and look-at IK done; foot placement on uneven ground in progress. Left: full-body IK as animator nodes |
 | A-RETARGET | Retargeting between humanoid skeletons |
 | A-MOTION | Root-motion driven locomotion with blend spaces and motion warping |
-| A-TIMELINE | Timeline for cut-scenes: tracks for animation, camera, audio and events |
+| A-TIMELINE | The editor can place events on an imported character clip. Left: a cut-scene timeline with coordinated animation, camera, audio and event tracks |
 | P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation done. Left: a multibody solver for long chains |
 | P-CLOTH | Verlet cloth (`cloth.attach`) done. Left: soft ropes, cloth on skinned characters |
 
@@ -91,8 +91,8 @@ must activate it in a running game, and undo, replacement and reload must preser
 | ID | Work |
 |---|---|
 | ED-WORKFLOW | Keep a single edit target across Scene, Game, Code and the side panels. Include a split layout and a short Project dock. Starting from a new game and an existing project, follow an imported resource through selection, component changes, a script error, Play / Pause / Stop, undo / redo, save and a separately launched build. Verify both cancelled and accepted changes; never count a screenshot as evidence of all input paths. |
-| ED-HOOKS | Scene components include vehicles, cloth, trails, splines, decals and probes. The editor, importer and both exporters share the v1 texture and glTF LOD profile. Left: nested prefab overrides, visual editing parity, extension points beyond import settings and stable asset browser/profiler APIs |
-| ED-2D | Finite orthogonal Tiled JSON maps: paint and flood fill, layered previews, undo, drafts, conflict checks, multiple embedded and shared `.tsj` atlases and Play. Left: editing the tileset descriptor itself, groups, infinite maps and object layers |
+| ED-HOOKS | Scene components include vehicles, cloth, trails, splines, decals and probes. The editor, importer and both exporters share the v1 texture and glTF LOD profile. Nested instance fields support comparison and one-property revert; whole replacements are read-only in the comparison. Left: full nested component overrides, visual editing parity, extension points beyond import settings and stable asset browser/profiler APIs |
+| ED-2D | Finite orthogonal Tiled JSON maps: paint and flood fill, layered previews, undo, drafts, conflict checks, multiple embedded and shared `.tsj` atlases and Play. Tiles inside aligned nested groups keep their paths and inherited visibility and lock state. Left: editing group structure or the tileset descriptor, shifted layers, infinite maps and object layers |
 | ED-DISPLAY | Check the native editor at multiple operating-system DPIs, narrow panels and both languages. A screenshot taken at a UI zoom factor is not a system-DPI test |
 
 ## External blockers

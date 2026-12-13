@@ -310,7 +310,7 @@ impl Workspace {
     /// still owns edits. A hidden file must never intercept scene shortcuts.
     pub(super) fn visible_map(&self) -> Option<PathBuf> {
         let path = self.active_doc.as_ref()?;
-        if !super::tilemap::is_map(path) || self.scene_focus && tab_visible(&self.dock, &Tab::SceneView) {
+        if !super::tilemap::is_map(path) || self.scene_focus && self.editing_scene_visible() {
             return None;
         }
         tab_visible(&self.dock, &Tab::Doc(path.clone())).then(|| path.clone())
@@ -346,7 +346,9 @@ impl Workspace {
             }
             match leaf.tabs.get(leaf.active.0) {
                 Some(Tab::Asset(path)) if asset.is_none() => asset = Some(path.as_path()),
-                Some(Tab::Asset(_) | Tab::SceneView | Tab::Viewport | Tab::Doc(_)) => return None,
+                Some(Tab::Asset(_) | Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Doc(_)) => {
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -767,6 +769,9 @@ impl Workspace {
                     }
                 }
                 SceneEvent::OpenFile(path) => actions.push(Action::OpenFile(path)),
+                SceneEvent::SaveScene => actions.push(Action::SaveScene),
+                SceneEvent::MaterialWorkbench => actions.push(Action::ShowTab(Tab::MaterialPreview)),
+                SceneEvent::AnimationTimeline => actions.push(Action::ShowTab(Tab::AnimationPreview)),
                 SceneEvent::MakePrefab(id) => actions.push(Action::MakePrefab(id)),
             }
         }

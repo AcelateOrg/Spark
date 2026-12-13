@@ -210,6 +210,9 @@ impl TabViewer for Viewer<'_> {
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
             Tab::Hierarchy => plain(icon::HIERARCHY, t("tab.hierarchy")),
             Tab::Inspector => plain(icon::INSPECTOR, t("tab.inspector")),
+            Tab::MaterialPreview if self.material_preview.pending() => {
+                RichText::new(format!("{}  {} •", icon::MATERIAL, t("tab.material_preview"))).color(theme::WARN).into()
+            }
             Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
             Tab::AnimationPreview => plain(icon::ANIMATOR, t("tab.animation_preview")),
             Tab::ParticlePreview => plain(icon::PARTICLES, t("tab.particle_preview")),
@@ -232,7 +235,7 @@ impl TabViewer for Viewer<'_> {
                         && self.asset.is_none()
                         && !self.play_panels
                         && self.scene.is_some()
-                        && matches!(tab, Tab::Hierarchy | Tab::Inspector)),
+                        && matches!(tab, Tab::Hierarchy | Tab::Inspector | Tab::MaterialPreview | Tab::AnimationPreview)),
             );
         }
         match tab {
@@ -335,6 +338,11 @@ impl TabViewer for Viewer<'_> {
                 Some(doc) => self.scene_view.ui(ui, doc, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
+            Tab::MaterialPreview | Tab::AnimationPreview
+                if self.play_panels || self.viewport.play_active() || self.tilemap.is_some() || self.asset.is_some() =>
+            {
+                ui.weak(t("surface_study.edit_mode"));
+            }
             Tab::MaterialPreview => self.material_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
             Tab::AnimationPreview => self.animation_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
             Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
@@ -404,7 +412,7 @@ impl TabViewer for Viewer<'_> {
         }
         if response.clicked() {
             match tab {
-                Tab::SceneView => self.clicked_scene = Some(true),
+                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => self.clicked_scene = Some(true),
                 Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.clicked_scene = Some(false),
                 _ => {}
             }
@@ -418,6 +426,16 @@ impl TabViewer for Viewer<'_> {
 
     fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
         match tab {
+            Tab::MaterialPreview if self.material_preview.pending() => {
+                self.material_preview.request_review();
+                OnCloseResponse::Focus
+            }
+            Tab::MaterialPreview | Tab::AnimationPreview => {
+                // The dock chooses the successor *after* this callback. Release
+                // the scene override so a revealed script owns Ctrl+S/Ctrl+Z.
+                self.clicked_scene = Some(false);
+                OnCloseResponse::Close
+            }
             Tab::Doc(path) => {
                 if self.docs.get(path).is_some_and(|d| d.requires_review()) {
                     // Ask first; the dialog closes the tab (`ForceClose`).

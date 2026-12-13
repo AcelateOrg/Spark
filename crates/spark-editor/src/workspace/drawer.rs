@@ -140,13 +140,29 @@ impl Workspace {
             return None;
         }
         let tab = leaf.tabs.get(leaf.active.0)?;
-        matches!(tab, Tab::Doc(_) | Tab::Asset(_) | Tab::SceneView | Tab::Viewport | Tab::Start).then_some(tab)
+        matches!(
+            tab,
+            Tab::Doc(_) | Tab::Asset(_) | Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Start
+        )
+        .then_some(tab)
+    }
+
+    pub(super) fn editing_scene_visible(&self) -> bool {
+        [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview].iter().any(|tab| tab_visible(&self.dock, tab))
     }
 
     pub(super) fn editing_tab(&self) -> Option<Tab> {
-        let visible = |tab: &Tab| matches!(tab, Tab::Doc(_) | Tab::Asset(_) | Tab::SceneView | Tab::Start) && tab_visible(&self.dock, tab);
-        if self.scene_focus && visible(&Tab::SceneView) {
-            return Some(Tab::SceneView);
+        let visible = |tab: &Tab| {
+            matches!(tab, Tab::Doc(_) | Tab::Asset(_) | Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Start)
+                && tab_visible(&self.dock, tab)
+        };
+        if self.scene_focus {
+            if let Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview)) = self.focused_work() {
+                return Some(tab.clone());
+            }
+            if let Some(tab) = [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview].into_iter().find(visible) {
+                return Some(tab);
+            }
         }
         if let Some(tab) = self.focused_work().filter(|tab| visible(tab)) {
             return Some(tab.clone());
@@ -162,7 +178,7 @@ impl Workspace {
             && tab_visible(&self.dock, &Tab::Viewport)
             && let Some(at) = self.dock.find_tab(&tab)
         {
-            self.scene_focus = tab == Tab::SceneView;
+            // show_tab restores editing focus (including both studios).
             self.show_tab(tab);
             self.dock.set_focused_node_and_surface(at.node_path());
         }

@@ -697,6 +697,10 @@ fn filter_opens_the_matching_folder_and_locate_reveals_a_distant_card_in_a_short
             explorer.ui(&mut child, false, &mut actions);
         });
         out.textures_delta.clear();
+        if height.get() == 63.0 {
+            assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text)
+                if text.galley.text() == "a" && s.clip_rect.intersect(dock).intersects(text.visual_bounding_rect()))));
+        }
         let pos = out.shapes.iter().find_map(|s| match &s.shape {
             egui::Shape::Text(text)
                 if text.galley.text() == find && s.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()) =>
@@ -715,6 +719,11 @@ fn filter_opens_the_matching_folder_and_locate_reveals_a_distant_card_in_a_short
         assert!(frame(explorer, vec![egui::Event::PointerMoved(pos), button(true)], find).0.is_empty());
         frame(explorer, vec![button(false)], find).0
     };
+    // A compact sidebar should not show the top of the next folder or the
+    // bottom of the previous one. There is still one usable, highlighted row.
+    height.set(63.0);
+    explorer.navigate(root.join("b"));
+    assert!(frame(&mut explorer, vec![], "icon.png").1.is_some());
     // Select a visible card below the first row, then shrink to a single row.
     explorer.navigate(root.clone());
     height.set(340.0);

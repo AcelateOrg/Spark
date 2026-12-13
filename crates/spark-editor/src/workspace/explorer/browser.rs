@@ -269,15 +269,31 @@ impl Explorer {
     fn folders(&mut self, ui: &mut egui::Ui, nodes: &[Node], actions: &mut Vec<Action>) {
         let rows = tree_rows(nodes, &self.expanded, true);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let mut tree = egui::ScrollArea::vertical().min_scrolled_height(0.0).id_salt("asset-dir-tree").auto_shrink([false, false]);
-        if let Some(path) = self.folder_anchor.as_ref() {
+        // A short dock may have e.g. 34 points for 23-point rows. Centre *whole*
+        // rows so the neighbouring folder's clipped icon is not another hit target.
+        let room = ui.available_height().max(0.0);
+        let capacity = ((room / ROW).floor() as usize).max(1);
+        let height = (capacity as f32 * ROW).min(room);
+        ui.add_space((room - height) * 0.5);
+        let key = ui.make_persistent_id("folder-window");
+        let previous = ui.data_mut(|data| data.get_temp::<(usize, f32)>(key));
+        let mut tree =
+            egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(height).id_salt("asset-dir-tree").auto_shrink([false, false]);
+        let reveal = self.folder_anchor.is_some();
+        if reveal || previous.is_some_and(|(count, _)| capacity < count) {
+            let path = self.folder_anchor.as_ref().unwrap_or(&self.current_dir);
             let row = rows.iter().position(|(n, _)| n.path == *path).map_or(0, |i| i + 1);
-            tree = tree.vertical_scroll_offset((row as f32 * ROW - (ui.available_height() - ROW) * 0.5).max(0.0));
+            // Preserve a deliberate scroll away from the selected directory.
+            let visible = previous.is_some_and(|(count, first)| (first..first + count as f32).contains(&(row as f32)));
+            if reveal || visible {
+                let top = row.saturating_sub(capacity / 2).min((rows.len() + 1).saturating_sub(capacity));
+                tree = tree.vertical_scroll_offset(top as f32 * ROW);
+            }
             if self.pending_scan.is_none() && !self.needs_scan {
                 self.folder_anchor = None;
             }
         }
-        tree.show_rows(ui, ROW, rows.len() + 1, |ui, range| {
+        let shown = tree.show_rows(ui, ROW, rows.len() + 1, |ui, range| {
             for i in range {
                 let (dir, caption, depth, branches) = if i == 0 {
                     (self.root.clone(), self.title.as_str(), 0, false)
@@ -327,6 +343,7 @@ impl Explorer {
                 resp.on_hover_text(project_path(&self.root, &dir)).context_menu(|ui| dir_menu(ui, &self.root, &dir, actions));
             }
         });
+        ui.data_mut(|data| data.insert_temp(key, (capacity, shown.state.offset.y / ROW)));
     }
 
     fn files(&mut self, ui: &mut egui::Ui, nodes: &[Node], search: Option<&mut Search>, focus: egui::Id, actions: &mut Vec<Action>) {

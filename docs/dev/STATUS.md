@@ -170,6 +170,20 @@ files were external inputs. The desktop ZIP (SHA-256
 **the same PC**. The extracted, standalone open-world player loaded 35 cells, unloaded 5 and retained 30
 without errors, adding at most one per frame. This does not cover subsequent changes.
 
+On 2026-12-13 the development sources committed in `4fb4619` passed 877 tests across six crates,
+including 15 GPU checks. In a separate graphics pass, the CLI (SHA-256
+`cef4fc28f79d645a95d0c6acd9e42960aa5de195f7f594c2e371defcf5086046`) compared an export of `febe9e1`
+on a GTX 1660 SUPER against the 29 tracked goldens and four hash-pinned external references.
+Vulkan and D3D12 each passed 33/33 under the unchanged thresholds. This was not an installed
+release or a second GPU. The two-player local Duel probe exposed continued observer motion after
+the host stopped; a passing template smoke alone is not network acceptance.
+
+The same editor build produced 25 Russian/English captures across five sizes: 1920×1080, 1536×864,
+1280×720 and 1000×660 at 1×, and 1366×768 at 1.5× editor scale. No OS DPI was changed. A grouped
+Tiled harbour project passed keyboard and virtual gamepad scenarios. Flat, grouped and extracted
+standalone renderings of frame 40 produced identical 1152×648 images. This does not cover a physical
+controller or the infinite-map and object-layer editing backlog.
+
 Separate games exposed issues not caught by that gate: omitted sound and script dependencies, missing
 or unreadable saved model LODs, and an `always` probe that never published during continuous motion.
 A separate run forcing Direct3D 12 on that same GTX 1660 SUPER passed only 3 of 29 goldens. The FXC
@@ -279,7 +293,7 @@ Headless Debian 13 x86-64, Rust 1.99.1, 2026-12-12:
 | FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |
 | AUDIO-01 | Device loss is simulated, never heard on real hardware | Manual device matrix on each OS |
 | SYMLINK-01 | On an unprivileged Windows host the packer's symlink test asserts a link-free tree | Gate run with `SPARK_REQUIRE_SYMLINKS=1` on a privileged host |
-| GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have no golden image | Review reference images visually, then commit them and their matrix entries |
+| GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have only private references; the tracked matrix still covers 29 | Approve the four images and include them in the tracked matrix |
 | GIT-01 | On the dev Windows host a process cargo builds intermittently gets `0xC0000022` when msys `sh` starts (git local clone), so `git_packages_are_pinned_by_the_lock` sometimes fails there (the quick gate passed at bdaab80); PowerShell and Python spawn the same git fine | The test passes on a clean Windows host or in CI |
 | AGENT-01 | Historical agent benchmark: 14/20 first attempt at `292a154`, one model on one machine | Reach ≥18/20 with fresh installed builds across models and machines; see [AGENT_BENCHMARK](AGENT_BENCHMARK.md) |
 | WEB-01 | The experimental web export runs one example in headless Chrome; no browser CI, no threads, no `net.*` / `storage.*`, no device recovery | A browser gate on a WebGPU-enabled host and the missing systems land |

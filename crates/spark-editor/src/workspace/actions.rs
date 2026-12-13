@@ -96,7 +96,7 @@ impl Workspace {
                 if self.save_all(toasts) {
                     return Some(AppAction::CloseProject);
                 }
-                if self.dialog.is_none() {
+                if self.dialog.is_none() && !self.material_preview.pending() {
                     self.open_dialog(Dialog::CloseProject);
                 }
             }
@@ -105,6 +105,10 @@ impl Workspace {
                 return Some(AppAction::CloseProject);
             }
             Action::SaveActive => {
+                if self.material_preview.pending() && tab_visible(&self.dock, &Tab::MaterialPreview) && self.scene_shortcuts() {
+                    toasts.warning(t("surface_study.review"));
+                    return None;
+                }
                 // While editing an asset's import controls the asterisk and Ctrl+S
                 // belong to its profile, not to an unrelated hidden script or scene.
                 let preview = self.visible_asset().map(Path::to_path_buf).or_else(|| {
@@ -158,6 +162,15 @@ impl Workspace {
             Action::CloseActive => match self.dock.find_active_focused().map(|(_, tab)| tab.clone()) {
                 Some(Tab::Asset(path)) => self.close_asset(&path),
                 Some(Tab::Doc(path)) => self.request_close_doc(path),
+                Some(Tab::MaterialPreview) if self.material_preview.pending() => {
+                    toasts.warning(t("surface_study.review"));
+                }
+                Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview)) => {
+                    if let Some(at) = self.dock.find_tab(&tab) {
+                        self.dock.remove_tab(at);
+                    }
+                    self.scene_focus = matches!(self.focused_work(), Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview));
+                }
                 _ => {
                     if let Some(path) = self.active_doc.clone() {
                         self.request_close_doc(path);
@@ -517,8 +530,12 @@ impl Workspace {
             }
             Action::ResetLayout => {
                 let focused = if tab_visible(&self.dock, &Tab::Viewport) { Some(Tab::Viewport) } else { self.editing_tab() };
-                let open: Vec<Tab> =
-                    self.dock.iter_all_tabs().filter(|(_, t)| matches!(t, Tab::Doc(_) | Tab::Asset(_))).map(|(_, t)| t.clone()).collect();
+                let open: Vec<Tab> = self
+                    .dock
+                    .iter_all_tabs()
+                    .filter(|(_, t)| matches!(t, Tab::Doc(_) | Tab::Asset(_) | Tab::MaterialPreview | Tab::AnimationPreview))
+                    .map(|(_, t)| t.clone())
+                    .collect();
                 self.dock = default_layout();
                 self.dock_lang = None;
                 self.restore_layout(Default::default());
@@ -819,7 +836,7 @@ impl Workspace {
     pub(super) fn show_tab(&mut self, tab: Tab) {
         // Explorer and assistant reveals bypass Action::ShowTab.
         match &tab {
-            Tab::SceneView => self.scene_focus = true,
+            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => self.scene_focus = true,
             Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
             _ => {}
         }
@@ -827,7 +844,16 @@ impl Workspace {
         match self.dock.find_tab(&tab) {
             Some(at) => {
                 let _ = self.dock.set_active_tab(at);
-                if matches!(tab, Tab::SceneView | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start) {
+                if matches!(
+                    tab,
+                    Tab::SceneView
+                        | Tab::MaterialPreview
+                        | Tab::AnimationPreview
+                        | Tab::Viewport
+                        | Tab::Doc(_)
+                        | Tab::Asset(_)
+                        | Tab::Start
+                ) {
                     self.dock.set_focused_node_and_surface(at.node_path());
                 }
             }
@@ -838,18 +864,24 @@ impl Workspace {
                         .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
-                Tab::Inspector | Tab::Assistant | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
-                    let near = [Tab::Inspector, Tab::Assistant, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview]
-                        .iter()
-                        .find_map(|t| self.dock.find_tab(t));
+                Tab::Inspector | Tab::Assistant | Tab::ParticlePreview => {
+                    let near = [Tab::Inspector, Tab::Assistant, Tab::ParticlePreview].iter().find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Hierarchy => {
                     let near = self.dock.find_tab(&Tab::Inspector);
                     self.push_near(near, tab);
                 }
-                Tab::Doc(_) | Tab::Asset(_) | Tab::Start | Tab::SceneView | Tab::Viewport => {
-                    let near = [Tab::SceneView, Tab::Viewport, Tab::Start].iter().find_map(|t| self.dock.find_tab(t));
+                Tab::Doc(_)
+                | Tab::Asset(_)
+                | Tab::Start
+                | Tab::SceneView
+                | Tab::MaterialPreview
+                | Tab::AnimationPreview
+                | Tab::Viewport => {
+                    let near = [Tab::SceneView, Tab::Viewport, Tab::MaterialPreview, Tab::AnimationPreview, Tab::Start]
+                        .iter()
+                        .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
             },

@@ -109,18 +109,18 @@ impl Workspace {
 
     /// Which work area the middle of the window shows.
     pub(super) fn work_area(&self) -> WorkArea {
-        if self.scene_focus && tab_visible(&self.dock, &Tab::SceneView) {
+        if self.scene_focus && self.editing_scene_visible() {
             WorkArea::Scene
         } else if let Some(tab) = self.focused_work() {
             match tab {
                 Tab::Viewport => WorkArea::Game,
-                Tab::SceneView => WorkArea::Scene,
+                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => WorkArea::Scene,
                 Tab::Asset(_) => WorkArea::Asset,
                 _ => WorkArea::Script,
             }
         } else if tab_visible(&self.dock, &Tab::Viewport) {
             WorkArea::Game
-        } else if tab_visible(&self.dock, &Tab::SceneView) {
+        } else if self.editing_scene_visible() {
             WorkArea::Scene
         } else if self.visible_asset().is_some() {
             WorkArea::Asset

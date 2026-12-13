@@ -1,13 +1,13 @@
-//! The material preview: the material of the selected node on a sphere or a quad, lit by the scene's own sky.
-//!
-//! W6-PREVIEW (a). The panel owns a small world with one object and renders it through [`super::gpu::Surface`]; the
-//! document supplies only the material and the lighting, so what the panel shows is what the scene would.
+//! Material Workbench: try a finish against the selected scene's lighting,
+//! then apply the field-level delta as one undoable edit.
+mod stage;
+mod workbench;
 
 use std::time::Instant;
 
 use eframe::egui;
 use eframe::egui_wgpu;
-use engine::{Color, Material, MeshSource, Quat, Sky, Sun, Vec3, World};
+use engine::{Color, Material, MeshSource, Quat, Sky, Sun, Vec3};
 
 use super::Blocked;
 use super::gpu::Surface;
@@ -40,7 +40,7 @@ pub fn resolve(doc: &SceneDocument) -> Result<MaterialScene, Blocked> {
     let object = doc.object(id).ok_or(Blocked::NoSelection)?;
     let env = super::environment(doc);
     // The node's own shape where it has one: a cube or an imported mesh is as good a sphere for a material.
-    let shape = match doc.mesh_source(id) {
+    let shape = match doc.world.scene[object].mesh.map(|mesh| doc.world.assets.mesh_source(mesh)) {
         Some(MeshSource::Quad { .. }) => Shape::Quad,
         _ => Shape::Sphere,
     };
@@ -73,18 +73,15 @@ impl Default for Orbit {
     }
 }
 
-/// The material preview panel.
+/// One turntable per workspace. The approved scene and the local study are
+/// separate; switching tabs or playing never mutates (or loses) the draft.
 pub struct MaterialPreview {
     surface: Surface,
-    /// The shape the user picked; `None` follows the selected node's own mesh.
     shape: Option<Shape>,
     spin: bool,
     orbit: Orbit,
-    world: Option<World>,
-    /// What the object and the lighting were built from: the panel rebuilds them when the document changes.
-    shown: Option<MaterialScene>,
-    /// Why a rebuild could not make the shape (a mesh recipe the engine refused).
-    error: Option<String>,
+    stage: Option<(stage::Key, Result<stage::Stage, String>)>,
+    bench: workbench::Workbench,
     last_frame: Instant,
 }
 
@@ -95,9 +92,8 @@ impl Default for MaterialPreview {
             shape: None,
             spin: false,
             orbit: Orbit::default(),
-            world: None,
-            shown: None,
-            error: None,
+            stage: None,
+            bench: workbench::Workbench::default(),
             last_frame: Instant::now(),
         }
     }
@@ -108,90 +104,127 @@ impl MaterialPreview {
         self.surface.set_gpu(gpu);
     }
 
-    /// Builds the world the panel renders: one object with the material, lit like the scene it came from.
-    fn rebuild(&mut self, shown: &MaterialScene) {
-        let mut world = World::new();
-        world.scene.sun = shown.sun;
-        world.scene.ambient = shown.ambient;
-        world.scene.sky = shown.sky;
-        world.scene.background = shown.background;
-        let source = match shown.shape {
-            Shape::Sphere => MeshSource::Sphere { radius: 0.5, segments: 32 },
-            // One metre across, facing +Z: where the turntable camera sits.
-            Shape::Quad => MeshSource::Quad { width: 1.0, height: 1.0, tile: None, cell: None, surface: false },
-        };
-        match world.assets.add_mesh_from(&source) {
-            Ok(mesh) => {
-                world.spawn(mesh, shown.material);
-                self.world = Some(world);
-                self.error = None;
-            }
-            Err(e) => {
-                log::error!("material preview: {e}");
-                self.world = None;
-                self.error = Some(e);
-            }
-        }
-        // Remembered even when it failed: the same failure is not retried every frame.
-        self.shown = Some(shown.clone());
+    pub(crate) fn pending(&self) -> bool {
+        self.bench.pending()
+    }
+    pub(crate) fn request_review(&mut self) {
+        self.bench.error = Some(t("surface_study.review").to_owned());
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, doc: Option<&mut SceneDocument>, _events: &mut Vec<SceneEvent>) {
-        let Some(doc) = doc else {
-            ui.label(Blocked::NoScene.text());
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut doc: Option<&mut SceneDocument>, events: &mut Vec<SceneEvent>) {
+        if !self.bench.prepare(ui, doc.as_deref_mut()) {
+            self.stage = None;
             return;
-        };
-        let resolved = match resolve(doc) {
-            Ok(resolved) => resolved,
-            Err(blocked) => {
-                self.world = None;
-                self.shown = None;
-                self.error = None;
-                ui.label(blocked.text());
-                return;
-            }
-        };
+        }
+        let Some(doc) = doc else { return };
+        let Ok(scene) = resolve(doc) else { return };
+        let panel = ui.available_rect_before_wrap();
+        if panel.width() < 480. || panel.height() < 210. {
+            // A previously docked preview may still be beside Inspector. Keep
+            // every action reachable there without squeezing the renderer away.
+            egui::ScrollArea::vertical().id_salt("study-stack").show(ui, |ui| {
+                self.bench.header(ui);
+                self.toolbar(ui, scene.shape);
+                let height = (ui.available_width() * 0.72).clamp(128., 220.);
+                let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+                let mut preview = child(ui, "view", rect);
+                ui.advance_cursor_after_rect(preview.max_rect());
+                let valid = self.draw(&mut preview, doc, scene);
+                self.footer(ui, doc, events, valid);
+                ui.separator();
+                self.bench.controls(ui, doc);
+            });
+            return;
+        }
 
-        let picked = self.shape.unwrap_or(resolved.shape);
+        let split = panel.right() - (panel.width() * 0.34).clamp(212., 310.);
+        let mut left = panel;
+        left.max.x = split - 8.;
+        let mut right = panel;
+        right.min.x = split + 8.;
+        ui.painter().vline(split, panel.y_range(), egui::Stroke::new(1., theme::BORDER));
+        let mut preview = child(ui, "view", left);
+        self.toolbar(&mut preview, scene.shape);
+        let mut controls = child(ui, "study", right);
+        self.bench.header(&mut controls);
+        controls.separator();
+        let footer_height = if right.width() < 244. { 64. } else { 42. };
+        let scroll_height = (controls.available_height() - footer_height).max(12.);
+        egui::ScrollArea::vertical()
+            .id_salt("study-controls")
+            .max_height(scroll_height)
+            .auto_shrink([false, false])
+            .show(&mut controls, |ui| self.bench.controls(ui, doc));
+        let valid = self.draw(&mut preview, doc, scene);
+        controls.separator();
+        self.footer(&mut controls, doc, events, valid);
+        ui.advance_cursor_after_rect(panel);
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>, valid: bool) {
+        let approved = self.stage.as_ref().and_then(|(_, stage)| stage.as_ref().ok()).filter(|_| valid);
+        self.bench.footer(ui, doc, events, approved);
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, default_shape: Shape) {
+        let picked = self.shape.unwrap_or(default_shape);
         let mut shape = picked;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut shape, Shape::Sphere, t("preview.shape_sphere"));
             ui.selectable_value(&mut shape, Shape::Quad, t("preview.shape_quad"));
-            ui.toggle_value(&mut self.spin, crate::theme::icon::SPIN).on_hover_text(t("preview.spin"));
-            if ui.button(t("preview.reset")).clicked() {
+            if theme::icon_button(ui, theme::icon::SPIN, self.spin, t("preview.spin")).clicked() {
+                self.spin = !self.spin;
+            }
+            if theme::icon_button(ui, theme::icon::CAMERA_RESET, false, t("preview.reset")).clicked() {
                 self.orbit = Orbit::default();
+                self.spin = false;
             }
         });
         if shape != picked {
             self.shape = Some(shape);
         }
+    }
 
-        // Rebuilt only when the document gives something else: an inspector drag then updates the sphere, while a
-        // shape the user picked stays picked.
-        let mut want = resolved;
-        want.shape = self.shape.unwrap_or(want.shape);
-        if self.shown.as_ref() != Some(&want) {
-            self.rebuild(&want);
+    fn draw(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, mut shown: MaterialScene) -> bool {
+        shown.shape = self.shape.unwrap_or(shown.shape);
+        let draft = self.bench.study.as_ref().filter(|_| !self.bench.original);
+        if let Some(study) = draft {
+            shown.material = study.edit;
         }
-        if let Some(shown) = &self.shown {
-            let values = egui::RichText::new(caption(&shown.material)).monospace().color(theme::TEXT_DIM);
-            ui.add(egui::Label::new(values).wrap());
+        let replacement = draft.and_then(|s| s.replacement.as_ref());
+        let key = stage::Key::of(doc, &shown, replacement);
+        if self.stage.as_ref().is_none_or(|(last, _)| last != &key) {
+            self.stage = Some((key, stage::Stage::build(doc, &shown, replacement)));
         }
-        ui.label(egui::RichText::new(t("preview.material_hint")).small().color(theme::TEXT_DIM));
-        if let Some(e) = &self.error {
-            ui.label(egui::RichText::new(e).color(theme::ERROR));
-            return;
-        }
+        let Some((_, stage)) = &mut self.stage else {
+            return false;
+        };
+        let stage = match stage {
+            Ok(stage) => stage,
+            Err(error) => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.colored_label(theme::ERROR, error.as_str());
+                });
+                return false;
+            }
+        };
+        stage.update(doc, &shown);
         if !self.surface.has_gpu() {
-            ui.label(Blocked::NoGpu.text());
-            return;
+            ui.weak(Blocked::NoGpu.text());
+            return true;
         }
 
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        if rect.width() < 2. || rect.height() < 2. {
+            return false;
+        }
+        if !ui.is_rect_visible(rect) {
+            return true;
+        }
+        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag()).on_hover_text(t("preview.material_hint"));
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta();
             self.orbit.yaw -= d.x * 0.01;
@@ -203,39 +236,22 @@ impl MaterialPreview {
         if self.spin {
             ui.ctx().request_repaint();
         }
-
         let orbit = self.orbit;
-        let Self { surface, world, .. } = self;
-        let Some(world) = world else { return };
         let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
-        let camera = &mut world.scene.camera;
+        let camera = &mut stage.world.scene.camera;
         camera.rotation = rotation;
-        camera.position = rotation * Vec3::new(0.0, 0.0, orbit.dist);
+        camera.position = rotation * Vec3::new(0.0, 0.0, orbit.dist * (rect.height() / rect.width()).max(1.));
         camera.fov = FOV;
         camera.near = (orbit.dist * 0.01).max(0.001);
-        camera.far = orbit.dist * 8.0;
-        // Sets the canvas size, frames and paints the view; a failure is painted into it by the surface itself.
-        let _ = surface.draw(ui, rect, world);
+        camera.far = orbit.dist * 8.;
+        self.surface.draw(ui, rect, &mut stage.world).is_none()
     }
 }
 
-/// The material's values in one plain line: a caption that shows numbers, so it has nothing to translate.
-fn caption(m: &Material) -> String {
-    format!(
-        "Color {:.2} {:.2} {:.2} {:.2} · Blend {} · PBR {} · Metallic {:.2} · Roughness {:.2} · Emissive {:.2} {:.2} {:.2}{}",
-        m.color.r,
-        m.color.g,
-        m.color.b,
-        m.color.a,
-        m.effective_blend().name(),
-        if m.pbr { "on" } else { "off" },
-        m.metallic,
-        m.roughness,
-        m.emissive.r,
-        m.emissive.g,
-        m.emissive.b,
-        if m.unlit { " · Unlit" } else { "" }
-    )
+fn child(ui: &mut egui::Ui, slug: &'static str, rect: egui::Rect) -> egui::Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(slug).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
 }
 
 #[cfg(test)]

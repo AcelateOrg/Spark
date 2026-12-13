@@ -107,14 +107,14 @@ pub(super) fn fields(ui: &mut egui::Ui, cx: &mut Cx, info: &'static TypeInfo, va
 
 /// A menu takes one snapshot on open. Do not walk the whole project on every mouse move.
 #[derive(Default)]
-pub(super) struct Files {
+pub(crate) struct Files {
     field: &'static str,
     paths: Vec<String>,
     search: String,
 }
 
 impl Files {
-    fn choose(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, field: &'static str, exts: &[&str]) -> Option<String> {
+    pub(crate) fn choose(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, field: &'static str, exts: &[&str]) -> Option<String> {
         if self.field != field {
             self.field = field;
             self.paths = project_files(doc.root(), exts);
@@ -166,6 +166,18 @@ impl InspectorPanel {
         if filtered && !engine::MATERIAL_ASSETS.iter().any(|f| matches(f, needle)) {
             self.files = Files::default();
             return;
+        }
+        // The studio follows the live scene selection, not a pinned Inspector.
+        if !filtered
+            && selection.len() == 1
+            && doc.world.scene[oid].mesh.is_some()
+            && self.matches_selection(doc)
+            && ui
+                .add(egui::Button::new(t("tab.material_preview")).min_size(egui::vec2(ui.available_width(), 26.)).truncate())
+                .on_hover_text(t("surface_study.open"))
+                .clicked()
+        {
+            events.push(SceneEvent::MaterialWorkbench);
         }
         let populated = engine::MATERIAL_ASSETS.iter().filter(|f| doc.world.material_asset(&material, f).is_some()).count();
         let title = format!("{}  ·  {populated}/{}", t("inspect_ui.maps"), engine::MATERIAL_ASSETS.len());

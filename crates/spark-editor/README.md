@@ -81,7 +81,49 @@ game code. An existing folder, even a partly edited kit, is never merged or repl
 **Project** and use **Inspector** to copy its path or Luau load expression. The character has `idle`,
 `walk` and `reach` animations. The built-in assistant can preview an installation, not approve it.
 
+## Try a material before changing the scene
+
+Select one mesh, open **Material Workbench** from its material in Inspector and switch between
+**Original** and **Draft**. Start from that surface, choose **New PBR** or **Copy from…**, then pick a
+texture in this project. Drag across the roughness/metallic square to compare finishes. These controls
+adjust the preview, not the scene. **Discard** cancels the draft.
+
+In **Draft**, choose **Apply** to commit just the changed fields as one undoable edit, then **Save scene**
+to write the scene. If you selected another object, return to the original target first. If the scene
+or texture has changed, review a fresh preview instead of applying stale data. This edits the mesh's
+material, not the source model, image or an external material file.
+
+## Compare a prefab with its source
+
+Select the prefab instance in the scene and expand **Prefab changes** in Inspector. Compare **Prefab**
+with **Instance**, including paths to nested members. **Revert** restores that one property from the
+version the scene accepted. Ctrl+Z undoes it. A whole component replacement is shown for comparison,
+not silently converted to individual overrides. Accept or reject a pending prefab reload before relying
+on changes made externally.
+
+## Time events to a character’s motion
+
+Open a scene and choose **View → Previews → Animation**. Drag an animated GLB or glTF from **Project** onto
+the timeline to add the full rig in one undo step. For an existing rig, select its root and open
+**Animation timeline** in the Animator section of the Inspector. A single mesh without its joints
+can preview clips, but it cannot store events for the character.
+
+Choose a clip and click **Set as start** if the game should start there. Scrub to a footfall, click
+**+**, type `footstep` and press Enter. Drag a diamond to move the event, then apply or cancel with
+Esc. The event list also works when multiple markers overlap. Start playback before the marker to
+see its name as it fires; scrubbing alone never emits an event.
+
+Ctrl+Z / Ctrl+Y undo and redo the edit. Ctrl+S saves the scene, not the source animation. The game
+receives `name, clip, seconds, payload` through `runner:on("animation_event", callback)` when
+`runner` is the animated root loaded from that scene. Editing an event preserves its payload.
+
 ## See what the player will include
+
+New games exclude the exact generated helper documents and starter scenario from the player.
+In an older project, **Project Settings** can suggest individual unchanged starter files to exclude.
+Review the paths and save only if you want to change `game.toml`. This leaves files on disk.
+Remove a path from `exclude` to include it again. Custom helper scripts under `tests/` are not
+excluded just because they are in that directory.
 
 Choose **File → Preview export** or search for it with Ctrl+K. The editor checks the files **on disk**,
 not unsaved drafts. It lists files in the default build, skipped links, and findings with the source

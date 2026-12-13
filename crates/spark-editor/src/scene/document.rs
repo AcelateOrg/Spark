@@ -19,6 +19,8 @@ use engine::{
 use spark_reflect::Value;
 use spark_scene::{FsLoader, PrefabSource, ReloadReport, collapse, expand_named, load_scene, reload_prefabs_with, to_string};
 
+mod overrides;
+
 /// Something the editor can create from its menus.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NewNode {
@@ -213,6 +215,7 @@ pub struct SceneDocument {
     instances: HashMap<NodeId, PrefabInstance>,
     /// Prefab versions used to build the current world, retained until reload.
     prefab_loader: FsLoader,
+    override_cache: Option<overrides::Cache>,
     /// File-owning "make prefab" steps by the [`History::state_id`] after the step.
     prefab_steps: HashMap<u64, PrefabStep>,
     /// The state a file-owning step starts from -> the state it produces, so redo can find it before the history moves.
@@ -254,6 +257,7 @@ impl SceneDocument {
             selection: Vec::new(),
             instances: HashMap::new(),
             prefab_loader: FsLoader::new(root, true),
+            override_cache: None,
             prefab_steps: HashMap::new(),
             prefab_pre: HashMap::new(),
             revision: 0,
@@ -544,6 +548,7 @@ impl SceneDocument {
 
     /// After the world changed: the selection loses what is gone. Registration is part of the edit itself.
     fn after_change(&mut self) {
+        self.override_cache = None;
         self.revision += 1;
         let world = &self.world;
         self.selection.retain(|id| world.find_node(id).is_some());
@@ -1094,11 +1099,11 @@ impl SceneDocument {
 
     pub fn remove_component(&mut self, ids: &[NodeId], component: &str) -> Result<(), String> {
         let info = engine::registry::registry().component(component).ok_or_else(|| format!("unknown component '{component}'"))?;
-        if let Some(id) = ids.iter().find(|id| self.inherits(id, component)) {
+        if let Some(id) = self.inherited_owner(ids, component)? {
             return Err(format!(
-                "'{}' has its '{component}' from a prefab: a scene file cannot remove a prefab's component (prefab format v1). \
+                "'{}' has its '{component}' from a prefab: a scene file cannot remove a prefab's component. \
                  Change its properties instead, or edit the prefab file",
-                self.display_name(id)
+                self.display_name(&id)
             ));
         }
         let cmds: Vec<Command> = ids
@@ -1110,15 +1115,6 @@ impl SceneDocument {
             return Ok(());
         }
         self.apply(Command::Batch(cmds)).map(|_| ())
-    }
-
-    /// Whether the node is part of a prefab instance and the prefab gives it this component.
-    fn inherits(&self, id: &NodeId, component: &str) -> bool {
-        self.world.prefab_instances().into_iter().any(|(_, inst)| {
-            let Some((node, _)) = inst.members.iter().find(|(_, world_id)| world_id == id) else { return false };
-            let file = FsLoader::new(&self.root, true).read(&inst.path);
-            file.is_ok_and(|f| f.node(node).is_some_and(|n| n.component(component).is_some()))
-        })
     }
 
     /// A world rebuilt from a snapshot of this document (see [`capture`]). Node ids are kept; object handles change.
@@ -1915,6 +1911,53 @@ mod tests {
     const LEVEL: &str = "[scene]\nformat_version = 2\n\n[[node]]\nid = 'instance'\nprefab = 'prefabs/outer.prefab'\n\n[[node]]\nid = 'removed'\nprefab = './prefabs/outer.prefab'\n\n[[node]]\nid = 'other'\nname = 'Unrelated'\n";
 
     #[test]
+    fn revert_one_nested_prefab_override_uses_the_accepted_version_and_preserves_neighbors() {
+        let game = Game::new(&[("prefabs/outer.prefab", OUTER), ("prefabs/inner.prefab", DOOR), ("level.scene", LEVEL)]);
+        let path = game.path("level.scene");
+        let mut doc = SceneDocument::open(&game.0, &path).unwrap();
+        let root = doc.roots()[0].clone();
+        let leaf = doc.children(&doc.children(&root)[0])[0].clone();
+        let other = doc.children(&doc.children(&doc.roots()[1])[0])[0].clone();
+        let target = std::slice::from_ref(&leaf);
+        doc.set_property(target, "transform.position", Value::Vec3([0.0, 2.0, 0.0]), false).unwrap();
+        doc.set_property(target, "transform.scale", Value::Vec3([4.0; 3]), false).unwrap();
+        doc.set_property(std::slice::from_ref(&other), "transform.position", Value::Vec3([0.0, 5.0, 0.0]), false).unwrap();
+        doc.select(other.clone()); // The Inspector can be pinned to the first instance.
+        let before = doc.file_text().unwrap().0;
+        let revision = doc.revision();
+        let source = game.path("prefabs/inner.prefab");
+        let revised = DOOR.replace("name = \"Leaf\"", "name = \"Leaf\"\n[node.transform]\nposition = [0, 3, 0]");
+        std::fs::write(&source, &revised).unwrap();
+        assert!(doc.remove_component(target, "mesh").is_err(), "nested mesh is inherited");
+        let diff = doc.prefab_diff(&root).unwrap();
+        assert_eq!(diff.rows.len(), 2);
+        let row = diff.rows.iter().find(|r| r.key == "inner/leaf/transform.position").unwrap().clone();
+        assert_eq!(row.node, leaf);
+        assert_eq!(row.inherited, Value::Vec3([0.0; 3]), "not the newer file on disk");
+        assert_eq!(row.local, Value::Vec3([0.0, 2.0, 0.0]));
+        assert_eq!(doc.revision(), revision, "inspecting is read-only");
+        doc.revert_override(&root, &row).unwrap();
+        assert!(doc.revert_override(&root, &row).is_err(), "no second edit from a stale row");
+        assert_eq!(doc.primary(), Some(&other));
+        assert_eq!(position(&doc, &leaf), Vec3::ZERO);
+        assert_eq!(doc.prefab_diff(&root).unwrap().rows[0].key, "inner/leaf/transform.scale");
+        assert_eq!(doc.file_text().unwrap().0.matches("inner/leaf/transform.position").count(), 1);
+        doc.undo().unwrap();
+        assert_eq!(doc.file_text().unwrap().0, before);
+
+        let reload = doc.reload_prefab_dependencies(&[source.clone()].into());
+        assert_eq!(reload.instances.len(), 2, "{reload:?}");
+        assert!(doc.revert_override(&root, &row).is_err(), "source changed since inspection");
+        doc.redo().unwrap();
+        doc.save().unwrap();
+        let reopened = SceneDocument::open(&game.0, &path).unwrap();
+        assert_eq!(position(&reopened, &leaf), 3.0 * Vec3::Y, "redo now inherits the accepted position");
+        assert_eq!(reopened.world.scene[reopened.object(&leaf).unwrap()].transform.scale, 4.0 * Vec3::ONE);
+        assert_eq!(position(&reopened, &other), 5.0 * Vec3::Y);
+        assert_eq!(std::fs::read_to_string(source).unwrap(), revised);
+    }
+
+    #[test]
     fn nested_prefab_reload_rebases_both_stacks_without_reopening_the_scene() {
         let game = Game::new(&[("prefabs/outer.prefab", OUTER), ("prefabs/inner.prefab", DOOR), ("level.scene", LEVEL)]);
         let mut doc = SceneDocument::open(&game.0, &game.path("level.scene")).unwrap();
@@ -2019,6 +2062,9 @@ mod tests {
         let mut doc = SceneDocument::open(&game.0, &path).unwrap();
         let partial = NodeId::new("instance").unwrap();
         let whole = NodeId::new("whole").unwrap();
+        let pinned = doc.prefab_diff(&whole).unwrap().rows.iter().find(|r| r.key == "root/transform").unwrap().clone();
+        assert!(pinned.property().is_none(), "equal values still form a whole-component replacement");
+        assert!(doc.revert_override(&whole, &pinned).is_err());
         doc.set_property(std::slice::from_ref(&partial), "transform.scale", Value::Vec3([2.0; 3]), false).unwrap();
         doc.set_property(std::slice::from_ref(&whole), "transform.position", Value::Vec3([0.0, 8.0, 0.0]), false).unwrap();
         doc.undo().unwrap();

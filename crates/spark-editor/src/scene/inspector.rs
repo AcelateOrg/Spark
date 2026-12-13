@@ -26,7 +26,7 @@ use super::document::SceneDocument;
 use crate::i18n::{t, tf};
 use crate::theme;
 
-mod material;
+pub(crate) mod material;
 mod picker;
 
 /// Width of the label column: a share of the panel, within limits.
@@ -284,12 +284,18 @@ struct Edit {
 /// (not in the document) while the field has focus.
 type TextBuffer = Option<(String, String)>;
 
+/// Environment and mesh recipes use the same unprefixed field keys. The scope is
+/// for presentation only: never translate IDs, property paths or values.
+enum FieldOwner {
+    Component,
+    Environment,
+    Mesh,
+}
+
 /// What the widgets of one section share.
 struct Cx<'a> {
     edits: Vec<Edit>,
-    /// Environment and mesh recipe fields both use unprefixed paths. Only the former
-    /// should receive scene lighting labels.
-    environment: bool,
+    owner: FieldOwner,
     /// A drag stopped or a field lost focus: the undo step is complete.
     end: bool,
     text: &'a mut TextBuffer,
@@ -302,7 +308,7 @@ struct Cx<'a> {
 
 impl<'a> Cx<'a> {
     fn new(text: &'a mut TextBuffer, color_dirty: &'a mut bool) -> Self {
-        Self { edits: Vec::new(), environment: false, end: false, text, color_dirty, mixed: HashSet::new() }
+        Self { edits: Vec::new(), owner: FieldOwner::Component, end: false, text, color_dirty, mixed: HashSet::new() }
     }
 
     fn push(&mut self, path: &str, value: Value, continuous: bool) {
@@ -495,6 +501,54 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
     });
 }
 
+fn variant_caption<'a>(salt: &str, name: &'a str) -> &'a str {
+    if salt != "mesh" {
+        return name;
+    }
+    match name {
+        "cube" => t("hierarchy.cube"),
+        "box" => t("mesh_ui.box"),
+        "plane" => t("hierarchy.plane"),
+        "quad" => t("hierarchy.quad"),
+        "sphere" => t("hierarchy.sphere"),
+        "cylinder" => t("hierarchy.cylinder"),
+        "triangles" => t("mesh_ui.triangles"),
+        "asset" => t("mesh_ui.asset"),
+        "asset_lod" => t("mesh_ui.lod"),
+        "runtime" => t("mesh_ui.runtime"),
+        _ => name,
+    }
+}
+
+fn mesh_label(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "size" => t("mesh_ui.size"),
+        "width" => t("mesh_ui.width"),
+        "height" => t("mesh_ui.height"),
+        "depth" => t("mesh_ui.depth"),
+        "radius" => t("mesh_ui.radius"),
+        "segments" => t("mesh_ui.segments"),
+        "tile" => t("mesh_ui.tile"),
+        "cell" => t("mesh_ui.cell"),
+        "surface" => t("mesh_ui.surface"),
+        "points" => t("mesh_ui.points"),
+        "asset" => t("mesh_ui.file"),
+        "node" => t("mesh_ui.node"),
+        "primitive" => t("mesh_ui.part"),
+        "level" => t("mesh_ui.level"),
+        _ => return None,
+    })
+}
+
+fn mesh_matches(source: &MeshSource, term: &str) -> bool {
+    let name = source.variant_name();
+    name.contains(term)
+        || variant_caption("mesh", name).to_lowercase().contains(term)
+        || MeshSource::enum_info().variant(name).is_some_and(|v| {
+            v.fields.iter().any(|f| f.name.contains(term) || mesh_label(f.name).is_some_and(|label| label.to_lowercase().contains(term)))
+        })
+}
+
 /// A combo box over variant names. Returns the newly picked one.
 fn variant_combo(
     ui: &mut egui::Ui,
@@ -507,21 +561,24 @@ fn variant_combo(
     ui.add_enabled_ui(enabled, |ui| {
         egui::ComboBox::from_id_salt(("inspector-combo", salt))
             .width(ui.available_width().clamp(36.0, 170.0))
-            .selected_text(current)
+            .selected_text(variant_caption(salt, current))
+            .truncate()
             .show_ui(ui, |ui| {
                 for name in names {
-                    if ui.selectable_label(name == current, name).clicked() && name != current {
+                    if ui.selectable_label(name == current, variant_caption(salt, name)).clicked() && name != current {
                         picked = Some(name);
                     }
                 }
-            });
+            })
+            .response
+            .on_hover_text(current);
     });
     picked
 }
 
 /// Resolve an existing, project-local resource before opening it or mutating the scene.
 /// The engine receives a portable relative path, not a canonical host path.
-fn checked_file(root: &std::path::Path, relative: &str, extensions: &[&str]) -> Option<String> {
+pub(crate) fn checked_file(root: &std::path::Path, relative: &str, extensions: &[&str]) -> Option<String> {
     let relative = relative.trim().replace('\\', "/");
     let path = std::path::Path::new(&relative);
     if relative.contains(':')
@@ -697,10 +754,26 @@ fn identity(path: &str) -> Option<Value> {
 
 /// One field: its label row, plus an indented block for structs, data enums and options of them.
 fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, path: &str, value: &Value) {
-    let (ty, meta) = (&f.ty, &Meta::of(f, read_only));
-    let translated = field_label(path, cx.environment);
+    let mut meta = Meta::of(f, read_only);
+    let translated = match cx.owner {
+        FieldOwner::Mesh => {
+            if matches!(path, "cell" | "tile") {
+                meta.unit = Some(Unit::Meters);
+            }
+            mesh_label(path)
+        }
+        FieldOwner::Environment => field_label(path, true),
+        FieldOwner::Component => field_label(path, false),
+    };
+    let (ty, meta) = (&f.ty, &meta);
     let label = translated.unwrap_or(f.name);
-    let doc = if path == "material.tiling" {
+    let doc = if matches!(cx.owner, FieldOwner::Mesh) && matches!(path, "cell" | "tile" | "surface") {
+        match path {
+            "cell" => t("mesh_ui.cell_hint"),
+            "tile" => t("mesh_ui.tile_hint"),
+            _ => t("mesh_ui.surface_hint"),
+        }
+    } else if path == "material.tiling" {
         t("inspect_ui.axis_uv")
     } else if translated.is_some() || f.doc.contains("ADR ") || f.doc.contains('[') || f.doc.contains('`') || f.doc.contains("::") {
         path
@@ -1360,7 +1433,7 @@ impl InspectorPanel {
         }
         let value = Environment::of(&doc.world.scene).to_value();
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
-        cx.environment = true;
+        cx.owner = FieldOwner::Environment;
         card(ui, |ui| {
             // Leave room for three signed sun axes in a 260 pt dock. Keep four decimals
             // and let vector() wrap whole controls on a narrower dock or for larger values.
@@ -1430,7 +1503,11 @@ impl InspectorPanel {
             .components
             .iter()
             .filter_map(|c| {
-                let show = component_matches(c, &filter);
+                let show = component_matches(c, &filter)
+                    || (c.name == "mesh"
+                        && property_term("mesh", &needle).is_some_and(|term| {
+                            doc.world.scene[oid].mesh.is_some_and(|m| mesh_matches(doc.world.assets.mesh_source(m), term))
+                        }));
                 if !show && c.name != "script" {
                     return None;
                 }
@@ -1534,6 +1611,16 @@ impl InspectorPanel {
                     state.store(ui.ctx());
                     if searching || state.is_open() {
                         ui.add_space(2.0);
+                        // The timeline follows selection, never an unrelated pinned inspector.
+                        if name == "animator" && selection.len() == 1 && self.matches_selection(doc) {
+                            let title = t("anim_track.title");
+                            let caption =
+                                if theme::command_width(ui, title) <= ui.available_width() { title } else { t("tab.animation_preview") };
+                            let width = ui.available_width();
+                            if theme::command_slot(ui, theme::icon::ANIMATOR, caption, false, title, width).clicked() {
+                                events.push(SceneEvent::AnimationTimeline);
+                            }
+                        }
                         match name {
                             "mesh" => self.mesh_section(ui, doc, id, selection, events),
                             "script" => self.script_section(ui, doc, selection, &value, events),
@@ -1653,6 +1740,7 @@ impl InspectorPanel {
                     events.push(SceneEvent::Error(format!("{}: {path}", t("inspect_ui.bad_asset"))));
                 }
             }
+            prefab_changes(ui, doc, &root, events);
         }
     }
 
@@ -1777,6 +1865,7 @@ impl InspectorPanel {
         let mut color_dirty = false;
         let mut cx = Cx::new(&mut self.text, &mut color_dirty);
         if let Some(variant) = info.variant(variant_of(&value)) {
+            cx.owner = FieldOwner::Mesh;
             variant_fields(ui, &mut cx, variant, "", &value, !editable);
         }
         let (edits, end) = cx.finish();
@@ -1862,6 +1951,105 @@ fn has_component(doc: &SceneDocument, id: &NodeId, component: &ComponentInfo) ->
 
 fn missing_components(doc: &SceneDocument, selection: &[NodeId]) -> Vec<&'static str> {
     registry().components.iter().filter(|c| !c.required && selection.iter().any(|id| !has_component(doc, id, c))).map(|c| c.name).collect()
+}
+
+/// Render actual field values, not just the list length or enum variant. Only visible rows need text.
+fn prefab_value(v: &Value) -> String {
+    let fields = |pairs: &[(String, Value)]| {
+        pairs.iter().map(|(key, value)| format!("{key}: {}", prefab_value(value))).collect::<Vec<_>>().join(", ")
+    };
+    match v {
+        Value::Str(s) => format!("{s:?}"),
+        Value::Color(rgba) => {
+            let [r, g, b, a] = color_to_u8(*rgba);
+            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+        }
+        Value::List(items) => format!("[{}]", items.iter().map(prefab_value).collect::<Vec<_>>().join(", ")),
+        Value::Map(pairs) => format!("{{{}}}", fields(pairs)),
+        Value::Enum { variant, fields: pairs } if !pairs.is_empty() => format!("{variant}({})", fields(pairs)),
+        _ => value_text(v),
+    }
+}
+
+fn prefab_changes(ui: &mut egui::Ui, doc: &mut SceneDocument, root: &NodeId, events: &mut Vec<SceneEvent>) {
+    let id = ui.make_persistent_id(("prefab_changes", root));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    if card_header(ui, state.is_open(), theme::icon::LIST, theme::INFO, t("prefab_diff.title"), t("prefab_diff.hint")).clicked() {
+        state.toggle(ui);
+    }
+    state.store(ui.ctx());
+    if !state.is_open() {
+        return;
+    }
+    let instance = doc.display_name(root);
+    let revision = doc.revision();
+    let report = match doc.prefab_diff(root) {
+        Ok(report) => report,
+        Err(message) => {
+            ui.colored_label(theme::WARN, message);
+            return;
+        }
+    };
+    let summary = tf("prefab_diff.summary", &[("count", &report.rows.len()), ("id", root), ("name", &instance)]);
+    ui.add(egui::Label::new(RichText::new(&summary).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(&summary);
+    for warning in &report.warnings {
+        ui.add(egui::Label::new(RichText::new(warning).small().color(theme::WARN)).truncate()).on_hover_text(warning);
+    }
+    if report.rows.is_empty() {
+        if report.warnings.is_empty() {
+            ui.weak(t("prefab_diff.empty"));
+        }
+        return;
+    }
+    let mut revert = None;
+    let top = ui.spacing().interact_size.y.max(21.0);
+    let line = ui.text_style_height(&egui::TextStyle::Small).ceil().max(15.0);
+    let height = top + 3.0 * (line + 1.0);
+    egui::ScrollArea::vertical().id_salt(id).max_height(3.5 * height).auto_shrink([false, true]).show_rows(
+        ui,
+        height,
+        report.rows.len(),
+        |ui, range| {
+            for row in &report.rows[range] {
+                ui.push_id((&row.key, revision), |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let (member, field) = row.key.rsplit_once('/').expect("canonical prefab key");
+                    let target = format!("{}\n#{}", row.key, row.node);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let action = (ui.available_width() * 0.43).clamp(1.0, 72.0);
+                        let width = (ui.available_width() - action - 4.0).max(1.0);
+                        ui.add_sized([width, top], egui::Label::new(RichText::new(member).small().color(theme::INFO)).truncate())
+                            .on_hover_text(&target);
+                        if row.property().is_some() {
+                            let button = egui::Button::new(RichText::new(t("prefab_diff.revert")).small()).truncate();
+                            if ui.add_sized([action, top], button).on_hover_text(t("prefab_diff.revert_hint")).clicked() {
+                                revert = Some(row.clone());
+                            }
+                        } else {
+                            let label = RichText::new(t("prefab_diff.whole")).small().color(theme::TEXT_DIM);
+                            ui.add_sized([action, top], egui::Label::new(label).truncate()).on_hover_text(t("prefab_diff.whole_hint"));
+                        }
+                    });
+                    let width = ui.available_width();
+                    ui.add_sized([width, line], egui::Label::new(RichText::new(field).small().strong()).truncate()).on_hover_text(target);
+                    for (label, value, color) in
+                        [(t("prefab_diff.source"), &row.inherited, theme::TEXT_DIM), (t("prefab_diff.local"), &row.local, theme::TEXT)]
+                    {
+                        let text = format!("{label}: {}", prefab_value(value));
+                        ui.add_sized([width, line], egui::Label::new(RichText::new(&text).small().color(color)).truncate())
+                            .on_hover_text(text);
+                    }
+                });
+            }
+        },
+    );
+    if let Some(row) = revert {
+        if let Err(message) = doc.revert_override(root, &row) {
+            events.push(SceneEvent::Error(message));
+        }
+        ui.ctx().request_repaint();
+    }
 }
 
 fn prefab_root(doc: &SceneDocument, id: &NodeId) -> Option<NodeId> {
@@ -2197,6 +2385,26 @@ mod tests {
             }
         }
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn mesh_captions_and_search_keep_the_raw_recipe_keys() {
+        let plane = MeshSource::Plane { width: 4.0, depth: 6.0, tile: None, cell: None, surface: false };
+        assert_eq!(variant_caption("mesh", plane.variant_name()), t("hierarchy.plane"));
+        assert_eq!(variant_caption("body.shape", "plane"), "plane");
+        assert_eq!(field_label("width", false), None);
+        assert!(mesh_matches(&plane, &t("mesh_ui.width").to_lowercase()));
+        assert!(mesh_matches(&plane, "depth"));
+        assert!(!mesh_matches(&plane, "radius"));
+        for variant in MeshSource::enum_info().variants {
+            for field in variant.fields {
+                assert!(mesh_label(field.name).is_some(), "unlabelled mesh field {}", field.name);
+            }
+        }
+        let mut recipe = plane.to_value();
+        assert!(set_variant_field(&mut recipe, "depth", Value::Float(7.5)));
+        let Ok(MeshSource::Plane { depth, .. }) = MeshSource::from_value(&recipe) else { panic!("recipe kind changed") };
+        assert_eq!(depth, 7.5);
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub fn courier(game: &Path, dry_run: bool) -> Result<Vec<String>, String> {
 }
 
 /// Inspect the entry itself. Junctions and other Windows reparse points are not ordinary directories either.
-fn plain(path: &Path) -> Result<Metadata, String> {
+pub(crate) fn plain(path: &Path) -> Result<Metadata, String> {
     let meta = path.symlink_metadata().map_err(|e| format!("cannot inspect '{}': {e}", path.display()))?;
     #[cfg(windows)]
     let link = {

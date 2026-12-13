@@ -8,6 +8,14 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- `spark api compat approved/spark.d.luau --json` compares an explicitly selected declaration
+  baseline with the installed API. Removed declarations and changes requiring manual review
+  return a nonzero exit code. This is a signature comparison, not a game compatibility guarantee.
+
+- New games keep agent notes, the starter scenario and any generated level guide on disk but
+  out of the player. Remove an entry from `exclude` in `game.toml` to ship it. Existing manifests,
+  other Luau modules (including helpers under `tests/`) and package selection are unchanged.
+
 - `spark serve` and packaged games running with `--serve` now play `--input FILE` on numbered logic
   frames. Local UDP clients bind to loopback when connecting to a loopback host.
 
@@ -82,6 +90,16 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Runtime and rendering
 
+- Observers receive short, budgeted follow-ups when a replicated body stops, rather than
+  extrapolating its last movement until the next key frame. A host correction also fences off
+  delayed owner moves and acknowledgements when both peers support the extension.
+- When an audio output returns, restore the mixer before starting a track and resume the same
+  playlist item after a pause. A windowed game started without an output can attach one later.
+- A teleport supersedes pending stream requests. Stale results cannot replace a newer visit;
+  empty-cell caching is limited to the nearby area. Failed authored cells still count as errors.
+- Removing either joint endpoint retires its handle immediately, in 2D and 3D. A collision handler
+  that destroys a body no longer triggers a pending water-entry callback for that deleted body.
+
 - Selecting a rigged part of a model spawns the joints required by that part, not its neighbours'
   geometry. Animation on omitted branches no longer moves the outer object.
 - `light_complexity` visualizes how many clustered local lights reach each surface (including spot cones).
@@ -119,6 +137,11 @@ read the entries below for your old version and the new one, fix the code, then 
   camera cuts and newly uncovered surfaces reject the previous frame rather than dragging it over the new image.
 
 ### Editor and playable starters
+
+- Preview and apply material changes, place named events on imported character clips, and compare
+  overrides on nested prefab members. Use the scene's undo history for each change.
+- Search a shared project index from the command palette. Dialogs restore focus and distinguish
+  nested popups. The 2D editor can paint finite tile layers inside aligned Tiled groups.
 
 - Drag a prefab from Project with Shift held to place its pivot on a visible surface. Set this
   as the default in the Snap menu. Each placement is a separate undo step.

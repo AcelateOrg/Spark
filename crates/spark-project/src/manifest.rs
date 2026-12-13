@@ -221,6 +221,51 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
+/// Add only the paths explicitly checked by the author. Insert before the
+/// existing values so even an inline comment on the *last* item stays there.
+/// The original order, comments, unknown formatting and dependencies survive.
+pub fn with_added_exclusions(source: &str, paths: &[&str]) -> Result<String, String> {
+    use toml_edit::{Array, DocumentMut, Item, Value};
+    if paths.is_empty() {
+        return Ok(source.to_owned());
+    }
+    let mut expected = Manifest::parse(source)?;
+    let mut added = Vec::new();
+    for &path in paths {
+        if !path.is_empty() && !expected.exclude.iter().any(|p| p == path) && !added.contains(&path) {
+            added.push(path);
+        }
+    }
+    if added.is_empty() {
+        return Ok(source.to_owned());
+    }
+    let mut doc = source.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    if !doc.contains_key("exclude") {
+        doc["exclude"] = Item::Value(Value::Array(Array::new()));
+    }
+    let entries = doc.get_mut("exclude").and_then(Item::as_array_mut).ok_or("exclude must be an array")?;
+    let multiline = entries.to_string().contains('\n');
+    for (index, path) in added.into_iter().enumerate() {
+        let prefix = if multiline {
+            "\n  "
+        } else if index == 0 {
+            ""
+        } else {
+            " "
+        };
+        entries.insert_formatted(index, Value::from(path).decorated(prefix, ""));
+        expected.exclude.insert(index, path.to_owned());
+    }
+    let mut result = doc.to_string();
+    if source.contains("\r\n") {
+        result = result.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    if Manifest::parse(&result)? != expected {
+        return Err("only the chosen export exclusions may change".into());
+    }
+    Ok(result)
+}
+
 /// Commit only the desktop window fields exposed by the Project Settings form.
 /// Do not regenerate the manifest from its parsed values: doing so loses
 /// dependency declarations, comments, ordering and the legacy "name" spelling.

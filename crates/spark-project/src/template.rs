@@ -116,7 +116,8 @@ height = 720
 # icon = "assets/icon.png"
 # splash = false          # "Powered by Spark" intro
 # build_name = "MyGame"   # exe name of `spark build`
-exclude = ["AGENTS.md", "docs"]  # not packed into the build
+# Authoring files stay in the project. Remove a path here to ship it.
+exclude = {EXCLUDE}
 "##;
 
 /// The starter scenario test of the 2D template: a 2D game is tested through what it draws.
@@ -500,43 +501,104 @@ pub fn write_template(dir: &Path, title: &str) -> Result<(), String> {
     write_template_kind(dir, title, Template::D3)
 }
 
-pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<(), String> {
-    let t = title.replace('"', "'");
-    let toml = TOML.replace("{TITLE}", &t).replace("{SPARK}", &engine_minor());
-    let genre = |sources: crate::genres::Files, manifest: String| {
-        let mut files: Vec<_> = sources.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
-        files.push(("game.toml", manifest));
-        files
-    };
-    let mut files: Vec<(&str, String)> = match kind {
+fn starter_sources(kind: Template) -> crate::genres::Files {
+    match kind {
         Template::D3 => vec![
-            ("main.luau", MAIN.replace("{TITLE}", &t)),
-            ("game.toml", toml),
-            ("src/level.luau", LEVEL.into()),
-            ("src/player.luau", PLAYER.into()),
-            ("src/hud.luau", HUD.into()),
-            ("tests/template_smoke.luau", TEST_3D.into()),
+            ("main.luau", MAIN),
+            ("src/level.luau", LEVEL),
+            ("src/player.luau", PLAYER),
+            ("src/hud.luau", HUD),
+            ("tests/template_smoke.luau", TEST_3D),
         ],
-        Template::D2 => {
-            vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/template_smoke.luau", TEST_2D.into())]
-        }
-        Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml)],
+        Template::D2 => vec![("main.luau", MAIN_2D), ("tests/template_smoke.luau", TEST_2D)],
+        Template::Empty => vec![("main.luau", MAIN_EMPTY)],
         Template::Scene => vec![
-            ("main.luau", MAIN_SCENE.replace("{TITLE}", &t)),
-            ("game.toml", toml),
-            ("scenes/main.scene", MAIN_SCENE_FILE.into()),
-            ("src/spinner.luau", SPINNER.into()),
-            ("tests/template_smoke.luau", TEST_SCENE.into()),
+            ("main.luau", MAIN_SCENE),
+            ("scenes/main.scene", MAIN_SCENE_FILE),
+            ("src/spinner.luau", SPINNER),
+            ("tests/template_smoke.luau", TEST_SCENE),
         ],
-        Template::Platformer => genre(crate::genres::platformer(), toml),
-        Template::TopDown => genre(crate::genres::topdown(), toml),
-        Template::Puzzle => genre(crate::genres::puzzle(), toml),
-        Template::Fps => genre(crate::genres::fps(), toml),
-        Template::Multiplayer => genre(crate::genres::multiplayer(), toml),
-        Template::App => genre(crate::genres::app(), toml),
-        Template::Racing => genre(crate::genres::racing(), toml),
-        Template::ThirdPerson => genre(crate::genres::thirdperson(), toml),
-    };
+        Template::Platformer => crate::genres::platformer(),
+        Template::TopDown => crate::genres::topdown(),
+        Template::Puzzle => crate::genres::puzzle(),
+        Template::Fps => crate::genres::fps(),
+        Template::Multiplayer => crate::genres::multiplayer(),
+        Template::App => crate::genres::app(),
+        Template::Racing => crate::genres::racing(),
+        Template::ThirdPerson => crate::genres::thirdperson(),
+    }
+}
+
+/// Only exact starter paths, never a global ban on tests/, Markdown or Luau.
+/// A manifest is the single source of truth for native, web and the export plan.
+fn authoring_file(path: &str) -> bool {
+    matches!(path, "tests/template_smoke.luau" | "tests/duel.luau" | "README.md")
+}
+
+/// Exact generator-owned files still present in an older player's export.
+/// Advisory only: never change a manifest on open, infer ownership by filename
+/// alone, or inspect a symlink / junction to a file outside the project.
+pub fn starter_export_hints(dir: &Path, manifest: &crate::Manifest) -> Vec<(&'static str, spark_core::file_tx::Revision)> {
+    use crate::starter::plain;
+    use std::collections::BTreeMap;
+    if !plain(dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let mut known: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
+    known.insert("AGENTS.md", vec![AGENTS]);
+    known.insert("CLAUDE.md", vec![CLAUDE]);
+    for &(path, text) in DOCS {
+        if path == "llms.txt" {
+            known.insert(path, vec![text]);
+        }
+    }
+    for kind in Template::NAMES.iter().filter_map(|name| Template::parse(name).ok()) {
+        for (path, text) in starter_sources(kind) {
+            if authoring_file(path) {
+                known.entry(path).or_default().push(text);
+            }
+        }
+    }
+    let title = manifest.display_title(dir);
+    let mut hints = Vec::new();
+    for (name, variants) in known {
+        if manifest.exclude.iter().any(|entry| {
+            let path = entry.trim_matches('/');
+            name == path || name.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            continue;
+        }
+        let path = dir.join(name);
+        if name.starts_with("tests/") && !plain(&dir.join("tests")).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        // No arbitrary large reads on Settings open. Compare only small, plain
+        // text candidates, treating a Git CRLF checkout as the same template.
+        if !plain(&path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024) {
+            continue;
+        }
+        let Ok(current) = std::fs::read_to_string(path) else { continue };
+        let text = current.replace("\r\n", "\n");
+        if variants.iter().any(|v| v.replace("{TITLE}", &title).replace("\r\n", "\n") == text) {
+            hints.push((name, spark_core::file_tx::Revision::of(current.as_bytes())));
+        }
+    }
+    hints
+}
+
+pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<(), String> {
+    let title = title.replace('"', "'");
+    let sources = starter_sources(kind);
+    // CLI creation can also target a partially populated folder. Do not start
+    // excluding an author's own readme or test just because its name matches.
+    let generated = ["CLAUDE.md", "llms.txt"]
+        .into_iter()
+        .chain(sources.iter().map(|(name, _)| *name).filter(|name| authoring_file(name)))
+        .filter(|name| dir.join(name).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+    let excluded: toml_edit::Array = ["AGENTS.md", "docs"].into_iter().chain(generated).collect();
+    let toml = TOML.replace("{EXCLUDE}", &excluded.to_string()).replace("{SPARK}", &engine_minor()).replace("{TITLE}", &title);
+    let mut files: Vec<_> = sources.into_iter().map(|(path, text)| (path, text.replace("{TITLE}", &title))).collect();
+    files.push(("game.toml", toml));
     files.extend([(".gitignore", GITIGNORE.into()), (".gitattributes", GITATTRIBUTES.into())]);
     for (rel, text) in files {
         let p = dir.join(rel);

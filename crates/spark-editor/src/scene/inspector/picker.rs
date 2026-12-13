@@ -165,8 +165,9 @@ impl Picker {
                 }
             } else {
                 let (picked, current) = self.component_ui(ui);
-                let label = if current == Some("script") { t("inspect_ui.name_script") } else { t("inspector.add") };
-                match Actions::new(label).enabled(current.is_some()).navigation().show(ui) {
+                // Luau opens the script chooser first; all other rows attach now.
+                let label = if current == Some("script") { format!("{}…", t("inspector.add")) } else { t("inspector.add").to_owned() };
+                match Actions::new(&label).enabled(current.is_some()).navigation().show(ui) {
                     Choice::Primary => choice = current,
                     Choice::Cancel => close = true,
                     _ => choice = picked,
@@ -202,7 +203,16 @@ impl Picker {
     fn component_ui(&mut self, ui: &mut egui::Ui) -> (Option<&'static str>, Option<&'static str>) {
         let opening = self.focus;
         let before = self.query.clone();
-        let search = theme::search_field(ui, &mut self.query, t("inspector.component_search"), ui.available_width());
+        let (search, counter) = ui
+            .horizontal(|ui| {
+                let width = ui.available_width();
+                let show_count = width >= 240.;
+                let search_width = if show_count { width - 64. - ui.spacing().item_spacing.x } else { width };
+                let search = theme::search_field(ui, &mut self.query, t("inspector.component_search"), search_width);
+                let counter = show_count.then(|| ui.allocate_exact_size(egui::vec2(64., 26.), egui::Sense::hover()).0);
+                (search, counter)
+            })
+            .inner;
         let mut reveal = self.focus || self.query != before;
         if self.focus {
             search.request_focus();
@@ -214,8 +224,17 @@ impl Picker {
         }
         let query = self.query.trim().to_lowercase();
         let results: Vec<_> = self.options.iter().filter(|e| e.matches(&query)).collect();
+        // The list can be taller than a short screen even with no visible
+        // scrollbar. Show the *filtered* position after keyboard navigation.
+        let position = |ui: &mut egui::Ui, index: usize| {
+            if let Some(rect) = counter {
+                let text = if results.is_empty() { "0".to_owned() } else { format!("{} / {}", index + 1, results.len()) };
+                ui.place(rect, egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).halign(Align::Max).selectable(false));
+            }
+        };
         let height = dialog::body_height(ui, 410.0);
         if results.is_empty() {
+            position(ui, 0);
             ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
                 ui.label(
                     RichText::new(if self.options.is_empty() { t("inspect_ui.all_added") } else { t("inspect_ui.empty_search") })
@@ -261,6 +280,7 @@ impl Picker {
                 }
             }
         });
+        position(ui, self.selected);
         (choice, Some(results[self.selected].name))
     }
 

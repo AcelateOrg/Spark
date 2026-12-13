@@ -1167,9 +1167,18 @@ fn the_preview_panels_are_in_the_layout() {
         assert!(ws.dock.find_tab(&tab).is_none(), "{tab:?} does not crowd Inspector by default");
     }
 
-    ws.handle(Action::ShowTab(Tab::AnimationPreview), &mut settings, &mut toasts);
-    assert!(tab_visible(&ws.dock, &Tab::AnimationPreview), "the panel opens on demand next to Inspector");
-    assert_eq!(ws.dock.find_tab(&Tab::AnimationPreview).map(|p| p.node_path()), ws.dock.find_tab(&Tab::Inspector).map(|p| p.node_path()),);
+    for tab in [Tab::MaterialPreview, Tab::AnimationPreview] {
+        ws.handle(Action::ShowTab(tab.clone()), &mut settings, &mut toasts);
+        assert!(tab_visible(&ws.dock, &tab));
+        assert_eq!(ws.dock.find_tab(&tab).unwrap().node_path(), ws.dock.find_tab(&Tab::SceneView).unwrap().node_path());
+        assert_eq!(ws.editing_tab(), Some(tab.clone()));
+        ws.before_play = ws.editing_tab();
+        ws.show_tab(Tab::Viewport);
+        ws.handle(Action::ResetLayout, &mut settings, &mut toasts);
+        assert!(tab_visible(&ws.dock, &Tab::Viewport));
+        ws.return_from_play();
+        assert!(tab_visible(&ws.dock, &tab) && ws.scene_focus);
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -20,7 +20,33 @@ enum Section {
     Extensions,
 }
 
+struct StarterChoice {
+    path: &'static str,
+    revision: Revision,
+    omit: bool,
+}
+
+fn starter_choices(root: &Path, original: &Manifest, docs: &Documents, drafts: &Drafts) -> Vec<StarterChoice> {
+    spark_project::template::starter_export_hints(root, original)
+        .into_iter()
+        .filter_map(|(path, revision)| {
+            let full = root.join(path);
+            if docs.get(&full).is_some_and(|open| open.import_source_pending() || open.disk_version() != Some(revision)) {
+                return None;
+            }
+            let mut disk = Document::load(&full).ok()?;
+            disk.offer_draft(drafts);
+            (disk.disk_version() == Some(revision) && !disk.import_source_pending()).then_some(StarterChoice {
+                path,
+                revision,
+                omit: false,
+            })
+        })
+        .collect()
+}
+
 struct WindowForm {
+    choices: Vec<StarterChoice>,
     revision: Option<Revision>,
     original: Manifest,
     draft: Manifest,
@@ -66,11 +92,20 @@ impl WindowForm {
     fn load(root: &Path, docs: &Documents, drafts: &Drafts) -> Result<Self, String> {
         let doc = clean_manifest(root, docs, drafts)?;
         let original = Manifest::parse(&doc.text)?;
-        Ok(Self { revision: doc.disk_version(), title: original.title.clone().unwrap_or_default(), draft: original.clone(), original })
+        let choices = starter_choices(root, &original, docs, drafts);
+        Ok(Self {
+            choices,
+            revision: doc.disk_version(),
+            title: original.title.clone().unwrap_or_default(),
+            draft: original.clone(),
+            original,
+        })
     }
 
     fn changed(&self) -> bool {
-        self.original != self.draft || self.original.title.as_deref().unwrap_or_default() != self.title
+        self.original != self.draft
+            || self.original.title.as_deref().unwrap_or_default() != self.title
+            || self.choices.iter().any(|choice| choice.omit)
     }
 
     fn write(&self, project: &mut Project, docs: &mut Documents, drafts: &Drafts) -> Result<(), String> {
@@ -90,6 +125,17 @@ impl WindowForm {
             next.title = Some(title.to_owned());
         }
         current.text = manifest::with_window_settings(&current.text, &next)?;
+        if self.choices.iter().any(|file| file.omit) {
+            let fresh = starter_choices(&project.root, &self.original, docs, drafts);
+            let mut selected = Vec::new();
+            for choice in self.choices.iter().filter(|file| file.omit) {
+                if !fresh.iter().any(|f| f.path == choice.path && f.revision == choice.revision) {
+                    return Err(tf("project_options.changed_source", &[("path", &choice.path)]));
+                }
+                selected.push(choice.path);
+            }
+            current.text = manifest::with_added_exclusions(&current.text, &selected)?;
+        }
         let parsed = Manifest::parse(&current.text)?;
         // A failed save keeps the form and the original tab intact. No draft
         // belongs to this transient document, and no other tab may be saved.
@@ -137,7 +183,7 @@ impl WindowForm {
         }
     }
 
-    fn package(&self, ui: &mut egui::Ui, project: &Project) {
+    fn package(&mut self, ui: &mut egui::Ui, project: &Project) {
         let m = &self.original;
         let title = m.display_title(&project.root);
         ui.label(RichText::new(t("project_options.on_disk")).color(theme::TEXT_DIM).small());
@@ -162,6 +208,14 @@ impl WindowForm {
             ui.label(t("project_options.exclude"));
             for path in &m.exclude {
                 ui.add(egui::Label::new(RichText::new(path).monospace()).truncate()).on_hover_text(path);
+            }
+        }
+        if !self.choices.is_empty() {
+            ui.separator();
+            ui.strong(t("project_options.optional_files"));
+            ui.label(RichText::new(t("project_options.keep_files")).small().color(theme::TEXT_DIM));
+            for choice in &mut self.choices {
+                ui.checkbox(&mut choice.omit, RichText::new(choice.path).monospace());
             }
         }
         ui.label(RichText::new(t("project_options.advanced")).small().color(theme::TEXT_DIM));
@@ -198,6 +252,10 @@ impl Profile {
 }
 
 impl ProjectOptions {
+    pub(super) fn show_package(&mut self) {
+        self.section = Section::Package;
+    }
+
     pub(super) fn new(root: &Path, docs: &Documents, drafts: &Drafts) -> Self {
         Self {
             form: WindowForm::load(root, docs, drafts),
@@ -269,7 +327,8 @@ impl ProjectOptions {
                 t("project_options.icon"),
                 t("project_options.version"),
                 t("project_options.exclude"),
-                "build_name save_name exclude spark icon asset_memory_limit_kib export game.toml",
+                t("project_options.optional_files"),
+                "build_name save_name exclude spark icon asset_memory_limit_kib export game.toml tests agents.md claude.md llms.txt readme.md",
             ],
         );
         let imports = show(
@@ -302,6 +361,7 @@ impl ProjectOptions {
                             if package {
                                 ui.separator();
                                 form.package(ui, project);
+                                changed = form.changed();
                             }
                         }
                         Err(error) => {
@@ -373,6 +433,41 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn opting_out_of_starter_files_preserves_custom_modules_and_rechecks_candidates() {
+        let root = crate::preview::fixtures::temp_dir("starter-review");
+        spark_project::template::write_template_kind(&root, "Demo", spark_project::template::Template::Scene).unwrap();
+        let file = root.join(manifest::FILE);
+        let source = "name = 'Demo'\r\nexclude = [\r\n  'docs', # keep docs\r\n  'AGENTS.md',\r\n  'assets/source.psd', # keep my rule\r\n] # my list\r\n[dependencies]\r\n# local packages\r\n";
+        fs::write(&file, source).unwrap();
+        fs::write(root.join("tests/helper.luau"), "return 12").unwrap();
+        fs::write(root.join("CLAUDE.md"), "My game uses this file").unwrap();
+        let mut game = spark_project::detect(&root).unwrap();
+        let drafts = Drafts::at(None);
+        let mut docs = Documents::default();
+        docs.open(&file).unwrap();
+        let mut form = WindowForm::load(&root, &docs, &drafts).unwrap();
+        assert!(!form.changed());
+        assert_eq!(form.choices.iter().map(|f| f.path).collect::<Vec<_>>(), ["llms.txt", "tests/template_smoke.luau"]);
+        for choice in &mut form.choices {
+            choice.omit = true;
+        }
+        let smoke = root.join("tests/template_smoke.luau");
+        fs::write(&smoke, "return 42").unwrap();
+        assert!(form.write(&mut game, &mut docs, &drafts).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        let mut fresh = WindowForm::load(&root, &docs, &drafts).unwrap();
+        assert_eq!(fresh.choices.len(), 1);
+        fresh.choices[0].omit = true;
+        fresh.write(&mut game, &mut docs, &drafts).unwrap();
+        let written = fs::read_to_string(&file).unwrap();
+        assert!(written.ends_with(source.split_once("exclude = [").unwrap().1));
+        assert_eq!(Manifest::parse(&written).unwrap().exclude, ["llms.txt", "docs", "AGENTS.md", "assets/source.psd"]);
+        assert!(docs.get(&file).unwrap().text.contains("llms.txt"));
+        assert_eq!(fs::read_to_string(smoke).unwrap(), "return 42");
+        assert!(root.join("llms.txt").is_file() && root.join("tests/helper.luau").is_file());
+    }
 
     #[test]
     fn project_save_keeps_tabs_rejects_stale_bytes_and_never_saves_a_script() {
