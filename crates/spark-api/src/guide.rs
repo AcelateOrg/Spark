@@ -115,9 +115,12 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "ik",
         title: "IK and foot placement",
-        summary: "Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.",
-        sections: &[section("IK and foot placement", "`obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.")],
-        items: &["type:IkSpec", "type:FootIkSpec", "type:FootChain"],
+        summary: "Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.",
+        sections: &[section(
+            "IK and foot placement",
+            "`obj:ik` aims a bone; `obj:full_body_ik` solves multiple goals; `obj:foot_ik` plants feet.",
+        )],
+        items: &["type:IkSpec", "type:BodyIkTarget", "type:FullBodyIkSpec", "type:FootIkSpec", "type:FootChain"],
     },
     Page {
         id: "motion-matching",
