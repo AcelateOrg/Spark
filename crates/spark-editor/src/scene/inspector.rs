@@ -439,9 +439,23 @@ fn number(
 ) -> Option<(f64, bool)> {
     let mut shown = to_shown(meta, x);
     let (min, max) = shown_range(meta);
-    let mut drag = egui::DragValue::new(&mut shown).speed(drag_speed(is_int, meta)).range(min..=max);
-    if cx.mixed.contains(key) {
-        drag = drag.custom_formatter(|_, _| "\u{2014}".into());
+    // A changed text buffer is not necessarily a number. In particular,
+    // typing a minus into a mixed field must not copy the primary value to
+    // every other object. Only a parsed, committed value can unify the group.
+    let mixed = cx.mixed.contains(key);
+    let mut accepted = false;
+    let mut drag = egui::DragValue::from_get_set(|value| {
+        if let Some(value) = value.filter(|x| x.is_finite()) {
+            shown = value;
+            accepted = true;
+        }
+        shown
+    })
+    .speed(drag_speed(is_int, meta))
+    .range(min..=max)
+    .clamp_existing_to_range(false);
+    if mixed {
+        drag = drag.custom_formatter(|_, _| "\u{2014}".into()).update_while_editing(false);
     }
     drag = if is_int { drag.fixed_decimals(0) } else { drag.max_decimals(4) };
     if !prefix.is_empty() {
@@ -459,7 +473,10 @@ fn number(
     if response.drag_stopped() || response.lost_focus() {
         cx.end = true;
     }
-    (!meta.read_only && response.changed()).then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
+    // Deliberately entering the primary object's current value is also
+    // meaningful for a mixed field, even when egui sees no numeric change.
+    (!meta.read_only && accepted && (mixed || response.changed()))
+        .then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
 }
 
 const AXIS_LABELS: [&str; 4] = ["X", "Y", "Z", "W"];
@@ -586,11 +603,11 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                             // glyphs can have different ascenders after pixel snapping.
                             let ink = ui.painter().layout_no_wrap(
                                 if path == "material.tiling" && i < 2 { ["U", "V"][i].to_owned() } else { AXIS_LABELS[i].to_owned() },
-                                egui::FontId::proportional(10.5),
-                                egui::Color32::WHITE,
+                                egui::FontId::proportional(12.),
+                                theme::AXIS_INK,
                             );
                             let origin = badge.center() - ink.mesh_bounds.center().to_vec2();
-                            ui.painter().galley(origin, ink, egui::Color32::WHITE);
+                            ui.painter().galley(origin, ink, theme::AXIS_INK);
                             ui.spacing_mut().interact_size.x = ui.available_width().max(1.0);
                             number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), "", false)
                         })

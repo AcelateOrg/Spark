@@ -93,12 +93,49 @@ pub fn editor_tools() -> Vec<Value> {
     ]
 }
 
+/// Project access is an explicit choice, not something inferred from the
+/// user's wording. A plain conversation must never even start the MCP host.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Scope {
+    #[default]
+    Chat,
+    Read,
+    Propose,
+}
+
+impl Scope {
+    pub fn allows(self, name: &str) -> bool {
+        match self {
+            Self::Chat => false,
+            Self::Read => matches!(name, "editor_state" | "scene_read" | "list_files" | "read_file"),
+            Self::Propose => true, // editor & MCP still enforce their own allowlists and approval gates
+        }
+    }
+}
+
 /// The standing instructions of the assistant.
-pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang) -> String {
+pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang, scope: Scope) -> String {
     let language = match lang {
         crate::i18n::Lang::Ru => "Russian",
         crate::i18n::Lang::En => "English",
     };
+    match scope {
+        Scope::Chat => {
+            return format!(
+                "You are the conversation assistant in Spark Editor. Answer from this conversation only. You have no project access or tools. \
+             Answer in {language} unless the user writes in another language."
+            );
+        }
+        Scope::Read => {
+            return format!(
+                "You are the read-only assistant in Spark Editor. Use only the minimum project information needed for the question. \
+             Greetings and general questions require no tools. Prefer an attached file path, line or object ID over live selection. \
+             To see the current scene use scene_read; for a named script use read_file. Do not claim to make changes or run anything. \
+             Answer in {language} unless the user writes in another language."
+            );
+        }
+        Scope::Propose => {}
+    }
     format!(
         "You are the assistant inside Spark Editor, the editor of the Spark game engine (Rust + wgpu, games scripted in Luau). \
          The user's game is the folder {root}. Engine tools take this folder as their `path`.\n\
@@ -116,6 +153,11 @@ pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang) -> String 
 
 /// What the agent thread tells the UI.
 pub enum Event {
+    /// A preview for the UI, never conversation history or a partial tool call.
+    Progress {
+        attempt: usize,
+        delta: String,
+    },
     /// Text of the assistant.
     Text(String),
     /// A tool is running.
@@ -141,6 +183,7 @@ pub enum Event {
 
 /// Everything the loop needs that is not the conversation.
 pub struct Setup {
+    pub scope: Scope,
     pub model: String,
     pub effort: String,
     pub system: String,
@@ -206,14 +249,22 @@ pub struct Session {
     pub messages: Vec<Value>,
     mcp: Option<McpClient>,
     mcp_failed: bool,
+    scope: Option<Scope>,
 }
 
 impl Session {
     pub fn new(transport: Box<dyn Transport>) -> Self {
-        Self { transport, messages: Vec::new(), mcp: None, mcp_failed: false }
+        Self { transport, messages: Vec::new(), mcp: None, mcp_failed: false, scope: None }
     }
 
     fn tools(&mut self, setup: &Setup) -> Vec<Value> {
+        match setup.scope {
+            Scope::Chat => return Vec::new(),
+            Scope::Read => {
+                return editor_tools().into_iter().filter(|t| t["name"].as_str().is_some_and(|n| setup.scope.allows(n))).collect();
+            }
+            Scope::Propose => {}
+        }
         if self.mcp.is_none() && !self.mcp_failed {
             match setup.spark.as_deref().map(|s| McpClient::start(s, &setup.root)) {
                 Some(Ok(client)) => self.mcp = Some(client),
@@ -236,6 +287,14 @@ impl Session {
         if stop.load(Ordering::Relaxed) {
             return;
         }
+        // Never replay prior project tool outputs into a plain conversation,
+        // even if an alternate caller reuses the same worker across scopes.
+        if self.scope.is_some_and(|old| old != setup.scope) {
+            self.messages.clear();
+            self.mcp = None;
+            self.mcp_failed = false;
+        }
+        self.scope = Some(setup.scope);
         self.messages.push(json!({ "role": "user", "content": text }));
         let initial_request = self.messages.len();
         let mut edits_blocked = false;
@@ -252,7 +311,11 @@ impl Session {
                 tools: &tools,
                 messages: &self.messages,
             };
-            let reply = self.transport.send(&claude::body(&request), stop);
+            let reply = self.transport.send_with_progress(&claude::body(&request), stop, &mut |attempt, delta| {
+                if !stop.load(Ordering::Relaxed) {
+                    let _ = ui.send(Event::Progress { attempt, delta: delta.to_owned() });
+                }
+            });
             // Stop can arrive while a blocking provider is working. Do not display
             // a late answer, enqueue new edits or keep a cancelled first prompt.
             if stop.load(Ordering::Relaxed) {
@@ -269,6 +332,18 @@ impl Session {
             };
             let content = response.get("content").cloned().unwrap_or_else(|| json!([]));
             let reason = response.get("stop_reason").and_then(Value::as_str);
+            // The provider can return an undeclared call. Check the entire
+            // batch before exposing any tool input or running the first call.
+            if content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|block| block["type"] == "tool_use" && !setup.scope.allows(block["name"].as_str().unwrap_or_default()))
+            {
+                self.discard_unanswered(initial_request);
+                let _ = ui.send(Event::Error(crate::i18n::t("ai.scope_blocked").into()));
+                return;
+            }
             let visible = content.as_array().into_iter().flatten().any(|block| {
                 if reason == Some("tool_use") {
                     block["type"] == "tool_use"
@@ -381,7 +456,73 @@ mod tests {
     }
 
     fn setup() -> Setup {
-        Setup { model: "claude-opus-5-5".into(), effort: "medium".into(), system: "s".into(), spark: None, root: PathBuf::from(".") }
+        Setup {
+            scope: Scope::Propose,
+            model: "claude-opus-5-5".into(),
+            effort: "medium".into(),
+            system: "s".into(),
+            spark: None,
+            root: PathBuf::from("."),
+        }
+    }
+
+    #[test]
+    fn plain_chat_has_no_project_tools_or_prior_context_and_read_mode_obeys_its_scope() {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let read = json!({ "type":"tool_use", "name":"scene_read", "id":"read", "input":{} });
+        let answers = VecDeque::from([
+            json!({"stop_reason":"tool_use","content":[read.clone()]}),
+            json!({"stop_reason":"end_turn","content":[{"type":"text","text":"One object"}]}),
+            json!({"stop_reason":"tool_use","content":[read.clone(),{"type":"tool_use","id":"write","name":"scene_apply","input":{}}]}),
+            json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Привет!"}]}),
+            json!({"stop_reason":"tool_use","content":[read]}),
+        ]);
+        let mut session = Session::new(Box::new(Script { answers, sent: Arc::clone(&sent) }));
+        let (ui, events) = mpsc::channel();
+        let receiver = std::thread::spawn(move || {
+            let mut observed = Vec::new();
+            for event in events {
+                match event {
+                    Event::Editor { name, reply, .. } => {
+                        observed.push(name);
+                        let _ = reply.send(ToolOutput::ok("private-scene-node"));
+                    }
+                    Event::Error(e) => observed.push(e),
+                    Event::Text(text) => observed.push(text),
+                    _ => {}
+                }
+            }
+            observed
+        });
+        let stop = AtomicBool::new(false);
+        let mut config = setup();
+        config.root = PathBuf::from("private-game-folder");
+        let prompt = |scope| system_prompt(std::path::Path::new("private-game-folder"), crate::i18n::Lang::Ru, scope);
+        config.scope = Scope::Read;
+        config.system = prompt(config.scope);
+        session.turn("Что в сцене?", &config, &ui, &stop);
+        session.turn("Just read, never edit", &config, &ui, &stop);
+        config.scope = Scope::Chat;
+        config.system = prompt(config.scope);
+        session.turn("привет", &config, &ui, &stop);
+        session.turn("hello", &config, &ui, &stop);
+        drop(ui);
+        let observed = receiver.join().unwrap();
+        let denied = crate::i18n::t("ai.scope_blocked");
+        assert_eq!(observed, ["scene_read", "One object", denied, "Привет!", denied]);
+        let calls = sent.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        let read = calls[0]["tools"].as_array().unwrap();
+        assert_eq!(read.len(), 4);
+        assert!(read.iter().all(|tool| Scope::Read.allows(tool["name"].as_str().unwrap())));
+        assert!(calls[1].to_string().contains("private-scene-node"));
+        for body in &calls[3..] {
+            assert!(body.get("tools").is_none());
+            assert!(super::openai::request(body, "mock").get("tools").is_none());
+            assert!(!body.to_string().contains("private-"));
+        }
+        assert_eq!(calls[3]["messages"], json!([{"role":"user","content":"привет"}]));
+        assert!(session.mcp.is_none() && !session.mcp_failed, "neither scope should start the engine host");
     }
 
     #[test]
@@ -448,6 +589,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         session.turn("edit", &setup(), &tx, &flag);
         assert!(session.messages.is_empty());
+        assert!(matches!(rx.try_recv(), Ok(Event::Progress { attempt: 1, delta }) if delta.is_empty()));
         assert!(rx.try_recv().is_err());
     }
 
@@ -468,6 +610,7 @@ mod tests {
         let agent = Agent::start(Box::new(Observe(calls)));
         assert!(agent.send("inspect".into(), setup()));
         sent.recv_timeout(timeout).unwrap();
+        assert!(matches!(agent.events.recv_timeout(timeout), Ok(Event::Progress { attempt: 1, delta }) if delta.is_empty()));
         assert!(matches!(agent.events.recv_timeout(timeout), Ok(Event::ToolStarted { .. })));
         let Event::Editor { reply, .. } = agent.events.recv_timeout(timeout).unwrap() else { panic!("expected editor tool") };
         drop(agent);
@@ -557,6 +700,7 @@ mod tests {
         let mut session = Session::new(Box::new(Script { answers: VecDeque::new(), sent }));
         let (ui, events) = mpsc::channel();
         session.turn("hi", &setup(), &ui, &AtomicBool::new(false));
+        assert!(matches!(events.try_recv(), Ok(Event::Progress { attempt: 1, delta }) if delta.is_empty()));
         assert!(matches!(events.try_recv(), Ok(Event::Error(_))));
         assert!(session.messages.is_empty(), "the failed user message is not kept twice on a retry");
     }

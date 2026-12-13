@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use super::claude::Transport;
 
+mod stream;
+
 /// A ready-made endpoint: name shown in the panel, base URL, model.
 pub struct Preset {
     pub name: &'static str,
@@ -153,7 +155,7 @@ pub fn request(body: &Value, model: &str) -> Value {
 
 /// A chat completions answer in the Messages shape: `stop_reason` and `text` / `tool_use` blocks.
 pub fn response(answer: &Value) -> Result<Value, String> {
-    let choice = answer.pointer("/choices/0").ok_or_else(|| format!("no choices in the answer: {}", short(&answer.to_string())))?;
+    let choice = answer.pointer("/choices/0").ok_or_else(|| crate::i18n::t("ai.no_answer").to_owned())?;
     let message = choice.get("message").cloned().unwrap_or(Value::Null);
     let mut content = Vec::new();
     if let Some(text) = message.get("content").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
@@ -180,29 +182,30 @@ pub fn response(answer: &Value) -> Result<Value, String> {
     Ok(json!({ "stop_reason": stop, "content": content }))
 }
 
-fn short(s: &str) -> String {
-    s.chars().take(300).collect()
-}
-
-/// Whether a failure is worth another try: the provider is busy or briefly down.
+/// Only retry an explicit rejection before generation. A gateway timeout,
+/// dropped connection or interrupted response may already have incurred a charge.
 pub fn retryable(status: u16, text: &str) -> bool {
+    if matches!(status, 429 | 503 | 529) {
+        return true;
+    }
+    if status != 200 {
+        return false;
+    }
     let lower = text.to_lowercase();
-    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
-        || lower.contains("no available workers")
-        || lower.contains("temporarily unavailable")
-        || lower.contains("overloaded")
+    lower.contains("no available workers") || lower.contains("temporarily unavailable") || lower.contains("overloaded")
 }
 
-/// One HTTP attempt: `(status, body)`, or a transport error (`None` status: no answer at all).
-pub type Attempt = Result<(u16, String), String>;
+/// Only failures before streaming starts may be retried automatically. A
+/// partial stream must not replay text or run a half-received editor request.
+enum Reply {
+    Buffered(u16, String),
+    Stream(Result<Value, String>),
+}
+
+type Attempt = Result<Reply, String>;
 
 /// Runs `send` until it succeeds or the tries are used up, pausing `pause(n)` before try n+1.
-pub fn with_retries(
-    tries: usize,
-    stop: &AtomicBool,
-    mut send: impl FnMut() -> Attempt,
-    mut pause: impl FnMut(usize),
-) -> Result<Value, String> {
+fn with_retries(tries: usize, stop: &AtomicBool, mut send: impl FnMut() -> Attempt, mut pause: impl FnMut(usize)) -> Result<Value, String> {
     let mut last = String::new();
     for attempt in 0..tries {
         if attempt > 0 {
@@ -213,12 +216,13 @@ pub fn with_retries(
             return Err(crate::i18n::t("ai.stopped").into());
         }
         match send() {
-            Ok((status, text)) if status < 400 => {
-                let json: Value = serde_json::from_str(&text).map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
+            Ok(Reply::Stream(answer)) => return answer,
+            Ok(Reply::Buffered(status, text)) if (200..300).contains(&status) => {
+                let json: Value = serde_json::from_str(&text).map_err(|_| format!("HTTP {status}: {}", crate::i18n::t("ai.no_answer")))?;
                 // Some routers answer 200 with an error object.
-                if let Some(err) = json.get("error") {
+                if let Some(err) = json.get("error").filter(|err| !err.is_null()) {
                     let message = err.get("message").and_then(Value::as_str).map_or_else(|| err.to_string(), str::to_string);
-                    if retryable(0, &message) {
+                    if retryable(status, &message) {
                         last = message;
                         continue;
                     }
@@ -226,18 +230,17 @@ pub fn with_retries(
                 }
                 return response(&json);
             }
-            Ok((status, text)) => {
+            Ok(Reply::Buffered(status, text)) => {
                 let message = serde_json::from_str::<Value>(&text)
                     .ok()
                     .and_then(|j| j.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
-                    .unwrap_or_else(|| short(&text));
+                    .unwrap_or_else(|| crate::i18n::t("ai.failed").to_owned());
                 last = format!("HTTP {status}: {message}");
                 if !retryable(status, &text) {
                     return Err(last);
                 }
             }
-            // A dropped connection or a timeout: try again.
-            Err(e) => last = e,
+            Err(e) => return Err(e),
         }
     }
     Err(format!("{} ({last})", crate::i18n::tf("ai.busy", &[("tries", &tries)])))
@@ -251,6 +254,18 @@ pub struct OpenAiHttp {
 }
 
 impl OpenAiHttp {
+    /// An isolated loopback fixture; production traffic remains HTTPS-only.
+    #[cfg(test)]
+    pub(crate) fn loopback(port: u16) -> Self {
+        let config =
+            ureq::config::Config::builder().proxy(None).timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build();
+        Self {
+            base: format!("http://127.0.0.1:{port}"),
+            model: "fixture".into(),
+            key: "fixture".into(),
+            agent: ureq::Agent::new_with_config(config),
+        }
+    }
     #[allow(deprecated)] // ring's TLS provider: no CMake toolchain needed, as in the engine.
     pub fn new(base: String, model: String, key: String) -> Self {
         let tls =
@@ -258,6 +273,7 @@ impl OpenAiHttp {
         let config = ureq::config::Config::builder()
             .tls_config(tls)
             .https_only(true)
+            .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(300)))
             .http_status_as_error(false)
             .build();
@@ -267,29 +283,55 @@ impl OpenAiHttp {
 
 impl Transport for OpenAiHttp {
     fn send(&mut self, body: &Value, stop: &AtomicBool) -> Result<Value, String> {
-        let payload = request(body, &self.model).to_string();
+        self.send_with_progress(body, stop, &mut |_, _| {})
+    }
+
+    fn send_with_progress(&mut self, body: &Value, stop: &AtomicBool, progress: &mut dyn FnMut(usize, &str)) -> Result<Value, String> {
+        let mut payload = request(body, &self.model);
+        payload["stream"] = json!(true);
+        let payload = payload.to_string();
         let url = format!("{}/chat/completions", self.base);
+        let mut attempt = 0;
         let send = || -> Attempt {
+            attempt += 1;
+            progress(attempt, "");
             let response = self
                 .agent
                 .post(&url)
                 .header("content-type", "application/json")
+                .header("accept", "text/event-stream, application/json")
                 .header("authorization", &format!("Bearer {}", self.key))
                 .send(payload.as_str())
                 // The error text of ureq never includes request headers, so the key stays out of the chat.
                 .map_err(|e| format!("HTTPS: {e}"))?;
             let status = response.status().as_u16();
-            let text = response.into_body().with_config().limit(64 << 20).read_to_string().map_err(|e| e.to_string())?;
-            Ok((status, text))
+            let events = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+            let mut body = response.into_body();
+            let body = body.with_config().limit(if events { 16 << 20 } else { 4 << 20 });
+            if (200..300).contains(&status) && events {
+                return Ok(Reply::Stream(stream::read(body.reader(), stop, |text| progress(attempt, text))));
+            }
+            // Some compatible endpoints ignore stream:true and return one JSON object.
+            let text = body.read_to_string().map_err(|e| e.to_string())?;
+            Ok(Reply::Buffered(status, text))
         };
         with_retries(3, stop, send, |n| {
-            // Same two/four second backoff, but Stop needn't wait for the full pause.
             for _ in 0..20 * n {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
+        })
+        .map_err(|message| {
+            // Some providers echo an invalid key in their JSON error message.
+            let safe = if self.key.is_empty() { message } else { message.replace(&self.key, "•••") };
+            safe.chars().take(300).collect()
         })
     }
 }
@@ -356,7 +398,9 @@ mod tests {
     #[test]
     fn a_busy_provider_is_retried_then_reported() {
         let ok = r#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#;
-        let mut answers = vec![Ok((503, "Service temporarily unavailable".to_string())), Ok((200, ok.to_string()))].into_iter();
+        let mut answers =
+            vec![Ok(Reply::Buffered(503, "Service temporarily unavailable".to_string())), Ok(Reply::Buffered(200, ok.to_string()))]
+                .into_iter();
         let mut pauses = Vec::new();
         let stop = AtomicBool::new(false);
         let r = with_retries(3, &stop, || answers.next().unwrap(), |n| pauses.push(n)).unwrap();
@@ -370,7 +414,7 @@ mod tests {
             &stop,
             || {
                 tries += 1;
-                Ok((200, busy.to_string()))
+                Ok(Reply::Buffered(200, busy.to_string()))
             },
             |_| {},
         )
@@ -384,12 +428,26 @@ mod tests {
             &stop,
             || {
                 tries += 1;
-                Ok((401, r#"{"error":{"message":"bad key"}}"#.to_string()))
+                Ok(Reply::Buffered(401, r#"{"error":{"message":"bad key"}}"#.to_string()))
             },
             |_| {},
         )
         .unwrap_err();
         assert_eq!((tries, err.as_str()), (1, "HTTP 401: bad key"), "a wrong key is not retried");
+    }
+
+    #[test]
+    fn an_ambiguous_post_or_partial_stream_is_not_replayed() {
+        for failure in [
+            Err("socket closed".to_string()),
+            Ok(Reply::Buffered(504, "temporarily unavailable".into())),
+            Ok(Reply::Stream(Err("truncated".into()))),
+        ] {
+            let mut once = Some(failure);
+            let result = with_retries(3, &AtomicBool::new(false), || once.take().unwrap(), |_| panic!("unexpected retry"));
+            assert!(result.is_err());
+            assert!(once.is_none());
+        }
     }
 
     #[test]
@@ -401,7 +459,7 @@ mod tests {
             &stop,
             || {
                 calls += 1;
-                Ok((503, "busy".into()))
+                Ok(Reply::Buffered(503, "busy".into()))
             },
             |_| stop.store(true, Ordering::Relaxed),
         );

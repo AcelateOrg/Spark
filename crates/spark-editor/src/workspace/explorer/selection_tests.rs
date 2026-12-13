@@ -48,8 +48,8 @@ impl Browser {
     }
 
     fn pos(&self, index: usize) -> Pos2 {
-        let name = format!("file-{index:02}.luau");
-        self.shapes.iter().find(|(s, _)| s == &name).unwrap_or_else(|| panic!("missing visible {name}: {:?}", self.shapes)).1
+        let name = &self.files.nodes[index].name;
+        self.shapes.iter().find(|(s, _)| s == name).unwrap_or_else(|| panic!("missing visible {name}: {:?}", self.shapes)).1
     }
 
     fn click(&mut self, index: usize, modifiers: Modifiers, button: PointerButton) {
@@ -140,6 +140,8 @@ fn select_all_uses_filtered_virtual_rows_and_does_not_consume_text_shortcuts() {
     let _ = b.frame(vec![]);
     b.key(Key::A, Modifiers::COMMAND);
     assert_eq!(b.files.selection.len(), 2);
+    b.key(Key::Delete, Modifiers::NONE);
+    assert!(b.files.filter.is_empty());
     assert!(b.actions.is_empty());
 }
 
@@ -162,4 +164,51 @@ fn marquee_starts_on_blank_canvas_but_a_card_drag_keeps_its_asset_payload() {
     let payload = egui::DragAndDrop::take_payload::<crate::scene::AssetDrag>(&b.ctx).expect("asset drag");
     assert_eq!(payload.0, b.files.nodes[0].path);
     assert!(b.actions.is_empty());
+}
+
+#[test]
+fn decoded_image_cards_copy_the_ten_paths_targeted_by_the_visible_group_menu() {
+    use crate::preview::fixtures;
+    use std::time::{Duration, Instant};
+    let root = fixtures::temp_dir("image-selection");
+    let mut b = Browser::new(0);
+    b.files = Explorer::new(&root, "Demo");
+    b.files.needs_scan = false;
+    b.files.sidebar = false;
+    b.files.nodes = (0..12)
+        .map(|i| {
+            let name = format!("img-{i:02}.png");
+            let path = fixtures::png(&root, &name, 8 + i, 12);
+            Node { name, path, dir: false, dimmed: false, children: Vec::new() }
+        })
+        .collect();
+    b.files.search = Search::build(&root, &b.files.nodes);
+    let start = Instant::now();
+    loop {
+        let _ = b.frame(vec![]);
+        if b.files.nodes.iter().all(|n| b.files.thumbnails.get(&n.path).is_some()) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "not all previews loaded: {:?}", b.shapes);
+        std::thread::yield_now();
+    }
+    b.click(0, Modifiers::NONE, PointerButton::Primary);
+    b.click(11, Modifiers::SHIFT, PointerButton::Primary);
+    assert_eq!(b.files.selection.len(), 12);
+    for i in [3, 5] {
+        b.click(i, Modifiers::COMMAND, PointerButton::Primary);
+    }
+    b.click(2, Modifiers::NONE, PointerButton::Secondary);
+    assert_eq!(b.files.selection.len(), 10);
+    let count = super::tf("asset_cards.selected", &[("n", &10)]);
+    assert!(b.shapes.iter().any(|(s, _)| s == &count));
+    let pos = b.shapes.iter().find(|(s, _)| s == t("explorer.copy_path")).expect("menu copy").1;
+    let press = |pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+    let _ = b.frame(vec![Event::PointerMoved(pos), press(true)]);
+    let out = b.frame(vec![press(false)]);
+    let expected = (0..12).filter(|i| ![3, 5].contains(i)).map(|i| format!("img-{i:02}.png")).collect::<Vec<_>>().join("\n");
+    assert!(out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &expected)));
+    assert!(b.actions.is_empty());
+    drop(b);
+    let _ = std::fs::remove_dir_all(&root);
 }

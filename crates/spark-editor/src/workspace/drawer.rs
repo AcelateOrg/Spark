@@ -11,6 +11,11 @@ pub(super) struct Geometry {
     size: Vec2,
     compact: bool,
     preferences: WorkspaceLayout,
+    // Chat width is temporary: don't persist it as the Inspector preference.
+    assistant_width: u16,
+    assistant_side: bool,
+    assistant_auto: Option<bool>,
+    assistant_return: Option<Tab>,
 }
 
 pub(super) fn is_panel(tab: &Tab) -> bool {
@@ -124,6 +129,65 @@ impl Workspace {
         }
     }
 
+    /// Only the two stock hosts are interchangeable. A detached tab or an
+    /// explicitly redocked assistant stays where the user placed it.
+    pub(super) fn assistant_document(&self) -> Option<bool> {
+        let current = self.dock.find_tab(&Tab::Assistant)?.node_path();
+        let center = self.dock.find_tab(&Tab::SceneView)?.node_path();
+        let side = self.dock.find_tab(&Tab::Inspector)?.node_path();
+        (center != side && (current == side || current == center)).then_some(current == center)
+    }
+
+    pub(super) fn assistant_mounted(&mut self) {
+        self.geometry.assistant_auto = self.assistant_document().filter(|_| self.layout_fit.is_none());
+    }
+
+    pub(super) fn toggle_assistant_host(&mut self) {
+        if let Some(document) = self.assistant_document() {
+            self.geometry.assistant_auto = None;
+            self.move_assistant(!document);
+        }
+    }
+
+    /// Move the one existing tab, not a second chat instance. Neither host
+    /// can disappear: one retains the Scene tab, the other the Inspector.
+    fn move_assistant(&mut self, document: bool) {
+        let target = if document { Tab::SceneView } else { Tab::Inspector };
+        let Some(to) = self.dock.find_tab(&target).map(|p| p.node_path()) else { return };
+        let Some(from) = self.dock.find_tab(&Tab::Assistant) else { return };
+        if from.node_path() == to {
+            return;
+        }
+        let was_focused = self.dock.focused_leaf() == Some(from.node_path());
+        if document {
+            self.geometry.assistant_return = self.dock.leaf(to).ok().and_then(|leaf| leaf.tabs.get(leaf.active.0)).cloned();
+        } else if let Some(previous) = self.geometry.assistant_return.take()
+            && let Some(back) = self.dock.find_tab(&previous)
+            && back.node_path() == from.node_path()
+        {
+            let _ = self.dock.set_active_tab(back);
+        }
+        let Some(tab) = self.dock.remove_tab(from) else { return };
+        self.dock.leaf_mut(to).expect("host tab remains").append_tab(tab);
+        if was_focused {
+            self.dock.set_focused_node_and_surface(to);
+        }
+    }
+
+    /// Only follow compact/wide transitions while our automatic placement
+    /// still matches. Never activate a background conversation on resize.
+    fn fit_assistant(&mut self, compact: bool) -> bool {
+        if let Some(previous) = self.geometry.assistant_auto {
+            if self.assistant_document() != Some(previous) {
+                self.geometry.assistant_auto = None;
+            } else if previous != compact && tab_visible(&self.dock, &Tab::Assistant) {
+                self.move_assistant(compact);
+                self.geometry.assistant_auto = Some(compact);
+            }
+        }
+        self.assistant_document() == Some(false) && tab_visible(&self.dock, &Tab::Assistant)
+    }
+
     /// The pre-draw snapshot lets us persist only user changes, not temporary constraints imposed by a smaller window.
     pub(super) fn fit_dock(&mut self, size: Vec2) -> Option<[f32; 3]> {
         // A named profile owns its topology and resize policy, even if its
@@ -132,14 +196,23 @@ impl Workspace {
             return None;
         }
         let before = self.standard_splits()?;
-        if self.geometry.size == size {
+        let compact = size.x < NARROW;
+        let assistant_side = self.fit_assistant(compact);
+        if self.geometry.size == size && self.geometry.assistant_side == assistant_side {
             return Some(before);
         }
-        let compact = size.x < NARROW;
+        self.geometry.assistant_side = assistant_side;
         if compact != self.geometry.compact {
             self.arrange_hierarchy(compact);
         }
-        let after = dimensions(size, self.geometry.preferences, compact);
+        let mut preferences = self.geometry.preferences;
+        if assistant_side {
+            preferences.sidebar_width = match self.geometry.assistant_width {
+                0 => (size.x * 0.30).clamp(412., 480.) as u16,
+                width => width,
+            };
+        }
+        let after = dimensions(size, preferences, compact);
         let center = if compact { WORK } else { CENTER };
         if let Node::Vertical(s) = &mut self.dock[center] {
             s.fraction = after[0];
@@ -184,7 +257,12 @@ impl Workspace {
             prefs.drawer_height = ((1.0 - after[0]) * size.y).round() as u16;
         }
         if before[1] != after[1] {
-            prefs.sidebar_width = ((1.0 - after[1]) * size.x).round() as u16;
+            let width = ((1.0 - after[1]) * size.x).round() as u16;
+            if self.geometry.assistant_side {
+                self.geometry.assistant_width = width;
+            } else {
+                prefs.sidebar_width = width;
+            }
         }
         if before[2] != after[2] && !self.geometry.compact {
             prefs.hierarchy_width = (after[2] * after[1] * size.x).round() as u16;

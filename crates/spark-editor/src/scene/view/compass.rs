@@ -113,10 +113,12 @@ impl SceneView {
         for (i, &end) in points.iter().enumerate() {
             let color = AXIS_COLORS[i / 2];
             let hot = hot == Some(i);
-            let back = if i % 2 == 0 { color.gamma_multiply(0.73) } else { Color32::from_gray(32) };
+            // The positive direction is filled, the negative one hollow:
+            // direction stays legible when the scene is desaturated.
+            let (back, ink) = if i % 2 == 0 { (color, crate::theme::AXIS_INK) } else { (crate::theme::AXIS_INK, Color32::WHITE) };
             paint.circle_filled(end, 11.5, back);
             paint.circle_stroke(end, 11.5, Stroke::new(if hot { 2. } else { 1.5 }, if hot { Color32::WHITE } else { color }));
-            paint.text(end, Align2::CENTER_CENTER, NAMES[i], FontId::proportional(12.), Color32::WHITE);
+            paint.text(end, Align2::CENTER_CENTER, NAMES[i], FontId::proportional(12.), ink);
         }
         paint.circle_filled(center, TARGET, Color32::from_gray(if middle { 96 } else { 28 }));
         let label = if camera.ortho.is_some() { "O" } else { "P" };
@@ -172,9 +174,9 @@ mod tests {
         let original = doc.world.scene.camera;
         let radius = view.cam.distance;
         let pixels = Vec2::new(900., 540.);
-        for axis in 0..6 {
+        for (axis, direction) in DIRECTIONS.into_iter().enumerate() {
             for _ in 0..2 {
-                let requested = -DIRECTIONS[axis];
+                let requested = -direction;
                 let expected = if view.cam.forward().dot(requested) > 0.99999 { -requested } else { requested };
                 view.cam.align(axis);
                 assert!(view.cam.forward().dot(expected) > 0.99999);

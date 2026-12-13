@@ -50,6 +50,9 @@ pub const WARN: Color32 = Color32::from_rgb(0xe9, 0xb9, 0x49);
 pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x64, 0x64);
 pub const ASSISTANT: Color32 = Color32::from_rgb(0xae, 0x98, 0xf5);
 pub const INFO: Color32 = Color32::from_rgb(0x58, 0xa6, 0xff);
+/// Opaque ink against every axis badge, including green and gray. White on
+/// green only reaches ~2:1, so hue cannot be the only indication of the axis.
+pub const AXIS_INK: Color32 = Color32::from_rgb(0x0b, 0x0d, 0x10);
 /// X / Y / Z / W: muted engineering axis colors matching the gizmo.
 pub const AXES: [Color32; 4] = [
     Color32::from_rgb(0xe0, 0x52, 0x52),

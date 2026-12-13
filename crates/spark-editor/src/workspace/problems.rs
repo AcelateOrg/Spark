@@ -1,4 +1,4 @@
-//! Errors of the game: from `spark check` (whole project, headless) and from the running game.
+//! Active diagnostics by invocation: script checks, player builds and the running game.
 
 use std::path::PathBuf;
 
@@ -6,12 +6,13 @@ use eframe::egui::{self, RichText};
 
 use super::Action;
 use crate::i18n::{t, tf};
-use crate::process::{CheckReport, find_location};
+use crate::process::{CheckReport, JobKind, Level, LogLine, Stream, find_location};
 use crate::theme::{self, icon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Check,
+    Build,
     Runtime,
 }
 
@@ -23,10 +24,85 @@ pub struct Problem {
     pub message: String,
     code: Option<String>,
     hint: Option<String>,
+    run: Option<Run>,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct Run {
+    id: u64,
+    start: f64,
+    records: usize,
+}
+
+impl Run {
+    fn observe(&mut self, line: &mut LogLine) {
+        line.run = Some(self.id);
+        if line.level >= Level::Warn {
+            self.records += 1;
+        }
+    }
+}
+
+/// Keep active diagnostics independent of the scrolling/clearable console.
+/// A build streams its summary, then indented file:line errors, then the
+/// editor's exit line. The latter two summaries are not additional problems.
+#[derive(Default)]
+struct Build {
+    run: Run,
+    summary: Option<String>,
+    details: Vec<Problem>,
+}
+
+fn diagnostic_code(text: &str) -> Option<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .find(|token| token.strip_prefix("SPK-").is_some_and(|n| n.len() == 4 && n.bytes().all(|c| c.is_ascii_digit())))
+        .map(str::to_owned)
+}
+
+impl Build {
+    fn observe(&mut self, line: &mut LogLine) {
+        self.run.observe(line);
+        let text = line.text.trim();
+        if line.level < Level::Warn || text.is_empty() || text.starts_with("spark build: warning:") {
+            return;
+        }
+        if line.stream == Stream::Editor {
+            self.summary.get_or_insert_with(|| text.to_owned());
+            return;
+        }
+        // A specific compiler error or validation item outranks the
+        // wrapper ("spark check found errors") and the generic exit code.
+        if line.location.is_some() || (text != line.text && diagnostic_code(text).is_some()) {
+            if self.details.len() < 64 && !self.details.iter().any(|d| d.message == text) {
+                self.details.push(Problem::build(text.to_owned()));
+            }
+        } else if line.level == Level::Error || self.summary.is_none() {
+            self.summary = Some(text.to_owned());
+        }
+    }
+}
+
+impl Problem {
+    fn build(message: String) -> Self {
+        let location = find_location(&message);
+        Self {
+            source: Source::Build,
+            file: location.as_ref().map(|l| l.file.clone()),
+            line: location.map(|l| l.line),
+            code: diagnostic_code(&message),
+            hint: None,
+            message,
+            run: None,
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Problems {
+    next_run: u64,
+    check_run: Option<Run>,
+    building: Option<Build>,
+    last_build: Option<(bool, Run)>,
     items: Vec<Problem>,
     /// A `spark check` is running.
     pub checking: bool,
@@ -36,6 +112,60 @@ pub struct Problems {
 }
 
 impl Problems {
+    /// The script check and package build may finish in either order. A
+    /// result replaces only that source and only after its own job exits.
+    pub(super) fn begin(&mut self, line: &mut LogLine) {
+        self.next_run += 1;
+        let run = Run { id: self.next_run, start: line.time, records: 0 };
+        line.run = Some(run.id);
+        match line.job {
+            JobKind::Check => {
+                self.checking = true;
+                self.check_run = Some(run);
+            }
+            JobKind::Build => self.building = Some(Build { run, ..Default::default() }),
+            _ => unreachable!("only checks and builds register a diagnostic run"),
+        }
+    }
+
+    pub(super) fn observe(&mut self, lines: &mut [LogLine]) {
+        for line in lines {
+            match line.job {
+                JobKind::Check => {
+                    if let Some(run) = &mut self.check_run {
+                        run.observe(line);
+                    }
+                }
+                JobKind::Build => {
+                    if let Some(build) = &mut self.building {
+                        build.observe(line);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn finish_build(&mut self, ok: bool) {
+        let Some(mut build) = self.building.take() else { return };
+        self.items.retain(|p| p.source != Source::Build);
+        self.last_build = Some((ok, build.run));
+        if !ok {
+            if build.details.is_empty() {
+                let text = build.summary.unwrap_or_else(|| t("problems.failed").to_owned());
+                build.details.push(Problem::build(text));
+            }
+            for mut item in build.details {
+                item.run = Some(build.run);
+                self.items.push(item);
+            }
+        }
+    }
+
+    pub(super) fn build_failed(&self) -> bool {
+        matches!(self.last_build, Some((false, _)))
+    }
+
     pub(super) fn items(&self) -> &[Problem] {
         &self.items
     }
@@ -46,15 +176,17 @@ impl Problems {
 
     pub fn set_check(&mut self, report: Option<&CheckReport>) {
         self.checking = false;
+        let run = self.check_run.take();
         self.unavailable = report.is_none_or(|r| !r.ok && r.errors.is_empty());
         self.items.retain(|p| p.source != Source::Check);
         match report {
             Some(r) => {
                 self.last_check = Some((r.ok, r.frames, r.objects));
-                for e in &r.errors {
+                for e in r.diagnostics() {
                     let file = (!e.file.is_empty()).then(|| e.file.clone());
                     self.items.push(Problem {
                         source: Source::Check,
+                        run,
                         file,
                         line: e.line,
                         message: e.message.clone(),
@@ -76,6 +208,7 @@ impl Problems {
                 0,
                 Problem {
                     source: Source::Runtime,
+                    run: None,
                     file: loc.as_ref().map(|l| l.file.clone()),
                     line: loc.map(|l| l.line),
                     message: msg.to_string(),
@@ -111,10 +244,17 @@ impl Problems {
                 };
                 ui.label(RichText::new(format!("{}: {text}", t("problems.last_check"))).color(color));
             }
+            if self.building.is_some() {
+                ui.spinner();
+                ui.label(t("game.building"));
+            } else if let Some((ok, run)) = self.last_build {
+                let (color, state) = if ok { (theme::OK, t("problems.passed")) } else { (theme::ERROR, t("problems.failed")) };
+                ui.colored_label(color, format!("{} #{}: {state}", t("game.build"), run.id));
+            }
         });
         ui.separator();
         if self.items.is_empty() {
-            if !self.checking && !self.unavailable {
+            if !self.checking && !self.unavailable && self.building.is_none() {
                 ui.add_space(6.0);
                 let label = if self.last_check.is_none() {
                     t("problems.not_checked")
@@ -140,9 +280,20 @@ impl Problems {
                     ui.label(RichText::new(icon::ERROR).color(theme::ERROR));
                     let tag = match p.source {
                         Source::Check => t("problems.source_check"),
+                        Source::Build => t("game.build"),
                         Source::Runtime => t("problems.source_runtime"),
                     };
                     ui.label(RichText::new(tag).small().color(theme::TEXT_DIM));
+                    if let Some(run) = p.run {
+                        let stamp = tf("problems.run_stamp", &[("run", &run.id), ("time", &format!("{:.2}", run.start))]);
+                        let records = tf("console.records", &[("count", &run.records)]);
+                        if ui.small_button(format!("{stamp} · {records}")).on_hover_text(t("problems.open_run")).clicked() {
+                            actions.push(Action::ShowRun(run.id));
+                        }
+                    }
+                    if theme::icon_button(ui, icon::COPY, false, t("problems.copy")).clicked() {
+                        ui.ctx().copy_text(p.message.clone());
+                    }
                     if let Some(code) = &p.code {
                         ui.label(RichText::new(code).monospace().color(theme::ERROR));
                     }

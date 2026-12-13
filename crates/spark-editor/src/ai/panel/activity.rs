@@ -111,6 +111,33 @@ fn steps(ui: &mut egui::Ui, group: &[Item], route: &mut impl FnMut(Route)) {
             ui.push_id(index, |ui| step(ui, item));
         }
     });
+    let mut reads = Vec::new();
+    for item in group {
+        if let Item::Tool { name, summary, state: ToolState::Ok, .. } = item
+            && matches!(name.as_str(), "editor_state" | "scene_read" | "read_file" | "list_files")
+            && !summary.is_empty()
+            && !reads.contains(&summary.as_str())
+        {
+            reads.push(summary.as_str());
+        }
+    }
+    if !reads.is_empty() {
+        // No hover is required to see which sources were actually read.
+        // Bound very long logs without hiding the names inside technical JSON.
+        let receipt = |ui: &mut egui::Ui, sources: &[&str]| {
+            for source in sources {
+                ui.add(egui::Label::new(RichText::new(*source).small().color(theme::TEXT_DIM)).wrap().selectable(true));
+            }
+        };
+        let shown = reads.len().min(4);
+        ui.small(t("ai.read_receipt"));
+        receipt(ui, &reads[..shown]);
+        if reads.len() > shown {
+            egui::CollapsingHeader::new(format!("+{}", reads.len() - shown)).id_salt("more-reads").show(ui, |ui| {
+                receipt(ui, &reads[shown..]);
+            });
+        }
+    }
     let mut last_error = None;
     for item in group {
         if let Item::Tool { name, state, detail, summary, image, .. } = item {
@@ -118,7 +145,7 @@ fn steps(ui: &mut egui::Ui, group: &[Item], route: &mut impl FnMut(Route)) {
                 ToolState::Ok if name == "write_file" && !raw(detail) => {
                     let receipt = RichText::new(format!("{}  {detail}", icon::CHECK_MARK)).color(theme::OK);
                     if ui.add(egui::Button::new(receipt).frame(false).wrap()).on_hover_text(t("ai.open_saved")).clicked() {
-                        route(Route::File(summary.clone()));
+                        route(Route::File { path: summary.clone(), line: 1 });
                     }
                 }
                 ToolState::Ok if name == "scene_apply" && !raw(detail) => {
@@ -165,7 +192,7 @@ pub(super) fn transcript(ui: &mut egui::Ui, items: &[Item], route: &mut impl FnM
                 if raw(text) && serde_json::from_str::<Value>(text).is_ok() {
                     ui.collapsing(t("ai.details"), |ui| machine_text(ui, text));
                 } else {
-                    ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).wrap());
+                    super::answer::render(ui, text, route);
                 }
             }
             Item::Error(text) => error_ui(ui, text),

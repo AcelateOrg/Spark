@@ -251,7 +251,9 @@ terrain chunks: save the source scene and game progress separately.
 The Transform menu copies or resets the complete local transform. Pasting over multiple objects
 makes one undo step. The scale lock preserves proportions when the initial axes are nonzero and
 not mixed. Double-click an axis badge to reset just that axis. These are local values, not the
-world-space result of a parent transform.
+world-space result of a parent transform. A dash means the selected objects have different values.
+Type a number and press Enter or leave the field to set only that axis on the entire selection.
+Escape discards the in-progress text. Dragging still previews the change as you move.
 
 The main dock holds the scene, game and documents. The right dock stacks Hierarchy and Inspector.
 Project, console, problems, debugger, profiler and live scene share the bottom dock.
@@ -261,13 +263,15 @@ matching authored node. This selects the node without copying runtime transforms
 Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
 
 - **Ctrl+K**: the command palette. Every command, every file of the project and every object of the open scene in one
-  fuzzy search (`pl` finds "Point light").
+  fuzzy search (`pl` finds "Point light"). Duplicate and Delete name the selected scene objects and
+  document. Switching to a script hides those commands. A stale selection cannot be applied to a new target.
 - **Ctrl+Shift+A**: insert an object: shapes, lights, cameras and the `.prefab` files of the project, placed where the
   scene view looks.
 
 - **Ctrl+L**: the **Assistant**. Start from the selected object, a line of code or a problem. The
   reference appears in an editable draft; you decide whether to send it. Tool details are collapsed
-  under each step. Review the proposed scene operations or file diff before applying or rejecting
+  under each step. A separate list shows which files, folders and scenes the assistant actually
+  read, independently of the current selection. Review the proposed scene operations or file diff before applying or rejecting
   them. If the underlying document changed, request a fresh edit. Undo groups uninterrupted scene
   operations within one answer; it does not revert separate file writes. Stop cancels a pending
   proposal, not edits you already accepted. An in-flight network request can still finish, but Stop
@@ -284,8 +288,10 @@ Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
   use the same Messages endpoint and tools without forcing the preset's effort, thinking or fallback options.
   The **OpenAI-compatible** provider runs the same assistant on
   DeepSeek, TokenRouter or any other `/chat/completions` endpoint: base URL and model in the panel (presets included),
-  the key in an environment variable (`SPARK_AI_API_KEY` by default). A busy free model is retried before the chat
-  reports it.
+  the key in an environment variable (`SPARK_AI_API_KEY` by default). Responses stream as text when the
+  endpoint sends server-sent events. A plain JSON reply is shown when complete. Streamed tool calls
+  are held until the whole batch is complete and validated. An interrupted stream is not replayed.
+  A busy free model is retried before the chat reports it.
 
 Open any `.scene` / `.prefab` from the Project panel (a project opens `scenes/main.scene` by itself; new games made
 in the editor start from `spark new --template scene`).

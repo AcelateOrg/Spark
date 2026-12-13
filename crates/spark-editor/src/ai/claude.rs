@@ -67,9 +67,11 @@ pub fn body(r: &Request) -> Value {
         "model": r.model,
         "max_tokens": 16000,
         "system": r.system,
-        "tools": r.tools,
         "messages": r.messages,
     });
+    if !r.tools.is_empty() {
+        body["tools"] = json!(r.tools);
+    }
     // For a manually entered ID we don't know the supported optional parameters.
     // The provider preset supplies effort; other transports use the base message shape.
     if !r.effort.is_empty() && MODELS.contains(&r.model) {
@@ -85,6 +87,14 @@ pub fn body(r: &Request) -> Value {
 /// Sends Messages requests. A trait so the agent loop is tested without a network.
 pub trait Transport: Send {
     fn send(&mut self, body: &Value, stop: &AtomicBool) -> Result<Value, String>;
+
+    /// Optional response previews: one-based attempt number, then only visible
+    /// answer text. An empty delta marks a wait/retry, not a completed message.
+    /// A transport without streaming still reports the start of its request.
+    fn send_with_progress(&mut self, body: &Value, stop: &AtomicBool, progress: &mut dyn FnMut(usize, &str)) -> Result<Value, String> {
+        progress(1, "");
+        self.send(body, stop)
+    }
 }
 
 pub struct Http {

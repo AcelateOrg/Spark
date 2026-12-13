@@ -977,7 +977,10 @@ impl Viewport {
         let camera = self.session.as_ref().map(|s| s.world.scene.camera).or_else(|| document.as_ref().map(|doc| doc.world.scene.camera));
         self.toolbar(ui, camera, actions);
         let area = ui.available_rect_before_wrap();
-        let (rect, size) = self.output.fit(area, ctx.pixels_per_point());
+        // The Play/Pause frame belongs to the editor. Reserve the same two
+        // points in every mode so a state change neither masks pixels nor
+        // changes the canvas size and coordinate transform.
+        let (rect, size) = self.output.fit(area.shrink(2.0), ctx.pixels_per_point());
         ui.painter().rect_filled(area, 0.0, theme::BG);
         let navigable = self.mode == Mode::Play || self.inspecting;
         let response = ui.allocate_rect(rect, if navigable { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
@@ -1290,17 +1293,18 @@ impl Viewport {
     }
 
     fn overlay(&self, ui: &mut egui::Ui, rect: Rect, document: Option<&Path>) {
-        let painter = ui.painter_at(rect);
+        let border = ui.painter_at(rect.expand(2.0));
         // The frame distinguishes Play from ordinary scene selection.
         match self.mode {
             Mode::Play => {
-                painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, theme::OK.gamma_multiply(0.68)), egui::StrokeKind::Inside);
+                border.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, theme::OK.gamma_multiply(0.68)), egui::StrokeKind::Outside);
             }
             Mode::Pause => {
-                painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
+                border.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::WARN), egui::StrokeKind::Outside);
             }
             Mode::Edit => {}
         }
+        let painter = ui.painter_at(rect);
         if let Some(e) = &self.gpu_error {
             let short = if e.chars().count() > 96 { format!("{}...", e.chars().take(93).collect::<String>()) } else { e.clone() };
             let msg = format!("{} {}: {short}", icon::WARN, t("editor_ui.viewport_render_error"));
@@ -1611,6 +1615,9 @@ fn map_button(b: egui::PointerButton) -> Option<SButton> {
 }
 
 #[cfg(test)]
+mod interaction;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1864,6 +1871,15 @@ mod tests {
                 assert!(area.expand(0.01).contains_rect(rect));
                 if let GameFrame::Pixels(x, y) = f {
                     assert_eq!(pixels, (u32::from(x), u32::from(y)));
+                }
+                let max = Vec2::new(pixels.0 as f32, pixels.1 as f32);
+                for (corner, expected) in [
+                    (rect.left_top(), Vec2::ZERO),
+                    (rect.right_top(), Vec2::new(max.x, 0.)),
+                    (rect.left_bottom(), Vec2::new(0., max.y)),
+                    (rect.right_bottom(), max),
+                ] {
+                    assert!(GameFrame::local(rect, pixels, corner).distance(expected) < 0.001);
                 }
                 let middle = GameFrame::local(rect, pixels, area.center());
                 assert!((middle - Vec2::new(pixels.0 as f32, pixels.1 as f32) * 0.5).length() < 0.001);

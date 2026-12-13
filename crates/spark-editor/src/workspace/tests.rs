@@ -45,7 +45,7 @@ fn moved_paths() {
     assert_eq!(moved(Path::new("/g/main.luau"), from, to), PathBuf::from("/g/main.luau"));
 }
 
-fn workspace(name: &str) -> (PathBuf, Workspace, Settings, Toasts) {
+pub(super) fn workspace(name: &str) -> (PathBuf, Workspace, Settings, Toasts) {
     let root = std::env::temp_dir().join(format!("spark-editor-ws-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("scenes")).unwrap();
@@ -1076,14 +1076,42 @@ fn scene_commands_create_duplicate_delete_and_undo_through_actions() {
     assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
     ws.scene.as_mut().unwrap().select(cube.clone());
 
-    ws.handle(Action::SceneDuplicate, &mut settings, &mut toasts);
+    ws.handle(Action::SceneDuplicate(ws.scene_selection().unwrap()), &mut settings, &mut toasts);
     assert_eq!(ws.scene.as_ref().unwrap().node_count(), 3);
-    ws.handle(Action::SceneDelete, &mut settings, &mut toasts);
+    ws.handle(Action::SceneDelete(ws.scene_selection().unwrap()), &mut settings, &mut toasts);
     assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
 
     ws.handle(Action::SaveScene, &mut settings, &mut toasts);
     assert!(!ws.scene.as_ref().unwrap().is_dirty());
     assert!(std::fs::read_to_string(root.join("scenes/main.scene")).unwrap().contains("Cube"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn palette_delete_identifies_its_scene_and_cannot_retarget_code_or_a_new_selection() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("named-delete");
+    let ctx = egui::Context::default();
+    ws.handle(Action::SceneCreate(NewNode::cube()), &mut settings, &mut toasts);
+    let primary = ws.scene.as_ref().unwrap().primary().cloned().unwrap();
+    let palette = |ws: &mut Workspace| {
+        ws.palette.open(palette::Mode::Commands);
+        let entries = ws.palette_entries(&ctx);
+        ws.palette.close();
+        entries
+    };
+    let entries = palette(&mut ws);
+    let delete = entries.iter().find(|e| matches!(e.action, Action::SceneDelete(_))).unwrap();
+    assert!(delete.label.contains("Cube") && delete.label.contains("main.scene"));
+    ws.handle(Action::OpenText(root.join("main.luau")), &mut settings, &mut toasts);
+    assert!(!palette(&mut ws).iter().any(|e| matches!(e.action, Action::SceneDelete(_) | Action::SceneDuplicate(_))));
+    ws.handle(delete.action.clone(), &mut settings, &mut toasts);
+    assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
+    ws.handle(Action::ShowTab(Tab::SceneView), &mut settings, &mut toasts);
+    ws.handle(Action::SceneCreate(NewNode::Empty), &mut settings, &mut toasts);
+    ws.handle(delete.action.clone(), &mut settings, &mut toasts);
+    assert_eq!(ws.scene.as_ref().unwrap().node_count(), 3);
+    assert!(ws.scene.as_ref().unwrap().object(&primary).is_some());
+    drop(ws);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1232,6 +1260,47 @@ fn default_layout_opens_authoring_and_keeps_runtime_tools_on_demand() {
     assert!(tab_visible(&dock, &Tab::Explorer), "Asset Browser is the default active bottom tab");
     assert!(tab_visible(&dock, &Tab::Inspector), "Inspector is uncluttered and visible by default");
     assert!(tab_visible(&dock, &Tab::Hierarchy), "Hierarchy has its own leaf");
+}
+
+#[test]
+fn assistant_dock_follows_scale_and_returns_to_the_exact_script_without_resizing_the_inspector() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("chat-host");
+    let script = root.join("main.luau");
+    ws.open_file(&script, None, &mut toasts);
+    let doc = Tab::Doc(script.clone());
+    ws.docs.get_mut(&script).unwrap().text = "-- мой черновик\n".into();
+    ws.fold_drawer(true);
+    let wide = egui::vec2(1440., 800.);
+    let small = egui::vec2(1366., 690.) / 1.5;
+    let original = ws.fit_dock(wide).unwrap();
+    let prefs = ws.layout_preferences();
+    ws.show_tab(Tab::Assistant);
+    let split = ws.fit_dock(wide).unwrap();
+    let width = (1. - split[1]) * wide.x;
+    assert!((400.0..=481.0).contains(&width));
+    assert_eq!(ws.assistant_document(), Some(false));
+    ws.assistant.attach(crate::ai::panel::script_anchor(&root, &script, 9).unwrap());
+    ws.fit_dock(small).unwrap();
+    assert_eq!(ws.assistant_document(), Some(true));
+    assert!(tab_visible(&ws.dock, &Tab::Assistant) && tab_visible(&ws.dock, &Tab::Inspector));
+    ws.fit_dock(wide).unwrap();
+    assert_eq!(ws.assistant_document(), Some(false));
+    assert!(tab_visible(&ws.dock, &doc));
+    // Expand deliberately, then dock again. Neither operation clones chat state.
+    ws.handle(Action::ToggleAssistantHost, &mut settings, &mut toasts);
+    assert_eq!(ws.fit_dock(wide), Some(original));
+    assert_eq!(ws.assistant_document(), Some(true));
+    ws.handle(Action::ToggleAssistantHost, &mut settings, &mut toasts);
+    assert_eq!(ws.fit_dock(wide), Some(split));
+    assert!(tab_visible(&ws.dock, &doc));
+    assert_eq!(ws.docs.get(&script).unwrap().text, "-- мой черновик\n");
+    assert_eq!(ws.assistant.attachment_paths().collect::<Vec<_>>(), ["main.luau"]);
+    assert_eq!(ws.dock.iter_all_tabs().filter(|(_, t)| **t == Tab::Assistant).count(), 1);
+    ws.show_tab(Tab::Inspector);
+    assert_eq!(ws.fit_dock(wide), Some(original));
+    assert_eq!(ws.layout_preferences(), prefs);
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1642,6 +1711,51 @@ fn approve_assistant_write(
 }
 
 #[test]
+fn assistant_project_read_skips_an_old_nonproject_document_and_scene() {
+    use crate::ai::{Scope, panel};
+    use serde_json::Value;
+    let (root, mut ws, _, _) = workspace("read-scope");
+    ws.assistant.change_scope(Scope::Read);
+    let status = |ws: &mut Workspace| serde_json::from_str::<Value>(&ws.editor_tool("editor_state", &Value::Null).text).unwrap();
+    let local = status(&mut ws);
+    assert_eq!(local["project"], ".");
+    assert_eq!(local["active_file"], "main.luau");
+    assert_eq!(local["scene"]["path"], "scenes/main.scene");
+    assert!(!ws.editor_tool("scene_read", &Value::Null).is_error);
+    ws.active_doc = Some(root.with_file_name("other.luau"));
+    ws.scene.as_mut().unwrap().set_path(&root.with_file_name("other.scene"));
+    assert!(panel::scene_anchor(ws.scene.as_ref().unwrap()).is_none());
+    let redacted = status(&mut ws);
+    assert!(redacted["active_file"].is_null() && redacted["scene"].is_null());
+    assert_eq!(redacted["selection"], serde_json::json!([]));
+    assert!(ws.editor_tool("scene_read", &Value::Null).is_error);
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn assistant_reference_opens_the_requested_line_without_reloading_edits_or_launching_assets() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("answer-link");
+    let script = root.join("рычаг.luau");
+    std::fs::write(&script, "-- one\n-- two\n-- three\n").unwrap();
+    let open = || assistant::open_reference(&root, "рычаг.luau", 3);
+    ws.handle(open(), &mut settings, &mut toasts);
+    assert_eq!(ws.active_doc.as_ref(), Some(&script));
+    assert_eq!(ws.docs.get(&script).unwrap().goto, Some(3));
+    let unsaved = "-- one\n-- two\nreturn true";
+    ws.docs.get_mut(&script).unwrap().text = unsaved.into();
+    ws.handle(open(), &mut settings, &mut toasts);
+    assert_eq!(ws.docs.get(&script).unwrap().text, unsaved);
+    std::fs::remove_file(&script).unwrap();
+    assert!(matches!(open(), Action::Toast(true, _)));
+    assert!(matches!(assistant::open_reference(&root, "../other.luau", 1), Action::Toast(true, _)));
+    std::fs::write(root.join("image.png"), "").unwrap();
+    assert!(matches!(assistant::open_reference(&root, "image.png", 1), Action::Locate(_)));
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn assistant_approval_cannot_overwrite_a_changed_deleted_or_new_file() {
     let (root, mut ws, settings, _) = workspace("assistant-disk-conflict");
     let path = root.join("main.luau");
@@ -1785,4 +1899,69 @@ fn ordinary_undo_during_an_assistant_answer_sends_the_complete_inverse_to_the_ga
     let inverse = doc.history().redo_steps().last().unwrap().inverse.clone();
     assert_eq!(doc.take_applied(), [inverse]);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn mixed_position_can_be_edited_and_undone_in_the_default_dock_at_every_scale() {
+    use egui::{Event, PointerButton, Pos2, Rect};
+    use engine::Vec3;
+    for (width, height) in [(1366., 768.), (1920., 1080.)] {
+        for scale in [1., 1.25, 1.5] {
+            let (root, mut ws, mut settings, mut toasts) = workspace("mixed-dpi");
+            ws.watcher_started = true;
+            ws.show_tab(Tab::SceneView);
+            let doc = ws.scene.as_mut().unwrap();
+            let a = doc.create(&NewNode::cube(), None, Vec3::new(1., 2., 3.)).unwrap();
+            let b = doc.create(&NewNode::cube(), None, Vec3::new(4., 5., 6.)).unwrap();
+            doc.set_selection(vec![a.clone(), b.clone()]);
+            let positions = |ws: &Workspace| {
+                let doc = ws.scene.as_ref().unwrap();
+                [&a, &b].map(|id| doc.world.scene[doc.object(id).unwrap()].transform.position)
+            };
+            let original = positions(&ws);
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, scale);
+            let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, height) / scale);
+            let mut draw = |ws: &mut Workspace, events| {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ws.ui(ui, None, &mut settings, &mut toasts);
+                });
+                out.textures_delta.clear();
+                assert!((out.pixels_per_point - scale).abs() < 0.01);
+                out.shapes
+                    .into_iter()
+                    .filter_map(|s| {
+                        let egui::Shape::Text(t) = s.shape else { return None };
+                        let rect = t.visual_bounding_rect();
+                        (s.clip_rect.intersect(screen).contains_rect(rect) && rect.center().x > screen.width() * 0.6)
+                            .then(|| (t.galley.text().to_owned(), rect.center()))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            draw(&mut ws, vec![]);
+            let labels = draw(&mut ws, vec![]);
+            let dashes: Vec<_> = labels.iter().filter(|(label, _)| label == "—").map(|(_, p)| *p).collect();
+            assert!(dashes.len() >= 3, "{width} @ {scale}: {labels:?}");
+            let x = dashes[0];
+            let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let click = |pressed| Event::PointerButton { pos: x, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            for (typed, commit) in [("-", false), ("4", true)] {
+                draw(&mut ws, vec![Event::PointerMoved(x), click(true)]);
+                draw(&mut ws, vec![click(false)]);
+                draw(&mut ws, vec![]);
+                draw(&mut ws, vec![Event::Text(typed.into())]);
+                assert_eq!(positions(&ws), original, "partial input must not unify a mixed selection");
+                draw(&mut ws, vec![key(if commit { Key::Enter } else { Key::Escape }, Modifiers::NONE)]);
+                draw(&mut ws, vec![]);
+                if !commit {
+                    assert_eq!(positions(&ws), original);
+                }
+            }
+            assert_eq!(positions(&ws), [Vec3::new(4., 2., 3.), original[1]], "{width} @ {scale}");
+            draw(&mut ws, vec![key(Key::Z, Modifiers::COMMAND)]);
+            assert_eq!(positions(&ws), original, "scene Undo should restore both original values");
+            drop(ws);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
 }

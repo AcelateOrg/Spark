@@ -22,9 +22,11 @@ pub struct Console {
     show_error: bool,
     search: String,
     /// Absolute sequence numbers, so evicting older rows never shifts an index.
-    matches: VecDeque<usize>,
+    matches: VecDeque<std::ops::Range<usize>>,
+    /// A link from Problems limits the log to this invocation, not the current project-wide issue count.
+    run: Option<u64>,
     indexed_through: usize,
-    indexed_filter: (String, [bool; 4]),
+    indexed_filter: (String, [bool; 4], Option<u64>),
     pub clear_on_run: bool,
     /// Lines with `Level::Warn` / `Level::Error` since the last clear.
     warnings: usize,
@@ -42,6 +44,7 @@ impl Default for Console {
             show_error: true,
             search: String::new(),
             matches: VecDeque::new(),
+            run: None,
             indexed_through: 0,
             indexed_filter: Default::default(),
             clear_on_run: true,
@@ -60,8 +63,13 @@ impl Console {
             _ => {}
         }
         if self.lines.len() >= MAX_LINES {
-            if self.matches.front() == Some(&self.dropped) {
-                self.matches.pop_front();
+            if let Some(first) = self.matches.front_mut()
+                && first.start == self.dropped
+            {
+                first.start += 1;
+                if first.start == first.end {
+                    self.matches.pop_front();
+                }
             }
             self.lines.pop_front();
             self.dropped += 1;
@@ -75,7 +83,17 @@ impl Console {
         }
     }
 
+    pub(super) fn focus_run(&mut self, id: Option<u64>) {
+        self.run = id;
+        if id.is_some() {
+            self.search.clear();
+            self.show_warn = true;
+            self.show_error = true;
+        }
+    }
+
     pub fn clear(&mut self) {
+        self.run = None;
         self.lines.clear();
         self.matches.clear();
         self.indexed_through = 0;
@@ -92,10 +110,10 @@ impl Console {
     fn update_filter(&mut self) {
         let flags = [self.show_debug, self.show_info, self.show_warn, self.show_error];
         let query = self.search.to_lowercase();
-        if self.indexed_filter.0 != query || self.indexed_filter.1 != flags {
+        if self.indexed_filter.0 != query || self.indexed_filter.1 != flags || self.indexed_filter.2 != self.run {
             self.matches.clear();
             self.indexed_through = self.dropped;
-            self.indexed_filter = (query, flags);
+            self.indexed_filter = (query, flags, self.run);
         }
         let query = &self.indexed_filter.0;
         for i in self.indexed_through.max(self.dropped)..self.dropped + self.lines.len() {
@@ -106,8 +124,20 @@ impl Console {
                 Level::Warn => 2,
                 Level::Error => 3,
             };
+            if self.run.is_some() && (line.run != self.run || line.level < Level::Warn) {
+                continue;
+            }
             if flags[flag] && (query.is_empty() || line.text.to_lowercase().contains(query)) {
-                self.matches.push_back(i);
+                // Compact repeated diagnostic records, not game output.
+                // Keep every original line for Copy, time order and counts.
+                if let Some(span) = self.matches.back_mut()
+                    && span.end == i
+                    && repeated(&self.lines[span.start - self.dropped], line)
+                {
+                    span.end += 1;
+                } else {
+                    self.matches.push_back(i..i + 1);
+                }
             }
         }
         self.indexed_through = self.dropped + self.lines.len();
@@ -131,6 +161,7 @@ impl Console {
     }
 
     fn reset_filter(&mut self) {
+        self.run = None;
         self.search.clear();
         self.show_debug = true;
         self.show_info = true;
@@ -186,14 +217,25 @@ impl Console {
                 });
             }
         });
+        if let Some(run) = self.run {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} #{run}", t("console.run")));
+                if ui.small_button(t("console.show_all")).clicked() {
+                    self.focus_run(None);
+                }
+            });
+        }
         self.update_filter();
         if copy && !self.matches.is_empty() {
-            let text = self.matches.iter().map(|&i| self.lines[i - self.dropped].text.as_str()).collect::<Vec<_>>().join("\n");
+            let text =
+                self.matches.iter().cloned().flatten().map(|i| self.lines[i - self.dropped].text.as_str()).collect::<Vec<_>>().join("\n");
             ui.ctx().copy_text(text);
         }
         if self.matches.is_empty() {
             ui.add_space(6.0);
-            if self.lines.is_empty() {
+            if self.run.is_some() && self.search.is_empty() && self.show_warn && self.show_error {
+                ui.weak(t("console.run_gone"));
+            } else if self.lines.is_empty() {
                 ui.vertical_centered(|ui| ui.label(RichText::new(t("console.empty")).color(theme::TEXT_DIM)));
             } else {
                 ui.horizontal_wrapped(|ui| {
@@ -216,13 +258,16 @@ impl Console {
             row_height,
             self.matches.len(),
             |ui, rows| {
-                for &i in self.matches.range(rows) {
-                    let line = &self.lines[i - self.dropped];
+                for span in self.matches.range(rows) {
+                    let line = &self.lines[span.start - self.dropped];
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if !narrow {
                             ui.label(RichText::new(format!("{:>8.2}", line.time)).font(font.clone()).color(theme::TEXT_FAINT));
                             ui.label(RichText::new(job_tag(line.job)).font(font.clone()).color(theme::TEXT_DIM));
+                        }
+                        if span.len() > 1 {
+                            ui.label(RichText::new(format!("×{}", span.len())).font(font.clone()).color(theme::TEXT_DIM));
                         }
                         let color = level_color(line.level, line.stream);
                         match &line.location {
@@ -251,6 +296,16 @@ impl Console {
     }
 }
 
+fn repeated(a: &LogLine, b: &LogLine) -> bool {
+    a.run.is_some()
+        && a.run == b.run
+        && a.job == b.job
+        && a.level >= Level::Warn
+        && a.level == b.level
+        && a.stream == b.stream
+        && a.text == b.text
+}
+
 fn job_tag(job: JobKind) -> &'static str {
     match job {
         JobKind::Run => "game ",
@@ -269,5 +324,128 @@ fn level_color(level: Level, stream: Stream) -> Color32 {
         Level::Trace | Level::Debug => theme::TEXT_DIM,
         Level::Info if stream == Stream::Editor => theme::INFO,
         Level::Info => theme::TEXT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::{CheckReport, editor_line, parse_line};
+    use crate::workspace::problems::{Problems, Source};
+    use egui::{Event, Modifiers, PointerButton};
+    use std::time::Instant;
+
+    #[test]
+    fn successful_check_cannot_clear_a_failed_build_or_merge_their_records() {
+        let clock = Instant::now();
+        let mut problems = Problems::default();
+        let mut console = Console::default();
+        let mut build = editor_line(JobKind::Build, Level::Info, "building", &clock);
+        let mut check = editor_line(JobKind::Check, Level::Info, "checking", &clock);
+        problems.begin(&mut build);
+        problems.begin(&mut check);
+        let build_id = build.run.unwrap();
+        assert_ne!(check.run, build.run);
+        console.extend([build, check]);
+        // A pre-build validation fails first. The independent F8 run
+        // succeeds on the repaired script while packaging is still red.
+        let mut lines = [
+            parse_line(JobKind::Build, Stream::Stderr, "spark build: the game fails `spark check` (1 error):", 0.1),
+            parse_line(JobKind::Build, Stream::Stderr, "  main.luau:13: Expected identifier when parsing expression, got ')'", 0.2),
+            parse_line(JobKind::Build, Stream::Stderr, "fix them, or pass --skip-check to package it anyway", 0.3),
+            editor_line(JobKind::Check, Level::Info, "ok", &clock),
+            editor_line(JobKind::Build, Level::Error, "Build failed", &clock),
+        ];
+        problems.observe(&mut lines);
+        console.extend(lines);
+        problems.finish_build(false);
+        problems.set_check(Some(&CheckReport { ok: true, frames: 60, ..Default::default() }));
+        assert!(problems.build_failed());
+        assert_eq!(problems.count(), 1);
+        let issue = &problems.items()[0];
+        assert_eq!((issue.source, issue.file.as_deref(), issue.line), (Source::Build, Some("main.luau"), Some(13)));
+
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        let mut draw = |events: Vec<Event>| {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(740., 300.));
+            let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| problems.ui(ui, std::path::Path::new("."), false, &mut actions));
+            out.textures_delta.clear();
+            let mut target = None;
+            let mut labels = Vec::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(text) = &s.shape {
+                    let label = text.galley.text();
+                    if label.contains(&tf("console.records", &[("count", &4)])) {
+                        target = Some(text.visual_bounding_rect().center());
+                    }
+                    labels.push(label);
+                }
+            }
+            assert!(!labels.contains(&t("problems.none")), "{labels:?}");
+            assert!(labels.iter().any(|label| label.contains(t("problems.failed"))), "{labels:?}");
+            assert!(labels.iter().any(|label| label.contains(t("problems.last_check"))), "{labels:?}");
+            target.expect("missing link to the build records")
+        };
+        let pos = draw(vec![]);
+        for pressed in [true, false] {
+            draw(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+            ]);
+        }
+        assert!(matches!(actions.as_slice(), [Action::ShowRun(id)] if *id == build_id));
+        console.focus_run(Some(build_id));
+        console.update_filter();
+        assert_eq!(console.matches.len(), 4);
+        assert!(console.matches.iter().all(|span| console.lines[span.start].job == JobKind::Build));
+        console.clear();
+        assert_eq!(problems.count(), 1, "clearing history cannot resolve a build");
+        let mut next = editor_line(JobKind::Build, Level::Info, "building", &clock);
+        problems.begin(&mut next);
+        assert!(problems.build_failed());
+        problems.finish_build(true);
+        assert!(!problems.build_failed());
+        assert_eq!(problems.count(), 0);
+    }
+
+    #[test]
+    fn one_syntax_error_has_two_log_records_and_no_active_issue_after_repair() {
+        let clock = Instant::now();
+        let mut problems = Problems::default();
+        let mut console = Console::default();
+        let mut start = editor_line(JobKind::Check, Level::Info, "checking", &clock);
+        problems.begin(&mut start);
+        let mut lines = [
+            editor_line(JobKind::Check, Level::Error, "Script errors: 1", &clock),
+            editor_line(JobKind::Check, Level::Error, "main.luau:13: Expected identifier when parsing expression, got ')'", &clock),
+        ];
+        problems.observe(&mut lines);
+        console.extend(lines.clone());
+        let mut report = CheckReport::parse(
+            r#"{"ok":false,"errors":[{"file":"main.luau","line":13,"code":"SPK-1100","message":"Expected identifier when parsing expression, got ')'"}]}"#,
+        )
+        .unwrap();
+        problems.set_check(Some(&report));
+        assert_eq!((problems.count(), console.counts().1), (1, 2));
+        console.focus_run(start.run);
+        console.update_filter();
+        assert_eq!(console.matches.len(), 2);
+
+        // A second occurrence is still copyable and counted in the log;
+        // it does not create another active issue or a third visible row.
+        console.push(lines[1].clone());
+        console.update_filter();
+        assert_eq!(console.matches.back().unwrap().len(), 2);
+        let repeated = report.errors[0].clone();
+        report.errors.push(repeated);
+        assert_eq!(report.diagnostics().count(), 1);
+        report.errors[1].code = Some("SPK-1101".into());
+        assert_eq!(report.diagnostics().count(), 2);
+        problems.begin(&mut start);
+        problems.set_check(Some(&CheckReport { ok: true, ..Default::default() }));
+        assert_eq!(problems.count(), 0);
+        assert_eq!(console.counts(), (0, 3));
     }
 }

@@ -7,7 +7,7 @@ use egui_dock::TabViewer;
 use egui_dock::tab_viewer::OnCloseResponse;
 
 use crate::drafts::Drafts;
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::preview;
 use crate::scene::SceneEvent;
 use crate::scene::document::{NewNode, SceneDocument};
@@ -242,12 +242,9 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Console => {
                 let (warnings, errors) = self.console.counts();
-                if errors > 0 && warnings > 0 {
-                    RichText::new(format!("{}  {} ({errors}E · {warnings}W)", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
-                } else if errors > 0 {
-                    RichText::new(format!("{}  {} ({errors})", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
-                } else if warnings > 0 {
-                    RichText::new(format!("{}  {} ({warnings})", icon::CONSOLE, t("tab.console"))).color(theme::WARN).into()
+                if warnings + errors > 0 {
+                    let records = tf("console.records", &[("count", &(warnings + errors))]);
+                    plain(icon::CONSOLE, &format!("{} · {records}", t("tab.console")))
                 } else {
                     plain(icon::CONSOLE, t("tab.console"))
                 }
@@ -475,23 +472,13 @@ impl TabViewer for Viewer<'_> {
                 let actions = &mut self.actions;
                 self.assistant_action = self.assistant.ui(ui, ready, |route| {
                     actions.push(match route {
+                        Route::ToggleHost => Action::ToggleAssistantHost,
                         Route::Check => Action::Check,
                         Route::Play => Action::TogglePlay,
                         Route::Game => Action::ShowTab(Tab::Viewport),
                         Route::Scene => Action::ShowTab(Tab::SceneView),
                         Route::Problems => Action::ShowTab(Tab::Problems),
-                        Route::File(rel) => match super::assistant::project_file(root, &rel) {
-                            Ok(path) if path.is_file() => {
-                                // Only an editor script opens. Other assets are revealed, not run.
-                                if matches!(path.extension().and_then(|e| e.to_str()), Some("lua" | "luau")) {
-                                    Action::OpenAt(path, 1)
-                                } else {
-                                    Action::Locate(path)
-                                }
-                            }
-                            Ok(_) => Action::Toast(true, t("ai.file_gone").into()),
-                            Err(message) => Action::Toast(true, message),
-                        },
+                        Route::File { path, line } => super::assistant::open_reference(root, &path, line),
                     });
                 });
             }

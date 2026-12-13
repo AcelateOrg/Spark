@@ -5,6 +5,7 @@ mod context;
 mod index;
 mod navigation;
 mod picker;
+mod text_layout;
 
 pub(super) use context::inspector_ui;
 pub(super) use navigation::{edit_menu, toolbar};
@@ -57,6 +58,7 @@ pub struct Document {
     pub cursor: (usize, usize),
     navigation: navigation::Navigation,
     highlight: Option<(u64, Arc<egui::Galley>)>,
+    layout: text_layout::Cache,
     tiles: Option<Box<TileEditor>>,
     json_history: JsonHistory,
 }
@@ -157,6 +159,7 @@ impl Document {
             cursor: (1, 1),
             navigation: navigation::Navigation::default(),
             highlight: None,
+            layout: Default::default(),
             tiles: is_map(path).then(Box::default),
             json_history: JsonHistory::Fresh,
         }
@@ -514,7 +517,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
         state.store(ui.ctx(), id);
     }
 
-    let Document { path, text, lang, highlight, cursor, tiles, navigation, .. } = doc;
+    let Document { path, text, lang, highlight, layout, cursor, tiles, navigation, .. } = doc;
     let lang = *lang;
     let mut event = EditorEvent::None;
     egui::Frame::new().fill(theme::BG).show(ui, |ui| {
@@ -536,8 +539,10 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         font_size.to_bits().hash(&mut h);
                         ui.ctx().pixels_per_point().to_bits().hash(&mut h);
                         let key = h.finish();
-                        if let Some((k, galley)) = highlight.as_ref()
+                        if layout.same_fonts(ui, &font)
+                            && let Some((k, galley)) = highlight.as_ref()
                             && *k == key
+                            && galley.text() == src
                         {
                             return galley.clone();
                         }
@@ -545,7 +550,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         // particular, never rescan a whole script per sidebar frame.
                         let spans = syntax::highlight(lang, src);
                         navigation.index = index::Index::build(src, lang, &spans);
-                        let galley = ui.fonts_mut(|f| f.layout_job(layout_job(src, spans, &font)));
+                        let galley = layout.shape(ui, layout_job(src, spans, &font));
                         ui.ctx().request_repaint();
                         *highlight = Some((key, galley.clone()));
                         galley
@@ -689,6 +694,8 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
 
 fn layout_job(text: &str, spans: Vec<syntax::Span>, font: &FontId) -> LayoutJob {
     let mut job = LayoutJob::default();
+    job.text.reserve(text.len());
+    job.sections.reserve(spans.len());
     for (range, token) in spans {
         job.append(&text[range], 0.0, egui::TextFormat::simple(font.clone(), theme::token_color(token)));
     }

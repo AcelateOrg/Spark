@@ -217,4 +217,85 @@ mod tests {
         assert_eq!(selected().primary.index.0, 1);
         assert_eq!(doc.text, original);
     }
+
+    #[test]
+    fn copy_uses_the_same_unicode_range_for_pointer_and_keyboard_selection() {
+        let root = Path::new("game");
+        let path = root.join("main.luau");
+        let original = "Привет\nСтрока";
+        let drafts = crate::drafts::Drafts::at(None);
+        for gesture in ["drag", "shift", "double-click", "select-all"] {
+            let mut doc = Document::loaded(&path, original.to_owned(), None);
+            let ctx = egui::Context::default();
+            let mut draw = |events| {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 540.));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    editor_ui(ui, &mut doc, root, &drafts, 14.);
+                });
+                out.textures_delta.clear();
+                out
+            };
+            let _ = draw(vec![]);
+            let initial = draw(vec![]);
+            let at = |i| {
+                initial
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == original => {
+                            Some(t.pos + t.galley.pos_from_cursor(CCursor::new(i)).center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let key = |key, modifiers| {
+                [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec()
+            };
+            let count = original.chars().count();
+            let start = at(if gesture == "double-click" { 2 } else { 0 });
+            let _ = draw(vec![Event::PointerMoved(start), button(start, true)]);
+            let end = if gesture == "drag" { at(count) } else { start };
+            if gesture == "drag" {
+                let _ = draw(vec![Event::PointerMoved(end)]);
+            }
+            let _ = draw(vec![button(end, false)]);
+            match gesture {
+                "shift" => {
+                    for _ in 0..count {
+                        let _ = draw(key(Key::ArrowRight, Modifiers::SHIFT));
+                    }
+                }
+                "double-click" => {
+                    let _ = draw(vec![button(start, true)]);
+                    let _ = draw(vec![button(start, false)]);
+                }
+                "select-all" => {
+                    let _ = draw(key(Key::A, Modifiers::COMMAND));
+                }
+                _ => {}
+            }
+            let expected = if gesture == "double-click" { "Привет" } else { original };
+            let copied = draw(vec![Event::Copy]);
+            let has_text = |out: &egui::FullOutput| {
+                out.platform_output.commands.iter().any(|cmd| matches!(cmd,egui::OutputCommand::CopyText(text) if text==expected))
+            };
+            assert!(has_text(&copied), "{gesture}: {:?}", copied.platform_output.commands);
+            let _ = draw(key(Key::F10, Modifiers::SHIFT));
+            let menu = draw(vec![]);
+            let pos = menu
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t1) if t1.galley.text() == t("code_context.copy") => Some(t1.visual_bounding_rect().center()),
+                    _ => None,
+                })
+                .unwrap();
+            let _ = draw(vec![Event::PointerMoved(pos), button(pos, true)]);
+            let copied = draw(vec![button(pos, false)]);
+            assert!(has_text(&copied), "{gesture}: menu copied {:?}", copied.platform_output.commands);
+            assert_eq!(doc.text, original);
+        }
+    }
 }

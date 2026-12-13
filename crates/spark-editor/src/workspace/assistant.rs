@@ -6,10 +6,10 @@ use engine::file_tx::{self, Revision};
 use serde_json::{Value, json};
 use spark_devtools::command_json::{command_from_json, widen_ints};
 
-use super::{Tab, Workspace, game, palette};
+use super::{Action, Tab, Workspace, game, palette};
 use crate::ai::mcp::ToolOutput;
 use crate::ai::panel::{self, PanelAction, PendingScene, PendingWrite, SceneTarget};
-use crate::ai::{self, Agent, Event, Setup, claude};
+use crate::ai::{self, Agent, Event, Scope, Setup, claude};
 use crate::i18n::{t, tf};
 use crate::scene::document::SceneDocument;
 use crate::settings::Settings;
@@ -58,9 +58,37 @@ pub(super) fn project_file(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Err(tf("ai.outside_project", &[("path", &rel)]))
 }
 
+/// UI paths from an older session are not necessarily project files. This is
+/// evaluated on explicit tool requests only, never while rendering the panel.
+fn project_reference(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+    (project_file(root, &relative).ok()?.as_path() == path).then_some(relative)
+}
+
+/// Transcript links and write receipts share the same click-time resolution.
+pub(super) fn open_reference(root: &Path, rel: &str, line: u32) -> Action {
+    match project_file(root, rel) {
+        Ok(path) if path.is_file() => {
+            // Only an editor script opens. Other assets are revealed, not run.
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("lua" | "luau")) {
+                Action::OpenAt(path, line.max(1))
+            } else {
+                Action::Locate(path)
+            }
+        }
+        Ok(_) => Action::Toast(true, t("ai.file_gone").into()),
+        Err(message) => Action::Toast(true, message),
+    }
+}
+
 impl From<&SceneDocument> for SceneTarget {
     fn from(doc: &SceneDocument) -> Self {
-        Self { path: doc.path().into(), revision: (doc.revision(), doc.world.scene.revision()), disk: doc.disk_revision() }
+        Self {
+            path: doc.path().into(),
+            label: doc.game_path(),
+            revision: (doc.revision(), doc.world.scene.revision()),
+            disk: doc.disk_revision(),
+        }
     }
 }
 
@@ -136,10 +164,11 @@ impl Workspace {
     }
 
     fn assistant_connection_changed(&self) -> bool {
-        self.assistant.agent.is_some()
-            && self.ai_agent_for.as_ref().is_none_or(|(provider, endpoint)| {
-                *provider != self.assistant.provider || (*provider == 1 && endpoint != &self.assistant.endpoint)
-            })
+        self.assistant.scope_changed()
+            || (self.assistant.agent.is_some()
+                && self.ai_agent_for.as_ref().is_none_or(|(provider, endpoint)| {
+                    *provider != self.assistant.provider || (*provider == 1 && endpoint != &self.assistant.endpoint)
+                }))
     }
 
     pub(super) fn assistant_send(&mut self, text: String, settings: &Settings, scripted: bool) {
@@ -160,12 +189,20 @@ impl Workspace {
         } else {
             (self.assistant.model().to_string(), self.assistant.effort().to_string())
         };
+        if scripted {
+            self.assistant.change_scope(Scope::Propose);
+        }
+        let scope = self.assistant.scope;
+        if scope != Scope::Chat && self.assistant.attachment_paths().any(|rel| project_file(&self.project.root, rel).is_err()) {
+            return self.assistant.error(t("ai.file_gone").into());
+        }
         let setup = Setup {
+            scope,
             model,
             effort,
-            system: ai::system_prompt(&self.project.root, crate::i18n::lang()),
-            spark: crate::process::find_spark(settings.spark_path.as_deref()),
-            root: self.project.root.clone(),
+            system: ai::system_prompt(&self.project.root, crate::i18n::lang(), scope),
+            spark: if scope == Scope::Propose { crate::process::find_spark(settings.spark_path.as_deref()) } else { None },
+            root: if scope == Scope::Propose { self.project.root.clone() } else { PathBuf::new() },
         };
         // Another provider (or endpoint) is another conversation.
         let wanted = (self.assistant.provider, self.assistant.endpoint.clone());
@@ -193,24 +230,29 @@ impl Workspace {
                 return self.assistant.error(crate::i18n::t("ai.disconnected").into());
             }
             self.shot_asked = scripted;
-            self.assistant.started(text, self.scene.as_ref().map(SceneTarget::from));
+            let target = if scope == Scope::Chat { None } else { self.scene.as_ref().map(SceneTarget::from) };
+            self.assistant.started(text, target);
         }
     }
 
     /// Events of the assistant: chat updates go to the panel, editor tools are answered here.
     pub(super) fn poll_assistant(&mut self, ctx: &eframe::egui::Context) {
-        if let Some(draft) = panel::take_request(ctx, &self.project.root) {
-            self.assistant.suggest(draft);
+        if let Some(anchor) = panel::take_request(ctx, &self.project.root) {
+            self.assistant.attach(anchor);
             self.show_tab(Tab::Assistant);
         }
-        if super::tab_visible(&self.dock, &Tab::Assistant) {
+        if self.assistant.scope == Scope::Chat {
+            // A greeting doesn't collect contextual details or inspect the
+            // open scene, documents, project tree or configured engine.
+            self.assistant.lens = panel::Lens { new_provider: self.assistant_connection_changed(), ..Default::default() };
+        } else if super::tab_visible(&self.dock, &Tab::Assistant) {
             let script = self
                 .active_doc
                 .as_deref()
                 .and_then(|path| self.docs.get(path))
                 .and_then(|doc| panel::script_anchor(&self.project.root, &doc.path, doc.cursor.0));
             self.assistant.lens = panel::Lens {
-                scene: self.scene.as_ref().map(panel::scene_anchor),
+                scene: self.scene.as_ref().and_then(panel::scene_anchor),
                 script,
                 problems: self.problems.count(),
                 checking: self.problems.checking || self.game.is_checking(),
@@ -230,6 +272,21 @@ impl Workspace {
                     // This request may have been queued just before Stop, including a scene edit.
                     if self.assistant.is_stopped() {
                         let _ = reply.send(ToolOutput::error(t("ai.stopped")));
+                        continue;
+                    }
+                    if !self.assistant.active_scope().allows(&name) {
+                        let _ = reply.send(ToolOutput::error(t("ai.scope_blocked")));
+                        continue;
+                    }
+                    if name == "scene_read"
+                        && !self
+                            .assistant
+                            .scene_target
+                            .as_ref()
+                            .zip(self.scene.as_ref())
+                            .is_some_and(|(target, doc)| target.path == doc.path())
+                    {
+                        let _ = reply.send(ToolOutput::error(t("ai.scene_changed")));
                         continue;
                     }
                     let scripted_approval =
@@ -278,7 +335,9 @@ impl Workspace {
                 Event::Idle => {
                     self.shot_asked = false;
                     // The answer is over: its scene edits become one undo step.
-                    if let Some(doc) = &mut self.scene {
+                    if self.assistant.active_scope() == Scope::Propose
+                        && let Some(doc) = &mut self.scene
+                    {
                         doc.end_group();
                     }
                     self.assistant.event(ctx, Event::Idle);
@@ -288,7 +347,7 @@ impl Workspace {
         }
         if self.assistant.is_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        } else if !self.scene.as_ref().is_some_and(|doc| doc.can_undo_assistant()) {
+        } else if self.assistant.scene_steps > 0 && !self.scene.as_ref().is_some_and(|doc| doc.can_undo_assistant()) {
             self.assistant.scene_steps = 0;
         }
     }
@@ -304,30 +363,35 @@ impl Workspace {
         {
             return ToolOutput::error(t("ai.scene_changed"));
         }
+        let scene_path = || self.scene.as_ref().and_then(|doc| project_reference(&root, doc.path()));
+        if matches!(name, "scene_read" | "scene_apply" | "select") && self.scene.is_some() && scene_path().is_none() {
+            return ToolOutput::error(t("ai.scene_changed"));
+        }
         match name {
             "editor_state" => {
-                let (scene, selection) = match &self.scene {
-                    Some(doc) => (
-                        json!({ "path": doc.game_path(), "unsaved": doc.is_dirty(), "nodes": doc.node_count() }),
+                let (scene, selection) = match self.scene.as_ref().zip(scene_path()) {
+                    Some((doc, path)) => (
+                        json!({ "path": path, "unsaved": doc.is_dirty(), "nodes": doc.node_count() }),
                         doc.selection().iter().map(|id| json!({ "id": id.to_string(), "name": doc.name(id) })).collect::<Vec<_>>(),
                     ),
                     None => (Value::Null, Vec::new()),
                 };
-                let active = self.active_doc.as_ref().map(|p| p.strip_prefix(&root).unwrap_or(p).to_string_lossy().replace('\\', "/"));
+                let active = self.active_doc.as_deref().and_then(|path| project_reference(&root, path));
                 let (_, state) = game::state_label(self.transport_state());
-                ToolOutput::ok(
-                    json!({
-                        "project": root.display().to_string(),
-                        "title": self.project.title,
-                        "scene": scene,
-                        "selection": selection,
-                        "active_file": active,
-                        "game": state,
-                        "playing_in_editor": self.viewport.play_active(),
-                        "problems": self.problems.count(),
-                    })
-                    .to_string(),
-                )
+                let mut state = json!({
+                    "project": root.display().to_string(),
+                    "title": self.project.title,
+                    "scene": scene,
+                    "selection": selection,
+                    "active_file": active,
+                    "game": state,
+                    "playing_in_editor": self.viewport.play_active(),
+                    "problems": self.problems.count(),
+                });
+                if self.assistant.active_scope() == Scope::Read {
+                    state["project"] = json!(".");
+                }
+                ToolOutput::ok(state.to_string())
             }
             "scene_read" => match &mut self.scene {
                 Some(doc) => match doc.file_text() {

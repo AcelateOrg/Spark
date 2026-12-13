@@ -28,14 +28,18 @@ impl Workspace {
         let (action, save_before_run) = self.review_launch(action, settings.save_before_run)?;
         // Repeat the context check at dispatch: palette and menu entries are
         // not permission to change the selection later in a different workspace.
+        if let Action::SceneDelete(target) | Action::SceneDuplicate(target) = &action
+            && self.scene_selection().as_ref() != Some(target)
+        {
+            toasts.info(t("hierarchy.selection_changed"));
+            return None;
+        }
         if self.scene.is_some()
             && !self.scene_commands()
             && matches!(
                 &action,
                 Action::AddComponent
                     | Action::SceneCreate(_)
-                    | Action::SceneDuplicate
-                    | Action::SceneDelete
                     | Action::SceneUndo
                     | Action::SceneRedo
                     | Action::OpenPalette(palette::Mode::Insert)
@@ -349,13 +353,25 @@ impl Workspace {
                     if !self.save_all(toasts) {
                         return None;
                     }
+                    self.console.focus_run(None);
                     match self.game.build(&spark, &self.clock) {
-                        Ok(line) => self.console.push(line),
-                        Err(e) => toasts.error(e),
+                        Ok(mut line) => {
+                            self.problems.begin(&mut line);
+                            self.console.push(line);
+                        }
+                        Err(e) => {
+                            let mut line = editor_line(JobKind::Build, Level::Error, &e, &self.clock);
+                            self.problems.begin(&mut line);
+                            self.problems.observe(std::slice::from_mut(&mut line));
+                            self.problems.finish_build(false);
+                            self.console.push(line);
+                            toasts.error(e);
+                        }
                     }
                     self.show_tab(Tab::Console);
                 }
             }
+            Action::ToggleAssistantHost => self.toggle_assistant_host(),
             Action::ToggleDrawer => {
                 if let Some((_, folded)) = self.drawer_state() {
                     self.fold_drawer(!folded);
@@ -366,6 +382,10 @@ impl Workspace {
                 self.explorer.focus_search();
             }
             Action::ShowTab(tab) => self.show_tab(tab),
+            Action::ShowRun(id) => {
+                self.console.focus_run(Some(id));
+                self.show_tab(Tab::Console);
+            }
             Action::ShowScript => {
                 self.scene_focus = false;
                 let tab = self.active_doc.clone().map(Tab::Doc).filter(|t| self.dock.find_tab(t).is_some()).unwrap_or(Tab::Start);
@@ -451,7 +471,7 @@ impl Workspace {
                     toasts.info(t("scene.none_open"));
                 }
             }
-            Action::SceneDelete => {
+            Action::SceneDelete(_) => {
                 if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::delete_selected) {
                     toasts.error(e);
                 }
@@ -466,7 +486,7 @@ impl Workspace {
                     toasts.info(t("hierarchy.check_selection"));
                 }
             }
-            Action::SceneDuplicate => {
+            Action::SceneDuplicate(_) => {
                 if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::duplicate_selected) {
                     toasts.error(e);
                 }
@@ -908,8 +928,12 @@ impl Workspace {
                     self.push_near(near, tab);
                 }
                 Tab::Inspector | Tab::Assistant | Tab::ParticlePreview => {
+                    let mounting_chat = tab == Tab::Assistant;
                     let near = [Tab::Inspector, Tab::Assistant, Tab::ParticlePreview].iter().find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
+                    if mounting_chat {
+                        self.assistant_mounted();
+                    }
                 }
                 Tab::Hierarchy => {
                     let near = self.dock.find_tab(&Tab::Inspector);
@@ -1013,8 +1037,8 @@ impl Workspace {
             self.show_tab(Tab::Problems);
         }
         match self.game.check(&spark, &self.clock) {
-            Ok(line) => {
-                self.problems.checking = true;
+            Ok(mut line) => {
+                self.problems.begin(&mut line);
                 self.console.push(line);
             }
             Err(e) => toasts.error(e),

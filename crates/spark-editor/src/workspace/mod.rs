@@ -149,6 +149,8 @@ pub enum Action {
     CheckDocument(PathBuf),
     Build,
     ShowTab(Tab),
+    /// Focus the warning/error records linked to one Check or Build.
+    ShowRun(u64),
     /// Show a toast (`true` = an error).
     Toast(bool, String),
     /// Save the open scene document.
@@ -159,8 +161,8 @@ pub enum Action {
     NewScene(PathBuf),
     /// Add a node to the open scene (at the place the scene view looks at).
     SceneCreate(NewNode),
-    SceneDelete,
-    SceneDuplicate,
+    SceneDelete(SceneSelection),
+    SceneDuplicate(SceneSelection),
     AddComponent,
     /// Ask for the prefab path, then create it from this node.
     MakePrefab(engine::NodeId),
@@ -183,6 +185,7 @@ pub enum Action {
     ConfirmLayout,
     ResetLayout,
     ToggleDrawer,
+    ToggleAssistantHost,
     FocusProject,
     Settings,
     ProjectSettings,
@@ -353,6 +356,22 @@ pub struct Workspace {
     /// A question for the assistant from the screenshot mode, sent on the next frame.
     pub(crate) shot_ask: Option<String>,
     shot_asked: bool,
+}
+
+/// A selection command is a reference to the objects shown in the menu,
+/// not an instruction to act on whichever nodes happen to be selected later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneSelection {
+    path: PathBuf,
+    revision: u64,
+    nodes: Vec<engine::NodeId>,
+    title: String,
+}
+
+impl SceneSelection {
+    fn label(&self, action: &str) -> String {
+        format!("{action}: {}", self.title)
+    }
 }
 
 /// Initial topology only. The first draw adapts the sizes to the viewport in logical points.

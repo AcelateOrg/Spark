@@ -487,7 +487,7 @@ impl GameSession {
                 let report = CheckReport::parse(job.stdout());
                 let text = match &report {
                     Some(r) if r.ok => t("game.check_ok").to_string(),
-                    Some(r) => tf("game.check_errors", &[("count", &r.errors.len())]),
+                    Some(r) => tf("game.check_errors", &[("count", &r.diagnostics().count())]),
                     None => tf("game.check_broken", &[("state", &format!("{state:?}"))]),
                 };
                 let level = if report.as_ref().is_some_and(|r| r.ok) { Level::Info } else { Level::Error };

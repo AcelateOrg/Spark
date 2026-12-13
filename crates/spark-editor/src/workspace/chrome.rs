@@ -364,15 +364,10 @@ impl Workspace {
             if clickable(ui, small(format!("{} {problems}", icon::ERROR), problem_color)).on_hover_text(t("tab.problems")).clicked() {
                 actions.push(Action::ShowTab(Tab::Problems));
             }
-            let log_color = if errors > 0 {
-                theme::ERROR
-            } else if warnings > 0 {
-                theme::WARN
-            } else {
-                theme::TEXT_DIM
-            };
-            let log = tf("status.log", &[("warnings", &warnings), ("errors", &errors)]);
-            if clickable(ui, small(format!("{} {log}", icon::CONSOLE), log_color)).on_hover_text(t("tab.console")).clicked() {
+            // The console is historical. Only unresolved problems get a red badge.
+            let log = tf("console.records", &[("count", &(warnings + errors))]);
+            let summary = tf("status.log", &[("warnings", &warnings), ("errors", &errors)]);
+            if clickable(ui, small(format!("{} {log}", icon::CONSOLE), theme::TEXT_DIM)).on_hover_text(summary).clicked() {
                 actions.push(Action::ShowTab(Tab::Console));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -461,9 +456,14 @@ impl Workspace {
             if self.can_add_component() {
                 out.push(command(icon::COMPONENT, t("inspector.add_component"), String::new(), Action::AddComponent));
             }
-            if scene.primary().is_some() {
-                out.push(command(icon::COPY, t("hierarchy.duplicate"), fmt(ctrl, Key::D), Action::SceneDuplicate));
-                out.push(command(icon::TRASH, t("hierarchy.delete"), "Del".into(), Action::SceneDelete));
+            if let Some(target) = self.scene_selection() {
+                out.push(command(
+                    icon::COPY,
+                    &target.label(t("hierarchy.duplicate")),
+                    fmt(ctrl, Key::D),
+                    Action::SceneDuplicate(target.clone()),
+                ));
+                out.push(command(icon::TRASH, &target.label(t("hierarchy.delete")), "Del".into(), Action::SceneDelete(target)));
             }
             out.push(command(icon::SAVE, t("scene.save"), fmt(ctrl, Key::S), Action::SaveScene));
         }

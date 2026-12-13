@@ -50,6 +50,8 @@ pub struct LogLine {
     pub level: Level,
     pub stream: Stream,
     pub job: JobKind,
+    /// Workspace-local Check / Build invocation. Interleaved jobs keep separate logs.
+    pub run: Option<u64>,
     pub text: String,
     /// Seconds since the editor started.
     pub time: f64,
@@ -225,7 +227,7 @@ fn pipe<R: Read + Send + 'static>(reader: R, stream: Stream, tx: Sender<Captured
 pub fn editor_line(job: JobKind, level: Level, text: impl Into<String>, clock: &Instant) -> LogLine {
     let text = text.into();
     let location = find_location(&text);
-    LogLine { level, stream: Stream::Editor, job, text, time: clock.elapsed().as_secs_f64(), location }
+    LogLine { level, stream: Stream::Editor, job, run: None, text, time: clock.elapsed().as_secs_f64(), location }
 }
 
 /// Understands env_logger lines (`[INFO ] text`, `[WARN  spark] text`) and Spark error lines.
@@ -256,12 +258,17 @@ pub fn parse_line(job: JobKind, stream: Stream, raw: &str, time: f64) -> LogLine
     let lower = text.to_ascii_lowercase();
     let crash = !tagged && (lower.contains("panicked at") || lower.starts_with("fatal") || lower.contains("stack overflow"));
     let error_line = lower.starts_with("error") || lower.contains(": error:") || lower.starts_with("spark: ") && lower.contains("error");
-    if crash || (level < Level::Warn && error_line) {
+    let build_failure = job == JobKind::Build
+        && stream == Stream::Stderr
+        && !tagged
+        && lower.starts_with("spark build: ")
+        && !lower.starts_with("spark build: warning:");
+    if crash || build_failure || (level < Level::Warn && error_line) {
         level = Level::Error;
     } else if level < Level::Warn && lower.contains("warning:") {
         level = Level::Warn;
     }
-    LogLine { level, stream, job, text: text.to_string(), time, location: find_location(text) }
+    LogLine { level, stream, job, run: None, text: text.to_string(), time, location: find_location(text) }
 }
 
 /// First `something.luau:123` (or `.wgsl:`) in a message.
@@ -329,6 +336,13 @@ pub struct CheckProblem {
 }
 
 impl CheckReport {
+    /// One report is one revision. Preserve the raw lines in the console,
+    /// but count each distinct location, code and diagnostic only once.
+    pub fn diagnostics(&self) -> impl Iterator<Item = &CheckProblem> {
+        let mut seen = std::collections::HashSet::new();
+        self.errors.iter().filter(move |&e| seen.insert((e.file.trim_start_matches("./"), e.line, e.code.as_deref(), e.message.trim())))
+    }
+
     /// Finds the JSON object in the captured stdout.
     pub fn parse(stdout: &str) -> Option<Self> {
         stdout.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok())

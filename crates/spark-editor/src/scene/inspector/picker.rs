@@ -236,6 +236,9 @@ impl Picker {
         if results.is_empty() {
             position(ui, 0);
             ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                // A centred modal would otherwise shrink to the one-line
+                // message and move the search field out from under the pointer.
+                ui.set_min_height(height);
                 ui.label(
                     RichText::new(if self.options.is_empty() { t("inspect_ui.all_added") } else { t("inspect_ui.empty_search") })
                         .color(theme::TEXT_DIM),
@@ -335,6 +338,61 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_result_keeps_search_stationary_and_enter_attaches_the_highlighted_row() {
+        use crate::scene::document::NewNode;
+        use egui::Event;
+        let root = std::env::temp_dir();
+        let mut doc = SceneDocument::new_scene(&root, &root.join("picker.scene"));
+        let target = [doc.create(&NewNode::Empty, None, engine::Vec3::ZERO).unwrap()];
+        let missing = super::super::missing_components(&doc, &target);
+        let mut picker = Picker::new(missing.into_iter().take(18).collect(), "");
+        assert_eq!(picker.options.len(), 18);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, 1.5);
+        let mut draw = |events| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1366., 768.) / 1.5);
+            let mut attached = None;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                match picker.show(ui, &mut doc, &target) {
+                    Outcome::Attached(name) => attached = Some(name),
+                    Outcome::Cancelled => panic!("unexpected dismissal"),
+                    Outcome::Waiting => {}
+                }
+            });
+            out.textures_delta.clear();
+            let labels = out
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(txt) => Some(txt.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let field = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect.left_center());
+            (field, labels, attached)
+        };
+        let key = |key, modifiers| {
+            [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec()
+        };
+        for _ in 0..3 {
+            draw(vec![]);
+        }
+        let (start, labels, _) = draw(vec![]);
+        assert!(labels.iter().any(|s| s == "1 / 18"));
+        let start = start.unwrap();
+        draw(vec![Event::Text("xyz-no-match".into())]);
+        let (empty, labels, _) = draw(vec![]);
+        assert!(labels.iter().any(|s| s == t("inspect_ui.empty_search")));
+        assert!((empty.unwrap() - start).length() < 1., "{start:?} vs {empty:?}");
+        draw(key(Key::A, Modifiers::COMMAND));
+        draw(vec![Event::Text("collider".into())]);
+        let (_, labels, _) = draw(key(Key::ArrowDown, Modifiers::NONE));
+        assert!(labels.iter().any(|s| s == "2 / 2"));
+        let (_, _, choice) = draw(key(Key::Enter, Modifiers::NONE));
+        assert_eq!(choice, Some("body2d"));
+    }
 
     #[test]
     fn both_locales_find_colliders_without_confusing_dimensions() {

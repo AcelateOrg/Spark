@@ -881,8 +881,10 @@ impl SceneView {
             let color = |h: Handle, base: Color32| if active == Some(h) || (active.is_none() && hover == Some(h)) { HOT } else { base };
             for (axis, &axis_color) in AXIS_COLORS.iter().enumerate() {
                 let c = color(Handle::Axis(axis), axis_color);
-                let shadow = Color32::from_black_alpha(185);
-                let width = self.gizmo_stroke;
+                // Keep the tool's silhouette visible even against a matching
+                // grid or a white sky. Selection also changes weight, not just hue.
+                let shadow = theme::AXIS_INK;
+                let width = self.gizmo_stroke + if c == HOT { 1.5 } else { 0. };
                 match self.tool {
                     Tool::Rotate => {
                         let ring = g.ring(axis);
@@ -921,6 +923,7 @@ impl SceneView {
             if self.tool != Tool::Rotate
                 && let Some(o) = project(g.origin)
             {
+                painter.circle_stroke(o, 6.0, Stroke::new(5.0, theme::AXIS_INK));
                 painter.circle_stroke(o, 6.0, Stroke::new(2.0, color(Handle::Center, Color32::WHITE)));
             }
         }

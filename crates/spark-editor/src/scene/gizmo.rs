@@ -37,7 +37,7 @@ pub enum Handle {
 }
 
 /// Height of a gizmo on screen, in pixels of the view (the same at every distance).
-pub const GIZMO_PIXELS: f32 = 96.0;
+pub const GIZMO_PIXELS: f32 = 120.0;
 /// How close (pixels) the mouse must be to a line of the gizmo to grab it.
 pub const GRAB_PIXELS: f32 = 9.0;
 /// The plane squares sit between these fractions of the axis length.
@@ -408,6 +408,14 @@ mod tests {
             let g = Gizmo::new(Vec3::ZERO, Quat::IDENTITY, Space::World, &c, SCREEN.y);
             let len = px(&c, g.tip(1)).distance(px(&c, g.origin));
             assert!((len - GIZMO_PIXELS).abs() < 0.5, "{distance}: {len}");
+            for tool in [Tool::Move, Tool::Scale] {
+                for axis in [0, 1] {
+                    let end = px(&c, g.tip(axis));
+                    let side = if axis == 0 { Vec2::Y } else { Vec2::X };
+                    assert_eq!(g.hit(tool, &c, SCREEN, end + side * (GRAB_PIXELS - 1.)), Some(Handle::Axis(axis)));
+                    assert_eq!(g.hit(tool, &c, SCREEN, end + side * (GRAB_PIXELS + 1.)), None);
+                }
+            }
         }
         let mut ortho = Camera { position: Vec3::new(0.0, 0.0, 10.0), ortho: Some(20.0), ..Camera::default() };
         ortho.look_at(Vec3::ZERO);

@@ -127,16 +127,18 @@ impl Workspace {
 
     /// Game output, file changes.
     pub(super) fn poll(&mut self, toasts: &mut Toasts) {
-        let (lines, events) = self.game.poll(&self.clock);
+        let (mut lines, events) = self.game.poll(&self.clock);
+        self.problems.observe(&mut lines);
         self.console.extend(lines);
         for e in events {
             match e {
                 SessionEvent::CheckDone(report) => {
                     self.problems.set_check(report.as_ref());
                     match &report {
+                        Some(r) if r.ok && self.problems.build_failed() => toasts.info(t("problems.checked_build_failed")),
                         Some(r) if r.ok => toasts.success(t("game.check_ok")),
                         Some(r) => {
-                            toasts.error(tf("game.check_errors", &[("count", &r.errors.len())]));
+                            toasts.error(tf("game.check_errors", &[("count", &r.diagnostics().count())]));
                             self.show_tab(Tab::Problems);
                         }
                         None => toasts.error(t("game.check_no_report")),
@@ -168,12 +170,14 @@ impl Workspace {
                         self.failed_nodes.insert(id);
                     }
                 }
-                SessionEvent::BuildDone(true) => {
-                    toasts.success(tf("game.build_ok_path", &[("path", &self.project.root.join("dist").display())]))
-                }
-                SessionEvent::BuildDone(false) => {
-                    toasts.error(t("game.build_failed_toast"));
-                    self.show_tab(Tab::Console);
+                SessionEvent::BuildDone(ok) => {
+                    self.problems.finish_build(ok);
+                    if ok {
+                        toasts.success(tf("game.build_ok_path", &[("path", &self.project.root.join("dist").display())]));
+                    } else {
+                        toasts.error(t("game.build_failed_toast"));
+                        self.show_tab(Tab::Problems);
+                    }
                 }
                 SessionEvent::CourierDone { preview: true, files } => {
                     // Closing a slow preview must not reopen it or displace a newer dialog.
@@ -336,6 +340,20 @@ impl Workspace {
     /// instead follow the clicked authoring panel or the current work area.
     pub(super) fn scene_shortcuts(&self) -> bool {
         (self.scene_focus || self.work_area() == super::chrome::WorkArea::Scene) && self.scene_commands()
+    }
+
+    pub(super) fn scene_selection(&self) -> Option<super::SceneSelection> {
+        if self.work_area() != super::chrome::WorkArea::Scene || !self.scene_commands() {
+            return None;
+        }
+        let doc = self.scene.as_ref()?;
+        let mut title = doc.name(doc.primary()?);
+        if doc.selection().len() > 1 {
+            title.push_str(&format!(" +{}", doc.selection().len() - 1));
+        }
+        let file = doc.path().file_name().unwrap_or_default().to_string_lossy();
+        title.push_str(&format!(" · {file}"));
+        Some(super::SceneSelection { path: doc.path().to_owned(), revision: doc.revision(), nodes: doc.selection().to_vec(), title })
     }
 
     pub(super) fn can_add_component(&self) -> bool {
@@ -503,7 +521,7 @@ impl Workspace {
                     return;
                 }
                 let open = self.scene_commands();
-                let selected = open && self.scene.as_ref().is_some_and(|doc| doc.primary().is_some());
+                let target = self.scene_selection();
                 let (can_undo, can_redo) = self.scene.as_ref().map_or((false, false), |d| (d.can_undo(), d.can_redo()));
 
                 let undo = self
@@ -540,11 +558,14 @@ impl Workspace {
                 if item(ui, t("inspector.add_component"), "", self.can_add_component()) {
                     actions.push(Action::AddComponent);
                 }
-                if item(ui, t("hierarchy.duplicate"), &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)), selected) {
-                    actions.push(Action::SceneDuplicate);
-                }
-                if item(ui, t("hierarchy.delete"), "Del", selected) {
-                    actions.push(Action::SceneDelete);
+                if let Some(target) = target {
+                    let keys = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D));
+                    if item(ui, &target.label(t("hierarchy.duplicate")), &keys, true) {
+                        actions.push(Action::SceneDuplicate(target.clone()));
+                    }
+                    if item(ui, &target.label(t("hierarchy.delete")), "Del", true) {
+                        actions.push(Action::SceneDelete(target));
+                    }
                 }
             });
             ui.menu_button(t("menu.game"), |ui| {
@@ -723,6 +744,7 @@ impl Workspace {
         style.buttons.close_tab_bg_fill = theme::RAISED;
         style.overlay.selection_color = theme::ACCENT.gamma_multiply(0.35);
 
+        self.assistant.document_host = self.assistant_document();
         // The `ant` CLI is asked for credentials only once the assistant is actually shown.
         let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_ready() } else { Ok(()) };
         // The last script remains the save target while other tabs have focus.

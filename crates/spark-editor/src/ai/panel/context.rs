@@ -22,26 +22,29 @@ pub(crate) struct Lens {
     pub new_provider: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Anchor {
     pub label: String,
     pub draft: String,
+    /// Checked only at send time, never in the per-frame UI.
+    pub source: Option<String>,
 }
 
 fn inline(value: &str) -> String {
     value.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect()
 }
 
-pub(crate) fn scene_anchor(doc: &SceneDocument) -> Anchor {
-    let path = inline(&doc.game_path());
+pub(crate) fn scene_anchor(doc: &SceneDocument) -> Option<Anchor> {
+    let path = inside(doc.root(), doc.path())?;
     if let Some(id) = doc.primary() {
         let name = inline(&doc.name(id));
         let label = if name.is_empty() { id.to_string() } else { name };
         let ids = inline(id.as_ref());
         let draft = tf("ai.object_ref", &[("name", &label), ("ids", &ids), ("scene", &path)]);
-        Anchor { label, draft }
+        Some(Anchor { label, draft, source: Some(path) })
     } else {
         let label = path.rsplit('/').next().unwrap_or(&path).to_string();
-        Anchor { label, draft: tf("ai.scene_ref", &[("scene", &path)]) }
+        Some(Anchor { label, draft: tf("ai.scene_ref", &[("scene", &path)]), source: Some(path) })
     }
 }
 
@@ -50,15 +53,18 @@ fn inside(root: &Path, path: &Path) -> Option<String> {
     if !relative.components().all(|c| matches!(c, std::path::Component::Normal(p) if !p.to_string_lossy().starts_with('.'))) {
         return None;
     }
-    let text = inline(&relative.to_string_lossy().replace('\\', "/"));
-    (!text.is_empty() && !text.contains(':')).then_some(text)
+    let text = relative.to_str()?;
+    if text.is_empty() || text.contains(':') || text.chars().any(char::is_control) || (!cfg!(windows) && text.contains('\\')) {
+        return None;
+    }
+    Some(text.replace('\\', "/"))
 }
 
 pub(crate) fn script_anchor(root: &Path, file: &Path, line: usize) -> Option<Anchor> {
     let path = inside(root, file)?;
     let line = line.max(1);
     let label = format!("{}:{line}", path.rsplit('/').next()?);
-    Some(Anchor { label, draft: tf("ai.script_ref", &[("path", &path), ("line", &line)]) })
+    Some(Anchor { label, draft: tf("ai.script_ref", &[("path", &path), ("line", &line)]), source: Some(path) })
 }
 
 // One-frame, project-scoped mailbox: panel widgets do not own or borrow the workspace.
@@ -67,22 +73,24 @@ fn id(root: &Path) -> egui::Id {
     egui::Id::new(("spark-lens-request", root))
 }
 
-fn queue(ui: &egui::Ui, root: &Path, draft: String) {
+fn queue(ui: &egui::Ui, root: &Path, draft: Anchor) {
     ui.ctx().data_mut(|data| data.insert_temp(id(root), draft));
     ui.ctx().request_repaint();
 }
 
-pub(crate) fn take_request(ctx: &egui::Context, root: &Path) -> Option<String> {
-    ctx.data_mut(|data| data.remove_temp::<String>(id(root))).filter(|value| !value.is_empty())
+pub(crate) fn take_request(ctx: &egui::Context, root: &Path) -> Option<Anchor> {
+    ctx.data_mut(|data| data.remove_temp::<Anchor>(id(root))).filter(|value| !value.draft.is_empty())
 }
 
 pub(crate) fn ask_selection(ui: &egui::Ui, doc: &SceneDocument) {
-    queue(ui, doc.root(), scene_anchor(doc).draft);
+    if let Some(anchor) = scene_anchor(doc) {
+        queue(ui, doc.root(), anchor);
+    }
 }
 
 pub(crate) fn ask_script(ui: &egui::Ui, root: &Path, file: &Path, line: usize) {
     if let Some(anchor) = script_anchor(root, file, line) {
-        queue(ui, root, anchor.draft);
+        queue(ui, root, anchor);
     }
 }
 
@@ -94,20 +102,21 @@ pub(crate) fn ask_fragment(ui: &egui::Ui, root: &Path, file: &Path, line: usize,
     }
     if let Some(anchor) = script_anchor(root, file, line) {
         let quoted = fragment.split('\n').map(|s| format!("    {s}")).collect::<Vec<_>>().join("\n");
-        queue(ui, root, format!("{}\n\n{quoted}", anchor.draft));
+        queue(ui, root, Anchor { draft: format!("{}\n\n{quoted}", anchor.draft), ..anchor });
     }
 }
 
 pub(crate) fn ask_problem(ui: &egui::Ui, root: &Path, file: Option<&str>, line: Option<u32>) {
     // Diagnostic text can contain third-party payloads, absolute paths and raw logs.
     // Send nothing; put only a project-relative source location in the user's draft.
-    let draft = if let Some(path) = file.and_then(|path| inside(root, Path::new(path))) {
+    let source = file.and_then(|path| inside(root, Path::new(path)));
+    let draft = if let Some(path) = &source {
         let place = line.map_or_else(|| path.clone(), |n| format!("{path}:{n}"));
         tf("ai.problem_ref", &[("place", &place)])
     } else {
         t("ai.example_3").to_string()
     };
-    queue(ui, root, draft);
+    queue(ui, root, Anchor { label: t("tab.problems").to_string(), draft, source });
 }
 
 #[cfg(test)]
@@ -123,13 +132,13 @@ mod tests {
         assert!(script_anchor(&root, Path::new("../private"), 1).is_none());
         ctx.run_ui(egui::RawInput::default(), |ui| ask_script(ui, &root, &script, 9)).textures_delta.clear();
         assert!(take_request(&ctx, &other).is_none());
-        let draft = take_request(&ctx, &root).unwrap();
+        let draft = take_request(&ctx, &root).unwrap().draft;
         assert!(draft.contains("src/lever.luau:9"));
         assert!(!draft.contains("spark-lens-A"));
         assert!(take_request(&ctx, &root).is_none());
         let text = "local idle = true\n-- Привет";
         ctx.run_ui(egui::RawInput::default(), |ui| ask_fragment(ui, &root, &script, 9, text)).textures_delta.clear();
-        let draft = take_request(&ctx, &root).unwrap();
+        let draft = take_request(&ctx, &root).unwrap().draft;
         assert!(draft.contains("src/lever.luau:9") && draft.contains("    local idle = true\n    -- Привет"));
         assert!(take_request(&ctx, &root).is_none());
     }

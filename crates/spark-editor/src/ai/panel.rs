@@ -10,12 +10,15 @@ use serde_json::Value;
 
 use super::claude::{EFFORTS, MODELS};
 use super::mcp::ToolOutput;
-use super::{Agent, Event};
+use super::{Agent, Event, Scope};
 use crate::i18n::{t, tf};
 use crate::theme::{self, icon};
 
 mod activity;
+mod answer;
 mod context;
+#[cfg(test)]
+mod delivery_tests;
 mod provider;
 mod review;
 mod surface;
@@ -23,12 +26,13 @@ pub(crate) use context::{Lens, ask_fragment, ask_problem, ask_script, ask_select
 
 /// Shortcuts route to the same handlers as the toolbar. No second "play" lifecycle here.
 pub(crate) enum Route {
+    ToggleHost,
     Check,
     Play,
     Game,
     Scene,
     Problems,
-    File(String),
+    File { path: String, line: u32 },
 }
 
 /// The exact validated batch under review, never a document supplied by the provider.
@@ -52,6 +56,8 @@ pub struct PendingWrite {
 #[derive(PartialEq, Eq)]
 pub(crate) struct SceneTarget {
     pub path: PathBuf,
+    /// Project-relative display path; identical filenames can live in different folders.
+    pub label: String,
     /// Document edits include environment changes. The engine's process-wide
     /// scene revision also distinguishes reopening the same bytes and local edit count.
     pub revision: (u64, u64),
@@ -87,6 +93,14 @@ pub struct AssistantPanel {
     pub agent: Option<Agent>,
     items: Vec<Item>,
     input: String,
+    /// The references belong to this draft, not to the current selection.
+    attachments: Vec<context::Anchor>,
+    pub(crate) scope: Scope,
+    sent_scope: Option<Scope>,
+    /// Preserve the user's words separately from context and any applied edits.
+    retry_draft: Option<(String, Vec<context::Anchor>)>,
+    attempt: usize,
+    preview_index: Option<(usize, usize)>,
     busy: bool,
     pub model: usize,
     /// Session-only ID. Never read a model override from game files.
@@ -100,6 +114,7 @@ pub struct AssistantPanel {
     pending: Option<PendingWrite>,
     pending_scene: Option<PendingScene>,
     pub(crate) lens: Lens,
+    pub(crate) document_host: Option<bool>,
     /// Scope persisted widget state (expanded steps, transcript scroll) to one conversation.
     generation: u64,
     started_at: Option<std::time::Instant>,
@@ -131,6 +146,13 @@ impl Default for AssistantPanel {
             agent: None,
             items: Vec::new(),
             input: String::new(),
+            attachments: Vec::new(),
+            scope: Scope::Chat,
+            document_host: None,
+            sent_scope: None,
+            retry_draft: None,
+            attempt: 0,
+            preview_index: None,
             busy: false,
             model: 0,
             custom_model: String::new(),
@@ -164,6 +186,8 @@ pub fn summary(name: &str, input: &Value) -> String {
             tf("ai.commands", &[("count", &n)])
         }
         "read_file" | "write_file" => s("path").unwrap_or("").to_string(),
+        "list_files" => format!("{}/", s("dir").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".").trim_end_matches('/')),
+        "editor_state" => t("ai.read_state").to_string(),
         "spark_api_search" => s("query").or(s("q")).unwrap_or("").to_string(),
         "spark_api_show" => s("name").unwrap_or("").to_string(),
         "spark_guide" => s("topic").unwrap_or("").to_string(),
@@ -190,6 +214,52 @@ fn tool_icon(name: &str) -> &'static str {
 }
 
 impl AssistantPanel {
+    pub(crate) fn scope_changed(&self) -> bool {
+        !self.busy && self.sent_scope.is_some_and(|scope| scope != self.scope)
+    }
+
+    pub(crate) fn active_scope(&self) -> Scope {
+        self.sent_scope.unwrap_or(self.scope)
+    }
+
+    pub(crate) fn change_scope(&mut self, scope: Scope) {
+        if scope == Scope::Chat {
+            self.attachments.clear();
+        }
+        self.scope = scope;
+        self.focus_input = true;
+    }
+
+    pub(crate) fn attach(&mut self, anchor: context::Anchor) {
+        if self.scope == Scope::Chat {
+            self.change_scope(Scope::Read);
+        }
+        if !self.attachments.iter().any(|a| a.draft == anchor.draft) {
+            self.attachments.push(anchor);
+        }
+        self.focus_input = true;
+        self.show_endpoint = false;
+    }
+
+    /// The exact next user message, also used by the local preview. File
+    /// references do not implicitly read a file or add subsequent selection.
+    pub(crate) fn attachment_paths(&self) -> impl Iterator<Item = &str> {
+        self.attachments.iter().filter_map(|anchor| anchor.source.as_deref())
+    }
+
+    fn payload(&self) -> String {
+        let mut text = self.input.trim().to_owned();
+        if self.scope != Scope::Chat {
+            for anchor in &self.attachments {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(&anchor.draft);
+            }
+        }
+        text
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy
     }
@@ -297,9 +367,10 @@ impl AssistantPanel {
         Self::log(&format!("USER: {text}"));
         // The workspace can refuse a request (auth, unavailable transport).
         // Keep the draft until the worker has actually accepted it.
-        if self.input.trim() == text {
-            self.input.clear();
-        }
+        self.retry_draft = (self.payload() == text).then(|| (std::mem::take(&mut self.input), std::mem::take(&mut self.attachments)));
+        self.sent_scope = Some(self.scope);
+        self.attempt = 0;
+        self.preview_index = None;
         self.focus_input = true;
         self.started_at = Some(std::time::Instant::now());
         self.items.push(Item::User(text));
@@ -332,9 +403,39 @@ impl AssistantPanel {
         self.show_endpoint = false;
     }
 
+    /// A final text replaces its preview in place. If cancelled or interrupted,
+    /// the text already shown stays available to select or copy.
+    fn progress(&mut self, attempt: usize, delta: String) {
+        if !self.busy || attempt < self.attempt {
+            return;
+        }
+        self.attempt = attempt;
+        if delta.is_empty() {
+            return;
+        }
+        if let Some((index, previous)) = self.preview_index
+            && let Some(Item::Text(text)) = self.items.get_mut(index)
+        {
+            if previous != attempt {
+                text.clear();
+                self.preview_index = Some((index, attempt));
+            }
+            text.push_str(&delta);
+        } else {
+            self.preview_index = Some((self.items.len(), attempt));
+            self.items.push(Item::Text(delta));
+        }
+    }
+
     /// Takes an event of the agent that is about the chat (editor tools are answered by the workspace).
     pub fn event(&mut self, ctx: &egui::Context, event: Event) {
+        // A preview or final text can have been queued just before Stop. Finish
+        // tool receipts and Idle normally, but never append a late answer.
+        if self.is_stopped() && matches!(event, Event::Progress { .. } | Event::Text(_)) {
+            return;
+        }
         match &event {
+            Event::Progress { .. } => {}
             Event::Text(t) => Self::log(&format!("ASSISTANT: {t}")),
             Event::ToolStarted { name, input, .. } => Self::log(&format!("TOOL {name} {input}")),
             Event::ToolFinished { output, .. } => {
@@ -346,18 +447,37 @@ impl AssistantPanel {
             Event::Editor { .. } => {}
         }
         match event {
-            Event::Text(text) => self.items.push(Item::Text(text)),
+            Event::Progress { attempt, delta } => self.progress(attempt, delta),
+            Event::Text(text) => {
+                if let Some(Item::Text(existing)) = self.preview_index.take().and_then(|(i, _)| self.items.get_mut(i)) {
+                    *existing = text;
+                } else {
+                    self.items.push(Item::Text(text));
+                }
+            }
             Event::ToolStarted { id, name, input } => {
+                self.preview_index = None;
+                self.attempt = 0;
                 let summary = summary(&name, &input);
                 self.items.push(Item::Tool { id, name, summary, state: ToolState::Running, detail: String::new(), image: None });
             }
             Event::ToolFinished { id, output } => {
                 for item in self.items.iter_mut().rev() {
-                    if let Item::Tool { id: tid, name, state, detail, image, .. } = item
+                    if let Item::Tool { id: tid, name, state, detail, image, summary } = item
                         && *tid == id
                     {
                         *state = if output.is_error { ToolState::Failed } else { ToolState::Ok };
                         *detail = output.text.chars().take(4000).collect();
+                        if !output.is_error && matches!(name.as_str(), "read_file" | "list_files" | "scene_read" | "editor_state") {
+                            if name == "scene_read" {
+                                *summary = self
+                                    .scene_target
+                                    .as_ref()
+                                    .map(|target| target.label.clone())
+                                    .unwrap_or_else(|| t("ai.stage_scene").to_owned());
+                            }
+                            *summary = tf("ai.read_size", &[("name", summary), ("bytes", &output.text.len())]);
+                        }
                         if name.as_str() == "scene_apply"
                             && !output.is_error
                             && let Ok(result) = serde_json::from_str::<Value>(&output.text)
@@ -385,6 +505,8 @@ impl AssistantPanel {
             }
             Event::Error(text) => self.items.push(Item::Error(text)),
             Event::Idle => {
+                self.preview_index = None;
+                self.attempt = 0;
                 self.busy = false;
                 self.started_at = None;
                 self.files_read.clear();
