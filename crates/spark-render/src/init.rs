@@ -49,8 +49,8 @@ impl Renderer {
         // The whole 3D path depends on a storage instance buffer, so a device that cannot grant it is refused before
         // a single GPU resource is built (no constructor panics; the caller reports the code and the numbers).
         let granted_limits = device.limits();
-        check_storage(&granted_limits)?;
         let ai = adapter.get_info();
+        check_device(ai.backend, &granted_limits)?;
         let info = GpuInfo {
             name: ai.name.clone(),
             backend: format!("{:?}", ai.backend),
@@ -897,7 +897,7 @@ pub(crate) async fn request_adapter_async(instance: &wgpu::Instance, surface: Op
          Tried: {}\n\
          Errors: {}\n\
          Available GPUs: {}\n\
-         Hint: install up-to-date GPU drivers, or try WGPU_BACKEND=gl for the OpenGL backend.",
+         Hint: clear WGPU_BACKEND, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows.",
         tried.join(", "),
         errors.join("; "),
         if available.is_empty() { "none".into() } else { available.join(", ") },
@@ -907,10 +907,11 @@ pub(crate) async fn request_adapter_async(instance: &wgpu::Instance, surface: Op
 /// Opens a device with the profile its adapter calls for (see [`crate::limits::select`]): the full desktop profile on
 /// a native GPU, the limited (WebGL2-baseline) profile on a GL adapter or one below that baseline. Features are
 /// intersected with the adapter's and every limit is clamped to it, so the device is never asked for more than the
-/// adapter reports. The granted limits are then checked with [`check_storage`], so a device that cannot run the
+/// adapter reports. The granted limits are then checked with [`check_device`], so a device that cannot run the
 /// storage-based 3D pass is refused here instead of at its first frame.
 pub(crate) async fn request_device_async(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
-    let request = limits::select(&AdapterCaps::of(adapter));
+    let caps = AdapterCaps::of(adapter);
+    let request = limits::select(&caps);
     limits::log_request(&request);
     let desc = wgpu::DeviceDescriptor {
         label: Some("spark"),
@@ -921,7 +922,7 @@ pub(crate) async fn request_device_async(adapter: &wgpu::Adapter) -> Result<(wgp
     };
     let (device, queue) = adapter.request_device(&desc).await.map_err(|e| format!("cannot open GPU device: {e}"))?;
     // Check the limits the device actually granted, not the ones that were requested.
-    check_storage(&device.limits())?;
+    check_device(caps.backend, &device.limits())?;
     Ok((device, queue))
 }
 
@@ -937,9 +938,8 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
     pollster::block_on(request_device_async(adapter))
 }
 
-/// Proposed stable code for a device Spark refuses: it cannot grant the storage buffers the 3D pass needs.
-/// Registered as `SPK-1501` in `spark-api/src/codes.rs`; `crates/spark-api/tests/codes.rs` walks this file and
-/// fails if the literal and the registry ever disagree.
+/// The device cannot grant the storage buffers or sampled textures the 3D pass needs.
+/// Registered as `SPK-1501` in `spark-api/src/codes.rs`.
 pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 
 /// Minimum storage bindings per stage: object records and lights in both stages, plus draw indices in
@@ -962,6 +962,20 @@ fn storage_limit(limits: &wgpu::Limits) -> u64 {
     limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
 }
 
+/// The pinned wgpu GL backend has a 16-slot texture map. Asking a host to reopen that
+/// device with higher limits cannot fix it. Apply the same check to shared and owned devices.
+fn check_device(backend: wgpu::Backend, limits: &wgpu::Limits) -> Result<(), String> {
+    let textures = limits.max_sampled_textures_per_shader_stage;
+    if backend == wgpu::Backend::Gl && textures < SAMPLED_TEXTURES {
+        return Err(format!(
+            "{SPK_DEVICE_REFUSED}: the OpenGL device grants {textures} sampled textures per shader stage; \
+             Spark's lit surface requires {SAMPLED_TEXTURES}.\n  \
+             fix: clear WGPU_BACKEND and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows."
+        ));
+    }
+    check_storage(limits)
+}
+
 /// The scene needs three storage bindings per stage and a binding size large enough for the cluster block.
 /// Its draw list is consumed by the vertex shader, so no fourth fragment-stage binding is required.
 ///
@@ -979,7 +993,7 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
              clustered light grid), which this device does not grant.\n  \
              granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
              required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
-             fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` \
+             fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark doctor` \
              to see what this machine offers."
         ));
     }
@@ -990,7 +1004,7 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
              sampled textures per shader stage, and the device was opened with a limit of {textures}.\n  \
              fix: a program that opens its own wgpu device must request the adapter's limits \
              (`required_limits: adapter.limits()`); wgpu's default is 16. Otherwise update the GPU driver or run \
-             `spark diagnose`."
+             `spark doctor`."
         ));
     }
     Ok(())
@@ -1036,6 +1050,19 @@ mod backend_tests {
     }
 
     #[test]
+    fn gl_texture_limit_points_to_a_usable_backend_not_a_larger_device_request() {
+        let limits = wgpu::Limits::default();
+        let refusal = check_device(wgpu::Backend::Gl, &limits).unwrap_err();
+        assert!(refusal.starts_with(SPK_DEVICE_REFUSED) && refusal.contains("OpenGL") && refusal.contains("16") && refusal.contains("19"));
+        assert!(refusal.contains("clear WGPU_BACKEND") && refusal.contains("spark doctor") && refusal.contains("Vulkan"));
+        assert!(!refusal.contains("adapter.limits()"));
+        let shared = check_device(wgpu::Backend::Vulkan, &limits).unwrap_err();
+        assert!(shared.contains("adapter.limits()"), "a host can still request higher limits on a suitable native adapter");
+        let enough = wgpu::Limits { max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES, ..limits };
+        assert!(check_device(wgpu::Backend::Vulkan, &enough).is_ok());
+    }
+
+    #[test]
     fn unknown_names_select_nothing() {
         // same as wgpu's own behavior: the error then surfaces as "no compatible GPU"
         assert!(backends_from_value(Some(OsStr::new("bogus"))).is_empty());
@@ -1062,7 +1089,7 @@ mod backend_tests {
         assert!(refused.contains("Spark 1.0 targets desktop GPUs"), "{refused}");
         assert!(refused.contains("three storage buffers"), "{refused}");
         assert!(refused.contains(&format!("at least {required} bytes")), "{refused}");
-        assert!(refused.contains("spark diagnose"), "{refused}");
+        assert!(refused.contains("spark doctor"), "{refused}");
 
         // Exact boundary: 3 buffers and "required" bytes pass; one buffer fewer or one byte short fails.
         let enough_textures = wgpu::Limits { max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES, ..webgl2.clone() };

@@ -1,17 +1,17 @@
-// Meshlet LOD for engine terrain grids. One workgroup appends a visible tile to its chunk's
-// index stream. Only that chunk's existing DrawIndexedIndirect block changes, never the number
+// One workgroup appends a visible terrain tile or static glTF patch to its draw's
+// index stream. Only the object's existing DrawIndexedIndirect block changes, never the number
 // of draw calls. The CPU reserved the full fine mesh, including its original outer skirts.
 struct Params {
     view_proj: mat4x4<f32>,
     camera: vec4<f32>,
-    info: vec4<u32>, // Object stride in vec4s, first meshlet statistics counter.
+    info: vec4<u32>, // Object stride in vec4s, first counter, output width and height.
 };
 
 struct Tile {
-    lo: vec4<f32>,   // bounds including skirts; w = squared LOD switch distance
+    lo: vec4<f32>,   // bounds including skirts; w = squared terrain LOD distance or patch error
     hi: vec4<f32>,   // w = surface centre y, independent of skirt depth
-    draw: vec4<u32>, // indirect block, object slot, top-left grid vertex, vertex row stride
-    grid: vec4<u32>, // tile x, z, number of tiles horizontally, vertically
+    draw: vec4<u32>, // indirect block, object slot, top-left vertex or pattern offset, row stride (0 for glTF)
+    grid: vec4<u32>, // terrain tile x/z and grid columns/rows, or glTF fine and coarse index counts
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -50,6 +50,22 @@ fn outside(tile: Tile, model: mat4x4<f32>) -> bool {
     let high = centre + radius;
     let low = centre - radius;
     return high.x < -high.w || low.x > high.w || high.y < -high.w || low.y > high.w || high.z < 0.0 || low.z > high.w;
+}
+
+// Project the patch simplification error, including the screen-size floor. Use transformed
+// axes and the nearest clip w, not just camera range: nonuniform/mirrored instances, zoom
+// and orthographic cameras must retain fine detail when the projected error is large.
+fn small_patch(tile: Tile, model: mat4x4<f32>) -> bool {
+    if tile.grid.y == 0u { return false; }
+    let mvp = params.view_proj * model;
+    let centre = mvp * vec4<f32>((tile.lo.xyz + tile.hi.xyz) * 0.5, 1.0);
+    let extent = (tile.hi.xyz - tile.lo.xyz) * 0.5;
+    let radius = abs(mvp[0]) * extent.x + abs(mvp[1]) * extent.y + abs(mvp[2]) * extent.z;
+    let nearest = centre.w - radius.w;
+    let error = (abs(mvp[0]) + abs(mvp[1]) + abs(mvp[2])) * tile.lo.w;
+    if nearest <= error.w || centre.z + radius.z >= nearest { return false; }
+    let pixels = vec2<f32>(params.info.zw) * 0.5 * (error.xy + vec2<f32>(error.w));
+    return max(pixels.x, pixels.y) <= 0.75 * (nearest - error.w);
 }
 
 fn boundary(tile: Tile) -> u32 {
@@ -102,25 +118,40 @@ var<workgroup> face_words: u32;
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let tile = tiles[group.x];
-    let border = boundary(tile);
+    let imported = tile.draw.w == 0u;
+    let border = select(boundary(tile), 0u, imported);
     if lane == 0u {
         face_words = 0u;
         let arg = tile.draw.x * 5u;
         let base = tile.draw.y * params.info.x;
         let model = mat4x4<f32>(objects[base], objects[base + 1u], objects[base + 2u], objects[base + 3u]);
         if atomicLoad(&args[arg + 1u]) > 0u && !outside(tile, model) {
-            let mode = choose(group.x, tile, model, border);
-            pattern_start = mode * PATTERN_WORDS;
-            face_words = patterns[pattern_start];
+            var reduced = false;
+            if imported {
+                reduced = small_patch(tile, model);
+                pattern_start = tile.draw.z + select(0u, tile.grid.x, reduced);
+                face_words = select(tile.grid.x, tile.grid.y, reduced);
+            } else {
+                let mode = choose(group.x, tile, model, border);
+                reduced = mode != 0u;
+                pattern_start = mode * PATTERN_WORDS;
+                face_words = patterns[pattern_start];
+            }
             let total = face_words + countOneBits(border) * SIDE * 6u;
             index_start = atomicLoad(&args[arg + 2u]) + atomicAdd(&args[arg], total);
             atomicAdd(&counts[params.info.y], 1u);
-            if mode != 0u { atomicAdd(&counts[params.info.y + 1u], 1u); }
+            if reduced { atomicAdd(&counts[params.info.y + 1u], 1u); }
             atomicAdd(&counts[params.info.y + 2u], total / 3u);
         }
     }
     workgroupBarrier();
     if face_words == 0u { return; }
+    if imported {
+        for (var i = lane; i < face_words; i += 64u) {
+            indices[index_start + i] = patterns[pattern_start + i];
+        }
+        return;
+    }
     let row = tile.draw.w;
     for (var i = lane; i < face_words; i += 64u) {
         let local = patterns[pattern_start + 1u + i];

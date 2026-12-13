@@ -3,7 +3,8 @@
 -- screen-space GI could not see them. The probes voxelize the whole scene and gather their light anyway, and the white
 -- floor, cube and sphere in front pick up the red and green tint. The walls are unlit, i.e. emissive to a probe.
 -- M switches to two local boxes: in the probes view the strip between them receives no GI.
--- P toggles that view without changing the box layout. Press M again to restore the single grid.
+-- P toggles the gathered light; C shows coverage (red: none, green: full), even when a room is dark.
+-- Press M again to restore the single grid.
 function start()
     -- The sun travels towards -Z, so it lights the floor in front of the camera; the walls are their own light source.
     sun(vec3(0.15, -0.75, -0.65), "#fff3e2", 3.0)
@@ -46,5 +47,7 @@ function update(_dt: number)
     end
     if input.pressed("p") then
         graphics.debug_view = if graphics.debug_view == "probes" then "off" else "probes"
+    elseif input.pressed("c") then
+        graphics.debug_view = if graphics.debug_view == "probe_coverage" then "off" else "probe_coverage"
     end
 end

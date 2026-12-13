@@ -23,6 +23,7 @@ use spark_core::gi_bake::{Cell, GiBake, GiStreamStatus, SceneKey};
 use spark_core::render::{GiVolumes, RenderSettings};
 use spark_core::{Mat4, Scene, Vec3, World, sha256::Sha256};
 
+use crate::DiffuseGi;
 use crate::ibl::{f32_to_half, half_to_f32};
 
 /// A probe grid axis never exceeds this many cells, which bounds the GPU texture and the CPU work.
@@ -176,10 +177,14 @@ impl Voxels {
         let count = dims[0] * dims[1] * dims[2];
         let mut voxels =
             Self { min, cell, dims, occupied: vec![false; count], albedo: vec![[0.0; 3]; count], emissive: vec![[0.0; 3]; count] };
-        for object in objects {
-            voxels.add(object);
-        }
+        voxels.populate(objects);
         voxels
+    }
+
+    fn populate(&mut self, objects: &[VoxelObject]) {
+        for object in objects {
+            self.add(object);
+        }
     }
 
     fn intersects(&self, object: &VoxelObject) -> bool {
@@ -214,11 +219,14 @@ impl Voxels {
 
     fn index_of(&self, p: Vec3) -> Option<[usize; 3]> {
         let local = (p - self.min) / self.cell;
-        let at = [local.x.floor(), local.y.floor(), local.z.floor()];
-        if at.iter().enumerate().any(|(i, v)| *v < 0.0 || *v >= self.dims[i] as f32) {
-            return None;
+        // This runs at each ray step. In the half-open grid, truncation is exactly floor.
+        // Check before converting so a point just below the lower face never becomes cell 0.
+        let inside = |v: f32, axis: usize| v >= 0.0 && v < self.dims[axis] as f32;
+        if inside(local.x, 0) && inside(local.y, 1) && inside(local.z, 2) {
+            Some([local.x as usize, local.y as usize, local.z as usize])
+        } else {
+            None
         }
-        Some([at[0] as usize, at[1] as usize, at[2] as usize])
     }
 
     fn solid(&self, p: Vec3) -> bool {
@@ -309,7 +317,9 @@ impl Volume {
         // Sort once per volume: the centre is where the camera lives (auto) or the middle of the authored box.
         let centre = grid.min + (grid.max() - grid.min) * 0.5;
         let mut order: Vec<usize> = (0..volume.probes.len()).collect();
-        order.sort_unstable_by_key(|&i| (grid.position(i).distance_squared(centre).to_bits(), i));
+        // A camera snap creates a new grid. Evaluate the distance only once per probe;
+        // the stable sort keeps the same index tie-break as (distance, index).
+        order.sort_by_cached_key(|&i| grid.position(i).distance_squared(centre).to_bits());
         volume.order = order;
         volume
     }
@@ -339,7 +349,10 @@ impl Volume {
 
     /// Rebuilds only the voxels (geometry moved); the traced probe values stay until the budget refreshes them.
     pub(crate) fn rebuild(&mut self, objects: &[VoxelObject]) {
-        self.voxels = voxels_around(&self.grid, objects);
+        // The grid hasn't moved. Reuse its buffers and reset occupancy only. Each new
+        // occupant writes both colors; trace never reads either from an empty voxel.
+        self.voxels.occupied.fill(false);
+        self.voxels.populate(objects);
     }
 
     /// Traces probe `index`. `sun_dir` is the direction the sun light travels; `sun_color` its linear radiance.
@@ -434,8 +447,7 @@ fn compute_probe(voxels: &Voxels, position: Vec3, sun_dir: Vec3, sun_color: [f32
     }
     let mut c = [[0.0f32; 3]; 4];
     let (mut sum, mut hits) = ([0.0f32; 6], [0u32; 6]);
-    for i in 0..DIRECTIONS {
-        let dir = fibonacci(i, DIRECTIONS);
+    for &(dir, bucket) in PROBE_RAYS.iter() {
         let Some(hit) = voxels.trace(position + dir * RAY_BIAS, dir, RAY_RANGE - RAY_BIAS) else { continue };
         let distance = hit.distance + RAY_BIAS;
         let n_dot_l = hit.normal.dot(-sun_dir).max(0.0);
@@ -446,7 +458,6 @@ fn compute_probe(voxels: &Voxels, position: Vec3, sun_dir: Vec3, sun_color: [f32
             c[2][ch] += radiance[ch] * dir.y;
             c[3][ch] += radiance[ch] * dir.z;
         }
-        let bucket = direction_index(dir);
         sum[bucket] += distance;
         hits[bucket] += 1;
     }
@@ -462,6 +473,14 @@ fn compute_probe(voxels: &Voxels, position: Vec3, sun_dir: Vec3, sun_color: [f32
     let mean = std::array::from_fn(|i| if hits[i] == 0 { RAY_RANGE } else { sum[i] / hits[i] as f32 });
     Probe { c, mean, valid: true, gathered: true }
 }
+
+/// Direction and depth bucket are invariant across probes, camera positions and bakes.
+static PROBE_RAYS: std::sync::LazyLock<[(Vec3, usize); DIRECTIONS]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let dir = fibonacci(i, DIRECTIONS);
+        (dir, direction_index(dir))
+    })
+});
 
 /// A deterministic point on the unit sphere (Fibonacci / golden-angle distribution).
 fn fibonacci(i: usize, n: usize) -> Vec3 {
@@ -553,11 +572,17 @@ impl Resident {
         }
     }
 
-    fn trace(&mut self, bytes: &mut [u8], offset: usize) {
+    fn needs_trace(&self) -> bool {
+        self.remaining > 0 && !self.request.as_ref().is_some_and(stream::Request::applying)
+    }
+
+    fn trace(&mut self, bytes: &mut [u8], offset: usize, dirty: &mut DirtyPages) {
         let index = self.volume.order[self.next];
         self.next = (self.next + 1) % self.volume.grid.total();
         self.volume.compute(index, self.sunlight.0, self.sunlight.1);
-        write_probe(bytes, offset + index, &self.volume.probes[index]);
+        if write_probe(bytes, offset + index, &self.volume.probes[index]) {
+            dirty.mark(offset + index);
+        }
         self.remaining -= 1;
     }
 }
@@ -631,6 +656,7 @@ impl GiProbes {
     pub(crate) fn level_changed(&mut self) {
         self.off();
         self.last_frame = None;
+        self.stream.level_changed();
     }
 
     #[cfg(test)]
@@ -661,10 +687,12 @@ impl GiProbes {
         objects: &[VoxelObject],
         sun_dir: Vec3,
         sun_color: [f32; 3],
-    ) {
+    ) -> DiffuseGi {
+        let mut stats = DiffuseGi::default();
         let local = !settings.gi_volumes.as_slice().is_empty();
         let requested = if local { settings.gi_volumes.as_slice() } else { settings.gi_probes.as_slice() };
         self.stream.bind(settings.gi_stream.as_ref(), &mut self.residents);
+        let mut slots = [0; BOXES];
         let mut statuses = [GiStreamStatus::Idle; BOXES];
         let mut uploads: [Option<stream::Upload>; BOXES] = Default::default();
         let mut old = std::mem::take(&mut self.residents);
@@ -692,7 +720,7 @@ impl GiProbes {
                 max_offset: (if local { b.max } else { grid.max() }).extend(total as f32).to_array(),
             };
             let existing = old.iter().position(|v| v.as_ref().is_some_and(|r| r.volume.grid == grid));
-            let mut resident = if let Some(slot) = existing {
+            let resident = if let Some(slot) = existing {
                 repack |= slot != count || self.records[slot].max_offset[3] != total as f32;
                 let mut resident = old[slot].take().expect("matched resident grid");
                 resident.refresh(objects, sunlight);
@@ -708,45 +736,64 @@ impl GiProbes {
                 }
                 resident
             };
-            // Paths follow authored slots, including muted rooms. The packed atlas is dense, so
-            // its count cannot be used to select the file. Never stream a camera-following grid.
-            if !b.auto
-                && let Some((status, upload)) = self.stream.poll(slot, &mut resident, objects)
-            {
-                statuses[slot] = status;
-                uploads[count] = upload;
-            } else {
-                resident.request = None;
-                repack |= resident.seed(settings.gi_bake.as_ref().filter(|_| !b.auto), objects);
-            }
+            slots[count] = slot;
             self.residents[count] = Some(resident);
             records[count] = record;
             total += grid.total();
             count += 1;
         }
+        drop(old); // cancel evicted rooms before reusing the queue
         if count == 0 {
             self.off();
-            return;
+            return stats;
         }
+        // Only the scheduling order changes. Keep the shader atlas dense and stable, and the
+        // script's paths and status in authored slot order, even when a room is muted.
+        let mut order = std::array::from_fn::<_, BOXES, _>(|i| i);
+        if settings.gi_stream.is_some() && camera.is_finite() {
+            order[..count].sort_unstable_by_key(|&i| {
+                let record = records[i];
+                let lo = Vec3::from_slice(&record.min_strength);
+                let hi = Vec3::from_slice(&record.max_offset);
+                let distance = camera.distance_squared(camera.clamp(lo, hi));
+                (distance.to_bits(), slots[i])
+            });
+        }
+        let before = self.stream.begin_frame(frame);
+        for &index in &order[..count] {
+            let slot = slots[index];
+            let auto = requested[slot].auto;
+            let resident = self.residents[index].as_mut().expect("active resident");
+            if !auto && let Some((status, upload)) = self.stream.poll(slot, resident, objects) {
+                statuses[slot] = status;
+                uploads[index] = upload;
+            } else {
+                resident.request = None;
+                repack |= resident.seed(settings.gi_bake.as_ref().filter(|_| !auto), objects);
+            }
+        }
+        self.stream.record(before, &mut stats);
         if local && (self.box_count != count as u32 || self.records != records) {
             queue.write_buffer(&self.boxes, 0, bytemuck::cast_slice(&records));
         }
         self.records = records;
         self.box_count = if local { count as u32 } else { 0 };
-        let changed = repack || uploads.iter().any(Option::is_some);
-        if changed {
-            if repack {
-                self.bytes[..page_bytes(total)].fill(0);
-            }
-            for ((record, resident), upload) in self.records.iter().zip(&self.residents).zip(uploads) {
-                let Some(resident) = resident else { break };
+        let mut dirty = DirtyPages::default();
+        if repack {
+            // A moved room may already have applied part of a stream. Rebuild the whole
+            // visible prefix from the CPU mirror, not just this draw's incoming slice.
+            self.bytes[..page_bytes(total)].fill(0);
+            dirty.0[..total.div_ceil(PAGE_CELLS)].fill(true);
+            for (record, resident) in self.records.iter().zip(self.residents.iter().flatten()) {
                 let offset = record.max_offset[3] as usize;
+                for (i, probe) in resident.volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
+                    write_probe(&mut self.bytes, offset + i, probe);
+                }
+            }
+        } else {
+            for (record, upload) in self.records.iter().zip(uploads) {
                 if let Some(upload) = upload {
-                    upload.apply(&mut self.bytes, offset);
-                } else if repack {
-                    for (i, probe) in resident.volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
-                        write_probe(&mut self.bytes, offset + i, probe);
-                    }
+                    upload.apply(&mut self.bytes, record.max_offset[3] as usize, &mut dirty);
                 }
             }
         }
@@ -755,9 +802,13 @@ impl GiProbes {
         if self.last_frame != Some(frame) {
             while traced < PROBE_BUDGET {
                 let slot =
-                    (0..count).map(|i| (self.cursor + i) % count).find(|&i| self.residents[i].as_ref().is_some_and(|r| r.remaining > 0));
+                    (0..count).map(|i| (self.cursor + i) % count).find(|&i| self.residents[i].as_ref().is_some_and(Resident::needs_trace));
                 let Some(slot) = slot else { break };
-                self.residents[slot].as_mut().expect("active resident").trace(&mut self.bytes, records[slot].max_offset[3] as usize);
+                self.residents[slot].as_mut().expect("active resident").trace(
+                    &mut self.bytes,
+                    records[slot].max_offset[3] as usize,
+                    &mut dirty,
+                );
                 self.cursor = (slot + 1) % count;
                 traced += 1;
             }
@@ -765,12 +816,19 @@ impl GiProbes {
         if traced > 0 {
             self.last_frame = Some(frame);
         }
-        if changed || traced > 0 {
-            write_texture(queue, &self.texture, &self.bytes[..page_bytes(total)]);
+        stats.volumes = count as u32;
+        stats.probes = total as u32;
+        stats.traced = traced as u32;
+        stats.remaining = self.residents.iter().flatten().map(|r| r.remaining as u32).sum();
+        for pages in dirty.runs() {
+            let bytes = &self.bytes[pages.start * PAGE_BYTES..pages.end * PAGE_BYTES];
+            write_texture(queue, &self.texture, pages.start, bytes);
+            stats.atlas_upload_bytes += bytes.len() as u64;
         }
         if let Some(plan) = &settings.gi_stream {
             plan.publish(statuses);
         }
+        stats
     }
 }
 
@@ -900,9 +958,31 @@ fn objects_hash(objects: &[VoxelObject], voxels: &Voxels) -> u64 {
 }
 
 const PAGE_CELLS: usize = TEXTURE_AXIS * TEXTURE_AXIS;
+const PAGE_BYTES: usize = PAGE_CELLS * TEXELS_PER_PROBE * 8;
+const _: () = assert!(PAGE_BYTES * TEXTURE_AXIS == DiffuseGi::ATLAS_BYTES);
 
 fn page_bytes(total: usize) -> usize {
-    total.div_ceil(PAGE_CELLS) * PAGE_CELLS * TEXELS_PER_PROBE * 8
+    total.div_ceil(PAGE_CELLS) * PAGE_BYTES
+}
+
+/// One bit of damage per five complete z planes. Adjacent pages share a single host write;
+/// a changed probe in the final room never causes an upload of every room in front of it.
+#[derive(Default)]
+struct DirtyPages([bool; TEXTURE_AXIS]);
+
+impl DirtyPages {
+    fn mark(&mut self, cell: usize) {
+        self.0[cell / PAGE_CELLS] = true;
+    }
+
+    fn runs(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let first = at + self.0[at..].iter().position(|&dirty| dirty)?;
+            at = first + self.0[first..].iter().take_while(|&&dirty| dirty).count();
+            Some(first..at)
+        })
+    }
 }
 
 fn pack_probe(probe: &Probe) -> Cell {
@@ -937,19 +1017,25 @@ fn texel_offset(index: usize, plane: usize) -> usize {
     ((page * TEXELS_PER_PROBE + plane) * PAGE_CELLS + xy) * 8
 }
 
-fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) {
+fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) -> bool {
     let cell = pack_probe(probe);
+    let mut changed = false;
     for (k, texel) in cell.as_chunks::<8>().0.iter().enumerate() {
         let at = texel_offset(index, k);
-        bytes[at..at + 8].copy_from_slice(texel);
+        if bytes[at..at + 8] != *texel {
+            bytes[at..at + 8].copy_from_slice(texel);
+            changed = true;
+        }
     }
+    changed
 }
 
 /// Keep the uploaded slice height identical to the CPU pitch. A padded sub-box loses probe planes
 /// on D3D12 (visible in gi-probes). No upload is needed after convergence.
-fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, bytes: &[u8]) {
+fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, first_page: usize, bytes: &[u8]) {
+    let origin = wgpu::Origin3d { x: 0, y: 0, z: (first_page * TEXELS_PER_PROBE) as u32 };
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
         bytes,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
@@ -1000,6 +1086,28 @@ mod tests {
         let crossing = VoxelObject { min: Vec3::new(3.0, -4.0, -4.0), ..wall };
         let voxels = Voxels::build(Vec3::splat(-4.0), Vec3::splat(4.0), &[crossing]);
         assert_eq!(voxels.trace(Vec3::ZERO, Vec3::X, RAY_RANGE).unwrap().emissive, red());
+    }
+
+    #[test]
+    fn rebuilding_a_room_removes_old_emitters_and_matches_a_fresh_bake() {
+        let left = VoxelObject { min: Vec3::new(-1.5, -2.0, -2.0), max: Vec3::new(-1.0, 2.0, 2.0), albedo: red(), emissive: red() };
+        let right = VoxelObject { min: Vec3::new(1.0, -2.0, -2.0), max: Vec3::new(1.5, 2.0, 2.0), albedo: white(), emissive: white() };
+        let grid = Grid::new(Vec3::splat(-1.0), Vec3::splat(1.0), 1.0);
+        let mut room = Volume::for_grid(grid, &[left]);
+        let storage = |v: &Voxels| (v.occupied.as_ptr(), v.albedo.as_ptr(), v.emissive.as_ptr());
+        let allocated = storage(&room.voxels);
+        assert!(room.voxels.trace(Vec3::ZERO, Vec3::NEG_X, RAY_RANGE).is_some());
+        room.rebuild(&[right]);
+        assert_eq!(storage(&room.voxels), allocated);
+        assert!(room.voxels.trace(Vec3::ZERO, Vec3::NEG_X, RAY_RANGE).is_none());
+        let mut fresh = Volume::for_grid(grid, &[right]);
+        room.compute_all(Vec3::NEG_Y, white());
+        fresh.compute_all(Vec3::NEG_Y, white());
+        assert!(room.probes.iter().map(pack_probe).eq(fresh.probes.iter().map(pack_probe)));
+        let voxels = &room.voxels;
+        assert_eq!(voxels.index_of(voxels.min), Some([0; 3]));
+        assert_eq!(voxels.index_of(voxels.min - Vec3::X * voxels.cell * 0.01), None);
+        assert_eq!(voxels.index_of(voxels.min + Vec3::X * voxels.cell * voxels.dims[0] as f32), None);
     }
 
     #[test]
@@ -1068,6 +1176,140 @@ mod tests {
         assert_eq!(neighbours(grid), [0; 4]);
         grid.sync(&renderer.queue, &rooms, 15, Vec3::ZERO, &[wall], Vec3::NEG_Y, red());
         assert_eq!(neighbours(grid), [125 - PROBE_BUDGET, 0, 0, 0]);
+    }
+
+    #[test]
+    fn coverage_distinguishes_dark_light_from_missing_taps_on_the_last_page() {
+        use spark_core::{
+            Material, MeshData,
+            render::{DebugView, GiProbes as BoxSettings},
+        };
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(64, 64) else { return };
+        let mut world = World::new();
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.scene.camera.position = Vec3::ZERO;
+        world.scene.camera.look_at(Vec3::NEG_Z);
+        world.scene.sun.direction = Vec3::NEG_Y;
+        world.scene.sun.intensity = 0.0;
+        let receiver = world.add_mesh(MeshData::quad(12.0, 6.0));
+        let screen = world.spawn(receiver, Material::pbr(Color::WHITE, 0.0, 1.0));
+        world.scene[screen].transform.position.z = -5.0;
+        let far = BoxSettings { min: Vec3::splat(64.0), max: Vec3::new(95.0, 95.0, 94.0), spacing: 1.0, ..Default::default() };
+        let near =
+            BoxSettings { min: Vec3::new(-15.5, -15.5, -5.25), max: Vec3::new(15.5, 15.5, -4.75), spacing: 1.0, ..Default::default() };
+        world.render.gi_volumes = GiVolumes::new(vec![far, near]).unwrap();
+        // Full atlas, with all valid but black irradiance. No expensive 32K-cell offline trace
+        // is needed to exercise real last-page writes, offsets and fragment sampling.
+        let mut mats = Vec::new();
+        let mut vis = Vec::new();
+        world.scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
+        let objects = voxel_objects(&world.scene, &mats, &vis);
+        let black = pack_probe(&Probe { valid: true, gathered: true, mean: [RAY_RANGE; 6], ..Default::default() });
+        let entries = [far, near].map(|b| {
+            let volume = Volume::new(b.min, b.max, b.spacing, &objects);
+            (bake_key(&volume, &objects, (Vec3::NEG_Y, [0.0; 3])), vec![black; volume.grid.total()])
+        });
+        world.render.gi_bake = Some(GiBake::encode("dark.sparkgi", &entries).unwrap());
+        // Observe the actual first upload, not the second draw after the screenshot depth prepass.
+        renderer.set_occlusion(false);
+        world.render.debug_view = DebugView::Probes;
+        let center = |r: &mut crate::Renderer, w: &World| r.screenshot(w).unwrap().pixel(32, 32);
+        assert_eq!(center(&mut renderer, &world), [0, 0, 0, 255]);
+        let start = renderer.last_stats().diffuse_gi;
+        assert_eq!(start.probes as usize, GiVolumes::CAPACITY);
+        assert_eq!(start.traced, 0);
+        assert_eq!(start.atlas_upload_bytes, DiffuseGi::ATLAS_BYTES as u64);
+        world.render.debug_view = DebugView::parse("probe_coverage").unwrap();
+        assert_eq!(center(&mut renderer, &world), [0, 255, 0, 255], "dark is not uncovered");
+        assert_eq!(renderer.last_stats().diffuse_gi.atlas_upload_bytes, 0);
+        world.render.gi_volumes = GiVolumes::new(vec![far, BoxSettings { strength: 0.5, ..near }]).unwrap();
+        let half = center(&mut renderer, &world);
+        assert!(half[0].abs_diff(128) <= 1 && half[1].abs_diff(128) <= 1 && half[2] == 0, "{half:?}");
+        assert_eq!(renderer.last_stats().diffuse_gi.atlas_upload_bytes, 0);
+        // A blocker behind the receiver now encloses its taps. The first 31 pages stay asleep.
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        let blocker = world.spawn(cube, Material::unlit(Color::BLACK));
+        world.scene[blocker].transform.position.z = -5.5;
+        world.scene[blocker].transform.scale = Vec3::new(4.0, 4.0, 0.75);
+        world.time.frame += 1;
+        assert_eq!(center(&mut renderer, &world), [255, 0, 0, 255]);
+        let changed = renderer.last_stats().diffuse_gi;
+        assert_eq!(changed.traced as usize, PROBE_BUDGET);
+        assert_eq!(changed.atlas_upload_bytes, PAGE_BYTES as u64);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gi_stream_prioritizes_near_rooms_and_shares_budgets_across_cuts_and_repacks() {
+        use spark_core::{gi_bake::GiStream, render::GiProbes as BoxSettings};
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        let grid = &mut renderer.gi_probes;
+        let queue = &renderer.queue;
+        let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("spark-gi-sweep-{}-{id}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let paths = ["missing", "corrupt", "small", "large"].map(|s| format!("{s}.sparkgi"));
+        fs::write(root.join(&paths[1]), b"broken").unwrap();
+        let small = |x: f32| BoxSettings { min: Vec3::X * x, max: Vec3::X * x + Vec3::splat(3.0), spacing: 1.0, ..Default::default() };
+        let large = BoxSettings { min: Vec3::new(-15.5, -15.5, -4.0), max: Vec3::new(15.5, 15.5, 4.0), spacing: 1.0, ..Default::default() };
+        let mut boxes = [small(72.0), small(48.0), small(24.0), large];
+        let sun = (Vec3::NEG_Y, white());
+        let marker = pack_probe(&Probe { c: [[0.25; 3]; 4], valid: true, gathered: true, mean: [32.0; 6] });
+        for i in [2, 3] {
+            let b = boxes[i];
+            let volume = Volume::new(b.min, b.max, b.spacing, &[]);
+            let entries = [(bake_key(&volume, &[], sun), vec![marker; volume.grid.total()])];
+            fs::write(root.join(&paths[i]), GiBake::encode(&paths[i], &entries).unwrap().bytes()).unwrap();
+        }
+        let plan = GiStream::new(&root, &paths).unwrap();
+        let mut settings =
+            RenderSettings { gi_volumes: GiVolumes::new(boxes.to_vec()).unwrap(), gi_stream: Some(plan.clone()), ..Default::default() };
+        let states = || plan.statuses().collect::<Vec<_>>();
+        let draw =
+            |g: &mut GiProbes, settings: &RenderSettings, tick, x: f32| g.sync(queue, settings, tick, Vec3::X * x, &[], sun.0, sun.1);
+        let first = draw(grid, &settings, 1, 0.0);
+        assert_eq!(states(), ["queued", "queued", "loading", "loading"]);
+        assert_eq!((first.stream_attempts, first.traced), (2, 64));
+        grid.stream.drain_for_test();
+        let slice = draw(grid, &settings, 1, 0.0);
+        assert_eq!((slice.stream_attempts, slice.traced, slice.streamed), (0, 0, 4096));
+        assert_eq!(states(), ["queued", "queued", "loading", "loading"]);
+        let cut = draw(grid, &settings, 1, 74.0);
+        assert_eq!((cut.stream_attempts, cut.traced, cut.streamed, cut.atlas_upload_bytes), (0, 0, 0, 0));
+        let next = draw(grid, &settings, 2, 74.0);
+        assert_eq!((next.stream_attempts, next.streamed), (2, 4096));
+        assert_eq!(states(), ["loading", "loading", "ready", "loading"]);
+        grid.stream.drain_for_test();
+        assert_eq!(draw(grid, &settings, 2, 0.0).streamed, 0);
+        assert_eq!(states(), ["missing", "invalid", "ready", "loading"]);
+        // Muting the first shifts the atlas under the in-flight large file. The old prefix
+        // and the new suffix must meet with no gap, and the original path slots stay stable.
+        boxes[0].strength = 0.0;
+        settings.gi_volumes = GiVolumes::new(boxes.to_vec()).unwrap();
+        let last = draw(grid, &settings, 3, 0.0);
+        assert_eq!(last.streamed, 1088);
+        assert_eq!(states(), ["idle", "invalid", "ready", "ready"]);
+        for i in 128..128 + 9 * PAGE_CELLS {
+            for (plane, texel) in marker.as_chunks::<8>().0.iter().enumerate() {
+                let at = texel_offset(i, plane);
+                assert_eq!(&grid.bytes[at..at + 8], texel);
+            }
+        }
+        let idle = draw(grid, &settings, 4, 0.0);
+        assert_eq!((idle.traced, idle.stream_attempts, idle.streamed, idle.atlas_upload_bytes), (0, 0, 0, 0));
+        for file in &paths[1..] {
+            fs::remove_file(root.join(file)).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

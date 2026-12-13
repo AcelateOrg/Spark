@@ -807,7 +807,12 @@ fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, me
             let v = normalize(frame.camera_pos.xyz - world_pos);
             return vec3<f32>(ssr_trace(world_pos, n, reflect(-v, n), rough).a);
         }
-        case 7u: { return spark_debug_data(probe_irradiance(world_pos, n).rgb); }
+        case 7u, 11u: {
+            // Share the eight taps per volume. A dark room can have full effective coverage.
+            let probe = probe_irradiance(world_pos, n);
+            let coverage = vec3<f32>(1.0 - probe.a, probe.a, 0.0);
+            return spark_debug_data(select(probe.rgb, coverage, view == 11u));
+        }
         case 8u: { return spark_light_complexity(world_pos); }
         default: { return base; }
     }

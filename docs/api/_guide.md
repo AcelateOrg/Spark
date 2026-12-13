@@ -175,7 +175,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | this GPU cannot run Spark: it grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid; at least 1797152 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback. Fix: update the driver, run on a desktop GPU (DirectX 12 or Vulkan), or `spark diagnose` to see what this machine offers |
+| `SPK-1501` | The 3D pass needs 3 storage buffers per shader stage, a 1,797,152-byte storage binding and 19 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions
@@ -1192,12 +1192,18 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   not free: measured at 1280x720 (GTX 1660 SUPER) a shading-bound frame costs 3.62 ms of GPU time at 1.0 and 2.25 ms at
   0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
-- `graphics.meshlet_lod = true` (default false): on GPUs with indirect culling, the terrain color pass can mix
-  detail levels within one chunk. It culls 8×8-cell tiles, stitches coarse edges to finer neighbours and keeps
-  one draw per chunk. Partial grids, custom shaders, captures, shadows and devices without compute culling keep
-  the ordinary whole-chunk mesh. The extra index stream is capped at 32 MiB; excess chunks also use the ordinary
-  path. Compare `meshlet_lod` in `spark bench --json`: `gpu_coarse` is part of `gpu_visible`; the two and
-  `gpu_triangles` are asynchronous and can lag the CPU reference by a frame. Use a stationary view to compare.
+- `graphics.meshlet_lod = true` (default false): on GPUs with indirect culling, the color pass can mix detail
+  levels within one draw. Terrain uses 8×8-cell tiles with stitched edges. On Windows and Linux, run
+  `spark import . --lod` to bake whole-mesh levels for static glTF/GLB models. For levels of at least 256
+  triangles, Spark can then prepare smaller patches in the background. The GPU culls individual patches and
+  chooses detail by projected error. Both versions use the same boundary vertices. The first interactive
+  frames keep the ordinary mesh while it loads; a screenshot can wait for preparation.
+  Single, opaque draws with the default shader qualify. Instanced batches, deformed meshes, translucent or
+  masked surfaces, partial terrain grids, probe captures, shadows and unsupported devices keep the ordinary
+  path. The output index stream is capped at 32 MiB and the source index table at 16 MiB; excess draws fall back.
+  In `spark bench --json`, see `meshlet_lod.imports` for active imported draws and `preparing` for those still
+  waiting. Compare stationary frames: `gpu_coarse` is part of `gpu_visible`; both and `gpu_triangles` are
+  asynchronous and can lag the CPU reference by a frame. Fewer triangles need not mean a faster frame.
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
   ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
@@ -1242,7 +1248,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   carry more weight; coincident boxes do not double the light. Geometry changes wake only the boxes whose
   padded voxel bounds they touch. These are live probes, not a saved lightmap.
   In `examples/showcase/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
-  light: red and green with a dark strip between them. Press **M** again to return to the single grid.
+  light: red and green with a dark strip between them. Press **C** for probe coverage, which shows
+  the uncovered strip in red, or **M** again to return to the single grid.
 - `graphics.gi_bake` (game-relative `.sparkgi` path or `nil`) supplies **initial** lighting for fixed grids.
   Set your boxes and `graphics.gi_bake = "assets/rooms.sparkgi"` in `start()`, then run
   `spark bake-gi . --out assets/rooms.sparkgi`. This validates the game and traces every probe on the CPU,
@@ -1265,13 +1272,17 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   `gi_bake`; other slots keep their usual behaviour. Use `nil` or `{}` to clear the list.
   Up to four paths are accepted. Invalid names and holes raise an error without changing the old list.
   The setter never opens a file. One reader per renderer checks the file and unpacks matching probes
-  while the regular live budget continues. Disabled or automatic grids do not request data. Removing
+  while the regular live budget continues. Nearer rooms are requested first by distance to their
+  boxes, breaking ties in list order. Camera cuts reprioritize work without evicting valid residents.
+  Each simulation frame allows two request attempts and applies up to 4,096 decoded cells across all
+  rooms, even with multiple views. A validated room stops tracing while its slices land; other rooms
+  still share the normal live budget. Disabled or automatic grids do not request data. Removing
   a box, replacing its grid or changing its local scene or sunlight prevents obsolete data from landing.
   Changing a room does not continuously reread its file. After a bake or a failed read, reassign the
   list (even the same paths) to retry.
 - `graphics.gi_stream_status` is a read-only snapshot in the same order, or `nil` if streaming is off.
-  `idle` means no active fixed grid has been rendered for that slot; `queued` waits for queue space,
-  `loading` awaits a result, and `ready` means the matching room has been applied. `missing`, `invalid`
+  `idle` means no active fixed grid has been rendered for that slot; `queued` waits for a request
+  budget or queue space, `loading` awaits or applies a result, and `ready` means the entire room is in use. `missing`, `invalid`
   (unreadable or damaged), `stale` (scene mismatch or later edit) and `unavailable` (no worker)
   use live lighting. Reads return copies. Do not drive gameplay from these labels: file timing is
   asynchronous and GPU-free commands such as `spark check` do not start a renderer.
@@ -1291,6 +1302,10 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   on an opaque surface. Custom shaders can change these lighting views. The two geometry views below instead use
   their own fragment shaders and bypass custom post passes. Both keep the current vertex deformation and LOD.
   To inspect a game without editing it, use `spark screenshot . --debug-view light_complexity --out lights.png`.
+  - `"probe_coverage"`: effective diffuse GI weight, including visibility, box blending and strength.
+    Red means no contribution (outside, disabled, not yet gathered or occluded); green means full
+    coverage. A black surface in `"probes"` can still be green here if the probes found no light.
+    Example: `spark screenshot . --debug-view probe_coverage --out coverage.png`.
   - `"wireframe"`: cyan triangle edges on black, including hidden edges and the diagonals inside a quad.
     This is an X-ray view of mesh topology, not a silhouette. It does not need a polygon-line GPU feature.
     Example: `spark screenshot . --debug-view wireframe --out edges.png`.
@@ -2606,6 +2621,13 @@ backend, type and driver so a fallback device cannot be mistaken for another run
 `reserved_bytes`, or `null` if unsupported. Neither is peak VRAM. They may include host-visible memory and overlap
 the mesh, texture, particle and `bench.scene_residency` buffer counts. Do not sum those fields. The four
 `*_upload_bytes` fields of `scene_residency` count CPU writes on the last draw, not GPU-internal copies.
+`bench.diffuse_gi` and `render.diffuse_gi` describe the last draw: active volumes and probes, live
+traces, remaining live work, request attempts, streamed cells and atlas upload bytes. Normal updates
+write only changed 40,960-byte pages. A layout repack can write the entire 1,310,720-byte atlas.
+`bench.gi_budget` compares the run's peaks (including startup) to the per-frame trace, request and
+streamed-cell limits. Its `cpu_ms` measures frame-thread GI preparation and upload enqueue time
+within `record_ms`, not disk worker or GPU time. Only active draws after warmup count; with no such
+samples the distribution is null. The atlas byte count excludes the small box uniform.
 `bench.probe_refresh` counts submitted, completed, stale, failed and blocking captures and reports whether one is still
 pending. Only successful asynchronous refreshes started after warmup contribute to `latency_ms` and `latency_frames`
 (capture start to publication). The latest 1024 completions are retained. Check `samples` and `truncated`;

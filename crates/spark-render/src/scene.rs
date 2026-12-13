@@ -194,9 +194,10 @@ impl Renderer {
         let light_count = lights.len();
         // Diffuse probes: the bounce light of the whole scene, including geometry past the screen edge. Only opaque
         // meshes are solid to a probe ray; a transparent one lets light through and is left out.
-        if rs.gi_probes.is_some() || !rs.gi_volumes.as_slice().is_empty() {
+        let diffuse_gi = if rs.gi_probes.is_some() || !rs.gi_volumes.as_slice().is_empty() {
+            let started = spark_core::clock::Instant::now();
             let objects = voxel_objects(scene, &mats, &vis);
-            self.gi_probes.sync(
+            let mut work = self.gi_probes.sync(
                 &self.queue,
                 rs,
                 world.time.frame,
@@ -205,9 +206,12 @@ impl Renderer {
                 scene.sun.direction.normalize_or(Vec3::NEG_Y),
                 [sun[0] * si, sun[1] * si, sun[2] * si],
             );
+            work.cpu = started.elapsed();
+            work
         } else {
             self.gi_probes.off();
-        }
+            Default::default()
+        };
         self.decals.sync(&self.queue, world);
         // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
         let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
@@ -432,6 +436,7 @@ impl Renderer {
         // reached no cluster at all; the pairs cut from a full cluster are the separate overflow counter.
         let (gpu_culled, gpu_visible) = self.gpu_cull.stats();
         let mut stats = FrameStats {
+            diffuse_gi,
             internal_size: internal,
             lights_dropped: (lights_dropped as u32).saturating_add(grid.unlisted),
             cluster_overflow: grid.overflow,
@@ -774,7 +779,7 @@ impl Renderer {
         self.light_batch_owner = light_owner;
         self.light_batch_faces = light_faces;
 
-        self.plan_meshlets(world, gpu && scene_count != 0, &mut stats.meshlets);
+        self.plan_meshlets(world, gpu && scene_count != 0, wait_for_probes, &mut stats.meshlets);
         if gpu && scene_count != 0 {
             let color_len = self.batches.len();
             let batch_count = color_len + self.shadow_batches.len() + self.light_batches.len();
@@ -793,14 +798,27 @@ impl Renderer {
             }
             let (order, candidates, slots) = (&self.order, &self.candidates, &self.object_slots);
             let records = self.batches.iter().enumerate().flat_map(|(batch, b)| {
+                let opaque = b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0;
+                let mut next = b.first;
                 (b.first..b.first + b.count).map(move |index| {
                     let ci = order[index as usize];
                     let c = &candidates[ci as usize];
-                    let opaque = c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0;
+                    // Blended instances already have an exact CPU frustum decision (never Hi-Z).
+                    // Give survivors fixed addresses in depth order. An atomic append can reverse
+                    // two workgroups, even when both were sorted correctly before dispatch.
+                    let address = if opaque {
+                        b.first
+                    } else if c.in_view {
+                        let at = next;
+                        next += 1;
+                        at
+                    } else {
+                        u32::MAX
+                    };
                     GpuCullRecord {
                         min: c.bounds.min.extend(0.0).to_array(),
                         max: c.bounds.max.extend(0.0).to_array(),
-                        info: [batch as u32, u32::from(opaque), slots.slot(ci), b.first],
+                        info: [batch as u32, u32::from(opaque), slots.slot(ci), address],
                     }
                 })
             });

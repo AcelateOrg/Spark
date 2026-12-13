@@ -1004,6 +1004,22 @@ fn bench_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
         }
         println!("update = scripts, physics, animation; record = preparing the frame; gpu = submit to completion (wall time)");
         crate::report::print_allocator(&r["resources"]);
+        let gi = &r["gi_budget"];
+        if gi["active_draws"].as_u64().unwrap_or_default() > 0 {
+            println!(
+                "  diffuse GI peaks: {}/{} traces, {}/{} requests, {}/{} streamed probes, {} atlas upload bytes",
+                gi["max_traced"],
+                gi["trace_budget"],
+                gi["max_stream_attempts"],
+                gi["request_budget"],
+                gi["max_streamed"],
+                gi["stream_budget"],
+                gi["max_atlas_upload_bytes"]
+            );
+            if let Some(ms) = gi["cpu_ms"].as_object() {
+                println!("  diffuse GI CPU: p95 {} ms   p99 {} ms   ({} steady draws)", ms["p95"], ms["p99"], gi["samples"]);
+            }
+        }
         let probes = &r["probe_refresh"];
         if probes["submitted"].as_u64().unwrap_or_default() > 0 {
             println!(

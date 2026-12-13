@@ -2,10 +2,9 @@
 //! writes the compacted per-batch instance lists and `DrawIndexedIndirect` arguments the color pass consumes.
 //!
 //! The CPU maintains one cull record per drawable (bounds, batch, object slot, opaque flag), uploading
-//! only changed spans. This pass reads the model matrix from the object buffer, rejects a record the current view-projection
-//! cannot see (the same eight-corner test as `culling.rs`) and, for an opaque one, a record the previous frame's Hi-Z
-//! pyramid proves hidden (the same decision as `occlusion.rs::hidden`, read from level 0). Survivors are appended to
-//! their batch's compacted list and bump that batch's indirect instance count.
+//! only changed spans. The GPU rejects opaque records outside the frustum or behind the previous
+//! frame's Hi-Z pyramid and appends survivors. Blended batches instead reuse CPU frustum visibility
+//! and stable depth-sorted destinations. Both bump the same indirect instance count.
 //!
 //! `occlusion.rs` remains the source of the pyramid: the CPU decodes last frame's depth into eye distances along the
 //! camera axis and uploads level 0 as a plain `array<f32>`, so the GPU never decodes a depth texture and cannot
@@ -443,6 +442,50 @@ fn ensure(device: &wgpu::Device, buffer: &mut wgpu::Buffer, capacity: &mut u64, 
 mod tests {
     use super::*;
     use spark_core::{Mat4, Vec3};
+
+    /// Each stack straddles a 64-lane workgroup boundary: the rear red half is in one
+    /// group and the front green half in the next. GPU scheduling must not pick the color.
+    #[test]
+    fn blended_batches_keep_depth_order_across_workgroups_and_culled_gaps() {
+        use spark_core::{Color, Material, MeshData, World};
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(64, 64) else { return };
+        if !renderer.gpu_culling() {
+            return;
+        }
+        renderer.set_occlusion(false);
+        let mut world = World::new();
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 9.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        world.scene.camera.ortho = Some(8.0);
+        let quad = world.add_mesh(MeshData::quad(0.75, 0.75));
+        let red = Material::unlit(Color::rgba(1.0, 0.0, 0.0, 0.65));
+        let green = Material::unlit(Color::rgba(0.0, 1.0, 0.0, 0.65));
+        for i in 0..4096u32 {
+            let stack = i.saturating_sub(32) / 64;
+            let (x, y) = ((stack % 8) as f32 - 3.5, 3.5 - (stack / 8) as f32);
+            let id = world.spawn(quad, if i % 64 < 32 { green } else { red });
+            let x = if i < 32 || i.is_multiple_of(19) { 99.0 } else { x };
+            world.scene[id].transform.position = Vec3::new(x, y, i as f32 * 0.001);
+        }
+        renderer.set_gpu_culling(false);
+        let reference = renderer.screenshot(&world).unwrap();
+        let visible = renderer.last_stats().instances;
+        assert!(visible > 0 && visible < 4096);
+        for i in 0..63 {
+            let [r, g, _, _] = reference.pixel(4 + (i % 8) * 8, 4 + (i / 8) * 8);
+            assert!(g > r, "the front layer must cover the rear in stack {i}");
+        }
+        renderer.set_gpu_culling(true);
+        let gpu = renderer.screenshot(&world).unwrap();
+        assert_eq!(renderer.last_stats().draw_calls, 1, "preserve instancing");
+        assert_eq!(renderer.last_stats().instances, visible);
+        assert!(gpu == reference, "GPU compaction reversed transparent instances");
+    }
 
     /// The params mirror a decoded pyramid field for field, so the shader reads what the CPU reads.
     #[test]

@@ -58,7 +58,7 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 
 | Module | What you get |
 |---|---|
-| **Render** | wgpu (Vulkan / DirectX 12 / Metal / OpenGL fallback). 3D meshes and primitives, glTF 2.0 models with skins and animations, state machines, root motion and IK, particles, sun (cascaded shadows) / point / spot lights, optional PBR materials (metallic / roughness, normal maps, emissive), mesh LOD, gradient or cubemap sky with image-based lighting, fog, HDR scene, built-in post effects (bloom, tonemapping, SSAO, depth of field, motion blur, color grading, TAA, FXAA, vignette, film grain, chromatic aberration; all off by default), your own WGSL surface and full-screen post shaders with hot reload ([docs/SPARK_SHADERS.md](docs/SPARK_SHADERS.md)), low internal resolution for weak PCs |
+| **Render** | wgpu (Vulkan / DirectX 12 / Metal). 3D meshes and primitives, glTF 2.0 models with skins and animations, state machines, root motion and IK, particles, sun (cascaded shadows) / point / spot lights, optional PBR materials (metallic / roughness, normal maps, emissive), mesh LOD, gradient or cubemap sky with image-based lighting, fog, HDR scene, built-in post effects (bloom, tonemapping, SSAO, depth of field, motion blur, color grading, TAA, FXAA, vignette, film grain, chromatic aberration; all off by default), your own WGSL surface and full-screen post shaders with hot reload ([docs/SPARK_SHADERS.md](docs/SPARK_SHADERS.md)), low internal resolution for weak PCs |
 | **2D** | immediate-mode drawing: sprites and sprite sheets, text with any TTF/OTF font, shapes, transforms, UI and in-scene layers, immediate-mode UI widgets (buttons, sliders, checkboxes, panels, progress bars) |
 | **Script** | Luau runtime with hot reload, modules (`require`), timers, coroutine tasks with `wait`, tweens |
 | **Input** | full keyboard (punctuation, numpad, F1-F24), text input with IME, key repeat, mouse with side buttons and FPS mouse lock, gamepads with hot-plug |
@@ -113,9 +113,13 @@ spark editor              # open Spark Editor
 | OS | Status | Graphics | Notes |
 |---|---|---|---|
 | Windows 10/11 x64 | supported desktop target; no desktop-gate run for this commit is recorded in the repository (see [Status](#status)) | DirectX 12 / Vulkan | player builds hide the console window |
-| Linux x64 (X11 and Wayland) | development CLI tested, desktop unverified | Vulkan (OpenGL fallback) | build from source; needs ALSA and libudev at runtime |
+| Linux x64 (X11 and Wayland) | development CLI tested, desktop unverified | Vulkan | build from source; needs ALSA and libudev at runtime |
 | macOS 11+ Apple Silicon | release postponed | Metal | build from source; `spark build --app` also makes a `.app` bundle |
 | others (Linux arm64, Intel Mac, ...) | not shipped | | build from source |
+
+The lit surface shader needs 19 sampled textures per stage. The current wgpu OpenGL backend
+exposes only 16, so it is not a fallback. For `SPK-1501`, clear `WGPU_BACKEND`, check the desktop
+graphics driver and run `spark doctor`.
 
 `spark build` makes the executable for the OS it runs on: `Name.exe` + `Name.zip` on Windows, `Name` (executable bit set)
 + `Name.tar.gz` on Linux, `Name` + `Name.zip` (optionally `Name.app`) on macOS. To ship to all three, run it on each
@@ -301,7 +305,7 @@ Flags for every game: `--headless`, `--frames N`, `--screenshot PATH`, `--screen
 `--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`, `--no-vsync`, `--splash` / `--no-splash`, `--fullscreen`,
 `--windowed`, `--serve` (dedicated server: no window, GPU or sound; with `--port N`, `--public`),
 `--devtools ADDR` (set by Spark Editor), `--licenses`, `--help`.
-In a window: F1 = debug overlay, F12 = screenshot, F11 / Alt+Enter = fullscreen. Environment: `RUST_LOG=debug`, `WGPU_BACKEND=dx12|vulkan|gl`.
+In a window: F1 = debug overlay, F12 = screenshot, F11 / Alt+Enter = fullscreen. Environment: `RUST_LOG=debug`, `WGPU_BACKEND=dx12|vulkan|metal`.
 Exit codes: 0 = clean end (quit, window close, `--frames`), 1 = error or `--timeout`, 2 = bad flags, 124 = a stuck frame killed by the watchdog.
 
 ## Architecture

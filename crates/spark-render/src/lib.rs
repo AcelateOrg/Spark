@@ -1,7 +1,7 @@
-//! Spark Engine - Rendering: wgpu backend (DX12 / Vulkan / Metal / OpenGL), custom WGSL shaders, screenshots.
+//! Spark Engine - Rendering: wgpu backend (DX12 / Vulkan / Metal), custom WGSL shaders, screenshots.
 //!
 //! The renderer is a *view* of [`World`]: it uploads new assets automatically and draws the scene.
-//! Games never touch GPU objects. Force a backend with the `WGPU_BACKEND` env var (`dx12`, `vulkan`, `gl`).
+//! Games never touch GPU objects. Force a backend with the `WGPU_BACKEND` env var (`dx12`, `vulkan`, `metal`).
 //!
 //! Frame = scene pass at the internal resolution (surface shaders) -> 2D canvas "scene" layer -> post
 //! passes (game shaders, or a plain upscale) -> 2D canvas "ui" layer -> window/screenshot.
@@ -70,7 +70,7 @@ pub use gi_probes::{bake_gi, bake_gi_room};
 pub use limits::GpuProfile;
 pub use pass_graph::{ViewGpuSample, ViewProfiler};
 pub use renderer::Renderer;
-pub use stats::{FrameStats, GpuInfo, MeshletStats, ProbeRefresh, SceneResidency};
+pub use stats::{DiffuseGi, FrameStats, GpuInfo, MeshletStats, ProbeRefresh, SceneResidency};
 pub use wgpu;
 
 #[cfg(test)]

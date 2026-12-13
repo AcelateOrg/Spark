@@ -26,6 +26,13 @@ backend, type and driver so a fallback device cannot be mistaken for another run
 `reserved_bytes`, or `null` if unsupported. Neither is peak VRAM. They may include host-visible memory and overlap
 the mesh, texture, particle and `bench.scene_residency` buffer counts. Do not sum those fields. The four
 `*_upload_bytes` fields of `scene_residency` count CPU writes on the last draw, not GPU-internal copies.
+`bench.diffuse_gi` and `render.diffuse_gi` describe the last draw: active volumes and probes, live
+traces, remaining live work, request attempts, streamed cells and atlas upload bytes. Normal updates
+write only changed 40,960-byte pages. A layout repack can write the entire 1,310,720-byte atlas.
+`bench.gi_budget` compares the run's peaks (including startup) to the per-frame trace, request and
+streamed-cell limits. Its `cpu_ms` measures frame-thread GI preparation and upload enqueue time
+within `record_ms`, not disk worker or GPU time. Only active draws after warmup count; with no such
+samples the distribution is null. The atlas byte count excludes the small box uniform.
 `bench.probe_refresh` counts submitted, completed, stale, failed and blocking captures and reports whether one is still
 pending. Only successful asynchronous refreshes started after warmup contribute to `latency_ms` and `latency_frames`
 (capture start to publication). The latest 1024 completions are retained. Check `samples` and `truncated`;

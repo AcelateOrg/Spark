@@ -25,7 +25,7 @@
 //!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
 //!              "warmup_frames", "frames_over_60hz_budget", "steady_frames_over_60hz_budget", "gpu",
-//!              "adapter", "timing_mode", "scene_residency", "meshlet_lod",
+//!              "adapter", "timing_mode", "scene_residency", "meshlet_lod", "diffuse_gi", "gi_budget",
 //!              "probe_refresh": {"submitted", "completed", "stale", "failed", "blocking_completed", "pending",
 //!                                "samples", "sample_limit", "truncated", "latency_ms", "latency_frames"},
 //!              "resources": {...}, "stream": {...}},
@@ -231,7 +231,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
         // Every frame is drawn and timed, like `spark bench`: the counters and the frame times describe the same run.
         let (record, gpu) =
             renderer.draw_timed(&world).map_err(|e| format!("the renderer failed after {} frames: {e}", world.time.frame))?;
-        bench.add_rendered(update, record, gpu, renderer.last_stats().probe_refresh);
+        bench.add_draw(update, record, gpu, &renderer.last_stats());
         if game.error().is_some() || world.quit_requested() {
             break;
         }
@@ -382,6 +382,7 @@ fn render_value(stats: FrameStats) -> Value {
         "cluster_lights": stats.cluster_lights,
         "cluster_max": stats.cluster_max,
         "triangles": stats.triangles,
+        "diffuse_gi": engine::bench::diffuse_gi_json(stats.diffuse_gi),
         "scene_residency": engine::bench::residency_json(stats.residency),
         "meshlet_lod": engine::bench::meshlet_json(stats.meshlets),
         "canvas_draw_calls": stats.canvas_draw_calls,
@@ -828,6 +829,8 @@ mod tests {
         assert_eq!(json["bench"]["total_frames"], 5, "the bench measured the same frames");
         assert_eq!(json["bench"]["timing_mode"], "offscreen_cpu_submit_wait");
         assert!(json["bench"]["adapter"]["backend"].is_string());
+        assert_eq!(json["bench"]["diffuse_gi"], json["render"]["diffuse_gi"]);
+        assert!(json["bench"]["gi_budget"]["max_traced"].is_number());
         assert_eq!(json["bench"]["meshlet_lod"], json["render"]["meshlet_lod"]);
         assert_eq!(json["bench"]["scene_residency"], json["render"]["scene_residency"]);
         let allocator = json["bench"]["resources"].get("wgpu_allocator").expect("explicit null on unsupported backends");

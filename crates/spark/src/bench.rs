@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use spark_render::{FrameStats, GpuInfo, ProbeRefresh};
+use spark_render::{DiffuseGi, FrameStats, GpuInfo, ProbeRefresh};
 
 /// Keep the latest publications only, never a per-frame log in a running renderer. The counters cover the whole run.
 const PROBE_SAMPLE_LIMIT: usize = 1024;
@@ -68,6 +68,67 @@ impl ProbeBench {
     }
 }
 
+/// Peaks and totals include cold starts. Only active GI draws after warmup contribute to
+/// the frame-thread distribution. Reflection captures have their own unrelated statistics.
+#[derive(Default)]
+struct GiBench {
+    cpu: Vec<(usize, Duration)>,
+    max_traced: u32,
+    max_attempts: u32,
+    max_streamed: u32,
+    max_upload: u64,
+    uploaded: u64,
+    streamed: u64,
+}
+
+impl GiBench {
+    fn observe(&mut self, index: usize, work: DiffuseGi) {
+        if work.probes == 0 {
+            return;
+        }
+        self.cpu.push((index, work.cpu));
+        self.max_traced = self.max_traced.max(work.traced);
+        self.max_attempts = self.max_attempts.max(work.stream_attempts);
+        self.max_streamed = self.max_streamed.max(work.streamed);
+        self.max_upload = self.max_upload.max(work.atlas_upload_bytes);
+        self.uploaded += work.atlas_upload_bytes;
+        self.streamed += u64::from(work.streamed);
+    }
+
+    fn json(&self, skip: usize) -> Value {
+        let ms: Vec<_> = self.cpu.iter().filter(|(index, _)| *index >= skip).map(|(_, cpu)| cpu.as_secs_f64() * 1000.0).collect();
+        json!({
+            "active_draws": self.cpu.len(),
+            "samples": ms.len(),
+            "cpu_ms": (!ms.is_empty()).then(|| measure(&ms)),
+            "trace_budget": DiffuseGi::TRACE_BUDGET,
+            "request_budget": DiffuseGi::REQUEST_BUDGET,
+            "stream_budget": DiffuseGi::STREAM_BUDGET,
+            "atlas_bytes": DiffuseGi::ATLAS_BYTES,
+            "max_traced": self.max_traced,
+            "max_stream_attempts": self.max_attempts,
+            "max_streamed": self.max_streamed,
+            "max_atlas_upload_bytes": self.max_upload,
+            "total_atlas_upload_bytes": self.uploaded,
+            "total_streamed": self.streamed,
+        })
+    }
+}
+
+/// Diffuse probes for the last draw. No synchronous GPU counters or extra queries.
+pub fn diffuse_gi_json(stats: DiffuseGi) -> Value {
+    json!({
+        "volumes": stats.volumes,
+        "probes": stats.probes,
+        "traced": stats.traced,
+        "remaining": stats.remaining,
+        "stream_attempts": stats.stream_attempts,
+        "streamed": stats.streamed,
+        "atlas_upload_bytes": stats.atlas_upload_bytes,
+        "cpu_ms": round3(stats.cpu.as_secs_f64() * 1000.0),
+    })
+}
+
 /// Frame times of a run, in milliseconds.
 #[derive(Default)]
 pub struct Bench {
@@ -75,6 +136,7 @@ pub struct Bench {
     record: Vec<f64>,
     gpu: Vec<f64>,
     probes: ProbeBench,
+    gi: GiBench,
 }
 
 impl Bench {
@@ -89,6 +151,12 @@ impl Bench {
     pub fn add_rendered(&mut self, update: Duration, record: Duration, gpu: Duration, refresh: ProbeRefresh) {
         self.probes.observe(self.update.len(), refresh);
         self.add(update, record, gpu);
+    }
+
+    /// Record both kinds of probe work, without changing the existing reflection-only API.
+    pub fn add_draw(&mut self, update: Duration, record: Duration, gpu: Duration, stats: &FrameStats) {
+        self.gi.observe(self.update.len(), stats.diffuse_gi);
+        self.add_rendered(update, record, gpu, stats.probe_refresh);
     }
 
     /// The bench object. The first frames (a tenth, at least five) load things and are not counted in `update_ms` /
@@ -124,6 +192,8 @@ impl Bench {
             "all_frame_ms": measure(&total),
             "all_update_ms": measure(&self.update),
             "probe_refresh": self.probes.json(skip),
+            "diffuse_gi": diffuse_gi_json(stats.diffuse_gi),
+            "gi_budget": self.gi.json(skip),
             "total_frames": total.len(),
             "frames_over_60hz_budget": total.iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
             "steady_frames_over_60hz_budget": total[skip..].iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
@@ -153,10 +223,12 @@ pub fn resources_json(world: &spark_core::World, renderer: &spark_render::Render
     })
 }
 
-/// Terrain selection counters. GPU counts are asynchronous, just like gpu_visible on the scene.
+/// Terrain and static glTF selection counters. GPU counts are asynchronous, just like gpu_visible on the scene.
 pub fn meshlet_json(stats: spark_render::MeshletStats) -> Value {
     json!({
         "chunks": stats.chunks,
+        "imports": stats.imports,
+        "preparing": stats.preparing,
         "candidates": stats.candidates,
         "budget_fallbacks": stats.budget_fallbacks,
         "reference_triangles": stats.reference_triangles,
@@ -165,6 +237,7 @@ pub fn meshlet_json(stats: spark_render::MeshletStats) -> Value {
         "gpu_triangles": stats.gpu_triangles,
         "buffer_bytes": stats.buffer_bytes,
         "tile_upload_bytes": stats.tile_upload_bytes,
+        "pattern_upload_bytes": stats.pattern_upload_bytes,
     })
 }
 
@@ -296,6 +369,36 @@ mod tests {
         assert_eq!(percentiles(&[f64::INFINITY, 1.0]), (1.0, 1.0, 1.0));
         let series: Vec<_> = (0..=100).map(f64::from).collect();
         assert_eq!(distribution(&series), (50.0, 95.0, 99.0, 100.0));
+    }
+
+    #[test]
+    fn diffuse_gi_counts_cold_transfers_but_times_only_active_steady_draws() {
+        let mut bench = Bench::default();
+        for index in 0..10 {
+            let mut stats = FrameStats::default();
+            if index == 0 || index == 7 {
+                let cold = index == 0;
+                stats.diffuse_gi = DiffuseGi {
+                    probes: 1024,
+                    traced: if cold { 64 } else { 0 },
+                    stream_attempts: u32::from(cold),
+                    streamed: if cold { 0 } else { 1024 },
+                    atlas_upload_bytes: if cold { 40960 } else { 0 },
+                    cpu: Duration::from_millis(if cold { 99 } else { 2 }),
+                    ..Default::default()
+                };
+            }
+            bench.add_draw(Duration::ZERO, Duration::ZERO, Duration::ZERO, &stats);
+        }
+        let budget = bench.gi.json(5);
+        assert_eq!(budget["active_draws"], 2);
+        assert_eq!(budget["samples"], 1);
+        assert_eq!(budget["cpu_ms"]["p99"], 2.0);
+        assert_eq!(budget["max_traced"], 64);
+        assert_eq!(budget["max_stream_attempts"], 1);
+        assert_eq!(budget["total_streamed"], 1024);
+        assert_eq!(budget["total_atlas_upload_bytes"], 40960);
+        assert!(bench.gi.json(8)["cpu_ms"].is_null());
     }
 
     #[test]

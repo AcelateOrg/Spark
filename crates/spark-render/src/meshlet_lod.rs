@@ -1,11 +1,12 @@
-//! Terrain meshlet LOD. One workgroup handles an 8x8-cell tile of an engine-generated grid.
-//! It chooses a detail level, stitches the border shared with a finer neighbour, and appends the
-//! surviving triangles to the chunk's one indexed indirect draw. The ordinary mesh remains intact
-//! for shadows, captures, CPU rendering, unsupported topologies and over-budget draws.
+//! Opt-in GPU meshlet LOD. One workgroup handles a terrain tile or an imported mesh patch.
+//! Append surviving triangles to the object's one indexed indirect draw. The ordinary mesh
+//! remains intact for shadows, captures, CPU rendering, unsupported and over-budget draws.
+
+#[cfg(any(windows, target_os = "linux"))]
+mod imported;
 
 use bytemuck::{Pod, Zeroable};
 use spark_core::{Aabb, Mat4, MeshData, MeshId, Vec3, World};
-use wgpu::util::DeviceExt;
 
 use crate::consts::{VARIANT_ADDITIVE, VARIANT_ALPHA};
 use crate::renderer::Renderer;
@@ -18,6 +19,7 @@ const SIDE: u32 = 8;
 const VERTICES: u32 = SIDE + 1;
 const TILE_WORDS: usize = 1 + (SIDE * SIDE * 6) as usize;
 const MAX_INDEX_BYTES: u64 = 32 << 20;
+const MAX_PATTERN_BYTES: u64 = 16 << 20;
 const LEFT: u32 = 1;
 const RIGHT: u32 = 2;
 const TOP: u32 = 4;
@@ -162,6 +164,10 @@ struct Params {
 #[derive(Default)]
 pub(crate) struct Meshlets {
     gpu: Option<Gpu>,
+    generation: ((u64, u64), u64),
+    patterns: Vec<u32>,
+    #[cfg(any(windows, target_os = "linux"))]
+    imports: imported::Cache,
     tiles: Vec<Tile>,
     indices: u32,
 }
@@ -170,6 +176,7 @@ struct Gpu {
     pipeline: wgpu::ComputePipeline,
     params: wgpu::Buffer,
     patterns: wgpu::Buffer,
+    written: usize,
     tiles: wgpu::Buffer,
     output: wgpu::Buffer,
     mirror: Vec<u8>,
@@ -178,25 +185,21 @@ struct Gpu {
 impl Gpu {
     fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark terrain meshlets"),
+            label: Some("spark meshlets"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/meshlet_lod.wgsl").into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("spark terrain meshlets"),
+            label: Some("spark meshlets"),
             layout: None,
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
             cache: None,
         });
-        let patterns = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("spark meshlet patterns"),
-            contents: bytemuck::cast_slice(&patterns()),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
         Self {
             pipeline,
-            patterns,
+            patterns: crate::gpu_util::object_storage(device, "spark meshlet patterns", 256),
+            written: 0,
             params: crate::gpu_util::uniform_buffer(device, "spark meshlet parameters", size_of::<Params>() as u64),
             tiles: crate::gpu_util::object_storage(device, "spark meshlet bounds", 256),
             output: Self::indices(device, 256),
@@ -225,13 +228,17 @@ impl Renderer {
     }
 
     /// Keep a full-size slice per selected draw so no atomic append can overrun another draw.
-    /// Unsupported or exhausted chunks retain the preselected mesh and its normal argument block.
-    pub(crate) fn plan_meshlets(&mut self, world: &World, active: bool, stats: &mut MeshletStats) {
+    /// Unsupported or over-budget draws retain the preselected mesh and its normal argument block.
+    pub(crate) fn plan_meshlets(&mut self, world: &World, active: bool, _still: bool, stats: &mut MeshletStats) {
         if !world.render.meshlet_lod || !self.gpu_culling() {
-            if self.meshlets.gpu.is_some() || !self.meshlets.tiles.is_empty() {
+            if !self.meshlets.patterns.is_empty() {
                 self.meshlets = Meshlets::default();
             }
             return;
+        }
+        let generation = (crate::probes::level_key(world), world.assets.generation());
+        if self.meshlets.generation != generation || self.meshlets.patterns.is_empty() {
+            self.meshlets = Meshlets { generation, patterns: patterns(), ..Default::default() };
         }
         self.meshlets.tiles.clear();
         self.meshlets.indices = 0;
@@ -240,7 +247,11 @@ impl Renderer {
             return;
         }
         let max_indices = (self.instance_binding_limit.min(MAX_INDEX_BYTES) / 4) as u32;
-        let max_tiles = self.device.limits().max_compute_workgroups_per_dimension as usize;
+        let max_tiles = (self.device.limits().max_compute_workgroups_per_dimension as usize)
+            .min(self.instance_binding_limit as usize / size_of::<Tile>());
+        let max_words = (self.instance_binding_limit.min(MAX_PATTERN_BYTES) / 4) as usize;
+        #[cfg(any(windows, target_os = "linux"))]
+        self.meshlets.imports.poll(&world.assets, &mut self.meshlets.patterns, _still);
         let eye = world.scene.camera.position;
         for (arg, b) in self.batches.iter_mut().enumerate() {
             if b.count != 1 || b.skin.is_some() || b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0 || b.shader != ShaderRef::Default {
@@ -248,10 +259,48 @@ impl Renderer {
             }
             let ci = self.order[b.first as usize];
             let c = &self.candidates[ci as usize];
-            if !c.in_view || c.uniform.terrain[0] <= 0.0 {
+            if !c.in_view {
                 continue;
             }
             let Some(obj) = world.scene.get(c.id) else { continue };
+            if c.uniform.terrain[0] <= 0.0 {
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    let id = MeshId(b.mesh as u32);
+                    if !imported::eligible(&world.assets, obj, id) {
+                        continue;
+                    }
+                    let Some(mesh) = self.meshes.get(b.mesh).and_then(Option::as_ref) else { continue };
+                    // A change in the interpolation of a masked surface could cut holes in it.
+                    if obj.material.alpha_cutoff > 0.0 && (mesh.has_alpha || c.texture.is_some_and(|t| self.textures[t].has_alpha)) {
+                        continue;
+                    }
+                    if self.meshlets.patterns.len() > max_words || mesh.index_count > max_indices - self.meshlets.indices {
+                        stats.budget_fallbacks += 1;
+                        continue;
+                    }
+                    let Some(patches) = self.meshlets.imports.get(&world.assets, id, &mut self.meshlets.patterns, max_words, _still, stats)
+                    else {
+                        continue;
+                    };
+                    if self.meshlets.tiles.len() + patches.len() > max_tiles {
+                        stats.budget_fallbacks += 1;
+                        continue;
+                    }
+                    let slot = self.object_slots.slot(ci);
+                    self.meshlets.tiles.extend(patches.iter().map(|&patch| {
+                        let mut tile = patch;
+                        tile.draw[0] = arg as u32;
+                        tile.draw[1] = slot;
+                        tile
+                    }));
+                    b.meshlet = Some(Draw { mesh: b.mesh, first_index: self.meshlets.indices });
+                    self.meshlets.indices += mesh.index_count;
+                    stats.imports += 1;
+                    stats.reference_triangles += c.triangles;
+                }
+                continue;
+            }
             let (Some(base), &[(d1, second), (d2, last)]) = (obj.mesh, obj.lod.as_slice()) else { continue };
             if obj.terrain().is_none() || !(d1 > 0.0 && d2 > d1) {
                 continue;
@@ -279,7 +328,10 @@ impl Renderer {
             if coarse_vertices != ((width / 2 + 1) * (height / 2 + 1) + width + height) as usize {
                 continue;
             }
-            if self.meshlets.tiles.len() + grid.bounds.len() > max_tiles || gpu_mesh.index_count > max_indices - self.meshlets.indices {
+            if self.meshlets.patterns.len() > max_words
+                || self.meshlets.tiles.len() + grid.bounds.len() > max_tiles
+                || gpu_mesh.index_count > max_indices - self.meshlets.indices
+            {
                 stats.budget_fallbacks += 1;
                 continue;
             }
@@ -307,7 +359,7 @@ impl Renderer {
         stats.candidates = self.meshlets.tiles.len() as u32;
     }
 
-    /// After object culling, before the color draw. Bind all chunks in one dispatch; a workgroup
+    /// After object culling, before the color draw. Bind all patches in one dispatch; a workgroup
     /// that sees an empty indirect instance count emits no indices. Nothing waits on a GPU read.
     pub(crate) fn dispatch_meshlets(
         &mut self,
@@ -327,8 +379,25 @@ impl Renderer {
             gpu.output = Gpu::indices(&self.device, output.next_power_of_two().min(self.instance_binding_limit));
         }
         if gpu.tiles.size() < input as u64 {
-            gpu.tiles = crate::gpu_util::object_storage(&self.device, "spark meshlet bounds", input.next_power_of_two());
+            gpu.tiles = crate::gpu_util::object_storage(
+                &self.device,
+                "spark meshlet bounds",
+                input.next_power_of_two().min(self.instance_binding_limit as usize),
+            );
             gpu.mirror.clear();
+        }
+        // The terrain lookup table is a fixed prefix. Each imported mesh appends once, never
+        // rewrites the existing index ranges, and costs no host writes on a stationary frame.
+        let patterns = bytemuck::cast_slice::<u32, u8>(&self.meshlets.patterns);
+        if gpu.patterns.size() < patterns.len() as u64 {
+            let capacity = patterns.len().next_power_of_two().min(self.instance_binding_limit as usize);
+            gpu.patterns = crate::gpu_util::object_storage(&self.device, "spark meshlet patterns", capacity);
+            gpu.written = 0;
+        }
+        if gpu.written < patterns.len() {
+            self.queue.write_buffer(&gpu.patterns, gpu.written as u64, &patterns[gpu.written..]);
+            stats.pattern_upload_bytes = (patterns.len() - gpu.written) as u64;
+            gpu.written = patterns.len();
         }
         let mut edits = InstanceWrites::new(&mut gpu.mirror, input);
         for (i, tile) in self.meshlets.tiles.iter().enumerate() {
@@ -340,7 +409,7 @@ impl Renderer {
         let params = Params {
             view_proj: view_proj.to_cols_array_2d(),
             camera: camera.extend(0.0).to_array(),
-            layout: [(INSTANCE_RECORD_BYTES / 16) as u32, batches + 2, 0, 0],
+            layout: [(INSTANCE_RECORD_BYTES / 16) as u32, batches + 2, self.width, self.height],
         };
         self.queue.write_buffer(&gpu.params, 0, bytemuck::bytes_of(&params));
         let buffers =
@@ -348,12 +417,11 @@ impl Renderer {
         let entries =
             std::array::from_fn::<_, 7, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: buffers[i].as_entire_binding() });
         let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spark terrain meshlets"),
+            label: Some("spark meshlets"),
             layout: &gpu.pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
-        let mut pass =
-            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("spark terrain meshlets"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("spark meshlets"), timestamp_writes: None });
         pass.set_pipeline(&gpu.pipeline);
         pass.set_bind_group(0, &bindings, &[]);
         pass.dispatch_workgroups(stats.candidates, 1, 1);

@@ -2035,7 +2035,7 @@ declare graphics: {
     upscale: "linear" | "nearest",
     filter: "linear" | "nearest",
     msaa: number,
-    -- GPU culling and mixed detail within terrain chunks (default false; falls back to whole chunks).
+    -- GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes).
     meshlet_lod: boolean,
     shadows: boolean,
     shadow_distance: number,
@@ -2074,7 +2074,8 @@ declare graphics: {
     fog_falloff: number,
     -- the height (meters) below which the fog has its full strength (default 0)
     fog_height: number,
-    -- shows one lighting input: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "light_complexity"
+    -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
+    -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
     -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
     debug_view: string,
     scene_width: number,

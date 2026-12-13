@@ -106,8 +106,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   1080p), up to 256 point/spot lights in a storage buffer, shaded through a clustered 16x9x24 view-space grid built
   into one storage buffer at group 0 binding 10 instead of a per-pixel 256-light loop, with an honest `lights_dropped`
   counter (distinct lights drawn nowhere) and a separate `cluster_overflow` pair counter, and a three-storage-buffer
-  device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
-  with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Temporal AA uses camera
+  device gate. The surface layout also requires 19 sampled textures per shader stage. The current
+  wgpu OpenGL backend exposes only 16 and is refused with `SPK-1501`; use Vulkan on Linux. GPU skinning
+  uses one palette per drawn instance and a GPU limit profile chosen from the adapter. Temporal AA uses camera
   and opaque-object motion, including deformed meshes, with previous-depth rejection. On supported adapters,
   current and previous reactive masks suppress trails from blended 3D surfaces without assigning independent
   motion vectors to transparent layers. Reflection probes share one outstanding capture and a desktop
@@ -117,8 +118,11 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   their scene nodes. Each capture uses a separate list of up to 16 local lights, including off-camera point and
   spot lights. The capture has no shadows; the main view keeps its own clusters and shadow budget.
   Multiple passes share resident object records; `scene_residency` reports final-frame CPU uploads separately
-  from buffer capacities. Terrain meshlets are opt-in (`graphics.meshlet_lod`); the default path and imported
-  meshes do not use them. The last allocator snapshot in `spark report` is not a measurement of peak VRAM.
+  from buffer capacities. Opt-in `graphics.meshlet_lod` handles terrain and, on Windows and Linux, single
+  opaque static glTF draws with imported LODs. A worker prepares patches of at most 128 triangles from
+  one bounded mesh snapshot at a time (16 MiB); only alternatives retaining every oriented boundary edge
+  enter the index table. The compute pass shares the six storage bindings with the terrain path. The last
+  allocator snapshot in `spark report` is not a measurement of peak VRAM.
   The CLI reports refresh latency separately from the frame budget; the editor Profiler shows a
   bounded live sample, not the result of a release benchmark. Its optional GPU timer records completed
   render-graph timestamp pairs without a wait, including a separate TAA velocity series. The GPU sum

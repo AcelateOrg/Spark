@@ -8942,7 +8942,7 @@
           "Field": {
             "name": "meshlet_lod",
             "ty": "boolean",
-            "doc": "GPU culling and mixed detail within terrain chunks (default false; falls back to whole chunks)."
+            "doc": "GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes)."
           }
         },
         {
@@ -9103,7 +9103,7 @@
           "Field": {
             "name": "debug_view",
             "ty": "string",
-            "doc": "shows one lighting input: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"light_complexity\"\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"
+            "doc": "\"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"probe_coverage\" | \"light_complexity\" | \"wireframe\" | \"overdraw\"\nprobe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"
           }
         },
         {

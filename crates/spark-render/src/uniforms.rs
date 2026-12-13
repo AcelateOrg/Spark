@@ -200,13 +200,14 @@ pub(crate) struct GpuCullParams {
 }
 
 /// Matches `struct CullRecord` in spark-render/src/shaders/gpu_cull.wgsl: the local bounds of one color-pass record,
-/// and its batch / flags / object index / compacted-list base.
+/// and its batch / flags / object index / draw list address.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct GpuCullRecord {
     pub(crate) min: [f32; 4],
     pub(crate) max: [f32; 4],
-    /// batch index, flags (1 = opaque), object record index, list base.
+    /// Batch, flags (1 = opaque), object slot, then opaque list base or exact blended
+    /// destination (u32::MAX for a clipped blended instance).
     pub(crate) info: [u32; 4],
 }
 

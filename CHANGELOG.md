@@ -50,8 +50,11 @@ before raising `spark = "..."` in `game.toml`.
 - `graphics.debug_view` and `spark screenshot --debug-view` accept `wireframe` for triangle edges and
   `overdraw` for mesh coverage before depth rejection. Coverage is not a GPU time measurement.
   The optional moon now illuminates silhouettes after sunset. Try N in `examples/showcase/day-cycle`.
-- Opt in to GPU culling and level selection on supported terrain with `graphics.meshlet_lod = true`.
-  The default terrain renderer is unchanged. Check `bench.meshlet_lod` for fallback and triangle counts.
+- Opt in to GPU culling and level selection on terrain and supported static glTF imports with
+  `graphics.meshlet_lod = true`. On Windows and Linux, `spark import . --lod` enables per-patch detail
+  within a baked mesh level. Check `bench.meshlet_lod` for preparation, fallback and triangle counts.
+- Instanced transparent surfaces keep back-to-front order across GPU culling workgroups,
+  even when other instances in the draw are outside the camera.
 - A resident 3D record can now serve several passes, including shadows. Reordering draws can change
   their index list without re-uploading object uniforms. `spark bench` and `spark report` separate the
   final frame's buffer uploads from the wgpu allocator's end-of-run snapshot, when supported.

@@ -45,12 +45,12 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | R-DEBUG | `graphics.debug_view` and `spark screenshot --debug-view` expose albedo, normals, roughness, metallic, lighting, SSR, local light complexity, indexed triangle edges (`wireframe`) and potential mesh overlap before depth rejection (`overdraw`) |
-| R-GI | Screen-space GI (`graphics.ssgi`), moving diffuse probes with overlap reuse and box-projected reflections. `spark bake-gi --room N` and `graphics.gi_stream` support bounded asynchronous room loads with live fallback. The CLI records refresh p95/p99. Left: measured scene budgets and coverage visualization |
+| R-GI | Screen-space GI (`graphics.ssgi`), moving diffuse probes with overlap reuse and box-projected reflections. `spark bake-gi --room N` and `graphics.gi_stream` support bounded asynchronous room loads with live fallback. Nearest-room admission, sliced cache uploads and dirty atlas pages. `probe_coverage` shows effective weight. `bench.gi_budget` records work peaks and CPU p95/p99 separately from reflection refresh. Left: hardware-specific scene profiles |
 | R-VOLUME | Sun shafts, height fog and bounded point/spot scattering. Local shadows in fog use the allocated light shadow cubes |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Screen-space contacts also cover point and spot lights with a two-ray local budget per pixel |
 | R-MATERIAL | Clear coat, RGB sheen (separate or packed UV0 maps), transmission and subsurface. `showcase/material-import` pairs glTF lacquer, glass and fabrics with native controls. Left: additional UV sets and wider production-asset parity |
 | R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
-| R-GPU | Stable GPU object records, shared pass indices, resident cull bounds and indirect templates expose host writes via `scene_residency`. Opt-in `graphics.meshlet_lod` culls and stitches terrain tiles. Left: arbitrary imported meshes, scene streaming budgets and broader hardware profiling |
+| R-GPU | Stable GPU object records, shared pass indices, resident cull bounds and indirect templates expose host writes via `scene_residency`. Opt-in `graphics.meshlet_lod` culls and stitches terrain tiles and selects detail per patch for supported static glTF draws. Left: instanced and deforming meshlets, scene streaming budgets and broader hardware profiling |
 | R-PARTICLES | `Particles:set_compute` advances persistent local/world streams with variable lifetimes, overlapping bursts, gravity and drag. Seeded births, recovery and alpha ordering stay on CPU. `burst_gpu` remains the single-shower path |
 | R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `examples/showcase/day-cycle` |
 

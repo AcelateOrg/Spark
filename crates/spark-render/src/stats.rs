@@ -50,6 +50,31 @@ pub struct ProbeRefresh {
     pub async_frames: u64,
 }
 
+/// Diffuse probe work for one draw, separate from reflection captures. The limits are shared
+/// by repeated draws of a simulation frame. Atlas bytes include repacking and live tracing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiffuseGi {
+    pub volumes: u32,
+    pub probes: u32,
+    pub traced: u32,
+    pub remaining: u32,
+    /// Admission attempts (including a retry if the bounded worker queue was full).
+    pub stream_attempts: u32,
+    /// Decoded cells applied to the live atlas, not file bytes read in the background.
+    pub streamed: u32,
+    /// Host writes to the atlas texture only, in whole 32x32x5 pages.
+    pub atlas_upload_bytes: u64,
+    /// Frame-thread preparation and enqueue time. Not a GPU timestamp or worker latency.
+    pub cpu: std::time::Duration,
+}
+
+impl DiffuseGi {
+    pub const TRACE_BUDGET: usize = crate::limits::PROBE_BUDGET;
+    pub const REQUEST_BUDGET: usize = 2;
+    pub const STREAM_BUDGET: usize = 4096;
+    pub const ATLAS_BYTES: usize = spark_core::render::GiVolumes::CAPACITY * spark_core::gi_bake::CELL_BYTES;
+}
+
 /// Object storage and address lists in one frame. These are buffer capacities and actual queue
 /// host writes, not GPU heap measurements. They exclude geometry, depth, camera data and lighting.
 #[derive(Clone, Copy, Debug, Default)]
@@ -69,11 +94,15 @@ pub struct SceneResidency {
     pub indirect_upload_bytes: u64,
 }
 
-/// Compute-selected terrain tiles. The gpu_* counters share the asynchronous visibility readback
-/// (typically one frame old); reference_triangles is the ordinary current whole-chunk selection.
+/// Compute-selected terrain tiles and static glTF patches. The gpu_* counters share the asynchronous visibility readback
+/// (typically one frame old); reference_triangles is the ordinary current whole-mesh selection.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MeshletStats {
     pub chunks: u32,
+    /// Imported draws now using local level selection, and those still on the ordinary
+    /// path while the worker prepares their mesh (including draws waiting for its slot).
+    pub imports: u32,
+    pub preparing: u32,
     pub candidates: u32,
     pub budget_fallbacks: u32,
     pub reference_triangles: u64,
@@ -82,6 +111,7 @@ pub struct MeshletStats {
     pub gpu_triangles: u32,
     pub buffer_bytes: u64,
     pub tile_upload_bytes: u64,
+    pub pattern_upload_bytes: u64,
 }
 
 /// Numbers about the last rendered frame.
@@ -89,6 +119,7 @@ pub struct MeshletStats {
 pub struct FrameStats {
     pub draw_calls: u32,
     pub probe_refresh: ProbeRefresh,
+    pub diffuse_gi: DiffuseGi,
     pub residency: SceneResidency,
     pub meshlets: MeshletStats,
     /// Objects skipped because they were outside the camera view (culling phase 1). Objects the previous frame's

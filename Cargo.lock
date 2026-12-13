@@ -4455,6 +4455,7 @@ version = "1.0.0"
 dependencies = [
  "bytemuck",
  "log",
+ "meshopt",
  "pollster 1.0.1",
  "spark-core",
  "wgpu",

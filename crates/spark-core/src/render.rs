@@ -138,8 +138,8 @@ pub struct RenderSettings {
     pub postfx: PostProcessing,
     /// Multisample anti-aliasing of the 3D scene: 1 (off), 2, 4 or 8 (falls back to what the GPU supports).
     pub msaa: u32,
-    /// Allow a terrain chunk to mix independently culled levels of detail. Off by default so
-    /// existing projects keep the exact authored whole-chunk selection.
+    /// Allow terrain and supported static imports to mix independently culled detail levels.
+    /// Off by default so existing projects keep the exact authored whole-mesh selection.
     pub meshlet_lod: bool,
     /// Sun shadows (shadow map around the camera).
     pub shadows: bool,
@@ -221,11 +221,13 @@ pub enum DebugView {
     Wireframe,
     /// Add one contribution for each covered mesh layer before depth rejection, after material cutouts.
     Overdraw,
+    /// Effective diffuse probe support, independent of how much light the probes found.
+    ProbeCoverage,
 }
 
 impl DebugView {
     /// Every view in shader order (index = the value the shader reads), with its script name.
-    pub const ALL: [(DebugView, &'static str); 11] = [
+    pub const ALL: [(DebugView, &'static str); 12] = [
         (DebugView::Off, "off"),
         (DebugView::Albedo, "albedo"),
         (DebugView::Normals, "normals"),
@@ -237,6 +239,7 @@ impl DebugView {
         (DebugView::LightComplexity, "light_complexity"),
         (DebugView::Wireframe, "wireframe"),
         (DebugView::Overdraw, "overdraw"),
+        (DebugView::ProbeCoverage, "probe_coverage"),
     ];
 
     pub fn name(self) -> &'static str {

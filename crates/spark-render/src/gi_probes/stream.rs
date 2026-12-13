@@ -8,7 +8,9 @@ use std::sync::{
 
 use spark_core::gi_bake::{CELL_BYTES, Cell, GiBake, GiStream, GiStreamStatus as Status, SceneKey};
 
-use super::{BOXES, PAGE_CELLS, Probe, Resident, VoxelObject, bake_key, texel_offset, unpack_probe};
+use crate::DiffuseGi;
+
+use super::{BOXES, DirtyPages, PAGE_CELLS, Probe, Resident, VoxelObject, bake_key, texel_offset, unpack_probe};
 
 type Reply = Result<Arrival, Status>;
 
@@ -20,7 +22,11 @@ struct Arrival {
 /// Transpose the existing half-floats on the worker, not by converting every room back to
 /// half on the frame thread. The destination offset can change while this request is in flight.
 #[derive(Debug, PartialEq)]
-pub(super) struct Upload(Vec<u8>);
+pub(super) struct Upload {
+    // A large room can take several frames to apply. Slicing must not duplicate its planes.
+    planes: Arc<Vec<u8>>,
+    cells: std::ops::Range<usize>,
+}
 
 impl Arrival {
     fn decode(cells: &[Cell]) -> Self {
@@ -36,22 +42,26 @@ impl Arrival {
                 }
             }
         }
-        Self { probes, upload: Upload(planes) }
+        Self { probes, upload: Upload { planes: Arc::new(planes), cells: 0..cells.len() } }
     }
 }
 
 impl Upload {
     /// Only aligned spans of the changed room, including zeroes for invalid probes. The first
     /// and last page may also contain a neighbour whose live samples must remain untouched.
-    pub(super) fn apply(self, bytes: &mut [u8], offset: usize) {
-        let count = self.0.len() / CELL_BYTES;
-        for (plane, source) in self.0.chunks_exact(count * 8).enumerate() {
-            let mut done = 0;
-            while done < count {
+    pub(super) fn apply(self, bytes: &mut [u8], offset: usize, dirty: &mut DirtyPages) {
+        let count = self.planes.len() / CELL_BYTES;
+        for (plane, source) in self.planes.chunks_exact(count * 8).enumerate() {
+            let mut done = self.cells.start;
+            while done < self.cells.end {
                 let dst = offset + done;
-                let n = (count - done).min(PAGE_CELLS - dst % PAGE_CELLS);
+                let n = (self.cells.end - done).min(PAGE_CELLS - dst % PAGE_CELLS);
                 let at = texel_offset(dst, plane);
-                bytes[at..at + n * 8].copy_from_slice(&source[done * 8..(done + n) * 8]);
+                let span = &source[done * 8..(done + n) * 8];
+                if bytes[at..at + n * 8] != *span {
+                    bytes[at..at + n * 8].copy_from_slice(span);
+                    dirty.mark(dst);
+                }
                 done += n;
             }
         }
@@ -108,9 +118,31 @@ fn start() -> Option<SyncSender<Job>> {
 pub(super) struct Worker {
     plan: Option<GiStream>,
     sender: Option<SyncSender<Job>>,
+    frame: Option<u64>,
+    attempts: usize,
+    streamed: usize,
 }
 
 impl Worker {
+    /// A second camera, screenshot or explicit path reload does not renew either budget.
+    pub(super) fn begin_frame(&mut self, frame: u64) -> (usize, usize) {
+        if self.frame != Some(frame) {
+            self.frame = Some(frame);
+            self.attempts = 0;
+            self.streamed = 0;
+        }
+        (self.attempts, self.streamed)
+    }
+
+    pub(super) fn level_changed(&mut self) {
+        self.frame = None;
+    }
+
+    pub(super) fn record(&self, before: (usize, usize), stats: &mut DiffuseGi) {
+        stats.stream_attempts = (self.attempts - before.0) as u32;
+        stats.streamed = (self.streamed - before.1) as u32;
+    }
+
     /// A cancelled read is a FIFO fence: the worker drops its sender without any I/O. Tests
     /// can wait for prior replies without polling timing, sleeping or changing the frame count.
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -137,23 +169,36 @@ impl Worker {
     /// None means this slot should use the existing synchronous cache or live tracing.
     pub(super) fn poll(&mut self, slot: usize, resident: &mut Resident, objects: &[VoxelObject]) -> Option<(Status, Option<Upload>)> {
         let plan = self.plan.as_ref().filter(|plan| slot < plan.paths().len())?;
-        if resident.request.as_ref().is_none_or(|request| request.slot != slot) {
-            let key = bake_key(&resident.volume, objects, resident.sunlight);
-            resident.request = Some(Request::new(plan, slot, key, resident.volume.probes.len()));
-        }
         resident.checked_bake = None;
+        if resident.request.as_ref().is_some_and(|request| request.slot != slot) {
+            resident.request = None;
+        }
+        if resident.request.as_ref().is_none_or(|request| request.status == Status::Queued) {
+            // Reserve before allocating channels or hashing the room. A full input queue
+            // may consume this attempt, but cannot make the frame hash every remaining slot.
+            if self.attempts == DiffuseGi::REQUEST_BUDGET {
+                return Some((Status::Queued, None));
+            }
+            self.attempts += 1;
+            resident.request.get_or_insert_with(|| {
+                let key = bake_key(&resident.volume, objects, resident.sunlight);
+                Request::new(plan, slot, key, resident.volume.probes.len())
+            });
+        }
         let request = resident.request.as_mut().expect("assigned GI stream");
-        let Some(arrival) = request.poll(&mut self.sender) else { return Some((request.status, None)) };
-        resident.volume.probes = arrival.probes;
-        resident.remaining = 0;
-        resident.next = 0;
-        Some((Status::Ready, Some(arrival.upload)))
+        let upload = request.poll(&mut self.sender, &mut resident.volume.probes, &mut self.streamed);
+        if request.status == Status::Ready && upload.is_some() {
+            resident.remaining = 0;
+            resident.next = 0;
+        }
+        Some((request.status, upload))
     }
 }
 
 struct Pending {
     queued: Option<Job>,
     result: Receiver<Reply>,
+    arrival: Option<Arrival>,
     _live: Arc<()>,
 }
 
@@ -170,7 +215,7 @@ impl Request {
         let (reply, result) = mpsc::sync_channel(1);
         let live = Arc::new(());
         let job = Job { plan: plan.clone(), slot, key, count, live: Arc::downgrade(&live), reply };
-        let pending = Pending { queued: Some(job), result, _live: live };
+        let pending = Pending { queued: Some(job), result, arrival: None, _live: live };
         Self { slot, status: Status::Queued, pending: Some(Box::new(pending)) }
     }
 
@@ -185,7 +230,13 @@ impl Request {
         self.status = status;
     }
 
-    fn poll(&mut self, sender: &mut Option<SyncSender<Job>>) -> Option<Arrival> {
+    /// Once the file is validated, every probe in this room is already computed. Preserve
+    /// the live cursor in case of cancellation, but do not retrace a partially applied room.
+    pub(super) fn applying(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.arrival.is_some())
+    }
+
+    fn poll(&mut self, sender: &mut Option<SyncSender<Job>>, probes: &mut Vec<Probe>, streamed: &mut usize) -> Option<Upload> {
         let pending = self.pending.as_mut()?;
         if let Some(job) = pending.queued.take() {
             if sender.is_none() {
@@ -202,16 +253,39 @@ impl Request {
             }
             return None;
         }
-        match pending.result.try_recv() {
-            Ok(Ok(arrival)) => {
-                self.finish(Status::Ready);
-                return Some(arrival);
+        if pending.arrival.is_none() {
+            match pending.result.try_recv() {
+                Ok(Ok(arrival)) => pending.arrival = Some(arrival),
+                Ok(Err(reason)) => {
+                    self.finish(reason);
+                    return None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.finish(Status::Unavailable);
+                    return None;
+                }
+                Err(TryRecvError::Empty) => return None,
             }
-            Ok(Err(reason)) => self.finish(reason),
-            Err(TryRecvError::Disconnected) => self.finish(Status::Unavailable),
-            Err(TryRecvError::Empty) => {}
         }
-        None
+        let arrival = pending.arrival.as_mut()?;
+        let cells = &mut arrival.upload.cells;
+        let n = cells.len().min(DiffuseGi::STREAM_BUDGET - *streamed);
+        if n == 0 {
+            return None;
+        }
+        *streamed += n;
+        if n == cells.len() {
+            let ready = pending.arrival.take().expect("validated room");
+            *probes = ready.probes;
+            self.finish(Status::Ready);
+            return Some(ready.upload);
+        }
+        // Keep both the CPU mirror and the atlas current: removing an earlier room may
+        // change our offset before the next slice, so a repack must include this prefix.
+        let range = cells.start..cells.start + n;
+        probes[range.clone()].copy_from_slice(&arrival.probes[range.clone()]);
+        cells.start += n;
+        Some(Upload { planes: Arc::clone(&arrival.upload.planes), cells: range })
     }
 }
 
@@ -234,7 +308,9 @@ mod tests {
             let sample = if probe.valid { probe } else { Probe::default() };
             write_probe(&mut expected, offset + i, &sample);
         }
-        Arrival::decode(&cells).upload.apply(&mut atlas, offset);
+        let mut dirty = DirtyPages::default();
+        Arrival::decode(&cells).upload.apply(&mut atlas, offset, &mut dirty);
+        assert!(dirty.runs().eq(std::iter::once(0..3)));
         assert_eq!(atlas, expected);
     }
 
@@ -252,6 +328,8 @@ mod tests {
         assert_eq!(worker.poll(0, rooms[0].as_mut().unwrap(), &[]), Some((Status::Loading, None)));
         assert_eq!(worker.poll(1, rooms[1].as_mut().unwrap(), &[]), Some((Status::Queued, None)));
         let first = jobs.try_recv().unwrap();
+        assert_eq!(worker.poll(1, rooms[1].as_mut().unwrap(), &[]), Some((Status::Queued, None)), "attempt budget already spent");
+        worker.begin_frame(2);
         assert_eq!(worker.poll(1, rooms[1].as_mut().unwrap(), &[]), Some((Status::Loading, None)));
         let second = jobs.try_recv().unwrap();
         // A reply already buffered just before a change in sunlight is as stale as a slow read.
@@ -271,6 +349,7 @@ mod tests {
         let right = rooms[1].as_mut().unwrap();
         assert_eq!(worker.poll(1, right, &[]), Some((Status::Loading, None)));
         let replacement = jobs.try_recv().unwrap();
+        worker.begin_frame(3);
         assert_eq!(worker.poll(0, right, &[]), Some((Status::Loading, None)));
         assert_eq!(replacement.live.strong_count(), 0, "a slot reorder must detach the old request");
         let reordered = jobs.try_recv().unwrap();
