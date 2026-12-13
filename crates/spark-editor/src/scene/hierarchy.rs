@@ -456,6 +456,42 @@ impl HierarchyPanel {
         }
     }
 
+    /// Reuse the hierarchy's target handling, labels and command path in the
+    /// scene. Only a root creation needs the camera ray's world-space point.
+    pub(super) fn canvas_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        target: Option<&NodeId>,
+        hit: Vec3,
+        events: &mut Vec<SceneEvent>,
+    ) {
+        let mut actions = Vec::new();
+        if let Some(node) = target {
+            ui.strong(doc.display_name(node));
+            ui.menu_button(format!("{}  {}", theme::icon::PLUS, t("view_tools.create_here")), |ui| create_items(ui, None, &mut actions));
+        }
+        node_menu(ui, doc, target, false, &mut actions);
+        for action in actions {
+            ui.close();
+            let result = if let Action::Create(what, None) = action {
+                super::view::root_position(doc, hit + Vec3::Y * what.lift())
+                    .and_then(|p| doc.create(&what, None, p))
+                    .map(|id| self.reveal(doc, &id))
+            } else {
+                if let Action::StartRename(id) = &action {
+                    self.filter.clear();
+                    self.reveal(doc, id);
+                    events.push(SceneEvent::ShowHierarchy);
+                }
+                self.apply(doc, action, &[], events)
+            };
+            if let Err(error) = result {
+                events.push(SceneEvent::Error(error));
+            }
+        }
+    }
+
     fn apply(&mut self, doc: &mut SceneDocument, action: Action, order: &[NodeId], events: &mut Vec<SceneEvent>) -> Result<(), String> {
         match action {
             Action::Select(id) => doc.select(id),

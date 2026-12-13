@@ -361,6 +361,7 @@ impl Workspace {
         let game = self.viewport.wants_keyboard();
         let typing = ui.ctx().egui_wants_keyboard_input()
             && !self.hierarchy.owns_keyboard(ui.ctx())
+            && !self.scene_view.owns_keyboard(ui.ctx())
             && !self.animation_preview.owns_keyboard(ui.ctx());
         if !dialog
             && !game
@@ -818,6 +819,7 @@ impl Workspace {
                 }
                 SceneEvent::MaterialWorkbench => actions.push(Action::ShowTab(Tab::MaterialPreview)),
                 SceneEvent::AnimationTimeline => actions.push(Action::ShowTab(Tab::AnimationPreview)),
+                SceneEvent::ShowHierarchy => actions.push(Action::ShowTab(Tab::Hierarchy)),
                 SceneEvent::MakePrefab(id) => actions.push(Action::MakePrefab(id)),
             }
         }

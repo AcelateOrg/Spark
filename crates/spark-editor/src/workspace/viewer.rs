@@ -447,7 +447,7 @@ impl TabViewer for Viewer<'_> {
                 }
             },
             Tab::SceneView => match self.scene.as_mut() {
-                Some(doc) => self.scene_view.ui(ui, doc, &mut self.scene_events),
+                Some(doc) => self.scene_view.ui(ui, doc, self.hierarchy, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview

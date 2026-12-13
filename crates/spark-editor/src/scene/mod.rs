@@ -28,6 +28,8 @@ pub enum SceneEvent {
     SculptTerrain(Box<inspector::TerrainTarget>),
     MaterialWorkbench,
     AnimationTimeline,
+    /// Reveal the inline rename field when Hierarchy shares the Project drawer.
+    ShowHierarchy,
     /// Show an error toast (a command was rejected, a file could not be read).
     Error(String),
     /// Show an info toast.
