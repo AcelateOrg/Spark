@@ -35,7 +35,7 @@ unverified build stable or to hold the preview for work on unrelated platforms.
 
 | ID | Work |
 |---|---|
-| W3-WORLD | Subsystems with `ObjectId` tables (2D physics, animation, particles, navigation, audio) behind accessors, cleaned by one list of destroyed ids per frame instead of scene scans ([ADR 0014](adr/0014-world-phases.md)) |
+| W3-WORLD | Frame retirement journal, batched subtree cleanup and accessors for both physics backends, navigation, animation, particles and audio. Left: migrate remaining direct audio and animation field callers ([ADR 0014](adr/0014-world-phases.md)) |
 | AGENT-DX | One entry point for an agent (AGENTS.md → AI_GUIDE.md); `spark new` games carry everything an agent needs and nothing of the engine repo |
 
 ## 2. Rendering quality
@@ -45,25 +45,25 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). The light-complexity view counts clustered local lights whose range and cone reach the surface. Left: wireframe, overdraw |
-| R-GI | Screen-space GI (`graphics.ssgi`), runtime diffuse probes and box-projected reflection probes. The CLI records refresh p95/p99. Left: measured scene budgets, offline baking, volumes, streaming and coverage visualization |
-| R-VOLUME | Sun shafts, height fog and point/spot lights in the fog done. Left: light shadows inside the fog |
+| R-GI | Screen-space GI (`graphics.ssgi`), moving diffuse probe grids with overlap reuse and box-projected reflection probes. The CLI records refresh p95/p99. Left: measured scene budgets, offline baking, streamed baked volumes and coverage visualization |
+| R-VOLUME | Sun shafts, height fog and bounded point/spot scattering. Local shadows in fog use the allocated light shadow cubes |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Screen-space contacts also cover point and spot lights with a two-ray local budget per pixel |
 | R-MATERIAL | Clear coat, sheen, transmission and subsurface are implemented. Left: parity tests for glTF material extensions and representative production assets |
-| R-AA | Temporal upscaling and MSAA; opaque rigid, CPU-deformed and skinned motion vectors with depth-history rejection. Left: reactive masks for translucent effects and extended comparisons of moving sequences across GPUs |
+| R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
 | R-GPU | GPU culling and indirect draws. Left: profiling with many unique meshes and materials, GPU-resident scene data, streaming budgets and meshlet LOD |
-| R-SKY | Physical atmosphere that follows the sun (time of day) done. Left: clouds, stars and moon at night |
+| R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `examples/showcase/day-cycle` |
 
 ## 3. Animation and physics
 
 | ID | Work |
 |---|---|
-| A-LAYERS | Layered animation with bone masks and additive layers, authorable in the scene |
-| A-IK | Two-bone and look-at IK done; foot placement on uneven ground in progress. Left: full-body IK as animator nodes |
-| A-RETARGET | Retargeting between humanoid skeletons |
-| A-MOTION | Root-motion driven locomotion with blend spaces and motion warping |
+| A-LAYERS | Masked and additive layers on authored states persist across scene and snapshot round trips |
+| A-IK | Two-bone, look-at, foot placement and scripted multi-target `full_body_ik`. Left: authored IK nodes |
+| A-RETARGET | `retarget_humanoid` transfers clips across bind axes and body proportions; explicit bone maps remain available |
+| A-MOTION | Root-motion locomotion with blend spaces and timed horizontal `motion_warp` targets |
 | A-TIMELINE | The editor can place events on an imported character clip. Left: a cut-scene timeline with coordinated animation, camera, audio and event tracks |
-| P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation done. Left: a multibody solver for long chains |
-| P-CLOTH | Verlet cloth (`cloth.attach`) done. Left: soft ropes, cloth on skinned characters |
+| P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation. Long rigid chains use multibody joints with impulse fallback for unsupported configurations |
+| P-CLOTH | Compliant cables and Verlet cloth. `pin_to` follows a skeletal joint or object on a separate cloth mesh, not a reskinned garment |
 
 ## 4. Platforms
 

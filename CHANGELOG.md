@@ -6,19 +6,44 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+- `python tools/playcheck.py --package --jobs 2` builds an installable preview of committed HEAD.
+  It runs gameplay against the installed CLI, compares five reference scenes on the requested hardware
+  APIs, records frame times and runs standalone players for saves and streaming. It is not a stable-release gate.
+- Animation states can carry ordered, masked layers. Checkpoints with authored layers use v3;
+  other checkpoints keep their v1/v2 layout. Fading a masked layer no longer resets unrelated bones,
+  and skinning preserves simulated and recovering ragdoll poses.
+- `obj:full_body_ik` solves multiple reach targets on a shared skeleton. `obj:motion_warp` corrects
+  root motion toward a target over a time window. `model:retarget_humanoid` transfers clips across
+  different bind axes and body proportions. `cloth:pin_to` can attach cloth particles to the final
+  animated, IK or ragdoll pose in the same frame.
+- Moving irradiance grids keep overlapping probes. Volumetric light respects occluders and the
+  camera ray's visible distance. The atmosphere can include clouds, stars and a moon: try C and N
+  in `examples/showcase/day-cycle`.
+- Temporal AA uses both the current and previous transparency masks to suppress trails where
+  blended 3D surfaces move or disappear on devices supporting the additional render target.
+- A rope with `stiffness < 1` stretches and contracts along the cable under load. Winching updates
+  link shapes and mass. Rigid chains keep using the articulated solver where supported.
+- Vehicle braking respects the brake setting on each wheel. Traction control now works in reverse.
+- Rust callers: use `World::nav()` / `nav_mut()` and `physics2d()` / `physics2d_mut()` instead of fields.
+  Use `gpu_skinning()` to query the renderer capability and `animation::configure_gpu_skinning` to set it.
+  `destroy_objects` retires overlapping subtrees together; `destroyed_this_frame()` reports the retired IDs.
 - Desktop verification uses 15 tracked gameplay scenarios. Private evaluator inputs are optional.
 - Contact shadows now also trace up to two local lights per pixel, stopping at the lamp.
 - Positional sounds keep the final transform of a removed subtree before the next audio mix.
 - The rope demo ties its winch directly to the boom to avoid an unstable contact at the pivot.
-- Strict Luau projects should check for nil when reading mass, gravity_scale and layer on objects
-  without bodies, or angle and softness on lights without those properties. Object.data reads
+- Strict Luau: `obj.mass` is nil without a body **or when mass is automatic**; `obj.layer` and
+  `obj.gravity_scale` are nil without a body. Use a nil check or `assert(obj.mass)` for a known
+  explicit mass. Point lights have no `angle` or `softness`. Object.data reads
   expose named x, y, z and w fields. Use true to create a default body and obj.body = nil to remove it.
 
 ### CLI
 
+- Luau type errors now keep the nested cause as well as the expected and actual types.
 - `spark api compat approved/spark.d.luau --json` compares an explicitly selected declaration
   baseline with the installed API. Removed declarations and changes requiring manual review
   return a nonzero exit code. This is a signature comparison, not a game compatibility guarantee.
+  Public fields changing from a primitive to its nullable form now count as breaking for strict
+  readers. Pull requests compare changed declarations against their target branch.
 
 - New games keep agent notes, the starter scenario and any generated level guide on disk but
   out of the player. Remove an entry from `exclude` in `game.toml` to ship it. Existing manifests,

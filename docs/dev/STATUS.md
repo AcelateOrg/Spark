@@ -9,8 +9,10 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   reload and restart, timers, object events and separate 2D and 3D physics. The frame's phases are data
   (`crates/spark-core/src/phases.rs`): `frame_schedule` declares the order, `World::phases()` reports what ran, and a
   test holds the executed list equal to the declaration for a windowed, a headless, a `check` and a `test` frame
-  ([ADR 0014](adr/0014-world-phases.md)). `World` still exposes most subsystem state directly. The 3D physics state is behind
-  `World::physics()` / `physics_mut()`, and particle effects are read via `World::particles()`. Starting or
+  ([ADR 0014](adr/0014-world-phases.md)). `World::destroyed_this_frame()` records object retirements in order.
+  The physics and navigation backends are accessed via `physics()`, `physics2d()`, `nav()` and their
+  mutable counterparts. Audio and animation offer accessors alongside their existing public fields.
+  Particle effects are read via `World::particles()`. Starting or
   pausing births goes through `World::set_particle_emitting` so a detached emitter cannot be restarted.
 - **Authoring.** Text scenes and prefabs, stable document IDs, the desktop editor, undo/redo,
   recovery drafts, asset references and previews: material, animation and particles now preview in
@@ -25,7 +27,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
 - **Scene and map authoring.** A scene terrain node builds transient render and collision chunks from a
   heightmap on load; a hit identifies the authored owner, even at grid seams. Simulation checkpoints
   store the authored terrain and its sculpted height samples in v2 without rereading the image on
-  restore. Terrain-free checkpoints remain v1. Runtime terrain handles are not rewound. Tiled object layers expose named points and
+  restore. Authored animation layers use a v3 overlay table. Without layers, terrain-free checkpoints
+  remain v1 and terrain checkpoints remain v2. Runtime terrain handles are not rewound. Tiled object layers expose named points and
   rectangles to scripts, including group offsets. They never instantiate objects automatically.
 - **Editor workflow.** One document strip selects Scene, Game, scripts and studios. The right dock follows
   the active document; a pinned scene inspector does not get replaced by script tools.
@@ -55,7 +58,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   Some systems are driven by Luau. Editor authoring and
   serialization vary by component.
 - **Simulation and gameplay.** Raycast-wheel vehicles (`vehicle.attach`, `[node.vehicle]` in scenes with undoable
-  commands), deterministic Verlet cloth (`cloth.attach`), ragdolls with cone/twist limits, powered drive and recovery
+  commands), articulated ropes and compliant cables, deterministic Verlet cloth with animated attachment
+  points (`cloth.attach`, `pin_to`), ragdolls with cone/twist limits, powered drive and recovery
   to the animation, camera rigs (follow/orbit, collision, seeded shake), input actions with analog axes, radial dead
   zones and saved bindings, versioned saves with all-or-nothing migration (`save.migrate`). Genre templates include
   racing and thirdperson, each with a scenario test.
@@ -69,7 +73,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   `transitions` (`when` conditions, `after`, `fade`), `triggers` and `events` (markers with a payload), saved and
   reloaded with the scene, edited by the inspector and the `animator.*` command paths, and undone exactly. A saved
   machine starts before any script runs, `obj:animate()` still starts one from Luau, and a marker reaches the
-  `animation_event` callback with its payload. Layered animation is code-only; the editor has no machine preview yet:
+  `animation_event` callback with its payload. States in a scene can own masked or additive layers.
+  Scripts can target several bones with `full_body_ik`, steer root motion with `motion_warp` and transfer
+  humanoid clips between bind frames with `retarget_humanoid`. The editor has no machine preview yet:
   the animation preview scrubs a model's clips and the clip the node's saved animator starts with, but does not
   evaluate its transitions or blend spaces.
 - **Sound.** A mid-session device loss is survivable: when the output device goes away (a headset unplugged, a driver
@@ -94,8 +100,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   counter (distinct lights drawn nowhere) and a separate `cluster_overflow` pair counter, and a three-storage-buffer
   device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Temporal AA uses camera
-  and opaque-object motion, including deformed meshes, with previous-depth rejection. It does not provide
-  independent vectors for transparent layers. Reflection probes share one outstanding capture and a desktop
+  and opaque-object motion, including deformed meshes, with previous-depth rejection. On supported adapters,
+  current and previous reactive masks suppress trails from blended 3D surfaces without assigning independent
+  motion vectors to transparent layers. Reflection probes share one outstanding capture and a desktop
   filtering worker. A slowly moving `always` probe can publish a recent capture still inside the live box,
   retaining the capture origin for parallax. Obsolete captures do not survive a teleport outside the box,
   component replacement or a world restore. Authored probes follow
@@ -106,8 +113,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   render-graph timestamp pairs without a wait, including a separate TAA velocity series. The GPU sum
   excludes the editor UI and probe captures. Cascaded sun shadows,
   PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
-  previous frame (`graphics.ssr`, `graphics.ssgi`), contact shadows, height fog, an atmosphere sky that follows the sun, volumetric sun
-  shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits, local light complexity)
+  previous frame (`graphics.ssr`, `graphics.ssgi`), moving diffuse probe grids, contact shadows, height fog, a sky that
+  follows the sun with optional clouds, stars and moon, shadowed sun and local light shafts, PCSS soft shadows,
+  `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits, local light complexity)
   and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
   (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
   reordering or disabling a **post** pass is a data change (`Renderer::set_pass_enabled` reaches post effects; a new 3D
