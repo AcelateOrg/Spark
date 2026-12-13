@@ -309,9 +309,14 @@ impl UserData for Obj {
         f.add_field_method_get("x", |lua, this| read(lua, this.0, |_, o| o.transform.position.x));
         f.add_field_method_get("y", |lua, this| read(lua, this.0, |_, o| o.transform.position.y));
         f.add_field_method_get("z", |lua, this| read(lua, this.0, |_, o| o.transform.position.z));
-        f.add_field_method_set("x", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.x = v));
-        f.add_field_method_set("y", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.y = v));
-        f.add_field_method_set("z", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.z = v));
+        for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+            f.add_field_method_set(name, move |lua, this, Num(v): Num| {
+                with(lua, |w| {
+                    w.scene.transform_mut(this.0).ok_or_else(dead)?.position[axis] = v;
+                    Ok(())
+                })
+            });
+        }
         f.add_field_method_get("material", |lua, this| read(lua, this.0, |_, o| LuaMaterial(o.material)));
         // The world-space bones of the attached 2D skeleton (empty when the object has none).
         f.add_field_method_get("bones", |lua, this| crate::skeleton2d::bones_of(lua, this.0));

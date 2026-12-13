@@ -49,3 +49,29 @@ for _, sensor in { true, false } do
     test.frames(2)
     test.eq(stopped, 0, "ending a contact does not report a new impact")
 end
+
+-- A turnstile rotates an off-centre trigger while its base slides and the parcel moves.
+local gate = group({ body2d = {
+    type = "kinematic", sensor = true,
+    colliders = { { position = vec3(2, 0, 0), shape = "circle", radius = 0.5 } },
+} })
+local parcel = group({ position = vec3(2, 0, 0), body2d = { shape = "circle", radius = 0.2, mass = 2, gravity_scale = 0 } })
+local speed, stopped = -1, -1
+gate:on("collision2d", function(other, info)
+    if other == parcel and info.sensor then speed = info.speed end
+end)
+gate:on("collision2d_end", function(other, info)
+    if other == parcel and info.sensor then stopped = info.speed end
+end)
+test.eq(#physics2d.overlap(1, parcel.position, { sensors = true }), 2, "the parcel is in the turnstile")
+local angle = 0.1
+gate.position = vec3(0.05, 0, 0)
+gate.rotation = vec3(0, 0, angle)
+parcel:impulse2d(vec3(2, 0, 0))
+test.frames(2)
+local vx = (0.05 + 2 * (math.cos(angle) - 1)) * 60 - 1
+local vy = 2 * math.sin(angle) * 60
+test.near(speed, math.sqrt(vx * vx + vy * vy), 0.001, "contact speed tracks the moving centre, not the hinge")
+parcel.position = vec3(8, 0, 0)
+test.frames(2)
+test.eq(stopped, 0, "leaving the turnstile does not report a new impact")

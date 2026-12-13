@@ -122,14 +122,17 @@ def add_sweep(project, scene):
     """Modify only the temporary scene; all changes are included in its workload hash."""
     main = project / "main.luau"
     source = main.read_text(encoding="utf-8")
+    sweep = "motion_sweep.luau"
     if scene == "showcase/reflection-probes":
         marker = 'update = "once"'
         if source.count(marker) != 1:
             raise ValueError("the room no longer has the expected reflection probe")
         source = source.replace(marker, 'update = "always", resolution = 32')
+    elif scene == "showcase/gi-probes":
+        sweep = "gi_sweep.luau"
     elif scene != "showcase/day-cycle":
-        raise ValueError("--sweep expects showcase/reflection-probes or showcase/day-cycle")
-    script = Path(__file__).with_name("motion_sweep.luau").read_text(encoding="utf-8")
+        raise ValueError("--sweep expects showcase/reflection-probes, showcase/gi-probes or showcase/day-cycle")
+    script = Path(__file__).with_name(sweep).read_text(encoding="utf-8")
     main.write_text(source + "\n" + script, encoding="utf-8", newline="\n")
 
 
@@ -218,6 +221,20 @@ def result(doc, options, memory, fixture, binary):
     failures = []
     if options.scene == "showcase/gi-probes" and (not gi or gi["samples"] != bench["frames"]):
         failures.append("diffuse GI did not run on every steady frame")
+    if options.sweep and options.scene == "showcase/gi-probes" and gi:
+        # Ensure more than 5% of steady draws update the atlas, even if every warmup
+        # draw hit the transfer peak. Otherwise p95 can measure only settled frames.
+        # The emitter must also have woken the camera grid on the final draw.
+        last = bench.get("diffuse_gi") or {}
+        traced = gi["trace_budget"]
+        peak, sent = gi["max_atlas_upload_bytes"], gi.get("total_atlas_upload_bytes")
+        cold_and_tail = bench["warmup_frames"] + bench["frames"] // 20
+        if (type(peak) is not int or type(sent) is not int or peak <= 0
+                or not cold_and_tail * peak < sent <= bench["total_frames"] * peak
+                or type(traced) is not int or traced <= 0 or gi["max_traced"] != traced
+                or last.get("volumes") != 1 or last.get("probes") != 17 ** 3
+                or last.get("traced") != traced or last.get("remaining") != 17 ** 3 - traced):
+            failures.append("expected a moving 17x17x17 GI grid with steady uploads and a final live refresh")
     if gi:
         for peak, cap in (("max_traced", "trace_budget"), ("max_stream_attempts", "request_budget"),
                           ("max_streamed", "stream_budget"), ("max_atlas_upload_bytes", "atlas_bytes")):
@@ -262,7 +279,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spark", type=Path)
     parser.add_argument("--scene", default="showcase/gi-probes")
-    parser.add_argument("--sweep", action="store_true", help="move the camera in reflection-probes or day-cycle")
+    parser.add_argument("--sweep", action="store_true", help="move the camera in reflection-probes, gi-probes or day-cycle")
     parser.add_argument("--input", help="relative replay file within the example")
     parser.add_argument("--backend", choices=("vulkan", "dx12"), default="vulkan")
     parser.add_argument("--size", default="960x540")

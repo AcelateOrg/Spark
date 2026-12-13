@@ -1174,14 +1174,29 @@ impl Scene {
     }
 
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
+        self.object_for_edit::<true>(id)
+    }
+
+    /// Edit only the local pose. A pose still invalidates world-space queries and probe
+    /// history, but cannot add or remove a body, emitter, trail or animator.
+    pub fn transform_mut(&mut self, id: ObjectId) -> Option<&mut Transform> {
+        Some(&mut self.object_for_edit::<false>(id)?.transform)
+    }
+
+    fn object_for_edit<const COMPONENTS: bool>(&mut self, id: ObjectId) -> Option<&mut Object> {
+        let previous = self.revision;
         self.revision = next_revision();
         let before = self.probe_before_draw(id);
         let slot = self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation())?;
         slot.object.as_ref()?;
-        // Callers (including IndexMut) can replace components through the returned reference.
-        // Mark once, even if a simulation step touches this object many times.
-        slot.track_runtime(id.index(), &mut self.runtime_candidates);
-        slot.track_body_edit(id.index(), &mut self.interp_candidates, &mut self.body_slots);
+        if COMPONENTS {
+            // Callers of get_mut (including IndexMut) can replace components.
+            slot.track_runtime(id.index(), &mut self.runtime_candidates);
+            slot.track_body_edit(id.index(), &mut self.interp_candidates, &mut self.body_slots);
+        } else if self.runtime_revision == previous {
+            // Never bless a pending component change from a previous unrestricted borrow.
+            self.runtime_revision = self.revision;
+        }
         if before.is_some() || slot.probe_edits.is_some() {
             slot.probe_edits.get_or_insert_default().begin(before, self.revision);
         }
@@ -1691,21 +1706,28 @@ mod tests {
 
     #[test]
     fn moving_probe_history_uses_world_metres_under_a_scaled_parent() {
-        for (scale, step, compatible) in [(0.01, 3.0, true), (100.0, 0.03, false)] {
-            let mut scene = Scene::new();
-            let parent = scene.add(Object::empty());
-            scene[parent].transform.scale = Vec3::splat(scale);
-            let child = scene.add(Object::empty());
-            scene.set_parent(child, Some(parent)).unwrap();
-            scene[child].reflection_probe = Some(ReflectionProbeComponent {
-                size: Vec3::splat(4.0),
-                update: crate::reflection_probe::ProbeUpdate::Always,
-                ..Default::default()
-            });
-            let previous = scene.reflection_probe_revision(child);
-            scene[child].transform.position.x = step;
-            scene[child].transform.position.x = 0.0;
-            assert_eq!(scene.reflection_probe_revision(child) == previous, compatible, "parent scale {scale}");
+        for typed in [false, true] {
+            for (scale, step, compatible) in [(0.01, 3.0, true), (100.0, 0.03, false)] {
+                let mut scene = Scene::new();
+                let parent = scene.add(Object::empty());
+                scene[parent].transform.scale = Vec3::splat(scale);
+                let child = scene.add(Object::empty());
+                scene.set_parent(child, Some(parent)).unwrap();
+                scene[child].reflection_probe = Some(ReflectionProbeComponent {
+                    size: Vec3::splat(4.0),
+                    update: crate::reflection_probe::ProbeUpdate::Always,
+                    ..Default::default()
+                });
+                let previous = scene.reflection_probe_revision(child);
+                for x in [step, 0.0] {
+                    if typed {
+                        scene.transform_mut(child).unwrap().position.x = x;
+                    } else {
+                        scene[child].transform.position.x = x;
+                    }
+                }
+                assert_eq!(scene.reflection_probe_revision(child) == previous, compatible, "parent scale {scale}");
+            }
         }
     }
 
@@ -1836,6 +1858,43 @@ mod tests {
         assert_eq!(by("")["in_view"], serde_json::Value::Null, "no bounds, no answer");
         assert_eq!(by("ahead")["tags"], serde_json::json!(["target"]));
         assert_eq!(by("behind")["script"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn transform_edits_preserve_sparse_indices_and_pending_component_changes() {
+        let mut scene = Scene::new();
+        let ids: Vec<_> = (0..576).map(|_| scene.add(Object::empty())).collect();
+        assert_eq!(scene.runtime_objects().count(), 0);
+        let revision = scene.revision();
+        for (i, &id) in ids.iter().enumerate() {
+            scene.transform_mut(id).unwrap().position.x = i as f32;
+        }
+        assert_ne!(scene.revision(), revision);
+        assert_eq!(scene.runtime_revision, scene.revision());
+        assert!(scene.runtime_candidates.is_empty());
+        assert!(scene.interp_candidates.is_empty());
+        assert!(scene.body_slots.indices().next().is_none());
+
+        // A generic borrow can add a component just before a pose edit. Its dirty bit
+        // must survive; moving bodies still interpolate and static bodies remain queryable.
+        let (mover, fixed) = (ids[4], ids[90]);
+        scene[mover].body = Some(Body::dynamic());
+        scene[fixed].body = Some(Body::fixed());
+        scene[fixed].emitter = Some(Default::default());
+        scene.transform_mut(fixed).unwrap().position.y = 5.0;
+        assert_eq!(scene.runtime_objects().map(|(id, _)| id).collect::<Vec<_>>(), [fixed]);
+        scene.begin_interp_step();
+        scene.transform_mut(mover).unwrap().position.x = 8.0;
+        scene.transform_mut(fixed).unwrap().position.y = 10.0;
+        scene.end_interp_step();
+        assert_eq!(scene[mover].render_local_matrix(0.5).w_axis.x, 6.0);
+        assert_eq!(scene.interp_candidates, [mover.index()]);
+        assert_eq!(scene.body_objects().map(|(id, _)| id).collect::<Vec<_>>(), [mover, fixed]);
+        assert!(scene.destroy(mover));
+        let next = scene.add(Object::empty());
+        assert_eq!(mover.index(), next.index());
+        assert!(scene.transform_mut(mover).is_none());
+        assert_eq!(scene[next].transform, Transform::IDENTITY);
     }
 
     #[test]

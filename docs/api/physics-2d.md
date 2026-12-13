@@ -37,7 +37,9 @@ end
   It defaults to `up = vec3(0, -1, 0)`, sliding on, no step/snap; `step_height`, `step_width`, `snap`, `max_slope`,
   `slide_slope`, `include_dynamic` (for steps), and `slide` work like their 3D counterparts.
 - `obj:on("collision2d", function(other, info) ... end)` and `collision2d_end`; global listeners receive `(a, b, info)`.
-  `info` has `sensor` and relative `speed`. `physics2d.layers_collide(a, b, on?)` reads or sets an independent pair.
+  `info.sensor` is true if either body is a sensor. `info.speed` is the magnitude of the difference between the
+  bodies' linear velocities at their centres of mass before contact resolution, not the speed at the contact point.
+  It is zero on `collision2d_end`. `physics2d.layers_collide(a, b, on?)` reads or sets an independent pair.
 - `physics2d.raycast(origin, dir, max?, opts?)`, `raycast_all`, `overlap(shape, position, opts?)`, and
   `sweep(shape, position, dir, max?, opts?)` see current positions, even before the first tick. Query filters:
   `ignore` (object), `layers` (name or list), `sensors = true`; overlap/sweep also take scalar `rotation` in radians.

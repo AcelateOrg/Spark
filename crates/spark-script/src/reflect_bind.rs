@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use mlua::{IntoLua, Lua, UserDataFields, Value};
 use spark_core::material::BlendMode;
 use spark_core::registry::{LuaScope, registry};
-use spark_core::{Body, BodyKind, Color, Light, LightKind, Object, Quat, Vec3};
+use spark_core::{Body, BodyKind, Color, Light, LightKind, Object, Quat, Transform, Vec3};
 
 use crate::convert::*;
 use crate::light::{LightRef, set_light_key, with_light};
@@ -38,10 +38,28 @@ pub(crate) struct Ctx<'a> {
     pub spawn: bool,
 }
 
+/// Keep the same conversion and assignment for spawn tables and live objects. The
+/// latter can borrow only the pose rather than marking every component as replaceable.
+enum TransformEdit {
+    Position(Vec3),
+    Rotation(Quat),
+    Scale(Vec3),
+}
+
+impl TransformEdit {
+    fn apply(self, target: &mut Transform) {
+        match self {
+            Self::Position(p) => target.position = p,
+            Self::Rotation(q) => target.rotation = q,
+            Self::Scale(s) => target.scale = s,
+        }
+    }
+}
+
 /// A converted argument, ready to be stored (conversion happens before the world is touched, as it always did).
-pub(crate) enum Staged {
+enum Staged {
     Vec3(Vec3),
-    Quat(Quat),
+    Transform(TransformEdit),
     Str(String),
     Bool(bool),
     Color(Color),
@@ -111,6 +129,13 @@ fn color_value(lua: &Lua, c: Color) -> LuaResult<Value> {
     LuaColor(c).into_lua(lua)
 }
 
+fn set_transform(o: &mut Object, value: Staged, _: &str) -> LuaResult<()> {
+    if let Staged::Transform(edit) = value {
+        edit.apply(&mut o.transform);
+    }
+    Ok(())
+}
+
 const ACCESSORS: &[Accessor] = &[
     Accessor {
         path: "name",
@@ -127,20 +152,20 @@ const ACCESSORS: &[Accessor] = &[
     Accessor {
         path: "transform.position",
         get: |_, o| Ok(Value::Vector(vv(o.transform.position))),
-        stage: |v, c| to_vec3(v, c.what).map(Staged::Vec3),
-        set: store!(o, Staged::Vec3(p) => o.transform.position = p),
+        stage: |v, c| to_vec3(v, c.what).map(|p| Staged::Transform(TransformEdit::Position(p))),
+        set: set_transform,
     },
     Accessor {
         path: "transform.rotation",
         get: |_, o| Ok(Value::Vector(vv(euler(o.transform.rotation)))),
-        stage: |v, c| to_vec3(v, c.what).map(|e| Staged::Quat(from_euler(e))),
-        set: store!(o, Staged::Quat(q) => o.transform.rotation = q),
+        stage: |v, c| to_vec3(v, c.what).map(|e| Staged::Transform(TransformEdit::Rotation(from_euler(e)))),
+        set: set_transform,
     },
     Accessor {
         path: "transform.scale",
         get: |_, o| Ok(Value::Vector(vv(o.transform.scale))),
-        stage: |v, c| to_scale(v, c.what).map(Staged::Vec3),
-        set: store!(o, Staged::Vec3(p) => o.transform.scale = p),
+        stage: |v, c| to_scale(v, c.what).map(|p| Staged::Transform(TransformEdit::Scale(p))),
+        set: set_transform,
     },
     Accessor {
         path: "material.color",
@@ -370,6 +395,10 @@ pub(crate) fn add_fields<F: UserDataFields<Obj>>(f: &mut F) {
         f.add_field_method_set(lua_name, move |lua, this, v: Value| {
             let staged = stage(&v, &Ctx { what: &what, name: lua_name, spawn: false })?;
             with(lua, |w| {
+                if let Staged::Transform(edit) = staged {
+                    edit.apply(w.scene.transform_mut(this.0).ok_or_else(dead)?);
+                    return Ok(());
+                }
                 let new_layer = if is_layer {
                     match &staged {
                         Staged::Str(name) => Some(name.clone()),
@@ -433,6 +462,44 @@ pub(crate) fn prop_names() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_transform_edits_resync_static_bodies_before_the_next_step() -> LuaResult<()> {
+        let lua = Lua::new();
+        let mut world = spark_core::World::new();
+        spark_physics::install(&mut world);
+        lua.set_app_data(Shared(std::rc::Rc::new(std::cell::RefCell::new(world))));
+        lua.set_app_data::<crate::runtime::SharedRuntime>(Default::default());
+        crate::api::install(&lua)?;
+        lua.load(
+            r#"
+            target = spawn(Mesh.cube(1), "red", {position = vec3(3,0,0), rotation = vec3(), scale = 1, body = "static"})
+            function hit(x) return raycast(vec3(x,0,5), vec3(0,0,-1), 10) ~= nil end
+            assert(hit(3) and not hit(0))
+            "#,
+        )
+        .exec()?;
+        with(&lua, |world| {
+            world.scene.begin_interp_step();
+            world.scene.end_interp_step();
+            Ok(())
+        })?;
+        lua.load(
+            r#"
+            target.position = {x = 0, y = 0, z = 0}
+            assert(hit(0) and not hit(3))
+            target.scale = vec3(4,1,1)
+            assert(hit(1.5))
+            target.rotation = vec3(0, math.pi / 2, 0)
+            assert(not hit(1.5) and hit(0))
+            target.x, target.y, target.z = 3, 0, 0
+            assert(hit(3) and not hit(0))
+            target:destroy()
+            assert(not pcall(function() target.position = vec3() end))
+            "#,
+        )
+        .exec()
+    }
 
     #[test]
     fn registry_fields_are_bound() {

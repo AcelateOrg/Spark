@@ -25,6 +25,10 @@ before raising `spark = "..."` in `game.toml`.
   Press C in the same example for a stream, then Space to switch to the CPU without restarting it.
 - Particle buffers grow on demand and rewinds release their meshes. Alpha particles in one emitter
   now blend by view depth, so moving smoke across the screen cannot swap the front and back layers.
+- Rust source compatibility: `Material` adds `sheen_color_uv` and `sheen_roughness_uv`. Exhaustive
+  literals need both fields (use `Default::default()` for each identity transform), or a final
+  `..Material::default()`. Use `..original` when editing an imported material to preserve its UV
+  mappings. Add `..` to exhaustive patterns. Existing constructors and Luau calls need no change.
 - Direct sunlight and local lights now contribute to fabric sheen even without clear coat.
 - Author up to four local diffuse GI boxes with `graphics.gi_volumes`. They share one atlas and update
   budget. Try **M** and **P** in `examples/showcase/gi-probes` to see light stay inside each room.
@@ -35,10 +39,15 @@ before raising `spark = "..."` in `game.toml`.
   example to compare the imported fabric with native colors. Each map can now apply a separate glTF
   `KHR_texture_transform` on UV0, even when they share an image. Only non-identity transforms need
   checkpoint v5. Older checkpoints and model caches remain readable.
+- 2D collision speeds now include motion of a kinematic body's centre of mass when it rotates
+  about an offset pivot, for example when a swinging gate reaches a parcel.
 - Editing mass or friction no longer restarts a sensor contact. Resizing a sensor can end it without
   replacing the collider handle. Body type changes retire affected joints in one ordered pass.
 - 3D collision events report the current relative speed, including impulses and moving platforms,
   before the contact solver changes the bodies' velocities.
+- `spark profile`, `spark report` and the editor now divide the time spent in all calls to a CPU
+  phase by total measured frame time to get its `share`. Row `mean_ms` and `last_ms` still describe
+  individual calls, so a frequent phase can take a larger share than a slower, less frequent one.
 - After a rewind, script lines rebuild from their points instead of reusing deleted ribbon objects.
 - Rewinding retires paths tied to discarded object generations. Evicting a rewind entry releases
   its cloth mesh references unless another live snapshot, scene object, script or export needs them.

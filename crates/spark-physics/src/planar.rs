@@ -380,6 +380,7 @@ impl PhysicsBackend2d for RapierBackend2d {
             self.record_contacts(world);
             return;
         }
+        let inv_dt = self.world.integration_parameters.inv_dt();
         for (&id, e) in &mut self.entries {
             let b = world.scene[id].body2d.as_mut().expect("synced body");
             let rb = &mut self.world.bodies[e.body];
@@ -389,10 +390,15 @@ impl PhysicsBackend2d for RapierBackend2d {
                 rb.apply_torque_impulse(b.torque_impulse, b.torque_impulse != 0.0);
                 rb.add_force(rv(b.force), b.force != Vec2::ZERO);
             }
-            e.before = if b.kind == BodyKind::Kinematic {
-                sv(rb.next_position().translation - rb.position().translation) / dt
-            } else {
-                sv(rb.linvel())
+            e.before = match b.kind {
+                BodyKind::Static => Vec2::ZERO,
+                BodyKind::Dynamic => sv(rb.linvel()),
+                BodyKind::Kinematic => {
+                    // Rapier measures linear velocity at the centre of mass, which can move
+                    // even when an off-centre collider rotates around a stationary pivot.
+                    let centre = rb.local_center_of_mass();
+                    sv(*rb.next_position() * centre - *rb.position() * centre) * inv_dt
+                }
             };
             b.impulse = Vec2::ZERO;
             b.torque_impulse = 0.0;

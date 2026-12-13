@@ -253,11 +253,17 @@ executable's `spark --version --json`. Capture each target separately; two APIs 
 ```sh
 python tools/gpu_budget.py /path/to/spark --scene showcase/reflection-probes --sweep --frames 360 --size 960x540
 python tools/gpu_budget.py /path/to/spark --scene showcase/day-cycle --sweep --frames 360 --size 960x540
+python tools/gpu_budget.py /path/to/spark --scene showcase/gi-probes --sweep --frames 360 --size 960x540
 ```
 
 Each command runs one `spark report` against a temporary copy. `--sweep` adds TAA, a moving foreground cube and
 a lateral camera move that cuts to the other side every 90 ticks. The gallery refreshes a 32-pixel probe
-continuously. Without `--sweep` any example works as-is; `--input` takes a replay path relative to it.
+continuously. The GI sweep replaces the small fixed volume with a camera-following 17×17×17 grid at
+2 m spacing and moves an emissive cube through it. For a meaningful p95, the total and peak upload
+sizes must prove that more than 5% of steady draws updated the atlas, even after discounting warmup.
+The grid must still be refreshing on the final draw. Without `--sweep` the GI example
+measures an already settled room after warmup. Any example works as-is without `--sweep`;
+`--input` takes a replay path relative to it.
 The report records the full executable hash, scene hash, adapter, driver, output and internal sizes, warmup,
 p50/p95/p99, missed 60 Hz budgets and probe publication latency. These are offscreen CPU timings through
 submission and completion, **not** presented FPS. Review motion boundaries separately; a timing run does not

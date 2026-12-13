@@ -87,6 +87,27 @@ class BudgetTests(unittest.TestCase):
         self.opts.scene = "showcase/gi-probes"
         self.assertIn("diffuse GI did not run on every steady frame", self.capture()["failures"])
 
+    def test_motion_requires_more_than_cold_gi_uploads_and_a_live_final_draw(self):
+        self.opts.scene, self.opts.sweep = "showcase/gi-probes", True
+        bench = self.doc["bench"]
+        peak = 204_800
+        bench["gi_budget"] = {
+            "samples": bench["frames"], "cpu_ms": {"p95": 1.0}, "trace_budget": 64,
+            "request_budget": 2, "stream_budget": 4096, "atlas_bytes": 1_310_720,
+            "max_traced": 64, "max_stream_attempts": 0, "max_streamed": 0,
+            "max_atlas_upload_bytes": peak, "total_atlas_upload_bytes": peak * bench["warmup_frames"],
+        }
+        bench["diffuse_gi"] = {"volumes": 1, "probes": 4913, "traced": 64, "remaining": 4849}
+        self.assertEqual(self.capture()["status"], "failed")
+        bench["gi_budget"]["total_atlas_upload_bytes"] += peak  # one late transfer is not a sweep
+        self.assertEqual(self.capture()["status"], "failed")
+        bench["gi_budget"]["total_atlas_upload_bytes"] = peak * 80
+        self.assertEqual(self.capture()["status"], "recorded")
+        bench["diffuse_gi"].update(traced=0, remaining=0)
+        self.assertEqual(self.capture()["status"], "failed")
+        self.opts.sweep = False
+        self.assertEqual(self.capture()["status"], "recorded")
+
     def test_backend_fallback_short_run_and_invalid_timings_are_rejected(self):
         for field, altered in (("adapter", {"backend": "Dx12"}), ("frames", 107),
                                ("frame_ms", {"p50": 5, "p95": 11, "p99": 9, "max": 12})):

@@ -501,7 +501,7 @@ mod tests {
         assert!(history.summary().unwrap().gpu_passes_ms.is_none());
     }
 
-    /// Two 10 ms frames (the mean frame time is 10 ms), with three phases that ran.
+    /// Two frames totalling 20 ms, with three phases that ran once each.
     fn profile() -> FrameProfile {
         let mut profile = FrameProfile::new();
         profile.set_enabled(true);
@@ -524,12 +524,12 @@ mod tests {
         assert_eq!(table[0].calls, "1");
         assert_eq!(table[0].mean_ms, "5.000");
         assert_eq!(table[0].last_ms, "5.000");
-        assert_eq!(table[0].share, "50.0%", "5 ms of a 10 ms mean frame");
-        assert_eq!(table[1].share, "30.0%");
-        assert_eq!(table[2].share, "10.0%");
+        assert_eq!(table[0].share, "25.0%", "5 ms across 20 ms of frames");
+        assert_eq!(table[1].share, "15.0%");
+        assert_eq!(table[2].share, "5.0%");
         assert_eq!(table[3].share, "0.0%");
 
-        // The panel sorts whatever order the report holds, so a different report order still shows the heaviest first.
+        // The panel sorts whatever order the report holds, so the largest per-call mean still comes first.
         let mut reversed = report.clone();
         reversed.systems.reverse();
         assert_eq!(rows(&reversed)[0].name, "scripts");
