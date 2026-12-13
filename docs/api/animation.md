@@ -171,11 +171,13 @@ seed = 7                                         # the same document makes the s
 - The default is CPU simulation. Use `p:set_compute(true)` to run a persistent 3D stream: the GPU advances
   live particles and writes their billboards. Use `p:burst(n)` as often as needed, including while `p.rate` is
   positive. Life ranges, drag, gravity, local space, spin and atlas cells work as usual. Alpha keeps a CPU
-  depth sort (one slot index per particle); additive avoids it. The CPU still generates seeded births,
+  sort per emitter, back-to-front along the camera's view direction. Equal depths keep birth order;
+  additive avoids sorting. The CPU still generates seeded births,
   counts survivors and keeps the data needed to recover missed frames without a GPU readback.
   `p:set_compute(false)` resumes CPU simulation without restarting the effect. The choice is runtime-only;
   `p.compute` reports the request, not device support. A device below the compute or buffer limits uses CPU
-  billboards. Choose a realistic `max`: the mesh is reserved once, up to 20,000 particles. In
+  billboards. The mesh grows in steps as particles need slots, up to 20,000. Raising `max`
+  alone does not allocate those slots; a growth step restores the live stream on the new buffer. In
   `examples/showcase/particle-bursts`, press **C** for the stream and **Space** to compare CPU and compute.
 - For a single one-shot effect without persistent simulation, use
   `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`

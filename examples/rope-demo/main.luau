@@ -29,23 +29,30 @@ function start()
 end
 
 function update(dt)
+    if input.pressed("r") then
+        restart()
+        return
+    end
+    -- The cut cable still hangs from the boom but it cannot be winched.
+    if cut then return end
+    if input.pressed("space") then
+        crane:cut()
+        cut = true
+        return
+    end
     if input.down("w") then
         crane.length = math.max(2.2, crane.length - 1.6 * dt)
     end
     if input.down("s") then
         crane.length = math.min(4.3, crane.length + 1.6 * dt)
     end
-    if input.pressed("space") and not cut then
-        crane:cut()
-        cut = true
-    end
-    if input.pressed("r") then restart() end
 end
 
 function render()
     local cable = if cut then "cut" else string.format("%.0f N", crane.tension)
+    local controls = if cut then "R restarts." else "W/S winch, Space cuts, R restarts."
     draw.text(
-        string.format("Crane %.2f m, %s. Bridge %.0f N. W/S winch, Space cuts, R restarts.", crane.length, cable, bridge.tension),
+        string.format("Crane %.2f m, %s. Bridge %.0f N. %s", crane.length, cable, bridge.tension, controls),
         16,
         16,
         { size = 20, shadow = true }

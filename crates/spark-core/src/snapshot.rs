@@ -2007,9 +2007,6 @@ fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
 }
 
 fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan, terrains: &terrain::TerrainTable) {
-    // The engine's own particle meshes belong to the old scene: they go before the slots are replaced, so
-    // `particles::clear` cannot mistake a restored object for one of them.
-    crate::particles::clear(world);
     // A validated rewind can restore identical object ids and level counters. Invalidate renderer
     // history only on success, without changing script handles, canonical state or the wire format.
     world.reflection_probes.invalidate_captures();
@@ -2023,6 +2020,7 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan, terrai
         camera_nodes: plan.camera_nodes,
         root_seq: plan.root_seq,
     });
+    crate::particles::after_restore(world);
     crate::trail::after_restore(world);
     world.path_followers.retain_live(&world.scene);
     if let Some(old) = old_scene {

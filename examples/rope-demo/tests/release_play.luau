@@ -4,9 +4,14 @@ test.expect(math.abs(load.y - 2) < 0.2, "the suspended crate stays at its rest h
 test.hold("w", 0.6)
 local y = load.y
 test.expect(y > 2.5 and y < 3.5, "winching lifts the load by about a metre")
+-- Cut while still winching, then try the opposite direction as the crate falls.
+test.press("w")
 test.tap("space")
+test.release("w")
 test.wait_text("cut.")
-test.frames(55)
+test.tap("s")
+test.expect(test.sees("R restarts.") and not test.sees("W/S winch"), "only restart is offered after cutting")
+test.frames(53)
 test.expect(load.y < y - 0.5 and load.y > 0, "the freed crate falls onto the floor")
 
 -- A soft rope stretches under a suspended mass; the same length of rigid cable must not.

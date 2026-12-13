@@ -127,7 +127,7 @@ impl Draw {
             encoder.clear_buffer(&self.vertices, 0, None);
         }
         if sorted {
-            packet.alpha_order(camera.position, &mut scratch.distances, &mut scratch.ranks);
+            packet.alpha_order_in_view(camera, &mut scratch.depths, &mut scratch.ranks);
             queue.write_buffer(&self.ranks, 0, bytemuck::cast_slice(&scratch.ranks));
         }
         self.revision = packet.revision;
@@ -154,7 +154,7 @@ impl Draw {
 #[derive(Default)]
 struct Scratch {
     recovery: Vec<ComputeParticle>,
-    distances: Vec<(u32, f32, u64)>,
+    depths: Vec<(u32, f32, u64)>,
     ranks: Vec<u32>,
 }
 
@@ -338,6 +338,75 @@ mod tests {
     }
 
     #[test]
+    fn off_axis_smoke_sorts_by_view_depth_through_growth_and_camera_changes() {
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(96, 96) else { return };
+        for compute in [false, true] {
+            let mut world = World::new();
+            world.scene.background = Color::BLACK;
+            world.scene.camera.position = Vec3::Z * 4.0;
+            world.scene.camera.look_at(Vec3::ZERO);
+            world.scene.camera.ortho = Some(4.0);
+            world.render.shadows = false;
+            world.render.msaa = 1;
+            world.render.postfx.dither = false;
+            let owner = world.spawn_empty();
+            let white = world.assets.add_texture(spark_core::ImageData::solid(Color::WHITE));
+            particles::attach(
+                &mut world,
+                owner,
+                ParticleSpec {
+                    rate: 0.0,
+                    max: 20_000,
+                    speed: [0.0; 2],
+                    size: [1.5; 2],
+                    texture: Some(white),
+                    color: [Color::rgba(1.0, 0.0, 0.0, 0.85), Color::rgba(0.0, 0.0, 1.0, 0.85)],
+                    ..Default::default()
+                },
+            );
+            assert!(particles::set_compute(&mut world, owner, compute));
+            // An old blue puff. Its centre is closer to the eye in Euclidean distance
+            // than the red one, but its entire billboard is behind it in view space.
+            world.scene[owner].transform.position = Vec3::new(-0.2, 0.0, 0.0);
+            assert!(particles::burst(&mut world, owner, 1));
+            particles::update(&mut world, 0.90);
+            renderer.screenshot(&world).unwrap();
+            let sparse = renderer.particle_memory_bytes();
+            world.scene[owner].transform.position = Vec3::new(0.8, 0.0, 0.02);
+            assert!(particles::burst(&mut world, owner, 1));
+            // More smoke outside the frame forces the resident stream to outgrow its first mesh.
+            world.scene[owner].transform.position.x = 8.0;
+            assert!(particles::burst(&mut world, owner, 32));
+            particles::update(&mut world, 0.0);
+            for side in [1.0, -1.0] {
+                world.scene.camera.position = Vec3::Z * (side * 4.0);
+                world.scene.camera.look_at(Vec3::ZERO);
+                if !compute {
+                    particles::update(&mut world, 0.0);
+                } else {
+                    let (_, packet) = world.particles().compute_draws().next().unwrap();
+                    let fallback = packet.cpu_vertices(&world.scene.camera, packet.slots as usize);
+                    let blue = if side > 0.0 { fallback[0] } else { fallback[fallback.len() - 4] };
+                    assert!(blue.normal[2] > blue.normal[0], "the fallback must preserve the same layer order");
+                }
+                let image = renderer.screenshot(&world).unwrap();
+                // Sample the overlap at world x = 0.3 in both views, with no background in front.
+                let at = (48 * 96 + if side > 0.0 { 55 } else { 41 }) * 4;
+                let (red, blue) = (image.pixels[at], image.pixels[at + 2]);
+                let (front, back) = if side > 0.0 { (red, blue) } else { (blue, red) };
+                assert!(front > back.saturating_add(32), "compute={compute}, side={side}: red={red}, blue={blue}");
+            }
+            if compute && supported(&renderer.device.limits(), 64 * 4 * size_of::<Vertex>() as u64, 64) {
+                let grown = renderer.particle_memory_bytes();
+                let slot_bytes = 2 * size_of::<ComputeParticle>() + size_of::<u32>();
+                let limit = (64 * slot_bytes + size_of::<Frame>()) as u64;
+                assert!(sparse > 0 && sparse < grown && grown <= limit, "sparse={sparse}, grown={grown}");
+            }
+        }
+    }
+
+    #[test]
     fn compute_particles_match_the_cpu_after_redraw_and_recovery() {
         let _guard = crate::test_support::gpu_guard();
         let Some(mut renderer) = crate::test_support::gpu_renderer(96, 96) else { return };
@@ -349,7 +418,7 @@ mod tests {
         let cpu = fountain(&mut renderer, false);
         for (frame, (a, b)) in gpu.iter().zip(&cpu).enumerate() {
             let (mut signal, mut error) = (0u64, 0u64);
-            for (p, q) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+            for (p, q) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
                 for (&actual, &reference) in p[..3].iter().zip(&q[..3]) {
                     signal += u64::from(reference);
                     error += u64::from(actual.abs_diff(reference));

@@ -1047,11 +1047,13 @@ seed = 7                                         # the same document makes the s
 - The default is CPU simulation. Use `p:set_compute(true)` to run a persistent 3D stream: the GPU advances
   live particles and writes their billboards. Use `p:burst(n)` as often as needed, including while `p.rate` is
   positive. Life ranges, drag, gravity, local space, spin and atlas cells work as usual. Alpha keeps a CPU
-  depth sort (one slot index per particle); additive avoids it. The CPU still generates seeded births,
+  sort per emitter, back-to-front along the camera's view direction. Equal depths keep birth order;
+  additive avoids sorting. The CPU still generates seeded births,
   counts survivors and keeps the data needed to recover missed frames without a GPU readback.
   `p:set_compute(false)` resumes CPU simulation without restarting the effect. The choice is runtime-only;
   `p.compute` reports the request, not device support. A device below the compute or buffer limits uses CPU
-  billboards. Choose a realistic `max`: the mesh is reserved once, up to 20,000 particles. In
+  billboards. The mesh grows in steps as particles need slots, up to 20,000. Raising `max`
+  alone does not allocate those slots; a growth step restores the live stream on the new buffer. In
   `examples/showcase/particle-bursts`, press **C** for the stream and **Space** to compare CPU and compute.
 - For a single one-shot effect without persistent simulation, use
   `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`
@@ -1414,7 +1416,9 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   end
   ```
 - Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
-  `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
+  `info.speed` is the magnitude of the relative linear velocity (m/s) before the contact solver, including this
+  step's impulses and kinematic motion. It is zero on `collision_end`. `info.sensor` is true for sensors, which
+  detect overlap without pushing.
 - `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
   `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)

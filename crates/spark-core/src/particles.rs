@@ -8,7 +8,7 @@ mod ballistic;
 mod compute;
 pub use compute::{ComputeFrame, ComputeParticle, set_compute};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Quat, Vec2, Vec3};
 use spark_reflect::{Reflect, ReflectEnum, ReflectError, TypeInfo, Value};
@@ -426,8 +426,6 @@ pub struct Particles {
     burst_shader: Option<ShaderId>,
     /// Soft round sprite used by emitters without a texture; made on first use and shared by all of them.
     sprite: Option<TextureId>,
-    /// Meshes of emitters that are gone or have grown, with their size in quads: used again.
-    spare: Vec<(MeshId, usize)>,
 }
 
 impl Particles {
@@ -526,7 +524,7 @@ fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
     let Some(e) = world.particles.emitters.remove(&owner) else { return false };
     if let Some((id, mesh)) = e.drawn {
         world.destroy_object(id);
-        keep_spare(world, mesh);
+        world.assets.free_mesh(mesh);
     }
     true
 }
@@ -566,11 +564,6 @@ fn sync_attached(world: &mut World) {
             None => start(world, id, spec),
         }
     }
-}
-
-fn keep_spare(world: &mut World, mesh: MeshId) {
-    let quads = world.assets.mesh(mesh).map_or(0, |m| m.vertices.len() / 4);
-    world.particles.spare.push((mesh, quads));
 }
 
 /// `count` particles at once.
@@ -621,6 +614,27 @@ pub fn burst_gpu(world: &mut World, owner: ObjectId, count: usize) -> Option<boo
 /// Forgets every emitter (the objects go with the scene).
 pub fn clear(world: &mut World) {
     world.particles = Particles::default();
+}
+
+/// Rewinding restores the scene, not its transient billboards or live particles. Release
+/// only their private meshes: the asset store, including the shared sprite and shaders,
+/// is still the same generation. A full restart instead reloads assets and calls clear.
+pub(crate) fn after_restore(world: &mut World) {
+    let mut retired: BTreeSet<_> = world.particles.emitters.values().filter_map(|e| e.drawn.map(|(_, mesh)| mesh)).collect();
+    world.particles.emitters.clear();
+    if retired.is_empty() {
+        return;
+    }
+    // A snapshot from a different run may use the same numeric slots as ordinary
+    // geometry. Never retire an incoming mesh or LOD with the old scene's helpers.
+    for (_, object) in world.scene.iter() {
+        for mesh in object.mesh.into_iter().chain(object.lod.iter().map(|&(_, m)| m)) {
+            retired.remove(&mesh);
+        }
+    }
+    for mesh in retired {
+        world.assets.free_mesh(mesh);
+    }
 }
 
 /// Advances emitters after the camera has moved. Only CPU particles need new billboard vertices every frame.
@@ -682,15 +696,11 @@ pub fn update(world: &mut World, dt: f32) {
     }
 }
 
-fn billboards(particles: &mut [Particle], spec: &ParticleSpec, place: &glam::Affine3A, camera: &crate::Camera, vertices: &mut Vec<Vertex>) {
-    let (cam_right, cam_up) = (camera.right(), camera.rotation * Vec3::Y);
-    let cam_pos = camera.position;
+fn billboards(particles: &[Particle], spec: &ParticleSpec, place: &glam::Affine3A, camera: &crate::Camera, vertices: &mut Vec<Vertex>) {
+    let (cam_right, cam_up) = (camera.right(), camera.up());
     let at = |p: &Particle| if spec.local { place.transform_point3(p.pos) } else { p.pos };
-    if spec.blend != BlendMode::Additive {
-        particles.sort_by(|a, b| at(b).distance_squared(cam_pos).total_cmp(&at(a).distance_squared(cam_pos)));
-    }
     let [cols, rows] = spec.grid.map(|n| n.max(1));
-    for p in particles {
+    let draw = |p: &Particle| {
         let k = p.age / p.life;
         let half = (spec.size[0] + (spec.size[1] - spec.size[0]) * k).max(0.0) * 0.5;
         let c = spec.color[0].lerp(spec.color[1], k);
@@ -710,6 +720,17 @@ fn billboards(particles: &mut [Particle], spec: &ParticleSpec, place: &glam::Aff
                 ..Default::default()
             });
         }
+    };
+    if spec.blend == BlendMode::Additive {
+        particles.iter().for_each(draw);
+    } else {
+        // Every point on a billboard has the same view depth, not the same distance
+        // to the eye. Sort a view, not the simulation: ties always retain birth order,
+        // even after a camera turn or a switch to and from compute.
+        let forward = camera.forward();
+        let mut order: Vec<_> = particles.iter().enumerate().map(|(i, p)| (i, (at(p) - camera.position).dot(forward))).collect();
+        order.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        order.into_iter().map(|(i, _)| &particles[i]).for_each(draw);
     }
 }
 
@@ -720,45 +741,34 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     // The object may be gone with its scene; the mesh is still there.
     let mesh_id = e.drawn.map(|d| d.1);
     let object = e.drawn.map(|d| d.0).filter(|id| world.scene.contains(*id));
-    if e.compute.is_some() && quads == 0 {
+    if quads == 0 {
         if let Some(id) = object {
             world.scene[id].visible = false;
             world.scene[id].local_bounds = crate::mesh::Aabb::EMPTY;
         }
         return;
     }
-    if let Some(id) = object {
-        if let Some(batch) = &e.batch
-            && batch.uploaded
-            && world.scene[id].mesh == mesh_id
-            && world.scene[id].material.shader == Some(batch.shader)
-        {
-            batch.present(&mut world.scene[id], shown);
-            return;
-        }
-        if quads == 0 && world.particles.burst_shader.is_some() && world.scene[id].material.shader == world.particles.burst_shader {
-            // An expired burst should not keep uploading a roomful of invisible vertices.
-            world.scene[id].visible = false;
-            world.scene[id].local_bounds = crate::mesh::Aabb::EMPTY;
-            return;
-        }
+    if let Some(id) = object
+        && let Some(batch) = &e.batch
+        && batch.uploaded
+        && world.scene[id].mesh == mesh_id
+        && world.scene[id].material.shader == Some(batch.shader)
+    {
+        batch.present(&mut world.scene[id], shown);
+        return;
     }
     let have = mesh_id.and_then(|m| world.assets.mesh(m)).map_or(0, |m| m.vertices.len() / 4);
-    // A compute slot remains at the same offset until death. Reserve the emitter's bounded
-    // capacity once; a later cap reduction stops new births without discarding live slots.
+    // max limits births; it is not a request to allocate thousands of unused quads.
+    // Persistent slots can have holes, so use their high-water mark, not the live count.
+    // Growing the mesh makes the renderer recover every live slot from this tick.
     let computing = e.compute.is_some();
-    let room = if let Some(frame) = &e.compute {
-        have.max((e.spec.max as usize).min(MAX_PARTICLES)).max(frame.slots as usize)
-    } else if quads <= have {
-        have
-    } else {
-        quads.next_power_of_two().max(32)
-    };
+    let needed = e.compute.as_ref().map_or(quads, |frame| frame.slots as usize);
+    let room = if needed <= have { have } else { needed.next_power_of_two().clamp(32, MAX_PARTICLES) };
     let mut vertices = if computing { Vec::new() } else { Vec::with_capacity(room * 4) };
     if let Some(batch) = &e.batch {
         batch.vertices(&e.alive, &mut vertices);
     } else if !computing {
-        billboards(&mut e.alive, &e.spec, place, &world.scene.camera, &mut vertices);
+        billboards(&e.alive, &e.spec, place, &world.scene.camera, &mut vertices);
     }
     let spot = vertices.last().map_or([0.0; 3], |v| v.position);
     let grown = room != have;
@@ -772,18 +782,15 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         shader
     };
     if grown && let Some(m) = mesh_id {
-        keep_spare(world, m);
+        // Reuse the asset slot without keeping all earlier vertex/index arrays resident.
+        world.assets.free_mesh(m);
     }
-    // A mesh of another emitter that is large enough, when this one has to grow.
-    let reuse = if grown { world.particles.spare.iter().position(|s| s.1 >= room) } else { None };
-    let reused = reuse.map(|i| world.particles.spare.swap_remove(i));
-    let room = reused.map_or(room, |r| r.1);
     if !computing || grown {
         vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
     }
-    let mesh = match reused.map(|r| r.0).or(mesh_id.filter(|_| !grown)) {
+    let mesh = match mesh_id.filter(|_| !grown) {
         Some(m) => {
-            if !computing || grown {
+            if !computing {
                 world.assets.update_mesh_vertices(m, vertices);
             }
             m
@@ -847,7 +854,7 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     }
     let o = &mut world.scene[id];
     o.local_bounds = bounds;
-    o.visible = shown && quads > 0;
+    o.visible = shown;
 }
 
 #[cfg(test)]
@@ -1133,6 +1140,43 @@ mod tests {
     }
 
     #[test]
+    fn particle_buffers_follow_live_demand_and_rewinds() {
+        let (mut w, id) = world(ParticleSpec { rate: 0.0, max: MAX_PARTICLES as u32, ..Default::default() });
+        let saved = w.snapshot();
+        let quad = (4 * size_of::<Vertex>() + 6 * size_of::<u32>()) as u64;
+        // Rewind a scene through a sparse stream, a large burst and a switch to CPU.
+        // The script chooses the simulation again; the runtime itself is not serialized.
+        for _ in 0..3 {
+            assert!(set_compute(&mut w, id, true));
+            assert!(burst(&mut w, id, 1));
+            update(&mut w, 0.01);
+            let sparse = w.assets.mesh_bytes();
+            assert!(burst(&mut w, id, 4095));
+            update(&mut w, 0.01);
+            assert!(set_compute(&mut w, id, false));
+            update(&mut w, 0.01);
+            assert_eq!(w.particles.get(id).unwrap().count(), 4096);
+            let peak = w.assets.mesh_bytes();
+            w.restore(&saved).unwrap();
+            assert!((quad..=32 * quad).contains(&sparse), "a single sprite reserved {sparse} bytes");
+            assert_eq!(peak, 4096 * quad);
+            assert_eq!(w.assets.mesh_bytes(), 0, "rewind must not strand the old particle mesh");
+            assert_eq!((w.assets.texture_count(), w.assets.shader_count()), (1, 1));
+        }
+
+        // A receiving scene can also refer to the outgoing mesh by numeric id.
+        assert!(burst(&mut w, id, 1));
+        update(&mut w, 0.01);
+        let mesh = w.particles.get(id).unwrap().drawn.unwrap().1;
+        let uid = w.assets.mesh_uid(mesh);
+        let mut incoming = World::new();
+        let other = incoming.spawn_empty();
+        incoming.scene[other].lod.push((10.0, mesh));
+        w.restore(&incoming.snapshot()).unwrap();
+        assert_eq!(w.assets.mesh_uid(mesh), uid, "a restored LOD still uses this slot");
+    }
+
+    #[test]
     fn meshes_are_used_again() {
         let mut w = World::new();
         for _ in 0..20 {
@@ -1145,5 +1189,6 @@ mod tests {
             assert!(remove(&mut w, id));
         }
         assert!(w.assets.mesh_count() <= 3, "{} meshes", w.assets.mesh_count());
+        assert_eq!(w.assets.mesh_bytes(), 0, "return unused storage as well as mesh slots");
     }
 }

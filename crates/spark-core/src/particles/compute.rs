@@ -107,14 +107,8 @@ impl ComputeFrame {
     }
 
     fn adopt(&mut self, particles: &mut Vec<Particle>) {
-        // Usually one all-new cohort. On the first CPU -> GPU transfer the emitter
-        // can already contain many ages and may be sorted by camera distance.
-        if particles.is_empty() {
-            return;
-        }
-        if particles.iter().any(|p| p.age != particles[0].age) {
-            particles.sort_by(|a, b| b.age.total_cmp(&a.age));
-        }
+        // The CPU keeps chronological order even for alpha. A live handoff can
+        // contain several consecutive age groups, a normal update usually just one.
         for group in particles.chunk_by(|a, b| a.age == b.age) {
             let births = group
                 .iter()
@@ -177,14 +171,25 @@ impl ComputeFrame {
         self.particles().map(|(slot, _, p)| ComputeParticle::new(slot, p, true))
     }
 
-    /// Back-to-front destination index per slot. Only alpha needs this CPU sort; additive
-    /// emitters do no per-particle position work here. No readback of simulated vertices.
+    /// Radial ordering for callers that only supply an eye position. Camera-facing
+    /// billboards use alpha_order_in_view instead, as their depth depends on orientation.
     pub fn alpha_order(&self, camera: Vec3, scratch: &mut Vec<(u32, f32, u64)>, ranks: &mut Vec<u32>) {
+        self.order_by(|center| center.distance_squared(camera), scratch, ranks);
+    }
+
+    /// Back-to-front destination index per slot, matching the CPU billboard pass.
+    /// No readback of simulated vertices. Additive emitters do not use this sort.
+    pub fn alpha_order_in_view(&self, camera: &Camera, scratch: &mut Vec<(u32, f32, u64)>, ranks: &mut Vec<u32>) {
+        let forward = camera.forward();
+        self.order_by(|center| (center - camera.position).dot(forward), scratch, ranks);
+    }
+
+    fn order_by(&self, depth: impl Fn(Vec3) -> f32, scratch: &mut Vec<(u32, f32, u64)>, ranks: &mut Vec<u32>) {
         scratch.clear();
         for group in &self.groups {
             scratch.extend(group.births.iter().map(|b| {
                 let center = self.local_to_world.transform_point3(group.position(&b.particle));
-                (b.slot, center.distance_squared(camera), b.order)
+                (b.slot, depth(center), b.order)
             }));
         }
         // Coincident smoke at different ages must not change blend order as slots are recycled.
@@ -201,9 +206,9 @@ impl ComputeFrame {
     pub fn cpu_vertices(&self, camera: &Camera, quads: usize) -> Vec<Vertex> {
         let mut live = self.particles().collect::<Vec<_>>();
         live.sort_unstable_by_key(|&(_, order, _)| order);
-        let mut particles = live.into_iter().map(|(_, _, p)| p).collect::<Vec<_>>();
+        let particles = live.into_iter().map(|(_, _, p)| p).collect::<Vec<_>>();
         let mut vertices = Vec::with_capacity(quads * 4);
-        super::billboards(&mut particles, &self.spec, &glam::Affine3A::from_mat4(self.local_to_world), camera, &mut vertices);
+        super::billboards(&particles, &self.spec, &glam::Affine3A::from_mat4(self.local_to_world), camera, &mut vertices);
         vertices.resize(quads * 4, Vertex::default());
         vertices
     }

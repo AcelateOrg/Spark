@@ -848,7 +848,6 @@ impl RapierBackend {
             if !step {
                 continue;
             }
-            e.before = body.velocity;
             let rb = &mut self.world.bodies[e.body];
             if body.kind == BodyKind::Dynamic {
                 rb.reset_forces(false);
@@ -993,8 +992,10 @@ impl RapierBackend {
                 .get(h)
                 .and_then(|c| c.parent())
                 .and_then(|p| self.world.bodies.get(p))
-                .map(|rb| sv(rb.linvel()))
-                .unwrap_or(Vec3::ZERO)
+                // Terrain reports its authored owner to scripts, not the helper
+                // body. Resolve the actual participant, never a post-solver speed.
+                .and_then(|rb| self.entries.get(&ObjectId::from_bits(rb.user_data as u64)))
+                .map_or(Vec3::ZERO, |e| e.before)
         };
         (vel(a) - vel(b)).length()
     }
@@ -1105,16 +1106,29 @@ impl RapierBackend {
         }
     }
 
-    /// One fixed step of every vehicle: forces are applied before rapier integrates, state is written back to the scene.
-    fn drive_vehicles(&mut self, world: &mut World, dt: f32) {
+    /// Finish applying impulses and sample the velocities used by contact callbacks.
+    fn prepare_motion(&mut self, world: &mut World, dt: f32) {
         // Rapier and the scene are disjoint. Borrow only the actual cars mutably: no per-step
         // clone of wheel buffers, gearbox ratios or torque curves, and no dirtied non-vehicle bodies.
-        for (&id, entry) in &self.entries {
+        let inv_dt = self.world.integration_parameters.inv_dt();
+        for (&id, entry) in &mut self.entries {
             if world.scene.get(id).is_some_and(|o| o.vehicle.is_some())
                 && let Some(car) = world.scene[id].vehicle.as_mut()
             {
                 vehicle::drive(&mut self.world, entry.body, car, dt);
             }
+            // The scene still holds last tick's velocity. Read this tick's impulse
+            // response before contacts can cancel it. A position-driven body's
+            // velocity comes from the current target, including an offset centre of mass.
+            entry.before = match entry.kind {
+                BodyKind::Static => Vec3::ZERO,
+                BodyKind::Dynamic => sv(self.world.bodies[entry.body].linvel()),
+                BodyKind::Kinematic => {
+                    let rb = &self.world.bodies[entry.body];
+                    let centre = rb.local_center_of_mass();
+                    sv(*rb.next_position() * centre - *rb.position() * centre) * inv_dt
+                }
+            };
         }
     }
 }
@@ -1149,7 +1163,7 @@ impl PhysicsBackend for RapierBackend {
         self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
 
         self.apply_water(world, dt);
-        self.drive_vehicles(world, dt);
+        self.prepare_motion(world, dt);
 
         let (collision_send, collision_recv) = mpsc::channel();
         let (force_send, _force_recv) = mpsc::channel();
@@ -1167,11 +1181,7 @@ impl PhysicsBackend for RapierBackend {
             if a == b || !world.scene.contains(a) || !world.scene.contains(b) {
                 continue;
             }
-            let speed = match (self.entries.get(&a), self.entries.get(&b)) {
-                (Some(a), Some(b)) if started => (a.before - b.before).length(),
-                _ if started => self.speed_between(h1, h2),
-                _ => 0.0,
-            };
+            let speed = if started { self.speed_between(h1, h2) } else { 0.0 };
             world.physics_mut().push_event(Collision { a, b, started, sensor: event.sensor(), speed });
         }
     }

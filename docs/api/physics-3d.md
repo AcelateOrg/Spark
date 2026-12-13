@@ -44,7 +44,9 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   end
   ```
 - Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
-  `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
+  `info.speed` is the magnitude of the relative linear velocity (m/s) before the contact solver, including this
+  step's impulses and kinematic motion. It is zero on `collision_end`. `info.sensor` is true for sensors, which
+  detect overlap without pushing.
 - `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
   `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)

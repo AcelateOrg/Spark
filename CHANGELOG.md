@@ -23,6 +23,8 @@ before raising `spark = "..."` in `game.toml`.
   `examples/showcase/particle-bursts` to compare two seeded fountains.
 - `Particles:set_compute(true)` simulates continuous emitters and overlapping bursts on the GPU.
   Press C in the same example for a stream, then Space to switch to the CPU without restarting it.
+- Particle buffers grow on demand and rewinds release their meshes. Alpha particles in one emitter
+  now blend by view depth, so moving smoke across the screen cannot swap the front and back layers.
 - Direct sunlight and local lights now contribute to fabric sheen even without clear coat.
 - Author up to four local diffuse GI boxes with `graphics.gi_volumes`. They share one atlas and update
   budget. Try **M** and **P** in `examples/showcase/gi-probes` to see light stay inside each room.
@@ -34,6 +36,8 @@ before raising `spark = "..."` in `game.toml`.
   remain readable.
 - Editing mass or friction no longer restarts a sensor contact. Resizing a sensor can end it without
   replacing the collider handle. Body type changes retire affected joints in one ordered pass.
+- 3D collision events report the current relative speed, including impulses and moving platforms,
+  before the contact solver changes the bodies' velocities.
 - After a rewind, script lines rebuild from their points instead of reusing deleted ribbon objects.
 - Rewinding retires paths tied to discarded object generations. Evicting a rewind entry releases
   its cloth mesh references unless another live snapshot, scene object, script or export needs them.
