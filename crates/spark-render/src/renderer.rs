@@ -168,7 +168,9 @@ pub struct Renderer {
     pub(crate) flat_normal: crate::resources::FlatMaps,
     /// Texture bind groups of normal-mapped materials: (base texture, normal map, nearest).
     pub(crate) normal_mapped_groups: HashMap<MaterialMapsKey, wgpu::BindGroup>,
-    /// Linear copies of textures used as data, by texture uid and role (the plain copy is sRGB with color mips).
+    /// Optional group 3 for the built-in surface, only when either sheen texture is present.
+    pub(crate) sheen_groups: HashMap<SheenMaps, wgpu::BindGroup>,
+    /// Textures with special mips, by texture uid and role (the plain copy is sRGB with color mips).
     pub(crate) data_textures: HashMap<(u64, MapRole), wgpu::TextureView>,
     pub(crate) assets_generation: u64,
     /// `Assets::mesh_edits` already applied.

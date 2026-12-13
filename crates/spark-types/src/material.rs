@@ -1,3 +1,5 @@
+pub mod wire;
+
 use glam::Vec2;
 use spark_reflect::{Reflect, ReflectEnum};
 
@@ -118,6 +120,18 @@ pub struct Material {
     #[serde(default = "default_sheen_roughness")]
     #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
     pub sheen_roughness: f32,
+    /// Optional independent fabric tint (sRGB like other Spark colors). Without it, sheen keeps the legacy base tint.
+    #[serde(default)]
+    #[reflect(no_lua)]
+    pub sheen_color: Option<Color>,
+    /// Multiplies the fabric tint with the texture's sRGB color, ignoring alpha.
+    #[serde(default)]
+    #[reflect(readonly, transient, no_lua)]
+    pub sheen_color_map: Option<TextureId>,
+    /// Multiplies the fabric roughness with the texture's linear alpha, ignoring RGB.
+    #[serde(default)]
+    #[reflect(readonly, transient, no_lua)]
+    pub sheen_roughness_map: Option<TextureId>,
     /// How much of the opaque scene behind the surface shows through (glass, water, ice): 0 = solid, 1 = fully
     /// transmissive. Turns the material transparent and PBR on (see [`Material::with_transmission`]).
     #[serde(default)]
@@ -211,7 +225,8 @@ const TRANSMISSION_TINT_FLOOR: f32 = 1e-4;
 
 /// The fields of a [`Material`] that hold assets: in scene files and commands they are project paths
 /// (`texture = "assets/wall.png"`, `"assets/robot.glb#2"` for the third texture inside a model).
-pub const MATERIAL_ASSETS: [&str; 5] = ["texture", "shader", "normal_map", "orm_map", "emissive_map"];
+pub const MATERIAL_ASSETS: [&str; 7] =
+    ["texture", "shader", "normal_map", "orm_map", "emissive_map", "sheen_color_map", "sheen_roughness_map"];
 
 impl Default for Material {
     fn default() -> Self {
@@ -237,6 +252,9 @@ impl Default for Material {
             clearcoat_roughness: default_clearcoat_roughness(),
             sheen: 0.0,
             sheen_roughness: default_sheen_roughness(),
+            sheen_color: None,
+            sheen_color_map: None,
+            sheen_roughness_map: None,
             transmission: 0.0,
             ior: default_ior(),
             thickness: default_transmission_thickness(),
@@ -250,6 +268,25 @@ impl Default for Material {
 }
 
 impl Material {
+    /// All referenced textures, including optional fabric maps. Used for validation and lifetime tracking.
+    pub fn textures(&self) -> impl Iterator<Item = TextureId> {
+        [self.texture, self.normal_map, self.orm_map, self.emissive_map, self.sheen_color_map, self.sheen_roughness_map]
+            .into_iter()
+            .flatten()
+    }
+
+    /// The same slots as [`Self::textures`], including vacant ones, for asset remapping.
+    pub fn texture_slots_mut(&mut self) -> [&mut Option<TextureId>; 6] {
+        [
+            &mut self.texture,
+            &mut self.normal_map,
+            &mut self.orm_map,
+            &mut self.emissive_map,
+            &mut self.sheen_color_map,
+            &mut self.sheen_roughness_map,
+        ]
+    }
+
     /// Lit, solid color.
     pub fn color(color: Color) -> Self {
         Self { color, ..Default::default() }
@@ -344,9 +381,23 @@ impl Material {
 
     /// Adds fabric sheen (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
     pub fn with_sheen(mut self, amount: f32, roughness: f32) -> Self {
-        self.sheen = amount.clamp(0.0, 1.0);
-        self.sheen_roughness = roughness.clamp(0.0, 1.0);
+        self.sheen = unit(amount);
+        self.sheen_roughness = unit(roughness);
         self.pbr = true;
+        self
+    }
+
+    /// A glTF-style fabric layer with independent color, full amount and its own roughness.
+    /// The tint is sRGB like the base color. Use [`Self::with_sheen`] to adjust the amount.
+    pub fn with_sheen_color(mut self, color: Color, roughness: f32) -> Self {
+        self.sheen_color = Some(Color::rgb(unit(color.r), unit(color.g), unit(color.b)));
+        self.with_sheen(1.0, roughness)
+    }
+
+    /// Set or clear the two fabric maps; they may use the same texture.
+    pub fn with_sheen_maps(mut self, color: Option<TextureId>, roughness: Option<TextureId>) -> Self {
+        self.sheen_color_map = color;
+        self.sheen_roughness_map = roughness;
         self
     }
 

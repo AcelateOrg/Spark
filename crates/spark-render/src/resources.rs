@@ -117,6 +117,9 @@ pub(crate) struct ShadowRequest {
     pub(crate) light: usize,
 }
 
+/// Only the built-in surface uses its two shader texture slots for fabric maps.
+pub(crate) type SheenMaps = [Option<TextureId>; 2];
+
 /// One object to draw this frame (before sorting / batching).
 pub(crate) struct Candidate {
     pub(crate) masked_shadow: bool,
@@ -133,6 +136,7 @@ pub(crate) struct Candidate {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) sheen_maps: SheenMaps,
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
@@ -161,6 +165,7 @@ pub(crate) struct BatchKey {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) sheen_maps: SheenMaps,
 }
 
 /// Only depth batches use this bit. Surface variants have their own namespace.
@@ -184,6 +189,7 @@ impl Candidate {
             normal_map: None,
             orm_map: None,
             emissive_map: None,
+            sheen_maps: [None; 2],
         }
     }
 }
@@ -199,6 +205,7 @@ pub(crate) struct Batch3 {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) sheen_maps: SheenMaps,
     /// Visible-list index of the batch's first draw (`first_instance`); not an object slot.
     pub(crate) first: u32,
     pub(crate) count: u32,
@@ -306,6 +313,7 @@ impl Candidate {
             normal_map: self.normal_map,
             orm_map: self.orm_map,
             emissive_map: self.emissive_map,
+            sheen_maps: self.sheen_maps,
         }
     }
 }
@@ -322,6 +330,7 @@ impl Batch3 {
             normal_map: key.normal_map,
             orm_map: key.orm_map,
             emissive_map: key.emissive_map,
+            sheen_maps: key.sheen_maps,
             first,
             count: 1,
             arg: 0,
@@ -340,6 +349,7 @@ impl Batch3 {
             normal_map: self.normal_map,
             orm_map: self.orm_map,
             emissive_map: self.emissive_map,
+            sheen_maps: self.sheen_maps,
         }
     }
 
@@ -413,6 +423,8 @@ pub(crate) enum MapRole {
     Normal,
     /// Independent numbers per channel.
     Data,
+    /// Independent sRGB color: e.g. fabric roughness in alpha is *not* transparency.
+    SheenColor,
 }
 
 #[cfg(test)]
@@ -424,7 +436,17 @@ mod tests {
 
     /// An opaque, untextured object of `mesh` whose base map is `texture`.
     fn key(mesh: usize, texture: Option<usize>) -> BatchKey {
-        BatchKey { shader: ShaderRef::Default, variant: 0, mesh, skin: None, texture, normal_map: None, orm_map: None, emissive_map: None }
+        BatchKey {
+            shader: ShaderRef::Default,
+            variant: 0,
+            mesh,
+            skin: None,
+            texture,
+            normal_map: None,
+            orm_map: None,
+            emissive_map: None,
+            sheen_maps: [None; 2],
+        }
     }
 
     /// Builds the instance plan of a frame the way the scene pass does: records in draw order, one batch at a time.

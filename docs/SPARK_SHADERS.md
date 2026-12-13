@@ -92,9 +92,11 @@ struct Fragment {
     vertex_color: vec4<f32>, // engine-managed: interpolated VertexInput.color
 }
 object.model, object.normal_matrix, object.color (linear), object.data, object.info (tiling x, tiling y, unlit 0/1, pbr 0/1)
-object.pbr (metallic, roughness, has normal map 0/1, maps 1 = orm | 2 = emissive), object.emissive (linear rgb, a = alpha cutoff)
+object.pbr (metallic, roughness, has normal map 0/1, flags 1 = orm | 2 = emissive | 4 = BC5 normal | 8 = independent sheen), object.emissive (linear rgb, a = alpha cutoff)
 object.coat (clear coat amount, clear coat roughness, sheen amount, sheen roughness)
-object.subsurface (amount 0/1, mean free path, thickness, unused), object.subsurface_tint (linear rgb of the scattered light)
+object.subsurface (amount 0/1, mean free path, thickness, sheen blue), object.subsurface_tint (linear rgb of the scattered light)
+// Independent sheen RGB in linear space: vec3<f32>(object.glass.w, object.glass_tint.w, object.subsurface.w).
+// Custom shaders keep texture1 and texture2; only the built-in shader uses those slots for sheen maps.
 base_texture, base_sampler                 // material texture (white if none), sampled with graphics.filter
 normal_texture                             // material normal map (flat if none), sampled with base_sampler; linear data
 orm_texture                                // occlusion, roughness, metallic (white if none); linear data

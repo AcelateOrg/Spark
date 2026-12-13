@@ -24,6 +24,9 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "clearcoat" => t("inspect_ui.clearcoat"),
         "clearcoat_roughness" => t("inspect_ui.clearcoat_roughness"),
         "sheen" => t("inspect_ui.sheen"),
+        "sheen_color" => t("inspect_ui.sheen_color"),
+        "sheen_color_map" => t("inspect_ui.sheen_color_map"),
+        "sheen_roughness_map" => t("inspect_ui.sheen_roughness_map"),
         "sheen_roughness" => t("inspect_ui.sheen_roughness"),
         "transmission" => t("inspect_ui.transmission"),
         "ior" => t("inspect_ui.ior"),
@@ -52,7 +55,7 @@ pub(super) fn matches(name: &str, needle: &str) -> bool {
 fn group(name: &str) -> usize {
     match name {
         "blend" | "cast_shadow" | "double_sided" | "alpha_cutoff" => 1,
-        "clearcoat" | "clearcoat_roughness" | "sheen" | "sheen_roughness" => 2,
+        "clearcoat" | "clearcoat_roughness" | "sheen" | "sheen_color" | "sheen_roughness" => 2,
         "transmission"
         | "ior"
         | "thickness"

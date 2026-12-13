@@ -42,6 +42,8 @@ fn map(m: &Material, field: &str) -> Option<engine::TextureId> {
         "normal_map" => m.normal_map,
         "orm_map" => m.orm_map,
         "emissive_map" => m.emissive_map,
+        "sheen_color_map" => m.sheen_color_map,
+        "sheen_roughness_map" => m.sheen_roughness_map,
         _ => None,
     }
 }
@@ -110,6 +112,8 @@ impl Study {
             "normal_map" => self.edit.normal_map = None,
             "orm_map" => self.edit.orm_map = None,
             "emissive_map" => self.edit.emissive_map = None,
+            "sheen_color_map" => self.edit.sheen_color_map = None,
+            "sheen_roughness_map" => self.edit.sheen_roughness_map = None,
             _ => {}
         }
     }
@@ -387,9 +391,27 @@ impl Workbench {
                     }
                     level(ui, t("inspect_ui.sheen"), &mut m.sheen);
                     if m.sheen > 0. {
+                        let mut custom = m.sheen_color.is_some();
+                        if ui.checkbox(&mut custom, t("inspect_ui.custom_sheen")).changed() {
+                            m.sheen_color = custom.then(|| Color::rgba(m.color.r, m.color.g, m.color.b, 1.));
+                        }
+                        if let Some(color) = &mut m.sheen_color {
+                            property(ui, t("inspect_ui.sheen_color"), |ui, label| {
+                                let [r, g, b, _] = color.to_rgba8();
+                                let mut rgb = [r, g, b];
+                                if ui.color_edit_button_srgb(&mut rgb).labelled_by(label).changed() {
+                                    let [r, g, b, _] = inspector::color_from_u8([rgb[0], rgb[1], rgb[2], 255]);
+                                    *color = Color::rgba(r, g, b, 1.);
+                                }
+                            });
+                        }
                         level(ui, t("inspect_ui.sheen_roughness"), &mut m.sheen_roughness);
                     }
                     finish_pad(ui, m);
+                    if study.edit.sheen > 0. {
+                        slots.show(ui, doc, study, "sheen_color_map", t("inspect_ui.sheen_color_map"));
+                        slots.show(ui, doc, study, "sheen_roughness_map", t("inspect_ui.sheen_roughness_map"));
+                    }
                 });
             }
             group(ui, t("inspect_ui.shadows"), |ui| {
@@ -689,7 +711,9 @@ mod tests {
         Shading::Pbr.select(&mut study.edit);
         study.edit.clearcoat = 0.45;
         study.edit.emissive = Color::WHITE;
-        let channels = ["normal_map", "emissive_map", "orm_map"];
+        study.edit.sheen = 0.5;
+        study.edit.sheen_color = Some(Color::RED);
+        let channels = ["normal_map", "emissive_map", "orm_map", "sheen_color_map", "sheen_roughness_map"];
         for channel in channels {
             study.pick_map(&doc, channel, "detail.png").unwrap();
         }
@@ -713,6 +737,23 @@ mod tests {
         let applied = resolve(&doc).unwrap().material;
         assert_eq!(Shading::of(&applied), Shading::Pbr);
         assert_eq!(applied.clearcoat, study.edit.clearcoat);
+        assert_eq!(applied.sheen_color, Some(Color::RED));
+        assert_eq!(applied.sheen, 0.5);
+        // Reopening the same source as both sRGB and linear must keep independent
+        // upload handles in the isolated preview, also after changing a scalar.
+        let mut shown = resolve(&doc).unwrap();
+        let mut isolated = Stage::build(&doc, &shown, None).unwrap();
+        let local = isolated.world.scene[isolated.object].material;
+        assert!(local.sheen_color_map.is_some() && local.sheen_roughness_map.is_some());
+        assert_ne!(local.sheen_color_map, local.sheen_roughness_map);
+        assert_eq!(local.sheen_color_map, local.emissive_map);
+        assert_eq!(local.sheen_roughness_map, local.orm_map);
+        shown.material.sheen = 0.25;
+        isolated.update(&doc, &shown);
+        let edited = isolated.world.scene[isolated.object].material;
+        assert_eq!(edited.sheen, 0.25);
+        assert_eq!(edited.sheen_color_map, local.sheen_color_map);
+        assert_eq!(edited.sheen_roughness_map, local.sheen_roughness_map);
         for channel in channels {
             assert_eq!(doc.world.material_asset(&applied, channel).as_deref(), Some("detail.png"));
         }

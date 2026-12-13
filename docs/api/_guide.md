@@ -473,6 +473,8 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
 | `mat:with_clearcoat(amount, roughness=0.05)`, `mat.clearcoat`, `mat.clearcoat_roughness` | clear lacquer layer over the material (car paint, varnished wood, glazed tiles): its own sharp highlight and reflection on top; 0..1, turns PBR on |
 | `mat:with_sheen(amount, roughness=0.5)`, `mat.sheen`, `mat.sheen_roughness` | fabric sheen: a soft glow at grazing angles tinted by the color (velvet, cotton, felt, dust); 0..1, turns PBR on |
+| `mat:with_sheen_color(c, roughness=0)`, `mat.sheen_color` | independent fabric tint (sRGB like other colors); sets amount to 1 and enables PBR. With no tint, sheen follows the base color. Use `with_sheen` to adjust its strength. |
+| `mat:with_sheen_maps(color, roughness)`, `mat.sheen_color_map`, `mat.sheen_roughness_map` | multiply fabric color by sRGB RGB and fabric roughness by linear alpha. Pass textures, paths or `nil` to clear a slot. The two maps may be the same texture. |
 | `mat:with_transmission(amount, ior=1.5, thickness=0.05, tint="white")`, `mat.transmission`, `mat.ior`, `mat.thickness`, `mat.transmission_tint` | glass, water, ice: `amount` 0..1 of the opaque scene behind shows through, bent by `ior` (1.5 glass, 1.33 water, 2.4 diamond), tinted by `thickness` metres of the volume and by `tint` (the color kept after 5 cm); draws transparent and PBR |
 
 | `mat:with_subsurface(amount, color, radius=0.1)`, `mat:with_subsurface_thickness(metres)`, `mat.subsurface`, `mat.subsurface_color`, `mat.subsurface_radius`, `mat.subsurface_thickness` | subsurface scattering (skin, wax, marble, back-lit leaves): the diffuse wraps past the terminator and thin parts glow through with the light behind them; `amount` 0..1, `color` tints the scattered light, `radius` is its mean free path in metres, `thickness` how much material the light crosses (default 0.05); turns PBR on |
@@ -811,7 +813,11 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
   base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
   `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
-  An imported `KHR_materials_sheen` is reported as unsupported, not converted to Spark's base-tinted scalar sheen.
+  `KHR_materials_sheen` keeps its independent linear RGB and roughness factors (both default to zero).
+  A nonblack tint turns PBR on. The built-in surface reads both maps at `TEXCOORD_0`; a custom surface keeps
+  its own two textures and gets the factors only. Optional `KHR_texture_transform` and alternate UV sets warn
+  and fall back to the untransformed first UV set, even when loading a cached model. A required transform or
+  a required sheen map needing a different UV set is rejected. Press F for separate and packed maps in the example.
   In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an

@@ -28,6 +28,10 @@ before raising `spark = "..."` in `game.toml`.
   budget. Try **M** and **P** in `examples/showcase/gi-probes` to see light stay inside each room.
 - Import glTF lacquer and frosted glass with their own roughness and PBR settings.
   `examples/showcase/material-import` compares them with native materials.
+- Import glTF `KHR_materials_sheen` with independent RGB and roughness maps. Use
+  `Material:with_sheen_color` and `:with_sheen_maps`, or press **F** then **Space** in the same
+  example to compare the imported fabric with native colors. Older checkpoints and model caches
+  remain readable.
 - Editing mass or friction no longer restarts a sensor contact. Resizing a sensor can end it without
   replacing the collider handle. Body type changes retire affected joints in one ordered pass.
 - After a rewind, script lines rebuild from their points instead of reusing deleted ribbon objects.

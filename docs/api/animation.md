@@ -30,7 +30,11 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
   base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
   `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
-  An imported `KHR_materials_sheen` is reported as unsupported, not converted to Spark's base-tinted scalar sheen.
+  `KHR_materials_sheen` keeps its independent linear RGB and roughness factors (both default to zero).
+  A nonblack tint turns PBR on. The built-in surface reads both maps at `TEXCOORD_0`; a custom surface keeps
+  its own two textures and gets the factors only. Optional `KHR_texture_transform` and alternate UV sets warn
+  and fall back to the untransformed first UV set, even when loading a cached model. A required transform or
+  a required sheen map needing a different UV set is rejected. Press F for separate and packed maps in the example.
   In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an

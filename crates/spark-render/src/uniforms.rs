@@ -154,17 +154,17 @@ pub(crate) struct ObjectUniform {
     pub(crate) data: [f32; 4],
     /// tiling x, tiling y, unlit, pbr
     pub(crate) info: [f32; 4],
-    /// metallic, roughness, has normal map, maps (1 = orm, 2 = emissive)
+    /// Metallic, roughness, has normal map, flags (1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen maps)
     pub(crate) pbr: [f32; 4],
     /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
     /// clear coat amount, clear coat roughness, sheen amount, sheen roughness
     pub(crate) coat: [f32; 4],
-    /// transmission amount, index of refraction, thickness (m), reserved
+    /// transmission amount, index of refraction, thickness (m), linear sheen red
     pub(crate) glass: [f32; 4],
-    /// rgb = per-metre Beer-Lambert absorption of the transmission tint, a = reserved
+    /// rgb = per-metre Beer-Lambert absorption of the transmission tint, a = linear sheen green
     pub(crate) glass_tint: [f32; 4],
-    /// subsurface amount (0 = none), its mean free path, the thickness light crosses, unused
+    /// subsurface amount (0 = none), its mean free path, the thickness light crosses, linear sheen blue
     pub(crate) subsurface: [f32; 4],
     /// rgb of the scattered light (linear), unused alpha
     pub(crate) subsurface_tint: [f32; 4],

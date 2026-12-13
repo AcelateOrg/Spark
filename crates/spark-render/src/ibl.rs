@@ -6,7 +6,8 @@
 //! * a GGX-prefiltered specular cube (`IBL_SPECULAR_SIZE`, one mip per roughness level): mip 0 is
 //!   the mirror image, the last mip the fully rough lobe;
 //! * the split-sum BRDF lookup table (`IBL_LUT_SIZE`): x = `NdotV`, y = roughness, rg = (A, B) so
-//!   that `F0 * A + B` scales the prefiltered specular.
+//!   that `F0 * A + B` scales the prefiltered specular. The remaining channels hold Charlie
+//!   directional albedo and masking, so the fabric layer needs no extra texture binding.
 //!
 //! Everything is generated from the `Sky` the scene actually has (the gradient mixed with its
 //! cubemap, exactly like `sky_color`), never from a built-in environment, and regenerated when
@@ -398,6 +399,46 @@ fn prefilter_specular<S: CubeEnvironment + ?Sized>(source: &S, n: [f32; 3], samp
     [sum[0] / weight, sum[1] / weight, sum[2] / weight]
 }
 
+/// KHR_materials_sheen: Estevez/Kulla masking fit. Computing Lambda on the CPU
+/// keeps exp/pow out of the per-light shader and works with the RGBA8 LUT fallback.
+fn charlie_lambda(cosine: f32, alpha: f32) -> f32 {
+    let t = (1.0 - alpha).powi(2);
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    let fit = |x: f32| {
+        let denom = 1.0 + mix(3.82987, 3.32435) * x.powf(mix(0.19823, 0.16801));
+        mix(21.5473, 25.3245) / denom + mix(-1.97760, -1.27393) * x + mix(-4.32054, -4.85967)
+    };
+    let log_lambda = if cosine < 0.5 { fit(cosine) } else { 2.0 * fit(0.5) - fit(1.0 - cosine) };
+    log_lambda.exp()
+}
+
+/// Integrate D * V * NdotL over the hemisphere. The cosine cancels that of V;
+/// uniform solid-angle samples cancel D's 2 pi. Reuse light directions and Lambda
+/// across a whole roughness row; the blue and alpha channels are otherwise unused.
+fn charlie_row(alpha: f32) -> impl Fn([f32; 3]) -> [f32; 2] {
+    const N: usize = 128;
+    let inv = 1.0 / alpha;
+    let lights: [[f32; 3]; N] = std::array::from_fn(|i| {
+        let [z, angle] = hammersley(i as u32, N as u32);
+        let half_step = 0.5 / N as f32;
+        let z = z + half_step;
+        // The view lies on the XZ plane, so both halves of the azimuth give the same result.
+        let x = (1.0 - z * z).sqrt() * (std::f32::consts::PI * (angle + half_step)).cos();
+        [x, z, charlie_lambda(z, alpha)]
+    });
+    move |v| {
+        let lambda = charlie_lambda(v[2], alpha);
+        let mut sum = 0.0;
+        for &[x, z, light_lambda] in &lights {
+            let v_dot_l = v[0] * x + v[2] * z;
+            let cos2_h = (v[2] + z).powi(2) / (2.0 * (1.0 + v_dot_l)).max(1e-8);
+            sum += (1.0 - cos2_h).max(0.0).powf(0.5 * inv) / (1.0 + lambda + light_lambda);
+        }
+        let albedo = sum * (2.0 + inv) / (4.0 * v[2] * N as f32);
+        [albedo.clamp(0.0, 1.0), 1.0 / (1.0 + lambda)]
+    }
+}
+
 /// Split-sum environment BRDF: `F0 * A + B` scales a prefiltered specular sample. x = `NdotV`,
 /// y = roughness; both in `(0, 1]`. The shader samples this table with `frame`'s sky sampler.
 pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
@@ -406,6 +447,7 @@ pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
         let roughness = (y as f32 + 0.5) / size as f32;
         let alpha = (roughness * roughness).max(1e-6);
         let samples = ggx_samples::<LUT_SAMPLES>(alpha);
+        let charlie = charlie_row(alpha.max(0.01));
         for x in 0..size {
             let n_dot_v = ((x as f32 + 0.5) / size as f32).clamp(1e-4, 1.0);
             let v = [(1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v];
@@ -431,7 +473,8 @@ pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
             let inv = 1.0 / LUT_SAMPLES as f32;
             let a = (a * inv).clamp(0.0, 1.0);
             let b = (b * inv).clamp(0.0, 1.0 - a);
-            out.push([a, b, 0.0, 1.0]);
+            let [albedo, masking] = charlie(v);
+            out.push([a, b, albedo, masking]);
         }
     }
     out
@@ -937,6 +980,7 @@ mod tests {
         for t in &lut {
             assert!((0.0..=1.0).contains(&t[0]) && (0.0..=1.0).contains(&t[1]), "{t:?}");
             assert!(t[0] + t[1] <= 1.001, "energy above 1: {t:?}");
+            assert!((0.0..=1.0).contains(&t[2]) && (0.0..=1.0).contains(&t[3]), "invalid sheen terms: {t:?}");
         }
         // x = NdotV = 1 on the right edge, y = roughness = 0 on the top row.
         let corner = lut[(size - 1) as usize];
@@ -945,6 +989,10 @@ mod tests {
         // Rougher surfaces lose more energy at grazing angles.
         let rough = lut[(size * size - 1) as usize];
         assert!(rough[0] < 0.95, "rough, grazing: {rough:?}");
+        // Independent, dense hemisphere quadrature at NdotV = 0.5 and roughness 1.
+        let [albedo, mask] = charlie_row(1.0)([0.75f32.sqrt(), 0.0, 0.5]);
+        assert!((albedo - 0.3562).abs() < 0.005 && (mask - 0.5848).abs() < 0.001);
+        assert!(corner[2] < 0.01 && rough[2] > 0.1);
     }
 
     /// The direct BRDF is energy conserving: for a white base, the reflected fraction of the

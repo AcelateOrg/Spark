@@ -24,6 +24,7 @@ impl Renderer {
         self.cubemap_uids.clear();
         self.data_textures.clear();
         self.normal_mapped_groups.clear();
+        self.sheen_groups.clear();
         self.shaders.clear();
         self.skinning = None;
         self.ibl.key = None;
@@ -65,6 +66,7 @@ impl Renderer {
             self.frame_group_key = (None, None, None, 0, 0, 0);
             self.frame_group_stale = true;
             self.normal_mapped_groups.clear();
+            self.sheen_groups.clear();
             self.shaders.clear();
             self.assets_generation = assets.generation();
         }
@@ -329,6 +331,7 @@ impl Renderer {
             let old = std::mem::replace(&mut self.texture_uids[i], uid);
             self.data_textures.retain(|(u, _), _| *u != old);
             self.normal_mapped_groups.clear();
+            self.sheen_groups.clear();
             for s in self.shaders.iter_mut().filter(|s| s.textures.contains(&Some(id))) {
                 // Bound again by `sync_shaders`.
                 s.textures = [Some(TextureId(u32::MAX)); 2];
@@ -348,7 +351,9 @@ enum DataMipUpload<'a> {
 
 fn data_mip_upload(assets: &Assets, id: TextureId, role: MapRole, bc_supported: bool) -> DataMipUpload<'_> {
     use texture_import::Format;
-    if let Some(mips) = assets.texture_data_mips(id) {
+    if role != MapRole::SheenColor
+        && let Some(mips) = assets.texture_data_mips(id)
+    {
         match (mips.format, role) {
             (Format::Bc5, MapRole::Normal) if bc_supported && !mips.blocks.is_empty() => {
                 return DataMipUpload::Bc5(&mips.blocks);
@@ -362,12 +367,12 @@ fn data_mip_upload(assets: &Assets, id: TextureId, role: MapRole, bc_supported: 
     }
     DataMipUpload::Generate(match role {
         MapRole::Normal => crate::mips::MipMode::Normal,
-        MapRole::Data => crate::mips::MipMode::Data,
+        MapRole::Data | MapRole::SheenColor => crate::mips::MipMode::Data,
     })
 }
 
 impl Renderer {
-    /// The linear copy of a texture that a material uses as data. Nothing for a texture that cannot be used.
+    /// A role-specific copy when the ordinary color mips would mix independent channels.
     pub(crate) fn ensure_data_texture(&mut self, assets: &Assets, texture: Option<usize>, role: MapRole) {
         let Some(t) = texture else { return };
         let key = (self.texture_uids[t], role);
@@ -397,7 +402,7 @@ impl Renderer {
                     &self.mip_gen,
                     "spark data texture",
                     (image.width, image.height, 1),
-                    DATA_FORMAT,
+                    if role == MapRole::SheenColor { COLOR_FORMAT } else { DATA_FORMAT },
                     mode,
                     &image.pixels,
                 );

@@ -38,6 +38,8 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
 | `mat:with_clearcoat(amount, roughness=0.05)`, `mat.clearcoat`, `mat.clearcoat_roughness` | clear lacquer layer over the material (car paint, varnished wood, glazed tiles): its own sharp highlight and reflection on top; 0..1, turns PBR on |
 | `mat:with_sheen(amount, roughness=0.5)`, `mat.sheen`, `mat.sheen_roughness` | fabric sheen: a soft glow at grazing angles tinted by the color (velvet, cotton, felt, dust); 0..1, turns PBR on |
+| `mat:with_sheen_color(c, roughness=0)`, `mat.sheen_color` | independent fabric tint (sRGB like other colors); sets amount to 1 and enables PBR. With no tint, sheen follows the base color. Use `with_sheen` to adjust its strength. |
+| `mat:with_sheen_maps(color, roughness)`, `mat.sheen_color_map`, `mat.sheen_roughness_map` | multiply fabric color by sRGB RGB and fabric roughness by linear alpha. Pass textures, paths or `nil` to clear a slot. The two maps may be the same texture. |
 | `mat:with_transmission(amount, ior=1.5, thickness=0.05, tint="white")`, `mat.transmission`, `mat.ior`, `mat.thickness`, `mat.transmission_tint` | glass, water, ice: `amount` 0..1 of the opaque scene behind shows through, bent by `ior` (1.5 glass, 1.33 water, 2.4 diamond), tinted by `thickness` metres of the volume and by `tint` (the color kept after 5 cm); draws transparent and PBR |
 
 | `mat:with_subsurface(amount, color, radius=0.1)`, `mat:with_subsurface_thickness(metres)`, `mat.subsurface`, `mat.subsurface_color`, `mat.subsurface_radius`, `mat.subsurface_thickness` | subsurface scattering (skin, wax, marble, back-lit leaves): the diffuse wraps past the terminator and thin parts glow through with the light behind them; `amount` 0..1, `color` tints the scattered light, `radius` is its mean free path in metres, `thickness` how much material the light crosses (default 0.05); turns PBR on |
@@ -253,6 +255,9 @@ material.clearcoat: number
 material.clearcoat_roughness: number
 material.sheen: number
 material.sheen_roughness: number
+material.sheen_color: Color?
+material.sheen_color_map: Texture?
+material.sheen_roughness_map: Texture?
 material.transmission: number
 material.ior: number
 material.thickness: number
@@ -276,6 +281,8 @@ material:with_emissive_map(texture: (Texture | string)?) -> Material
 material:with_alpha_cutoff(cutoff: number) -> Material
 material:with_clearcoat(amount: number, roughness: number?) -> Material
 material:with_sheen(amount: number, roughness: number?) -> Material
+material:with_sheen_color(color: ColorLike, roughness: number?) -> Material
+material:with_sheen_maps(color: (Texture | string)?, roughness: (Texture | string)?) -> Material
 material:with_transmission(amount: number, ior: number?, thickness: number?, tint: ColorLike?) -> Material
 material:with_subsurface(amount: number, color: ColorLike, radius: number?) -> Material
 material:with_subsurface_thickness(thickness: number) -> Material
@@ -289,6 +296,8 @@ material:with_data(a: number, b: number?, c: number?, d: number?) -> Material
 - `transmission_tint`: color the volume keeps after 5 cm (the tint of `with_transmission`)
 - `with_clearcoat`: clear lacquer over the surface (car paint, varnish): amount 0..1, roughness of the coat (default 0.05); turns PBR on
 - `with_sheen`: soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on
+- `with_sheen_color`: independent fabric tint at full strength; roughness defaults to 0 as in glTF, turns PBR on
+- `with_sheen_maps`: optional sRGB tint and linear alpha roughness maps; nil clears a slot
 - `with_transmission`: glass / water / ice: amount 0..1 of the opaque scene shows through, bent by ior (default 1.5, water 1.33), tinted by thickness metres of the volume; tint is the color kept after 5 cm. Draws transparent and PBR.
 - `with_subsurface`: light that scatters inside skin, wax, marble or a back-lit leaf: amount 0..1, the color it glows with, and the mean free path in metres (default 0.1); turns PBR on
 - `with_subsurface_thickness`: how much material the light crosses on its way out, in metres (default 0.05): a leaf is thin, a candle a few centimetres

@@ -50,9 +50,10 @@
 //! # File layout
 //!
 //! 8 magic bytes (SPKSNAP and a NUL), the format as a little-endian u32, then the payload
-//! as bincode 2 with serde and the standard configuration. A scene without authored terrain
-//! retains its exact v1 layout. Version 2 appends a nonempty owner/grid table to the same
-//! payload, all decoded within one size limit, so a corrupt file cannot make the reader
+//! as bincode 2 with serde and the standard configuration. The v1 payload is unchanged.
+//! Version 2 adds authored terrain, v3 sparse animation layers and v4 independent fabric
+//! colors/maps. Write the oldest applicable version. All tables share one decode budget,
+//! so a corrupt file cannot make the reader
 //! allocate wildly, and every failure is a coded [`SnapshotError`] (never a panic): a snapshot from another engine
 //! build is `SPK-1404`, an unreadable, truncated, oversized or corrupt one is `SPK-1405`. The codes live in one
 //! helper so they can be swapped for dedicated ones later.
@@ -66,6 +67,7 @@ use std::path::Path;
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use spark_reflect::Value;
+use spark_types::material::wire::SheenTable;
 
 use crate::anim_graph::{AnimMachine, AnimMarker, BlendSample, BlendSpace, EventArg, MachineState, MachineTransition, StateLayer};
 use crate::assets::{CubemapId, MeshId, TextureId};
@@ -83,8 +85,9 @@ use crate::world::World;
 /// Schema name of a snapshot (the `spark.snapshot` family of formats).
 pub const SCHEMA: &str = "spark.snapshot";
 
-/// Only scenes with authored animation overlays need v3. Preserve v1 and v2 bytes otherwise.
-pub const VERSION: u32 = 3;
+/// Only scenes with independent fabric colors or maps need v4. Preserve v1 through v3 otherwise.
+pub const VERSION: u32 = 4;
+const LAYERS_VERSION: u32 = 3;
 const TERRAIN_VERSION: u32 = 2;
 const LEGACY_VERSION: u32 = 1;
 
@@ -226,9 +229,14 @@ impl Snapshot {
                 }
             }
         }
-        if !layers.is_empty() {
-            let terrain = (!terrains.is_empty()).then_some(terrains);
-            bincode::serde::encode_into_writer((&self.payload, terrain, layers), writer, config).map(|()| VERSION)
+        let sheen = SheenTable::capture(
+            self.payload.scene.slots.iter().enumerate().filter_map(|(slot, entry)| Some((slot, &entry.object.as_ref()?.material))),
+        );
+        let terrain = (!terrains.is_empty()).then_some(terrains);
+        if !sheen.is_empty() {
+            bincode::serde::encode_into_writer((&self.payload, terrain, layers, sheen), writer, config).map(|()| VERSION)
+        } else if !layers.is_empty() {
+            bincode::serde::encode_into_writer((&self.payload, terrain, layers), writer, config).map(|()| LAYERS_VERSION)
         } else if terrains.is_empty() {
             bincode::serde::encode_into_writer(&self.payload, writer, config).map(|()| LEGACY_VERSION)
         } else {
@@ -293,23 +301,24 @@ impl Snapshot {
         let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
         let body = &bytes[HEADER_LEN..];
         let config = bincode::config::standard().with_limit::<MAX_BYTES>();
+        type Layers = Vec<(usize, usize, Vec<StateLayer>)>;
         let decoded = match version {
-            LEGACY_VERSION => {
-                bincode::serde::decode_from_slice::<Payload, _>(body, config).map(|(payload, read)| ((payload, None, Vec::new()), read))
-            }
+            LEGACY_VERSION => bincode::serde::decode_from_slice::<Payload, _>(body, config)
+                .map(|(payload, read)| ((payload, None, Vec::new(), SheenTable::default()), read)),
             TERRAIN_VERSION => bincode::serde::borrow_decode_from_slice::<(Payload, terrain::TerrainTable), _>(body, config)
-                .map(|((payload, terrains), read)| ((payload, Some(terrains), Vec::new()), read)),
-            VERSION => bincode::serde::borrow_decode_from_slice::<
-                (Payload, Option<terrain::TerrainTable>, Vec<(usize, usize, Vec<StateLayer>)>),
-                _,
-            >(body, config),
+                .map(|((payload, terrains), read)| ((payload, Some(terrains), Vec::new(), SheenTable::default()), read)),
+            LAYERS_VERSION => bincode::serde::borrow_decode_from_slice::<(Payload, Option<terrain::TerrainTable>, Layers), _>(body, config)
+                .map(|((payload, terrains, overlays), read)| ((payload, terrains, overlays, SheenTable::default()), read)),
+            VERSION => {
+                bincode::serde::borrow_decode_from_slice::<(Payload, Option<terrain::TerrainTable>, Layers, SheenTable), _>(body, config)
+            }
             _ => {
                 return Err(SnapshotError::other_build(format!(
                     "a snapshot from a different Spark build: format version {version}, this build supports {LEGACY_VERSION} through {VERSION}; save a new snapshot"
                 )));
             }
         };
-        let ((mut payload, terrains, overlays), read) = decoded.map_err(|error| match error {
+        let ((mut payload, terrains, overlays, sheen), read) = decoded.map_err(|error| match error {
             bincode::error::DecodeError::LimitExceeded => {
                 SnapshotError::corrupt(format!("decoded snapshot exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)))
             }
@@ -327,7 +336,19 @@ impl Snapshot {
         }
         let terrains = terrains.unwrap_or_default();
         if version == VERSION {
-            if overlays.is_empty() || payload.scene.slots.len() > MAX_V2_SLOTS {
+            sheen
+                .restore(
+                    payload
+                        .scene
+                        .slots
+                        .iter_mut()
+                        .enumerate()
+                        .filter_map(|(slot, entry)| Some((slot, &mut entry.object.as_mut()?.material))),
+                )
+                .map_err(SnapshotError::corrupt)?;
+        }
+        if version >= LAYERS_VERSION {
+            if (version == LAYERS_VERSION && overlays.is_empty()) || payload.scene.slots.len() > MAX_V2_SLOTS {
                 return Err(SnapshotError::corrupt("invalid animation overlay table"));
             }
             let mut last = None;
@@ -776,6 +797,7 @@ struct ObjectSnap {
     scale: [f32; 3],
     mesh: Option<u32>,
     lod: Vec<(f32, u32)>,
+    #[serde(with = "spark_types::material::wire")]
     material: Material,
     visible: bool,
     body: Option<BodySnap>,
@@ -2317,7 +2339,7 @@ mod tests {
         });
         world.scene[owner].animator = Some(authored.clone());
         let bytes = world.snapshot().to_bytes();
-        assert_eq!(bytes[8..12], VERSION.to_le_bytes());
+        assert_eq!(bytes[8..12], LAYERS_VERSION.to_le_bytes());
         let checkpoint = Snapshot::from_bytes(&bytes).unwrap();
         assert_eq!(checkpoint.to_bytes(), bytes);
         world.restore(&checkpoint).unwrap();
@@ -2328,6 +2350,46 @@ mod tests {
         let object = invalid.payload.scene.slots[owner.index() as usize].object.as_mut().unwrap();
         object.animator.as_mut().unwrap().states[1].layers[0].weight = 2.0;
         assert_eq!(Snapshot::from_bytes(&invalid.to_bytes()).unwrap_err().code(), "SPK-1405");
+    }
+
+    #[test]
+    fn sheen_checkpoint_preserves_material_handles_and_mixed_animation_layers() {
+        let mut world = World::new();
+        let plain = world.spawn_empty();
+        let owner = world.spawn_empty();
+        let color = world.assets.add_texture(crate::ImageData::solid(Color::RED));
+        let rough = world.assets.add_texture(crate::ImageData::solid(Color::BLUE));
+        let scalar = Material::color(Color::GREEN).with_sheen(0.65, 0.2);
+        world.scene[plain].material = scalar;
+        assert_eq!(world.snapshot().to_bytes()[8..12], LEGACY_VERSION.to_le_bytes());
+        let fabric = scalar.with_sheen_color(Color::rgb(0.8, 0.3, 0.7), 0.72).with_sheen_maps(Some(color), Some(rough));
+        world.scene[owner].material = fabric;
+        let in_use = crate::doc::textures_in_use(&world.scene);
+        assert!(in_use.contains(&color) && in_use.contains(&rough));
+        for layered in [false, true] {
+            if layered {
+                let mut authored = machine();
+                authored.states[1].layers.push(StateLayer {
+                    name: "carry".into(),
+                    clip: "Carry".into(),
+                    mask: vec!["spine".into()],
+                    weight: 0.6,
+                    ..Default::default()
+                });
+                world.scene[owner].animator = Some(authored);
+            }
+            let bytes = world.snapshot().to_bytes();
+            assert_eq!(bytes[8..12], VERSION.to_le_bytes());
+            let snapshot = Snapshot::from_bytes(&bytes).unwrap();
+            assert_eq!(snapshot.to_bytes(), bytes);
+            world.scene[owner].material = scalar;
+            world.restore(&snapshot).unwrap();
+            assert_eq!(world.scene[owner].material, fabric);
+            assert_eq!(world.scene[plain].material, scalar);
+            assert_eq!(world.scene[owner].animator.is_some(), layered);
+        }
+        world.scene[owner].material.sheen_color = Some(Color::rgb(f32::NAN, 1.0, 1.0));
+        assert_eq!(Snapshot::from_bytes(&world.snapshot().to_bytes()).unwrap_err().code(), "SPK-1405");
     }
 
     /// Everything a snapshot carries, in one scene: a parented child, tags, a script with props, a camera node, a

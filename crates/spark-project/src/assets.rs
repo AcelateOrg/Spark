@@ -500,7 +500,17 @@ fn literal_context(prefix: &str, luau: bool) -> LiteralContext {
         // This may be one key of an inline recipe: `lod = [{ distance = 10, asset = "..." }]`.
         let name = key.trim_end().rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
         match name {
-            "asset" | "path" | "prefab" | "texture" | "shader" | "normal_map" | "orm_map" | "emissive_map" | "cubemap" => return Path,
+            "asset"
+            | "path"
+            | "prefab"
+            | "texture"
+            | "shader"
+            | "normal_map"
+            | "orm_map"
+            | "emissive_map"
+            | "sheen_color_map"
+            | "sheen_roughness_map"
+            | "cubemap" => return Path,
             "name" | "title" | "description" => return Prose,
             _ => {}
         }

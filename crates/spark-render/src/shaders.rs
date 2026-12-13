@@ -158,13 +158,23 @@ pub(crate) fn shader_resources(
     bound: [Option<TextureId>; 2],
 ) -> wgpu::BindGroup {
     let view = |t: Option<TextureId>| t.and_then(|t| textures.get(t.0 as usize)).map(|g| &g.view).unwrap_or(&white.view);
+    shader_resource_views(device, layout, samplers, params, bound.map(view))
+}
+
+pub(crate) fn shader_resource_views(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    samplers: &[wgpu::Sampler; 4],
+    params: &wgpu::Buffer,
+    views: [&wgpu::TextureView; 2],
+) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark shader resources"),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view(bound[0])) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view(bound[1])) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views[0]) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views[1]) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samplers[1]) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&samplers[0]) },
         ],

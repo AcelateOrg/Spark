@@ -14,7 +14,7 @@ use crate::scene::document::SceneDocument;
 pub(super) struct Key {
     generation: u64,
     shape: Shape,
-    maps: [Option<u64>; 6],
+    maps: [Option<u64>; 8],
     shader: Option<(ShaderId, u64)>,
     sky: Option<u64>,
     replacement: Option<Texture>,
@@ -29,7 +29,8 @@ impl Key {
         Self {
             generation: assets.generation(),
             shape: shown.shape,
-            maps: [m.texture, m.normal_map, m.orm_map, m.emissive_map, first, second].map(|id| id.map(|id| assets.texture_uid(id))),
+            maps: [m.texture, m.normal_map, m.orm_map, m.emissive_map, m.sheen_color_map, m.sheen_roughness_map, first, second]
+                .map(|id| id.map(|id| assets.texture_uid(id))),
             shader: m.shader.map(|id| (id, shader.map_or(0, |s| s.version))),
             sky: shown.sky.and_then(|s| s.cubemap).map(|id| assets.cubemap_uid(id)),
             replacement: replacement.cloned(),
@@ -90,6 +91,9 @@ impl Stage {
         material.normal_map = transfer.map(material.normal_map, true)?;
         material.orm_map = transfer.map(material.orm_map, true)?;
         material.emissive_map = transfer.map(material.emissive_map, false)?;
+        // KHR_materials_sheen: RGB is color, the roughness alpha is linear data.
+        material.sheen_color_map = transfer.map(material.sheen_color_map, false)?;
+        material.sheen_roughness_map = transfer.map(material.sheen_roughness_map, true)?;
         material.shader = transfer.shader(material.shader)?;
         material.texture = if replacement.is_some() { None } else { transfer.map(material.texture, false)? };
         if let Some(file) = replacement {
@@ -115,6 +119,8 @@ impl Stage {
             normal_map: local.normal_map,
             orm_map: local.orm_map,
             emissive_map: local.emissive_map,
+            sheen_color_map: local.sheen_color_map,
+            sheen_roughness_map: local.sheen_roughness_map,
             shader: local.shader,
             ..shown.material
         };

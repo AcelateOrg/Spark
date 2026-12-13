@@ -3836,6 +3836,21 @@
           "doc": ""
         },
         {
+          "name": "sheen_color",
+          "ty": "Color?",
+          "doc": ""
+        },
+        {
+          "name": "sheen_color_map",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
+          "name": "sheen_roughness_map",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
           "name": "transmission",
           "ty": "number",
           "doc": "how much of the opaque scene behind the surface shows through, 0..1 (glass, water, ice)"
@@ -4086,6 +4101,42 @@
           ],
           "ret": "Material",
           "doc": "soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on"
+        },
+        {
+          "name": "with_sheen_color",
+          "generics": "",
+          "params": [
+            {
+              "name": "color",
+              "ty": "ColorLike",
+              "optional": false
+            },
+            {
+              "name": "roughness",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "independent fabric tint at full strength; roughness defaults to 0 as in glTF, turns PBR on"
+        },
+        {
+          "name": "with_sheen_maps",
+          "generics": "",
+          "params": [
+            {
+              "name": "color",
+              "ty": "(Texture | string)?",
+              "optional": true
+            },
+            {
+              "name": "roughness",
+              "ty": "(Texture | string)?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "optional sRGB tint and linear alpha roughness maps; nil clears a slot"
         },
         {
           "name": "with_transmission",
@@ -15664,6 +15715,36 @@
             "read_only": false,
             "hidden": false,
             "transient": false
+          },
+          {
+            "name": "sheen_color",
+            "kind": "option",
+            "luau_type": "Color?",
+            "doc": "Optional independent fabric tint (sRGB like other Spark colors). Without it, sheen keeps the legacy base tint.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "sheen_color_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Multiplies the fabric tint with the texture's sRGB color, ignoring alpha.",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "sheen_roughness_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Multiplies the fabric roughness with the texture's linear alpha, ignoring RGB.",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
           },
           {
             "name": "transmission",

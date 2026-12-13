@@ -658,6 +658,9 @@ declare extern type Material with
     clearcoat_roughness: number
     sheen: number
     sheen_roughness: number
+    sheen_color: Color?
+    sheen_color_map: Texture?
+    sheen_roughness_map: Texture?
     -- how much of the opaque scene behind the surface shows through, 0..1 (glass, water, ice)
     transmission: number
     -- index of refraction that bends the scene behind: 1.33 water, 1.5 glass, 2.4 diamond
@@ -681,6 +684,10 @@ declare extern type Material with
     function with_clearcoat(self, amount: number, roughness: number?): Material
     -- soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on
     function with_sheen(self, amount: number, roughness: number?): Material
+    -- independent fabric tint at full strength; roughness defaults to 0 as in glTF, turns PBR on
+    function with_sheen_color(self, color: ColorLike, roughness: number?): Material
+    -- optional sRGB tint and linear alpha roughness maps; nil clears a slot
+    function with_sheen_maps(self, color: (Texture | string)?, roughness: (Texture | string)?): Material
     -- glass / water / ice: amount 0..1 of the opaque scene shows through, bent by ior (default 1.5, water 1.33), tinted by thickness metres of the volume; tint is the color kept after 5 cm. Draws transparent and PBR.
     function with_transmission(self, amount: number, ior: number?, thickness: number?, tint: ColorLike?): Material
     -- light that scatters inside skin, wax, marble or a back-lit leaf: amount 0..1, the color it glows with, and the mean free path in metres (default 0.1); turns PBR on

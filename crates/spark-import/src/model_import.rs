@@ -1,6 +1,6 @@
 //! Portable offline model artifacts. Untrusted artifacts are validated before publication.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec3};
@@ -9,8 +9,10 @@ use crate::model::{Interpolation, Primitive, UNREAD_DEPENDENCY, check_tree, exte
 use crate::sink::PreparedModel;
 use spark_types::MeshId;
 use spark_types::clock::SystemTime;
+use spark_types::material::wire::SheenTable;
 use spark_types::mesh::{Aabb, MeshData, ShapeHint, Vertex};
 
+const SHEEN_MAGIC: &[u8; 8] = b"SPKMDL04";
 const MAGIC: &[u8; 8] = b"SPKMDL03";
 const LEGACY_MAGIC: &[u8; 8] = b"SPKMDL02";
 const MAX_DECODED: usize = 512 * 1024 * 1024;
@@ -152,25 +154,31 @@ fn decode_with(
     mut dependency: impl FnMut(&Path) -> Option<Vec<u8>>,
 ) -> Option<PreparedModel> {
     let legacy = cache.starts_with(LEGACY_MAGIC);
+    let with_sheen = cache.starts_with(SHEEN_MAGIC);
     if !supported(path)
         || cache.len() < HEADER
-        || (!legacy && !cache.starts_with(MAGIC))
+        || (!legacy && !with_sheen && !cache.starts_with(MAGIC))
         || cache[8..40] != fingerprint(source)
         || cache[40] > 1
     {
         return None;
     }
     let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&cache[HEADER..], MAX_DECODED).ok()?;
+    let config = bincode::config::standard().with_limit::<MAX_DECODED>();
     let (mut model, read) = if legacy {
         decode_v2(&raw)?
+    } else if with_sheen {
+        let ((mut prepared, layers), read) = bincode::serde::decode_from_slice::<(PreparedModel, SheenTable), _>(&raw, config).ok()?;
+        layers.restore(prepared.model.meshes.iter_mut().flatten().map(|p| &mut p.material).enumerate()).ok()?;
+        (prepared, read)
     } else {
-        bincode::serde::decode_from_slice(&raw, bincode::config::standard().with_limit::<MAX_DECODED>()).ok()?
+        bincode::serde::decode_from_slice(&raw, config).ok()?
     };
     if read != raw.len() || !valid(&model) {
         return None;
     }
     // An older SPKMDL02 may have cached the runtime fallback, even with a matching image hash.
-    spark_types::panics::caught(|| check_source(source, &model.model, legacy)).ok()?.ok()?;
+    let notices = spark_types::panics::caught(|| check_source(source, &model.model, legacy)).ok()?.ok()?;
     for (name, hash) in &model.model.dependencies {
         if *hash == UNREAD_DEPENDENCY || spark_types::vfs::game_relative(name).ok()?.as_str() != name {
             return None;
@@ -180,6 +188,9 @@ fn decode_with(
             return None;
         }
     }
+    for notice in notices {
+        log::warn!("{}: {notice} is not supported and was ignored", model.model.name);
+    }
     model.path = path.to_path_buf();
     model.stamp = stamp;
     Some(model)
@@ -187,7 +198,9 @@ fn decode_with(
 
 /// Check triangle attributes, material factors and images without loading buffers or decoding textures.
 /// Checking *all* declared images would break lazy imports, e.g. a material not used by any triangle.
-fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result<(), String> {
+/// Return non-fatal UV diagnostics so warm loads don't make an unsupported mapping disappear.
+fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result<BTreeSet<String>, String> {
+    use crate::model::{SHEEN, Sheen, TEXTURE_TRANSFORM};
     use gltf::json::{self, validation::Checked};
 
     #[derive(Default, serde::Deserialize)]
@@ -197,6 +210,8 @@ fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result
         materials: Vec<json::Material>,
         textures: Vec<json::Texture>,
         images: Vec<json::Image>,
+        #[serde(rename = "extensionsRequired")]
+        required: Vec<String>,
     }
 
     let glb;
@@ -207,6 +222,9 @@ fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result
         source
     };
     let refs: References = json::deserialize::from_slice(bytes).map_err(|_| "invalid glTF materials")?;
+    let sheen_required = refs.required.iter().any(|e| e == SHEEN);
+    let transform_required = refs.required.iter().any(|e| e == TEXTURE_TRANSFORM);
+    let mut notices = BTreeSet::new();
     let mut baked = model.meshes.iter().flatten();
     for primitive in refs.meshes.iter().flat_map(|mesh| &mesh.primitives) {
         if primitive.mode != Checked::Valid(json::mesh::Mode::Triangles) {
@@ -218,10 +236,39 @@ fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result
             return Err("SPKMDL02 cannot preserve COLOR_0".into());
         }
         let material = &baked.next().ok_or("missing triangle primitive")?.material;
-        let Some(id) = primitive.material else { continue };
+        let Some(id) = primitive.material else {
+            if material.sheen_color.is_some() || material.sheen_color_map.is_some() || material.sheen_roughness_map.is_some() {
+                return Err("unexpected fabric material".into());
+            }
+            continue;
+        };
         let m = refs.materials.get(id.value()).ok_or("invalid material index")?;
         let pbr = &m.pbr_metallic_roughness;
         let specular = m.extensions.as_ref().and_then(|e| e.pbr_specular_glossiness.as_ref());
+        let sheen = m
+            .extensions
+            .as_ref()
+            .and_then(|e| e.others.get(SHEEN).map(|ext| (ext, e.unlit.is_some())))
+            .map(|(ext, unlit)| Sheen::read(ext, unlit || specular.is_some()))
+            .transpose()?
+            .flatten();
+        let color_texture = sheen.as_ref().and_then(|s| s.sheen_color_texture.as_ref());
+        let roughness_texture = sheen.as_ref().and_then(|s| s.sheen_roughness_texture.as_ref());
+        for info in [color_texture, roughness_texture].into_iter().flatten() {
+            if let Some(notice) = info.uv_fallback(sheen_required, transform_required)? {
+                notices.insert(notice);
+            }
+        }
+        // Before v4 the source hash matched even for an import which had ignored RGB sheen.
+        if material.sheen_color != sheen.as_ref().map(Sheen::color)
+            || sheen
+                .as_ref()
+                .is_some_and(|s| !material.pbr || material.sheen != 1.0 || material.sheen_roughness != s.sheen_roughness_factor)
+            || (color_texture.is_none() && material.sheen_color_map.is_some())
+            || (roughness_texture.is_none() && material.sheen_roughness_map.is_some())
+        {
+            return Err("stale fabric material".into());
+        }
         // Old caches have the same source hash but may hide the coat in the classic shader or
         // bake in sharp glass (0.05) instead of the glTF roughness. Reimport only affected models.
         if let Some(ext) = &m.extensions {
@@ -247,6 +294,8 @@ fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result
             (m.normal_texture.as_ref().map(|t| t.index), material.normal_map),
             (m.occlusion_texture.as_ref().map(|t| t.index), material.orm_map),
             (m.emissive_texture.as_ref().map(|t| t.index), material.emissive_map),
+            (color_texture.map(|t| json::Index::new(t.index)), material.sheen_color_map),
+            (roughness_texture.map(|t| json::Index::new(t.index)), material.sheen_roughness_map),
             (specular.and_then(|s| s.diffuse_texture.as_ref()).map(|t| t.index), material.texture),
         ];
         for (index, loaded) in slots {
@@ -264,7 +313,7 @@ fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result
             }
         }
     }
-    Ok(())
+    Ok(notices)
 }
 
 fn valid(prepared: &PreparedModel) -> bool {
@@ -332,12 +381,7 @@ fn valid(prepared: &PreparedModel) -> bool {
             return false;
         }
         let material = primitive.material;
-        if material.shader.is_some()
-            || [material.texture, material.normal_map, material.orm_map, material.emissive_map]
-                .into_iter()
-                .flatten()
-                .any(|id| id.0 as usize >= prepared.textures.len())
-        {
+        if material.shader.is_some() || material.textures().any(|id| id.0 as usize >= prepared.textures.len()) {
             return false;
         }
     }
@@ -414,11 +458,18 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
 }
 
 fn encode(prepared: &PreparedModel, source: &[u8], lod: bool) -> Result<Vec<u8>, String> {
-    let data = bincode::serde::encode_to_vec(prepared, bincode::config::standard()).map_err(|error| error.to_string())?;
+    let sheen = SheenTable::capture(prepared.model.meshes.iter().flatten().map(|p| &p.material).enumerate());
+    let config = bincode::config::standard();
+    let (magic, data) = if sheen.is_empty() {
+        (MAGIC, bincode::serde::encode_to_vec(prepared, config))
+    } else {
+        (SHEEN_MAGIC, bincode::serde::encode_to_vec((prepared, sheen), config))
+    };
+    let data = data.map_err(|error| error.to_string())?;
     if data.len() > MAX_DECODED {
         return Err(format!("prepared model is larger than {} MiB", MAX_DECODED >> 20));
     }
-    let mut cache = MAGIC.to_vec();
+    let mut cache = magic.to_vec();
     cache.extend(fingerprint(source));
     cache.push(u8::from(lod));
     cache.extend(miniz_oxide::deflate::compress_to_vec_zlib(&data, 6));
@@ -590,6 +641,127 @@ mod tests {
         prepared.model.meshes[0][0].material.pbr = true;
         prepared.model.meshes[1][0].material.roughness = 0.05;
         assert!(!is_current(path, source, &encode(&prepared, source, false).unwrap(), false));
+    }
+
+    #[test]
+    fn sheen_import_keeps_separate_and_packed_channels_and_rejects_the_pre_sheen_cache() {
+        use spark_types::TextureId;
+        let path = Path::new("velvet.glb");
+        let source = include_bytes!("../../../examples/showcase/material-import/assets/velvet.glb");
+        let cache = compile(path, source, None).unwrap();
+        assert_eq!(&cache[..8], b"SPKMDL04");
+        let mut prepared = decode(path, None, source, &cache).unwrap();
+        let velvet = prepared.model.meshes[0][0].material;
+        let satin = prepared.model.meshes[1][0].material;
+        assert!(velvet.pbr && satin.pbr);
+        assert_eq!((velvet.sheen, velvet.sheen_roughness, velvet.roughness), (1.0, 0.86, 0.68));
+        assert_eq!(satin.sheen_roughness, 0.42);
+        assert_eq!(velvet.color, satin.color);
+        for (m, factor) in [(velvet, [0.85, 0.10, 0.28]), (satin, [0.125, 0.60, 1.0])] {
+            let rgba = m.sheen_color.unwrap().to_linear();
+            assert!(rgba.into_iter().zip(factor).all(|(a, b)| (a - b).abs() < 1e-5), "{rgba:?}");
+        }
+        let color = velvet.sheen_color_map.unwrap();
+        let rough = velvet.sheen_roughness_map.unwrap();
+        assert_ne!(color, rough);
+        assert_eq!((satin.sheen_color_map, satin.sheen_roughness_map), (Some(rough), Some(rough)));
+        assert_eq!(prepared.textures.len(), 2);
+        assert_eq!(prepared.textures[color.0 as usize].pixel(0, 0), [240, 169, 223, 108]);
+        assert_eq!(prepared.textures[rough.0 as usize].pixel(0, 0), [92, 203, 255, 225]);
+        assert_eq!(encode(&prepared, source, false).unwrap(), cache);
+
+        for missing in [None, Some(TextureId(u32::MAX))] {
+            prepared.model.meshes[0][0].material.sheen_color_map = missing;
+            assert!(!is_current(path, source, &encode(&prepared, source, false).unwrap(), false));
+        }
+        // Recreate what an older importer knew, with the exact same source fingerprint.
+        for primitive in prepared.model.meshes.iter_mut().flatten() {
+            let m = &mut primitive.material;
+            m.sheen_color = None;
+            m.sheen_color_map = None;
+            m.sheen_roughness_map = None;
+            m.sheen = 0.0;
+            m.pbr = false;
+        }
+        prepared.textures.clear();
+        let stale = encode(&prepared, source, false).unwrap();
+        assert_eq!(&stale[..8], b"SPKMDL03");
+        assert!(!is_current(path, source, &stale, false));
+    }
+
+    #[test]
+    fn sheen_uv_fallback_is_reported_for_cached_maps_and_rejected_when_required() {
+        use crate::model::{SHEEN, TEXTURE_TRANSFORM};
+        use gltf::json::{
+            Value,
+            deserialize::{from_slice, from_str},
+            serialize::to_vec,
+        };
+
+        let path = Path::new("velvet.glb");
+        let mut glb = gltf::Glb::from_slice(include_bytes!("../../../examples/showcase/material-import/assets/velvet.glb")).unwrap();
+        let mut doc: Value = from_slice(&glb.json).unwrap();
+        let mut source = |doc: &Value| {
+            glb.json = to_vec(doc).unwrap().into();
+            glb.to_vec().unwrap()
+        };
+        // A required sheen layer can have an *optional* transform: the ordinary
+        // textureInfo still describes the author's fallback, here TEXCOORD_0.
+        doc["extensionsUsed"] = vec![SHEEN, TEXTURE_TRANSFORM].into();
+        doc["materials"][0]["extensions"][SHEEN]["sheenColorTexture"]["extensions"] =
+            from_str(r#"{"KHR_texture_transform":{"offset":[0.25,0.5],"texCoord":1}}"#).unwrap();
+        let optional = source(&doc);
+        let mut cache = compile(path, &optional, None).unwrap();
+        let cooked = decode(path, None, &optional, &cache).unwrap();
+        let notices = check_source(&optional, &cooked.model, false).unwrap();
+        assert!(notices.iter().any(|s| s.contains(TEXTURE_TRANSFORM) && s.contains("TEXCOORD_0")));
+
+        // Matching source hashes must not allow the warm path to evade a required UV feature.
+        let mut required = doc.clone();
+        required["extensionsRequired"] = vec![SHEEN, TEXTURE_TRANSFORM].into();
+        doc["materials"][0]["extensions"][SHEEN]["sheenRoughnessTexture"]["texCoord"] = 2.into();
+        for bytes in [source(&required), source(&doc)] {
+            cache[8..40].copy_from_slice(&fingerprint(&bytes));
+            assert!(!is_current(path, &bytes, &cache, false));
+            assert!(compile(path, &bytes, None).is_err());
+        }
+        doc["extensionsRequired"] = Value::Array(Vec::new());
+        let optional = source(&doc);
+        let cache = compile(path, &optional, None).unwrap();
+        let cooked = decode(path, None, &optional, &cache).unwrap();
+        let notices = check_source(&optional, &cooked.model, false).unwrap();
+        assert!(notices.iter().any(|s| s.contains("TEXCOORD_2")));
+    }
+
+    #[test]
+    fn sheen_defaults_are_black_and_smooth_and_validation_stays_enabled() {
+        use gltf::json::{
+            Value,
+            deserialize::{from_slice, from_str},
+            serialize::to_vec,
+        };
+        let mut doc: Value = from_slice(PAINT).unwrap();
+        doc["meshes"][0]["primitives"][0]["material"] = 0.into();
+        doc["materials"] = from_str(r#"[{"extensions":{"KHR_materials_sheen":{}}}]"#).unwrap();
+        let load = |doc: &Value| PreparedModel::from_bytes("cloth.gltf".into(), None, &to_vec(doc).unwrap());
+        let ordinary = load(&doc).unwrap().model.meshes[0][0].material;
+        assert!(!ordinary.pbr && ordinary.sheen_color.is_none());
+        let extension = &mut doc["materials"][0]["extensions"]["KHR_materials_sheen"];
+        extension["sheenColorFactor"] = from_str("[1,0,0]").unwrap();
+        let plain = load(&doc).unwrap().model.meshes[0][0].material;
+        assert!(plain.pbr && plain.sheen_color.is_some());
+        assert_eq!(plain.sheen_roughness, 0.0);
+        for bad in [
+            r#"{"sheenColorFactor":[1,2,0]}"#,
+            r#"{"sheenColorFactor":[1,0]}"#,
+            r#"{"sheenColorFactor":[1,0,0],"sheenColorTexture":{"index":4294967296}}"#,
+        ] {
+            let mut invalid = doc.clone();
+            invalid["materials"][0]["extensions"]["KHR_materials_sheen"] = from_str(bad).unwrap();
+            assert!(load(&invalid).is_err());
+        }
+        doc["extensionsRequired"] = from_str(r#"["KHR_materials_sheen","EXAMPLE_unknown"]"#).unwrap();
+        assert!(load(&doc).is_err());
     }
 
     #[test]

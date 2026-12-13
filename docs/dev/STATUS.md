@@ -123,7 +123,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   bounded live sample, not the result of a release benchmark. Its optional GPU timer records completed
   render-graph timestamp pairs without a wait, including a separate TAA velocity series. The GPU sum
   excludes the editor UI and probe captures. Cascaded sun shadows,
-  PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
+  PBR/IBL with clear coat and independent glTF fabric sheen (sRGB color, linear alpha roughness),
+  decals (`decals.add`), screen-space reflections and screen-space GI from the
   previous frame (`graphics.ssr`, `graphics.ssgi`), moving diffuse probe grids, asynchronous fixed-room
   streaming with live fallback (`graphics.gi_stream`), contact shadows, height fog, a sky that
   follows the sun with optional clouds, stars and moon, shadowed sun and local light shafts, PCSS soft shadows,

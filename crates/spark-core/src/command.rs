@@ -824,6 +824,8 @@ impl World {
             "shader" => before.shader.is_none(),
             "normal_map" => before.normal_map.is_none(),
             "orm_map" => before.orm_map.is_none(),
+            "sheen_color_map" => before.sheen_color_map.is_none(),
+            "sheen_roughness_map" => before.sheen_roughness_map.is_none(),
             _ => before.emissive_map.is_none(),
         };
         let inverse = match (old, empty) {

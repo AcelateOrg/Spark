@@ -5,12 +5,12 @@ struct Object {
     color: vec4<f32>,  // material color, linear
     data: vec4<f32>,   // material.data: free for your shader
     info: vec4<f32>,   // tiling x, tiling y, unlit (0 / 1), pbr (0 / 1)
-    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), maps: bits 1 = orm, 2 = emissive, 4 = two-channel (BC5) normal map
+    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), flags: 1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen color/roughness maps
     emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
     coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness, sheen amount (0 = none), sheen roughness
-    glass: vec4<f32>,    // transmission amount (0 = opaque), index of refraction, thickness (m), spare
-    glass_tint: vec4<f32>, // Beer-Lambert absorption per metre (rgb), a = spare
-    subsurface: vec4<f32>,      // subsurface amount (0 = none), mean free path in metres, thickness in metres, unused
+    glass: vec4<f32>,    // transmission amount (0 = opaque), index of refraction, thickness (m), linear sheen red
+    glass_tint: vec4<f32>, // Beer-Lambert absorption per metre (rgb), a = linear sheen green
+    subsurface: vec4<f32>,      // subsurface amount (0 = none), mean free path in metres, thickness in metres, linear sheen blue
     subsurface_tint: vec4<f32>, // rgb of the light that scatters through, linear; a unused
     terrain: vec4<f32>,         // layer count (0 = not terrain), max height, has splat, has normal atlas
 };
@@ -426,6 +426,53 @@ fn pbr_ambient(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>
 
 // Full PBR lighting of a surface point: ambient + sun (with shadows) + point / spot lights.
 fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
+    // Game shaders own texture1 and texture2; their public lighting helper takes factors only.
+    return spark_pbr_lighting(world_pos, normal, base, metallic, roughness, vec4<f32>(1.0));
+}
+
+// Only the built-in shader sets these bits. Gradients are taken in uniform control flow,
+// but the fetches are strictly opt-in and performed once per fragment, not once per light.
+// GPU sRGB conversion leaves alpha linear, even when both slots refer to the same image.
+fn spark_sheen_maps(uv: vec2<f32>) -> vec4<f32> {
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    let flags = u32(object.pbr.w + 0.5);
+    var tint = vec3<f32>(1.0);
+    var roughness = 1.0;
+    if ((flags & 16u) != 0u) {
+        tint = textureSampleGrad(texture1, base_sampler, uv, dx, dy).rgb;
+    }
+    if ((flags & 32u) != 0u) {
+        roughness = textureSampleGrad(texture2, base_sampler, uv, dx, dy).a;
+    }
+    return vec4<f32>(tint, roughness);
+}
+
+struct SparkFabric {
+    color: vec3<f32>,
+    roughness: f32,
+    // Directional albedo and 1/(1+Lambda) at NdotV. A negative mask selects legacy fabric.
+    view: vec2<f32>,
+};
+
+fn spark_fabric(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, maps: vec4<f32>) -> SparkFabric {
+    let roughness = clamp(object.coat.w * maps.a, 0.0, 1.0);
+    if ((u32(object.pbr.w + 0.5) & 8u) == 0u || object.coat.z <= 0.0) {
+        return SparkFabric(base * maps.rgb, roughness, vec2<f32>(0.0, -1.0));
+    }
+    let factor = vec3<f32>(object.glass.w, object.glass_tint.w, object.subsurface.w);
+    let uv = vec2<f32>(clamp(dot(n, v), 0.0, 1.0), roughness);
+    let view = textureSampleLevel(spark_ibl_brdf, spark_sky_sampler, uv, 0.0).ba;
+    return SparkFabric(factor * maps.rgb, roughness, view);
+}
+
+// KHR_materials_sheen: attenuate the underlying BRDF, not the clear coat above it.
+fn spark_fabric_scale(fabric: SparkFabric, albedo: f32) -> f32 {
+    let weight = max(max(fabric.color.r, fabric.color.g), fabric.color.b) * object.coat.z;
+    return clamp(1.0 - weight * albedo, 0.0, 1.0);
+}
+
+fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, maps: vec4<f32>) -> vec3<f32> {
     let n = normalize(normal);
     let v = normalize(frame.camera_pos.xyz - world_pos);
     let r = clamp(roughness, 0.045, 1.0); // a perfect mirror has no highlight for point lights
@@ -455,17 +502,22 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         let sky = probe_specular(world_pos, reflect(-v, n), r);
         rgb = rgb + (ssr.rgb - sky) * env * ssr.a;
     }
+    let fabric = spark_fabric(n, v, base, maps);
+    if (fabric.view.y >= 0.0) {
+        rgb = rgb * spark_fabric_scale(fabric, fabric.view.x);
+    }
     var coat_direct = vec3<f32>(0.0);
     let sun_l = normalize(-frame.sun_dir.xyz);
     // A scattering surface also needs the light coming from behind it, so past the terminator it still pays for the
     // shadow lookup; every other back-facing surface skips it.
     if (dot(n, sun_l) > 0.0 || object.subsurface.x > 0.0) {
         let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n) * contact_shadow(world_pos, n, sun_l, frame.gi.w, false);
-        rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r);
+        let sheen = sheen_direct(n, v, sun_l, radiance, fabric);
+        rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r) * sheen.a;
         rgb = rgb + subsurface_transmission(n, v, sun_l, radiance, base);
         if (dot(n, sun_l) > 0.0) {
             // Sheen sits under the clear coat and must still contribute on uncoated fabric.
-            rgb = rgb + sheen_direct(n, v, sun_l, radiance, base);
+            rgb = rgb + sheen.rgb;
             coat_direct = clearcoat_direct(n, v, sun_l, radiance);
         }
     }
@@ -495,43 +547,58 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         }
         let visibility = local_visibility(i, world_pos, n, ldir, dist, &contact_rays);
         let radiance = li.color.rgb * att * visibility;
-        rgb = rgb + pbr_direct(n, v, ldir, radiance, base, m, r);
+        let sheen = sheen_direct(n, v, ldir, radiance, fabric);
+        rgb = rgb + pbr_direct(n, v, ldir, radiance, base, m, r) * sheen.a;
         rgb = rgb + subsurface_transmission(n, v, ldir, radiance, base);
         if (lit) {
-            rgb = rgb + sheen_direct(n, v, ldir, radiance, base);
+            rgb = rgb + sheen.rgb;
             coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance);
         }
     }
-    return clearcoat_layer(rgb + sheen_ambient(n, v, base), coat_direct, world_pos, n, v);
+    return clearcoat_layer(rgb + sheen_ambient(n, v, fabric), coat_direct, world_pos, n, v);
 }
 
-// Fabric sheen for one light: the "Charlie" distribution (Estevez & Kulla 2017) with Neubelt's visibility, tinted by
-// the base color. It peaks where light grazes the fibres, the soft rim of velvet and cloth.
-fn sheen_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+// Charlie distribution (Estevez & Kulla 2017). RGB is the reflected light;
+// alpha is the fraction of the underlying material left after albedo scaling.
+fn sheen_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, fabric: SparkFabric) -> vec4<f32> {
     let amount = object.coat.z;
     let n_dot_l = max(dot(n, l), 0.0);
     if (amount <= 0.0 || n_dot_l <= 0.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    let alpha = max(object.coat.w * object.coat.w, 0.01);
+    let alpha = max(fabric.roughness * fabric.roughness, 0.01);
     let n_dot_v = max(dot(n, v), 1e-4);
     let h = normalize(v + l);
     let sin2 = max(1.0 - pow(max(dot(n, h), 0.0), 2.0), 0.0);
     let inv = 1.0 / alpha;
     let d = (2.0 + inv) * pow(sin2, inv * 0.5) / (2.0 * PI);
-    let vis = 1.0 / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v));
-    return base * amount * d * vis * PI * radiance * n_dot_l;
+    // Keep the original base-tinted scalar response for existing authored materials.
+    var vis = 1.0 / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v));
+    var scale = 1.0;
+    if (fabric.view.y >= 0.0) {
+        let uv = vec2<f32>(min(n_dot_l, 1.0), fabric.roughness);
+        let light = textureSampleLevel(spark_ibl_brdf, spark_sky_sampler, uv, 0.0).ba;
+        // For a=1/(1+LambdaV), b=1/(1+LambdaL), G=ab/(a+b-ab).
+        let ab = fabric.view.y * light.y;
+        let g = ab / max(fabric.view.y + light.y - ab, 1e-6);
+        let edge = 0.5 / f32(textureDimensions(spark_ibl_brdf).x);
+        vis = g / (4.0 * max(n_dot_l, edge) * max(n_dot_v, edge));
+        scale = spark_fabric_scale(fabric, max(fabric.view.x, light.x));
+    }
+    return vec4<f32>(fabric.color * amount * d * vis * PI * radiance * n_dot_l, scale);
 }
 
-// Sheen of the ambient light: grazing views of fabric catch more of the sky (a cheap fit of the sheen albedo).
-fn sheen_ambient(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+fn sheen_ambient(n: vec3<f32>, v: vec3<f32>, fabric: SparkFabric) -> vec3<f32> {
     let amount = object.coat.z;
     if (amount <= 0.0) {
         return vec3<f32>(0.0);
     }
-    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     let sky = select(ambient_light(n), ibl_diffuse(n) * frame.sky.z, frame.sky.z > 0.0 && frame.ibl.x > 0.0);
-    return sky * base * amount * rim * mix(0.4, 0.8, object.coat.w);
+    if (fabric.view.y >= 0.0) {
+        return sky * fabric.color * amount * fabric.view.x;
+    }
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    return sky * fabric.color * amount * rim * mix(0.4, 0.8, fabric.roughness);
 }
 
 // Specular highlight of the clear coat layer (an IOR 1.5 dielectric, f0 = 0.04) for one light.
@@ -949,6 +1016,7 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
         }
     }
     let glow = object.emissive.rgb * textureSample(emissive_texture, base_sampler, f.uv).rgb;
+    let sheen_maps = spark_sheen_maps(f.uv);
     var base = base_in;
     if (frame.light_count.y > 0u && base.a >= 0.999) {
         base = vec4<f32>(apply_decals(f.world_pos, n, base.rgb), base.a);
@@ -978,7 +1046,7 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
     if (object.info.z < 0.5 || lighting_only) {
         if (object.info.w > 0.5) {
             let albedo = select(base.rgb * occlusion, vec3<f32>(1.0), lighting_only);
-            rgb = pbr_lighting(f.world_pos, n, albedo, select(metal, 0.0, lighting_only), select(rough, 1.0, lighting_only));
+            rgb = spark_pbr_lighting(f.world_pos, n, albedo, select(metal, 0.0, lighting_only), select(rough, 1.0, lighting_only), sheen_maps);
         } else {
             rgb = rgb * lighting(f.world_pos, n);
         }

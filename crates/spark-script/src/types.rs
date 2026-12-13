@@ -610,6 +610,9 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("clearcoat_roughness", |_, this| Ok(this.0.clearcoat_roughness));
         f.add_field_method_get("sheen", |_, this| Ok(this.0.sheen));
         f.add_field_method_get("sheen_roughness", |_, this| Ok(this.0.sheen_roughness));
+        f.add_field_method_get("sheen_color", |_, this| Ok(this.0.sheen_color.map(LuaColor)));
+        f.add_field_method_get("sheen_color_map", |_, this| Ok(this.0.sheen_color_map.map(LuaTexture)));
+        f.add_field_method_get("sheen_roughness_map", |_, this| Ok(this.0.sheen_roughness_map.map(LuaTexture)));
         f.add_field_method_get("transmission", |_, this| Ok(this.0.transmission));
         f.add_field_method_get("ior", |_, this| Ok(this.0.ior));
         f.add_field_method_get("thickness", |_, this| Ok(this.0.thickness));
@@ -647,6 +650,16 @@ impl UserData for LuaMaterial {
         });
         m.add_method("with_sheen", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_sheen(amount, rough.unwrap_or(0.5))))
+        });
+        m.add_method("with_sheen_color", |_, this, (color, ONum(rough)): (Value, ONum)| {
+            Ok(LuaMaterial(this.0.with_sheen_color(to_color(&color, "with_sheen_color")?, rough.unwrap_or(0.0))))
+        });
+        m.add_method("with_sheen_maps", |lua, this, (color, roughness): (Value, Value)| {
+            with(lua, |w| {
+                let tint = to_normal_map(w, &color, "with_sheen_maps color")?;
+                let rough = to_normal_map(w, &roughness, "with_sheen_maps roughness")?;
+                Ok(LuaMaterial(this.0.with_sheen_maps(tint, rough)))
+            })
         });
         m.add_method("with_clearcoat", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_clearcoat(amount, rough.unwrap_or(0.05))))

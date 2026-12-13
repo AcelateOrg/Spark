@@ -714,10 +714,7 @@ impl Assets {
         }
         self.check_budget(&full, model_payload(&model, &meshes, &textures))?;
         if model.mesh_ids().any(|id| id.0 as usize >= meshes.len())
-            || model.meshes.iter().flatten().any(|primitive| {
-                let m = &primitive.material;
-                [m.texture, m.normal_map, m.orm_map, m.emissive_map].into_iter().flatten().any(|id| id.0 as usize >= textures.len())
-            })
+            || model.meshes.iter().flatten().any(|primitive| primitive.material.textures().any(|id| id.0 as usize >= textures.len()))
         {
             return Err(format!("model '{path}' references a missing mesh or texture"));
         }
@@ -1190,8 +1187,7 @@ impl Assets {
                 for (_, mesh) in &mut p.lod {
                     *mesh = meshes[mesh];
                 }
-                let m = &mut p.material;
-                for slot in [&mut m.texture, &mut m.normal_map, &mut m.orm_map, &mut m.emissive_map] {
+                for slot in p.material.texture_slots_mut() {
                     *slot = slot.and_then(|t| take_texture(self, t));
                 }
             }
@@ -1508,8 +1504,7 @@ fn remap_model(model: &mut ModelData, mesh_ids: &[MeshId], texture_ids: &[Textur
         for (_, lod) in &mut primitive.lod {
             *lod = mesh_ids[lod.0 as usize];
         }
-        let m = &mut primitive.material;
-        for texture in [&mut m.texture, &mut m.normal_map, &mut m.orm_map, &mut m.emissive_map].into_iter().flatten() {
+        for texture in primitive.material.texture_slots_mut().into_iter().flatten() {
             *texture = texture_ids[texture.0 as usize];
         }
     }

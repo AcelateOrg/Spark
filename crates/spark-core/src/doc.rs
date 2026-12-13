@@ -519,6 +519,8 @@ impl World {
             "normal_map" => material.normal_map = texture,
             "orm_map" => material.orm_map = texture,
             "emissive_map" => material.emissive_map = texture,
+            "sheen_color_map" => material.sheen_color_map = texture,
+            "sheen_roughness_map" => material.sheen_roughness_map = texture,
             other => return Err(format!("a material has no asset field '{other}'")),
         }
         Ok(())
@@ -532,6 +534,8 @@ impl World {
             "normal_map" => material.normal_map.and_then(|t| self.assets.texture_path(t)),
             "orm_map" => material.orm_map.and_then(|t| self.assets.texture_path(t)),
             "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_path(t)),
+            "sheen_color_map" => material.sheen_color_map.and_then(|t| self.assets.texture_path(t)),
+            "sheen_roughness_map" => material.sheen_roughness_map.and_then(|t| self.assets.texture_path(t)),
             _ => None,
         }
     }
@@ -546,6 +550,8 @@ impl World {
             "normal_map" => material.normal_map.and_then(|t| self.assets.texture_ref(t)),
             "orm_map" => material.orm_map.and_then(|t| self.assets.texture_ref(t)),
             "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_ref(t)),
+            "sheen_color_map" => material.sheen_color_map.and_then(|t| self.assets.texture_ref(t)),
+            "sheen_roughness_map" => material.sheen_roughness_map.and_then(|t| self.assets.texture_ref(t)),
             _ => None,
         }
     }
@@ -1019,10 +1025,7 @@ pub fn textures_in_use(scene: &Scene) -> HashSet<crate::assets::TextureId> {
 }
 
 pub(crate) fn object_textures(object: &Object) -> impl Iterator<Item = crate::assets::TextureId> {
-    let m = &object.material;
-    [m.texture, m.normal_map, m.orm_map, m.emissive_map, object.emitter.and_then(|e| e.texture), object.trail.and_then(|t| t.texture)]
-        .into_iter()
-        .flatten()
+    object.material.textures().chain(object.emitter.and_then(|e| e.texture)).chain(object.trail.and_then(|t| t.texture))
 }
 
 /// After a level was replaced: the textures, models and cubemaps its file loaded that nothing uses any more (and game

@@ -72,6 +72,7 @@ pub(crate) struct MipGen {
     layout: wgpu::BindGroupLayout,
     color: wgpu::RenderPipeline,
     data: wgpu::RenderPipeline,
+    data_srgb: wgpu::RenderPipeline,
     normal: wgpu::RenderPipeline,
     /// [`MipMode::Data`] into the scene image's format (the transmission chain), not the RGBA8 data format of
     /// material maps: a render pipeline's target format must equal the texture it draws into.
@@ -135,6 +136,7 @@ impl MipGen {
         Self {
             color: pipeline("fs_color", COLOR_FORMAT),
             data: pipeline("fs_data", DATA_FORMAT),
+            data_srgb: pipeline("fs_data", COLOR_FORMAT),
             normal: pipeline("fs_normal", DATA_FORMAT),
             data_scene: pipeline("fs_data", scene_format),
             scene_format,
@@ -144,7 +146,7 @@ impl MipGen {
 
     /// Fills levels 1.. of every layer of `texture` from its level 0. The texture needs `RENDER_ATTACHMENT` and
     /// `TEXTURE_BINDING`, and the format of `mode` (sRGB color for [`MipMode::Color`], plain RGBA8 for the others,
-    /// or the scene image's format for [`MipMode::Data`]).
+    /// or sRGB / the scene image format for [`MipMode::Data`]).
     pub(crate) fn generate(&self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, mode: MipMode) {
         if texture.mip_level_count() <= 1 {
             return;
@@ -164,6 +166,7 @@ impl MipGen {
         let pipeline = match mode {
             MipMode::Color => &self.color,
             MipMode::Data if texture.format() == self.scene_format => &self.data_scene,
+            MipMode::Data if texture.format() == COLOR_FORMAT => &self.data_srgb,
             MipMode::Data => &self.data,
             MipMode::Normal => &self.normal,
         };
@@ -301,7 +304,15 @@ mod tests {
         let (base, mips) = texture_import::decode(&cache, &source).unwrap();
         let raw = assets.add_texture(image.clone());
         let imported = assets.insert_prepared_texture("detail.png", base, Some(mips)).unwrap();
+        // Alpha is roughness here, not opacity. Mixing transparent black and opaque
+        // white must produce linear 0.5 (sRGB 188), not the all-white color mip.
+        let packed = assets.add_texture(ImageData { width: 2, height: 2, pixels: [0, 0, 0, 0, 255, 255, 255, 255].repeat(2) });
         r.sync_assets(&assets, 1);
+        r.ensure_data_texture(&assets, Some(packed.0 as usize), MapRole::SheenColor);
+        let texture = r.data_textures[&(assets.texture_uid(packed), MapRole::SheenColor)].texture();
+        assert_eq!(texture.format(), COLOR_FORMAT);
+        let reduced = read_level(&r.device, &r.queue, texture, 1);
+        assert!(reduced[..3].iter().all(|c| c.abs_diff(188) <= 1) && reduced[3].abs_diff(128) <= 1, "{reduced:?}");
         for role in [MapRole::Data, MapRole::Normal] {
             let reference = crate::assets::data_mips(&image, role).1;
             for id in [raw, imported] {

@@ -70,6 +70,13 @@ impl Renderer {
                     *entry.insert(shader)
                 }
             };
+            // Only the built-in surface has two free shader slots. Decide *after* pipeline
+            // fallback so a failed game shader still renders the original imported material.
+            if c.shader == ShaderRef::Default {
+                c.uniform.pbr[3] += 16.0 * flag(c.sheen_maps[0].is_some()) + 32.0 * flag(c.sheen_maps[1].is_some());
+            } else {
+                c.sheen_maps = [None; 2];
+            }
         }
         Ok(())
     }
@@ -498,6 +505,13 @@ impl Renderer {
             let orm_map = m.orm_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let emissive_map = m.emissive_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let emissive = m.emissive.to_linear();
+            // The spare components keep the instance stride, object.data and group layouts stable.
+            let sheen = m.sheen_color.map_or([0.0; 4], |c| c.to_linear());
+            let sheen_maps = if m.pbr && !m.unlit && m.sheen > 0.0 {
+                [m.sheen_color_map, m.sheen_roughness_map].map(|id| id.filter(|t| (t.0 as usize) < self.textures.len()))
+            } else {
+                [None; 2]
+            };
             // A terrain chunk reads its shared layer atlas (base), splat (ORM slot) and normal atlas from the
             // material; the uniforms carry the layer count, height range and per-layer tiling.
             let terrain = obj.terrain().and_then(|id| world.terrains.get(id));
@@ -538,16 +552,19 @@ impl Renderer {
                         m.metallic,
                         m.roughness,
                         flag(normal_map.is_some()),
-                        flag(orm_map.is_some()) + 2.0 * flag(emissive_map.is_some()) + 4.0 * flag(normal_two_channel),
+                        flag(orm_map.is_some())
+                            + 2.0 * flag(emissive_map.is_some())
+                            + 4.0 * flag(normal_two_channel)
+                            + 8.0 * flag(m.sheen_color.is_some()),
                     ],
                     emissive: [emissive[0], emissive[1], emissive[2], cutoff],
                     coat: [m.clearcoat, m.clearcoat_roughness, m.sheen, m.sheen_roughness],
-                    glass: [m.transmission.clamp(0.0, 1.0), m.ior.clamp(1.0, 3.0), m.thickness.max(0.0), 0.0],
+                    glass: [m.transmission.clamp(0.0, 1.0), m.ior.clamp(1.0, 3.0), m.thickness.max(0.0), sheen[0]],
                     glass_tint: {
                         let a = m.transmission_absorption();
-                        [a[0], a[1], a[2], 0.0]
+                        [a[0], a[1], a[2], sheen[1]]
                     },
-                    subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, 0.0],
+                    subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, sheen[2]],
                     subsurface_tint: m.subsurface_color.to_linear(),
                     terrain: terrain_info,
                 },
@@ -559,6 +576,7 @@ impl Renderer {
                 normal_map,
                 orm_map,
                 emissive_map,
+                sheen_maps,
                 depth: -view.transform_point3(center).z,
                 in_view,
                 caster,
@@ -996,9 +1014,9 @@ impl Renderer {
                     pass.set_pipeline(pipe);
                     last_pipe = Some((b.shader, b.variant));
                 }
-                if last_shader != Some(b.shader) {
-                    pass.set_bind_group(3, &self.shader(b.shader).resources, &[]);
-                    last_shader = Some(b.shader);
+                if last_shader != Some((b.shader, b.sheen_maps)) {
+                    pass.set_bind_group(3, self.surface_resources(b), &[]);
+                    last_shader = Some((b.shader, b.sheen_maps));
                 }
                 pass.set_bind_group(1, &self.object_bind_group, &[]);
                 let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
@@ -1055,6 +1073,28 @@ impl Renderer {
     fn ensure_batch_materials(&mut self, world: &World, nearest: bool) {
         let batches = std::mem::take(&mut self.batches);
         for b in &batches {
+            if b.sheen_maps != [None; 2] && !self.sheen_groups.contains_key(&b.sheen_maps) {
+                let [color, roughness] = b.sheen_maps.map(|id| id.map(|id| id.0 as usize));
+                // Ordinary color mips weight RGB by opacity. A packed sheen texture has
+                // independent roughness in A; never let that mask or bleed into its tint.
+                if let Some(t) = color
+                    && self.textures[t].has_alpha
+                    && self.textures[t].texture.mip_level_count() > 1
+                {
+                    self.ensure_data_texture(&world.assets, color, MapRole::SheenColor);
+                }
+                let view = |t: Option<usize>| t.map_or(&self.white.view, |i| &self.textures[i].view);
+                let tint =
+                    color.and_then(|t| self.data_textures.get(&(self.texture_uids[t], MapRole::SheenColor))).unwrap_or_else(|| view(color));
+                let group = crate::shaders::shader_resource_views(
+                    &self.device,
+                    &self.shader_layout,
+                    &self.texture_samplers,
+                    &self.default_surface.params,
+                    [tint, view(roughness)],
+                );
+                self.sheen_groups.insert(b.sheen_maps, group);
+            }
             let Some(key) = b.maps(nearest) else { continue };
             if self.normal_mapped_groups.contains_key(&key) {
                 continue;
@@ -1087,6 +1127,10 @@ impl Renderer {
             self.normal_mapped_groups.insert(key, group);
         }
         self.batches = batches;
+    }
+
+    fn surface_resources(&self, batch: &Batch3) -> &wgpu::BindGroup {
+        if batch.sheen_maps == [None; 2] { &self.shader(batch.shader).resources } else { &self.sheen_groups[&batch.sheen_maps] }
     }
 
     fn capture_due_probes(
@@ -1234,9 +1278,9 @@ impl Renderer {
                 pass.set_pipeline(pipe);
                 last_pipe = Some((b.shader, b.variant));
             }
-            if last_shader != Some(b.shader) {
-                pass.set_bind_group(3, &self.shader(b.shader).resources, &[]);
-                last_shader = Some(b.shader);
+            if last_shader != Some((b.shader, b.sheen_maps)) {
+                pass.set_bind_group(3, self.surface_resources(b), &[]);
+                last_shader = Some((b.shader, b.sheen_maps));
             }
             pass.set_bind_group(1, &self.object_bind_group, &[]);
             let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {

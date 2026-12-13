@@ -1,10 +1,12 @@
--- Imported glTF and native equivalents. Press Space to switch: both finishes should stay identical.
+-- F switches lacquer/glass to fabric. Space switches imported/native: both finishes should stay identical.
+-- For the fabric comparison pass --input tests/sheen.txt and --input tests/sheen-native.txt instead.
 -- Run from this directory to compare on the same renderer:
 -- spark screenshot . --frames 8 --size 480x270 --out imported.png
 -- spark screenshot . --frames 8 --size 480x270 --out native.png --input tests/native.txt
 -- spark diff imported.png native.png --tolerance 0.001 --max-bad 0.001
 local lacquer, glass, importedCoat, importedGlass
-local native = false
+local velvet, satin, importedVelvet, importedSatin
+local native, fabric = false, false
 
 function start()
     sun(vec3(-0.45, -0.8, -0.5), "#fff0de", 2.75)
@@ -30,15 +32,34 @@ function start()
     glass = assert(pair:find("Glass"))
     importedCoat = assert(lacquer.material)
     importedGlass = assert(glass.material)
+
+    local cloth = spawn("assets/velvet.glb")
+    velvet = assert(cloth:find("Velvet"))
+    satin = assert(cloth:find("Satin"))
+    importedVelvet = assert(velvet.material)
+    importedSatin = assert(satin.material)
+    velvet.visible, satin.visible = false, false
 end
 
 function update()
+    if input.pressed("f") then
+        fabric = not fabric
+        velvet.visible, satin.visible = fabric, fabric
+        lacquer.visible, glass.visible = not fabric, not fabric
+    end
     if not input.pressed("space") then return end
     native = not native
     if native then
         lacquer:paint(Material.pbr(lacquer.color, 0, 0.56):with_clearcoat(1, 0.10))
         glass:paint(Material.pbr(glass.color, 0, 0.60):with_transmission(0.92, 1.47, 0.12))
+        -- Independent control: pre-fold the two 1x1 textures in linear space.
+        -- Left = sRGB([.85,.1,.28] * linear(#f0a9df)), right = sRGB([.125,.6,1] * linear(#5ccbff)).
+        -- Both use alpha 225 from the second image; the first image's alpha 108 must be ignored.
+        velvet:paint(Material.pbr(velvet.color, 0, 0.68):with_sheen_color(Color.rgb(0.87595245, 0.21998156, 0.49189399), 0.86 * 225 / 255))
+        satin:paint(Material.pbr(satin.color, 0, 0.68):with_sheen_color(Color.rgb(0.11981577, 0.63291156, 1), 0.42 * 225 / 255))
     else
+        velvet:paint(importedVelvet)
+        satin:paint(importedSatin)
         lacquer:paint(importedCoat)
         glass:paint(importedGlass)
     end
