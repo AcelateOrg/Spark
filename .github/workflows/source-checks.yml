@@ -1,0 +1,48 @@
+name: Public source checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spark-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    # Never run pull-request code on the trusted manual desktop runner.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Linux native build headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev
+      - name: Check tracked catalog
+        run: python -B -c "from tools.verify import source_catalog; print(source_catalog())"
+      - name: Verify the gate contracts
+        run: python -B tools/test_verify.py
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Compile and lint the locked workspace
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Runtime CPU tests (no desktop claim)
+        run: cargo test --locked -p spark-core -p spark-project -p spark-script --lib

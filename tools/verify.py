@@ -38,6 +38,7 @@ SNAPSHOT = ".gate-snapshot"
 # Snapshot builds have a per-revision Cargo cache, but leave evidence and pinned tools in the caller's target.
 GATE_ROOT = Path(os.environ.get("SPARK_GATE_ROOT", TARGET)) if (ROOT / SNAPSHOT).is_file() else TARGET
 DIST = GATE_ROOT / "release-gate"
+PUBLIC_MODES = {"quick-public", "desktop-public"}
 # The gate is a CI environment on purpose. "spark test" writes a missing snapshot unless CI is set,
 # so the gate sets CI explicitly and also passes --ci: a green run must never bless its own output.
 CI = "1"
@@ -122,6 +123,8 @@ class Gate:
     def __init__(self, mode):
         snapshot = (ROOT / SNAPSHOT).is_file()
         self.dist = DIST / "external-fixtures" if mode == "desktop-external" else DIST
+        if mode in PUBLIC_MODES:
+            self.dist = DIST / "public"
         self.report = {
             "sha": head_sha(),
             "source": "snapshot of HEAD" if snapshot else "working tree",
@@ -137,6 +140,10 @@ class Gate:
             "passed": False,
             "checks": [],
         }
+        if mode in PUBLIC_MODES:
+            # A public preview must never look like the stricter publication gate.
+            self.report.update(scope="public source checks only", release_evidence=False,
+                               excluded=["private gameplay scenarios", "agent evaluator", "external goldens"])
 
     def check(self, name, action, *, needs=True, required=True):
         print(f"== {name}", flush=True)
@@ -160,7 +167,7 @@ class Gate:
 
     def save(self):
         self.dist.mkdir(parents=True, exist_ok=True)
-        name = "verify-quick.json" if self.report["mode"] == "quick" else "report.json"
+        name = "verify-quick.json" if self.report["mode"] in {"quick", "quick-public"} else "report.json"
         path = self.dist / name
         partial = path.with_suffix(".tmp")
         partial.write_text(json.dumps(self.report, indent=2) + "\n", encoding="utf-8")
@@ -242,7 +249,8 @@ def example_projects(example_root):
     return sorted(p.parent.relative_to(example_root).as_posix() for p in example_root.rglob("main.luau") if p.is_file())
 
 
-def check_catalog(example_root=None):
+def source_catalog(example_root=None):
+    """Validate all tracked examples, scenario ownership and the complete golden manifest."""
     if example_root is None:
         example_root = ROOT / "examples"
     games = set(example_projects(example_root))
@@ -262,13 +270,20 @@ def check_catalog(example_root=None):
     orphaned = discovered - all_scenarios
     if orphaned:
         raise ValueError(f"scenarios without an example: {sorted(path.relative_to(example_root).as_posix() for path in orphaned)}")
-    for kind, count in (("examples", len(games)), ("scenarios", len(all_scenarios))):
-        minimum = MATRIX["checks"][kind + "_min"]
-        if count < minimum:
-            note = ("; provide the reviewed private fixture set for a separate, non-release run "
-                    "(see docs/dev/RELEASING.md)") if kind == "scenarios" else ""
-            raise ValueError(f"coverage regression: discovered {count} {kind}, expected at least {minimum}{note}")
-    return f"{len(games)} examples, {len(all_scenarios)} scenarios, {len(goldens)} goldens"
+    minimum = MATRIX["checks"]["examples_min"]
+    if len(games) < minimum:
+        raise ValueError(f"coverage regression: discovered {len(games)} examples, expected at least {minimum}")
+    return {"examples": len(games), "scenarios": len(all_scenarios), "goldens": len(goldens)}
+
+
+def check_catalog(example_root=None):
+    counts = source_catalog(example_root)
+    minimum = MATRIX["checks"]["scenarios_min"]
+    if counts["scenarios"] < minimum:
+        raise ValueError(f"coverage regression: discovered {counts['scenarios']} scenarios, expected at least {minimum}; "
+                         "provide the reviewed private fixture set for a separate, non-release run "
+                         "(see docs/dev/RELEASING.md)")
+    return "{examples} examples, {scenarios} scenarios, {goldens} goldens".format(**counts)
 
 
 def artifact_workspace(prefix):
@@ -484,12 +499,18 @@ def check_preview_update(spark, work, env, archive):
     return "unsigned and corrupt local inputs refused; installed binaries unchanged"
 
 
-def probe_gpu(spark, work, env, gate):
+def probe_gpu(spark, work, env, gate, backend=None):
     proc = subprocess.run([spark, "doctor", "--json"], cwd=work, env=env, timeout=60, capture_output=True, check=False)
     report = json.loads(proc.stdout.decode("utf-8", errors="replace"))
     gpu = next((item for item in report["checks"] if item["name"] == "gpu"), {})
     detail = gpu.get("detail", "doctor did not report an adapter")
-    gate.report["gpu"] = detail
+    if backend is None or backend == "vulkan":
+        gate.report["gpu"] = detail
+    if backend:
+        gate.report.setdefault("graphics_adapters", {})[backend] = gpu
+        actual = gpu.get("backend")
+        if not isinstance(actual, str) or actual.lower() != backend:
+            raise ValueError(f"{backend}: expected the requested GPU API, got {actual!r}: {detail}")
     # A software rasteriser (status "warn") is not release evidence: its goldens differ from a real GPU
     # and the frame budgets do not describe it. Only an adapter that reports "ok" may pass the gate.
     if gpu.get("status") != "ok":
@@ -546,7 +567,36 @@ def check_templates(spark, work, env, gate, installed):
     return work / "game-scene"
 
 
-def check_examples(spark, work, env, gate, installed, gpu, example_root=None):
+def compare_golden(spark, work, env, source, golden):
+    """Record both error measurements and require the CLI to use the exact matrix thresholds."""
+    checks = MATRIX["checks"]
+    tolerance, maximum = checks["golden_tolerance"], checks["golden_max_bad"]
+    # No generated saves, screenshots or import residue from the other API.
+    # The newly rendered file, not just the CLI exit code, is part of the proof.
+    project = work / "graphics" / ("dx12" if env.get("WGPU_BACKEND") == "dx12" else "primary") / golden.stem
+    copy_example(source, project)
+    current = project / "screenshots/golden-current.png"
+    proc = subprocess.run([spark, "golden", project, "--json", "--golden", file(golden),
+                           "--frames", str(checks["golden_frames"]), "--size", checks["golden_size"],
+                           "--tolerance", str(tolerance), "--max-bad", str(maximum)],
+                          cwd=work, env=env, capture_output=True, timeout=120)
+    try:
+        result = json.loads(proc.stdout)
+    except ValueError as error:
+        raise ValueError(f"golden: invalid result (exit {proc.returncode}): {proc.stderr[-400:]!r}") from error
+    if not isinstance(result, dict):
+        raise ValueError("golden: expected a JSON object")
+    mean, bad = result.get("mean_error"), result.get("bad_fraction")
+    if (proc.returncode or result.get("command") != "golden" or result.get("ok") is not True
+            or result.get("exit_code") != 0 or result.get("updated") or result.get("tolerance") != tolerance
+            or result.get("max_bad") != maximum or type(mean) not in (int, float) or not 0 <= mean <= tolerance
+            or type(bad) not in (int, float) or not 0 <= bad <= maximum):
+        raise ValueError(f"golden mismatch (exit {proc.returncode}): {result}")
+    return {"mean_error": mean, "bad_fraction": bad, "reference_sha256": checksum(golden),
+            "image_sha256": checksum(file(current))}
+
+
+def check_examples(spark, work, env, gate, installed, gpu, example_root=None, secondary=None):
     if example_root is None:
         example_root = ROOT / "examples"
     checks = MATRIX["checks"]
@@ -566,12 +616,12 @@ def check_examples(spark, work, env, gate, installed, gpu, example_root=None):
             golden = example_root.parent / "goldens" / f"{name}.png"
         else:
             continue
-        gate.check(f"example/{name}/{kind}",
-                   lambda: run(spark, "golden", project, "--golden", file(golden),
-                               "--frames", checks["golden_frames"], "--size", checks["golden_size"],
-                               "--tolerance", checks["golden_tolerance"], "--max-bad", checks["golden_max_bad"],
-                               cwd=work, env=env, timeout=120),
+        gate.check(f"example/{name}/{kind}", lambda: compare_golden(spark, work, env, source, golden),
                    needs=copied and gpu or "example fixture or GPU probe failed")
+        if secondary is not None:
+            second_env, second_ready = secondary
+            gate.check(f"dx12/{name}/{kind}", lambda: compare_golden(spark, work, second_env, source, golden),
+                       needs=copied and second_ready or "example fixture or DX12 adapter probe failed")
 
 
 def copy_example(source, project):
@@ -732,7 +782,7 @@ def install_smoke(archive):
     candidate = json.loads(file(ROOT / "candidate.json").read_text(encoding="utf-8"))
     host, config = local_platform()
     if (candidate.get("format") != 1 or candidate.get("platform") != host
-            or candidate.get("source_mode") not in {"desktop", "desktop-external"}
+            or candidate.get("source_mode") not in {"desktop", "desktop-external", "desktop-public"}
             or not re.fullmatch(r"[a-f0-9]{40}", candidate.get("sha", ""))
             or set(candidate.get("binaries", {})) != set(FILES[:2])
             or any(not re.fullmatch(r"[a-f0-9]{64}", digest)
@@ -1166,12 +1216,17 @@ def external_inputs(args, gate, stage):
 def verify(args):
     private = getattr(args, "private_inputs", None) is not None
     external = private or getattr(args, "scenario_pack", None) is not None
-    desktop = "desktop-external" if external else "desktop"
-    if args.snapshot and not (ROOT / SNAPSHOT).is_file():
+    public = getattr(args, "public", False)
+    mode = "desktop-external" if external else "desktop"
+    if public:
+        mode = "quick-public" if args.quick else "desktop-public"
+    # Even a public quick check runs from HEAD: an untracked local suite must
+    # neither turn a clean-source failure green nor change the public count.
+    if (args.snapshot or public) and not (ROOT / SNAPSHOT).is_file():
         # A failed export must not leave the previous successful release report
         # for the workflow's always-upload step. The child replaces this only
         # after it starts inside the exported tree.
-        pending = Gate(desktop)
+        pending = Gate(mode)
         pending.report["source"] = "snapshot export pending"
         pending.save()
         sha = pending.report["sha"]
@@ -1180,14 +1235,20 @@ def verify(args):
             env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET / "gate-build" / sha[:16]),
                    "SPARK_GATE_ROOT": str(TARGET), "SPARK_GATE_DIGEST": source_digest(dest)}
             cmd = [sys.executable, "-B", str(dest / "tools/verify.py"), "--jobs", str(args.jobs)]
-            if private:
+            if getattr(args, "windows_graphics", False):
+                cmd.append("--windows-graphics")
+            if public:
+                cmd.extend(["--public", "--quick" if args.quick else "--snapshot"])
+            elif private:
                 cmd.extend(["--snapshot", "--private-inputs", str(args.private_inputs.absolute()),
                             "--private-sha256", args.private_sha256])
             elif external:
                 cmd.extend(["--snapshot", "--scenario-pack", str(args.scenario_pack.absolute()),
                             "--scenario-sha256", args.scenario_sha256, "--bench-dir", str(args.bench_dir.absolute())])
+            elif getattr(args, "windows_graphics", False):
+                cmd.append("--snapshot")
             return subprocess.run(cmd, cwd=dest, env=env, check=False).returncode
-    gate = Gate("quick" if args.quick else desktop)
+    gate = Gate("quick" if args.quick and not public else mode)
     if external:
         gate.report.update(source="snapshot of HEAD + external fixtures", self_contained=False)
         if private:
@@ -1215,6 +1276,24 @@ def evaluator_inputs(fixtures):
                          + "; the private fixture mode is separate from release acceptance (docs/dev/RELEASING.md)")
 
 
+def check_evaluator(gate, fixtures, isolated, spark, work, installed):
+    bench = fixtures / "tools/bench/bench.py"
+    bench_env = isolated
+    if fixtures != ROOT:
+        bench_env = {k: v for k, v in isolated.items() if not k.upper().startswith("PYTHON")}
+        bench_env.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+        if WINDOWS:
+            bench_env["PYTHON_MANAGER_AUTOMATIC_INSTALL"] = "false"
+    gate.check("independent agent evaluator regressions",
+               lambda: run(sys.executable, "-B", bench, "selftest", "--bin", spark, "--runs", work / "bench",
+                           cwd=work, env=bench_env, timeout=120, capture=True), needs=installed)
+    gate.check("agent benchmark gamepad contract",
+               lambda: run(sys.executable, "-B", bench, "score", "--task", "9", "--bin", spark,
+                           "--workspace", bench.parent / "tasks/09-app-main-menu-start/reference",
+                           "--runs", work / "bench", "--out", "-", cwd=work, env=bench_env, timeout=120,
+                           capture=True), needs=installed)
+
+
 def verify_candidate(args, gate, fixtures):
     # CARGO_PROFILE_DEV_DEBUG=0 and the job count keep rust-lld inside this machine's memory: the
     # CEO gate audit reproduced os error 1455 (out of memory) with debug info at -j 4.
@@ -1230,28 +1309,42 @@ def verify_candidate(args, gate, fixtures):
     cargo = ("cargo", f"+{PIN}")
     jobs = ("-j", str(args.jobs))
     sha = gate.report["sha"]
+    public = gate.report["mode"] in PUBLIC_MODES
+    graphics = getattr(args, "windows_graphics", False)
+    if graphics:
+        gate.report["golden_backends"] = ["vulkan", "dx12"]
+        env["WGPU_BACKEND"] = "vulkan"
     ready = True
     # The dist safety test can only prove the symlink exclusions where the host allows creating links.
     symlinks = can_create_symlinks()
     if symlinks:
         env["SPARK_REQUIRE_SYMLINKS"] = "1"
-    if not args.quick:
+    if not args.quick or public:
         ready = gate.check("clean checkout", lambda: clean(sha))
         if not ready:
             return gate.finish()
+    if public:
+        if not gate.check("public example and golden catalog", source_catalog):
+            return gate.finish()
+        gate.check("private acceptance", None, needs="public preview only; not release evidence", required=False)
+    if not args.quick:
         if not gate.check("native platform", lambda: local_platform()[0]):
             return gate.finish()
-        catalog = gate.check("example and golden catalog", lambda: check_catalog(fixtures / "examples"))
-        evaluator = gate.check("agent evaluator inputs", lambda: evaluator_inputs(fixtures))
-        if not (catalog and evaluator):
-            return gate.finish()
+        if not public:
+            catalog = gate.check("example and golden catalog", lambda: check_catalog(fixtures / "examples"))
+            evaluator = gate.check("agent evaluator inputs", lambda: evaluator_inputs(fixtures))
+            if not (catalog and evaluator):
+                return gate.finish()
         if not symlinks:
             gate.check("symlink privilege", lambda: "this host cannot create symlinks: the dist exclusions "
                                                     "ran on a link-free tree (AUDIT SYMLINK-01)",
                        needs="desktop host", required=False)
     if args.quick:
-        gate.check("example and golden catalog", check_catalog)
+        if not public:
+            gate.check("example and golden catalog", check_catalog)
         development_checks(gate, cargo, jobs, env)
+        if public:
+            gate.check("checkout unchanged", lambda: clean(sha))
         gate.check("-Quick scope", lambda: "-Quick is catalog, gate regressions, format, Clippy, and the "
                                           "debug workspace tests; desktop release steps did not run",
                    needs="quick development mode", required=False)
@@ -1298,7 +1391,15 @@ def verify_candidate(args, gate, fixtures):
             needs=analyzer_ok,
         )
         gate.check("preview self-update refusal", lambda: check_preview_update(spark, work, isolated, archive), needs=installed)
-        gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate), needs=installed)
+        secondary = None
+        if graphics:
+            isolated["WGPU_BACKEND"] = "vulkan"
+            dx12 = {**isolated, "WGPU_BACKEND": "dx12"}
+            gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate, "vulkan"), needs=installed)
+            dx12_ready = gate.check("DX12 GPU adapter", lambda: probe_gpu(spark, work, dx12, gate, "dx12"), needs=installed)
+            secondary = (dx12, dx12_ready)
+        else:
+            gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate), needs=installed)
         gate.check("locked package checkout and recovery",
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/packages.py", spark,
                                shutil.which("git") or "git", work, cwd=work, env=isolated, timeout=150, capture=True),
@@ -1308,7 +1409,7 @@ def verify_candidate(args, gate, fixtures):
         # FILTER, so every budget test was filtered out and the step read "running 0 tests, 16 filtered out".
         gate.check("measurement budgets", lambda: measurement_budgets(cargo, jobs, env))
         scene = check_templates(spark, work, isolated, gate, installed)
-        check_examples(spark, work, isolated, gate, installed, gpu, fixtures / "examples")
+        check_examples(spark, work, isolated, gate, installed, gpu, fixtures / "examples", secondary)
         game_ready = (scene / "game.toml").is_file()
         gate.check("installed editor opens and renders a project",
                    lambda: run(editor, "--smoke", scene, cwd=work, env=isolated, timeout=120), needs=installed and game_ready)
@@ -1334,21 +1435,8 @@ def verify_candidate(args, gate, fixtures):
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/mcp_parallel.py", spark.as_posix(),
                                cwd=work, env=isolated, timeout=180, capture=True),
                    needs=installed and gpu)
-        bench = fixtures / "tools/bench/bench.py"
-        bench_env = isolated
-        if fixtures != ROOT:
-            bench_env = {k: v for k, v in isolated.items() if not k.upper().startswith("PYTHON")}
-            bench_env.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
-            if WINDOWS:
-                bench_env["PYTHON_MANAGER_AUTOMATIC_INSTALL"] = "false"
-        gate.check("independent agent evaluator regressions",
-                   lambda: run(sys.executable, "-B", bench, "selftest", "--bin", spark, "--runs", work / "bench",
-                               cwd=work, env=bench_env, timeout=120, capture=True), needs=installed)
-        gate.check("agent benchmark gamepad contract",
-                   lambda: run(sys.executable, "-B", bench, "score", "--task", "9", "--bin", spark,
-                               "--workspace", bench.parent / "tasks/09-app-main-menu-start/reference",
-                               "--runs", work / "bench", "--out", "-", cwd=work, env=bench_env, timeout=120,
-                               capture=True), needs=installed)
+        if not public:
+            check_evaluator(gate, fixtures, isolated, spark, work, installed)
     gate.check("release workspace tests", lambda: release_workspace_tests(cargo, jobs, env))
     development_checks(gate, cargo, jobs, env)
     gate.check("checkout unchanged", lambda: clean(sha))
@@ -1367,6 +1455,10 @@ def main():
     mode.add_argument("--bless-pack-golden", action="store_true",
                       help="rewrite the packed-game golden from the release build (review the picture)")
     parser.add_argument("--jobs", type=int, default=None, help="parallel cargo jobs (default: memory-aware)")
+    parser.add_argument("--windows-graphics", action="store_true",
+                        help="require Vulkan and DX12 adapters and compare every golden on both (Windows snapshot)")
+    parser.add_argument("--public", action="store_true",
+                        help="public preview of exported HEAD with --quick or --snapshot; not release acceptance")
     parser.add_argument("--scenario-pack", type=Path, help="private scenario ZIP for extended snapshot checks only")
     parser.add_argument("--scenario-sha256", type=str.lower, help="expected SHA-256 of that ZIP")
     parser.add_argument("--bench-dir", type=Path, help="reviewed external evaluator directory (executes pinned Python)")
@@ -1374,6 +1466,11 @@ def main():
     parser.add_argument("--private-sha256", type=str.lower, help="trusted SHA-256 of that directory's manifest.json")
     args = parser.parse_args()
     legacy = any(v is not None for v in (args.scenario_pack, args.scenario_sha256, args.bench_dir))
+    if args.windows_graphics and not (WINDOWS and args.snapshot):
+        parser.error("--windows-graphics requires --snapshot on Windows")
+    if args.public and (not (args.quick or args.snapshot) or legacy
+                        or args.private_inputs is not None or args.private_sha256 is not None):
+        parser.error("--public requires --quick or --snapshot and cannot load external fixtures")
     if args.private_inputs is not None or args.private_sha256 is not None:
         if (legacy or not args.snapshot or not args.private_inputs
                 or not re.fullmatch(r"[a-f0-9]{64}", args.private_sha256 or "")):

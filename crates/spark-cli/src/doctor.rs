@@ -40,14 +40,18 @@ pub fn run(mut args: Vec<String>) -> i32 {
         Ok(r) => {
             let info = r.info();
             let software = info.device_type.to_lowercase().contains("cpu");
-            checks.push(check(
+            let mut gpu = check(
                 "gpu",
                 if software { "warn" } else { "ok" },
                 format!(
                     "{info}{}",
                     if software { " - software rendering: screenshots work, but are slow and may differ from a real GPU" } else { "" }
                 ),
-            ));
+            );
+            gpu["backend"] = json!(info.backend);
+            gpu["adapter"] = json!(info.name);
+            gpu["device_type"] = json!(info.device_type);
+            checks.push(gpu);
         }
         Err(e) => checks.push(check(
             "gpu",

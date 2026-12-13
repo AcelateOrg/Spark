@@ -1,11 +1,16 @@
 # Contributing
 
 ```sh
-python tools/verify.py     # Windows / Linux / macOS
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked -p spark-core --lib  # replace with the affected packages
+python tools/verify.py --public --quick  # exported HEAD, not your working changes
 ```
 
-Use `--quick` / `-Quick` for local format, Clippy and tests. The full desktop gate requires a clean commit, Python
-3.11+, Rustup, a usable graphics adapter and a native desktop session. Windows also needs Git for Windows.
+Use the Cargo commands above while editing. Run the public quick check after committing, on a machine with
+a GPU. The ordinary `--quick` also checks the local gameplay scenario floor; those private files are not in
+the public checkout. Neither quick mode is release evidence. The full desktop gate requires a clean commit,
+Python 3.11+, Rustup, a usable graphics adapter and a native desktop session. Windows also needs Git for Windows.
 Install the pinned dependency checkers once with `python tools/verify.py --install-tools`. See
 [Releasing Spark](docs/dev/RELEASING.md) for what the full gate builds, installs and verifies.
 

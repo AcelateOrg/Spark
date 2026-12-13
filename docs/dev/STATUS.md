@@ -158,7 +158,9 @@ runtime-component indexes (one run of each optimized test binary). This is not a
 
 A standalone desktop gate requires both the catalog of gameplay scenarios and the evaluator inputs. This
 source snapshot lacks those private fixtures. The [extended check](RELEASING.md#private-fixture-run-not-a-self-contained-release)
-pins their bytes and reports `self_contained: false` separately. It is not a release pass.
+pins their bytes and reports `self_contained: false` separately. The [public preview](RELEASING.md#public-preview)
+builds the tracked sources without those private inputs. Its report explicitly excludes the private checks
+and cannot replace the standalone gate. Neither mode is a release pass.
 
 On 2026-12-12, Windows x64 `desktop-external` passed on an immutable export of `04b33e3`: 196 checks
 and one optional skip (symlink privilege). The run covered 1,206 tests each in debug and release, 15 GPU

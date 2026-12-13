@@ -121,12 +121,13 @@ spark editor              # open Spark Editor
 + `Name.tar.gz` on Linux, `Name` + `Name.zip` (optionally `Name.app`) on macOS. To ship to all three, run it on each
 system.
 
-The desktop gate builds and verifies one archive per platform ([tools/release-matrix.toml](tools/release-matrix.toml)),
-and it runs locally (`python tools/verify.py`); the repository has no hosted CI. Linux and macOS are cross-built from
-Windows via `cargo-zigbuild` (Linux links, macOS passes `cargo check`), and docs/dev/WSL.md describes a
-Linux test run. There is no automatic cross-platform guarantee on push. A gate report stays in `target/` and is not
-part of the repository, so no platform carries a recorded pass for this commit: Windows stays the supported target, and
-Linux and macOS stay "not verified" until their own gate runs there. The open platform item is
+The desktop gate builds and verifies one archive per platform ([tools/release-matrix.toml](tools/release-matrix.toml)).
+To check an unmodified export of your commit, run `python tools/verify.py --public --quick`. Replace `--quick`
+with `--snapshot` for the installed [public desktop preview](docs/dev/RELEASING.md#public-preview).
+The Windows manual workflow adds `--windows-graphics`: Vulkan and DX12 compare against the same approved images.
+The pull-request workflow covers compilation, linting and CPU tests on hosted Windows, Linux and macOS runners.
+Neither workflow substitutes for release acceptance. Windows is the desktop preview target;
+Linux and macOS stay "not verified" until their own desktop and device checks pass. The open platform item is
 XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external blocker is in
 [docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), and what the gate proved is in
 [docs/dev/STATUS.md](docs/dev/STATUS.md).
@@ -262,7 +263,7 @@ Look things up, keep files current:
 ```
 spark api search <words> | show <name> | list [--json]   look the Luau API up
 spark schema [--json]                   the machine-readable contract: components (type, unit, default), events, globals
-spark doctor [path/to/game] [--json]    check this machine (GPU, editor, luau-lsp) and the game's docs
+spark doctor [path/to/game] [--json]    check the GPU (adapter, backend, device type), editor, luau-lsp and game docs
 spark migrate <path>... [--check] [--json]   bring .scene / .prefab files (or a folder of them) to the current format
 spark world split <scene> [--cell METERS] [--out DIR] [--json]   split a scene into streamed cell_X_Z.scene files + world.toml
 spark assets [path/to/game] [--update] [--check] [--json]   asset ids, SHA-256, who uses what, broken references

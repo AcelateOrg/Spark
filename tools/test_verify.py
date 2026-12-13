@@ -215,6 +215,9 @@ class VerifyTests(unittest.TestCase):
                 (demo / "main.luau").touch()
             tests = demo / "tests"
             tests.mkdir()
+            self.assertEqual(verify.source_catalog()["scenarios"], 0)
+            with self.assertRaisesRegex(ValueError, "coverage regression.*scenarios"):
+                verify.check_catalog()
             for n in range(verify.MATRIX["checks"]["scenarios_min"]):
                 (tests / f"scenario-{n}.luau").touch()
             verify.check_catalog()
@@ -222,6 +225,8 @@ class VerifyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "coverage regression.*scenarios"):
                 verify.check_catalog()
             (goldens / "playground.png").unlink()
+            with self.assertRaisesRegex(ValueError, "missing.*playground"):
+                verify.source_catalog()
             with self.assertRaisesRegex(ValueError, "missing.*playground"):
                 verify.check_catalog()
 
@@ -312,6 +317,43 @@ class VerifyTests(unittest.TestCase):
             self.assertEqual(calls[0][:2], ["spark", "test"])
             self.assertIn("--ci", calls[0], "the gate must not let spark test write a snapshot")
 
+    def test_backend_matrix_refuses_fallback_and_mismatched_comparison(self):
+        gpu = {"name": "gpu", "status": "ok", "backend": "Vulkan", "detail": "test adapter"}
+        gate = SimpleNamespace(report={})
+        thresholds = verify.MATRIX["checks"]
+        comparison = {"command": "golden", "ok": True, "exit_code": 0, "bad_fraction": 0.0, "mean_error": 0.0,
+                      "tolerance": thresholds["golden_tolerance"], "max_bad": thresholds["golden_max_bad"]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, "run") as run:
+            work = Path(tmp)
+            run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({"checks": [gpu]}).encode())
+            with self.assertRaisesRegex(ValueError, "expected the requested GPU API"):
+                verify.probe_gpu("spark", work, {"WGPU_BACKEND": "dx12"}, gate, "dx12")
+            baseline = work / "reference.png"
+            baseline.write_bytes(b"fixture")
+            source = work / "source"
+            (source / "screenshots").mkdir(parents=True)
+            (source / "main.luau").write_bytes(b"example")
+            (source / "screenshots/golden-current.png").write_bytes(b"stale")
+            run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(comparison).encode())
+            with self.assertRaisesRegex(ValueError, "required file missing"):
+                verify.compare_golden("spark", work, {}, source, baseline)
+
+            def render(args, **kwargs):
+                current = args[2] / "screenshots/golden-current.png"
+                current.parent.mkdir()
+                current.write_bytes(b"fresh")
+                return SimpleNamespace(returncode=0, stdout=json.dumps(comparison).encode())
+
+            run.side_effect = render
+            result = verify.compare_golden("spark", work, {"WGPU_BACKEND": "dx12"}, source, baseline)
+            self.assertEqual(result["reference_sha256"], verify.checksum(baseline))
+            self.assertNotEqual(result["image_sha256"], result["reference_sha256"])
+            run.side_effect = None
+            for i, changes in enumerate(({"bad_fraction": 0.5}, {"mean_error": 0.5}, {"updated": True}, {"tolerance": 1.0})):
+                run.return_value.stdout = json.dumps({**comparison, **changes}).encode()
+                with self.assertRaisesRegex(ValueError, "golden mismatch"):
+                    verify.compare_golden("spark", work / str(i), {}, source, baseline)
+
     def test_a_gpu_run_below_the_baseline_is_not_a_pass(self):
         baseline = verify.gpu_minimum()
         self.assertGreater(baseline, 1, "a baseline of one test cannot tell a skip from a pass")
@@ -356,6 +398,34 @@ class VerifyTests(unittest.TestCase):
             current = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(current["sha"], "b" * 40)
             self.assertFalse(current["passed"] or current["completed"])
+
+    def test_public_quick_exports_head_and_never_replaces_acceptance(self):
+        args = SimpleNamespace(quick=True, snapshot=False, public=True, jobs=1)
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(verify, "ROOT", Path(tmp) / "tree"), patch.object(verify, "DIST", Path(tmp) / "out"),
+              patch.object(verify, "run", return_value=""), patch.object(verify, "head_sha", return_value="a" * 40),
+              patch.object(verify, "snapshot_root") as export, patch.object(subprocess, "run") as child):
+            verify.ROOT.mkdir()
+            export.return_value.__enter__.return_value = verify.ROOT
+            child.return_value.returncode = 0
+            self.assertEqual(verify.verify(args), 0)
+            export.assert_called_once_with("a" * 40)
+            command = child.call_args.args[0]
+            self.assertIn("--quick", command)
+            self.assertIn("--public", command)
+            pending = json.loads((verify.DIST / "public/verify-quick.json").read_bytes())
+            self.assertFalse(pending["completed"] or pending["passed"] or pending["release_evidence"])
+            self.assertEqual(pending["mode"], "quick-public")
+            self.assertFalse((verify.DIST / "verify-quick.json").exists())
+            self.assertFalse((verify.DIST / "report.json").exists())
+
+    def test_public_arguments_never_authorize_private_inputs(self):
+        for extra in ([], ["--snapshot", "--scenario-pack", "input.zip"], ["--quick", "--bench-dir", "tools"],
+                      ["--snapshot", "--private-inputs", "private", "--private-sha256", "0" * 64]):
+            with (self.subTest(extra=extra), patch.object(sys, "argv", ["verify", "--public", *extra]),
+                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure):
+                verify.main()
+            self.assertEqual(failure.exception.code, 2)
 
     def test_cached_analyzer_is_platform_specific_and_checked_against_the_zip(self):
         with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "GATE_ROOT", Path(tmp)),

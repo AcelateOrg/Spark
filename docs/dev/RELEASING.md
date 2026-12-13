@@ -3,12 +3,32 @@
 A release is built and verified locally. GitHub Actions may mirror the process when available, but it is not a
 prerequisite and is not the source of truth.
 
-The manual Windows preview workflow runs the same gate on a Windows x64 runner labeled `spark-desktop`.
-The runner needs a usable GPU and desktop session, Python, Git and the native build tools described below.
-The workflow keeps the report and, after success, the verified archive. Publication is a separate manual step.
-This source snapshot does not contain the private evaluator or the 14 gameplay scenarios. The ordinary gate and
-workflow **must fail preflight** until their required fixtures ship in the candidate. A [private run](#private-fixture-run-not-a-self-contained-release)
-can exercise the same checks but cannot qualify the archive for publication.
+This source snapshot does not contain the private evaluator or the 14 gameplay scenarios. The ordinary
+`--snapshot` gate **must fail preflight** until its required fixtures ship in the candidate. Neither a
+[public preview](#public-preview) nor a [private run](#private-fixture-run-not-a-self-contained-release)
+qualifies an archive for publication.
+
+### Public preview
+
+Use the following on a GPU-equipped desktop. Both commands export HEAD to a fresh directory, even for
+the quick run. Save and commit your changes first. Neither command imports local untracked files:
+
+```sh
+python3 tools/verify.py --public --quick --jobs 2
+python3 tools/verify.py --public --snapshot --jobs 2
+```
+
+`quick-public` checks the source catalog, gate regressions, format, Clippy and debug workspace tests.
+`desktop-public` also builds and installs the archive, runs the public examples and templates, exercises
+packaging, streaming and saves, and checks all public goldens, GPU and performance budgets. The ordinary
+thresholds on those checks still apply. The private gameplay suite, agent evaluator and four additional
+images are out of scope, not passes. Reports in `target/release-gate/public/` say `release_evidence: false`
+and never replace the normal or extended reports.
+
+The manual Windows preview workflow uses this public desktop profile on a Windows x64 runner labeled
+`spark-desktop`. It keeps the report and, on success, the verified ZIP and matching install-check kit
+with their SHA-256 files. Pull requests use separate hosted CPU checks, not the interactive desktop
+runner. A hosted build cannot stand in for native graphics, input or audio acceptance.
 
 ## 1. Prepare
 
@@ -16,7 +36,9 @@ can exercise the same checks but cannot qualify the archive for publication.
 2. Update `[workspace.package].version` in `Cargo.toml` and the matching `CHANGELOG.md` section.
 3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+ and Rustup. On
    Windows, install Git for Windows and the Visual Studio Build Tools C++ desktop workload with the x64 MSVC headers,
-   libraries and a Windows SDK. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
+   libraries and a Windows SDK. If a native dependency reports missing `stddef.h`, check the MSVC
+   and SDK UCRT include directories in an x64 Developer PowerShell before rebuilding. No permanent
+   environment change is required. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
    use a running display server. Xvfb can provide the display on Linux. A usable wgpu adapter is required: a renderer test that
    cannot create a device fails the gate instead of skipping.
 4. Run `python tools/verify.py --install-tools --jobs 2` (`python3` on Unix if needed) to install the CLI and editor
@@ -50,6 +72,17 @@ python3 tools/verify.py --snapshot --jobs 2
    machine without the Rust development toolchain. The automated artifact smoke uses a temporary installation and
    a PATH with no Rust tools. It opens the scene project in the installed GUI editor and waits for a frame.
    Windows is the desktop preview target. Linux and macOS remain verification targets until accepted.
+
+### Windows graphics matrix
+
+Add `--windows-graphics` to a Windows snapshot command to require a real Vulkan adapter and a
+real Direct3D 12 adapter. The manual Windows workflow uses this option. It builds and installs once,
+then compares each approved image twice using the same frame count, size and matrix tolerances.
+The installed CLI reports the actual adapter, device type and backend in `spark doctor --json`.
+A fallback API, software adapter or missing comparison fails the run. The report lists both adapters,
+the comparison errors and baseline digest for each image. The primary example rows are Vulkan; the
+`dx12/` rows are Direct3D 12. Extra private goldens stay separate from the public 29 on both APIs.
+Other installed-player checks remain on Vulkan. Two APIs on one GPU are not two hardware targets.
 
 ### Private fixture run (not a self-contained release)
 
