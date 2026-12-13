@@ -47,7 +47,9 @@ the distribution in a temporary profile, and runs the checks against the install
 [portable installation kit](#second-desktop-test-the-actual-archive-without-a-checkout) marked `desktop-playcheck`.
 The first build may take time; its per-commit build cache is separate from the desktop gate.
 
-Both forms run the gameplay routes, replay cloud and night controls, check local light occlusion and five reference scenes on hardware
+Both forms run every example's `tests/release_play.luau` route, including nested projects such as
+`showcase/material-import` and `showcase/particle-bursts`. The report retains the full relative game path.
+They replay cloud and night controls, check local light occlusion and five reference scenes on hardware
 (Vulkan **and** DX12 on Windows), and test standalone save recovery and world streaming. The `gi-probes`
 timings report 90 measured frames after 10 warm-up frames, not a universal frame budget. Inspect `report.json`
 and images in the printed `target/playcheck-*` directory. These checks are **not release evidence**:

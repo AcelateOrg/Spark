@@ -50,6 +50,27 @@ class VerifyTests(unittest.TestCase):
             self.assertFalse(result["passed"] or result["release_evidence"] or result["independent_host_confirmed"])
             self.assertFalse((root / "release-gate").exists())
 
+    def test_playcheck_discovers_nested_games_without_merging_equal_names(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
+            examples = verify.ROOT / "examples"
+            work = verify.ROOT / "work"
+            games = [Path("fountain"), Path("showcase/fountain")]
+            for name in [*games, Path("other")]:
+                game = examples / name
+                (game / "tests").mkdir(parents=True)
+                (game / "main.luau").write_text(name.as_posix(), encoding="utf-8")
+                script = "release_play.luau" if name in games else "unrelated.luau"
+                (game / "tests" / script).touch()
+            self.assertEqual(playcheck.gameplay_projects(examples), games)
+            route = {"test": "tests/release_play.luau", "ok": True}
+            result = json.dumps({"tests": [route], "passed": 1, "failed": 0, "ok": True})
+            with patch.object(verify, "run", return_value=result):
+                for name in games:
+                    self.assertEqual(playcheck.gameplay("spark", name, work, {}), route)
+            for name in games:
+                copied = work / "games" / name / "main.luau"
+                self.assertEqual(copied.read_text(encoding="utf-8"), name.as_posix())
+
     def test_playcheck_requires_the_named_route_and_real_steady_frame_samples(self):
         work = Path("work")
         route = {"test": "tests/unrelated.luau", "ok": True}

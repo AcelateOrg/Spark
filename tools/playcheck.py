@@ -15,16 +15,22 @@ import verify
 SCENES = ("contact-shadows", "gi-probes", "foggy-street", "glass", "temporal-upscale")
 
 
+def gameplay_projects(examples):
+    """Keep the relative path: a showcase may share its basename with another game."""
+    return [Path(name) for name in verify.example_projects(examples)
+            if examples / name / "tests/release_play.luau" in verify.scenarios(examples / name)]
+
+
 def gameplay(spark, game, work, env):
-    project = work / "games" / game.name
-    verify.copy_example(game, project)
+    project = work / "games" / game
+    verify.copy_example(verify.ROOT / "examples" / game, project)
     result = json.loads(verify.run(spark, "test", project, "tests/release_play.luau", "--ci", "--json",
                                    cwd=work, capture=True, env=env, timeout=45))
     tests = result.get("tests") if isinstance(result, dict) else None
     if (not isinstance(tests, list) or len(tests) != 1 or not isinstance(tests[0], dict)
             or tests[0].get("test") != "tests/release_play.luau" or tests[0].get("ok") is not True
             or result.get("passed") != 1 or result.get("failed") != 0 or result.get("ok") is not True):
-        raise ValueError(f"{game.name}: expected exactly one successful release_play scenario: {result}")
+        raise ValueError(f"{game.as_posix()}: expected exactly one successful release_play scenario: {result}")
     return tests[0]
 
 
@@ -82,7 +88,7 @@ def sky_controls(spark, images, env):
 def play(gate, spark, games, work, env):
     examples = verify.ROOT / "examples"
     for game in games:
-        gate.check(f"game/{game.name}", lambda: gameplay(spark, game, work, env))
+        gate.check(f"game/{game.as_posix()}", lambda: gameplay(spark, game, work, env))
     backends = ("vulkan", "dx12") if verify.WINDOWS else ("metal",) if sys.platform == "darwin" else ("vulkan",)
     for backend in backends:
         images = gate.dist / backend
@@ -139,7 +145,7 @@ def main():
         if not gate.check("tracked catalog", verify.check_catalog):
             return gate.finish()
     examples = verify.ROOT / "examples"
-    games = sorted(path.parent.parent for path in examples.glob("*/tests/release_play.luau"))
+    games = gameplay_projects(examples)
     if not gate.check("gameplay coverage", lambda: verify.check_gameplay(len(games))):
         return gate.finish()
 
