@@ -23,6 +23,9 @@ their historical file offsets, cleanup scans and field visibility:
   Script and camera indices, parent child lists and joints are compacted once per batch. Animation, navigation,
   destruction, followers, ragdolls, skeletons, ribbons and authored terrain dispatch by the same retired IDs.
   Collision histories stay events; backend reconciliation still checks body component edits on live nodes.
+- At frame start the script host retains owner records in place and compacts each affected listener list once.
+  It checks full handles against the live scene because out-of-frame edits and restores need not have entries
+  in this frame's journal. Immediate dispatch still checks liveness just before invoking a timer or listener.
 - Fixed-step interpolation visits moving bodies and slots exposed for edits, not every decoration. A reused slot is
   reclassified against its current occupant. Restore rebuilds the derived list. Planar queries cache a successful
   sync by scene revision until an edit, mutable solver access, backend reset or step. Failed syncs always retry.

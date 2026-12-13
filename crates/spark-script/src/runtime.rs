@@ -114,37 +114,35 @@ impl Runtime {
         }
         id
     }
-
-    fn is_live(&self, what: Owned) -> bool {
-        match what {
-            Owned::Listener(l) => self.bus.is_active(l),
-            Owned::Timer(t) => self.sched.exists(t),
-        }
-    }
 }
 
 /// Removes the listeners and timers of destroyed objects (once per frame), and forgets the ones already gone.
 pub(crate) fn drop_dead_owners(lua: &Lua) -> LuaResult<()> {
     let rtc = runtime(lua)?;
-    let owned = std::mem::take(&mut crate::convert::try_mut(&rtc, "runtime")?.owned);
-    if owned.is_empty() {
+    let mut r = crate::convert::try_mut(&rtc, "runtime")?;
+    if r.owned.is_empty() {
         return Ok(());
     }
-    let (keep, dead): (Vec<_>, Vec<_>) = with(lua, |w| Ok(owned.into_iter().partition(|(o, _)| w.scene.contains(*o))))?;
-    let mut r = crate::convert::try_mut(&rtc, "runtime")?;
-    for (_, what) in dead {
-        match what {
-            Owned::Listener(l) => {
-                r.bus.off(l);
+    // Acquire the world before touching the list: a failed nested borrow must leave it
+    // intact for the next cleanup. Full handles also cover off-frame edits and restores.
+    with(lua, |w| {
+        let Runtime { sched, bus, owned, .. } = &mut *r;
+        let mut retired = Vec::new();
+        owned.retain(|&(owner, token)| match (w.scene.contains(owner), token) {
+            (true, Owned::Listener(id)) => bus.is_active(id),
+            (true, Owned::Timer(id)) => sched.exists(id),
+            (false, Owned::Listener(id)) => {
+                retired.push(id);
+                false
             }
-            Owned::Timer(t) => {
-                r.sched.cancel(t);
+            (false, Owned::Timer(id)) => {
+                sched.cancel(id);
+                false
             }
-        }
-    }
-    let keep = keep.into_iter().filter(|(_, what)| r.is_live(*what)).collect();
-    r.owned = keep;
-    Ok(())
+        });
+        bus.off_many(&retired);
+        Ok(())
+    })
 }
 
 pub(crate) type SharedRuntime = Rc<RefCell<Runtime>>;
@@ -466,4 +464,67 @@ pub(crate) fn object_event(name: &str, id: ObjectId) -> String {
 
 fn display_name(name: &str) -> &str {
     name.split('@').next().unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::World;
+
+    #[test]
+    fn retired_callbacks_do_not_leak_into_a_reused_slot_or_consume_deferred_events() -> LuaResult<()> {
+        let lua = Lua::new();
+        let world = Rc::new(RefCell::new(World::new()));
+        let runtime = Rc::new(RefCell::new(Runtime::default()));
+        lua.set_app_data(Shared(world.clone()));
+        lua.set_app_data(runtime.clone());
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let record = |name: &'static str| {
+            let calls = calls.clone();
+            lua.create_function(move |_, _: MultiValue| {
+                calls.borrow_mut().push(name);
+                Ok(())
+            })
+        };
+
+        let old = world.borrow_mut().spawn_empty();
+        let live = world.borrow_mut().spawn_empty();
+        let old_timer = {
+            let mut r = runtime.borrow_mut();
+            r.listen("tick", 10, false, record("dead")?, Some(old));
+            r.listen("tick", 1, false, record("live")?, Some(live));
+            r.listen("tick", 0, true, record("dead once")?, Some(old));
+            r.listen("never emitted", 0, false, record("orphan")?, Some(old));
+            r.bus.queue("tick", Vec::new());
+            let id = r.sched.after_frames(1, Job::Call { f: record("dead timer")?, owner: Some(old) });
+            r.own_timer(id, Some(old))
+        };
+        let fresh = {
+            let mut w = world.borrow_mut();
+            assert!(w.destroy_object(old));
+            // A nested cleanup cannot borrow the world. It must not lose ownership records.
+            assert!(drop_dead_owners(&lua).is_err());
+            w.spawn_empty()
+        };
+        assert_eq!(old.index(), fresh.index());
+        assert_ne!(old, fresh);
+        {
+            let mut r = runtime.borrow_mut();
+            r.listen("tick", 1, true, record("fresh")?, Some(fresh));
+            r.listen("tick", -1, false, record("global")?, None);
+            let id = r.sched.after_frames(1, Job::Call { f: record("timer")?, owner: Some(fresh) });
+            r.own_timer(id, Some(fresh));
+        }
+
+        begin_frame(&lua, 0.0, 0.0)?;
+        assert!(!runtime.borrow().sched.exists(old_timer));
+        assert_eq!(runtime.borrow().bus.listener_count("never emitted"), 0);
+        run_timers(&lua)?;
+        flush_deferred(&lua)?;
+        assert_eq!(&*calls.borrow(), &["timer", "live", "fresh", "global"]);
+        drop_dead_owners(&lua)?;
+        assert_eq!(runtime.borrow().owned.len(), 1, "only the persistent listener is still owned");
+        runtime.borrow_mut().clear();
+        Ok(())
+    }
 }

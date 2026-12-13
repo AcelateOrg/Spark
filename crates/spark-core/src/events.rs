@@ -10,7 +10,7 @@
 //!   events queued while delivering go to the next batch (no infinite loops within a frame).
 //! - Nested emits deeper than [`MAX_DEPTH`] are an error (almost always an infinite loop).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Max nesting of emits inside handlers.
 pub const MAX_DEPTH: u32 = 64;
@@ -76,6 +76,30 @@ impl<C: Clone, P> EventBus<C, P> {
             }
         }
         true
+    }
+
+    /// Removes a group of listeners, compacting each affected event only once. Stale and
+    /// duplicate ids are harmless. Live callbacks keep their priority and registration order.
+    pub fn off_many(&mut self, ids: &[ListenerId]) -> usize {
+        if let [id] = ids {
+            return usize::from(self.off(*id));
+        }
+        let before = self.names.len();
+        let mut affected = BTreeSet::new();
+        for id in ids {
+            if let Some(name) = self.names.remove(id) {
+                affected.insert(name);
+            }
+        }
+        for name in affected {
+            if let Some(list) = self.listeners.get_mut(&name) {
+                list.retain(|l| self.names.contains_key(&l.id));
+                if list.is_empty() {
+                    self.listeners.remove(&name);
+                }
+            }
+        }
+        before - self.names.len()
     }
 
     /// Removes every listener of one event; returns how many there were.
