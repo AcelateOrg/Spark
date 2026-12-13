@@ -179,6 +179,10 @@ impl BodyRig {
                     } else {
                         continue;
                     }
+                } else if let Some(axis) = self.half_turn_axis(joint, pivot, &tips, &goals) {
+                    // At exactly 180 degrees the cross products vanish even for a reachable
+                    // rotation. Take one bounded step, then resume the usual reverse sweep.
+                    Quat::from_axis_angle(axis, 1.0)
                 } else {
                     continue;
                 };
@@ -214,5 +218,57 @@ impl BodyRig {
             }
         }
         Some(best)
+    }
+
+    /// For a half turn, each tip's displacement is perpendicular to the rotation axis.
+    /// Two independent displacements therefore determine it. A fixed tip (or the
+    /// midpoint of a moving one) gives the axis when all displacements are parallel.
+    fn half_turn_axis(&self, joint: &Joint, pivot: Vec3, tips: &[Vec3], goals: &[Vec3]) -> Option<Vec3> {
+        let first = joint.tips.iter().find_map(|&k| (tips[k] - goals[k]).try_normalize())?;
+        let normal = joint.tips.iter().find_map(|&k| first.cross(tips[k] - goals[k]).try_normalize());
+        let fixed = joint.tips.iter().find_map(|&k| (tips[k] + goals[k] - 2.0 * pivot).try_normalize());
+        for axis in [normal, fixed, Some(first.any_orthonormal_vector())].into_iter().flatten() {
+            // With zero total torque, a turn only improves the pose if the projected
+            // vectors point against one another. Do not disturb a stationary optimum.
+            let gain: f32 = joint
+                .tips
+                .iter()
+                .map(|&k| {
+                    let (u, v) = (tips[k] - pivot, goals[k] - pivot);
+                    (u.dot(axis) * v.dot(axis) - u.dot(v)) * self.targets[k].weight
+                })
+                .sum();
+            if gain > 0.0 {
+                return Some(axis);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opposite_targets_share_one_half_turn_instead_of_stalling_at_zero_torque() {
+        // The two direct children of the demo rig's root (foot.L and spine).
+        let bones = [Vec3::ZERO, Vec3::X * 0.2, Vec3::Y];
+        let rig = BodyRig {
+            joints: vec![
+                Joint { bone: 0, parent: None, tips: vec![0, 1] },
+                Joint { bone: 1, parent: Some(0), tips: vec![] },
+                Joint { bone: 2, parent: Some(0), tips: vec![] },
+            ],
+            targets: vec![BodyTarget { bone: 1, target: -bones[1], weight: 1.0 }, BodyTarget { bone: 2, target: -bones[2], weight: 1.0 }],
+            max_shift: 0.0,
+            limit: std::f32::consts::PI,
+            iterations: 12,
+        };
+        let pose = rig.solve(&bones).unwrap();
+        assert_eq!(pose.offset, Vec3::ZERO);
+        for &tip in &bones[1..] {
+            assert!((pose.turns[0] * tip).distance(-tip) < 0.001);
+        }
     }
 }
