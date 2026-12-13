@@ -64,7 +64,7 @@ pub struct ReflectionProbe {
     pub position: Vec3,
     /// Box side lengths (m): the probe applies to surfaces inside this box.
     pub size: Vec3,
-    /// How much the probe replaces the sky in a reflection: 0 = sky only, 1 = the probe only.
+    /// How much the probe replaces the sky: 0 pauses captures and uses the sky, 1 uses the probe only.
     pub blend: f32,
     /// When the scene is captured again.
     pub update: ProbeUpdate,
@@ -179,7 +179,7 @@ impl ProbeEdits {
 #[derive(Clone, Debug)]
 struct Entry {
     id: u64,
-    /// Slot in the renderer's record buffer and cube array (stable until the probe is evicted).
+    /// Slot in the renderer's cube array (stable until the probe is evicted). Shader records are packed separately.
     slot: usize,
     probe: ReflectionProbe,
     /// Bumped on every edit so the renderer knows a `Manual` / `Once` probe needs a capture.

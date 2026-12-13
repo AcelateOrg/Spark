@@ -150,8 +150,8 @@ impl Renderer {
         scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
         self.probes.prepare(world, &mats, &vis);
         self.probes.advance(&self.device, &self.queue, world, wait_for_probes);
-        let due_probes = self.probes.due(world);
-        let capturing = !due_probes.is_empty();
+        let mut due_probes = self.probes.due(world).peekable();
+        let capturing = due_probes.peek().is_some();
         self.skin_models(encoder, world, capturing);
         // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
         let shift = if taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
@@ -1095,7 +1095,7 @@ impl Renderer {
         &mut self,
         world: &World,
         base: &FrameUniform,
-        due: Vec<(crate::probes::ProbeKey, spark_core::reflection_probe::ReflectionProbe)>,
+        due: impl Iterator<Item = (crate::probes::ProbeKey, spark_core::reflection_probe::ReflectionProbe)>,
         wait: bool,
     ) {
         for (key, probe) in due {

@@ -40,11 +40,11 @@ const LIVE_WINDOW_FRAMES: u64 = 120;
 /// Side of the split-sum BRDF lookup table.
 pub(crate) use crate::limits::IBL_LUT_SIZE;
 /// Cosine-weighted samples per irradiance texel.
-const DIFFUSE_SAMPLES: u32 = 32;
+const DIFFUSE_SAMPLES: usize = 32;
 /// GGX samples per specular texel (mip 0 is a mirror: one sample).
-const SPECULAR_SAMPLES: u32 = 32;
+const SPECULAR_SAMPLES: usize = 32;
 /// BRDF LUT samples per texel.
-const LUT_SAMPLES: u32 = 64;
+const LUT_SAMPLES: usize = 64;
 /// Cubemap sky faces are downsampled to at most this size before prefiltering: the maps are tiny,
 /// and this keeps the transient CPU copy of a 1k photo sky cheap.
 const MAX_CUBE_SOURCE: u32 = 128;
@@ -305,6 +305,14 @@ impl CubeEnvironment for CubeSource {
 /// Irradiance / PI per texel: six faces, `size * size` texels each, in face order. A Lambert
 /// surface multiplies this by its albedo (no extra 1/PI).
 pub(crate) fn irradiance<S: CubeEnvironment + ?Sized>(source: &S, size: u32) -> Vec<[f32; 4]> {
+    // The local cosine-weighted hemisphere is the same at every texel. Its average is E / PI.
+    let samples: [_; DIFFUSE_SAMPLES] = std::array::from_fn(|i| {
+        let xi = hammersley(i as u32, DIFFUSE_SAMPLES as u32);
+        let phi = std::f32::consts::TAU * xi[0];
+        let cos_theta = (1.0 - xi[1]).sqrt();
+        let sin_theta = xi[1].sqrt();
+        [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta]
+    });
     let mut out = Vec::with_capacity((6 * size * size) as usize);
     for face in 0..6 {
         for y in 0..size {
@@ -312,13 +320,7 @@ pub(crate) fn irradiance<S: CubeEnvironment + ?Sized>(source: &S, size: u32) -> 
                 let n = face_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
                 let (t, b) = tangent_frame(n);
                 let mut sum = [0.0f32; 3];
-                for i in 0..DIFFUSE_SAMPLES {
-                    let xi = hammersley(i, DIFFUSE_SAMPLES);
-                    let phi = std::f32::consts::TAU * xi[0];
-                    // Cosine-weighted hemisphere: the average of the samples is E / PI already.
-                    let cos_theta = (1.0 - xi[1]).sqrt();
-                    let sin_theta = xi[1].sqrt();
-                    let local = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
+                for &local in &samples {
                     let d = direction(t, b, n, local);
                     let c = source.sample(d);
                     sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
@@ -331,6 +333,19 @@ pub(crate) fn irradiance<S: CubeEnvironment + ?Sized>(source: &S, size: u32) -> 
     out
 }
 
+/// GGX half vectors in the tangent frame depend only on roughness and sample index. Build once
+/// per non-mirror mip or LUT row; keep the same directions and summation order for every texel.
+fn ggx_samples<const N: usize>(alpha: f32) -> [[f32; 3]; N] {
+    let a2 = alpha * alpha;
+    std::array::from_fn(|i| {
+        let xi = hammersley(i as u32, N as u32);
+        let phi = std::f32::consts::TAU * xi[0];
+        let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
+        let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+        [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta]
+    })
+}
+
 /// GGX-prefiltered specular: one mip per roughness level, `size` halving down to 1x1. Mip 0 is the
 /// mirror image of the sky. The shader picks a mip by roughness (see `ibl_specular` in `sky.wgsl`).
 pub(crate) fn specular<S: CubeEnvironment + ?Sized>(source: &S, size: u32, mips: u32) -> Vec<Vec<[f32; 4]>> {
@@ -340,12 +355,16 @@ pub(crate) fn specular<S: CubeEnvironment + ?Sized>(source: &S, size: u32, mips:
     for mip in 0..mips {
         let n = (size >> mip).max(1);
         let roughness = if mips <= 1 { 0.0 } else { mip as f32 / (mips - 1) as f32 };
+        let samples = (mip > 0).then(|| ggx_samples::<SPECULAR_SAMPLES>((roughness * roughness).max(1e-6)));
         let mut level = Vec::with_capacity((6 * n * n) as usize);
         for face in 0..6 {
             for y in 0..n {
                 for x in 0..n {
                     let dir = face_direction(face, (x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32);
-                    let c = if roughness <= 0.0 { source.sample(dir) } else { prefilter_specular(source, dir, roughness) };
+                    let c = match &samples {
+                        None => source.sample(dir),
+                        Some(local) => prefilter_specular(source, dir, local),
+                    };
                     level.push([c[0], c[1], c[2], 1.0]);
                 }
             }
@@ -355,20 +374,13 @@ pub(crate) fn specular<S: CubeEnvironment + ?Sized>(source: &S, size: u32, mips:
     levels
 }
 
-/// Monochrome-friendly GGX lobe around `n` at `roughness`: average of the sky over the GGX
+/// Monochrome-friendly GGX lobe around `n`: average of the sky over the GGX
 /// distribution seen from `V = N`, weighted by `NdotL` (the standard prefilter, Karis).
-fn prefilter_specular<S: CubeEnvironment + ?Sized>(source: &S, n: [f32; 3], roughness: f32) -> [f32; 3] {
-    let alpha = (roughness * roughness).max(1e-6);
-    let a2 = alpha * alpha;
+fn prefilter_specular<S: CubeEnvironment + ?Sized>(source: &S, n: [f32; 3], samples: &[[f32; 3]]) -> [f32; 3] {
     let (t, b) = tangent_frame(n);
     let mut sum = [0.0f32; 3];
     let mut weight = 0.0;
-    for i in 0..SPECULAR_SAMPLES {
-        let xi = hammersley(i, SPECULAR_SAMPLES);
-        let phi = std::f32::consts::TAU * xi[0];
-        let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
-        let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-        let local = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
+    for &local in samples {
         let h = direction(t, b, n, local);
         // L = reflect(-V, H) with V = N.
         let v_dot_h = dot(n, h);
@@ -393,18 +405,13 @@ pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
     for y in 0..size {
         let roughness = (y as f32 + 0.5) / size as f32;
         let alpha = (roughness * roughness).max(1e-6);
+        let samples = ggx_samples::<LUT_SAMPLES>(alpha);
         for x in 0..size {
             let n_dot_v = ((x as f32 + 0.5) / size as f32).clamp(1e-4, 1.0);
             let v = [(1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v];
             let mut a = 0.0f32;
             let mut b = 0.0f32;
-            for i in 0..LUT_SAMPLES {
-                let xi = hammersley(i, LUT_SAMPLES);
-                let phi = std::f32::consts::TAU * xi[0];
-                let a2 = alpha * alpha;
-                let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
-                let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-                let h = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
+            for &h in &samples {
                 let v_dot_h = dot(v, h).max(0.0);
                 let l = [2.0 * v_dot_h * h[0] - v[0], 2.0 * v_dot_h * h[1] - v[1], 2.0 * v_dot_h * h[2] - v[2]];
                 let n_dot_l = l[2];

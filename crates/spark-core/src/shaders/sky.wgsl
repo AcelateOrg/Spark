@@ -71,7 +71,7 @@ fn ambient_reflection(r: vec3<f32>, roughness: f32) -> vec3<f32> {
 // ─── Reflection probes (see crates/spark-render/src/probes.rs) ───
 
 // Box-shaped scene captures: each record is one probe and its six prefiltered cube faces live in six consecutive
-// layers of the cube array. At most 8 are stored; a slot with blend 0 is not in use.
+// layers of the cube array. Records are compacted in slot order; the array layers stay in place.
 struct ReflectionProbe {
     position: vec4<f32>, // xyz = box centre (m), w = cube-array slot
     extents: vec4<f32>,  // xyz = box half extents (m), w = blend (0 = the probe does not apply)
@@ -112,8 +112,8 @@ fn probe_specular(world_pos: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f3
             continue;
         }
         let dir = probe_box_direction(local, probe.extents.xyz, r, probe.box_from_capture.xyz);
-        // A cube-array sample takes the array index before the mip level.
-        let cube = textureSampleLevel(spark_probe_cube, spark_sky_sampler, dir, i, lod).rgb;
+        // The record may have moved past holes; position.w is the stable cube-array slot.
+        let cube = textureSampleLevel(spark_probe_cube, spark_sky_sampler, dir, i32(probe.position.w), lod).rgb;
         env = mix(env, cube, clamp(blend, 0.0, 1.0));
     }
     return env;

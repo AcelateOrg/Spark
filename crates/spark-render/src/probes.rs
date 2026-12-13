@@ -1,7 +1,7 @@
 //! Reflection probes on the GPU (see `spark_core::reflection_probe`).
 //!
-//! Every probe owns six consecutive layers of one `texture_cube_array` (group 0, binding 19) and one record of a fixed
-//! uniform buffer (binding 18), so adding or removing a probe never rebuilds the frame bind group. The renderer
+//! Every probe owns six consecutive layers of one `texture_cube_array` (group 0, binding 19). Published probes are
+//! packed into a fixed uniform buffer (binding 18), so collection edits never rebuild the frame bind group. The renderer
 //! captures the scene from the probe's centre as six cube faces into a shared scratch cube array, reads them back,
 //! prefilters them on the CPU with the sky prefilter (`ibl::specular`) and uploads the result into the probe's layers.
 //!
@@ -88,8 +88,8 @@ pub(crate) struct Probes {
     warned_overflow: bool,
     /// `ReflectionProbes::version` already uploaded to `buffer`.
     uploaded: Option<u64>,
-    /// Record slots the shader loops over: 0 when the world has no probe, all of them otherwise (an empty slot has
-    /// blend 0, so a hole left by a removal reads as "not there" instead of the removed probe).
+    /// Length of the packed, published prefix. Cube layers keep their stable slots; a hole, a
+    /// zero-blend probe or a first capture in flight costs no per-fragment iteration.
     pub(crate) count: u32,
     pending: Option<ProbeJob>,
     next_slot: usize,
@@ -110,6 +110,12 @@ pub(crate) struct ProbeKey {
 }
 
 impl ProbeKey {
+    /// Blend zero reserves a handle and its stable slot but never consumes the one interactive
+    /// capture. Re-enabling the probe is a settings edit and requests fresh geometry.
+    fn needs_capture(self, probe: &ReflectionProbe, existing: Option<Self>) -> bool {
+        probe.blend > 0.0 && (probe.update == ProbeUpdate::Always || existing != Some(self))
+    }
+
     fn current_probe<'a>(self, world: &'a World, authored: &'a SceneSlots) -> Option<&'a ReflectionProbe> {
         if self.level != level_key(world) {
             return None;
@@ -347,25 +353,26 @@ impl Probes {
         }
     }
 
-    fn entries(&self, world: &World) -> impl Iterator<Item = (usize, ProbeOwner, u64, ReflectionProbe)> {
+    fn entries(&self, world: &World) -> impl Iterator<Item = (ProbeKey, ReflectionProbe)> {
+        let level = level_key(world);
         let script = world.reflection_probes.entries().map(|(slot, id, rev, p)| (slot, ProbeOwner::Script(id), rev, *p));
         let scene = self
             .authored
             .iter()
             .enumerate()
             .filter_map(|(slot, entry)| entry.map(|p| (slot, ProbeOwner::Scene(p.object), p.revision, p.probe)));
-        script.chain(scene)
+        script.chain(scene).map(move |(slot, id, revision, probe)| (ProbeKey { slot, id, revision, level, origin: probe.position }, probe))
     }
 
     /// Uploads the probe records when the world's collection changed. `self.count` is what the shader loops over.
     pub(crate) fn sync(&mut self, queue: &wgpu::Queue, world: &World) {
         let probes = &world.reflection_probes;
-        self.count = if probes.is_empty() && self.authored.iter().all(Option::is_none) { 0 } else { MAX_REFLECTION_PROBES as u32 };
         if self.uploaded == Some(probes.version()) {
             return;
         }
         self.uploaded = Some(probes.version());
         let mut records = [ProbeRecord::zeroed(); MAX_REFLECTION_PROBES];
+        let mut count = 0;
         for (slot, captured) in self.captured.iter_mut().enumerate() {
             let Some(key) = *captured else { continue };
             let Some(probe) = key.current_probe(world, &self.authored) else {
@@ -373,29 +380,36 @@ impl Probes {
                 *captured = None;
                 continue;
             };
-            records[slot] = ProbeRecord {
+            if probe.blend <= 0.0 {
+                continue;
+            }
+            // Preserve slot order for overlapping boxes, but never move the actual cubemap.
+            records[count] = ProbeRecord {
                 position: probe.position.extend(slot as f32).to_array(),
                 extents: probe.half_extents().extend(probe.blend.clamp(0.0, 1.0)).to_array(),
                 box_from_capture: (probe.position - key.origin).extend(0.0).to_array(),
             };
+            count += 1;
         }
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records));
+        self.count = count as u32;
+        if count > 0 {
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records[..count]));
+        }
     }
 
-    /// Once/Manual captures become due when their revision changes. Always stays due after each capture.
-    pub(crate) fn due(&self, world: &World) -> Vec<(ProbeKey, ReflectionProbe)> {
-        if self.is_pending() {
-            return Vec::new();
+    /// Fixed-size round robin over physical slots, not the packed publication order. A hole,
+    /// disabled probe or just-finished Always capture cannot displace the next eligible request.
+    pub(crate) fn due(&self, world: &World) -> impl Iterator<Item = (ProbeKey, ReflectionProbe)> + use<> {
+        let mut turns = [None; MAX_REFLECTION_PROBES];
+        if !self.is_pending() {
+            for (key, probe) in self.entries(world) {
+                if key.needs_capture(&probe, self.captured[key.slot]) {
+                    let turn = (key.slot + MAX_REFLECTION_PROBES - self.next_slot) % MAX_REFLECTION_PROBES;
+                    turns[turn] = Some((key, probe));
+                }
+            }
         }
-        let mut due: Vec<_> = self
-            .entries(world)
-            .filter_map(|(slot, id, revision, probe)| {
-                let key = ProbeKey { slot, id, revision, level: level_key(world), origin: probe.position };
-                (probe.update == ProbeUpdate::Always || self.captured[slot] != Some(key)).then_some((key, probe))
-            })
-            .collect();
-        due.sort_by_key(|(key, _)| (key.slot + MAX_REFLECTION_PROBES - self.next_slot) % MAX_REFLECTION_PROBES);
-        due
+        turns.into_iter().flatten()
     }
 
     pub(crate) fn is_pending(&self) -> bool {
@@ -412,8 +426,13 @@ impl Probes {
     pub(crate) fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, wait: bool) {
         let Some(job) = self.pending.take() else { return };
         // Check before poll/recv: neither a screenshot nor the next valid probe should have to wait for stale work.
-        // Stills recapture Always at its exact current position. Never wait for a displaced image.
-        if job.key.current_probe(world, &self.authored).is_none_or(|probe| wait && probe.position != job.key.origin) {
+        // A still recaptures Always from this draw's geometry and honours a newer explicit refresh.
+        // Never block on a previous job only to overwrite its cube immediately. Interactive refreshes
+        // still coalesce: continuous update() calls must let an earlier result finish.
+        let superseded = wait
+            && job.start_draw != self.draw
+            && self.entries(world).any(|(key, probe)| key.slot == job.key.slot && key.needs_capture(&probe, Some(job.key)));
+        if superseded || job.key.current_probe(world, &self.authored).is_none_or(|probe| probe.blend <= 0.0) {
             self.refresh.stale += 1;
             return;
         }
@@ -606,19 +625,23 @@ mod tests {
         let _guard = crate::test_support::gpu_guard();
         let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
         let mut world = World::new();
+        let hidden =
+            world.reflection_probes.add(ReflectionProbe { resolution: 16, blend: 0.0, update: ProbeUpdate::Always, ..Default::default() });
         let id = world.reflection_probes.add(ReflectionProbe { resolution: 16, ..Default::default() });
         renderer.draw_timed(&world).unwrap();
         let started = renderer.last_stats().probe_refresh;
         assert_eq!((started.submitted, started.completed, started.pending), (1, 0, true));
         assert!(renderer.probes.is_pending());
-        assert_eq!(renderer.probes.captured[0], None);
+        assert_eq!(renderer.probes.pending.as_ref().unwrap().key.id, Script(id), "zero blend must not occupy the queue");
+        assert_eq!(renderer.probes.captured[1], None);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while renderer.probes.captured[0].is_none() {
+        while renderer.probes.captured[1].is_none() {
             assert!(std::time::Instant::now() < deadline, "the probe pipeline did not publish its result");
             renderer.draw_timed(&world).unwrap();
         }
-        assert_eq!(renderer.probes.captured[0].map(|key| (key.id, key.revision)), Some((Script(id), 1)));
+        assert_eq!(renderer.probes.captured[1].map(|key| (key.id, key.revision)), Some((Script(id), 1)));
+        assert_eq!(renderer.probes.count, 1);
         assert!(!renderer.probes.is_pending());
         let done = renderer.last_stats().probe_refresh;
         assert_eq!((done.submitted, done.completed, done.stale, done.failed, done.pending), (0, 1, 0, 0, false));
@@ -626,6 +649,13 @@ mod tests {
         assert!(done.async_latency.is_some() && done.async_frames >= 1 && done.blocking_completed == 0);
         renderer.draw_timed(&world).unwrap();
         assert!(renderer.last_stats().probe_refresh.async_latency.is_none(), "a completion cannot be counted twice");
+        world.reflection_probes.get_mut(hidden).unwrap().blend = 1.0;
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.probes.pending.as_ref().unwrap().key.id, Script(hidden));
+        world.reflection_probes.get_mut(hidden).unwrap().blend = 0.0;
+        renderer.draw_timed(&world).unwrap();
+        let cancelled = renderer.last_stats().probe_refresh;
+        assert_eq!((cancelled.stale, cancelled.pending, cancelled.submitted), (1, false, 0));
     }
 
     #[test]
@@ -695,7 +725,7 @@ mod tests {
         renderer.screenshot(&other).unwrap();
         let still = renderer.last_stats().probe_refresh;
         assert_eq!((still.completed, still.blocking_completed, still.async_latency), (1, 1, None));
-        assert!(renderer.probes.due(&other).is_empty());
+        assert!(renderer.probes.due(&other).next().is_none());
 
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -722,13 +752,13 @@ mod tests {
         assert_eq!(renderer.probes.pending.as_ref().unwrap().key.level, level_key(&other));
         assert_eq!(renderer.probes.captured[0], None);
         renderer.probes.advance(&renderer.device, &renderer.queue, &other, true);
-        assert_eq!(renderer.probes.due(&other)[0].0.id, Script(manual));
+        assert_eq!(renderer.probes.due(&other).next().unwrap().0.id, Script(manual));
         renderer.screenshot(&other).unwrap();
         assert_eq!(renderer.probes.captured[1].map(|key| (key.id, key.revision)), Some((Script(manual), 1)));
-        assert_eq!(renderer.probes.due(&other).len(), 1);
-        assert_eq!(renderer.probes.due(&other)[0].0.id, Script(first));
+        assert_eq!(renderer.probes.due(&other).count(), 1);
+        assert_eq!(renderer.probes.due(&other).next().unwrap().0.id, Script(first));
         other.reflection_probes.touch(manual);
-        assert_eq!(renderer.probes.due(&other)[0].0.id, Script(manual));
+        assert_eq!(renderer.probes.due(&other).next().unwrap().0.id, Script(manual));
         other.reset();
         renderer.draw_timed(&other).unwrap();
         assert!(!renderer.probes.is_pending());
@@ -779,9 +809,13 @@ mod tests {
         assert_eq!(renderer.last_stats().cluster_lights, 0);
         assert!(red[0] > 100 && red[2] < 30, "expected the point-lit reflection: {red:?}");
 
+        renderer.draw_timed(&world).unwrap();
+        assert!(renderer.probes.is_pending());
         world.scene[lamp].light = Some(Light::spot(Color::rgb(0.0, 0.0, 1.0), 4.0, 1.3, std::f32::consts::FRAC_PI_2, 0.2));
         world.scene[pivot].transform.rotation = Quat::from_rotation_y(std::f32::consts::PI);
         let blue = renderer.screenshot(&world).unwrap().pixel(16, 16);
+        let still = renderer.last_stats().probe_refresh;
+        assert_eq!((still.stale, still.submitted, still.blocking_completed), (1, 1, 1), "do not filter the obsolete red capture");
         assert!(blue[2] > 100 && blue[0] < 30, "expected the spot-lit reflection: {blue:?}");
         world.scene[pivot].transform.rotation = Quat::IDENTITY;
         let dark = renderer.screenshot(&world).unwrap().pixel(16, 16);
@@ -903,6 +937,7 @@ mod tests {
         renderer.draw_timed(&world).unwrap();
         let key = renderer.probes.pending.as_ref().unwrap().key;
         assert_eq!(key.id, Scene(node));
+        assert_eq!(renderer.probes.count, 0, "an unpublished cube must not enter the fragment loop");
         assert_eq!(renderer.probes.authored[key.slot].unwrap().probe.position, Vec3::Z * 1.5);
 
         // A parent motion invalidates the old readback. The still must use the new box on this very draw.
@@ -910,6 +945,7 @@ mod tests {
         let reflected = renderer.screenshot(&world).unwrap().pixel(16, 16);
         let refresh = renderer.last_stats().probe_refresh;
         assert_eq!((refresh.stale, refresh.submitted, refresh.completed), (1, 1, 1));
+        assert_eq!(renderer.probes.count, 1, "one high-slot scene probe needs exactly one record");
         assert!(reflected[0] > 120 && reflected[0] > reflected[1].saturating_add(60), "expected a red reflection: {reflected:?}");
         world.scene[wall].transform.position.x = 0.2;
         renderer.draw_timed(&world).unwrap();

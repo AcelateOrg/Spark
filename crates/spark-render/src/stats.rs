@@ -35,7 +35,7 @@ pub struct ProbeRefresh {
     pub submitted: u32,
     /// Valid results published to the cube array (includes blocking completions).
     pub completed: u32,
-    /// Captures discarded because their world, slot or probe changed.
+    /// Captures invalidated by a world, slot or probe change, or superseded by a fresh still capture.
     pub stale: u32,
     /// GPU readback or filter errors. Neither these nor cancelled work enter the latency distribution.
     pub failed: u32,

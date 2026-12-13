@@ -616,12 +616,14 @@ reflection_probe({ position = vec3(0, 2, 0), size = 12, blend = 0.6, update = "a
 The box is `size` (width, height, depth; one number = a cube), centred on `position`. A probe only applies to surface
 points inside its box; the reflection ray is intersected with the box, so the reflection stays anchored to the room as
 the camera moves (parallax correction). `blend` (0 to 1, default 1) mixes between the sky and the probe where several
-overlap. `update` decides when the scene is captured again. `"once"` (default) captures on first sight and after a field changes.
+overlap. At `blend = 0` the probe keeps its slot but skips captures; raising it again requests a fresh image.
+`update` decides when the scene is captured again. `"once"` (default) captures on first sight and after a field changes.
 `"always"` keeps refreshing as capture capacity permits, including for moving objects or lamps. A continuously
 moving probe can display a recent capture while its original centre remains inside the live box. Projection
 uses the captured origin, not the new centre. A teleport beyond the box, replacement, scene change or a change
 to the probe settings invalidates pending work. This tolerance does not apply to `"once"` or `"manual"`. `"manual"` also
-supports explicit refresh with `p:update()`. Interactive frames use available captures as they complete. `resolution`
+supports explicit refresh with `p:update()`. Interactive frames rotate between eligible probes, starting at most one
+capture per draw. A screenshot takes a fresh `"always"` capture instead of waiting for a superseded one. `resolution`
 (16 to 128 pixels, default 128) trades detail for capture cost; it is rounded down to a power of two. Probes capture the
 opaque scene without SSR, GI, fog or other probes. Each capture uses the sun, diffuse sky light and up to 16 local
 point or spot lights, including lights behind the main camera. Lights whose ranges reach the probe centre come first;

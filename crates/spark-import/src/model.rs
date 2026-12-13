@@ -268,6 +268,18 @@ fn humanoid_key(name: &str) -> String {
     format!("{side}:{key}")
 }
 
+/// A rotation axis is an axial vector: through an orthogonal frame S it transforms as
+/// det(S) * S. For a reflected scale that is a proper half-turn, not a quaternion
+/// made from the reflection itself. Two sign flips already form the same half-turn.
+fn scale_axis_frame(scale: Vec3) -> Quat {
+    match (scale.x < 0.0, scale.y < 0.0, scale.z < 0.0) {
+        (true, false, false) | (false, true, true) => Quat::from_xyzw(1.0, 0.0, 0.0, 0.0),
+        (false, true, false) | (true, false, true) => Quat::from_xyzw(0.0, 1.0, 0.0, 0.0),
+        (false, false, true) | (true, true, false) => Quat::from_xyzw(0.0, 0.0, 1.0, 0.0),
+        _ => Quat::IDENTITY,
+    }
+}
+
 /// Parent-first global bind transforms, including rotated armatures and unit conversions.
 fn bind_frames(model: &ModelData) -> Result<Vec<(Mat4, Quat)>, String> {
     let mut frames = vec![(Mat4::IDENTITY, Quat::IDENTITY); model.nodes.len()];
@@ -290,7 +302,8 @@ fn bind_frames(model: &ModelData) -> Result<Vec<(Mat4, Quat)>, String> {
             let node = &model.nodes[i];
             let (matrix, rotation) = node.parent.map_or((Mat4::IDENTITY, Quat::IDENTITY), |p| frames[p]);
             let q = unit_quat(node.rotation);
-            frames[i] = (matrix * Mat4::from_scale_rotation_translation(node.scale, q, node.translation), unit_quat(rotation * q));
+            let frame = rotation * q * scale_axis_frame(node.scale);
+            frames[i] = (matrix * Mat4::from_scale_rotation_translation(node.scale, q, node.translation), unit_quat(frame));
             done[i] = true;
         }
     }
@@ -1266,6 +1279,36 @@ mod tests {
         assert!(q.dot(Quat::from_rotation_y(-0.4)).abs() > 0.99999);
         target.nodes.push(node("LeftArm", Some(0)));
         assert!(target.retarget_humanoid(&source, "reach", "copy", &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn humanoid_retarget_keeps_a_lean_on_the_same_side_under_mirrored_parents() {
+        let nodes = vec![node("armature", None), node("root", Some(0)), node("spine", Some(1))];
+        let lean = Channel {
+            node: 2,
+            property: Property::Rotation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 0.3],
+            values: vec![Quat::IDENTITY.into(), Quat::from_rotation_z(0.5).into()],
+        };
+        let mut source = ModelData {
+            nodes: nodes.clone(),
+            clips: vec![Clip { name: "lean".into(), duration: 0.3, channels: vec![lean], morph_channels: vec![] }],
+            ..Default::default()
+        };
+        let mut target = ModelData { nodes, ..Default::default() };
+        // A rotated intermediate joint makes the order of reflection and rotation matter.
+        target.nodes[1].rotation = Quat::from_rotation_y(0.4);
+        let head = |rig: &ModelData, clip: &Clip| {
+            let neck = Quat::from_vec4(clip.channels[0].sample(0.3)) * (Vec3::Y * 1.1);
+            rig.nodes[0].scale * (rig.nodes[1].rotation * neck)
+        };
+        for (from, to) in [(1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            source.nodes[0].scale.x = from;
+            target.nodes[0].scale.x = to;
+            let clip = target.retarget_humanoid(&source, "lean", "copy", &BTreeMap::new()).unwrap();
+            assert!(head(&target, &clip).abs_diff_eq(head(&source, &source.clips[0]), 1e-5), "{from} -> {to}");
+        }
     }
 
     #[test]
