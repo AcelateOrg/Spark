@@ -18,6 +18,7 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
     let folder = |dir: &Path| tf("dialog.in_folder", &[("path", &format!("/{}", relative(dir)))]);
     let changes = |title: &str| Sheet::new(icon::WARN, title, 480.0).warning();
     match dialog {
+        Dialog::Launch(review) => Sheet::new(icon::RUN, review.title(), 480.).context(project),
         Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0).context(relative(brush.source())),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
         Dialog::Courier { .. } => Sheet::new(icon::CUBE, t("courier.title"), 488.0).context(project),
@@ -87,6 +88,7 @@ impl Workspace {
         let id = egui::Id::new(("workspace-dialog", std::mem::discriminant(&*dialog)));
         let modal = sheet(dialog, &self.project.title, &self.project.root, &scene_name).show(ctx, id, |ui| {
             match dialog {
+                Dialog::Launch(review) => close = review.ui(ui, &self.project.root, actions),
                 Dialog::TerrainBrush(brush) => {
                     let saved = brush.saved();
                     let scene = self.scene.as_mut().map(|doc| (&self.inspector, doc));

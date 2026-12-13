@@ -390,7 +390,7 @@ impl TabViewer for Viewer<'_> {
                     ]);
                 }
             }
-            Tab::Viewport => self.viewport.ui(ui, &mut *self.actions),
+            Tab::Viewport => self.viewport.ui(ui, self.scene.as_mut(), &mut *self.actions),
             Tab::Hierarchy | Tab::Inspector if self.asset.is_some() => {
                 if let Some(path) = self.asset {
                     if matches!(tab, Tab::Inspector) {
@@ -408,7 +408,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Hierarchy | Tab::Inspector
                 if self.current == Some(Tab::Viewport) && !self.viewport.play_active() && !self.game.is_connected() =>
             {
-                self.viewport.frozen_panel(ui, matches!(tab, Tab::Hierarchy), self.actions);
+                self.viewport.frozen_panel(ui, matches!(tab, Tab::Hierarchy), self.scene.as_ref(), self.actions);
             }
             Tab::Hierarchy if self.play_panels => self.viewport.play_hierarchy_ui(ui),
             Tab::Inspector if self.play_panels => self.viewport.play_inspector_ui(ui),

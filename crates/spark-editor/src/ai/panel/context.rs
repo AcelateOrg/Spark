@@ -86,6 +86,18 @@ pub(crate) fn ask_script(ui: &egui::Ui, root: &Path, file: &Path, line: usize) {
     }
 }
 
+/// Only reached from the explicit selection menu. Queue an editable draft,
+/// never a provider request, and keep the excerpt limited to the selected bytes.
+pub(crate) fn ask_fragment(ui: &egui::Ui, root: &Path, file: &Path, line: usize, fragment: &str) {
+    if fragment.is_empty() || fragment.len() > 16 * 1024 {
+        return;
+    }
+    if let Some(anchor) = script_anchor(root, file, line) {
+        let quoted = fragment.split('\n').map(|s| format!("    {s}")).collect::<Vec<_>>().join("\n");
+        queue(ui, root, format!("{}\n\n{quoted}", anchor.draft));
+    }
+}
+
 pub(crate) fn ask_problem(ui: &egui::Ui, root: &Path, file: Option<&str>, line: Option<u32>) {
     // Diagnostic text can contain third-party payloads, absolute paths and raw logs.
     // Send nothing; put only a project-relative source location in the user's draft.
@@ -114,6 +126,11 @@ mod tests {
         let draft = take_request(&ctx, &root).unwrap();
         assert!(draft.contains("src/lever.luau:9"));
         assert!(!draft.contains("spark-lens-A"));
+        assert!(take_request(&ctx, &root).is_none());
+        let text = "local idle = true\n-- Привет";
+        ctx.run_ui(egui::RawInput::default(), |ui| ask_fragment(ui, &root, &script, 9, text)).textures_delta.clear();
+        let draft = take_request(&ctx, &root).unwrap();
+        assert!(draft.contains("src/lever.luau:9") && draft.contains("    local idle = true\n    -- Привет"));
         assert!(take_request(&ctx, &root).is_none());
     }
 }

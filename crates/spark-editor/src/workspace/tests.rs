@@ -163,6 +163,11 @@ fn a_failed_save_stops_close_run_check_and_build() {
     for action in [Action::Run, Action::Check, Action::Build, Action::SaveAllAndCloseProject, Action::SaveAndClose(other.clone())] {
         let what = format!("{action:?}");
         assert!(ws.handle(action, &mut settings, &mut toasts).is_none(), "{what}");
+        if matches!(ws.dialog, Some(Dialog::Launch(_))) {
+            let Some(Dialog::Launch(review)) = ws.dialog.take() else { unreachable!() };
+            assert!(review.save);
+            assert!(ws.handle(Action::ConfirmLaunch(review), &mut settings, &mut toasts).is_none(), "{what}");
+        }
         assert!(!ws.game.is_running() && !ws.game.is_checking() && !ws.game.is_building(), "{what}");
         assert!(ws.docs.get(&other).is_some_and(|d| d.is_dirty()), "{what}");
     }
@@ -1290,18 +1295,46 @@ fn the_play_keys_are_editor_wide_and_scene_undo_yields_to_text() {
 }
 
 #[test]
+fn play_external_and_check_review_the_same_scene_and_script_without_writing_on_cancel() {
+    for default_save in [true, false] {
+        let (root, mut ws, _, mut toasts) = workspace(if default_save { "launch-save" } else { "launch-disk" });
+        let original = on_disk(&root);
+        edit_both(&mut ws, &root);
+        for action in [Action::TogglePlay, Action::Run, Action::Check, Action::ReloadViewport, Action::FirstFrame] {
+            assert!(ws.review_launch(action, default_save).is_none());
+            let Some(Dialog::Launch(review)) = ws.dialog.take() else { panic!("missing launch review") };
+            assert_eq!(review.files, [root.join("main.luau"), root.join("scenes/main.scene")]);
+            assert_eq!(review.save, default_save);
+            assert_eq!(on_disk(&root), original, "review and cancellation must not save");
+            let (_, save) = ws.review_launch(Action::ConfirmLaunch(review), !default_save).unwrap();
+            assert_eq!(save, default_save, "use the choice just shown, not a later preference");
+        }
+        assert!(ws.prepare_play(default_save, &mut toasts));
+        assert_eq!(ws.has_unsaved(), !default_save);
+        let (scene, code) = on_disk(&root);
+        if default_save {
+            assert!(scene.contains("Cube"));
+            assert_eq!(code, "-- two\n");
+        } else {
+            assert_eq!((scene, code), original);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn viewport_play_saves_the_dirty_scene_before_building() {
     let (root, mut ws, settings, mut toasts) = workspace("prepare-play");
     ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
     assert!(ws.scene.as_ref().unwrap().is_dirty());
-    assert!(ws.prepare_play(&settings, &mut toasts));
+    assert!(ws.prepare_play(settings.save_before_run, &mut toasts));
     assert!(!ws.scene.as_ref().unwrap().is_dirty());
     assert!(std::fs::read_to_string(root.join("scenes/main.scene")).unwrap().contains("Cube"));
 
     // A scene that cannot be written stops the play instead of building the old file.
     ws.scene.as_mut().unwrap().create(&NewNode::sphere(), None, engine::Vec3::ZERO).unwrap();
     block(&root.join("scenes/main.scene"));
-    assert!(!ws.prepare_play(&settings, &mut toasts));
+    assert!(!ws.prepare_play(settings.save_before_run, &mut toasts));
     assert!(ws.scene.as_ref().unwrap().is_dirty());
     let _ = std::fs::remove_dir_all(&root);
 }

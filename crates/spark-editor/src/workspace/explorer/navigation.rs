@@ -1,5 +1,5 @@
 //! Keyboard navigation and scroll restoration share the same virtual rows as the pointer.
-use super::{Action, Explorer, Node, Path, PathBuf, Search, egui, is_text_file, project_path, t};
+use super::{Action, Explorer, Node, Path, PathBuf, Search, egui, is_text_file, t};
 use crate::workspace::assets;
 use egui::{Id, Key, Modifiers};
 
@@ -27,7 +27,7 @@ impl<'a> Files<'a> {
         }
     }
 
-    fn index(&self, path: &Path) -> Option<usize> {
+    pub(super) fn index(&self, path: &Path) -> Option<usize> {
         (0..self.len()).find(|&index| self.at(index).0.path == path)
     }
 }
@@ -67,7 +67,10 @@ impl Explorer {
         self.expanded.insert(dir.clone());
         self.folder_anchor = Some(dir.clone());
         self.current_dir = dir;
-        self.selected = (!self.grid_mode && self.current_dir != self.root).then(|| self.current_dir.clone());
+        // reveal already selected the directory in tree mode.
+        if self.grid_mode || self.current_dir == self.root {
+            self.select_only(None);
+        }
         self.scroll_to = self.selected.clone();
         self.focus_files = true;
     }
@@ -78,7 +81,7 @@ impl Explorer {
             if let Some(parent) = from.parent() {
                 self.navigate(parent.to_path_buf());
                 self.scroll_to = Some(from.clone());
-                self.selected = Some(from);
+                self.select_only(Some(&from));
             }
         }
     }
@@ -107,7 +110,7 @@ impl Explorer {
     }
 
     pub(super) fn activate(&mut self, node: &Node, actions: &mut Vec<Action>) {
-        self.selected = Some(node.path.clone());
+        self.select_only(Some(&node.path));
         self.focus_files = true;
         if node.dir {
             if self.grid_mode || !self.filter.is_empty() {
@@ -127,38 +130,44 @@ impl Explorer {
         }
     }
 
+    pub(super) fn files_focused(ui: &egui::Ui, focus: Id) -> bool {
+        ui.is_enabled() && ui.memory(|m| m.has_focus(focus)) && !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx())
+    }
+
     pub(super) fn key_navigation(&mut self, ui: &mut egui::Ui, focus: Id, files: &Files<'_>, cols: usize, actions: &mut Vec<Action>) {
-        if !ui.memory(|m| m.has_focus(focus)) || egui::Popup::is_any_open(ui.ctx()) || !ui.is_enabled() {
+        if !Self::files_focused(ui, focus) {
             return;
         }
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(focus, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
         });
+        let extend = ui.input(|input| input.modifiers.shift);
         let key = ui.input_mut(|input| {
+            if !extend && input.consume_key(Modifiers::COMMAND, Key::A) {
+                return Some(Key::A);
+            }
             if input.consume_key(Modifiers::COMMAND, Key::C) || input.events.contains(&egui::Event::Copy) {
                 return Some(Key::C);
             }
             if input.consume_key(Modifiers::ALT, Key::ArrowUp) {
                 return Some(Key::Backspace);
             }
-            [
-                Key::ArrowUp,
-                Key::ArrowDown,
-                Key::ArrowLeft,
-                Key::ArrowRight,
-                Key::Home,
-                Key::End,
-                Key::Backspace,
-                Key::Enter,
-                Key::F2,
-                Key::Delete,
-                Key::Escape,
-            ]
-            .into_iter()
-            .find(|&k| input.consume_key(Modifiers::NONE, k))
+            let movement = if extend { Modifiers::SHIFT } else { Modifiers::NONE };
+            [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Home, Key::End]
+                .into_iter()
+                .find(|&k| input.consume_key(movement, k))
+                .or_else(|| {
+                    [Key::Backspace, Key::Enter, Key::F2, Key::Delete, Key::Escape]
+                        .into_iter()
+                        .find(|&k| input.consume_key(Modifiers::NONE, k))
+                })
         });
         let Some(key) = key else { return };
         match key {
+            Key::A => {
+                self.select_all(files);
+                return;
+            }
             Key::Backspace if self.filter.trim().is_empty() => {
                 self.up();
                 return;
@@ -179,23 +188,24 @@ impl Explorer {
         let (node, _) = files.at(index);
         let last = files.len() - 1;
         let next = match key {
-            Key::Enter => {
+            Key::Enter if current.is_some() && self.selection.len() == 1 => {
                 self.activate(node, actions);
                 return;
             }
             Key::C if current.is_some() => {
-                ui.ctx().copy_text(project_path(&self.root, &node.path));
+                self.copy_selection(ui.ctx(), files, false);
                 return;
             }
-            Key::F2 if current.is_some() => {
+            Key::F2 if current.is_some() && self.selection.len() == 1 => {
                 actions.push(Action::Rename(node.path.clone()));
                 return;
             }
-            Key::Delete if current.is_some() => {
+            Key::Delete if current.is_some() && self.selection.len() == 1 => {
                 // Use the same confirmation and unsaved-buffer checks as the context menu.
                 actions.push(Action::Delete(node.path.clone()));
                 return;
             }
+            Key::C | Key::Enter | Key::F2 | Key::Delete => return,
             Key::Home => 0,
             Key::End => last,
             _ if current.is_none() => 0,
@@ -217,12 +227,12 @@ impl Explorer {
             Key::ArrowLeft => index.saturating_sub(1),
             _ => return,
         };
+        self.select_index(files, next, if extend { Modifiers::SHIFT } else { Modifiers::NONE });
         let (next, _) = files.at(next);
         let path = &next.path;
         if matches!(files, Files::Tree(_)) {
             self.current_dir = if next.dir { path.clone() } else { path.parent().unwrap_or(&self.root).to_path_buf() };
         }
-        self.selected = Some(path.clone());
         self.scroll_to = Some(path.clone());
     }
 

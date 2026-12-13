@@ -17,6 +17,8 @@ use crate::i18n::t;
 use crate::syntax::Lang;
 use crate::theme::{self, icon};
 
+pub(super) mod selection_menu;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Find,
@@ -330,7 +332,7 @@ pub(in crate::workspace) fn toolbar(
     let input_id = id.with("search");
     let editing = ui.memory(|m| m.has_focus(id));
     let focused = editing || ui.memory(|m| m.has_focus(input_id));
-    let active = ui.is_enabled() && ui.memory(|m| m.top_modal_layer().is_none());
+    let active = ui.is_enabled() && ui.memory(|m| m.top_modal_layer().is_none()) && !egui::Popup::is_any_open(ui.ctx());
     let mut command = doc.navigation.pending.take();
     if active && focused && command.is_none() {
         command = shortcut(ui, doc.lang, editing);

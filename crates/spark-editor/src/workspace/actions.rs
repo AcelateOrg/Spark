@@ -25,6 +25,7 @@ impl Workspace {
             Action::Restart if self.viewport.play_active() => Action::ReloadViewport,
             other => other,
         };
+        let (action, save_before_run) = self.review_launch(action, settings.save_before_run)?;
         // Repeat the context check at dispatch: palette and menu entries are
         // not permission to change the selection later in a different workspace.
         if self.scene.is_some()
@@ -149,7 +150,7 @@ impl Workspace {
             Action::SaveAll => {
                 let script = self.docs.iter().any(|d| d.is_dirty() && matches!(d.lang, crate::syntax::Lang::Luau));
                 if self.save_all(toasts) && script && settings.check_on_save && !self.game.is_running() {
-                    self.check(settings, toasts, false);
+                    self.check(settings, toasts, None);
                 }
             }
             Action::CloseActive => match self.dock.find_active_focused().map(|(_, tab)| tab.clone()) {
@@ -244,14 +245,15 @@ impl Workspace {
             Action::MoveToTrash(path) => self.move_to_trash(&path, toasts),
             Action::Reveal(path) => crate::os::reveal(&path),
             Action::OpenExternal(path) => crate::os::open_path(&path),
-            Action::Run | Action::Restart => self.run_game(settings, toasts),
+            Action::ConfirmLaunch(_) => return None, // consumed by review_launch
+            Action::Run | Action::Restart => self.run_game(settings, toasts, save_before_run),
             Action::TogglePlay | Action::FirstFrame => {
                 let first_frame = matches!(action, Action::FirstFrame);
                 if first_frame && self.transport_state() != super::game::GameState::Stopped {
                     return None;
                 }
                 if !self.viewport.play_active() {
-                    if !self.prepare_play(settings, toasts) {
+                    if !self.prepare_play(save_before_run, toasts) {
                         return None;
                     }
                     // One Play at a time: the in-editor game replaces a devtools run.
@@ -274,7 +276,7 @@ impl Workspace {
                 }
             }
             Action::ReloadViewport => {
-                if !self.prepare_play(settings, toasts) {
+                if !self.prepare_play(save_before_run, toasts) {
                     return None;
                 }
                 // Reloading a played game starts a new run: the profiler shows it from its first frame.
@@ -312,12 +314,12 @@ impl Workspace {
                 }
             }
             Action::Reload => {
-                if settings.save_before_run && !self.save_all(toasts) {
+                if !self.prepare_play(save_before_run, toasts) {
                     return None;
                 }
                 self.game.reload();
             }
-            Action::Check => self.check(settings, toasts, true),
+            Action::Check => self.check(settings, toasts, Some(save_before_run)),
             Action::CheckDocument(path) => {
                 if self.game.is_checking() {
                     toasts.info(t("problems.checking"));
@@ -334,7 +336,7 @@ impl Workspace {
                     toasts.error(error);
                     return None;
                 }
-                self.check(settings, toasts, false);
+                self.check(settings, toasts, None);
             }
             Action::Build => {
                 // A palette command or another action in this frame can bypass
@@ -952,7 +954,7 @@ impl Workspace {
                     self.manifest_saved(parsed, toasts);
                 }
                 if script && settings.check_on_save && !self.game.is_running() {
-                    self.check(settings, toasts, false);
+                    self.check(settings, toasts, None);
                 }
                 true
             }
@@ -971,18 +973,9 @@ impl Workspace {
         found
     }
 
-    /// Saves what the in-editor Play builds from disk: the scene always (its edits would otherwise be missing), the
-    /// code files too when "save before run" is on. `false` keeps the game from starting.
-    pub(super) fn prepare_play(&mut self, settings: &Settings, toasts: &mut Toasts) -> bool {
-        if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) && !self.save_scene(toasts) {
-            return false;
-        }
-        !settings.save_before_run || self.save_all(toasts)
-    }
-
-    fn run_game(&mut self, settings: &Settings, toasts: &mut Toasts) {
+    fn run_game(&mut self, settings: &Settings, toasts: &mut Toasts, save: bool) {
         let Some(spark) = self.spark(settings, toasts) else { return };
-        if settings.save_before_run && !self.save_all(toasts) {
+        if !self.prepare_play(save, toasts) {
             return;
         }
         self.failed_nodes.clear();
@@ -1006,14 +999,15 @@ impl Workspace {
         }
     }
 
-    /// `spark check`. `loud`: show the console / errors even when started automatically.
-    fn check(&mut self, settings: &Settings, toasts: &mut Toasts, loud: bool) {
+    /// Only an explicit check has a reviewed save policy. A background check
+    /// after a single-file save must never write other tabs.
+    fn check(&mut self, settings: &Settings, toasts: &mut Toasts, manual_save: Option<bool>) {
         if self.game.is_checking() {
             return;
         }
         let Some(spark) = self.spark(settings, toasts) else { return };
-        if loud {
-            if !self.save_all(toasts) {
+        if let Some(save) = manual_save {
+            if !self.prepare_play(save, toasts) {
                 return;
             }
             self.show_tab(Tab::Problems);

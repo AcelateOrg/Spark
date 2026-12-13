@@ -55,6 +55,9 @@ before raising `spark = "..."` in `game.toml`.
 - A resident 3D record can now serve several passes, including shadows. Reordering draws can change
   their index list without re-uploading object uniforms. `spark bench` and `spark report` separate the
   final frame's buffer uploads from the wgpu allocator's end-of-run snapshot, when supported.
+- The editor separates Project selection from opening. Review unsaved files before launching,
+  inspect a Game view without moving the authored camera, and ask about a selected script fragment
+  without sending it automatically.
 - Wheels and aerodynamic loads use the chassis's physical centre of mass. Detached cloth retains
   its final pose, and the engine reuses retired mesh slots only after the last reference is gone.
 - Physics tracks occupied body slots in order. Removing a subtree compacts prefab membership in

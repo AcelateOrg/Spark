@@ -1,16 +1,12 @@
-//! Scene viewport: the game drawn inside the editor on egui's own GPU device (no second window,
-//! no pixel copies), an editor fly camera (hold RMB + WASD, like Unity / Roblox Studio) and Play
-//! mode: the game runs in-process and gets the panel's keyboard and mouse.
-//!
-//! Edit mode builds the game (`start` + one frame) and freezes it; the fly camera replaces the
-//! game camera while drawing. Every build runs on a worker thread: a heavy game (big assets, a slow `start`) never
-//! freezes the editor, the old picture stays until the new game is ready. Play builds a fresh game and runs it every editor frame; Stop
-//! throws the played state away (like Unity). Saved files rebuild the frozen preview; while
-//! playing, the game's own hot reload picks them up.
+//! Game viewport on egui's GPU device. Simply opening Game renders the current
+//! document camera, never a script. An explicit snapshot runs start + one frame
+//! on a worker; subsequent file changes mark it stale rather than running code.
+//! Play always owns a fresh session. Temporary inspection is opt-in and never
+//! writes its camera back to the authored scene or the simulation.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Pos2, Rect, RichText};
 use eframe::egui_wgpu::{self, wgpu};
@@ -20,27 +16,26 @@ use spark_devtools::{ObjectInfo, Stats};
 use spark_project::manifest::Manifest;
 
 use crate::i18n::{t, tf};
-use crate::process::{JobKind, Level, LogLine, editor_line};
+use crate::process::{JobKind, Level, LogLine, editor_line, find_location};
+use crate::scene::document::SceneDocument;
 use crate::theme::{self, icon};
 
-use super::{Action, game};
+use super::{Action, Tab, game};
 
 mod watch;
 
 /// The view the engine draws into (same as a window surface: sRGB).
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EDIT_DT: f32 = 1.0 / 60.0;
-/// Saved files are applied to the frozen preview after this pause (editors save in bursts).
-const RELOAD_DELAY: Duration = Duration::from_millis(250);
 /// `Instant` pairs measured once per profiled game, so the report states the profiler's own cost instead of guessing.
 const PROFILE_CALIBRATION: u32 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Frozen preview, fly camera.
+    /// Live document camera or an explicit script snapshot. No automatic ticks.
     Edit,
     Play,
-    /// Play state kept, fly camera.
+    /// Play state kept; inspection stays opt-in.
     Pause,
 }
 
@@ -124,19 +119,18 @@ struct FlyCam {
     pitch: f32,
     /// Meters per second.
     speed: f32,
-    ready: bool,
 }
 
 impl Default for FlyCam {
     fn default() -> Self {
-        Self { pos: Vec3::new(0.0, 3.0, 8.0), yaw: 0.0, pitch: -0.35, speed: 6.0, ready: false }
+        Self { pos: Vec3::new(0.0, 3.0, 8.0), yaw: 0.0, pitch: -0.35, speed: 6.0 }
     }
 }
 
 impl FlyCam {
     fn from_camera(c: &Camera, speed: f32) -> Self {
         let f = c.forward();
-        Self { pos: c.position, yaw: (-f.x).atan2(-f.z), pitch: f.y.clamp(-1.0, 1.0).asin(), speed, ready: true }
+        Self { pos: c.position, yaw: (-f.x).atan2(-f.z), pitch: f.y.clamp(-1.0, 1.0).asin(), speed }
     }
 
     fn rotation(&self) -> Quat {
@@ -361,7 +355,9 @@ pub struct Viewport {
     focused: bool,
     focus_next: bool,
     mute: bool,
-    stale_since: Option<Instant>,
+    inspecting: bool,
+    captured: Option<SystemTime>,
+    stale: bool,
     last_frame: Instant,
     last_error: Option<String>,
     gpu_error: Option<String>,
@@ -369,8 +365,6 @@ pub struct Viewport {
     profiling: bool,
     pub(super) profile_gpu: bool,
     pub(super) render_history: super::profiler::RenderHistory,
-    /// Invalid project or panic: no automatic rebuild until Play / Stop / a saved file.
-    retry_blocked: bool,
     events: Vec<ViewportEvent>,
     fps: f32,
     fps_frames: u32,
@@ -398,14 +392,15 @@ impl Viewport {
             focused: false,
             focus_next: false,
             mute: false,
-            stale_since: None,
+            inspecting: false,
+            captured: None,
+            stale: false,
             last_frame: Instant::now(),
             last_error: None,
             gpu_error: None,
             profiling: false,
             profile_gpu: false,
             render_history: Default::default(),
-            retry_blocked: false,
             events: Vec::new(),
             fps: 0.0,
             fps_frames: 0,
@@ -440,30 +435,52 @@ impl Viewport {
         !self.is_edit() || self.is_starting_play()
     }
 
-    /// Frozen Game is a snapshot of the script, not the current edit scene.
-    /// Its objects have no document ids and are always read-only.
-    pub(super) fn frozen_panel(&mut self, ui: &mut egui::Ui, hierarchy: bool, actions: &mut Vec<Action>) {
-        if let Some(session) = self.session.as_ref().filter(|_| self.pending.is_none()) {
-            if hierarchy {
-                self.play_tree.ui(ui, &session.world);
+    /// A preview has no editable selection of its own. Never point a runtime id
+    /// at an unrelated document node, particularly after returning from Play.
+    pub(super) fn frozen_panel(&mut self, ui: &mut egui::Ui, hierarchy: bool, document: Option<&SceneDocument>, actions: &mut Vec<Action>) {
+        if self.pending.is_some() {
+            ui.weak(t("viewport.building"));
+            return;
+        }
+        if let Some(error) = &self.last_error {
+            ui.strong(t("viewport.failed"));
+            Self::source_link(ui, error, actions);
+            if ui.button(t("viewport.retry")).clicked() {
+                actions.push(Action::ReloadViewport);
+            }
+            return;
+        }
+        let world = self.session.as_ref().map(|s| &s.world).or_else(|| document.map(|doc| &doc.world));
+        if let Some(world) = world {
+            if hierarchy && !world.scene.is_empty() {
+                self.play_tree.ui(ui, world);
                 return;
             }
-            self.play_tree.refresh(&session.world);
-            if let Some(object) = self.play_tree.selected_object(&session.world) {
+            self.play_tree.refresh(world);
+            if let Some(object) = self.play_tree.selected_object(world) {
                 game::runtime_object(ui, &object);
                 return;
             }
-        } else if hierarchy {
-            ui.weak(if self.pending.is_some() { t("viewport.building") } else { t("shell.empty") });
-            return;
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.strong(t("shell.frozen"));
-            if let Some(target) = &self.target {
-                ui.label(format!("{} × {}", target.size.0, target.size.1));
+            if self.session.is_none() {
+                if document.is_some() {
+                    ui.strong(t("viewport.document"));
+                    ui.label(t("viewport.document_help"));
+                    if ui.button(t("tab.scene_view")).clicked() {
+                        actions.push(Action::ShowTab(Tab::SceneView));
+                    }
+                } else {
+                    ui.label(t("viewport.no_document"));
+                }
+                Self::capture_button(ui, actions);
+            } else {
+                ui.strong(t("shell.frozen"));
+                if let Some(target) = &self.target {
+                    ui.label(format!("{} × {}", target.size.0, target.size.1));
+                }
+                ui.label(t("shell.frozen_help"));
             }
-            ui.add_space(6.0);
-            ui.label(t("shell.frozen_help"));
             ui.separator();
             if theme::command_button(ui, icon::CODE, t("shell.entry"), false, t("shell.entry")).clicked() {
                 actions.push(Action::OpenFile(self.entry.clone()));
@@ -605,11 +622,11 @@ impl Viewport {
             .collect()
     }
 
-    /// Files changed on disk: rebuild the frozen preview soon.
+    /// Watching files is not consent to run the entry script again.
     pub fn files_changed(&mut self, changes: &HashSet<PathBuf>) {
         // Files that change what the game shows (not error.log, not editor files): one list with the engine.
         if changes.iter().any(|p| engine::vfs::is_game_file(p)) {
-            self.stale_since = Some(Instant::now());
+            self.stale = true;
         }
     }
 
@@ -626,11 +643,12 @@ impl Viewport {
 
     pub fn stop(&mut self) {
         self.maximized = false;
-        self.build(Mode::Edit);
-        self.mode = Mode::Edit;
+        self.discard_session();
+        self.stale = false;
+        self.reset_timing();
     }
 
-    /// Rebuilds from the files on disk: the frozen preview in Edit mode, a fresh Play otherwise.
+    /// Explicit action only: a snapshot in Edit, a fresh session in Play.
     pub fn reload(&mut self) {
         self.build(if self.play_active() { Mode::Play } else { Mode::Edit });
     }
@@ -639,6 +657,7 @@ impl Viewport {
         if self.is_starting_play() {
             return;
         }
+        self.inspecting = false;
         match self.mode {
             Mode::Play => {
                 self.mode = Mode::Pause;
@@ -680,10 +699,10 @@ impl Viewport {
         let play = mode != Mode::Edit;
         // Disconnect the superseded worker even if spawning its replacement fails.
         self.pending = None;
-        self.retry_blocked = false;
-        self.stale_since = None;
+        self.inspecting = false;
+        self.stale = false;
         crate::logcap::capture(true);
-        let (entry, mute, size) = (self.entry.clone(), self.mute, self.target.as_ref().map(|t| t.size));
+        let (entry, mute, size) = (self.entry.clone(), !play || self.mute, self.target.as_ref().map(|t| t.size));
         let (tx, rx) = std::sync::mpsc::channel();
         // The frozen preview never runs frames, so only a played game pays for timing.
         let profile = play && self.profiling;
@@ -714,10 +733,15 @@ impl Viewport {
         self.pending = None;
         match result {
             Ok(Built(session)) => {
-                self.play_tree = PlayTree::default();
-                if !self.cam.ready {
-                    self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
+                if let Some(error) = session.game.error().map(str::to_owned) {
+                    self.discard_session();
+                    self.set_project_error(Some(error));
+                    let _ = run_guarded(move || drop(session));
+                    return true;
                 }
+                self.play_tree = PlayTree::default();
+                self.captured = (!play).then(SystemTime::now);
+                self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
                 if let Some(old) = self.session.replace(session) {
                     let _ = run_guarded(move || drop(old));
                 }
@@ -752,8 +776,8 @@ impl Viewport {
                 }
             }
             Err(BuildError::Manifest(message)) => {
-                // A failed restart must not resume the old game. Keep changes saved during this build eligible for a retry.
-                self.stop_failed_session();
+                // A failed restart must not resume the old game.
+                self.discard_session();
                 self.set_project_error(Some(format!("SPK-1104: {message}")));
                 return true;
             }
@@ -799,20 +823,24 @@ impl Viewport {
         }
     }
 
-    fn stop_failed_session(&mut self) {
+    fn discard_session(&mut self) {
+        self.pending = None;
+        self.shot_watch = None;
+        self.inspecting = false;
+        self.captured = None;
+        self.play_tree = PlayTree::default();
         if let Some(s) = self.session.take() {
             // The state may be half-updated: dropping it can panic again, which must not escape either.
             let _ = run_guarded(move || drop(s));
         }
-        self.retry_blocked = true;
         self.focus_next = false;
         self.mode = Mode::Edit;
     }
 
     /// The game (or the renderer) panicked: drop the game, show why, keep the editor alive.
     fn on_panic(&mut self, stage: &str, message: String) {
-        self.stop_failed_session();
-        self.stale_since = None;
+        self.discard_session();
+        self.stale = false;
         let text = tf("viewport.panicked", &[("stage", &stage), ("message", &message)]);
         self.last_error = Some(text.clone());
         self.events.push(ViewportEvent::Panicked(text));
@@ -820,6 +848,9 @@ impl Viewport {
 
     fn report_error(&mut self) {
         let error = self.session.as_ref().and_then(|s| s.game.error()).map(str::to_string);
+        if error.is_some() {
+            self.discard_session();
+        }
         self.set_project_error(error);
     }
 
@@ -874,27 +905,33 @@ impl Viewport {
         true
     }
 
-    fn render(&mut self) {
-        let (Some(r), Some(target), Some(s)) = (&mut self.renderer, &self.target, &mut self.session) else { return };
-        // Paused and edit mode don't advance simulation when the output preset
-        // changes, but their next draw must already use the selected dimensions.
-        s.world.canvas.set_output_size(target.size.0, target.size.1);
-        let game_camera = s.world.scene.camera;
-        if self.mode != Mode::Play {
-            let cam = &mut s.world.scene.camera;
-            cam.position = self.cam.pos;
-            cam.rotation = self.cam.rotation();
+    /// Keep a temporary inspection pose out of both the authored scene and the
+    /// paused simulation. Restore it even when the renderer panics.
+    fn draw_with_camera<T>(world: &mut World, camera: Option<FlyCam>, draw: impl FnOnce(&World) -> T) -> Result<T, String> {
+        let saved = world.scene.camera;
+        if let Some(camera) = camera {
+            world.scene.camera.position = camera.pos;
+            world.scene.camera.rotation = camera.rotation();
         }
+        let result = run_guarded(|| draw(world));
+        world.scene.camera = saved;
+        result
+    }
+
+    fn render(&mut self, document: Option<&mut SceneDocument>) {
+        let world = self.session.as_mut().map(|s| &mut s.world).or_else(|| document.map(|doc| &mut doc.world));
+        let (Some(r), Some(target), Some(world)) = (&mut self.renderer, &self.target, world) else { return };
+        world.canvas.set_output_size(target.size.0, target.size.1);
+        let camera = (self.inspecting && self.mode != Mode::Play).then_some(self.cam);
         let start = (self.profiling && self.mode == Mode::Play).then(Instant::now);
         let timer = if start.is_some() { self.render_history.gpu_timer(self.profile_gpu, r.pass_timings_supported()) } else { None };
-        let result = run_guarded(|| r.render_profiled_to_view(&s.world, &target.view, VIEW_FORMAT, timer));
+        let result = Self::draw_with_camera(world, camera, |world| r.render_profiled_to_view(world, &target.view, VIEW_FORMAT, timer));
         if let (Some(start), Ok(Ok((stats, gpu)))) = (start, &result) {
             self.render_history.record(start.elapsed(), *stats);
             self.render_history.record_gpu(*gpu);
         } else {
             self.render_history.interrupt();
         }
-        s.world.scene.camera = game_camera;
         match result {
             Ok(Ok(_)) => self.gpu_error = None,
             Ok(Err(e)) => {
@@ -931,18 +968,24 @@ impl Viewport {
     fn renderer_unavailable(&mut self, ctx: &egui::Context) {
         // No frame can consume a Play result without a renderer. Don't leave the transport stuck
         // in Starting (or a screenshot waiting forever for a frame that cannot be shown).
-        self.pending = None;
         self.release_focus(ctx);
-        self.mode = Mode::Edit;
+        self.discard_session();
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut document: Option<&mut SceneDocument>, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
-        self.toolbar(ui, actions);
+        let camera = self.session.as_ref().map(|s| s.world.scene.camera).or_else(|| document.as_ref().map(|doc| doc.world.scene.camera));
+        self.toolbar(ui, camera, actions);
         let area = ui.available_rect_before_wrap();
         let (rect, size) = self.output.fit(area, ctx.pixels_per_point());
         ui.painter().rect_filled(area, 0.0, theme::BG);
-        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        let navigable = self.mode == Mode::Play || self.inspecting;
+        let response = ui.allocate_rect(rect, if navigable { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
+        if self.pending.is_none() && self.session.is_none() && (self.last_error.is_some() || document.is_none()) {
+            self.release_focus(&ctx);
+            self.preview_message(ui, rect, actions);
+            return;
+        }
         if self.gpu.is_none() {
             self.renderer_unavailable(&ctx);
             ui.put(rect, egui::Label::new(RichText::new(t("viewport.no_gpu")).color(theme::TEXT_DIM)));
@@ -961,18 +1004,7 @@ impl Viewport {
             }
             return;
         }
-        // Do not retry a failed build every frame: Play, Stop or a saved file retries.
-        if self.session.is_none() && !self.retry_blocked && self.pending.is_none() {
-            self.build(Mode::Edit);
-        }
-        // A saved file never replaces a running Play build (Play would silently turn into Edit).
-        if !self.play_active() && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY) {
-            self.build(Mode::Edit);
-        }
         self.poll_build();
-        if self.stale_since.is_some() {
-            ctx.request_repaint_after(RELOAD_DELAY);
-        }
         if self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
@@ -984,8 +1016,15 @@ impl Viewport {
             return;
         }
 
-        // Focus: a click in the panel gives the game (or the fly camera) the keyboard.
-        if self.focus_next || response.is_pointer_button_down_on() {
+        if self.session.is_none() && (self.last_error.is_some() || document.is_none()) {
+            self.release_focus(&ctx);
+            self.preview_message(ui, rect, actions);
+            return;
+        }
+
+        // A locked document camera must not claim shortcuts, arrows or the wheel.
+        let navigable = self.mode == Mode::Play || self.inspecting;
+        if navigable && (self.focus_next || response.is_pointer_button_down_on()) {
             self.focus_next = false;
             response.request_focus();
         }
@@ -993,7 +1032,7 @@ impl Viewport {
             response.surrender_focus();
             self.release_focus(&ctx);
         }
-        let focused = response.has_focus();
+        let focused = navigable && response.has_focus();
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -1030,19 +1069,70 @@ impl Viewport {
             self.count_fps(now);
             ctx.request_repaint();
         } else {
-            if matches!(self.grab, Grab::Game { .. }) {
+            if matches!(self.grab, Grab::Game { .. }) || !self.inspecting && self.grab != Grab::None {
                 self.set_cursor(&ctx, Grab::None);
             }
-            self.fly(ui, &response, rect, dt, pointer_moved);
+            if self.inspecting {
+                self.fly(ui, &response, rect, dt, pointer_moved);
+            }
         }
 
         // egui sets the cursor icon (and visibility) every frame: keep it hidden while grabbed.
         if self.grab != Grab::None {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
-        self.render();
+        if self.last_error.is_some() && self.pending.is_none() {
+            self.preview_message(ui, rect, actions);
+            return;
+        }
+        self.render(document.as_deref_mut());
         self.paint_frame(ui, rect);
-        self.overlay(ui, rect);
+        self.overlay(ui, rect, document.as_deref().map(SceneDocument::path));
+    }
+
+    fn capture_button(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if ui.button(t("viewport.capture")).on_hover_text(t("viewport.capture_hint")).clicked() {
+            actions.push(Action::ReloadViewport);
+        }
+    }
+
+    fn source_link(ui: &mut egui::Ui, error: &str, actions: &mut Vec<Action>) {
+        if let Some(location) = find_location(error)
+            && ui.link(format!("{}:{}", location.file, location.line)).clicked()
+        {
+            actions.push(Action::OpenAt(PathBuf::from(location.file), location.line));
+        }
+    }
+
+    fn preview_message(&self, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let rect = rect.shrink(8.);
+        if !rect.is_positive() {
+            return;
+        }
+        let mut content = ui.new_child(egui::UiBuilder::new().id_salt("game-status").max_rect(rect));
+        content.set_clip_rect(content.clip_rect().intersect(rect));
+        egui::ScrollArea::vertical().show(&mut content, |ui| {
+            if self.pending.is_some() {
+                ui.spinner();
+                ui.label(t("viewport.building"));
+            } else if let Some(error) = &self.last_error {
+                ui.heading(RichText::new(t("viewport.failed")).color(theme::ERROR));
+                Self::source_link(ui, error, actions);
+                ui.add(egui::Label::new(error).selectable(true).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t("viewport.copy_error")).clicked() {
+                        ui.ctx().copy_text(error.clone());
+                    }
+                    if ui.button(t("viewport.retry")).on_hover_text(t("viewport.capture_hint")).clicked() {
+                        actions.push(Action::ReloadViewport);
+                    }
+                });
+            } else {
+                ui.heading(t("viewport.no_document"));
+                ui.label(t("viewport.capture_hint"));
+                Self::capture_button(ui, actions);
+            }
+        });
     }
 
     fn paint_frame(&self, ui: &egui::Ui, rect: Rect) {
@@ -1069,22 +1159,50 @@ impl Viewport {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, camera: Option<Camera>, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.0).clicked() {
-                actions.push(Action::ReloadViewport);
+            if self.play_active() {
+                if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.).clicked() {
+                    actions.push(Action::ReloadViewport);
+                }
+            } else if self.pending.is_none() {
+                if ui.available_width() >= 500. {
+                    Self::capture_button(ui, actions);
+                } else {
+                    let capture = format!("{} · {}", t("viewport.capture"), t("viewport.capture_hint"));
+                    if theme::icon_button_sized(ui, icon::RELOAD, false, &capture, 22.).clicked() {
+                        actions.push(Action::ReloadViewport);
+                    }
+                }
+                if self.session.is_some() && theme::icon_button_sized(ui, icon::SCENE, false, t("viewport.return_document"), 22.).clicked()
+                {
+                    self.discard_session();
+                }
             }
-            if self.mode == Mode::Edit
-                && theme::icon_button_sized(ui, icon::CAMERA_RESET, false, t("viewport.camera_reset"), 22.0).clicked()
-                && let Some(s) = &self.session
+            if self.mode != Mode::Play
+                && self.pending.is_none()
+                && self.last_error.is_none()
+                && let Some(camera) = camera
             {
-                self.cam = FlyCam::from_camera(&s.world.scene.camera, self.cam.speed);
+                let label = if self.inspecting { t("viewport.camera_reset") } else { t("viewport.inspect") };
+                let response = if ui.available_width() > 320. {
+                    ui.selectable_label(self.inspecting, label).on_hover_text(t("viewport.inspect_hint"))
+                } else {
+                    theme::icon_button_sized(ui, icon::CAMERA_RESET, self.inspecting, label, 22.)
+                };
+                if response.clicked() {
+                    self.inspecting = !self.inspecting;
+                    self.cam = FlyCam::from_camera(&camera, self.cam.speed);
+                    self.release_focus(ui.ctx());
+                }
             }
             let sound = if self.mute { icon::MUTE } else { icon::VOLUME };
             if theme::icon_button_sized(ui, sound, self.mute, t("viewport.sound_hint"), 22.0).clicked() {
                 self.mute = !self.mute;
-                self.reload();
+                if self.play_active() {
+                    actions.push(Action::ReloadViewport);
+                }
             }
             let scale = if self.maximized { t("shell.restore") } else { t("shell.expand") };
             if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &format!("{scale} (F11)"), 22.0).clicked() {
@@ -1147,7 +1265,31 @@ impl Viewport {
         });
     }
 
-    fn overlay(&self, ui: &mut egui::Ui, rect: Rect) {
+    fn preview_label(&self, document: Option<&Path>) -> String {
+        let mut text = if let Some(at) = self.captured {
+            let time = at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+            let stamp = format!("{:02}:{:02}:{:02} UTC", time / 3600 % 24, time / 60 % 60, time % 60);
+            let name = self.entry.file_name().unwrap_or_default().to_string_lossy();
+            let mut label = tf("viewport.snapshot", &[("entry", &name), ("time", &stamp)]);
+            if self.stale {
+                label.push_str(" · ");
+                label.push_str(t("viewport.stale"));
+            }
+            label
+        } else if self.is_paused() {
+            t("viewport.mode_pause").to_owned()
+        } else {
+            let name = document.and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+            format!("{} · {name}", t("viewport.document"))
+        };
+        if self.inspecting {
+            text.push_str(" · ");
+            text.push_str(t("viewport.temporary"));
+        }
+        text
+    }
+
+    fn overlay(&self, ui: &mut egui::Ui, rect: Rect, document: Option<&Path>) {
         let painter = ui.painter_at(rect);
         // The frame distinguishes Play from ordinary scene selection.
         match self.mode {
@@ -1176,32 +1318,23 @@ impl Viewport {
             );
             painter.galley(banner.min + egui::vec2(8.0, 4.0), galley, theme::ERROR);
         }
-        match self.mode {
-            Mode::Edit => {
-                let text = t("editor_ui.viewport_press_play");
-                let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(12.0), theme::TEXT_DIM);
-                let pos = egui::pos2(rect.center().x, rect.bottom() - 22.0);
-                let bg = Rect::from_center_size(pos, galley.size() + egui::vec2(18.0, 10.0));
-                painter.rect(
-                    bg,
-                    6.0,
-                    egui::Color32::from_rgba_unmultiplied(0x14, 0x16, 0x1b, 0xcc),
-                    egui::Stroke::new(1.0, theme::BORDER),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(bg.center() - galley.size() * 0.5, galley, theme::TEXT_DIM);
-            }
-            Mode::Pause => {
-                if matches!(self.grab, Grab::Look { .. }) {
-                    let text = tf("viewport.speed", &[("speed", &format!("{:.1}", self.cam.speed))]);
-                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), egui::Color32::WHITE);
-                    let pos = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
-                    let bg = Rect::from_min_size(pos - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0));
-                    painter.rect_filled(bg, 4.0, egui::Color32::from_black_alpha(150));
-                    painter.galley(pos, galley, egui::Color32::WHITE);
-                }
-            }
-            Mode::Play => {}
+        if self.mode == Mode::Play || self.gpu_error.is_some() || self.last_error.is_some() {
+            return;
+        }
+        if self.is_edit() || self.inspecting {
+            let text = self.preview_label(document);
+            let galley = painter.layout(text, egui::FontId::proportional(12.), theme::TEXT, (rect.width() - 34.).max(60.));
+            let bg = Rect::from_min_size(rect.left_top() + egui::vec2(8., 8.), galley.size() + egui::vec2(14., 8.));
+            painter.rect_filled(bg, 4., egui::Color32::from_black_alpha(205));
+            painter.galley(bg.min + egui::vec2(7., 4.), galley, theme::TEXT);
+        }
+        if matches!(self.grab, Grab::Look { .. }) {
+            let text = tf("viewport.speed", &[("speed", &format!("{:.1}", self.cam.speed))]);
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), egui::Color32::WHITE);
+            let pos = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
+            let bg = Rect::from_min_size(pos - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0));
+            painter.rect_filled(bg, 4.0, egui::Color32::from_black_alpha(150));
+            painter.galley(pos, galley, egui::Color32::WHITE);
         }
     }
 
@@ -1543,6 +1676,77 @@ mod tests {
     }
 
     #[test]
+    fn opening_game_and_watching_files_do_not_start_or_refresh_a_script_snapshot() {
+        let entry = slow_game("explicit-snapshot", 0.);
+        let mut v = Viewport::new(&entry);
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        for _ in 0..2 {
+            v.files_changed(&HashSet::from([entry.clone()]));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.ui(ui, None, &mut actions));
+            out.textures_delta.clear();
+            assert!(v.session.is_none() && v.pending.is_none() && actions.is_empty());
+        }
+        v.reload();
+        finish(&mut v);
+        let session = v.session.as_ref().unwrap();
+        assert_eq!(session.world.time.frame, 1);
+        assert_eq!(session.world.scene.len(), 1);
+        assert!(v.captured.is_some() && !v.inspecting);
+        v.files_changed(&HashSet::from([entry.clone()]));
+        let label = v.preview_label(None);
+        assert!(label.contains("main.luau") && label.contains("UTC") && label.contains(t("viewport.stale")));
+        assert!(v.pending.is_none());
+
+        // A syntax error must replace the old snapshot, not paint a Play hint over it.
+        let original = std::fs::read(&entry).unwrap();
+        std::fs::write(&entry, format!("{}local speed = )", "\n".repeat(12))).unwrap();
+        v.reload();
+        finish(&mut v);
+        assert!(v.session.is_none() && v.captured.is_none() && !v.play_active());
+        let error = v.last_error.as_deref().expect("broken Luau");
+        assert_eq!(find_location(error).map(|loc| loc.line), Some(13), "{error}");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.ui(ui, None, &mut actions));
+        out.textures_delta.clear();
+        let rendered =
+            |needle: &str| out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(txt) if txt.galley.text().contains(needle)));
+        assert!(rendered(t("viewport.failed")) && rendered("main.luau:13") && rendered(t("viewport.retry")));
+        assert!(!rendered(t("editor_ui.viewport_press_play")));
+        std::fs::write(&entry, original).unwrap();
+        v.files_changed(&HashSet::from([entry.clone()]));
+        assert!(v.last_error.is_some() && v.pending.is_none(), "a saved file is not a successful retry");
+        v.reload();
+        finish(&mut v);
+        assert!(v.last_error.is_none() && v.captured.is_some() && v.session.is_some());
+        v.stop();
+        assert!(v.session.is_none() && v.pending.is_none());
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
+    }
+
+    #[test]
+    fn inspecting_a_document_restores_the_authored_camera_even_on_render_failure() {
+        let root = crate::preview::fixtures::temp_dir("inspect-game-camera");
+        let file = root.join("camera.scene");
+        let mut doc = SceneDocument::new_scene(&root, &file);
+        doc.create(&crate::scene::document::NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.save().unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let authored = doc.world.scene.camera;
+        let mut fly = FlyCam::from_camera(&authored, 6.);
+        fly.pos += Vec3::X * 5.;
+        fly.yaw += 0.6;
+        let seen = Viewport::draw_with_camera(&mut doc.world, Some(fly), |w| w.scene.camera.position).unwrap();
+        assert_eq!(seen, fly.pos);
+        let failed = Viewport::draw_with_camera(&mut doc.world, Some(fly), |_| panic!("render failed"));
+        assert!(failed.is_err());
+        let returned = Viewport::draw_with_camera(&mut doc.world, None, |w| w.scene.camera).unwrap();
+        assert_eq!(returned.position, authored.position);
+        assert_eq!(returned.rotation, authored.rotation);
+        assert!(!doc.is_dirty());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
     fn invalid_manifest_stops_play_without_a_panic_and_a_fix_restores_preview() {
         let entry = slow_game("manifest", 0.0);
         let manifest = entry.with_file_name("game.toml");
@@ -1555,12 +1759,12 @@ mod tests {
         std::fs::write(&manifest, "asset_memory_limit_kib = 0").unwrap();
         v.reload();
         finish(&mut v);
-        assert!(v.session.is_none() && v.is_edit() && !v.play_active() && v.retry_blocked);
+        assert!(v.session.is_none() && v.is_edit() && !v.play_active() && v.last_error.is_some());
         assert!(matches!(v.take_events().as_slice(), [ViewportEvent::Error(Some(e))] if e.contains("SPK-1104") && e.contains("game.toml")));
 
         std::fs::write(&manifest, "asset_memory_limit_kib = 4").unwrap();
         v.files_changed(&HashSet::from([manifest]));
-        assert!(v.stale_since.is_some());
+        assert!(v.stale);
         v.reload();
         finish(&mut v);
         assert_eq!(v.session.as_ref().unwrap().world.assets.asset_memory_limit, Some(4096));
@@ -1606,8 +1810,7 @@ mod tests {
         assert_eq!(v.mode, Mode::Play);
         v.stop();
         assert!(v.is_edit() && !v.play_active());
-        finish(&mut v);
-        assert!(v.is_edit());
+        assert!(v.pending.is_none() && v.session.is_none(), "Stop must not rebuild the entry script");
         let _ = std::fs::remove_dir_all(entry.parent().unwrap());
     }
 
@@ -1635,7 +1838,7 @@ mod tests {
         v.stop();
         assert!(!v.play_active());
         assert!(tx.send(Err(BuildError::Panic("late".into()))).is_err());
-        finish(&mut v);
+        assert!(v.pending.is_none() && v.session.is_none());
         assert!(v.is_edit() && !v.play_active());
         let _ = std::fs::remove_dir_all(entry.parent().unwrap());
     }
@@ -1646,7 +1849,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         v.pending = Some(Pending { rx, mode: Mode::Play });
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.ui(ui, &mut Vec::new()));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.ui(ui, None, &mut Vec::new()));
         out.textures_delta.clear();
         assert!(!v.play_active());
         assert!(tx.send(Err(BuildError::Panic("late".into()))).is_err());
@@ -1806,10 +2009,10 @@ mod tests {
                 child
             };
             let mut toolbar = child("toolbar", Rect::from_min_size(Pos2::ZERO, egui::vec2(620.0, 26.0)));
-            v.toolbar(&mut toolbar, &mut Vec::new());
+            v.toolbar(&mut toolbar, None, &mut Vec::new());
             v.play_hierarchy_ui(&mut child("tree", tree_rect));
             v.play_inspector_ui(&mut child("details", details_rect));
-            v.overlay(ui, game_rect);
+            v.overlay(ui, game_rect, None);
         });
         out.textures_delta.clear();
         for (needle, bounds) in [(t("viewport.click_to_play"), screen), ("Runner", tree_rect), (t("stats.objects"), details_rect)] {

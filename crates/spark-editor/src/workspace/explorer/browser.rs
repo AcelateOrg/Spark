@@ -4,10 +4,11 @@ use super::thumbnails::Preview;
 
 use super::{
     Action, Align2, Color32, Explorer, FOLDER_COLOR, FontId, INDENT, Node, ROW, RichText, Search, Sense, create_menu, dir_menu, egui,
-    file_caption, file_icon, file_menu, grid_items, icon, project_path, t, tf, theme, tree_rows, vec2,
+    file_caption, file_icon, grid_items, icon, project_path, t, tf, theme, tree_rows, vec2,
 };
 
-use crate::settings::CardSize;
+use super::selection::Grid;
+use crate::settings::{CardSize, FolderView};
 
 impl CardSize {
     fn dimensions(self, height: f32) -> (f32, f32) {
@@ -15,6 +16,14 @@ impl CardSize {
             Self::Compact => (174., 48.),
             Self::Regular => (158., 94.),
             Self::Large => (214., 148.),
+        };
+        // Keep the last complete row from before the preview strip when
+        // there is room to trim only thumbnail padding. Never clip captions.
+        let preferred = if self == Self::Regular && height >= 164. {
+            let rows = ((height + 4.) / 84.).floor();
+            ((height + 4.) / rows).floor().min(preferred + 4.) - 4.
+        } else {
+            preferred
         };
         (width, (height - 4.).clamp(28., preferred))
     }
@@ -43,7 +52,7 @@ impl Explorer {
                     searching = !self.filter.is_empty();
                 }
                 Some(egui::Key::ArrowDown) => {
-                    self.selected = Some(first.path.clone());
+                    self.select_only(Some(&first.path));
                     self.scroll_to = self.selected.clone();
                 }
                 _ => {}
@@ -143,6 +152,9 @@ impl Explorer {
                     egui::TextEdit::store_state(ui.ctx(), response.id, state);
                 }
             }
+            if response.changed() {
+                self.select_only(None);
+            }
             if response.has_focus() || response.lost_focus() {
                 let (down, confirm, escape) = ui.input_mut(|i| {
                     (
@@ -163,7 +175,7 @@ impl Explorer {
                     response.surrender_focus();
                     self.focus_files = true;
                     if down {
-                        self.selected = None;
+                        self.select_only(None);
                     }
                 }
             }
@@ -182,7 +194,22 @@ impl Explorer {
                         ui.menu_button(t("asset_cards.quick"), |ui| self.quick_access(ui));
                         ui.menu_button(t("asset_cards.filter"), |ui| self.type_filter(ui));
                     }
+                    ui.checkbox(&mut self.single_click, t("asset_cards.single_click"));
                     ui.menu_button(t("asset_cards.size"), |ui| {
+                        for (view, key) in [
+                            (FolderView::Auto, "asset_cards.auto"),
+                            (FolderView::List, "asset_cards.list"),
+                            (FolderView::Cards, "asset_cards.cards"),
+                        ] {
+                            if ui.selectable_label(self.folder_view == view, t(key)).clicked() {
+                                self.folder_view = view;
+                                if !self.grid_mode {
+                                    self.switch_view();
+                                }
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
                         for (size, label) in [
                             (CardSize::Compact, t("asset_cards.compact")),
                             (CardSize::Regular, t("asset_cards.regular")),
@@ -190,6 +217,7 @@ impl Explorer {
                         ] {
                             if ui.selectable_label(self.card_size == size, label).clicked() {
                                 self.card_size = size;
+                                self.folder_view = FolderView::Cards;
                                 if !self.grid_mode {
                                     self.switch_view();
                                 }
@@ -388,6 +416,8 @@ impl Explorer {
                     }
                 }
                 resp.on_hover_text(project_path(&self.root, &dir)).context_menu(|ui| {
+                    ui.weak(project_path(&self.root, &dir));
+                    ui.separator();
                     if dir != self.root {
                         self.shortcuts.pin_button(ui, &dir);
                     }
@@ -400,7 +430,9 @@ impl Explorer {
 
     fn files(&mut self, ui: &mut egui::Ui, nodes: &[Node], search: Option<&mut Search>, focus: egui::Id, actions: &mut Vec<Action>) {
         let w = ui.available_width().max(1.0);
-        let h = ui.available_height().max(0.0);
+        let bounds = ui.available_rect_before_wrap();
+        let show_preview = bounds.height() >= 154.0;
+        let h = (bounds.height() - if show_preview { 30. } else { 0. }).max(0.);
         let reset_scroll = search.as_ref().is_some_and(|s| s.scroll_top);
         let (files, id) = if let Some(search) = search {
             search.scroll_top = false;
@@ -410,7 +442,23 @@ impl Explorer {
         } else {
             (Files::Tree(tree_rows(nodes, &self.expanded, false)), ui.make_persistent_id("project-tree"))
         };
-        let cards = matches!(files, Files::Cards(_));
+        let cards = match &files {
+            Files::Cards(nodes) => match self.folder_view {
+                FolderView::Cards => true,
+                FolderView::List => false,
+                FolderView::Auto => {
+                    // A fixed sample keeps large projects bounded. Directories and source files
+                    // are compact by default; image/model folders benefit from the thumbnail grid.
+                    let sample = &nodes[..nodes.len().min(24)];
+                    sample.iter().filter(|n| !n.dir && matches!(file_icon(n, false).0, icon::IMAGE | icon::MODEL)).count() * 2
+                        > sample.len()
+                }
+            },
+            _ => false,
+        };
+        let view = id.with((self.index_version, &self.filter, self.expanded.len()));
+        self.sync_selection(&files, view);
+        let surface = ui.interact(bounds, id.with("surface"), Sense::hover());
         let gap = if cards { 4.0 } else { 0.0 };
         let (card_width, card_height) = self.card_size.dimensions(h);
         let cols = if cards { ((w - 12.0) / card_width).floor().max(1.0) as usize } else { 1 };
@@ -419,36 +467,59 @@ impl Explorer {
         let row_height = if cards { card_height } else { ROW };
         let stride = row_height + gap;
         self.key_navigation(ui, focus, &files, cols, actions);
-        let has_focus = ui.memory(|m| m.has_focus(focus));
+        let has_focus = Self::files_focused(ui, focus);
+        let keyboard_menu = has_focus && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        if keyboard_menu {
+            let item = self.selected.as_deref().and_then(|path| files.index(path)).map(|i| files.at(i).0);
+            self.open_file_menu(&surface, bounds.left_top() + vec2(12., 12.), item);
+        }
         if files.len() == 0 {
+            let blank = ui.interact(bounds, id.with("empty-folder"), Sense::click());
+            if blank.secondary_clicked() {
+                self.open_file_menu(&surface, blank.interact_pointer_pos().unwrap_or(bounds.center()), None);
+            } else if blank.clicked() {
+                self.select_only(None);
+                self.focus_files = true;
+            }
             self.empty(ui, matches!(files, Files::Results(..)), actions);
+            self.show_file_menu(&surface, &files, actions);
             return;
         }
         let offset = self.scroll_offset(&files, id, cols, stride, h);
-        let mut area = egui::ScrollArea::vertical().min_scrolled_height(0.0).id_salt(id).auto_shrink([false, false]);
+        let mut area = egui::ScrollArea::vertical().max_height(h).min_scrolled_height(0.0).id_salt(id).auto_shrink([false, false]);
         if let Some(y) = reset_scroll.then_some(0.0).or(offset) {
             area = area.vertical_scroll_offset(y);
         }
         ui.spacing_mut().item_spacing.y = gap;
         let rows = files.len().div_ceil(cols);
+        let mut preview = None;
         let out = area.show_rows(ui, row_height, rows, |ui, range| {
+            let origin = ui.next_widget_position() - vec2(0., range.start as f32 * stride);
+            let mut canvas = bounds.intersect(ui.clip_rect());
+            canvas.max.y = canvas.max.y.min(bounds.top() + h);
+            canvas.max.x = canvas.max.x.min(bounds.right() - 12.);
+            let blank = ui.interact(canvas, id.with("unused"), Sense::click_and_drag());
+            if blank.secondary_clicked() {
+                self.open_file_menu(&surface, blank.interact_pointer_pos().unwrap_or(canvas.center()), None);
+            }
             for row in range {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for index in row * cols..((row + 1) * cols).min(files.len()) {
                         let (node, depth) = files.at(index);
-                        let (rect, response) = ui.allocate_exact_size(
-                            vec2(item_width, row_height),
-                            if node.dir { Sense::click() } else { Sense::click_and_drag() },
-                        );
-                        let selected = self.selected.as_ref() == Some(&node.path);
-                        let active = selected && has_focus || response.has_focus();
+                        let (rect, response) = ui.allocate_exact_size(vec2(item_width, row_height), Sense::click_and_drag());
+                        let selected = self.selection.contains(&node.path);
+                        let current = self.selected.as_ref() == Some(&node.path);
+                        let active = current && has_focus || response.has_focus();
+                        if current {
+                            preview = Some(node);
+                        }
                         let painter = ui.painter_at(rect);
                         let relative = project_path(&self.root, &node.path);
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, &relative)
                         });
-                        if ui.is_rect_visible(rect) && (cards || response.hovered()) {
+                        if ui.is_rect_visible(rect) && (cards || current || response.hovered()) {
                             self.thumbnails.request(ui.ctx(), &self.root, node);
                         }
                         let pinned = self.shortcuts.pinned(&node.path);
@@ -481,7 +552,7 @@ impl Explorer {
                             file_caption(
                                 &painter,
                                 label,
-                                if tree { &node.name } else { &relative },
+                                if matches!(files, Files::Results(..)) { &relative } else { &node.name },
                                 if node.dimmed { theme::TEXT_DIM } else { theme::TEXT },
                             );
                         }
@@ -494,57 +565,94 @@ impl Explorer {
                         if !node.dir {
                             response.dnd_set_drag_payload(crate::scene::AssetDrag(node.path.clone()));
                         }
-                        if response.clicked() {
-                            if ui.input(|i| i.modifiers.command) {
-                                // Select even a scene or executable without switching documents or launching it.
-                                self.selected = (!selected).then(|| node.path.clone());
-                                self.focus_files = true;
-                            } else {
+                        let click_id = id.with("plain-click");
+                        if response.secondary_clicked() {
+                            ui.data_mut(|d| d.remove::<(std::path::PathBuf, f64)>(click_id));
+                            self.open_file_menu(&surface, response.interact_pointer_pos().unwrap_or(rect.center()), Some(node));
+                        } else if response.clicked() {
+                            let modifiers = ui.input(|i| i.modifiers);
+                            let caret = node.dir
+                                && matches!(files, Files::Tree(_))
+                                && response
+                                    .interact_pointer_pos()
+                                    .is_some_and(|p| p.x < rect.left() + 20. + (depth as f32 * INDENT).min(rect.width() * 0.4));
+                            self.focus_files = true;
+                            // egui labels a quick pair after a different row as a
+                            // triple click. Pair only successive plain presses on
+                            // this path, consuming each pair once.
+                            let plain = !modifiers.command && !modifiers.shift && !caret;
+                            let now = ui.input(|i| i.time);
+                            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+                            let previous = ui.data_mut(|d| d.remove_temp::<(std::path::PathBuf, f64)>(click_id));
+                            let paired = current
+                                && (response.double_clicked() || response.triple_clicked())
+                                && previous.is_some_and(|(path, at)| path == node.path && now - at <= delay);
+                            if plain && !paired {
+                                ui.data_mut(|d| d.insert_temp(click_id, (node.path.clone(), now)));
+                            }
+                            if caret {
+                                if !self.expanded.remove(&node.path) {
+                                    self.expanded.insert(node.path.clone());
+                                }
+                            } else if plain && (self.single_click || paired) {
                                 self.activate(node, actions);
+                            } else {
+                                self.select_index(&files, index, modifiers);
+                                if matches!(files, Files::Tree(_)) && self.selected.as_ref() == Some(&node.path) {
+                                    self.current_dir =
+                                        if node.dir { node.path.clone() } else { node.path.parent().unwrap_or(&self.root).to_owned() };
+                                }
                             }
                         }
-                        response
-                            .on_hover_ui(|ui| {
-                                ui.label(relative);
-                                if !node.dir {
-                                    self.thumbnails.tooltip(ui, &node.path);
-                                    ui.weak(t("asset_cards.select_hint"));
-                                }
-                                if crate::scene::hierarchy::prefab_game_path(&self.root, &node.path).is_some() {
-                                    ui.weak(t("asset_browser.drag"));
-                                } else {
-                                    ui.weak(t("asset_browser.nav"));
-                                }
-                            })
-                            .context_menu(|ui| {
-                                self.selected = Some(node.path.clone());
-                                self.focus_files = true;
-                                if node.dir {
-                                    self.shortcuts.pin_button(ui, &node.path);
-                                    dir_menu(ui, &self.root, &node.path, actions);
-                                } else {
-                                    file_menu(ui, &self.root, &node.path, actions, &mut self.shortcuts);
-                                }
-                            });
+                        response.on_hover_ui(|ui| {
+                            ui.label(relative);
+                            if !node.dir {
+                                self.thumbnails.tooltip(ui, &node.path);
+                            }
+                            if !self.single_click {
+                                ui.weak(t("asset_cards.select_hint"));
+                            }
+                            ui.weak(t("asset_cards.multi_hint"));
+                            if crate::scene::hierarchy::prefab_game_path(&self.root, &node.path).is_some() {
+                                ui.weak(t("asset_browser.drag"));
+                            } else {
+                                ui.weak(t("asset_browser.nav"));
+                            }
+                        });
                     }
                 });
             }
+            self.marquee(&blank, &files, canvas, Grid { origin, columns: cols, width: item_width, stride, gap });
         });
         self.scroll_anchor = Some(ScrollAnchor { id, cols, stride, offset: out.state.offset.y, height: out.inner_rect.height() });
-        let unused = egui::Rect::from_min_max(out.inner_rect.min + vec2(0.0, out.content_size.y), out.inner_rect.max);
-        if unused.is_positive() {
-            let blank = ui.interact(unused, id.with("unused"), Sense::click());
-            if blank.clicked() {
-                self.selected = None;
-                self.focus_files = true;
+        self.show_file_menu(&surface, &files, actions);
+        if show_preview {
+            let strip = egui::Rect::from_min_max(bounds.left_bottom() - vec2(0., 28.), bounds.max);
+            let painter = ui.painter_at(strip);
+            painter.line_segment([strip.left_top(), strip.right_top()], (1., theme::RAISED));
+            if self.selection.len() > 1 {
+                file_caption(&painter, strip.shrink(4.), &tf("asset_cards.selected", &[("n", &self.selection.len())]), theme::ACCENT);
+            } else if let Some(node) = preview {
+                let image = egui::Rect::from_center_size(strip.left_center() + vec2(16., 0.), vec2(24., 24.));
+                if let Some(preview) = self.thumbnails.get(&node.path) {
+                    preview.paint(&painter, image);
+                } else {
+                    let (glyph, color) = file_icon(node, false);
+                    theme::symbol(&painter, image.center(), glyph, 18., color);
+                }
+                let label = egui::Rect::from_min_max(strip.min + vec2(34., 0.), strip.max);
+                let caption = format!("{} · {}", description(node), project_path(&self.root, &node.path));
+                file_caption(&painter, label, &caption, theme::TEXT);
+            } else {
+                file_caption(&painter, strip.shrink(4.), &tf("asset_browser.count", &[("n", &files.len())]), theme::TEXT_DIM);
             }
-            blank.context_menu(|ui| dir_menu(ui, &self.root, &self.current_dir, actions));
+            ui.advance_cursor_after_rect(strip);
         }
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, searching: bool, actions: &mut Vec<Action>) {
         let idle = self.pending_scan.is_none();
-        let response = ui.horizontal_wrapped(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if !idle {
                 ui.spinner();
                 ui.weak(t("explorer.indexing"));
@@ -561,13 +669,6 @@ impl Explorer {
                 }
             }
         });
-        if !searching {
-            let rect = ui.available_rect_before_wrap().union(response.response.rect);
-            if rect.is_positive() {
-                ui.interact(rect, ui.make_persistent_id("empty-folder"), Sense::hover())
-                    .context_menu(|ui| dir_menu(ui, &self.root, &self.current_dir, actions));
-            }
-        }
     }
 }
 

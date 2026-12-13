@@ -82,12 +82,24 @@ pub enum CardSize {
     Regular,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderView {
+    List,
+    Cards,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
 /// Paths here are portable project keys, never native absolute paths. Restoring
 /// a shortcut does not open a document; the Project index must also confirm it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserPreferences {
     pub card_size: CardSize,
+    pub folder_view: FolderView,
+    pub single_click: bool,
     pub favorites: Vec<String>,
     pub recent_files: Vec<String>,
 }

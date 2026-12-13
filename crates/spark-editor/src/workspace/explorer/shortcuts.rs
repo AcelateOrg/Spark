@@ -39,6 +39,22 @@ impl Shortcuts {
         }
     }
 
+    pub(super) fn pin_selection(&mut self, ui: &mut egui::Ui, paths: &std::collections::HashSet<PathBuf>) {
+        let missing = paths.iter().filter(|p| !self.pinned(p)).count();
+        let label = if missing == 0 { t("asset_cards.unpin") } else { t("asset_cards.pin") };
+        let enabled = self.favorites.len() + missing <= BrowserPreferences::MAX_FAVORITES;
+        if ui.add_enabled(enabled, egui::Button::new(label)).on_disabled_hover_text(t("asset_cards.full")).clicked() {
+            if missing == 0 {
+                self.favorites.retain(|p| !paths.contains(p));
+            } else {
+                let mut additions: Vec<_> = paths.iter().filter(|p| !self.pinned(p)).cloned().collect();
+                additions.sort();
+                self.favorites.splice(..0, additions);
+            }
+            ui.close();
+        }
+    }
+
     pub(super) fn prune(&mut self, nodes: &[super::Node], root: &Path) {
         if let Some(stored) = self.pending.take() {
             for (paths, keys, limit) in [
@@ -63,6 +79,8 @@ impl Explorer {
         let mut stored = preferences.clone();
         stored.sanitize();
         self.card_size = stored.card_size;
+        self.folder_view = stored.folder_view;
+        self.single_click = stored.single_click;
         self.shortcuts = Shortcuts { pending: Some(stored), ..Default::default() };
         if self.index_version != 0 && self.scan_issue.is_none() && !self.needs_scan && self.pending_scan.is_none() {
             self.shortcuts.prune(&self.nodes, &self.root);
@@ -76,6 +94,8 @@ impl Explorer {
         };
         let mut prefs = BrowserPreferences {
             card_size: self.card_size,
+            folder_view: self.folder_view,
+            single_click: self.single_click,
             favorites: self.shortcuts.favorites.iter().map(PathBuf::as_path).filter_map(relative).collect(),
             recent_files: self.shortcuts.recent.iter().map(PathBuf::as_path).filter_map(relative).collect(),
         };
@@ -164,7 +184,10 @@ mod tests {
         std::fs::create_dir_all(new.join(folder)).unwrap();
         std::fs::write(new.join(key), "[scene]\nformat_version = 2").unwrap();
         let mut browser = Explorer::new(&old, "Demo");
+        assert_eq!(toml::from_str::<BrowserPreferences>("card_size = 'regular'").unwrap(), BrowserPreferences::default());
         browser.card_size = CardSize::Large;
+        browser.folder_view = crate::settings::FolderView::Cards;
+        browser.single_click = true;
         browser.shortcuts.toggle(&old.join(folder));
         browser.shortcuts.remember(&old.join(key));
         browser.shortcuts.remember(&root.join("unrelated.scene"));
@@ -177,6 +200,8 @@ mod tests {
         assert_eq!(prefs.favorites, [folder]);
         assert_eq!(prefs.recent_files, [key]);
         assert_eq!(prefs.card_size, CardSize::Large);
+        assert!(prefs.single_click);
+        assert_eq!(prefs.folder_view, crate::settings::FolderView::Cards);
         let mut moved = Explorer::new(&new, "Demo");
         moved.restore_browser(&prefs);
         assert_eq!(moved.browser_preferences(), prefs, "do not erase shortcuts before first scan");

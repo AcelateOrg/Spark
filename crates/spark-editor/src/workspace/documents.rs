@@ -514,7 +514,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
         state.store(ui.ctx(), id);
     }
 
-    let Document { text, lang, highlight, cursor, tiles, navigation, .. } = doc;
+    let Document { path, text, lang, highlight, cursor, tiles, navigation, .. } = doc;
     let lang = *lang;
     let mut event = EditorEvent::None;
     egui::Frame::new().fill(theme::BG).show(ui, |ui| {
@@ -550,7 +550,10 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         *highlight = Some((key, galley.clone()));
                         galley
                     };
-                    let output = navigation::text_input(ui, id, navigation.input.take(), |ui| {
+                    // TextEdit starts a selection on *any* pointer press. Take the old
+                    // range before the widget runs, not on the secondary release.
+                    let before = ui.input(|i| i.pointer.secondary_pressed()).then(|| navigation::current_selection(ui, id));
+                    let mut output = navigation::text_input(ui, id, navigation.input.take(), |ui| {
                         egui::TextEdit::multiline(text)
                             .id(id)
                             .font(font.clone())
@@ -563,6 +566,13 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                             .layouter(&mut layouter)
                             .show(ui)
                     });
+                    navigation::selection_menu::show(
+                        ui,
+                        &mut output,
+                        before,
+                        navigation,
+                        navigation::selection_menu::Source { root, path, text, lang, revision: highlight.as_ref().map(|(key, _)| *key) },
+                    );
                     if lang == Lang::Luau
                         && output.response.hovered()
                         && let Some(pos) = ui.ctx().pointer_hover_pos()

@@ -19,7 +19,7 @@ mod context;
 mod provider;
 mod review;
 mod surface;
-pub(crate) use context::{Lens, ask_problem, ask_script, ask_selection, scene_anchor, script_anchor, take_request};
+pub(crate) use context::{Lens, ask_fragment, ask_problem, ask_script, ask_selection, scene_anchor, script_anchor, take_request};
 
 /// Shortcuts route to the same handlers as the toolbar. No second "play" lifecycle here.
 pub(crate) enum Route {

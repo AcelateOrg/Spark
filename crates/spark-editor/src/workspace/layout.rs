@@ -94,7 +94,7 @@ impl Workspace {
             .show(ui, |ui| self.status_bar(ui, &mut actions));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(3))).show(ui, |ui| {
             if self.viewport.maximized && tab_visible(&self.dock, &Tab::Viewport) {
-                self.viewport.ui(ui, &mut actions);
+                self.viewport.ui(ui, self.scene.as_mut(), &mut actions);
             } else {
                 self.viewport.maximized = false;
                 self.dock_ui(ui, settings, &mut actions);

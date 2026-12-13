@@ -16,6 +16,7 @@ mod explorer;
 mod export_plan;
 mod game;
 mod intake;
+mod launch;
 mod layout;
 mod layout_profiles;
 mod palette;
@@ -30,6 +31,7 @@ mod viewer;
 mod viewport;
 mod watcher;
 
+pub use launch::LaunchReview;
 pub(crate) use viewer::insert_presets;
 
 pub(crate) use viewport::run_guarded;
@@ -135,10 +137,11 @@ pub enum Action {
     FirstFrame,
     Step,
     Reload,
-    /// Play the scene in the in-editor Viewport (saves the dirty scene first).
+    /// Play in the viewport, or stop without writing any files.
     TogglePlay,
-    /// Rebuild the in-editor Viewport from the files on disk after saving the dirty scene.
+    /// Restart Play or explicitly run a one-frame snapshot from disk.
     ReloadViewport,
+    ConfirmLaunch(LaunchReview),
     /// Clear the frame counters the Profiler panel shows.
     ResetProfile,
     Check,
@@ -231,6 +234,7 @@ pub enum Tab {
 }
 
 enum Dialog {
+    Launch(LaunchReview),
     ImportAssets(Box<intake::Batch>),
     TerrainBrush(Box<terrain_brush::Brush>),
     ExportPlan(Box<export_plan::Preview>),

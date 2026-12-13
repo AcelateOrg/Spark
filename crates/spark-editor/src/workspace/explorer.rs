@@ -12,9 +12,12 @@ use crate::theme::{self, icon};
 
 mod browser;
 mod navigation;
+mod selection;
+#[cfg(test)]
+mod selection_tests;
 mod shortcuts;
 mod thumbnails;
-use crate::settings::CardSize;
+use crate::settings::{CardSize, FolderView};
 use navigation::ScrollAnchor;
 use shortcuts::Shortcuts;
 use thumbnails::Thumbnails;
@@ -213,7 +216,13 @@ pub struct Explorer {
     nodes: Vec<Node>,
     search: Search,
     expanded: HashSet<PathBuf>,
-    pub selected: Option<PathBuf>,
+    /// Active path, distinct from the fixed end of a Shift selection.
+    pub(super) selected: Option<PathBuf>,
+    selection: HashSet<PathBuf>,
+    selection_anchor: Option<PathBuf>,
+    selection_view: Option<egui::Id>,
+    single_click: bool,
+    folder_view: FolderView,
     scroll_to: Option<PathBuf>,
     current_dir: PathBuf,
     filter: String,
@@ -244,6 +253,11 @@ impl Explorer {
             search: Search::default(),
             expanded,
             selected: None,
+            selection: HashSet::new(),
+            selection_anchor: None,
+            selection_view: None,
+            single_click: false,
+            folder_view: FolderView::Auto,
             scroll_to: None,
             current_dir: root.to_path_buf(),
             filter: String::new(),
@@ -279,7 +293,7 @@ impl Explorer {
             self.expanded.insert(dir.to_path_buf());
             p = dir.parent();
         }
-        self.selected = Some(path.to_path_buf());
+        self.select_only(Some(path));
     }
 
     /// Explicit navigation (unlike a diagnostic click) may clear the asset search.
@@ -341,8 +355,10 @@ impl Explorer {
                             self.current_dir = self.root.clone();
                             self.folder_anchor = Some(self.root.clone());
                         }
-                        if self.selected.as_deref().is_some_and(|p| p != self.root && indexed(&self.nodes, &self.root, p).is_none()) {
-                            self.selected = None;
+                        if self.selection.len() == 1
+                            && self.selected.as_deref().is_some_and(|p| p != self.root && indexed(&self.nodes, &self.root, p).is_none())
+                        {
+                            self.select_only(None);
                         }
                     }
                 }
@@ -681,6 +697,8 @@ fn filter_opens_the_matching_folder_and_locate_reveals_a_distant_card_in_a_short
     // No disk fixture: the same sorted tree that reaches the UI after the worker finishes.
     let root = std::env::temp_dir();
     let mut explorer = Explorer::new(&root, "Large project");
+    // The opt-in single-click mode must still work when the virtual grid reflows.
+    explorer.single_click = true;
     explorer.needs_scan = false;
     let file = |path: PathBuf| Node {
         name: path.file_name().unwrap().to_string_lossy().into_owned(),
