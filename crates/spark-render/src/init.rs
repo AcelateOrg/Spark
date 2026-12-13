@@ -564,7 +564,7 @@ impl Renderer {
             let data = ShaderData::compile(name, code).expect("built-in shader compiles");
             gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &data)
         };
-        let default_surface = builtin("spark default surface", "");
+        let default_surface = builtin("spark default surface", include_str!("sheen_uvs.wgsl"));
         let copy_post = builtin("spark upscale", COPY_POST);
 
         // Compile all built-in post-processing effect shaders.

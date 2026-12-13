@@ -6,7 +6,7 @@ use std::path::Path;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
-use crate::sink::AssetSink;
+use crate::sink::{AssetSink, SheenStreams};
 use spark_types::Color;
 use spark_types::material::{Material, TextureTransform};
 pub(crate) mod sheen;
@@ -552,7 +552,7 @@ impl ModelData {
     /// names the model and is the folder external files (textures, `.bin`) are looked up in. Malformed data gives
     /// `Err`, never a panic.
     pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Self, String> {
-        Self::load_bytes_cancellable(path, bytes, assets, &|| false)
+        Self::load_bytes_cancellable(path, bytes, assets, &|| false, None)
     }
 
     pub(crate) fn load_bytes_cancellable(
@@ -560,6 +560,7 @@ impl ModelData {
         bytes: &[u8],
         assets: &mut dyn AssetSink,
         cancelled: &dyn Fn() -> bool,
+        streams: Option<&mut SheenStreams>,
     ) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         if cancelled() {
@@ -571,11 +572,17 @@ impl ModelData {
         // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
         // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
         // `caught` also tells the app's panic hook that this panic is not fatal (no error box, no crash log).
-        spark_types::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled))
+        spark_types::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled, streams))
             .unwrap_or_else(|_| Err(err("malformed glTF data (the glTF reader rejected it)".into())))
     }
 
-    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
+    fn load_gltf(
+        path: &Path,
+        bytes: &[u8],
+        assets: &mut dyn AssetSink,
+        cancelled: &dyn Fn() -> bool,
+        mut streams: Option<&mut SheenStreams>,
+    ) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         let checkpoint = || if cancelled() { Err("model loading cancelled".to_owned()) } else { Ok(()) };
         // gltf-json does not list sheen among its typed extensions. Spark owns its validation;
@@ -790,13 +797,19 @@ impl ModelData {
                         }
                     }
                 }
+                let mut sheen_uvs = Vec::new();
                 if let Some(ext) = m.extensions().and_then(|e| e.get(SHEEN))
                     && let Some(sheen) = Sheen::read(ext, m.unlit() || m.pbr_specular_glossiness().is_some()).map_err(err)?
                 {
                     material = material.with_sheen_color(sheen.color(), sheen.sheen_roughness_factor);
-                    let mut map = |info: Option<SheenTexture>| -> Result<(Option<TextureId>, TextureTransform), String> {
+                    let mut map = |info: Option<SheenTexture>, slot| -> Result<(Option<TextureId>, TextureTransform), String> {
                         let Some(info) = info else { return Ok((None, TextureTransform::IDENTITY)) };
-                        let (uv, notice) = info.mapping(sheen_required, transform_required, uvs.len() == positions.len())?;
+                        let (uv, notice) = info.mapping(sheen_required, transform_required, uvs.len() == positions.len(), |set| {
+                            if streams.is_none() {
+                                return Ok(false);
+                            }
+                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, Some(&p), gltf.blob.as_deref())
+                        })?;
                         if let Some(notice) = notice {
                             unsupported(&notice, true);
                         }
@@ -814,8 +827,8 @@ impl ModelData {
                             }
                         }
                     };
-                    (material.sheen_color_map, material.sheen_color_uv) = map(sheen.sheen_color_texture).map_err(err)?;
-                    (material.sheen_roughness_map, material.sheen_roughness_uv) = map(sheen.sheen_roughness_texture).map_err(err)?;
+                    (material.sheen_color_map, material.sheen_color_uv) = map(sheen.sheen_color_texture, 0).map_err(err)?;
+                    (material.sheen_roughness_map, material.sheen_roughness_uv) = map(sheen.sheen_roughness_texture, 1).map_err(err)?;
                 }
                 // KHR_materials_clearcoat (Blender's "Coat"): the layer's strength and roughness. Its textures are not
                 // read: the factors give the look of car paint and varnish, which is what exporters mostly write.
@@ -926,6 +939,11 @@ impl ModelData {
                     morph_targets.push(target);
                 }
                 let mesh_id = assets.add_mesh(MeshData::new(vertices, indices));
+                if !sheen_uvs.is_empty()
+                    && let Some(streams) = streams.as_deref_mut()
+                {
+                    streams.insert(mesh_id, sheen_uvs.into_boxed_slice());
+                }
                 prims.push(Primitive { mesh: mesh_id, material, skin, morph_targets, lod: Vec::new() });
             }
             if let Some(first) = prims.first()

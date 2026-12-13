@@ -8,6 +8,7 @@ use crate::mesh_source::MeshSource;
 use crate::model::{ModelData, ModelId};
 use crate::shader::{ShaderData, ShaderId};
 use crate::texture_import::{self, TextureMips};
+use spark_import::sink::SheenStreams;
 
 mod cloth;
 pub mod guid;
@@ -113,10 +114,32 @@ struct StoredMips {
     runtime: bool,
 }
 
+/// Geometry and its optional source-derived coordinates share one slot. Every move,
+/// clone, rollback, retirement and UID change therefore acts on both at once.
+#[derive(Clone, Debug, Default)]
+struct MeshSlot {
+    mesh: MeshData,
+    bounds: Aabb,
+    sheen_uvs: Option<Box<[[f32; 4]]>>,
+}
+
+impl MeshSlot {
+    fn bytes(&self) -> u64 {
+        mesh_bytes(&self.mesh) + self.sheen_uvs.as_deref().map_or(0, std::mem::size_of_val) as u64
+    }
+}
+
+fn validate_sheen_uvs(mesh: &MeshData, uvs: &[[f32; 4]]) -> Result<(), String> {
+    if uvs.is_empty() || uvs.len() != mesh.vertices.len() || !uvs.iter().flatten().all(|v| v.is_finite()) {
+        return Err("fabric coordinates must contain one finite RGB/roughness UV pair per vertex".into());
+    }
+    Ok(())
+}
+
 /// All meshes and textures of a game. Pure data: the renderer uploads new entries automatically.
 #[derive(Debug, Default)]
 pub struct Assets {
-    meshes: Vec<(MeshData, Aabb)>,
+    meshes: Vec<MeshSlot>,
     /// Only meshes created by cloth simulation. Custom meshes are always managed by their caller.
     cloth_meshes: std::collections::BTreeMap<MeshId, std::sync::Arc<ClothMeshLease>>,
     /// Freed mesh slot indices available for reuse by [`Assets::add_mesh`].
@@ -175,7 +198,7 @@ pub struct Assets {
     guid_store_spare: GuidStore,
 }
 
-pub use spark_import::PreparedModel;
+pub use spark_import::{PreparedModel, PreparedModelWithStreams};
 
 impl spark_import::AssetSink for Assets {
     fn add_mesh(&mut self, mesh: MeshData) -> MeshId {
@@ -217,21 +240,29 @@ impl Assets {
     /// Adds a mesh and remembers how it was made (the caller guarantees the recipe rebuilds the same vertices).
     pub fn add_mesh_with_source(&mut self, mesh: MeshData, source: MeshSource) -> MeshId {
         let bounds = mesh.bounds();
-        self.add_prepared_mesh(mesh, bounds, source)
+        self.add_prepared_mesh(MeshSlot { mesh, bounds, sheen_uvs: None }, source)
     }
 
-    fn add_prepared_mesh(&mut self, mesh: MeshData, bounds: Aabb, source: MeshSource) -> MeshId {
+    /// Register a rigid runtime mesh with independent RGB.xy and roughness.zw channels
+    /// for the built-in sheen maps. Indices and all other textures keep their original UVs.
+    pub fn add_mesh_with_sheen_uvs(&mut self, mesh: MeshData, uvs: Vec<[f32; 4]>) -> Result<MeshId, String> {
+        validate_sheen_uvs(&mesh, &uvs)?;
+        let slot = MeshSlot { bounds: mesh.bounds(), mesh, sheen_uvs: Some(uvs.into_boxed_slice()) };
+        Ok(self.add_prepared_mesh(slot, MeshSource::RuntimeOnly))
+    }
+
+    fn add_prepared_mesh(&mut self, mesh: MeshSlot, source: MeshSource) -> MeshId {
         let uid = self.uid();
         let id = if let Some(slot) = self.free_meshes.pop() {
             let i = slot as usize;
-            self.meshes[i] = (mesh, bounds);
+            self.meshes[i] = mesh;
             self.mesh_versions[i] += 1;
             self.mesh_edits += 1;
             self.mesh_uids[i] = uid;
             self.mesh_sources[i] = source.clone();
             MeshId(slot)
         } else {
-            self.meshes.push((mesh, bounds));
+            self.meshes.push(mesh);
             self.mesh_versions.push(0);
             self.mesh_uids.push(uid);
             self.mesh_sources.push(source.clone());
@@ -308,19 +339,28 @@ impl Assets {
     }
 
     pub fn mesh(&self, id: MeshId) -> Option<&MeshData> {
-        self.meshes.get(id.0 as usize).map(|(m, _)| m)
+        self.meshes.get(id.0 as usize).map(|slot| &slot.mesh)
+    }
+
+    /// Alternate fabric UVs, if supplied. A missing stream means ordinary UV0.
+    pub fn mesh_sheen_uvs(&self, id: MeshId) -> Option<&[[f32; 4]]> {
+        self.meshes.get(id.0 as usize)?.sheen_uvs.as_deref()
     }
 
     pub fn mesh_bounds(&self, id: MeshId) -> Aabb {
-        self.meshes.get(id.0 as usize).map(|(_, b)| *b).unwrap_or(Aabb::EMPTY)
+        self.meshes.get(id.0 as usize).map_or(Aabb::EMPTY, |slot| slot.bounds)
     }
 
-    /// Replaces a mesh's vertices (same count, e.g. skinning). The renderer re-uploads it.
+    /// Replaces vertices in the same order (e.g. skinning). Changing the count
+    /// discards any alternate UVs. The renderer re-uploads the slot.
     pub fn update_mesh_vertices(&mut self, id: MeshId, vertices: Vec<Vertex>) {
         let i = id.0 as usize;
-        if let Some((m, b)) = self.meshes.get_mut(i) {
-            m.vertices = vertices;
-            *b = m.bounds();
+        if let Some(slot) = self.meshes.get_mut(i) {
+            if slot.mesh.vertices.len() != vertices.len() {
+                slot.sheen_uvs = None;
+            }
+            slot.mesh.vertices = vertices;
+            slot.bounds = slot.mesh.bounds();
             self.mesh_versions[i] += 1;
             self.mesh_edits += 1;
         }
@@ -359,7 +399,7 @@ impl Assets {
     /// the growing free list again for each member.
     fn recycle_live_mesh(&mut self, id: MeshId) {
         let i = id.0 as usize;
-        self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
+        self.meshes[i] = MeshSlot::default();
         // Nobody finds the empty mesh by its recipe.
         self.mesh_sources[i] = MeshSource::RuntimeOnly;
         self.sources_changed();
@@ -698,12 +738,23 @@ impl Assets {
         let bytes = crate::vfs::read(&full).map_err(|e| format!("cannot load model '{}': {e}", full.display()))?;
         // Raw and cached files share the same local id space. Never charge the budget or
         // enumerate embedded images by assuming that a decoder only appends live slots.
-        let prepared = crate::model_import::load(&self.root, full, source_stamp, &bytes, &|| false)?;
-        self.insert_prepared_model(path, prepared)
+        let prepared = crate::model_import::load_with_streams(&self.root, full, source_stamp, &bytes, &|| false)?;
+        self.insert_prepared_model_with_streams(path, prepared)
     }
 
     /// Publish a decoded model. Its local resource ids are rebased onto the live asset arrays.
     pub fn insert_prepared_model(&mut self, path: &str, prepared: PreparedModel) -> Result<ModelId, String> {
+        self.publish_model(path, prepared, SheenStreams::new())
+    }
+
+    /// Publish staged geometry and any alternate UVs in one operation. All checks
+    /// precede allocation of live ids, even when reusing holes in the asset arrays.
+    pub fn insert_prepared_model_with_streams(&mut self, path: &str, staged: PreparedModelWithStreams) -> Result<ModelId, String> {
+        let (prepared, streams) = staged.into_parts();
+        self.publish_model(path, prepared, streams)
+    }
+
+    fn publish_model(&mut self, path: &str, prepared: PreparedModel, mut streams: SheenStreams) -> Result<ModelId, String> {
         let full = self.resolve(path)?;
         if let Some(&id) = self.model_paths.get(&full) {
             return Ok(id);
@@ -712,14 +763,27 @@ impl Assets {
         if source != full || crate::vfs::modified(&full) != stamp {
             return Err(format!("model '{path}' changed during loading; start the load again"));
         }
-        self.check_budget(&full, model_payload(&model, &meshes, &textures))?;
+        let geometry = meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum();
+        let mut bytes = model_payload(&model, geometry, &textures);
+        for (&id, uvs) in &streams {
+            let (mesh, _) = meshes.get(id.0 as usize).ok_or("fabric coordinates reference a missing mesh")?;
+            validate_sheen_uvs(mesh, uvs)?;
+            bytes = bytes.saturating_add(std::mem::size_of_val(uvs.as_ref()) as u64);
+        }
+        self.check_budget(&full, bytes)?;
         if model.mesh_ids().any(|id| id.0 as usize >= meshes.len())
             || model.meshes.iter().flatten().any(|primitive| primitive.material.textures().any(|id| id.0 as usize >= textures.len()))
         {
             return Err(format!("model '{path}' references a missing mesh or texture"));
         }
-        let mesh_ids: Vec<_> =
-            meshes.into_iter().map(|(mesh, bounds)| self.add_prepared_mesh(mesh, bounds, MeshSource::RuntimeOnly)).collect();
+        let mesh_ids: Vec<_> = meshes
+            .into_iter()
+            .enumerate()
+            .map(|(i, (mesh, bounds))| {
+                let sheen_uvs = streams.remove(&MeshId(i as u32));
+                self.add_prepared_mesh(MeshSlot { mesh, bounds, sheen_uvs }, MeshSource::RuntimeOnly)
+            })
+            .collect();
         let texture_ids: Vec<_> = textures.into_iter().map(|image| self.add_texture(image)).collect();
         remap_model(&mut model, &mesh_ids, &texture_ids);
         Ok(self.store_model(full, stamp, model, &texture_ids))
@@ -808,9 +872,9 @@ impl Assets {
         self.meshes.len()
     }
 
-    /// Bytes in CPU vertex and index arrays (including meshes created at runtime).
+    /// Bytes in CPU vertex, index and fabric UV arrays (including meshes created at runtime).
     pub fn mesh_bytes(&self) -> u64 {
-        self.meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum()
+        self.meshes.iter().map(MeshSlot::bytes).sum()
     }
 
     pub fn add_texture(&mut self, image: ImageData) -> TextureId {
@@ -918,15 +982,24 @@ impl Assets {
                     .map(|t| (self.relative(p), t.pixels.len() as u64 + self.texture_mips(*id).map_or(0, TextureMips::bytes)))
             })
             .collect();
+        // Index once: checking every recipe separately for every model is quadratic.
+        let mut recipes: HashMap<&str, Vec<MeshId>> = HashMap::new();
+        for (i, source) in self.mesh_sources.iter().enumerate() {
+            if let MeshSource::Asset { asset, .. } | MeshSource::AssetLod { asset, .. } = source {
+                recipes.entry(asset).or_default().push(MeshId(i as u32));
+            }
+        }
         for (p, id) in &self.model_paths {
             if let Some(m) = self.model(*id) {
                 let mut bytes = 0u64;
-                for mesh in m.mesh_ids().collect::<std::collections::BTreeSet<_>>() {
-                    if let Some(mesh) = self.mesh(mesh) {
-                        bytes += mesh_bytes(mesh);
+                let path = self.relative(p);
+                // Old handles retained by editor undo may alias a merged primitive.
+                let aliases = recipes.remove(path.as_str()).unwrap_or_default();
+                for mesh in m.mesh_ids().chain(aliases).collect::<std::collections::BTreeSet<_>>() {
+                    if let Some(slot) = self.meshes.get(mesh.0 as usize) {
+                        bytes += slot.bytes();
                     }
                 }
-                let path = self.relative(p);
                 bytes += self
                     .embedded
                     .iter()
@@ -1514,8 +1587,7 @@ fn mesh_bytes(mesh: &MeshData) -> u64 {
     (std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64
 }
 
-fn model_payload(model: &ModelData, meshes: &[(MeshData, Aabb)], textures: &[ImageData]) -> u64 {
-    let geometry = meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum::<u64>();
+fn model_payload(model: &ModelData, geometry: u64, textures: &[ImageData]) -> u64 {
     let images = textures.iter().map(|texture| texture.pixels.len() as u64).sum::<u64>();
     let deformation = model
         .meshes
@@ -1657,6 +1729,115 @@ mod reload_tests {
           "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
           "nodes":[{"name":"piece","mesh":0}],"scene":0,"scenes":[{"nodes":[0]}]
         }"#;
+
+    #[test]
+    fn sheen_streams_are_checked_before_allocating_and_follow_vertex_identity() {
+        let mut a = Assets::new();
+        let mesh = MeshData::quad(1.0, 1.0);
+        let count = mesh.vertices.len();
+        for bad in [vec![], vec![[0.0; 4]; count - 1], vec![[f32::NAN; 4]; count]] {
+            assert!(a.add_mesh_with_sheen_uvs(mesh.clone(), bad).is_err());
+        }
+        assert_eq!(a.mesh_count(), 0);
+        let coords = vec![[1.0, 2.0, 3.0, 4.0]; count];
+        let id = a.add_mesh_with_sheen_uvs(mesh.clone(), coords.clone()).unwrap();
+        assert_eq!(a.mesh_bytes(), mesh_bytes(&mesh) + (16 * count) as u64);
+        a.update_mesh_vertices(id, mesh.vertices.clone());
+        assert_eq!(a.mesh_sheen_uvs(id), Some(coords.as_slice()));
+        a.update_mesh_vertices(id, Vec::new());
+        assert!(a.mesh_sheen_uvs(id).is_none());
+        assert!(a.free_mesh(id));
+        let mark = a.mark();
+        let reused = a.add_mesh_with_sheen_uvs(mesh.clone(), coords.clone()).unwrap();
+        let appended = a.add_mesh_with_sheen_uvs(mesh.clone(), coords).unwrap();
+        assert_eq!(reused, id);
+        a.rollback(mark);
+        assert!(a.mesh_sheen_uvs(reused).is_none() && a.mesh_sheen_uvs(appended).is_none());
+        assert_eq!(a.mesh_bytes(), 0);
+        assert_eq!(a.add_mesh(mesh), id);
+        assert!(a.mesh_sheen_uvs(id).is_none());
+    }
+
+    #[test]
+    fn sheen_streams_remap_charge_aliases_and_survive_failed_reload() {
+        // Reuse the example's UV0 accessor as the second set. Import tests exercise
+        // different numeric formats; this one targets publication and slot lifetime.
+        let fixture = include_bytes!("../../../examples/showcase/material-import/assets/velvet.glb");
+        let length = u32::from_le_bytes(fixture[12..16].try_into().unwrap()) as usize;
+        let model = |alternate: bool, merged: bool| {
+            let mut doc: serde_json::Value = serde_json::from_slice(&fixture[20..20 + length]).unwrap();
+            if alternate {
+                doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 3.into();
+                doc["materials"][0]["extensions"]["KHR_materials_sheen"]["sheenColorTexture"]["texCoord"] = 1.into();
+            }
+            if merged {
+                doc["nodes"][1]["mesh"] = 0.into();
+                doc["meshes"].as_array_mut().unwrap().truncate(1);
+            }
+            let mut json = serde_json::to_vec(&doc).unwrap();
+            json.resize(json.len().next_multiple_of(4), b' ');
+            let mut file = fixture[..20].to_vec();
+            file[12..16].copy_from_slice(&(json.len() as u32).to_le_bytes());
+            file.extend(json);
+            file.extend_from_slice(&fixture[20 + length..]);
+            let total = file.len() as u32;
+            file[8..12].copy_from_slice(&total.to_le_bytes());
+            file
+        };
+        let root = std::env::temp_dir().join(format!("spark-sheen-streams-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("cloth.glb");
+        std::fs::write(&file, model(true, false)).unwrap();
+        let mut a = Assets { root: root.clone(), ..Assets::new() };
+        a.add_mesh(MeshData::cube(1.0));
+        let m = a.load_model("cloth.glb").unwrap();
+        let id = a.model(m).unwrap().meshes[0][0].mesh;
+        let uid = a.mesh_uid(id);
+        let uvs = a.mesh_sheen_uvs(id).unwrap().to_vec();
+        let bytes = a.memory_by_path()[0].1;
+        let uv_bytes = (16 * uvs.len()) as u64;
+        assert_eq!(id, MeshId(1));
+        assert!(a.mesh_sheen_uvs(MeshId(0)).is_none());
+        a.reload();
+        let m = a.load_model("cloth.glb").unwrap();
+        let first = a.model(m).unwrap().meshes[0][0].mesh;
+        let second = a.model(m).unwrap().meshes[1][0].mesh;
+        assert_eq!(first, MeshId(0));
+        assert_eq!(a.mesh_uid(first), uid);
+        assert_eq!(a.mesh_sheen_uvs(first), Some(uvs.as_slice()));
+        assert!(a.mesh_sheen_uvs(second).is_none());
+        a.isolate_renderer_cache();
+        assert_ne!(a.mesh_uid(first), uid);
+        assert_eq!(a.mesh_sheen_uvs(first), Some(uvs.as_slice()));
+
+        let mut limited = Assets { root: root.clone(), asset_memory_limit: Some(bytes - 1), ..Assets::new() };
+        assert!(limited.load_model("cloth.glb").is_err());
+        assert_eq!((limited.mesh_count(), limited.texture_count(), limited.model_count()), (0, 0, 0));
+        let refresh = |a: &mut Assets| a.refresh_document_files(&[file.clone()].into());
+        let before = a.mesh_version(second);
+        std::fs::write(&file, model(true, true)).unwrap();
+        a.asset_memory_limit = Some(bytes);
+        let (updated, errors) = refresh(&mut a);
+        assert!(updated.is_empty() && errors.len() == 1, "{errors:?}");
+        assert_eq!(a.mesh_version(second), before);
+        assert!(a.mesh_sheen_uvs(second).is_none());
+        a.asset_memory_limit = Some(bytes + uv_bytes);
+        let (updated, errors) = refresh(&mut a);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(updated, HashSet::from([first, second]));
+        assert_eq!(a.memory_by_path()[0].1, bytes + uv_bytes);
+        assert_eq!(a.mesh_sheen_uvs(second), Some(uvs.as_slice()));
+        std::fs::write(&file, model(false, true)).unwrap();
+        assert!(refresh(&mut a).1.is_empty());
+        assert!(a.mesh_sheen_uvs(first).is_none() && a.mesh_sheen_uvs(second).is_none());
+        assert_eq!(a.memory_by_path()[0].1, bytes - uv_bytes);
+        std::fs::write(&file, model(true, true)).unwrap();
+        assert!(refresh(&mut a).1.is_empty());
+        a.free_model(m);
+        assert!(a.mesh_sheen_uvs(first).is_none() && a.mesh_sheen_uvs(second).is_none());
+        assert_eq!(a.mesh_bytes(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_staged_model_reuses_freed_slots_without_aliasing_files_or_leaking_on_rollback() {

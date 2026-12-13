@@ -177,8 +177,11 @@ impl ObjectUniform {
     /// direction.w = 0, leaving seven lanes; a non-terrain draw has another three free.
     /// This keeps the 304-byte resident stride, object.data, vertex layout and batch key.
     /// A game shader always receives the original matrix and owns Fragment.custom.
-    pub(crate) fn set_sheen_uv(&mut self, uv: [spark_core::material::TextureTransform; 2]) {
-        if self.terrain[0] != 0.0 || uv == [spark_core::material::TextureTransform::IDENTITY; 2] || !uv.iter().all(|t| t.is_finite()) {
+    pub(crate) fn set_sheen_uv(&mut self, uv: [spark_core::material::TextureTransform; 2], alternate: bool) {
+        if self.terrain[0] != 0.0
+            || (!alternate && uv == [spark_core::material::TextureTransform::IDENTITY; 2])
+            || !uv.iter().all(|t| t.is_finite())
+        {
             return;
         }
         let [color, rough] = uv;

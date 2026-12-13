@@ -156,13 +156,13 @@ fn simplify(mesh: &engine::MeshData, target: usize, error: f32) -> Vec<u32> {
 
 /// The `import` object of a model in `--json`: counts, available animations (seconds) and dependencies.
 fn model_details(path: &Path, contents: &[u8], artifact: &[u8]) -> serde_json::Value {
-    let Some(prepared) = model_import::decode(path, None, contents, artifact) else {
+    let Some(prepared) = model_import::decode_with_streams(path, None, contents, artifact) else {
         return serde_json::Value::Null;
     };
     let info = prepared.import_info();
     json!({
         "nodes": info.nodes, "clips": info.clips, "triangles": info.base_triangles, "lod_levels": info.lod_levels,
-        "animations": prepared.model.clips.iter().map(|clip| json!({
+        "animations": prepared.prepared().model.clips.iter().map(|clip| json!({
             "name": clip.name, "duration": clip.duration
         })).collect::<Vec<_>>(),
         "dependencies": info.dependencies.iter().map(|(path, hash)| json!({

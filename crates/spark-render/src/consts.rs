@@ -31,6 +31,8 @@ pub(crate) const VARIANT_ADDITIVE: u8 = 2;
 pub(crate) const VARIANT_DOUBLE_SIDED: u8 = 4;
 pub(crate) const VARIANT_WIREFRAME: u8 = 8;
 pub(crate) const VARIANT_OVERDRAW: u8 = 16;
+/// A second vertex stream for the built-in fabric shader only; no binding changes.
+pub(crate) const VARIANT_SHEEN_UVS: u8 = 32;
 
 pub(crate) fn geometry_variant(view: spark_core::render::DebugView) -> u8 {
     use spark_core::render::DebugView;

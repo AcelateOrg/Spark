@@ -35,7 +35,12 @@ impl Renderer {
     /// GPU payload bytes currently owned for game meshes and textures, including mip levels.
     /// Render targets, pipeline state and device allocator overhead are tracked separately.
     pub fn asset_memory_bytes(&self) -> (u64, u64) {
-        let meshes = self.meshes.iter().flatten().map(|mesh| mesh.vertices.size() + mesh.indices.size()).sum();
+        let meshes = self
+            .meshes
+            .iter()
+            .flatten()
+            .map(|mesh| mesh.vertices.size() + mesh.indices.size() + mesh.sheen_uvs.as_ref().map_or(0, wgpu::Buffer::size))
+            .sum();
         let textures = self
             .textures
             .iter()
@@ -85,7 +90,7 @@ impl Renderer {
                 continue;
             }
             self.uploads += 1;
-            let gpu = upload_mesh(&self.device, data, assets.mesh_version(MeshId(self.meshes.len() as u32)));
+            let gpu = upload_mesh(&self.device, data, assets.mesh_version(id), assets.mesh_sheen_uvs(id));
             self.meshes.push(gpu);
         }
         // Meshes edited in place (skinned models, procedural edits): rewrite their buffers, or make new ones when the
@@ -115,11 +120,12 @@ impl Renderer {
                         }
                         gpu.version = version;
                         gpu.grid = None;
+                        gpu.sheen_uvs = upload_sheen_uvs(&self.device, assets.mesh_sheen_uvs(id));
                         gpu.has_alpha = data.vertices.iter().any(|v| v.color[3] < 1.0);
                         self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
                         self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));
                     }
-                    _ => *slot = upload_mesh(&self.device, data, version),
+                    _ => *slot = upload_mesh(&self.device, data, version, assets.mesh_sheen_uvs(id)),
                 }
             }
         }
@@ -659,9 +665,19 @@ fn downsample_rows(src: &[u8], (w, h): (usize, usize), dst: &mut [u8], nw: usize
     }
 }
 
+fn upload_sheen_uvs(device: &wgpu::Device, uvs: Option<&[[f32; 4]]>) -> Option<wgpu::Buffer> {
+    let uvs = uvs?;
+    Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("spark fabric UVs"),
+        contents: bytemuck::cast_slice(uvs),
+        usage: wgpu::BufferUsages::VERTEX,
+    }))
+}
+
 /// GPU buffers of a mesh; `None` for an empty one.
-fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version: u64) -> Option<GpuMesh> {
+fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version: u64, uvs: Option<&[[f32; 4]]>) -> Option<GpuMesh> {
     (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
+        sheen_uvs: upload_sheen_uvs(device, uvs),
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark vertices"),
             contents: bytemuck::cast_slice(&data.vertices),
@@ -1078,6 +1094,33 @@ mod texture_upload_tests {
         let difference = |pixels: &[u8]| expected.iter().zip(pixels).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
         assert!(difference(&missing_alpha_flip) > 10 && difference(&missing_tint_flip) > 10, "both maps must affect the image");
         assert!(difference(&mapped) <= 3, "transformed fabric differed by {}/255 from pre-permuted texels", difference(&mapped));
+
+        // Repeat using actual vertex channels, not a transform. A stale LOD without that
+        // stream must not win merely because the camera exceeds its switch distance.
+        let other = MeshData::quad(2.5, 2.5);
+        let uvs = other
+            .vertices
+            .iter()
+            .map(|vertex| {
+                let [u, v] = vertex.uv;
+                [v, u, u, 1.0 - v]
+            })
+            .collect();
+        let ordinary_bytes = r.asset_memory_bytes().0;
+        let channel_bytes = (other.vertices.len() * 16) as u64;
+        let other_id = world.assets.add_mesh_with_sheen_uvs(other, uvs).unwrap();
+        world.scene[plane].mesh = Some(other_id);
+        world.scene[plane].lod = vec![(0.1, mesh)];
+        world.scene[plane].material = base.with_sheen_maps(Some(packed), Some(packed));
+        let separate = r.screenshot(&world).unwrap().pixels;
+        assert!(difference(&separate) <= 3, "independent channels differed by {}/255", difference(&separate));
+        assert_eq!(r.asset_memory_bytes().0, ordinary_bytes * 2 + channel_bytes);
+        // Same-sized geometry can reuse a slot without a renderer sync in between.
+        assert!(world.assets.free_mesh(other_id));
+        assert_eq!(world.add_mesh(MeshData::quad(2.5, 2.5)), other_id);
+        let fallback = r.screenshot(&world).unwrap().pixels;
+        assert!(difference(&fallback) > 10);
+        assert_eq!(r.asset_memory_bytes().0, ordinary_bytes * 2);
     }
 
     /// The BC7 block codec against the device: a colour ramp imported as BC7, uploaded as Bc7RgbaUnormSrgb and drawn

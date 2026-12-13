@@ -150,7 +150,7 @@ impl Task {
 /// Textures decoded off the frame thread, by game-relative path.
 type PreparedTextures = Vec<(String, ImageData, Option<TextureMips>)>;
 /// Models decoded off the frame thread, by game-relative path.
-type PreparedModels = Vec<(String, spark_core::assets::PreparedModel)>;
+type PreparedModels = Vec<(String, spark_core::assets::PreparedModelWithStreams)>;
 
 /// A parsed cell, ready for the frame thread.
 struct CellPayload {
@@ -655,7 +655,7 @@ fn decode_assets(root: &Path, doc: &SceneFile, cancelled: &dyn Fn() -> bool) -> 
         let Ok(bytes) = vfs::read(&full) else { continue };
         // The first cell can populate the shared model cache. Use the same VFS layer, dependency checks and
         // raw fallback as Model.load_async so subsequent spawns also see baked tangents and imported LODs.
-        if let Ok(prepared) = spark_core::model_import::load(root, full, stamp, &bytes, cancelled) {
+        if let Ok(prepared) = spark_core::model_import::load_with_streams(root, full, stamp, &bytes, cancelled) {
             models.push((path, prepared));
         }
     }
@@ -670,7 +670,7 @@ fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -
     }
     for (path, prepared) in payload.models {
         // A model file that changed after the worker read it fails here; instantiate then loads it on the frame thread.
-        let _ = world.assets.insert_prepared_model(&path, prepared);
+        let _ = world.assets.insert_prepared_model_with_streams(&path, prepared);
     }
     let root_id = world.fresh_node_id(&|_| false);
     let mut root = FileNode::new(root_id.clone());

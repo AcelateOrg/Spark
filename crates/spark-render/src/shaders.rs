@@ -223,20 +223,34 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         None
     };
     let scope = crate::gpu_util::validation_scope(device);
-    let vertex_buffers = [Some(wgpu::VertexBufferLayout {
-        array_stride: size_of::<Vertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &VERTEX_ATTRIBUTES,
-    })];
+    let fabric = variant & VARIANT_SHEEN_UVS != 0;
+    let vertex_buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &VERTEX_ATTRIBUTES,
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4],
+        }),
+    ];
     let surface = s.kind == ShaderKind::Surface;
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&s.name),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("spark_vs"),
+            entry_point: Some(if fabric { "spark_sheen_vs" } else { "spark_vs" }),
             compilation_options: Default::default(),
-            buffers: if surface { &vertex_buffers } else { &[] },
+            buffers: if !surface {
+                &[]
+            } else if fabric {
+                &vertex_buffers
+            } else {
+                &vertex_buffers[..1]
+            },
         },
         primitive: if surface {
             wgpu::PrimitiveState {

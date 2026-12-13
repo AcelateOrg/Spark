@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use glam::{Vec2, Vec3};
 
 use crate::model::{Interpolation, Primitive, UNREAD_DEPENDENCY, check_tree, external_model_path};
-use crate::sink::PreparedModel;
+use crate::sink::{PreparedModel, PreparedModelWithStreams, SheenStreams};
 use spark_types::MeshId;
 use spark_types::clock::SystemTime;
 use spark_types::material::wire::SheenTable;
@@ -36,14 +36,18 @@ fn supports_static_lod(primitive: &Primitive) -> bool {
 impl PreparedModel {
     /// Counts and dependencies used by the offline asset report.
     pub fn import_info(&self) -> ModelImportInfo<'_> {
+        self.info(None)
+    }
+
+    fn info(&self, streams: Option<&SheenStreams>) -> ModelImportInfo<'_> {
         let mut base_triangles = 0;
         let mut lod_levels = 0;
         for primitive in self.model.meshes.iter().flatten() {
             if let Some((mesh, _)) = self.meshes.get(primitive.mesh.0 as usize) {
                 base_triangles += mesh.indices.len() / 3;
-            }
-            if supports_static_lod(primitive) {
-                lod_levels += primitive.lod.len();
+                if supports_static_lod(primitive) && !streams.is_some_and(|s| s.contains_key(&primitive.mesh)) {
+                    lod_levels += primitive.lod.len();
+                }
             }
         }
         ModelImportInfo {
@@ -53,6 +57,13 @@ impl PreparedModel {
             lod_levels,
             dependencies: &self.model.dependencies,
         }
+    }
+}
+
+impl PreparedModelWithStreams {
+    /// Excludes unused generated levels that predate alternate UV support.
+    pub fn import_info(&self) -> ModelImportInfo<'_> {
+        self.prepared.info(Some(&self.sheen_uvs))
     }
 }
 
@@ -81,6 +92,7 @@ fn fingerprint(bytes: &[u8]) -> [u8; 32] {
     sha.finalize()
 }
 
+/// Original API for callers staging only the UV0 payload.
 pub fn load(
     root: &Path,
     path: PathBuf,
@@ -88,16 +100,38 @@ pub fn load(
     bytes: &[u8],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PreparedModel, String> {
+    load_impl(root, path, stamp, bytes, cancelled, false).map(|p| p.prepared)
+}
+
+/// Load from the project cache or source, retaining optional source-derived vertex streams.
+pub fn load_with_streams(
+    root: &Path,
+    path: PathBuf,
+    stamp: Option<SystemTime>,
+    bytes: &[u8],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PreparedModelWithStreams, String> {
+    load_impl(root, path, stamp, bytes, cancelled, true)
+}
+
+fn load_impl(
+    root: &Path,
+    path: PathBuf,
+    stamp: Option<SystemTime>,
+    bytes: &[u8],
+    cancelled: &dyn Fn() -> bool,
+    with_streams: bool,
+) -> Result<PreparedModelWithStreams, String> {
     if cancelled() {
         return Err("model loading cancelled".into());
     }
     if let Some(cache) = runtime_cache_path(root, &path)
         && let Ok(encoded) = spark_types::vfs::read(&cache)
-        && let Some(model) = decode(&path, stamp, bytes, &encoded)
+        && let Some(model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| spark_types::vfs::read(file).ok())
     {
         return Ok(model);
     }
-    PreparedModel::from_bytes_cancellable(path, stamp, bytes, cancelled)
+    PreparedModelWithStreams::read(path, stamp, bytes, cancelled, with_streams)
 }
 
 pub fn is_current(path: &Path, source: &[u8], cache: &[u8], lod: bool) -> bool {
@@ -108,11 +142,16 @@ pub fn is_current(path: &Path, source: &[u8], cache: &[u8], lod: bool) -> bool {
 /// The callback receives the model's parent joined with a validated relative path.
 /// A missing dependency invalidates this cache; no fallback to the authoring directory.
 pub fn is_current_with(path: &Path, source: &[u8], cache: &[u8], lod: bool, read: impl FnMut(&Path) -> Option<Vec<u8>>) -> bool {
-    cache.get(40) == Some(&u8::from(lod)) && decode_with(path, None, source, cache, read).is_some()
+    cache.get(40) == Some(&u8::from(lod)) && decode_with(path, None, source, cache, true, read).is_some()
 }
 
 pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8]) -> Option<PreparedModel> {
-    decode_with(path, stamp, source, cache, |file| spark_types::vfs::read(file).ok())
+    decode_with(path, stamp, source, cache, false, |file| spark_types::vfs::read(file).ok()).map(|p| p.prepared)
+}
+
+/// Rebuild alternate streams from the exact fingerprinted source without modifying the cache.
+pub fn decode_with_streams(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8]) -> Option<PreparedModelWithStreams> {
+    decode_with(path, stamp, source, cache, true, |file| spark_types::vfs::read(file).ok())
 }
 
 // Bincode stores struct fields in order without field names. Decode the old 12-float
@@ -151,8 +190,9 @@ fn decode_with(
     stamp: Option<SystemTime>,
     source: &[u8],
     cache: &[u8],
+    with_streams: bool,
     mut dependency: impl FnMut(&Path) -> Option<Vec<u8>>,
-) -> Option<PreparedModel> {
+) -> Option<PreparedModelWithStreams> {
     let legacy = cache.starts_with(LEGACY_MAGIC);
     let with_sheen = cache.starts_with(SHEEN_MAGIC);
     if !supported(path)
@@ -178,7 +218,9 @@ fn decode_with(
         return None;
     }
     // An older SPKMDL02 may have cached the runtime fallback, even with a matching image hash.
-    let notices = spark_types::panics::caught(|| check_source(source, &mut model.model, legacy)).ok()?.ok()?;
+    let mut sheen_uvs = SheenStreams::new();
+    let notices =
+        spark_types::panics::caught(|| check_source(source, &mut model, legacy, with_streams.then_some(&mut sheen_uvs))).ok()?.ok()?;
     for (name, hash) in &model.model.dependencies {
         if *hash == UNREAD_DEPENDENCY || spark_types::vfs::game_relative(name).ok()?.as_str() != name {
             return None;
@@ -193,13 +235,19 @@ fn decode_with(
     }
     model.path = path.to_path_buf();
     model.stamp = stamp;
-    Some(model)
+    Some(PreparedModelWithStreams { prepared: model, sheen_uvs })
 }
 
-/// Check triangle attributes, material factors and images without loading buffers or decoding textures.
+/// Check triangle attributes, material factors and images without external I/O or decoding textures.
+/// Alternate UVs borrow the embedded BIN from the already fingerprinted GLB.
 /// Checking *all* declared images would break lazy imports, e.g. a material not used by any triangle.
 /// Return non-fatal UV diagnostics so warm loads don't make an unsupported mapping disappear.
-fn check_source(source: &[u8], model: &mut crate::ModelData, legacy: bool) -> Result<BTreeSet<String>, String> {
+fn check_source(
+    source: &[u8],
+    prepared: &mut PreparedModel,
+    legacy: bool,
+    mut streams: Option<&mut SheenStreams>,
+) -> Result<BTreeSet<String>, String> {
     use crate::model::sheen::{SHEEN, Sheen, TEXTURE_TRANSFORM};
     use gltf::json::{self, validation::Checked};
 
@@ -214,12 +262,13 @@ fn check_source(source: &[u8], model: &mut crate::ModelData, legacy: bool) -> Re
         required: Vec<String>,
     }
 
+    let model = &mut prepared.model;
     let glb;
-    let bytes = if source.starts_with(b"glTF") {
+    let (bytes, bin) = if source.starts_with(b"glTF") {
         glb = gltf::Glb::from_slice(source).map_err(|_| "invalid GLB header")?;
-        glb.json.as_ref()
+        (glb.json.as_ref(), glb.bin.as_deref())
     } else {
-        source
+        (source, None)
     };
     let refs: References = json::deserialize::from_slice(bytes).map_err(|_| "invalid glTF materials")?;
     let sheen_required = refs.required.iter().any(|e| e == SHEEN);
@@ -233,9 +282,25 @@ fn check_source(source: &[u8], model: &mut crate::ModelData, legacy: bool) -> Re
             return Err(format!("unsupported required extension {name}"));
         }
     }
+    // Only multi-UV GLBs need an accessor index. The BIN is borrowed from the already
+    // fingerprinted source; no extra file reads or new SPKMDL layout.
+    let inputs = refs.meshes.iter().flat_map(|mesh| &mesh.primitives);
+    let doc = if streams.is_some()
+        && bin.is_some()
+        && refs.materials.iter().any(|m| m.extensions.as_ref().is_some_and(|e| e.others.contains_key(SHEEN)))
+        && inputs.clone().any(|p| p.attributes.keys().any(|a| matches!(a, Checked::Valid(gltf::Semantic::TexCoords(1..)))))
+    {
+        let mut json: json::Root = json::deserialize::from_slice(bytes).map_err(|_| "invalid glTF accessors")?;
+        json.extensions_required.retain(|name| name != SHEEN && name != TEXTURE_TRANSFORM);
+        Some(gltf::Document::from_json(json).map_err(|_| "invalid glTF accessors")?)
+    } else {
+        None
+    };
+    let mut source_primitives = doc.as_ref().into_iter().flat_map(|doc| doc.meshes()).flat_map(|m| m.primitives());
     let mut notices = BTreeSet::new();
-    let mut baked = model.meshes.iter_mut().flatten();
-    for primitive in refs.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+    let mut baked = model.meshes.iter_mut().flatten().enumerate();
+    for primitive in inputs {
+        let source_primitive = source_primitives.next();
         if primitive.mode != Checked::Valid(json::mesh::Mode::Triangles) {
             continue;
         }
@@ -244,7 +309,13 @@ fn check_source(source: &[u8], model: &mut crate::ModelData, legacy: bool) -> Re
         if legacy && primitive.attributes.contains_key(&Checked::Valid(gltf::Semantic::Colors(0))) {
             return Err("SPKMDL02 cannot preserve COLOR_0".into());
         }
-        let material = &mut baked.next().ok_or("missing triangle primitive")?.material;
+        let (index, asset) = baked.next().ok_or("missing triangle primitive")?;
+        // Staging allocates one mesh per triangle primitive in document order. Never
+        // attach a recovered stream to a cache that swapped or aliased local ids.
+        if doc.is_some() && index != asset.mesh.0 as usize {
+            return Err("invalid cached mesh order for alternate UVs".into());
+        }
+        let material = &mut asset.material;
         let Some(id) = primitive.material else {
             if material.sheen_color.is_some() || material.sheen_color_map.is_some() || material.sheen_roughness_map.is_some() {
                 return Err("unexpected fabric material".into());
@@ -266,13 +337,30 @@ fn check_source(source: &[u8], model: &mut crate::ModelData, legacy: bool) -> Re
         // The source is mandatory and fingerprinted for every cache hit. Restore the two
         // small transforms here, including for v4 caches cooked before transform support.
         let has_uv0 = primitive.attributes.contains_key(&Checked::Valid(gltf::Semantic::TexCoords(0)));
-        for (map, uv) in [(color_texture, &mut material.sheen_color_uv), (roughness_texture, &mut material.sheen_roughness_uv)] {
+        let (generated, _) = prepared.meshes.get(asset.mesh.0 as usize).ok_or("missing triangle mesh")?;
+        let mut sheen_uvs = Vec::new();
+        let maps = [(color_texture, &mut material.sheen_color_uv), (roughness_texture, &mut material.sheen_roughness_uv)];
+        for (slot, (map, uv)) in maps.into_iter().enumerate() {
             if let Some(info) = map {
-                let (transform, notice) = info.mapping(sheen_required, transform_required, has_uv0)?;
+                let (transform, notice) = info.mapping(sheen_required, transform_required, has_uv0, |set| {
+                    crate::model::sheen::alternate_uv(&mut sheen_uvs, &generated.vertices, slot, set, source_primitive.as_ref(), bin)
+                })?;
                 *uv = transform;
                 if let Some(notice) = notice {
                     notices.insert(notice);
                 }
+            }
+        }
+        if !sheen_uvs.is_empty()
+            && let Some(streams) = streams.as_deref_mut()
+        {
+            if asset.skin.is_some() || !asset.morph_targets.is_empty() {
+                return Err("unexpected deformable mesh for alternate UVs".into());
+            }
+            streams.insert(asset.mesh, sheen_uvs.into_boxed_slice());
+            if !asset.lod.is_empty() {
+                // Older caches remain usable, including any explicit level references.
+                notices.insert(format!("{SHEEN} alternate UVs (using full detail instead of generated LOD)"));
             }
         }
         // Before v4 the source hash matched even for an import which had ignored RGB sheen.
@@ -328,6 +416,15 @@ fn check_source(source: &[u8], model: &mut crate::ModelData, legacy: bool) -> Re
                 return Err(format!("cannot decode embedded material image {image}"));
             }
         }
+    }
+    if doc.is_some() && baked.next().is_some() {
+        return Err("extra cached primitive for alternate UVs".into());
+    }
+    if let Some(streams) = streams
+        && !streams.is_empty()
+        && model.meshes.iter().flatten().flat_map(|p| &p.lod).any(|(_, id)| streams.contains_key(id))
+    {
+        return Err("cached detail mesh aliases alternate UVs".into());
     }
     Ok(notices)
 }
@@ -430,7 +527,7 @@ fn valid(prepared: &PreparedModel) -> bool {
 }
 
 pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Result<Vec<u8>, String> {
-    let mut prepared = PreparedModel::from_bytes(path.to_path_buf(), None, source)?;
+    let (mut prepared, mut streams) = PreparedModelWithStreams::from_bytes(path.to_path_buf(), None, source)?.into_parts();
     if let Some((name, _)) = prepared.model.dependencies.iter().find(|(_, hash)| **hash == UNREAD_DEPENDENCY) {
         return Err(format!("cannot cache model '{}': failed to read external dependency '{name}'", path.display()));
     }
@@ -438,7 +535,8 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
         return Err("model has invalid geometry or animation data".into());
     }
     if supported(path) {
-        spark_types::panics::caught(|| check_source(source, &mut prepared.model, false))
+        streams.clear();
+        spark_types::panics::caught(|| check_source(source, &mut prepared, false, Some(&mut streams)))
             .map_err(|_| "malformed glTF material data")?
             .map_err(|error| format!("cannot cache model '{}': {error}", path.display()))?;
     }
@@ -448,6 +546,10 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
     if let Some(simplify) = simplify {
         for primitive in prepared.model.meshes.iter_mut().flatten().filter(|primitive| supports_static_lod(primitive)) {
             let (mesh, bounds) = &prepared.meshes[primitive.mesh.0 as usize];
+            if streams.contains_key(&primitive.mesh) {
+                log::warn!("{}: keeping full detail for a primitive with alternate sheen UVs", path.display());
+                continue;
+            }
             let size = bounds.size().max_element().max(0.1);
             if mesh.indices.len() < 96 {
                 continue;
@@ -729,7 +831,7 @@ mod tests {
         let optional = source(&doc);
         let mut cache = compile(path, &optional, None).unwrap();
         let mut cooked = decode(path, None, &optional, &cache).unwrap();
-        let notices = check_source(&optional, &mut cooked.model, false).unwrap();
+        let notices = check_source(&optional, &mut cooked, false, None).unwrap();
         assert!(notices.iter().any(|s| s.contains(TEXTURE_TRANSFORM) && s.contains("TEXCOORD_0")));
 
         // Matching source hashes must not allow the warm path to evade a required UV feature.
@@ -745,7 +847,7 @@ mod tests {
         let optional = source(&doc);
         let cache = compile(path, &optional, None).unwrap();
         let mut cooked = decode(path, None, &optional, &cache).unwrap();
-        let notices = check_source(&optional, &mut cooked.model, false).unwrap();
+        let notices = check_source(&optional, &mut cooked, false, None).unwrap();
         assert!(notices.iter().any(|s| s.contains("TEXCOORD_2")));
     }
 
@@ -806,6 +908,89 @@ mod tests {
             cache[8..40].copy_from_slice(&fingerprint(&bytes));
             assert!(!is_current(path, &bytes, &cache, false));
         }
+    }
+
+    #[test]
+    fn sheen_embedded_alternate_channels_are_independent_and_survive_a_v4_cache() {
+        use crate::model::sheen::{SHEEN, TEXTURE_TRANSFORM};
+        use gltf::json::{
+            Value,
+            deserialize::{from_slice, from_str},
+            serialize::to_vec,
+        };
+
+        let path = Path::new("secondary.glb");
+        let mut glb = gltf::Glb::from_slice(include_bytes!("../../../examples/showcase/material-import/assets/velvet.glb")).unwrap();
+        let mut doc: Value = from_slice(&glb.json).unwrap();
+        let count = doc["accessors"][3]["count"].as_u64().unwrap() as usize;
+        let bin = glb.bin.as_mut().unwrap().to_mut();
+        let off = bin.len();
+        for i in 0..count {
+            bin.extend((i as f32 * 0.125).to_le_bytes());
+            bin.extend((-0.25f32).to_le_bytes());
+        }
+        let alpha = bin.len();
+        for i in 0..count {
+            bin.extend([i as u8, 201, 0, 0]);
+        }
+        doc["buffers"][0]["byteLength"] = bin.len().into();
+        doc["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(from_str(&format!(r#"{{"buffer":0,"byteOffset":{off},"byteLength":{}}}"#, count * 8)).unwrap());
+        doc["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(from_str(&format!(r#"{{"buffer":0,"byteStride":4,"byteOffset":{alpha},"byteLength":{}}}"#, count * 4)).unwrap());
+        doc["accessors"]
+            .as_array_mut()
+            .unwrap()
+            .push(from_str(&format!(r#"{{"bufferView":4,"type":"VEC2","componentType":5126,"count":{count}}}"#)).unwrap());
+        doc["accessors"].as_array_mut().unwrap().push(
+            from_str(&format!(r#"{{"bufferView":5,"type":"VEC2","componentType":5121,"normalized":true,"count":{count}}}"#)).unwrap(),
+        );
+        let attributes = &mut doc["meshes"][1]["primitives"][0]["attributes"];
+        attributes["TEXCOORD_1"] = 4.into();
+        attributes["TEXCOORD_2"] = 5.into();
+        doc["extensionsUsed"] = vec![SHEEN, TEXTURE_TRANSFORM].into();
+        doc["extensionsRequired"] = vec![SHEEN, TEXTURE_TRANSFORM].into();
+        let maps = &mut doc["materials"][1]["extensions"][SHEEN];
+        maps["sheenColorTexture"]["extensions"][TEXTURE_TRANSFORM] = from_str(r#"{"offset":[0.125,0.5],"texCoord":1}"#).unwrap();
+        maps["sheenRoughnessTexture"]["texCoord"] = 2.into();
+        let mut source = |d: &Value| {
+            glb.json = to_vec(d).unwrap().into();
+            glb.to_vec().unwrap()
+        };
+        let bytes = source(&doc);
+        let direct = PreparedModelWithStreams::from_bytes(path.to_owned(), None, &bytes).unwrap();
+        let stream = direct.mesh_sheen_uvs(MeshId(1)).unwrap();
+        assert_eq!(stream.len(), count);
+        assert!(direct.mesh_sheen_uvs(MeshId(0)).is_none());
+        assert_eq!(&stream[7][..2], &[0.875, -0.25]);
+        // Normalized glTF integers may multiply by the rounded reciprocal.
+        assert!((stream[7][2] - 7.0 / 255.0).abs() <= f32::EPSILON);
+        assert!((stream[7][3] - 201.0 / 255.0).abs() <= f32::EPSILON);
+        let cache = compile(path, &bytes, None).unwrap();
+        assert_eq!(&cache[..8], b"SPKMDL04");
+        let warm = decode_with_streams(path, None, &bytes, &cache).unwrap();
+        assert_eq!(warm.mesh_sheen_uvs(MeshId(1)), Some(stream));
+        assert_eq!(warm.prepared().model.meshes[1][0].material.sheen_color_uv.offset, Vec2::new(0.125, 0.5));
+        assert_eq!(encode(warm.prepared(), &bytes, false).unwrap(), cache, "alternate stream must not affect old wire data");
+        // Legacy APIs cannot carry these required channels: decline both source and cache.
+        assert!(PreparedModel::from_bytes(path.to_owned(), None, &bytes).is_err());
+        assert!(decode(path, None, &bytes, &cache).is_none());
+        let (mut swapped, _) = warm.into_parts();
+        swapped.model.meshes[1][0].mesh = MeshId(0);
+        let invalid = encode(&swapped, &bytes, false).unwrap();
+        assert!(decode_with_streams(path, None, &bytes, &invalid).is_none());
+
+        // A deforming primitive is not eligible. Required maps cannot silently use UV0.
+        doc["meshes"][1]["primitives"][0]["targets"] = from_str(r#"[{"POSITION":0}]"#).unwrap();
+        assert!(compile(path, &source(&doc), None).unwrap_err().contains("TEXCOORD_1"));
+        doc["extensionsRequired"] = Value::Array(Vec::new());
+        let optional = source(&doc);
+        let prepared = PreparedModelWithStreams::from_bytes(path.to_owned(), None, &optional).unwrap();
+        assert!(prepared.mesh_sheen_uvs(MeshId(1)).is_none());
     }
 
     #[test]

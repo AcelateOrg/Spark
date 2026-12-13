@@ -808,18 +808,21 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   skins (up to 4 bones per vertex, CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
   weights (step, linear, cubic). Vertex colors (`COLOR_0`, linear RGB or RGBA) multiply the base color factor and texture;
   RGB defaults to full alpha, and a missing color to white. Masked and blended materials use the interpolated alpha.
-  Not (yet): a second UV set (a warning names what was ignored), cameras / lights in the file.
+  Not (yet): secondary UV sets for ordinary maps, or cameras / lights in the file. See the fabric exception below.
 - Plain models keep classic shading until you set `obj.pbr = true`. A nonzero `KHR_materials_clearcoat` or
   `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
   base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
   `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
   `KHR_materials_sheen` keeps its independent linear RGB and roughness factors (both default to zero).
-  A nonblack tint turns PBR on. The built-in surface reads both maps at `TEXCOORD_0`; a custom surface keeps
-  its own two textures and gets the factors only. Each sheen map accepts its own `KHR_texture_transform`
-  (scale, rotate about the top left in radians, then translate), even when sharing one image. A `texCoord`
-  override selecting UV0 takes precedence. An optional transform needing another UV set warns and uses the
-  outer texture coordinates instead. Required transforms outside these two UV0 slots and required sheen
-  maps without usable UV0 are rejected on both direct and cached imports. Press F for separate and packed maps in the example.
+  A nonblack tint turns PBR on. Each built-in sheen map accepts its own `KHR_texture_transform`
+  (scale, rotate about the top left in radians, then translate), even when sharing an image. The inner
+  `texCoord` overrides the outer index. Rigid GLB primitives can supply separate, non-sparse
+  `TEXCOORD_n` accessors in the embedded BIN. These two coordinates travel with the mesh; the
+  base, normal, ORM and emissive maps still use UV0. A custom shader retains its own textures and UV0.
+  Affected primitives stay at full detail rather than using a generated LOD with different vertex order.
+  Skinned and morph meshes, separate buffers and sparse accessors still require UV0. An unsupported
+  optional transform falls back to the outer mapping with a warning; required unsupported mappings are
+  rejected on both direct and cached imports. Press F for separate and packed maps in the example.
   In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an

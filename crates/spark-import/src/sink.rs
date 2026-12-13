@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use spark_types::clock::SystemTime;
@@ -43,6 +44,8 @@ impl AssetSink for StagingAssets {
 }
 
 /// Model and its resources, prepared without access to the live game's asset ids.
+/// This original payload keeps the UV0-only contract. For independent fabric UV sets,
+/// use [`PreparedModelWithStreams`] and retain it until the model is published.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PreparedModel {
     #[serde(skip)]
@@ -66,8 +69,53 @@ impl PreparedModel {
         bytes: &[u8],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, String> {
+        PreparedModelWithStreams::read(path, stamp, bytes, cancelled, false).map(|p| p.prepared)
+    }
+}
+
+/// Local mesh ids to RGB.xy / roughness.zw coordinates. Only alternate channels allocate.
+pub type SheenStreams = BTreeMap<MeshId, Box<[[f32; 4]]>>;
+
+/// A prepared model plus source-derived vertex inputs. They are never appended to a
+/// positional mesh record or serialized by themselves. Private fields prevent moving
+/// vertices independently of their streams before publication.
+pub struct PreparedModelWithStreams {
+    pub(crate) prepared: PreparedModel,
+    pub(crate) sheen_uvs: SheenStreams,
+}
+
+impl PreparedModelWithStreams {
+    /// Decode from source, retaining per-map alternate UVs for eligible GLB primitives.
+    pub fn from_bytes(path: PathBuf, stamp: Option<SystemTime>, bytes: &[u8]) -> Result<Self, String> {
+        Self::read(path, stamp, bytes, &|| false, true)
+    }
+
+    pub(crate) fn read(
+        path: PathBuf,
+        stamp: Option<SystemTime>,
+        bytes: &[u8],
+        cancelled: &dyn Fn() -> bool,
+        with_streams: bool,
+    ) -> Result<Self, String> {
         let mut staging = StagingAssets::default();
-        let model = ModelData::load_bytes_cancellable(&path, bytes, &mut staging, cancelled)?;
-        Ok(Self { path, stamp, model, meshes: staging.meshes, textures: staging.textures })
+        let mut sheen_uvs = SheenStreams::new();
+        let model = ModelData::load_bytes_cancellable(&path, bytes, &mut staging, cancelled, with_streams.then_some(&mut sheen_uvs))?;
+        let prepared = PreparedModel { path, stamp, model, meshes: staging.meshes, textures: staging.textures };
+        Ok(Self { prepared, sheen_uvs })
+    }
+
+    /// The original payload, with mesh-local ids.
+    pub fn prepared(&self) -> &PreparedModel {
+        &self.prepared
+    }
+
+    /// Extra coordinates for a local mesh id, before rebasing.
+    pub fn mesh_sheen_uvs(&self, id: MeshId) -> Option<&[[f32; 4]]> {
+        self.sheen_uvs.get(&id).map(Box::as_ref)
+    }
+
+    /// Move both parts together into an asset store, keyed by local mesh id.
+    pub fn into_parts(self) -> (PreparedModel, SheenStreams) {
+        (self.prepared, self.sheen_uvs)
     }
 }

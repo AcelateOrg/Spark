@@ -59,16 +59,29 @@ impl Renderer {
         use std::collections::hash_map::Entry;
         let mut selected = HashMap::new();
         for c in candidates.iter_mut().filter(|c| c.in_view || gpu || capturing) {
-            c.shader = match selected.entry((c.shader, c.variant)) {
+            let alternate = c.sheen_maps != [None; 2]
+                && c.skin.is_none()
+                && c.uniform.terrain[0] == 0.0
+                && self.meshes.get(c.mesh).and_then(Option::as_ref).is_some_and(|mesh| mesh.sheen_uvs.is_some());
+            (c.shader, c.variant) = match selected.entry((c.shader, c.variant, alternate)) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
-                    let shader = self.surface_pipeline(c.shader, (self.scene_format, c.variant | diagnostic, samples))?;
+                    let mut variant = c.variant;
+                    if alternate && c.shader == ShaderRef::Default {
+                        variant |= VARIANT_SHEEN_UVS;
+                    }
+                    let shader = self.surface_pipeline(c.shader, (self.scene_format, variant | diagnostic, samples))?;
+                    // A rejected custom shader falls back to the full built-in material.
+                    if alternate && shader == ShaderRef::Default && c.shader != shader {
+                        variant |= VARIANT_SHEEN_UVS;
+                        self.surface_pipeline(shader, (self.scene_format, variant | diagnostic, samples))?;
+                    }
                     // The capture skips transparent batches and always draws at one sample per pixel.
                     // A valid MSAA shader may still need the default for this pass only.
                     if capturing && (samples != 1 || diagnostic != 0) && c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0 {
-                        self.surface_pipeline(shader, (self.scene_format, c.variant, 1))?;
+                        self.surface_pipeline(shader, (self.scene_format, variant, 1))?;
                     }
-                    *entry.insert(shader)
+                    *entry.insert((shader, variant))
                 }
             };
             // Only the built-in surface has two free shader slots. Decide *after* pipeline
@@ -76,7 +89,7 @@ impl Renderer {
             if c.shader == ShaderRef::Default {
                 c.uniform.pbr[3] += 16.0 * flag(c.sheen_maps[0].is_some()) + 32.0 * flag(c.sheen_maps[1].is_some());
                 if c.sheen_maps != [None; 2] {
-                    c.uniform.set_sheen_uv(world.scene[c.id].material.sheen_uv());
+                    c.uniform.set_sheen_uv(world.scene[c.id].material.sheen_uv(), alternate);
                 }
             } else {
                 c.sheen_maps = [None; 2];
@@ -469,7 +482,12 @@ impl Renderer {
             let center = model.transform_point3(if bounds.is_empty() { Vec3::ZERO } else { (bounds.min + bounds.max) * 0.5 });
             // Level of detail by camera distance; a missing / empty LOD mesh falls back to the base mesh.
             let uploaded = |m: Option<spark_core::MeshId>| m.map(|m| m.0 as usize).filter(|&m| matches!(self.meshes.get(m), Some(Some(_))));
-            let Some(mesh) = uploaded(obj.mesh_at(center.distance(cam.position))).or_else(|| uploaded(obj.mesh)) else { continue };
+            // Old generated detail meshes do not identify their source UV vertices.
+            // Keep the full-detail primitive, without dropping any saved LOD handles.
+            let fixed_uvs =
+                !obj.lod.is_empty() && uploaded(obj.mesh).is_some_and(|id| self.meshes[id].as_ref().is_some_and(|m| m.sheen_uvs.is_some()));
+            let selected = if fixed_uvs { obj.mesh } else { obj.mesh_at(center.distance(cam.position)) };
+            let Some(mesh) = uploaded(selected).or_else(|| uploaded(obj.mesh)) else { continue };
             let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
             let in_view = !outside_frustum(&(view_proj * model), &bounds);
             let transparent = m.is_transparent();
@@ -1072,6 +1090,11 @@ impl Renderer {
                 } else {
                     (&mesh.indices, mesh.index_count)
                 };
+                if b.variant & VARIANT_SHEEN_UVS != 0
+                    && let Some(uvs) = &mesh.sheen_uvs
+                {
+                    pass.set_vertex_buffer(1, uvs.slice(..));
+                }
                 if last_mesh != b.mesh || last_skin != b.skin {
                     pass.set_vertex_buffer(0, self.batch_vertices(b));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1319,6 +1342,11 @@ impl Renderer {
                 };
                 pass.set_bind_group(2, group, &[]);
                 last_texture = Some(textures);
+            }
+            if b.variant & VARIANT_SHEEN_UVS != 0
+                && let Some(uvs) = &mesh.sheen_uvs
+            {
+                pass.set_vertex_buffer(1, uvs.slice(..));
             }
             if last_mesh != b.mesh || last_skin != b.skin {
                 pass.set_vertex_buffer(0, self.batch_vertices(b));

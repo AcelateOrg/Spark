@@ -8,7 +8,7 @@ mod imported;
 use bytemuck::{Pod, Zeroable};
 use spark_core::{Aabb, Mat4, MeshData, MeshId, Vec3, World};
 
-use crate::consts::{VARIANT_ADDITIVE, VARIANT_ALPHA};
+use crate::consts::{VARIANT_ADDITIVE, VARIANT_ALPHA, VARIANT_SHEEN_UVS};
 use crate::renderer::Renderer;
 use crate::residency::InstanceWrites;
 use crate::resources::{INSTANCE_RECORD_BYTES, ShaderRef};
@@ -254,7 +254,11 @@ impl Renderer {
         self.meshlets.imports.poll(&world.assets, &mut self.meshlets.patterns, _still);
         let eye = world.scene.camera.position;
         for (arg, b) in self.batches.iter_mut().enumerate() {
-            if b.count != 1 || b.skin.is_some() || b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0 || b.shader != ShaderRef::Default {
+            if b.count != 1
+                || b.skin.is_some()
+                || b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE | VARIANT_SHEEN_UVS) != 0
+                || b.shader != ShaderRef::Default
+            {
                 continue;
             }
             let ci = self.order[b.first as usize];

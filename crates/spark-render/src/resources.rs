@@ -9,6 +9,8 @@ use crate::uniforms::*;
 
 pub(crate) struct GpuMesh {
     pub(crate) vertices: wgpu::Buffer,
+    /// Only rigid meshes with a non-default fabric UV accessor allocate this stream.
+    pub(crate) sheen_uvs: Option<wgpu::Buffer>,
     pub(crate) indices: wgpu::Buffer,
     pub(crate) index_count: u32,
     /// Built only for compatible terrain; invalidated on in-place mesh edits.

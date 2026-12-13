@@ -98,6 +98,18 @@ impl Assets {
             embedded[new_id.0 as usize] = Some(old_id);
         }
 
+        // A merged primitive can occupy several stable slots. Charge every extra
+        // live copy (including its optional fabric stream) before replacing anything.
+        if self.asset_memory_limit.is_some() && stable.iter().any(|slots| slots.len() > 1) {
+            let geometry = fresh
+                .meshes
+                .iter()
+                .zip(&stable)
+                .fold(0u64, |bytes, (mesh, slots)| bytes.saturating_add(mesh.bytes().saturating_mul(slots.len().max(1) as u64)));
+            let model = fresh.model(decoded).ok_or("hot reload: missing decoded model")?;
+            self.check_budget(&self.resolve(relative)?, model_payload(model, geometry, &fresh.textures))?;
+        }
+
         // No more fallible work: refresh the existing slots and map the new model to the live asset arrays.
         let mut model = fresh
             .models
@@ -106,17 +118,15 @@ impl Assets {
             .ok_or_else(|| "hot reload: missing decoded model".to_string())?;
         let mut mesh_ids = Vec::new();
         let mut updated = Vec::new();
-        for (((mesh, bounds), source), mut slots) in
-            std::mem::take(&mut fresh.meshes).into_iter().zip(fresh.mesh_sources.drain(..)).zip(stable)
-        {
+        for ((mesh, source), mut slots) in std::mem::take(&mut fresh.meshes).into_iter().zip(fresh.mesh_sources.drain(..)).zip(stable) {
             if slots.is_empty() && source == MeshSource::RuntimeOnly {
                 slots.extend(spare.pop_first());
             }
             if let Some((&first, aliases)) = slots.split_first() {
                 for &alias in aliases {
-                    self.meshes[alias.0 as usize] = (mesh.clone(), bounds);
+                    self.meshes[alias.0 as usize] = mesh.clone();
                 }
-                self.meshes[first.0 as usize] = (mesh, bounds);
+                self.meshes[first.0 as usize] = mesh;
                 for &slot in &slots {
                     self.mesh_versions[slot.0 as usize] += 1;
                 }
@@ -124,7 +134,7 @@ impl Assets {
                 updated.extend(slots);
                 mesh_ids.push(first);
             } else {
-                mesh_ids.push(self.add_prepared_mesh(mesh, bounds, source));
+                mesh_ids.push(self.add_prepared_mesh(mesh, source));
             }
         }
         for mesh in spare {

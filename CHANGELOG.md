@@ -37,8 +37,12 @@ before raising `spark = "..."` in `game.toml`.
 - Import glTF `KHR_materials_sheen` with independent RGB and roughness maps. Use
   `Material:with_sheen_color` and `:with_sheen_maps`, or press **F** then **Space** in the same
   example to compare the imported fabric with native colors. Each map can now apply a separate glTF
-  `KHR_texture_transform` on UV0, even when they share an image. Only non-identity transforms need
-  checkpoint v5. Older checkpoints and model caches remain readable.
+  `KHR_texture_transform`, even when they share an image. Rigid GLB meshes support separate embedded
+  UV sets on these maps at full detail. Only non-identity transforms need
+  checkpoint v5. Older checkpoints and model caches remain readable. Existing Rust `MeshData` and
+  `PreparedModel` literals remain valid. For worker-thread import use `model_import::load_with_streams`
+  and `Assets::insert_prepared_model_with_streams` together. The original staging APIs keep their
+  UV0 contract: an unavailable required channel is rejected, an optional one warns and falls back.
 - 2D collision speeds now include motion of a kinematic body's centre of mass when it rotates
   about an offset pivot, for example when a swinging gate reaches a parcel.
 - Editing mass or friction no longer restarts a sensor contact. Resizing a sensor can end it without

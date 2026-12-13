@@ -128,8 +128,8 @@ impl Models {
         let bytes = read_local(&self.assets.root, &path, 12 * MIB)?;
         let stamp = engine::vfs::modified(&path);
         let bytes = model_source(&bytes)?;
-        let model = engine::assets::PreparedModel::from_bytes(path, stamp, &bytes).ok()?;
-        self.assets.insert_prepared_model(key, model).ok()
+        let model = engine::assets::PreparedModelWithStreams::from_bytes(path, stamp, &bytes).ok()?;
+        self.assets.insert_prepared_model_with_streams(key, model).ok()
     }
 }
 

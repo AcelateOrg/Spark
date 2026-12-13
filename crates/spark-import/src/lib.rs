@@ -8,5 +8,5 @@ pub mod sink;
 pub mod texture_import;
 
 pub use model::{Channel, Clip, Interpolation, ModelData, ModelId, ModelNode, Primitive, Property, Skin, SkinWeights};
-pub use sink::{AssetSink, PreparedModel, StagingAssets};
+pub use sink::{AssetSink, PreparedModel, PreparedModelWithStreams, StagingAssets};
 pub use texture_import::TextureMips;
