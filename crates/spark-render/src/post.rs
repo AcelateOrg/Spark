@@ -33,6 +33,8 @@ const VARIANT_BLOOM_BLUR: u8 = 0x83;
 const VARIANT_SSAO_AO: u8 = 0x84;
 const VARIANT_TAA_SHARPEN: u8 = 0x85;
 const VARIANT_MOTION: u8 = 0x86;
+const VARIANT_TAA_REACTIVE: u8 = 0x87;
+const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// A source or destination image of a post stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,6 +533,9 @@ impl Renderer {
                     TexRef::Scene | TexRef::Output => scene_size,
                     TexRef::Chain(s) | TexRef::Pool(s) => self.post_targets[s].size,
                 };
+                let resolve = self.taa.as_ref().filter(|_| st.shader == taa && st.entry == StageEntry::Spark);
+                let previous_mask = resolve.and_then(|h| h.previous.reactive.as_ref());
+                let current_mask = resolve.and_then(|h| h.current.reactive.as_ref());
                 let mut info = PassUniform {
                     input_size: [in_size.0 as f32, in_size.1 as f32, st.aux[0], st.aux[1]],
                     // w = 1 marks the stage that first writes the window / screenshot: the template dithers only there.
@@ -546,6 +551,7 @@ impl Renderer {
                     // The non-HDR path stores velocity as data, never in the sRGB scene format.
                     info.input_size[2] = flag(self.velocity_format() == DATA_FORMAT);
                     info.input_size[3] = flag(self.scene_target.as_ref().is_some_and(|t| t.samples > 1));
+                    info.output_size[2] = flag(previous_mask.is_some());
                 }
                 self.queue.write_buffer(&self.pass_buffers[i], 0, bytemuck::bytes_of(&info));
                 let input = self.post_image(st.input, &scene_view);
@@ -565,6 +571,11 @@ impl Renderer {
                         wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(stage_sampler) },
                         wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth) },
                         wgpu::BindGroupEntry { binding: 4, resource: self.pass_buffers[i].as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(self.transmission.view()) },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(previous_mask.unwrap_or(&self.white.view)),
+                        },
                     ],
                 });
                 // A composite stage reads the effect's own image from its input (group 0) and the image
@@ -605,7 +616,8 @@ impl Renderer {
                     _ if st.entry == StageEntry::Velocity => self.velocity_format(),
                     _ => self.scene_format,
                 };
-                let key = (target_format, st.entry.variant(), 1);
+                let variant = if current_mask.is_some() { VARIANT_TAA_REACTIVE } else { st.entry.variant() };
+                let key = (target_format, variant, 1);
                 let pipeline = match st.shader {
                     ShaderRef::Fx(kind) if st.entry != StageEntry::Spark => {
                         // effect_ready() preflighted every named pipeline; a missing one skips the stage instead of
@@ -630,16 +642,18 @@ impl Renderer {
                     TexRef::Chain(s) | TexRef::Pool(s) => &self.post_targets[s].view,
                 };
                 self.graph_pass_begin(encoder, slot);
+                let attachment = |view| wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    // The fullscreen triangle overwrites every pixel; the clear is only the guaranteed initial
+                    // state (wgpu exposes LoadOp::DontCare behind an unsafe token, which is not worth it here).
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                };
+                let attachments = [Some(attachment(out)), current_mask.map(attachment)];
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("spark post"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: out,
-                        depth_slice: None,
-                        resolve_target: None,
-                        // The fullscreen triangle overwrites every pixel; the clear is only the guaranteed initial
-                        // state (wgpu exposes LoadOp::DontCare behind an unsafe token, which is not worth it here).
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    })],
+                    color_attachments: &attachments[..if current_mask.is_some() { 2 } else { 1 }],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
@@ -778,6 +792,8 @@ impl Renderer {
         let scope = crate::gpu_util::validation_scope(&self.device);
         let geometry = key.1 == VARIANT_MOTION;
         let layouts = crate::motion::layouts();
+        let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        let targets = [target(key.0), target(REACTIVE_FORMAT)];
         let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&layout),
@@ -794,7 +810,7 @@ impl Renderer {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: key.0, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &targets[..if key.1 == VARIANT_TAA_REACTIVE { 2 } else { 1 }],
             }),
             multiview_mask: None,
             cache: None,
@@ -849,7 +865,13 @@ impl TaaImage {
         };
         let color = make("spark taa history", size, renderer.scene_format);
         let depth = make("spark taa depth", scene_size, DEPTH_FORMAT);
-        Self { color_view: color.create_view(&Default::default()), depth_view: depth.create_view(&Default::default()), color, depth }
+        Self {
+            color_view: color.create_view(&Default::default()),
+            depth_view: depth.create_view(&Default::default()),
+            color,
+            depth,
+            reactive: None,
+        }
     }
 }
 
@@ -893,6 +915,29 @@ impl Renderer {
                 }
             }
         };
+        // A mask travels with its own colour and depth, including double draws of one frame. A missing
+        // current mask does not discard the old one: a particle that just vanished still needs rejection.
+        // Keep ordinary TAA on adapters which cannot create the two-target resolve.
+        if self.transmission.target().is_some()
+            && self.ensure_named_pipeline(kind, (self.scene_format, VARIANT_TAA_REACTIVE, 1), "reactive_fs")
+        {
+            h.current.reactive.get_or_insert_with(|| {
+                self.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("spark taa reactive coverage"),
+                        size: extent(size),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: REACTIVE_FORMAT,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            });
+        } else {
+            h.current.reactive = None;
+        }
         h.motion.prepare(self, frame, h.frame != Some(frame), h.usable);
         if !h.usable {
             *params = vec![("blend", vec![1.0])];

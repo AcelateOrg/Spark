@@ -411,25 +411,59 @@ mod tests {
         assert!(retry.pixels[4 * (16 * 64 + 32)] > 240, "the retried pose did not reach the GPU");
     }
 
+    fn bar() -> (World, ObjectId) {
+        let (mut w, mesh, id) = scene();
+        // A 1.125 px bar on a pixel boundary. The surface behind it is geometry, not sky.
+        w.scene.get_mut(id).unwrap().transform.scale.x = 1.125 / 16.0;
+        let wall = w.spawn(mesh, Material::unlit(Color::BLACK));
+        let transform = &mut w.scene.get_mut(wall).unwrap().transform;
+        transform.position.z = -8.0;
+        transform.scale = Vec3::splat(10.0);
+        (w, id)
+    }
+
+    fn pair(r: &mut Renderer, w: &World) -> [u8; 2] {
+        let frame = r.screenshot(w).unwrap();
+        [31, 32].map(|x| frame.pixels[4 * (32 * 64 + x)])
+    }
+
+    #[test]
+    fn translucent_motion_rejects_both_the_new_and_vacated_pixels() {
+        let _guard = gpu_guard();
+        let Some(mut r) = gpu_renderer(64, 64) else { return };
+        r.set_occlusion(false);
+        let (mut w, id) = bar();
+        let obj = w.scene.get_mut(id).unwrap();
+        obj.material = Material::unlit(Color::rgba(1.0, 1.0, 1.0, 0.5));
+        obj.transform.position.x = 0.0625;
+        let [left, right] = pair(&mut r, &w);
+        assert!(left < 4 && right > 120, "unexpected initial coverage: {left} / {right}");
+        let resolve = r.graph.pass(r.graph.index_of("fx:taa:resolve").unwrap()).unwrap();
+        assert!(resolve.inputs.contains(&Resource::Transmission));
+        assert_eq!(r.transmission.target().unwrap().texture.mip_level_count(), 1);
+        assert!(r.taa.as_ref().unwrap().current.reactive.is_some());
+
+        // Both pixels keep the velocity and depth of the stationary wall. Neighbourhood clipping
+        // alone cannot tell the vacated pixel apart from a thin, stationary, jittered edge.
+        w.time.frame += 1;
+        w.scene.get_mut(id).unwrap().transform.position.x = -0.03125;
+        let [left, right] = pair(&mut r, &w);
+        assert!(left > 120 && right < 4, "moving alpha leaked: {left} / {right}");
+        assert!(w.destroy_object(id));
+        w.time.frame += 1;
+        assert_eq!(pair(&mut r, &w), [0, 0]);
+        let h = r.taa.as_ref().unwrap();
+        assert!(r.transmission.target().is_none() && h.current.reactive.is_none() && h.previous.reactive.is_some());
+        w.time.frame += 1;
+        assert_eq!(pair(&mut r, &w), [0, 0]);
+        assert!(r.taa.as_ref().unwrap().previous.reactive.is_none());
+    }
+
     #[test]
     fn a_thin_static_bar_accumulates_coverage_but_a_moving_one_does_not_leave_a_trail() {
         let _guard = gpu_guard();
         let Some(mut r) = gpu_renderer(64, 64) else { return };
         r.set_occlusion(false);
-        let bar = || {
-            let (mut w, mesh, id) = scene();
-            // A 1.125 px bar on a pixel boundary. The surface behind it is geometry, not sky.
-            w.scene.get_mut(id).unwrap().transform.scale.x = 1.125 / 16.0;
-            let wall = w.spawn(mesh, Material::unlit(Color::BLACK));
-            let transform = &mut w.scene.get_mut(wall).unwrap().transform;
-            transform.position.z = -8.0;
-            transform.scale = Vec3::splat(10.0);
-            (w, id)
-        };
-        let pair = |r: &mut Renderer, w: &World| {
-            let frame = r.screenshot(w).unwrap();
-            [31, 32].map(|x| frame.pixels[4 * (32 * 64 + x)])
-        };
 
         let (mut w, _) = bar();
         for frame in 0..16 {

@@ -268,6 +268,9 @@ impl Renderer {
                     count: None,
                 },
                 uniform_entry(4, false, size_of::<PassUniform>() as u64, fs),
+                // Opaque scene and previous reactive mask. Non-temporal effects do not sample either.
+                texture_entry(5, fs),
+                texture_entry(6, fs),
             ],
         );
 

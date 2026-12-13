@@ -37,11 +37,11 @@ pub(crate) enum Resource {
     MsaaDepth,
     /// The single-sample scene depth the post chain and culling phase 2 read.
     SceneDepth,
-    /// Previous color and depth exist before this frame; a reset bypasses both at resolve time.
+    /// Previous color, depth and optional reactive mask; a reset bypasses them all at resolve time.
     TemporalHistory,
     /// The single-sample scene color image.
     SceneColor,
-    /// This frame's opaque scene color copy, refracted by transmissive surfaces.
+    /// This frame's opaque scene copy for refraction and the temporal transparency mask.
     Transmission,
     /// One post target pool slot (intermediate image of the post chain).
     PostImage(usize),
@@ -139,8 +139,7 @@ pub(crate) struct ScenePasses {
     pub(crate) taa: bool,
     /// Culling phase 2 records this frame's depth.
     pub(crate) occlusion: bool,
-    /// A transmissive material is drawn: the transparent part of the color pass moves behind a copy of the opaque
-    /// scene color, so glass (and every other blended object) can refract what is behind it.
+    /// Copy the opaque scene before the transparent phase for glass or temporal antialiasing.
     pub(crate) transmission: bool,
 }
 
@@ -261,6 +260,9 @@ impl FrameGraph {
             } else if stage.shader == ShaderRef::Fx(PostFxKind::Taa) && stage.entry == StageEntry::Spark {
                 inputs.push(Resource::TemporalHistory);
                 inputs.push(Resource::SceneDepth); // recorded together with this resolve for the next frame
+                if self.passes.iter().any(|pass| pass.outputs.contains(&Resource::Transmission)) {
+                    inputs.push(Resource::Transmission);
+                }
             }
             if let Some(aux) = stage.aux_view {
                 let aux = stage_resource(aux);

@@ -350,6 +350,8 @@ pub(crate) struct TaaImage {
     pub(crate) color_view: wgpu::TextureView,
     pub(crate) depth: wgpu::Texture,
     pub(crate) depth_view: wgpu::TextureView,
+    /// R8 coverage written by the temporal resolve only while the scene contains blended effects.
+    pub(crate) reactive: Option<wgpu::TextureView>,
 }
 
 /// Read and write sides stay distinct until a new frame: F12 encodes two resolves before one submission.

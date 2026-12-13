@@ -22,6 +22,11 @@ struct Params {
     blend: f32,  // share of the new frame (1 = no history)
 }
 
+// Alpha and additive draws do not write depth or velocity. During their resolve the opaque scene
+// is available at scene resolution, the previous mask at history resolution (also for upscaling).
+@group(0) @binding(5) var taa_opaque: texture_2d<f32>;
+@group(0) @binding(6) var taa_previous_mask: texture_2d<f32>;
+
 // Half-width of the variance box, in standard deviations of the 3x3 neighbourhood.
 const TAA_GAMMA: f32 = 1.25;
 // Unsharp-mask strength of the upscale: low enough to keep noise under control, high enough to give
@@ -238,11 +243,11 @@ fn taa_crosses_edge(uv: vec2<f32>, predicted: f32) -> bool {
         || (all(across) && taa_depth_mismatch(raw_depth(uv + adjacent), predicted));
 }
 
-fn post(p: PostInput) -> vec4<f32> {
+fn taa_resolve(p: PostInput, current: vec4<f32>, current_mask: f32) -> vec4<f32> {
     let texel = 1.0 / input_size();
     // Temporal upscaling: the resolve target is bigger than its input.
     let upscale = output_size().x > input_size().x + 0.5;
-    var input = textureSampleLevel(input_texture, nearest_sampler, p.uv, 0.0);
+    var input = current;
     if (upscale) {
         input = catmull_rom(input_texture, input_size(), p.uv);
     }
@@ -297,12 +302,37 @@ fn post(p: PostInput) -> vec4<f32> {
     if (upscale) {
         old = catmull_rom(texture1, vec2<f32>(textureDimensions(texture1)), uv);
     }
-    // Reactive mask: lighting, particles or blended surfaces can change without writing a new depth.
-    // Increase the current weight only where the history lies outside the local color distribution.
+    // Keep variance rejection for lighting, but a moving translucent edge can leave a perfectly
+    // plausible colour in the local box. Check both masks: after a particle moves or disappears
+    // only the previous one covers its trail. Stable glass can still accumulate samples.
     let history = taa_weigh(old.rgb);
     let clipped = clamp(history, low, high);
-    let reactive = smoothstep(0.06, 0.35, length(history - clipped));
+    var coverage = current_mask;
+    if (pass_info.output_size.z > 0.5) {
+        coverage = max(coverage, textureSampleLevel(taa_previous_mask, linear_sampler, uv, 0.0).r);
+    }
+    let change = smoothstep(0.015, 0.14, length(history - center));
+    let reactive = max(smoothstep(0.06, 0.35, length(history - clipped)), coverage * change);
     return vec4<f32>(taa_unweigh(mix(clipped, center, mix(params.blend, 1.0, reactive))), input.a);
+}
+
+fn post(p: PostInput) -> vec4<f32> {
+    return taa_resolve(p, textureSampleLevel(input_texture, nearest_sampler, p.uv, 0.0), 0.0);
+}
+
+struct TaaResolved {
+    @location(0) color: vec4<f32>,
+    @location(1) mask: f32,
+}
+
+// Write coverage alongside the resolve, before the next stage or sharpening. Compare like-for-like
+// taps at mip zero so the reconstruction kernel itself never generates a mask.
+@fragment
+fn reactive_fs(p: PostInput) -> TaaResolved {
+    let opaque = textureSampleLevel(taa_opaque, nearest_sampler, p.uv, 0.0).rgb;
+    let current = textureSampleLevel(input_texture, nearest_sampler, p.uv, 0.0);
+    let mask = smoothstep(0.01, 0.12, length(taa_weigh(current.rgb) - taa_weigh(opaque)));
+    return TaaResolved(taa_resolve(p, current, mask), mask);
 }
 
 // Unsharp mask after the temporal resolve: a 4-neighbour blur subtracted from the image, which gives

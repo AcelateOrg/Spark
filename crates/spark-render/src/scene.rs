@@ -21,8 +21,7 @@ use crate::uniforms::*;
 const CAMERA_CUT_DISTANCE: f32 = 10.0;
 const CAMERA_CUT_COS: f32 = 0.7;
 
-/// Which part of the (possibly split) 3D color pass one call draws. Glass forces the split so its refraction samples
-/// only opaque pixels; a game without glass keeps the single pass.
+/// Glass and temporal antialiasing of blended surfaces share the split before transparency.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScenePhase {
     Opaque,
@@ -151,11 +150,21 @@ impl Renderer {
             None => ([0.0; 4], [0.0; 4]),
         };
 
-        // Glass needs the opaque image of this frame copied before any blended pixel is drawn: keep the copy (and its
-        // mip chain) only while a transmissive object is visible, so a game without glass pays nothing.
-        let transmission_on =
-            scene.iter().any(|(id, obj)| obj.mesh.is_some() && vis[id.index() as usize] && obj.material.transmission > 0.0);
-        self.transmission.sync(&self.device, transmission_on, internal, self.scene_format);
+        // Compare the opaque scene with the final composite for TAA. Reuse the glass copy, but never
+        // allocate or build a refraction mip chain for ordinary alpha/additive effects.
+        let mut glass = false;
+        let mut blended = false;
+        for (id, obj) in scene.iter() {
+            if obj.mesh.is_some() && vis[id.index() as usize] && obj.material.is_transparent() {
+                blended = true;
+                if obj.material.transmission > 0.0 {
+                    glass = true;
+                    break;
+                }
+            }
+        }
+        let transmission_on = glass || (taa && blended);
+        self.transmission.sync(&self.device, transmission_on, glass, internal, self.scene_format);
         let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests } = collect_lights(scene, &mats, &vis, &planes);
         let light_count = lights.len();
         // Diffuse probes: the bounce light of the whole scene, including geometry past the screen edge. Only opaque
@@ -1228,8 +1237,7 @@ impl Renderer {
         }
     }
 
-    /// Copies the opaque scene color of this frame into the transmission image, then builds its mip chain. It runs
-    /// between the opaque and transparent halves of the split so glass refracts opaque pixels only, never another pane.
+    /// Copy opaque colour before blending for refraction and the TAA mask. Only glass needs mips.
     fn encode_transmission(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let Some(target) = self.scene_target.as_ref() else {
             log::error!("transmission: the frame has no scene target; skipping the copy");
@@ -1256,6 +1264,8 @@ impl Renderer {
             wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
         );
         // Roughness picks a level of this chain; a sharp pane still samples level 0 (see `transmission_shade`).
-        self.mip_gen.generate_in(&self.device, encoder, &transmission.texture, crate::mips::MipMode::Data);
+        if transmission.texture.mip_level_count() > 1 {
+            self.mip_gen.generate_in(&self.device, encoder, &transmission.texture, crate::mips::MipMode::Data);
+        }
     }
 }
