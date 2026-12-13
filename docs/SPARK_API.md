@@ -186,7 +186,7 @@ A node's `animator` component: states, transitions, blend spaces, events with pa
 
 ## Cut-scene timeline
 
-`timeline(cues)` interpolates properties and runs callbacks in game time.
+`timeline(cues)`: camera shots, animation, audio, events and property changes in game time.
 
 [Read Models, animation, particles and tweens](api/animation.md#cut-scene-timeline).
 

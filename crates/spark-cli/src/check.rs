@@ -738,10 +738,13 @@ fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Resul
 pub(crate) fn check_types(path: &Path, report: &mut Report) {
     report.types = Some(Types { requested: true, version: analyzer_version(), ..Types::default() });
     let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
-    let defs = dir.join("docs/spark.d.luau");
-    if !defs.is_file() {
-        report.errors.push(problem("docs/spark.d.luau", None, "--types: the API definitions are missing (run `spark docs .` first)"));
-        return;
+    match crate::api_cmd::game_declarations(&dir) {
+        Ok(None) => {}
+        Ok(Some(note)) => report.notes.push(format!("--types uses the game's local definitions. {note}")),
+        Err(e) => {
+            report.errors.push(problem("docs/spark.d.luau", None, &format!("--types: {e}")));
+            return;
+        }
     }
     let mut files = Vec::new();
     luau_files(&dir, &dir, &mut files);
@@ -1173,9 +1176,17 @@ mod tests {
         let types = r.types.as_ref().expect("--types always reports what it did");
         assert!(types.requested && !types.ran, "{types:?}");
         std::fs::create_dir_all(dir.join("docs")).unwrap();
-        std::fs::write(dir.join("docs/spark.d.luau"), "").unwrap();
+        let path = dir.join("docs/spark.d.luau");
+        let current = spark_api::D_LUAU.replace("\r\n", "\n");
+        std::fs::write(&path, format!("\u{feff}-- Local comment\r\n{}", current.replace('\n', "\r\n"))).unwrap();
+        assert!(crate::api_cmd::game_declarations(&dir).unwrap().is_none());
+        // A pinned definition can pass analysis while hiding a real break after migration.
+        let old = current.replacen("    mass: number?\n", "    mass: number\n", 1);
+        std::fs::write(&path, &old).unwrap();
         let mut r = check(&dir, 3);
         check_types(&dir, &mut r);
+        assert!(r.notes.iter().any(|n| n.contains("1 breaking") && n.contains("spark api compat")), "{:?}", r.notes);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), old);
         let installed = std::process::Command::new("luau-lsp").arg("--version").output().is_ok();
         assert_eq!(r.ok(), installed, "{:?}", r.errors);
         let types = r.types.as_ref().expect("--types always reports what it did");

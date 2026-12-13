@@ -141,7 +141,7 @@ fn signature(old: &Function, new: &Function) -> Verdict {
         return Breaking("incompatible return type");
     }
     let mut review = old.generics != new.generics || old.ret != new.ret;
-    let mut extended = false;
+    let mut extension = None;
     for (a, b) in old.params.iter().zip(&new.params) {
         // Positional labels can be renamed, but a surviving label at a different index may signal reordering.
         if a.name != b.name && !a.name.is_empty() && new.params.iter().any(|other| other.name == a.name) {
@@ -154,14 +154,20 @@ fn signature(old: &Function, new: &Function) -> Verdict {
                 return Breaking("incompatible parameter type");
             }
             if widened(&a.ty, &b.ty) {
-                extended = true;
+                extension = Some("optional parameters");
+            } else if a.ty == "(...any) -> any" && b.ty == "(...any) -> ...any" {
+                // In parameter position, the API now accepts handlers that omit a return.
+                // Keep all other callback and return-pack changes under review.
+                extension = Some("callback can return zero or more values");
+            } else if a.ty == "(...any) -> ...any" && b.ty == "(...any) -> any" {
+                return Breaking("callback must return a value");
             } else {
                 review = true;
             }
         }
     }
     if old.params.len() != new.params.len() {
-        extended = true;
+        extension = Some("optional parameters");
         if old.params.iter().any(variadic) || new.params.iter().any(variadic) {
             review = true;
         } else {
@@ -176,8 +182,8 @@ fn signature(old: &Function, new: &Function) -> Verdict {
     }
     if review {
         Review("signature changed")
-    } else if extended {
-        Added("optional parameters")
+    } else if let Some(reason) = extension {
+        Added(reason)
     } else {
         Same
     }
@@ -253,6 +259,16 @@ mod tests {
         assert_eq!(broken, ["type Object.layer", "type Object.mass", "type Settings.enabled"]);
         assert_eq!(report.added[0].name, "move");
         assert!(report.review.is_empty() && !report.ok());
+    }
+
+    #[test]
+    fn allowing_handlers_without_a_return_preserves_value_returning_handlers() {
+        let old = "declare function on(name: string, fn: (...any) -> any): Listener";
+        let new = "declare function on(name: string, fn: (...any) -> ...any): Listener";
+        let diff = compare(old, new).unwrap();
+        assert!(diff.ok() && diff.added.len() == 1, "{diff:?}");
+        assert_eq!(compare(new, old).unwrap().breaking.len(), 1);
+        assert_eq!(compare(old, &new.replace("...any) ->", "string) ->")).unwrap().review.len(), 1);
     }
 
     #[test]

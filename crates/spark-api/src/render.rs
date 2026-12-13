@@ -41,6 +41,53 @@ pub struct Hit {
     pub score: u32,
 }
 
+impl Hit {
+    /// Spell a member as it appears in the registry, including quoted keys such as `ParticleSpec["local"]`.
+    pub fn qualified_name(owner: &str, name: &str) -> String {
+        if owner.is_empty() {
+            name.to_string()
+        } else if name.starts_with('[') {
+            format!("{owner}{name}")
+        } else {
+            format!("{owner}.{name}")
+        }
+    }
+}
+
+// Only instance methods accept the colon spelling. The canonical JSON name remains Class.member.
+fn exact(kind: Kind, full: &str, query: &str) -> bool {
+    if let (Kind::Method, Some((class, method)), Some((owner, name))) = (kind, full.split_once('.'), query.split_once(':')) {
+        return class.eq_ignore_ascii_case(owner) && method.eq_ignore_ascii_case(name);
+    }
+    full.eq_ignore_ascii_case(query)
+}
+
+impl Api {
+    /// Exact declaration lookup and all of its members, in declaration order. A table and a class
+    /// can share a name (e.g. Model), and their members can also share names (e.g. Material.pbr).
+    pub fn show(&self, query: &str) -> (Vec<Hit>, Vec<Hit>) {
+        let wanted = query.trim();
+        let mut items = Vec::new();
+        let mut members = Vec::new();
+        let mut shorthand = Vec::new();
+        visit(self, |kind, name, owner, signature, doc| {
+            let full = Hit::qualified_name(owner, name);
+            let out = if exact(kind, &full, wanted) {
+                &mut items
+            } else if !owner.is_empty() && owner.eq_ignore_ascii_case(wanted) {
+                &mut members
+            } else if !owner.is_empty() && name == wanted {
+                &mut shorthand
+            } else {
+                return;
+            };
+            out.push(Hit { kind, name: full, signature, doc: doc.to_string(), score: 100_000 });
+        });
+        items.extend(shorthand);
+        (items, members)
+    }
+}
+
 /// Words a question is made of that say nothing about the API ("how do I get the distance between two objects").
 const STOP_WORDS: &[&str] = &[
     "a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "with", "from", "and", "or", "is", "are", "be", "how", "do", "does", "i",
@@ -120,9 +167,9 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
     // word: stripping "on"/"of" left only the owner, so the member tied with every sibling and fell off the limit. `spark api show Object` missed `object:on`, and `show Object.on` said it was not in the API.
     let wanted = query.trim();
     let mut hits = Vec::new();
-    let mut push = |kind, name: &str, owner: &str, sig: String, doc: &str| {
-        let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
-        let s = if full.eq_ignore_ascii_case(wanted) {
+    visit(api, |kind, name, owner, sig, doc| {
+        let full = Hit::qualified_name(owner, name);
+        let s = if exact(kind, &full, wanted) {
             100_000
         } else if owner.eq_ignore_ascii_case(wanted) {
             // An exact namespace search is a request to discover its API.
@@ -136,7 +183,14 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
         if s > 0 {
             hits.push(Hit { kind, name: full, signature: sig, doc: doc.to_string(), score: s });
         }
-    };
+    });
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
+    hits.truncate(limit);
+    hits
+}
+
+/// One source of signatures for fuzzy search and exact lookup. Never truncate an owner's member list.
+fn visit(api: &Api, mut push: impl FnMut(Kind, &str, &str, String, &str)) {
     let fsig = |f: &Function, p: &str| f.signature(p);
     for f in &api.functions {
         push(Kind::Function, &f.name, "", fsig(f, ""), &f.doc);
@@ -164,6 +218,9 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
         let mut doc = t.doc.clone();
         if let Some(fields) = &t.fields {
             for f in fields {
+                // Expose individual record keys as well as the complete type. Keep the field's own
+                // defaults, units and optionality instead of guessing them from the table's prose.
+                push(Kind::Field, &f.name, &t.name, format!("{}: {}", Hit::qualified_name(&t.name, &f.name), f.ty), &f.doc);
                 if !doc.is_empty() {
                     doc.push('\n');
                 }
@@ -179,9 +236,6 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
     for v in &api.values {
         push(Kind::Field, &v.name, "", format!("{}: {}", v.name, v.ty), &v.doc);
     }
-    hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
-    hits.truncate(limit);
-    hits
 }
 
 #[cfg(test)]
@@ -226,9 +280,10 @@ mod tests {
         let h = search(&api, "rotate_y", 3);
         assert!(h[0].name.ends_with("rotate_y"), "{h:?}");
         // The exact spelling wins even when one word is a stop word ("on", "of", "set").
-        for name in ["Object.on", "trail.of", "Object.position"] {
+        for name in ["Object.on", "trail.of", "Object.position", "SpawnProps.body", "SkySpec.clouds", "ParticleSpec[\"local\"]"] {
             assert_eq!(search(&api, name, 1).first().map(|h| h.name.as_str()), Some(name), "{name}");
         }
+        assert_eq!(search(&api, "object:on", 1)[0].name, "Object.on");
         let h = search(&api, "gravity", 10);
         assert!(!h.is_empty());
         assert!(search(&api, "zzzzqqqq", 5).is_empty());

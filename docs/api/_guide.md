@@ -407,7 +407,8 @@ end)
 
 Rules:
 - Listeners run by `priority` (higher first), ties in registration order.
-- A handler that returns `true` consumes the event: lower listeners are skipped.
+- A handler may return nothing. Only a literal `true` as its **first** result consumes the event and skips
+  lower listeners. For example, `return false, true` still lets the next listener run.
 - A listener added during an emit does not get that emit; one removed during an emit is skipped.
 - `once` runs exactly once, even with nested emits.
 - An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
@@ -2399,7 +2400,13 @@ object fields and key names, and underlines wrong names and arguments while you 
   `Tween`, `Sound`, `Bus`, `Camera`, and the option aliases `Key`, `MouseButton`, `PadButton`, `ColorLike`,
   `SpawnProps`, `BodySpec`, `ParticleSpec`, ... (`local enemies: { Object } = {}`, `local key: Key = "space"`).
   Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
+- Use `spark api show SpawnProps.body` for one option, or `spark api show SpawnProps` for the whole record.
+  `spark api show Object:rotate_x` and `spark api show Object.rotate_x` both find the instance method.
+  `spark api show Model` lists both constructors and instance members.
 - Add `--!strict` at the top of a file for full type checking of that file.
+- `spark check . --types` uses the game's **local** definitions. If they differ from the installed engine's API,
+  `check` adds a note and `spark doctor .` warns. A passing check still applies to that local copy.
+  Neither command overwrites it.
 - Before updating a game's definitions, run the **new** CLI from the game folder:
   `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change that needs review.
   Then run `spark docs .` and `spark check . --types` to check the actual game against the new definitions.

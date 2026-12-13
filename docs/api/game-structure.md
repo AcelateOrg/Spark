@@ -208,7 +208,8 @@ end)
 
 Rules:
 - Listeners run by `priority` (higher first), ties in registration order.
-- A handler that returns `true` consumes the event: lower listeners are skipped.
+- A handler may return nothing. Only a literal `true` as its **first** result consumes the event and skips
+  lower listeners. For example, `return false, true` still lets the next listener run.
 - A listener added during an emit does not get that emit; one removed during an emit is skipped.
 - `once` runs exactly once, even with nested emits.
 - An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
@@ -345,13 +346,13 @@ wait_event(name: string, timeout: number?) -> ...any
 ### `on` (function)
 
 ```luau
-on(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener
+on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener
 ```
 
 ### `once` (function)
 
 ```luau
-once(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener
+once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener
 ```
 
 ### `emit` (function)

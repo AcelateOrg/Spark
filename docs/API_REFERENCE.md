@@ -26,8 +26,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `wait_frames(n: number?)` - global function
 - `wait_until(condition: () -> boolean, timeout: number?) -> boolean?` - global function
 - `wait_event(name: string, timeout: number?) -> ...any` - global function
-- `on(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener` - global function
-- `once(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener` - global function
+- `on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener` - global function
+- `once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener` - global function
 - `emit(name: string, ...: any) -> boolean` - global function
 - `emit_later(name: string, ...: any)` - global function
 - `off(listener: Listener | string)` - global function
@@ -150,12 +150,14 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `Particles` (class)
 - `Tween` (class)
 - `Timeline` (class)
+- `Cutscene` (table) - Create cues for timeline(). Times and optional playback lengths are in game seconds.
 - `tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | TweenOptions)?) -> Tween` - global function
 - `timeline(cues: { TimelineCue }) -> Timeline` - global function
 - `Ease` (type)
 - `LodLevel` (type) - `{distance, mesh}`: from `distance` meters away the object draws `mesh`.
 - `TweenOptions` (type)
 - `TimelineCue` (type)
+- `CameraShot` (type) - A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
 - `ParticleSpec` (type)
 - `AnimStates` (type)
 - `AnimTransition` (type)

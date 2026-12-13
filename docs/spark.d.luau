@@ -1278,8 +1278,8 @@ declare extern type Object with
     function detach_script(self): ()
 
     -- events and timers owned by the object
-    function on(self, name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
-    function once(self, name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
+    function on(self, name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
+    function once(self, name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
     function emit(self, name: string, ...: any): boolean
     function emit_later(self, name: string, ...: any): ()
     function after(self, seconds: number, fn: () -> ()): Timer
@@ -2085,8 +2085,8 @@ declare function wait_frames(n: number?): ()
 declare function wait_until(condition: () -> boolean, timeout: number?): boolean?
 declare function wait_event(name: string, timeout: number?): ...any
 
-declare function on(name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
-declare function once(name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
+declare function on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
+declare function once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
 declare function emit(name: string, ...: any): boolean
 declare function emit_later(name: string, ...: any): ()
 declare function off(listener: Listener | string): ()

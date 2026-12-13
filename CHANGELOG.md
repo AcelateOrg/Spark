@@ -12,6 +12,22 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+- `Cutscene.camera`, `Cutscene.animation`, `Cutscene.audio` and `Cutscene.event` coordinate cues on one
+  timeline. `Sound:pause()` and `Sound:resume()` affect a single voice. Try `examples/cutscene`.
+- `graphics.debug_view` and `spark screenshot --debug-view` accept `wireframe` for triangle edges and
+  `overdraw` for mesh coverage before depth rejection. Coverage is not a GPU time measurement.
+  The optional moon now illuminates silhouettes after sunset. Try N in `examples/showcase/day-cycle`.
+- Unchanged 3D instance records stay in the GPU buffer. Material, pose and ordering edits update the
+  affected span; a replacement buffer still receives every visible record.
+- Wheels and aerodynamic loads use the chassis's physical centre of mass. Detached cloth retains
+  its final pose, and the engine reuses retired mesh slots only after the last reference is gone.
+- Physics tracks occupied body slots in order. Removing a subtree compacts prefab membership in
+  batches and preserves overrides when the deletion is undone.
+- `spark api show` and search resolve options such as `SkySpec.clouds` and methods such as
+  `Model:retarget_humanoid`. `spark check --types` and `spark doctor` flag differences between
+  local and bundled declarations without replacing the game's files.
+- Strict Luau accepts `on` and `once` callbacks with no return. An explicit first result of `true`
+  still stops event propagation.
 - `python tools/playcheck.py --package --jobs 2` builds an installable preview of committed HEAD.
   It runs gameplay against the installed CLI, compares five reference scenes on the requested hardware
   APIs, records frame times and runs standalone players for saves and streaming. It is not a stable-release gate.

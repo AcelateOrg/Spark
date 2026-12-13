@@ -188,8 +188,8 @@ object:find(name: string) -> Object?
 object:paint(material: Material | ColorLike)
 object:attach_script(path: string, props: { [string]: any }?)
 object:detach_script()
-object:on(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener
-object:once(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener
+object:on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener
+object:once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener
 object:emit(name: string, ...: any) -> boolean
 object:emit_later(name: string, ...: any)
 object:after(seconds: number, fn: () -> ()) -> Timer

@@ -1478,6 +1478,33 @@
       ]
     },
     {
+      "name": "CameraShot",
+      "def": "{ position: vector?, rotation: vector?, fov: number?, look_at: (vector | Object)?, }",
+      "doc": "A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "fov",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "look_at",
+          "ty": "(vector | Object)?",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "AnimStates",
       "def": "{ [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }",
       "doc": "",
@@ -5074,6 +5101,32 @@
       ],
       "methods": [
         {
+          "name": "pause",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Pause or resume this voice without touching the rest of its mixer bus."
+        },
+        {
+          "name": "resume",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
           "name": "stop",
           "generics": "",
           "params": [
@@ -6005,7 +6058,7 @@
             },
             {
               "name": "fn",
-              "ty": "(...any) -> any",
+              "ty": "(...any) -> ...any",
               "optional": false
             },
             {
@@ -6028,7 +6081,7 @@
             },
             {
               "name": "fn",
-              "ty": "(...any) -> any",
+              "ty": "(...any) -> ...any",
               "optional": false
             },
             {
@@ -7066,7 +7119,7 @@
           "generics": "",
           "params": [],
           "ret": "()",
-          "doc": "Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error."
+          "doc": "Removes the cloth; the mesh keeps its last pose. Saved mesh handles stay valid, but this cloth handle goes stale."
         }
       ],
       "doc": "A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver."
@@ -7612,6 +7665,127 @@
     }
   ],
   "namespaces": [
+    {
+      "name": "Cutscene",
+      "members": [
+        {
+          "Function": {
+            "name": "camera",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "shot",
+                "ty": "CameraShot",
+                "optional": false
+              },
+              {
+                "name": "duration",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "animation",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "actor",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "clip",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "PlayOptions?",
+                "optional": true
+              },
+              {
+                "name": "duration",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": "Starts from the beginning and plays once by default. Supply a duration when looping."
+          }
+        },
+        {
+          "Function": {
+            "name": "audio",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "SoundOptions?",
+                "optional": true
+              },
+              {
+                "name": "duration",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": "A duration stops this particular sound, not its bus. Required when looping."
+          }
+        },
+        {
+          "Function": {
+            "name": "event",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "",
+                "ty": "...any",
+                "optional": false
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Create cues for timeline(). Times and optional playback lengths are in game seconds."
+    },
     {
       "name": "particles2d",
       "members": [
@@ -14735,7 +14909,7 @@
         },
         {
           "name": "fn",
-          "ty": "(...any) -> any",
+          "ty": "(...any) -> ...any",
           "optional": false
         },
         {
@@ -14758,7 +14932,7 @@
         },
         {
           "name": "fn",
-          "ty": "(...any) -> any",
+          "ty": "(...any) -> ...any",
           "optional": false
         },
         {
