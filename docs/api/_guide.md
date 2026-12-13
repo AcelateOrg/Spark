@@ -161,7 +161,7 @@ The CLI tools carry their own codes, so a command-line failure can be branched o
 | `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
 | `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
 | `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
-| `SPK-1404` | `spark state-diff --restore` | the snapshot was taken by another engine version; re-take it with this build |
+| `SPK-1404` | `spark state-diff --restore` | the engine version or checkpoint format differs; use the build that wrote it or retake it |
 | `SPK-1405` | `spark state-diff --restore` | the snapshot file is unreadable, truncated or not a snapshot |
 | `SPK-1700` | `spark mcp` tool | the call's arguments cannot be used: a missing or empty argument, a path starting with `-`, an unknown tool or guide page |
 | `SPK-1701` | `spark mcp` tool | the game folder has no `main.luau`, or the `.scene` file does not exist |
@@ -815,9 +815,11 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
   `KHR_materials_sheen` keeps its independent linear RGB and roughness factors (both default to zero).
   A nonblack tint turns PBR on. The built-in surface reads both maps at `TEXCOORD_0`; a custom surface keeps
-  its own two textures and gets the factors only. Optional `KHR_texture_transform` and alternate UV sets warn
-  and fall back to the untransformed first UV set, even when loading a cached model. A required transform or
-  a required sheen map needing a different UV set is rejected. Press F for separate and packed maps in the example.
+  its own two textures and gets the factors only. Each sheen map accepts its own `KHR_texture_transform`
+  (scale, rotate about the top left in radians, then translate), even when sharing one image. A `texCoord`
+  override selecting UV0 takes precedence. An optional transform needing another UV set warns and uses the
+  outer texture coordinates instead. Required transforms outside these two UV0 slots and required sheen
+  maps without usable UV0 are rejected on both direct and cached imports. Press F for separate and packed maps in the example.
   In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
@@ -1617,7 +1619,7 @@ When the image changes outside the editor, reapply the property or reopen the sc
 Use `scene.snapshot()` or a scene document for authored properties, not for rewinding
 simulation state. In Rust, `Snapshot` and `SnapshotRing` store a terrain node and its
 current sculpted grid, so restoring a checkpoint does not reread the source PNG.
-The checkpoint format is v2 only for scenes with authored terrain; other files stay v1.
+Authored terrain requires at least checkpoint v2. Animation layers and fabric materials can require a newer format.
 Script-created `terrain.create` surfaces keep their current state in the receiving world.
 They are not serialized or rewound.
 
@@ -2670,9 +2672,14 @@ reads through `spark inspect`, not the variables a script holds. `--snapshot-rin
 frames (default 8) and evicts the oldest first; `--snapshot-out PATH` writes the newest one at exit, which is "the
 state at the last frame of this run". The size limit is 8 MiB including the header. If the file or its decoded
 state exceeds the limit, `--snapshot-out` fails with `SPK-1405` and leaves the previous file intact.
-One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes
-about 6 ms to restore. A snapshot from another engine version or a corrupt file is refused with `SPK-1404` /
-`SPK-1405`, never a crash.
+One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes about 6 ms to restore.
+
+The writer uses the oldest format that can preserve the state: v1 for ordinary scenes, v2 for authored terrain,
+v3 for animation layers, v4 for independent fabric colors or maps, and v5 for a non-identity fabric UV transform.
+A scene using several features needs the highest of their versions. This build reads v1–v5 from the same
+engine version. Older builds reject newer formats with `SPK-1404` instead of dropping fields. A different
+engine version also gives `SPK-1404`; damaged data gives `SPK-1405`. These versions do not apply to the
+text returned by Luau `scene.snapshot()` or to test snapshots.
 
 `spark state-diff --restore FILE` puts the snapshot back into a fresh headless run of the game (`--game DIR`, the
 current folder by default) and prints that run's canonical state hash - the same `state_hash` a `spark replay` file

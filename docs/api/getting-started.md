@@ -163,7 +163,7 @@ The CLI tools carry their own codes, so a command-line failure can be branched o
 | `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
 | `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
 | `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
-| `SPK-1404` | `spark state-diff --restore` | the snapshot was taken by another engine version; re-take it with this build |
+| `SPK-1404` | `spark state-diff --restore` | the engine version or checkpoint format differs; use the build that wrote it or retake it |
 | `SPK-1405` | `spark state-diff --restore` | the snapshot file is unreadable, truncated or not a snapshot |
 | `SPK-1700` | `spark mcp` tool | the call's arguments cannot be used: a missing or empty argument, a path starting with `-`, an unknown tool or guide page |
 | `SPK-1701` | `spark mcp` tool | the game folder has no `main.luau`, or the `.scene` file does not exist |

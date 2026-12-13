@@ -8,7 +8,9 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 
 use crate::sink::AssetSink;
 use spark_types::Color;
-use spark_types::material::Material;
+use spark_types::material::{Material, TextureTransform};
+pub(crate) mod sheen;
+use sheen::{SHEEN, Sheen, SheenTexture, TEXTURE_TRANSFORM, check_transform_scope};
 use spark_types::mesh::{Aabb, MeshData, Vertex};
 use spark_types::{ImageData, MeshId, TextureId};
 
@@ -582,7 +584,10 @@ impl ModelData {
         let mut json = gltf.document.into_json();
         let sheen_required = json.extensions_required.iter().any(|e| e == SHEEN);
         let transform_required = json.extensions_required.iter().any(|e| e == TEXTURE_TRANSFORM);
-        json.extensions_required.retain(|e| e != SHEEN);
+        if transform_required {
+            check_transform_scope(&json.materials).map_err(err)?;
+        }
+        json.extensions_required.retain(|e| e != SHEEN && e != TEXTURE_TRANSFORM);
         gltf.document = gltf::Document::from_json(json).map_err(|e| err(e.to_string()))?;
         let dir = path.parent().unwrap_or(Path::new("."));
         let mut dependencies = BTreeMap::new();
@@ -637,8 +642,7 @@ impl ModelData {
                 let r = p.reader(get);
                 let Some(positions) = r.read_positions() else { continue };
                 let positions: Vec<[f32; 3]> = positions.collect();
-                let uvs: Vec<[f32; 2]> =
-                    r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+                let uvs: Vec<[f32; 2]> = r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_default();
                 let mut indices: Vec<u32> =
                     r.read_indices().map(|i| i.into_u32().collect()).unwrap_or_else(|| (0..positions.len() as u32).collect());
                 indices.truncate(indices.len() / 3 * 3);
@@ -790,9 +794,10 @@ impl ModelData {
                     && let Some(sheen) = Sheen::read(ext, m.unlit() || m.pbr_specular_glossiness().is_some()).map_err(err)?
                 {
                     material = material.with_sheen_color(sheen.color(), sheen.sheen_roughness_factor);
-                    let mut map = |info: Option<SheenTexture>| -> Result<Option<TextureId>, String> {
-                        let Some(info) = info else { return Ok(None) };
-                        if let Some(notice) = info.uv_fallback(sheen_required, transform_required)? {
+                    let mut map = |info: Option<SheenTexture>| -> Result<(Option<TextureId>, TextureTransform), String> {
+                        let Some(info) = info else { return Ok((None, TextureTransform::IDENTITY)) };
+                        let (uv, notice) = info.mapping(sheen_required, transform_required, uvs.len() == positions.len())?;
+                        if let Some(notice) = notice {
                             unsupported(&notice, true);
                         }
                         let tex = gltf
@@ -801,16 +806,16 @@ impl ModelData {
                             .get(info.index as usize)
                             .ok_or_else(|| format!("{SHEEN}: invalid texture index {}", info.index))?;
                         match image(tex.source.value(), assets) {
-                            Ok(id) => Ok(Some(id)),
+                            Ok(id) => Ok((Some(id), uv)),
                             Err(e) if sheen_required => Err(format!("{SHEEN}: {e}")),
                             Err(e) => {
                                 log::warn!("{}: {SHEEN}: {e}", model.name);
-                                Ok(None)
+                                Ok((None, TextureTransform::IDENTITY))
                             }
                         }
                     };
-                    material.sheen_color_map = map(sheen.sheen_color_texture).map_err(err)?;
-                    material.sheen_roughness_map = map(sheen.sheen_roughness_texture).map_err(err)?;
+                    (material.sheen_color_map, material.sheen_color_uv) = map(sheen.sheen_color_texture).map_err(err)?;
+                    (material.sheen_roughness_map, material.sheen_roughness_uv) = map(sheen.sheen_roughness_texture).map_err(err)?;
                 }
                 // KHR_materials_clearcoat (Blender's "Coat"): the layer's strength and roughness. Its textures are not
                 // read: the factors give the look of car paint and varnish, which is what exporters mostly write.
@@ -1042,77 +1047,6 @@ impl ModelData {
         }
         model.dependencies = dependencies;
         Ok(model)
-    }
-}
-
-pub(crate) const SHEEN: &str = "KHR_materials_sheen";
-pub(crate) const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
-
-#[derive(Default, serde::Deserialize)]
-struct SheenTextureExtensions {
-    #[serde(rename = "KHR_texture_transform")]
-    transform: Option<serde::de::IgnoredAny>,
-}
-
-/// Extension fields are untyped in gltf-json. Deserialize the index as a checked u32
-/// rather than truncating an oversized JSON index to a different texture.
-#[derive(serde::Deserialize)]
-pub(crate) struct SheenTexture {
-    pub index: u32,
-    #[serde(default, rename = "texCoord")]
-    tex_coord: u32,
-    #[serde(default)]
-    extensions: SheenTextureExtensions,
-}
-
-impl SheenTexture {
-    /// An optional transform may explicitly supply *different* source UVs. When
-    /// ignoring that extension the outer textureInfo.texCoord remains the fallback.
-    /// Keep cold imports and previously cooked assets on the same rules.
-    pub fn uv_fallback(&self, sheen_required: bool, transform_required: bool) -> Result<Option<String>, String> {
-        let transformed = self.extensions.transform.is_some();
-        if transformed && transform_required {
-            return Err(format!("{SHEEN} requires unsupported {TEXTURE_TRANSFORM}"));
-        }
-        if self.tex_coord != 0 && sheen_required {
-            return Err(format!("{SHEEN} requires unsupported TEXCOORD_{}", self.tex_coord));
-        }
-        let feature = match (self.tex_coord, transformed) {
-            (0, false) => return Ok(None),
-            (0, true) => TEXTURE_TRANSFORM.to_string(),
-            (set, false) => format!("TEXCOORD_{set}"),
-            (set, true) => format!("TEXCOORD_{set} with {TEXTURE_TRANSFORM}"),
-        };
-        Ok(Some(format!("{feature} on {SHEEN} (using TEXCOORD_0)")))
-    }
-}
-
-#[derive(Default, serde::Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct Sheen {
-    sheen_color_factor: [f32; 3],
-    pub sheen_color_texture: Option<SheenTexture>,
-    pub sheen_roughness_factor: f32,
-    pub sheen_roughness_texture: Option<SheenTexture>,
-}
-
-impl Sheen {
-    pub fn read(ext: &gltf::json::Value, incompatible: bool) -> Result<Option<Self>, String> {
-        if incompatible {
-            return Err(format!("{SHEEN} cannot be combined with unlit or specular-glossiness"));
-        }
-        let sheen: Self = serde::Deserialize::deserialize(ext).map_err(|e| format!("invalid {SHEEN}: {e}"))?;
-        if !sheen.sheen_color_factor.iter().chain([&sheen.sheen_roughness_factor]).all(|v| (0.0..=1.0).contains(v)) {
-            return Err(format!("{SHEEN}: factors must be in 0..1"));
-        }
-        // The glTF default is black even with a color texture. Keep the original shader
-        // and avoid decoding maps that cannot affect any pixel.
-        Ok((sheen.sheen_color_factor != [0.0; 3]).then_some(sheen))
-    }
-
-    pub fn color(&self) -> Color {
-        let [r, g, b] = self.sheen_color_factor.map(to_srgb);
-        Color::rgb(r, g, b)
     }
 }
 

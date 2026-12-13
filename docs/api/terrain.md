@@ -39,7 +39,7 @@ When the image changes outside the editor, reapply the property or reopen the sc
 Use `scene.snapshot()` or a scene document for authored properties, not for rewinding
 simulation state. In Rust, `Snapshot` and `SnapshotRing` store a terrain node and its
 current sculpted grid, so restoring a checkpoint does not reread the source PNG.
-The checkpoint format is v2 only for scenes with authored terrain; other files stay v1.
+Authored terrain requires at least checkpoint v2. Animation layers and fabric materials can require a newer format.
 Script-created `terrain.create` surfaces keep their current state in the receiving world.
 They are not serialized or rewound.
 

@@ -27,8 +27,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
 - **Scene and map authoring.** A scene terrain node builds transient render and collision chunks from a
   heightmap on load; a hit identifies the authored owner, even at grid seams. Simulation checkpoints
   store the authored terrain and its sculpted height samples in v2 without rereading the image on
-  restore. Authored animation layers use a v3 overlay table. Without layers, terrain-free checkpoints
-  remain v1 and terrain checkpoints remain v2. Runtime terrain handles are not rewound. Tiled object layers expose named points and
+  restore. Animation overlays require v3, independent fabric colors or maps v4, and non-identity
+  fabric UV transforms v5. The writer picks the lowest sufficient format, starting at v1. Runtime terrain
+  handles are not rewound. Tiled object layers expose named points and
   rectangles to scripts, including group offsets. They never instantiate objects automatically.
 - **Editor workflow.** One document strip selects Scene, Game, scripts and studios. The right dock follows
   the active document; a pinned scene inspector does not get replaced by script tools.
@@ -127,7 +128,7 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   bounded live sample, not the result of a release benchmark. Its optional GPU timer records completed
   render-graph timestamp pairs without a wait, including a separate TAA velocity series. The GPU sum
   excludes the editor UI and probe captures. Cascaded sun shadows,
-  PBR/IBL with clear coat and independent glTF fabric sheen (sRGB color, linear alpha roughness),
+  PBR/IBL with clear coat and independent glTF fabric sheen (sRGB color, linear alpha roughness, per-map UV0 transforms),
   decals (`decals.add`), screen-space reflections and screen-space GI from the
   previous frame (`graphics.ssr`, `graphics.ssgi`), moving diffuse probe grids, asynchronous fixed-room
   streaming with live fallback (`graphics.gi_stream`), contact shadows, height fog, a sky that

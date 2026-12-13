@@ -5,7 +5,7 @@ struct Object {
     color: vec4<f32>,  // material color, linear
     data: vec4<f32>,   // material.data: free for your shader
     info: vec4<f32>,   // tiling x, tiling y, unlit (0 / 1), pbr (0 / 1)
-    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), flags: 1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen color/roughness maps
+    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), flags: 1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen color/roughness maps, 64 transformed sheen UVs
     emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
     coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness, sheen amount (0 = none), sheen roughness
     glass: vec4<f32>,    // transmission amount (0 = opaque), index of refraction, thickness (m), linear sheen red
@@ -68,6 +68,14 @@ struct Fragment {
     @location(6) vertex_color: vec4<f32>, // interpolated COLOR_0
 };
 
+// KHR_texture_transform: scale, rotate about (0,0), then translate; the image origin is top left.
+// Apply this affine mapping before interpolation, so each map gets its own gradients and mip selection.
+fn spark_sheen_uv(uv: vec2<f32>, mapping: vec4<f32>, angle: f32) -> vec2<f32> {
+    let dir = vec2<f32>(cos(angle), sin(angle));
+    let scaled = uv * mapping.zw;
+    return mapping.xy + dir * scaled.x + vec2<f32>(-dir.y, dir.x) * scaled.y;
+}
+
 fn default_vertex(v: VertexInput) -> Fragment {
     var f: Fragment;
     let world = object.model * vec4<f32>(v.position, 1.0);
@@ -78,6 +86,12 @@ fn default_vertex(v: VertexInput) -> Fragment {
     // turned every height into a few centimetres, so the height layers never fired.
     f.uv = select(v.uv * object.info.xy, v.uv, object.terrain.x > 0.5);
     f.custom = vec4<f32>(0.0);
+    if ((u32(object.pbr.w + 0.5) & 64u) != 0u) {
+        // Only the built-in shader sets this flag. See ObjectUniform::set_sheen_uv.
+        let m = object.normal_matrix;
+        let rough = vec4<f32>(m[0].w, m[1].w, m[2].w, object.terrain.y);
+        f.custom = vec4<f32>(spark_sheen_uv(f.uv, m[3], object.terrain.z), spark_sheen_uv(f.uv, rough, object.terrain.w));
+    }
     let parity = sign(dot(cross(object.model[0].xyz, object.model[1].xyz), object.model[2].xyz));
     f.tangent = vec4<f32>(
         (object.model * vec4<f32>(v.tangent.xyz * sign(object.info.x), 0.0)).xyz,
@@ -432,17 +446,18 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
 // Only the built-in shader sets these bits. Gradients are taken in uniform control flow,
 // but the fetches are strictly opt-in and performed once per fragment, not once per light.
 // GPU sRGB conversion leaves alpha linear, even when both slots refer to the same image.
-fn spark_sheen_maps(uv: vec2<f32>) -> vec4<f32> {
+fn spark_sheen_maps(f: Fragment) -> vec4<f32> {
+    let flags = u32(object.pbr.w + 0.5);
+    let uv = select(f.uv.xyxy, f.custom, (flags & 64u) != 0u);
     let dx = dpdx(uv);
     let dy = dpdy(uv);
-    let flags = u32(object.pbr.w + 0.5);
     var tint = vec3<f32>(1.0);
     var roughness = 1.0;
     if ((flags & 16u) != 0u) {
-        tint = textureSampleGrad(texture1, base_sampler, uv, dx, dy).rgb;
+        tint = textureSampleGrad(texture1, base_sampler, uv.xy, dx.xy, dy.xy).rgb;
     }
     if ((flags & 32u) != 0u) {
-        roughness = textureSampleGrad(texture2, base_sampler, uv, dx, dy).a;
+        roughness = textureSampleGrad(texture2, base_sampler, uv.zw, dx.zw, dy.zw).a;
     }
     return vec4<f32>(tint, roughness);
 }
@@ -1020,7 +1035,7 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
         }
     }
     let glow = object.emissive.rgb * textureSample(emissive_texture, base_sampler, f.uv).rgb;
-    let sheen_maps = spark_sheen_maps(f.uv);
+    let sheen_maps = spark_sheen_maps(f);
     var base = base_in;
     if (frame.light_count.y > 0u && base.a >= 0.999) {
         base = vec4<f32>(apply_decals(f.world_pos, n, base.rgb), base.a);

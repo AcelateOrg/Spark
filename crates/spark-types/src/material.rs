@@ -46,6 +46,30 @@ impl BlendMode {
     }
 }
 
+/// glTF UV transform about the top-left origin: scale, rotate in radians, then translate.
+/// Independent of the underlying image: even the RGB and alpha of a packed map may use different UVs.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TextureTransform {
+    pub offset: Vec2,
+    pub scale: Vec2,
+    pub rotation: f32,
+}
+
+impl TextureTransform {
+    pub const IDENTITY: Self = Self { offset: Vec2::ZERO, scale: Vec2::ONE, rotation: 0.0 };
+
+    pub fn is_finite(self) -> bool {
+        self.offset.is_finite() && self.scale.is_finite() && self.rotation.is_finite()
+    }
+}
+
+impl Default for TextureTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
 /// How a mesh looks. Lit by the sun + ambient unless `unlit`.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect, serde::Serialize, serde::Deserialize)]
 pub struct Material {
@@ -132,6 +156,14 @@ pub struct Material {
     #[serde(default)]
     #[reflect(readonly, transient, no_lua)]
     pub sheen_roughness_map: Option<TextureId>,
+    /// Imported UV transform for the fabric RGB map. Applied after material tiling.
+    #[serde(default)]
+    #[reflect(hidden, no_lua)]
+    pub sheen_color_uv: TextureTransform,
+    /// Imported UV transform for the fabric alpha map. Separate even for a packed image.
+    #[serde(default)]
+    #[reflect(hidden, no_lua)]
+    pub sheen_roughness_uv: TextureTransform,
     /// How much of the opaque scene behind the surface shows through (glass, water, ice): 0 = solid, 1 = fully
     /// transmissive. Turns the material transparent and PBR on (see [`Material::with_transmission`]).
     #[serde(default)]
@@ -255,6 +287,8 @@ impl Default for Material {
             sheen_color: None,
             sheen_color_map: None,
             sheen_roughness_map: None,
+            sheen_color_uv: TextureTransform::IDENTITY,
+            sheen_roughness_uv: TextureTransform::IDENTITY,
             transmission: 0.0,
             ior: default_ior(),
             thickness: default_transmission_thickness(),
@@ -399,6 +433,11 @@ impl Material {
         self.sheen_color_map = color;
         self.sheen_roughness_map = roughness;
         self
+    }
+
+    /// The two sheen UV mappings, in texture-slot order (RGB, alpha).
+    pub fn sheen_uv(&self) -> [TextureTransform; 2] {
+        [self.sheen_color_uv, self.sheen_roughness_uv]
     }
 
     /// Adds a clear coat layer (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.

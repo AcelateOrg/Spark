@@ -49,6 +49,7 @@ impl Renderer {
     /// Validate the color pass and any single-sample probe captures before issuing either one.
     fn prepare_surfaces(
         &mut self,
+        world: &World,
         candidates: &mut [Candidate],
         gpu: bool,
         capturing: bool,
@@ -74,6 +75,9 @@ impl Renderer {
             // fallback so a failed game shader still renders the original imported material.
             if c.shader == ShaderRef::Default {
                 c.uniform.pbr[3] += 16.0 * flag(c.sheen_maps[0].is_some()) + 32.0 * flag(c.sheen_maps[1].is_some());
+                if c.sheen_maps != [None; 2] {
+                    c.uniform.set_sheen_uv(world.scene[c.id].material.sheen_uv());
+                }
             } else {
                 c.sheen_maps = [None; 2];
             }
@@ -597,7 +601,7 @@ impl Renderer {
 
         if let Err(err) = self
             .prepare_edges(world, &cands, diagnostic == VARIANT_WIREFRAME)
-            .and_then(|()| self.prepare_surfaces(&mut cands, gpu, capturing, samples, diagnostic))
+            .and_then(|()| self.prepare_surfaces(world, &mut cands, gpu, capturing, samples, diagnostic))
         {
             // The caller discards the encoder. Its skinning and motion history cannot be reused.
             self.skinning = None;

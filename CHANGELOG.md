@@ -32,8 +32,9 @@ before raising `spark = "..."` in `game.toml`.
   `examples/showcase/material-import` compares them with native materials.
 - Import glTF `KHR_materials_sheen` with independent RGB and roughness maps. Use
   `Material:with_sheen_color` and `:with_sheen_maps`, or press **F** then **Space** in the same
-  example to compare the imported fabric with native colors. Older checkpoints and model caches
-  remain readable.
+  example to compare the imported fabric with native colors. Each map can now apply a separate glTF
+  `KHR_texture_transform` on UV0, even when they share an image. Only non-identity transforms need
+  checkpoint v5. Older checkpoints and model caches remain readable.
 - Editing mass or friction no longer restarts a sensor contact. Resizing a sensor can end it without
   replacing the collider handle. Body type changes retire affected joints in one ordered pass.
 - 3D collision events report the current relative speed, including impulses and moving platforms,
@@ -77,8 +78,8 @@ before raising `spark = "..."` in `game.toml`.
 - `python tools/playcheck.py --package --jobs 2` builds an installable preview of committed HEAD.
   It runs gameplay against the installed CLI, compares five reference scenes on the requested hardware
   APIs, records frame times and runs standalone players for saves and streaming. It is not a stable-release gate.
-- Animation states can carry ordered, masked layers. Checkpoints with authored layers use v3;
-  other checkpoints keep their v1/v2 layout. Fading a masked layer no longer resets unrelated bones,
+- Animation states can carry ordered, masked layers. Checkpoints with authored layers require at least v3.
+  Fading a masked layer no longer resets unrelated bones,
   and skinning preserves simulated and recovering ragdoll poses.
 - `obj:full_body_ik` solves multiple reach targets on a shared skeleton. `obj:motion_warp` corrects
   root motion toward a target over a time window. `model:retarget_humanoid` transfers clips across

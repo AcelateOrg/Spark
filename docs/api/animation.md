@@ -32,9 +32,11 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
   `KHR_materials_sheen` keeps its independent linear RGB and roughness factors (both default to zero).
   A nonblack tint turns PBR on. The built-in surface reads both maps at `TEXCOORD_0`; a custom surface keeps
-  its own two textures and gets the factors only. Optional `KHR_texture_transform` and alternate UV sets warn
-  and fall back to the untransformed first UV set, even when loading a cached model. A required transform or
-  a required sheen map needing a different UV set is rejected. Press F for separate and packed maps in the example.
+  its own two textures and gets the factors only. Each sheen map accepts its own `KHR_texture_transform`
+  (scale, rotate about the top left in radians, then translate), even when sharing one image. A `texCoord`
+  override selecting UV0 takes precedence. An optional transform needing another UV set warns and uses the
+  outer texture coordinates instead. Required transforms outside these two UV0 slots and required sheen
+  maps without usable UV0 are rejected on both direct and cached imports. Press F for separate and packed maps in the example.
   In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an

@@ -422,9 +422,15 @@ commands and retry with the fresh revision.
 Texture, cubemap, shader and compatible model updates do not reopen the document or clear its history. If a changed
 asset cannot be read, the previous asset remains in use.
 
-Textures and shaders of a material are asset references: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
+Textures and shaders of a material are asset references: `texture`, `normal_map`, `orm_map`, `emissive_map`,
+`sheen_color_map`, `sheen_roughness_map`, `shader`
 (`texture = "assets/wall.png"`; `"assets/robot.glb#2"` is the third texture inside a model), and `cubemap` in
 `[environment.sky]`. A file that is missing is an error when the scene is loaded.
+
+The two sheen slots can have independent mappings, including when both use one packed image.
+Each mapping is an inline table, for example `sheen_color_uv = { offset = [0, 1], scale = [1, -1] }` or
+`sheen_roughness_uv = { rotation = 1.5707964 }`. Rotation is in radians, as in glTF. The shader scales
+the first UV set, rotates around the top left and adds the offset. Identity mappings are omitted.
 
 ### Asset ids and renames
 

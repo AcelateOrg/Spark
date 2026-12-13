@@ -154,7 +154,7 @@ pub(crate) struct ObjectUniform {
     pub(crate) data: [f32; 4],
     /// tiling x, tiling y, unlit, pbr
     pub(crate) info: [f32; 4],
-    /// Metallic, roughness, has normal map, flags (1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen maps)
+    /// Metallic, roughness, has normal map, flags (1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen maps, 64 mapped UVs)
     pub(crate) pbr: [f32; 4],
     /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
@@ -170,6 +170,25 @@ pub(crate) struct ObjectUniform {
     pub(crate) subsurface_tint: [f32; 4],
     /// terrain layer count (0 = not a terrain chunk), max_height, has splat, has normal atlas
     pub(crate) terrain: [f32; 4],
+}
+
+impl ObjectUniform {
+    /// Called only for a built-in non-terrain surface. Normals use the top-left 3x3 with
+    /// direction.w = 0, leaving seven lanes; a non-terrain draw has another three free.
+    /// This keeps the 304-byte resident stride, object.data, vertex layout and batch key.
+    /// A game shader always receives the original matrix and owns Fragment.custom.
+    pub(crate) fn set_sheen_uv(&mut self, uv: [spark_core::material::TextureTransform; 2]) {
+        if self.terrain[0] != 0.0 || uv == [spark_core::material::TextureTransform::IDENTITY; 2] || !uv.iter().all(|t| t.is_finite()) {
+            return;
+        }
+        let [color, rough] = uv;
+        self.normal_matrix[3] = [color.offset.x, color.offset.y, color.scale.x, color.scale.y];
+        self.normal_matrix[0][3] = rough.offset.x;
+        self.normal_matrix[1][3] = rough.offset.y;
+        self.normal_matrix[2][3] = rough.scale.x;
+        self.terrain = [0.0, rough.scale.y, color.rotation, rough.rotation];
+        self.pbr[3] += 64.0;
+    }
 }
 
 /// Matches `struct PassInfo` in spark-core/src/shaders/post.wgsl.

@@ -21,9 +21,14 @@ reads through `spark inspect`, not the variables a script holds. `--snapshot-rin
 frames (default 8) and evicts the oldest first; `--snapshot-out PATH` writes the newest one at exit, which is "the
 state at the last frame of this run". The size limit is 8 MiB including the header. If the file or its decoded
 state exceeds the limit, `--snapshot-out` fails with `SPK-1405` and leaves the previous file intact.
-One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes
-about 6 ms to restore. A snapshot from another engine version or a corrupt file is refused with `SPK-1404` /
-`SPK-1405`, never a crash.
+One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes about 6 ms to restore.
+
+The writer uses the oldest format that can preserve the state: v1 for ordinary scenes, v2 for authored terrain,
+v3 for animation layers, v4 for independent fabric colors or maps, and v5 for a non-identity fabric UV transform.
+A scene using several features needs the highest of their versions. This build reads v1–v5 from the same
+engine version. Older builds reject newer formats with `SPK-1404` instead of dropping fields. A different
+engine version also gives `SPK-1404`; damaged data gives `SPK-1405`. These versions do not apply to the
+text returned by Luau `scene.snapshot()` or to test snapshots.
 
 `spark state-diff --restore FILE` puts the snapshot back into a fresh headless run of the game (`--game DIR`, the
 current folder by default) and prints that run's canonical state hash - the same `state_hash` a `spark replay` file

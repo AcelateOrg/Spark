@@ -1022,6 +1022,64 @@ mod texture_upload_tests {
         assert_eq!(r.uncompressed_fallbacks(), expected);
     }
 
+    /// One packed image, two transforms. Compare with independently permuted texels
+    /// rather than another implementation of the shader's transform math.
+    #[test]
+    fn sheen_uvs_rotate_color_after_scaling_and_flip_roughness_independently() {
+        use spark_core::Vec2;
+        let _gpu = gpu_guard();
+        let Some(mut r) = gpu_renderer(96, 96) else { return };
+        let mut world = World::new();
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 2.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        world.scene.sun.direction = Vec3::new(-1.0, -0.2, -0.25).normalize();
+        world.scene.sun.intensity = 3.0;
+        world.scene.ambient = Color::WHITE;
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+        let mesh = world.add_mesh(MeshData::quad(2.5, 2.5));
+        let plane = world.spawn(mesh, Material::default());
+        let texel = |x: u8, y: u8| [48 + x * 25, 235 - y * 30, 180, 30 + y * 32];
+        let image = |remap: bool| {
+            ImageData::new(
+                8,
+                8,
+                (0..64)
+                    .flat_map(|i| {
+                        let (x, y) = (i % 8, i / 8);
+                        if !remap {
+                            return texel(x, y);
+                        }
+                        let [r, g, b, _] = texel(y, x);
+                        [r, g, b, texel(x, 7 - y)[3]]
+                    })
+                    .collect(),
+            )
+        };
+        let packed = world.assets.add_texture(image(false));
+        let permuted = world.assets.add_texture(image(true));
+        let mut draw = |m| {
+            world.scene[plane].material = m;
+            r.screenshot(&world).unwrap().pixels
+        };
+        let base = Material::pbr(Color::BLACK, 0.0, 0.8).with_sheen_color(Color::WHITE, 1.0);
+        let expected = draw(base.with_sheen_maps(Some(permuted), Some(permuted)));
+        let mut fabric = base.with_sheen_maps(Some(packed), Some(packed));
+        // (u,v) -> (u,-v) -> (v,u). Rotation before scale would give (-v,-u).
+        fabric.sheen_color_uv.scale = Vec2::new(1.0, -1.0);
+        fabric.sheen_color_uv.rotation = std::f32::consts::FRAC_PI_2;
+        let missing_alpha_flip = draw(fabric);
+        fabric.sheen_roughness_uv.scale.y = -1.0;
+        fabric.sheen_roughness_uv.offset.y = 1.0;
+        let mapped = draw(fabric);
+        fabric.sheen_color_uv = Default::default();
+        let missing_tint_flip = draw(fabric);
+        let difference = |pixels: &[u8]| expected.iter().zip(pixels).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        assert!(difference(&missing_alpha_flip) > 10 && difference(&missing_tint_flip) > 10, "both maps must affect the image");
+        assert!(difference(&mapped) <= 3, "transformed fabric differed by {}/255 from pre-permuted texels", difference(&mapped));
+    }
+
     /// The BC7 block codec against the device: a colour ramp imported as BC7, uploaded as Bc7RgbaUnormSrgb and drawn
     /// unlit stays within 8/255 per channel of the very same ramp uploaded uncompressed. Comparing the two renders
     /// pixel by pixel needs no uv arithmetic, and it is the only check that the blocks the codec writes are valid

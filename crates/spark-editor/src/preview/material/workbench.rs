@@ -692,6 +692,8 @@ mod tests {
         study.edit.emissive = Color::WHITE;
         study.edit.sheen = 0.5;
         study.edit.sheen_color = Some(Color::RED);
+        study.edit.sheen_color_uv.rotation = 0.76;
+        study.edit.sheen_roughness_uv.scale.y = -1.0;
         let channels = ["normal_map", "emissive_map", "orm_map", "sheen_color_map", "sheen_roughness_map"];
         for channel in channels {
             study.pick_map(&doc, channel, "detail.png").unwrap();
@@ -718,6 +720,7 @@ mod tests {
         assert_eq!(applied.clearcoat, study.edit.clearcoat);
         assert_eq!(applied.sheen_color, Some(Color::RED));
         assert_eq!(applied.sheen, 0.5);
+        assert_eq!(applied.sheen_uv(), study.edit.sheen_uv());
         // Reopening the same source as both sRGB and linear must keep independent
         // upload handles in the isolated preview, also after changing a scalar.
         let mut shown = resolve(&doc).unwrap();
@@ -731,6 +734,7 @@ mod tests {
         isolated.update(&doc, &shown);
         let edited = isolated.world.scene[isolated.object].material;
         assert_eq!(edited.sheen, 0.25);
+        assert_eq!(edited.sheen_uv(), study.edit.sheen_uv());
         assert_eq!(edited.sheen_color_map, local.sheen_color_map);
         assert_eq!(edited.sheen_roughness_map, local.sheen_roughness_map);
         for channel in channels {
@@ -738,6 +742,11 @@ mod tests {
         }
         doc.undo().unwrap();
         assert_eq!(resolve(&doc).unwrap().material, study.before);
+        doc.redo().unwrap();
+        doc.save().unwrap();
+        let mut reopened = SceneDocument::open(&root, &file).unwrap();
+        reopened.select(node);
+        assert_eq!(resolve(&reopened).unwrap().material.sheen_uv(), study.edit.sheen_uv());
     }
 
     #[test]

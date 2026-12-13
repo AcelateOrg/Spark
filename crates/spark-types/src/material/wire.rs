@@ -4,7 +4,7 @@
 //! would consume part of the next component. Freeze the original record here; only files with
 //! independent fabric parameters add a sparse table. Ordinary serde and scene files keep all fields.
 
-use super::{BlendMode, Color, Material, ShaderId, TextureId, Vec2};
+use super::{BlendMode, Color, Material, ShaderId, TextureId, TextureTransform, Vec2};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Serialize, Deserialize)]
@@ -45,6 +45,12 @@ struct Base {
     sheen_color_map: Option<TextureId>,
     #[serde(skip)]
     sheen_roughness_map: Option<TextureId>,
+    // Model caches always load with their original glTF; reconstruct these while checking the source.
+    // Free-standing checkpoints instead write the sparse v5 transform table.
+    #[serde(skip)]
+    sheen_color_uv: TextureTransform,
+    #[serde(skip)]
+    sheen_roughness_uv: TextureTransform,
 }
 
 pub fn serialize<S: Serializer>(m: &Material, serializer: S) -> Result<S::Ok, S::Error> {

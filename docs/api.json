@@ -15747,6 +15747,46 @@
             "transient": true
           },
           {
+            "name": "sheen_color_uv",
+            "kind": "struct",
+            "luau_type": "TextureTransform",
+            "doc": "Imported UV transform for the fabric RGB map. Applied after material tiling.",
+            "default": {
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "rotation": 0.0,
+              "scale": [
+                1.0,
+                1.0
+              ]
+            },
+            "read_only": false,
+            "hidden": true,
+            "transient": false
+          },
+          {
+            "name": "sheen_roughness_uv",
+            "kind": "struct",
+            "luau_type": "TextureTransform",
+            "doc": "Imported UV transform for the fabric alpha map. Separate even for a packed image.",
+            "default": {
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "rotation": 0.0,
+              "scale": [
+                1.0,
+                1.0
+              ]
+            },
+            "read_only": false,
+            "hidden": true,
+            "transient": false
+          },
+          {
             "name": "transmission",
             "kind": "float",
             "luau_type": "number",
