@@ -122,15 +122,18 @@ def snapshot_root(sha):
 class Gate:
     def __init__(self, mode):
         snapshot = (ROOT / SNAPSHOT).is_file()
+        # A supplied development CLI need not be a build of HEAD, or even have a Git checkout.
+        local_cli = mode == "playcheck"
         self.dist = DIST / "external-fixtures" if mode == "desktop-external" else DIST
         if mode in PUBLIC_MODES:
             self.dist = DIST / "public"
         self.report = {
-            "sha": head_sha(),
+            "sha": None if local_cli else head_sha(),
             "source": "snapshot of HEAD" if snapshot else "working tree",
             "self_contained": snapshot and mode == "desktop",
             "source_digest": os.environ.get("SPARK_GATE_DIGEST") if snapshot else None,
-            "dirty_at_start": not snapshot and bool(run("git", "status", "--porcelain", "--untracked-files=all", capture=True)),
+            "dirty_at_start": None if local_cli else not snapshot and bool(
+                run("git", "status", "--porcelain", "--untracked-files=all", capture=True)),
             "started_utc": datetime.now(timezone.utc).isoformat(),
             "platform": platform.platform(),
             "architecture": platform.machine(),
@@ -278,13 +281,18 @@ def source_catalog(example_root=None):
     return {"examples": len(games), "scenarios": len(all_scenarios), "goldens": len(goldens)}
 
 
-def check_catalog(example_root=None):
-    counts = source_catalog(example_root)
+def check_gameplay(count):
     minimum = MATRIX["checks"]["scenarios_min"]
-    if counts["scenarios"] < minimum:
-        raise ValueError(f"coverage regression: discovered {counts['scenarios']} scenarios, expected at least {minimum}; "
+    if count < minimum:
+        raise ValueError(f"coverage regression: discovered {count} scenarios, expected at least {minimum}; "
                          "restore the tracked gameplay scenarios "
                          "(see docs/dev/RELEASING.md)")
+    return count
+
+
+def check_catalog(example_root=None):
+    counts = source_catalog(example_root)
+    check_gameplay(counts["scenarios"])
     return "{examples} examples, {scenarios} scenarios, {goldens} goldens".format(**counts)
 
 
@@ -804,6 +812,7 @@ class InstallReceipt(Gate):
         self.report = {
             "sha": candidate["sha"], "source": "installed desktop archive", "source_mode": candidate["source_mode"],
             "archive_sha256": candidate["archive_sha256"], "mode": "install-smoke", "self_contained": False,
+            "release_evidence": False,
             "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
             "architecture": platform.machine(), "gpu": None, "checks": [], "completed": False, "passed": False,
             "host_tools_on_path": [name for name in ("cargo", "rustc", "rustup") if shutil.which(name)],
@@ -816,7 +825,7 @@ def install_smoke(archive):
     candidate = json.loads(file(ROOT / "candidate.json").read_text(encoding="utf-8"))
     host, config = local_platform()
     if (candidate.get("format") != 1 or candidate.get("platform") != host
-            or candidate.get("source_mode") not in {"desktop", "desktop-external", "desktop-public"}
+            or candidate.get("source_mode") not in {"desktop", "desktop-external", "desktop-public", "desktop-playcheck"}
             or not re.fullmatch(r"[a-f0-9]{40}", candidate.get("sha", ""))
             or set(candidate.get("binaries", {})) != set(FILES[:2])
             or any(not re.fullmatch(r"[a-f0-9]{64}", digest)
@@ -1196,7 +1205,7 @@ def external_inputs(args, gate, stage):
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             members = archive.infolist()
-            if len(members) != MATRIX["checks"]["scenarios_min"] or sum(m.file_size for m in members) > limit:
+            if len(members) != MATRIX["external_fixtures"]["scenarios_count"] or sum(m.file_size for m in members) > limit:
                 raise ValueError("wrong number or size of external scenarios")
             for entry in members:
                 name = entry.filename
@@ -1328,6 +1337,21 @@ def check_evaluator(gate, fixtures, isolated, spark, work, installed):
                            capture=True), needs=installed)
 
 
+def build_archive(gate, cargo, jobs, env):
+    """Build the exact pair sequentially. Even local previews must stamp both binaries with the same revision."""
+    release_env = {**env, "SPARK_BUILD_REVISION": gate.report["sha"]}
+    built_cli = gate.check("locked release CLI", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-cli", *jobs,
+                                                             env=release_env, timeout=BUILD_TIMEOUT))
+    built_editor = gate.check("locked release GUI editor", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-editor",
+                                                                     "--features", "gui", *jobs, env=release_env, timeout=BUILD_TIMEOUT))
+    archive = gate.dist / local_platform()[1]["archive"]
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.unlink(missing_ok=True)
+    archive.with_name(archive.name + ".sha256").unlink(missing_ok=True)
+    packaged = gate.check("release archive", lambda: make_archive(archive), needs=built_cli and built_editor)
+    return archive, packaged
+
+
 def verify_candidate(args, gate, fixtures):
     # CARGO_PROFILE_DEV_DEBUG=0 and the job count keep rust-lld inside this machine's memory: the
     # CEO gate audit reproduced os error 1455 (out of memory) with debug info at -j 4.
@@ -1385,20 +1409,11 @@ def verify_candidate(args, gate, fixtures):
                    needs="quick development mode", required=False)
         return gate.finish()
 
-    release_env = {**env, "SPARK_BUILD_REVISION": sha}
     for name in ("audit", "deny"):
         gate.check(f"dependency/{name}", lambda: check_dependency_tool(cargo, name, env))
     for package, msrv, version, features in msrv_targets():
         gate.check(f"MSRV/{package}/{msrv}", lambda: check_msrv(package, version, features, jobs, env))
-    built_cli = gate.check("locked release CLI", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-cli", *jobs,
-                                                             env=release_env, timeout=BUILD_TIMEOUT))
-    built_editor = gate.check("locked release GUI editor", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-editor",
-                                                                     "--features", "gui", *jobs, env=release_env, timeout=BUILD_TIMEOUT))
-    archive = gate.dist / local_platform()[1]["archive"]
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    archive.unlink(missing_ok=True)
-    archive.with_name(archive.name + ".sha256").unlink(missing_ok=True)
-    packaged = gate.check("release archive", lambda: make_archive(archive), needs=built_cli and built_editor)
+    archive, packaged = build_archive(gate, cargo, jobs, env)
     with artifact_workspace("spark desktop gate ") as tmp:
         work = Path(tmp)
         install = work / "installed Spark"

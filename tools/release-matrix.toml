@@ -41,7 +41,7 @@ sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
 # Coverage floors, not discovery lists. New games, scenarios and templates
 # run automatically; deleting coverage must be a reviewed matrix change.
 examples_min = 46
-scenarios_min = 14
+scenarios_min = 15
 templates_min = 12
 check_frames = 90
 golden_frames = 40
@@ -68,6 +68,8 @@ test = "bind_bench"
 # Opt-in external verification only. These pin the exact relative names and bytes
 # of the reviewed inputs, independently of ZIP compression or file timestamps.
 [external_fixtures]
+# This is the size of the separately reviewed private ZIP, not the public gameplay coverage floor.
+scenarios_count = 14
 scenarios_sha256 = "9c4e45e9ea0940659665a686b50e07938af23e626df28a6554370707f95e790f"
 bench_sha256 = "f6a0ea8e4e9b8271a456869a1a0a68f616acc601bbbc0b5d51249e289228d8d1"
 

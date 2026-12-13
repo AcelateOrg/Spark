@@ -1,8 +1,22 @@
 # Releasing Spark
 
 For a short local gameplay pass run `python tools/playcheck.py target/debug/spark.exe` after building the CLI.
-This checks tracked gameplay flows, contact shadows and packed save recovery. Images remain under
-`target/playcheck-*`. This is a development check and does not produce release evidence.
+For a packaged preview, commit the intended changes and run **one** command instead:
+
+```powershell
+python tools/playcheck.py --package --jobs 2
+```
+
+The second form exports HEAD without local files, builds a locked release CLI and editor, creates and reinstalls
+the distribution in a temporary profile, and runs the checks against the installed CLI. It also produces a
+[portable installation kit](#second-desktop-test-the-actual-archive-without-a-checkout) marked `desktop-playcheck`.
+The first build may take time; its per-commit build cache is separate from the desktop gate.
+
+Both forms run the gameplay routes, check local light occlusion and five reference scenes on hardware
+(Vulkan **and** DX12 on Windows), and test standalone save recovery and world streaming. The `gi-probes`
+timings report 90 measured frames after 10 warm-up frames, not a universal frame budget. Inspect `report.json`
+and images in the printed `target/playcheck-*` directory. These checks are **not release evidence**:
+they cannot confirm a second clean machine, physical devices, signing or the full native gate.
 
 A release is built and verified locally. GitHub Actions may mirror the process when available, but it is not a
 prerequisite and is not the source of truth.

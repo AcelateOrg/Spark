@@ -13,10 +13,57 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import playcheck
 import verify
 
 
 class VerifyTests(unittest.TestCase):
+    def test_short_package_exports_head_and_keeps_failure_out_of_release_evidence(self):
+        sha = "a" * 40
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(verify, "ROOT", Path(tmp)), patch.object(verify, "TARGET", Path(tmp)),
+              patch.object(verify, "GATE_ROOT", Path(tmp)), patch.object(verify, "head_sha", return_value=sha),
+              patch.object(verify, "snapshot_root") as export, patch.object(subprocess, "run") as child,
+              patch.object(sys, "argv", ["playcheck", "--package", "--jobs", "2"]),
+              contextlib.redirect_stdout(io.StringIO())):
+            root = Path(tmp)
+            tree = root / "export"
+            tree.mkdir()
+            (tree / verify.SNAPSHOT).write_text(sha, encoding="ascii")
+            export.return_value.__enter__.return_value = tree
+            child.return_value.returncode = 1
+            self.assertEqual(playcheck.main(), 1)
+            export.assert_called_once_with(sha)
+            args, kwargs = child.call_args
+            self.assertIn(tree / "tools/playcheck.py", args[0])
+            self.assertEqual(kwargs["cwd"], tree)
+            self.assertEqual(kwargs["env"]["SPARK_GATE_DIGEST"], verify.source_digest(tree))
+            self.assertNotIn("SPARK_BLESS", kwargs["env"])
+            with (patch.object(verify, "ROOT", tree), patch.dict(os.environ, kwargs["env"]),
+                  patch.object(verify, "build_archive", side_effect=AssertionError("built without any examples"))):
+                self.assertEqual(playcheck.main(), 1)
+            report, = root.glob("playcheck-*/report.json")
+            result = json.loads(report.read_bytes())
+            self.assertEqual(result["mode"], "desktop-playcheck")
+            self.assertEqual(result["sha"], sha)
+            self.assertTrue(result["completed"])
+            self.assertFalse(result["passed"] or result["release_evidence"] or result["independent_host_confirmed"])
+            self.assertFalse((root / "release-gate").exists())
+
+    def test_playcheck_requires_the_named_route_and_real_steady_frame_samples(self):
+        work = Path("work")
+        route = {"test": "tests/unrelated.luau", "ok": True}
+        with patch.object(verify, "run") as run, patch.object(verify, "copy_example"):
+            run.return_value = json.dumps({"tests": [route], "passed": 1, "failed": 0, "ok": True})
+            with self.assertRaisesRegex(ValueError, "release_play"):
+                playcheck.gameplay("spark", Path("game"), work, {})
+            bench = {"frames": 90, "warmup_frames": 10, "total_frames": 100, "width": 480, "height": 270,
+                     "gpu": "hardware", "frame_ms": {"p50": 8, "p95": 12, "p99": 14}, "steady_frames_over_60hz_budget": 1}
+            for change in ({"frames": 0}, {"steady_frames_over_60hz_budget": 91}, {"frame_ms": {"p95": 0}}):
+                run.return_value = json.dumps({"command": "bench", "ok": True, "bench": {**bench, **change}})
+                with self.assertRaises(ValueError):
+                    playcheck.frame_times("spark", work, {"WGPU_BACKEND": "vulkan"})
+
     def test_second_machine_kit_keeps_provenance_and_rejects_another_archive_before_installing(self):
         source = SimpleNamespace(report={"sha": "a" * 40, "mode": "desktop-external"})
         with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "RELEASE", Path(tmp)),
@@ -125,12 +172,12 @@ class VerifyTests(unittest.TestCase):
             archive, name, data = root / "private.zip", "examples/game/tests/play.luau", b"-- game"
             with zipfile.ZipFile(archive, "w") as bundle:
                 bundle.writestr(name, data)
-            pins = {"scenarios_sha256": pin(name, data), "bench_sha256": pin("bench.py", b"reviewed")}
+            pins = {"scenarios_count": 1, "scenarios_sha256": pin(name, data), "bench_sha256": pin("bench.py", b"reviewed")}
             args = SimpleNamespace(bench_dir=bench, scenario_pack=archive,
                                    scenario_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
             with (patch.object(verify, "ROOT", work), patch.object(verify, "DIST", out),
                   patch.object(verify, "head_sha", return_value="a" * 40), patch.object(verify, "run", return_value=""),
-                  patch.dict(verify.MATRIX, {"external_fixtures": pins, "checks": {"scenarios_min": 1}})):
+                  patch.dict(verify.MATRIX, {"external_fixtures": pins})):
                 stage = root / "stage"
                 gate = verify.Gate("desktop-external")
                 with self.assertRaisesRegex(ValueError, "bench: names or bytes"):
