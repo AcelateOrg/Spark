@@ -632,7 +632,11 @@ impl SceneView {
             return self.shape_gizmo(doc, cam, screen);
         }
         let oid = doc.object(doc.primary()?)?;
-        let (_, rotation, origin) = doc.world.scene.world_matrix(oid).to_scale_rotation_translation();
+        let world = doc.world.scene.world_matrix(oid);
+        let origin = world.w_axis.truncate();
+        // Keep the hit target finite at zero scale, so a failed world
+        // drag can explain which parent needs repair in the inspector.
+        let rotation = if world.determinant().is_normal() { world.to_scale_rotation_translation().1 } else { Quat::IDENTITY };
         let mut gizmo = Gizmo::new(origin, rotation, self.effective_space(), cam, screen.y);
         gizmo.size *= self.gizmo_pixels / super::gizmo::GIZMO_PIXELS;
         Some(gizmo)
@@ -655,7 +659,7 @@ impl SceneView {
                 && let Some(handle) = g.hit(self.tool, &cam, screen, mouse)
                 && let Some(drag) = Drag::begin(self.tool, handle, g, &cam, screen, mouse)
             {
-                let nodes = doc
+                let nodes: Vec<_> = doc
                     .selected_roots()
                     .into_iter()
                     .filter_map(|id| {
@@ -665,6 +669,11 @@ impl SceneView {
                         Some((id, NodeStart { local: o.transform, parent }))
                     })
                     .collect();
+                if let Some(reason) = nodes.iter().find_map(|(id, node)| doc.checked_parent_inverse(id, node.parent).err()) {
+                    self.candidate = None;
+                    events.push(SceneEvent::Error(reason));
+                    return;
+                }
                 self.candidate = Some(Dragging { drag, target: DragTarget::Nodes(nodes), last: None, applied: false });
             }
         }

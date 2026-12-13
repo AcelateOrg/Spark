@@ -54,9 +54,76 @@ pub fn kind_icon(doc: &SceneDocument, id: &NodeId) -> (&'static str, Color32) {
     }
 }
 
-/// Drag-and-drop payload of the hierarchy: the nodes being dragged (no node is a descendant of another one).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NodeDrag(pub Vec<NodeId>);
+/// A drag belongs to one document revision and one selection. Cache only
+/// feedback for its last destination; the actual move still validates again.
+struct NodeDrag {
+    scene: std::path::PathBuf,
+    revision: u64,
+    selection: Vec<NodeId>,
+    ids: Vec<NodeId>,
+    preview: std::sync::Mutex<Option<MovePreview>>,
+}
+
+struct MovePreview {
+    parent: Option<NodeId>,
+    reason: Option<String>,
+}
+
+impl NodeDrag {
+    fn new(doc: &SceneDocument, ids: Vec<NodeId>) -> Self {
+        Self { scene: doc.path().into(), revision: doc.revision(), selection: doc.selection().to_vec(), ids, preview: Default::default() }
+    }
+
+    fn reason(&self, doc: &SceneDocument, parent: Option<&NodeId>) -> Option<String> {
+        if self.scene != doc.path() || self.revision != doc.revision() || self.selection != doc.selection() {
+            return Some(t("hierarchy.selection_changed").into());
+        }
+        let mut cached = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = &*cached
+            && last.parent.as_ref() == parent
+        {
+            return last.reason.clone();
+        }
+        let reason = doc.move_error(&self.ids, parent);
+        *cached = Some(MovePreview { parent: parent.cloned(), reason: reason.clone() });
+        reason
+    }
+
+    /// An invalid row still consumes its release. Otherwise the background
+    /// could interpret it as a valid request to detach the whole selection.
+    fn offer(
+        &self,
+        doc: &SceneDocument,
+        response: &egui::Response,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+        actions: &mut Vec<Action>,
+    ) -> bool {
+        let reason = self.reason(doc, parent.as_ref());
+        if let Some(message) = &reason {
+            response.ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+            // Hovered is always false while dragging. Show the cursor
+            // immediately but respect the normal tooltip delay for the text.
+            let delay = response.ctx.global_style().interaction.tooltip_delay;
+            let wait = delay - response.ctx.input(|i| i.pointer.time_since_last_movement());
+            if wait > 0. {
+                response.ctx.request_repaint_after_secs(wait);
+            } else {
+                egui::Tooltip::for_widget(response).at_pointer().show(|ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(message).color(theme::WARN)).wrap());
+                });
+            }
+        }
+        let valid = reason.is_none();
+        if response.dnd_release_payload::<NodeDrag>().is_some() {
+            actions.push(match reason {
+                Some(error) => Action::InvalidDrop(error),
+                None => Action::Move { ids: self.ids.clone(), parent, index },
+            });
+        }
+        valid
+    }
+}
 
 /// One visible line of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +252,7 @@ enum Action {
     Rename(NodeId, String),
     Delete,
     MoveToRoot,
+    InvalidDrop(String),
     Move {
         ids: Vec<NodeId>,
         parent: Option<NodeId>,
@@ -436,8 +504,8 @@ impl HierarchyPanel {
         }
         background.context_menu(|ui| node_menu(ui, doc, None, filtering, &mut actions));
         if !row_took_drop {
-            if let Some(drag) = background.dnd_release_payload::<NodeDrag>() {
-                actions.push(Action::Move { ids: drag.0.clone(), parent: None, index: None });
+            if let Some(drag) = background.dnd_hover_payload::<NodeDrag>() {
+                drag.offer(doc, &background, None, None, &mut actions);
             } else if let Some(path) = background.dnd_hover_payload::<AssetDrag>().and_then(|a| prefab_game_path(doc.root(), &a.0)) {
                 ui.painter().rect_stroke(list_rect.shrink(1.0), 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
                 if background.dnd_release_payload::<AssetDrag>().is_some() {
@@ -492,6 +560,34 @@ impl HierarchyPanel {
         }
     }
 
+    fn move_nodes(&mut self, doc: &mut SceneDocument, ids: &[NodeId], parent: Option<&NodeId>, index: Option<usize>) -> Result<(), String> {
+        let index = index.map(|i| {
+            let siblings = parent.map_or_else(|| doc.roots(), |id| doc.children(id));
+            insertion_index(&siblings, ids, i)
+        });
+        // Roots default to open and children to closed. Carry the visible
+        // branch state across that boundary, but only on a successful move.
+        let depth = usize::from(parent.is_some());
+        let branches: Vec<_> = ids
+            .iter()
+            .filter_map(|id| {
+                let previous = usize::from(doc.parent(id).is_some());
+                if previous == depth || doc.world.scene[doc.object(id)?].child_ids().is_empty() {
+                    return None;
+                }
+                Some((id.clone(), self.is_open(id, previous)))
+            })
+            .collect();
+        doc.reparent(ids, parent, index)?;
+        for (id, open) in branches {
+            self.set_open(id, depth, open);
+        }
+        if let Some(p) = parent {
+            self.open(p);
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, doc: &mut SceneDocument, action: Action, order: &[NodeId], events: &mut Vec<SceneEvent>) -> Result<(), String> {
         match action {
             Action::Select(id) => doc.select(id),
@@ -527,20 +623,12 @@ impl HierarchyPanel {
             Action::Delete => {
                 doc.delete_selected()?;
             }
-            Action::MoveToRoot => doc.reparent(&doc.selected_roots(), None, None)?,
-            Action::Move { ids, parent, index } => {
-                let index = index.map(|i| {
-                    let siblings = match &parent {
-                        Some(p) => doc.children(p),
-                        None => doc.roots(),
-                    };
-                    insertion_index(&siblings, &ids, i)
-                });
-                doc.reparent(&ids, parent.as_ref(), index)?;
-                if let Some(p) = &parent {
-                    self.open(p);
-                }
+            Action::InvalidDrop(error) => return Err(error),
+            Action::MoveToRoot => {
+                let ids = doc.selected_roots();
+                self.move_nodes(doc, &ids, None, None)?;
             }
+            Action::Move { ids, parent, index } => self.move_nodes(doc, &ids, parent.as_ref(), index)?,
             Action::MakePrefab(id) => {
                 // The workspace asks for the path before the document owns the file.
                 events.push(SceneEvent::MakePrefab(id));
@@ -724,24 +812,27 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
 
     if resp.drag_started() {
         let ids = if selected { doc.selected_roots() } else { vec![id.clone()] };
-        egui::DragAndDrop::set_payload(ui.ctx(), NodeDrag(ids));
+        egui::DragAndDrop::set_payload(ui.ctx(), NodeDrag::new(doc, ids));
     }
 
     // Drops. A node cannot be dropped on itself; between rows only makes sense in the tree, not in a search result.
-    if let Some(drag) = resp.dnd_hover_payload::<NodeDrag>().filter(|d| !d.0.contains(id)) {
+    if let Some(drag) = resp.dnd_hover_payload::<NodeDrag>() {
+        out.took_drop = true;
+        if drag.ids.contains(id) {
+            let _ = resp.dnd_release_payload::<NodeDrag>();
+            return out;
+        }
         let pointer_y = ui.input(|i| i.pointer.interact_pos()).map_or(y, |p| p.y);
         let zone = if ctx.filtering { DropZone::On } else { drop_zone(rect.top(), rect.height(), pointer_y) };
-        let stroke = Stroke::new(2.0, theme::ACCENT);
+        let (parent, index) = drop_target(row, zone);
+        let valid = drag.offer(doc, &resp, parent, index, actions);
+        let color = if valid { theme::ACCENT } else { theme::WARN };
+        let stroke = Stroke::new(2.0, color);
         let line_x = (rect.left() + 6.0 + row.depth as f32 * INDENT)..=rect.right();
         match zone {
             DropZone::Before => drop(painter.hline(line_x, rect.top() + 1.0, stroke)),
             DropZone::After => drop(painter.hline(line_x, rect.bottom() - 1.0, stroke)),
-            DropZone::On => drop(painter.rect_stroke(rect, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside)),
-        }
-        if resp.dnd_release_payload::<NodeDrag>().is_some() {
-            let (parent, index) = drop_target(row, zone);
-            actions.push(Action::Move { ids: drag.0.clone(), parent, index });
-            out.took_drop = true;
+            DropZone::On => drop(painter.rect_stroke(rect, 3.0, Stroke::new(1.5, color), StrokeKind::Inside)),
         }
     } else if let Some(path) = resp.dnd_hover_payload::<AssetDrag>().and_then(|a| prefab_game_path(doc.root(), &a.0)) {
         painter.rect_stroke(rect, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
@@ -818,6 +909,9 @@ fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, fi
         actions.push(Action::MakePrefab(id.clone()));
     }
 }
+
+#[cfg(test)]
+mod reparent;
 
 #[cfg(test)]
 mod tests {

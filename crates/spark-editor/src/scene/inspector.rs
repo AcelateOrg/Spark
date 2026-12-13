@@ -2161,6 +2161,17 @@ impl InspectorPanel {
             self.material_assets(ui, doc, selection, events, term.split('.').next().unwrap_or_default());
         }
         self.apply(ui, doc, selection, edits, end, events);
+        if component.name == "transform"
+            && let [id] = selection
+            && let Some(parent) = doc.parent(id)
+            && let Some(oid) = doc.object(id)
+        {
+            let p = doc.world.scene.world_position(oid);
+            let world = format!("{}: {:.3} · {:.3} · {:.3} {}", t("scene.world_position"), p.x, p.y, p.z, t("inspect_ui.metres"));
+            let local = tf("inspect_ui.local_parent", &[("name", &doc.display_name(&parent))]);
+            ui.add(egui::Label::new(RichText::new(&world).small().color(theme::TEXT_DIM)).wrap())
+                .on_hover_text(format!("{world}\n{local}"));
+        }
         if component.name == "terrain" && component.info().fields.iter().any(|f| f.name == "heightmap" && matches_field("terrain", f, term))
         {
             self.terrain_asset(ui, doc, events);

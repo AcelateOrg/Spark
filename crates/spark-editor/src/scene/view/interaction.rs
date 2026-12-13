@@ -192,6 +192,11 @@ mod tests {
         }
 
         fn draw(&mut self, events: Vec<Event>) {
+            let commands = self.draw_events(events);
+            assert!(commands.is_empty(), "{commands:?}");
+        }
+
+        fn draw_events(&mut self, events: Vec<Event>) -> Vec<SceneEvent> {
             let input = egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() };
             let mut commands = Vec::new();
             let mut out = self.ctx.run_ui(input, |ui| {
@@ -201,7 +206,7 @@ mod tests {
                 self.view.shape_controls(ui, self.screen, &self.doc);
             });
             out.textures_delta.clear();
-            assert!(commands.is_empty(), "{commands:?}");
+            commands
         }
 
         fn pointer(&mut self, button: PointerButton, pos: Pos2, pressed: bool) {
@@ -217,6 +222,29 @@ mod tests {
         fn position(&self) -> Vec3 {
             self.doc.world.scene[self.doc.object(&self.id).unwrap()].transform.position
         }
+    }
+
+    #[test]
+    fn a_flat_parent_explains_the_blocked_drag_before_moving_any_selected_object() {
+        let mut c = Canvas::new();
+        let parent = c.doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        c.doc.reparent(std::slice::from_ref(&c.id), Some(&parent), None).unwrap();
+        c.doc.set_property(&[parent], "transform.scale", spark_reflect::Value::Vec3([1., 0., 1.]), false).unwrap();
+        let other = c.doc.create(&NewNode::sphere(), None, 3. * Vec3::Y).unwrap();
+        c.doc.set_selection(vec![other, c.id.clone()]);
+        c.view.space = crate::scene::gizmo::Space::Local;
+        let before = c.doc.file_text().unwrap().0;
+        let pos = c.screen.center() + egui::vec2(96., 0.);
+        let events = c.draw_events(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ]);
+        let reason = crate::i18n::tf("hierarchy.move_singular", &[("name", &c.doc.display_name(&c.id))]);
+        assert_eq!(events, [SceneEvent::Error(reason)]);
+        let moved = pos + egui::vec2(35., 0.);
+        c.draw(vec![Event::PointerMoved(moved)]);
+        c.pointer(PointerButton::Primary, moved, false);
+        assert_eq!(c.doc.file_text().unwrap().0, before);
     }
 
     #[test]

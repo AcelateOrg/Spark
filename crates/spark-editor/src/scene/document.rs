@@ -20,6 +20,7 @@ use spark_reflect::Value;
 use spark_scene::{FsLoader, PrefabSource, ReloadReport, collapse, expand_named, load_scene, reload_prefabs_with, to_string};
 
 mod overrides;
+mod reparent;
 
 /// Something the editor can create from its menus.
 #[derive(Clone, Debug, PartialEq)]
@@ -983,49 +984,6 @@ impl SceneDocument {
             return Ok(());
         }
         self.apply(Command::SetProperty { node: id.clone(), path: "name".into(), value: Value::Str(name.to_string()) }).map(|_| ())
-    }
-
-    /// Moves nodes under `parent` (`None` = to the root) at `index` among its children, as one undo step. The nodes
-    /// keep their place in the world (their local transforms are recomputed), like dragging in any scene editor.
-    pub fn reparent(&mut self, ids: &[NodeId], parent: Option<&NodeId>, index: Option<usize>) -> Result<(), String> {
-        let tops = self.top_level(ids);
-        if let Some(e) = tops.iter().find_map(|id| self.member_error(id, "move")) {
-            return Err(e);
-        }
-        // (Attaching to a node of a prefab instance is fine: a scene writes it as `parent = "door1/leaf"`.)
-        if parent.is_some_and(|p| tops.contains(p)) {
-            return Err("a node cannot become its own child".into());
-        }
-        let parent_matrix = match parent {
-            Some(p) => {
-                let oid = self.object(p).ok_or_else(|| format!("no node '{p}'"))?;
-                self.world.scene.world_matrix(oid)
-            }
-            None => engine::Mat4::IDENTITY,
-        };
-        let mut cmds = Vec::new();
-        for (n, id) in tops.iter().enumerate() {
-            let oid = self.object(id).ok_or_else(|| format!("no node '{id}'"))?;
-            let same_parent = self.parent(id).as_ref() == parent;
-            cmds.push(Command::Reparent { node: id.clone(), parent: parent.cloned(), index: index.map(|i| i + n) });
-            if same_parent {
-                continue; // only the order changes
-            }
-            // Keep the world pose: local = parent^-1 * world.
-            let local = parent_matrix.inverse() * self.world.scene.world_matrix(oid);
-            let (scale, rotation, position) = local.to_scale_rotation_translation();
-            if !(scale.is_finite() && rotation.is_finite() && position.is_finite()) {
-                continue; // a degenerate parent scale: keep the local transform as it is
-            }
-            let set = |path: &str, value: Value| Command::SetProperty { node: id.clone(), path: path.into(), value };
-            cmds.push(set("transform.position", Value::Vec3(position.to_array())));
-            cmds.push(set("transform.rotation", euler_degrees(rotation)));
-            cmds.push(set("transform.scale", Value::Vec3(scale.to_array())));
-        }
-        if cmds.is_empty() {
-            return Ok(());
-        }
-        self.apply(Command::Batch(cmds)).map(|_| ())
     }
 
     /// Sets one property on several nodes (the ones that have it): one command, one undo step. With `continuous`

@@ -933,6 +933,9 @@ close_all = "Close all"
 minimize = "Minimize"
 
 [hierarchy]
+move_cycle = "A node cannot be its own ancestor. Choose a parent outside that branch."
+move_singular = "Cannot keep the world pose of {name}. Check the object and its parents for zero or invalid scale."
+move_shear = "Moving {name} would distort its world pose. Use uniform parent scale or align the axes before moving."
 selection_changed = "The active document or selection changed. Choose the objects again in Scene."
 edit_scene = "Switch to Scene to edit the document."
 check_selection = "Select an object and unpin the Inspector if it shows a different one."
@@ -1027,6 +1030,7 @@ custom_mass = "Set mass in kilograms"
 auto_mass = "Derive mass from the collision shape"
 
 [inspect_ui]
+local_parent = "Position, rotation and scale above are local to {name}."
 copy_value = "Copy value"
 paste_value = "Paste property value"
 reset_value = "Reset to default"
