@@ -59,6 +59,26 @@ def identity(spark, work, env, expected_revision):
     return {"version": version, "revision": cli.get("revision"), "sha256": verify.checksum(spark)}
 
 
+def sky_controls(spark, images, env):
+    """Replay the actual showcase controls at a fixed frame. Retain all three images for review."""
+    project = images / "day-cycle"
+    verify.copy_example(verify.ROOT / "examples/showcase/day-cycle", project)
+    captures = {}
+    for label, key in (("day", None), ("clouds", "c"), ("night", "n")):
+        controls = []
+        if key:
+            replay = images / f"{label}.txt"
+            replay.write_text(f"1 key down {key}\n2 key up {key}\n", encoding="ascii")
+            controls = ["--input", replay]
+        frame = images / f"{label}.png"
+        verify.run(spark, "screenshot", project, "--frames", "8", "--size", "480x270", "--out", frame, *controls,
+                   cwd=images, env=env, capture=True, timeout=60)
+        captures[label] = verify.checksum(verify.file(frame))
+    if len(set(captures.values())) != len(captures):
+        raise ValueError("the day, cloud and night controls did not produce three distinct images")
+    return captures
+
+
 def play(gate, spark, games, work, env):
     examples = verify.ROOT / "examples"
     for game in games:
@@ -71,6 +91,7 @@ def play(gate, spark, games, work, env):
         if not gate.check(f"{backend}/adapter", lambda: verify.probe_gpu(spark, work, gpu, gate, backend)):
             continue
         gate.check(f"{backend}/lamp", lambda: verify.local_contact_probe(spark, images, gpu))
+        gate.check(f"{backend}/day-cycle controls", lambda: sky_controls(spark, images, gpu))
         for scene in SCENES:
             name = f"showcase/{scene}"
             golden = examples / "_golden" / (verify.MATRIX["goldens"][name] + ".png")
