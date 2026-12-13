@@ -5,13 +5,21 @@ Early 1.0 previews corrected some declarations. A game can still run but fail st
 
 Back up the game. Before replacing its definitions, run the **new** CLI in the game folder:
 `spark api compat docs/spark.d.luau`. Exit 1 flags breaking changes or signatures to review.
-Read the relevant entries below and the [strict migration notes](docs/api/object-scripts.md#type-checking).
+Read the relevant entries below, the [strict migration notes](docs/api/object-scripts.md#type-checking)
+and the [preview comparison](docs/dev/LUAU_PREVIEW_MIGRATION.md) for all eleven historical changes to review.
 Then run `spark docs .`, fix issues reported by `spark check . --types` (requires luau-lsp), and play the game
 before raising `spark = "..."` in `game.toml`.
 `spark check` reports a version mismatch under `notes`.
 
 ## Unreleased
 
+- Author up to four local diffuse GI boxes with `graphics.gi_volumes`. They share one atlas and update
+  budget. Try **M** and **P** in `examples/showcase/gi-probes` to see light stay inside each room.
+- Import glTF lacquer and frosted glass with their own roughness and PBR settings.
+  `examples/showcase/material-import` compares them with native materials.
+- Editing mass or friction no longer restarts a sensor contact. Resizing a sensor can end it without
+  replacing the collider handle. Body type changes retire affected joints in one ordered pass.
+- After a rewind, script lines rebuild from their points instead of reusing deleted ribbon objects.
 - Rewinding retires paths tied to discarded object generations. Evicting a rewind entry releases
   its cloth mesh references unless another live snapshot, scene object, script or export needs them.
 - Humanoid retargeting accounts for mirrored parent transforms. Reflection probes share capture time

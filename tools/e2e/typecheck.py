@@ -80,15 +80,29 @@ local spec: ParticleSpec = { rate = 1, ["local"] = true }
 local _ = spec
 local c: Color = Color.rgb(1, 0, 0)
 local _ = c
+local function setBody(obj: Object, enabled: boolean)
+    if enabled then
+        if obj.body == nil then obj:add_body() end
+    elseif obj.body ~= nil then
+        obj:remove_body()
+    end
+end
 function start()
-    local obj = spawn(Mesh.cube())
+    local channels: { number } = { 1, 2, 3, 4 }
+    local lamp: LightOptions = { type = "spot", angle = 60, softness = 0.25 }
+    local props: SpawnProps = { body = true, data = channels, light = lamp, position = vec3(3, 1, 0) }
+    local obj = spawn(Mesh.cube(), nil, props)
+    local data = obj.data
+    assert(data.x == channels[1] and data.y == 2 and data.z == 3 and data.w == 4)
     on("pass", function() end)
     once("pass", function() return false, true end)
     obj:on("reply", function() end)
     obj:once("reply", function() return true, false end)
     assert(not emit("pass") and obj:emit("reply") and not obj:emit("reply"))
+    assert(obj.body ~= nil and obj.mass == nil)
+    setBody(obj, false)
     assert(obj.mass == nil and obj.layer == nil and obj.gravity_scale == nil)
-    obj:add_body()
+    setBody(obj, true)
     assert(obj.mass == nil and obj.layer == "default" and obj.gravity_scale == 1)
     obj.mass = 2
     local mass: number = assert(obj.mass)
@@ -97,8 +111,11 @@ function start()
     assert(mass * scale == 2 and layer == "default")
     local point = assert(light().light)
     assert(point.angle == nil and point.softness == nil)
-    local spot = assert(light({type = "spot", angle = 60}).light)
-    assert(math.abs(assert(spot.angle) - 60) < 0.001 and spot.softness ~= nil)
+    local spot = assert(obj.light)
+    assert(math.abs(assert(spot.angle) - 60) < 0.001 and spot.softness == 0.25)
+    save.set("sample.unlocked", true)
+    local removed: boolean = save.delete("sample.unlocked")
+    assert(removed and not save.delete("sample.unlocked"))
 end
 function update(dt) end
 """

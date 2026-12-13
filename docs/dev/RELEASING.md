@@ -150,6 +150,17 @@ The manual Windows preview workflow uses this public desktop profile on a Window
 with their SHA-256 files. Pull requests use separate hosted CPU checks, not the interactive desktop
 runner. A hosted build cannot stand in for native graphics, input or audio acceptance.
 
+The [Windows installation smoke](../../.github/workflows/windows-install.yml) is a separate manual
+check on a fresh hosted x64 VM. It can be dispatched for `codex/dev` or `main` once the workflow
+exists on the default branch and GitHub Actions is available. The job builds the CLI and GUI editor
+together without LTO or optimization. It checks the ZIP, installs and reinstalls through its own
+`install.ps1`, rejects three invalid updates and runs the installed cutscene with Rust tools off PATH.
+Its digest identifies only the disposable CI archive, **not** a downloadable or independently tested
+release ZIP. The [macOS arm64 CLI workflow](../../.github/workflows/macos-native.yml) plays two scenarios
+on selected `codex/dev` pushes. It compares a Metal frame only when an adapter is available.
+A skipped frame or an unassigned runner is not a GPU pass. Neither job publishes files or replaces
+the desktop workflow.
+
 ## 1. Prepare
 
 1. Close every release-blocking risk in `STATUS.md` or state the platform the release does not support.
