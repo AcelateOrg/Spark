@@ -1300,6 +1300,8 @@ declare extern type Object with
     function animation_state(self): string?
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
+    -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
+    function motion_warp(self, target: vector?, seconds: number?): ()
     function ik(self, name: string, spec: IkSpec?): ()
     -- solve several world-space goals on one skeleton after limb IK; nil releases them
     function full_body_ik(self, spec: FullBodyIkSpec?): ()

@@ -682,6 +682,13 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             animation::set_root_motion(w, this.0, node, apply.unwrap_or(true)).map_err(|e| rt(format!("root_motion: {e}")))
         })
     });
+    m.add_method("motion_warp", |lua, this, (target, ONum(seconds)): (Option<Value>, ONum)| {
+        let warp = match target {
+            Some(target) => Some((to_vec3(&target, "motion_warp: target")?, seconds.ok_or_else(|| rt("motion_warp: needs seconds"))?)),
+            None => None,
+        };
+        with(lua, |w| animation::set_motion_warp(w, this.0, warp).map_err(|why| rt(format!("motion_warp: {why}"))))
+    });
     m.add_method("root_motion_delta", |lua, this, ()| with(lua, |w| Ok(vv(animation::root_motion_delta(w, this.0)))));
     m.add_method("ik", |lua, this, (name, spec): (String, Option<Table>)| {
         with(lua, |w| {

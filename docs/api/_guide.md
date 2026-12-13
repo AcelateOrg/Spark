@@ -870,6 +870,10 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   Samples are mixed by inverse squared distance; an exact sample plays that clip alone. Clips remain synchronized.
 - `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
   `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
+- After enabling root motion, `hero:motion_warp(point, 0.35)` corrects the clip's horizontal displacement so the
+  root meets a world-space point in 0.35 game seconds. It keeps the original vertical animation and continues the clip
+  after the window. With `root_motion(node, false)` apply `root_motion_delta()` yourself each frame; a blocked controller
+  contributes its actual position to the next correction. Pausing the animation freezes the window. Pass `nil` to cancel.
 - IK and foot placement (`obj:ik`, `obj:foot_ik`): see the "IK and foot placement" section.
 
 ## IK and foot placement

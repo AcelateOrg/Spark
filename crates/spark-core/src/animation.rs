@@ -468,6 +468,7 @@ pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
         }
         inst.machine = None;
         inst.matching = None;
+        inst.motion_warp = None;
         for t in &mut inst.tracks {
             t.target = 0.0;
             t.rate = if fade > 0.0 { 1.0 / fade } else { f32::INFINITY };
@@ -683,7 +684,9 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         let mut motion = Vec3::ZERO;
+        let mut predicted = Vec3::ZERO;
         let total: f32 = inst.tracks.iter().map(|t| t.weight).sum();
+        let warp = inst.motion_warp.filter(|_| total > 0.0 && dt > 0.0 && speed != 0.0);
         for t in &mut inst.tracks {
             let d = model.clips[t.clip].duration;
             let before = t.time;
@@ -699,7 +702,13 @@ pub fn update(world: &mut World, dt: f32) {
             if let Some(rm) = inst.root_motion
                 && total > 0.0
             {
-                motion += travel(&model.clips[t.clip], rm.node, before, t.time, t.looping) * (t.weight / total);
+                let clip = &model.clips[t.clip];
+                let share = t.weight / total;
+                motion += travel(clip, rm.node, before, t.time, t.looping) * share;
+                if let Some(window) = warp {
+                    let end = before + window.remaining * t.speed * speed;
+                    predicted += travel(clip, rm.node, before, end, t.looping) * share;
+                }
             }
             if t.looping && d > 0.0 {
                 t.time = t.time.rem_euclid(d);
@@ -719,17 +728,23 @@ pub fn update(world: &mut World, dt: f32) {
             || inst.foot_ik.is_some()
             || inst.full_body.is_some()
             || !inst.skinned_once;
-        let moved = inst.root_motion.map(|rm| {
+        if let Some(rm) = inst.root_motion {
             let up = up_in_parent(&world.scene, inst, model, root, rm.node);
             let parent = model.nodes[rm.node].parent.map_or(root, |p| inst.nodes[p]);
-            (world.scene.world_matrix(parent).transform_vector3(flat(motion, up)), rm.apply)
-        });
-        if let Some((delta, apply)) = moved {
-            if let Some(inst) = world.animator.instances.get_mut(&root) {
-                inst.motion = delta;
+            let frame = world.scene.world_matrix(parent);
+            let mut delta = frame.transform_vector3(flat(motion, up));
+            if let Some(window) = warp {
+                // Add only the end-point error. Preserve the clip's timing, loops and any part
+                // of this frame after the window. Recompute from the actual root after collisions.
+                let world_up = (object_rotation * Vec3::Y).normalize_or(Vec3::Y);
+                let desired = flat(window.target - world.scene.world_position(root), world_up);
+                let error = desired - frame.transform_vector3(flat(predicted, up));
+                delta += error * (dt / window.remaining).min(1.0);
+                inst.motion_warp = (dt < window.remaining).then_some(MotionWarp { remaining: window.remaining - dt, ..window });
             }
-            if apply && delta != Vec3::ZERO {
-                world.scene.translate_world(root, delta);
+            inst.motion = if delta.is_finite() { delta } else { Vec3::ZERO };
+            if rm.apply && inst.motion != Vec3::ZERO {
+                world.scene.translate_world(root, inst.motion);
             }
         }
         if active {
@@ -1698,7 +1713,27 @@ pub fn set_root_motion(world: &mut World, root: ObjectId, node: Option<usize>, a
         return Err("root motion needs a node present in this model instance".into());
     }
     inst.root_motion = node.map(|node| RootMotion { node, apply });
+    inst.motion_warp = None;
     inst.motion = Vec3::ZERO;
+    inst.skinned_once = false;
+    Ok(())
+}
+
+/// Warp the next window of root motion to a world-space target, or cancel the current warp.
+pub fn set_motion_warp(world: &mut World, root: ObjectId, target: Option<(Vec3, f32)>) -> Result<(), String> {
+    let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    inst.motion_warp = match target {
+        Some((target, remaining)) => {
+            if inst.root_motion.is_none() {
+                return Err("enable root_motion before motion_warp".into());
+            }
+            if !target.is_finite() || !remaining.is_finite() || remaining <= 0.0 {
+                return Err("expected a finite target and a positive duration in seconds".into());
+            }
+            Some(MotionWarp { target, remaining })
+        }
+        None => None,
+    };
     Ok(())
 }
 
@@ -1801,6 +1836,33 @@ mod tests {
         assert_eq!(positions(body), positions(whole));
         let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
         assert!(!doll.bodies.contains(&foot));
+    }
+
+    #[test]
+    fn motion_warp_keeps_clip_travel_outside_the_window_and_supports_a_controller() {
+        let (mut world, model) = rig_world();
+        let root = spawn_model(&mut world, model, None).unwrap();
+        let hand = bone(&mut world, root, "hand.R").unwrap();
+        play(&mut world, root, "reach", AnimParams::default()).unwrap();
+        assert!(set_motion_warp(&mut world, root, Some((Vec3::X, 0.5))).is_err());
+        set_root_motion(&mut world, root, Some(hand), true).unwrap();
+        set_motion_warp(&mut world, root, Some((Vec3::new(1.0, 3.0, 0.0), 0.5))).unwrap();
+        update(&mut world, 0.25);
+        assert!(world.scene.world_position(root).abs_diff_eq(Vec3::X * 0.5, 1e-5));
+        set_speed(&mut world, root, 0.0);
+        update(&mut world, 0.125);
+        assert_eq!(root_motion_delta(&world, root), Vec3::ZERO);
+        set_speed(&mut world, root, 1.0);
+        update(&mut world, 0.375);
+        let end = Vec3::new(1.0, 0.0, -0.125);
+        assert!(world.scene.world_position(root).abs_diff_eq(end, 1e-5));
+        set_root_motion(&mut world, root, Some(hand), false).unwrap();
+        set_motion_warp(&mut world, root, Some((Vec3::ZERO, 0.5))).unwrap();
+        update(&mut world, 0.5);
+        assert!(world.scene.world_position(root).abs_diff_eq(end, 1e-5));
+        assert!(root_motion_delta(&world, root).abs_diff_eq(-end, 1e-5));
+        update(&mut world, 0.125);
+        assert!(root_motion_delta(&world, root).abs_diff_eq(-Vec3::Z * 0.125, 1e-5));
     }
 
     #[test]

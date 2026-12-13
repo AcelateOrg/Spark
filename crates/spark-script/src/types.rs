@@ -272,6 +272,7 @@ const OBJ_METHODS: &[&str] = &[
     "bone",
     "root_motion",
     "root_motion_delta",
+    "motion_warp",
     "set_param",
     "trigger",
     "find",

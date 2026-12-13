@@ -181,6 +181,7 @@ pub struct Instance {
     pub full_body: Option<Arc<crate::full_body::BodyRig>>,
     pub foot_ik_state: FootIkState,
     pub root_motion: Option<RootMotion>,
+    pub motion_warp: Option<MotionWarp>,
     /// What the root motion moved in the last update (world space).
     pub motion: Vec3,
     /// Motion matching: a pose database and the trajectory a game asks for.
@@ -218,6 +219,13 @@ pub struct RootMotion {
     pub node: usize,
     /// The object is moved by it.
     pub apply: bool,
+}
+
+/// Align the horizontal end of a root motion window to a world-space point.
+#[derive(Clone, Copy, Debug)]
+pub struct MotionWarp {
+    pub target: Vec3,
+    pub remaining: f32,
 }
 
 /// A match within this many seconds of the playing time keeps the track (restarting it would only pop).
@@ -327,6 +335,7 @@ impl Instance {
             full_body: None,
             foot_ik_state: FootIkState::default(),
             root_motion: None,
+            motion_warp: None,
             motion: Vec3::ZERO,
             matching: None,
             markers: BTreeMap::new(),
