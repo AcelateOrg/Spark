@@ -135,6 +135,8 @@ pub struct World {
     pub(crate) prefabs: crate::doc::PrefabTable,
     /// The phases the last frame entered, in order (see [`crate::phases`] and [`World::phases`]).
     pub(crate) phases: PhaseLog,
+    // Frame state lives here, not on Scene: a restore can swap the whole arena mid-callback.
+    recording_retirements: bool,
     script_failures: Vec<ScriptFailure>,
     quit: bool,
     restart: bool,
@@ -234,7 +236,16 @@ impl World {
         self.scene.add(object)
     }
 
-    /// Handles removed during the current or last completed frame, in retirement order.
+    pub(crate) fn begin_retirements(&mut self) {
+        self.scene.truncate_retirements(0);
+        self.recording_retirements = true;
+    }
+
+    pub(crate) fn end_retirements(&mut self) {
+        self.recording_retirements = false;
+    }
+
+    /// Handles removed via World during the current or last completed frame, in retirement order.
     /// The journal is cleared at the next frame, on reset or on snapshot restore. Standalone
     /// edits outside a frame clean up immediately without accumulating an unbounded history.
     pub fn destroyed_this_frame(&self) -> &[ObjectId] {
@@ -249,10 +260,21 @@ impl World {
 
     /// Remove several subtrees in one operation. Repeated, overlapping and stale handles are
     /// harmless; returns true if at least one object was removed. Use this for staged replacement.
-    pub fn destroy_objects(&mut self, roots: &[ObjectId]) -> bool {
+    pub fn destroy_objects(&mut self, mut roots: &[ObjectId]) -> bool {
+        let mut changed = false;
+        while !roots.is_empty() {
+            changed |= self.destroy_batch(&mut roots);
+        }
+        changed
+    }
+
+    fn destroy_batch(&mut self, roots: &mut &[ObjectId]) -> bool {
         let nodes = &mut self.nodes;
+        // A ribbon is its own root. Authored terrain may own a detached helper, too.
+        // Flush only at an owner, not for unrelated roots in scenes with these components.
+        let needs_cleanup = |id, object: &Object| object.terrain_spec.is_some() || self.trails.get(id).is_some();
         let batch = if self.particles.is_empty() && !self.audio.has_attached_sources() {
-            self.scene.destroy_subtrees(roots, |_, _| (), |id, object, ()| nodes.unbind(id, object.node_id()))
+            self.scene.destroy_subtrees(roots, |_, _| (), |id, object, ()| nodes.unbind(id, object.node_id()), needs_cleanup)
         } else {
             // Capture the final pose even when a script moved and destroyed a parent this frame.
             self.scene.destroy_subtrees(
@@ -265,6 +287,7 @@ impl World {
                     self.audio.detach_object(oid, pose.w_axis.truncate());
                     pose
                 },
+                needs_cleanup,
             )
         };
         if batch.is_empty() {
@@ -287,7 +310,10 @@ impl World {
             crate::trail::drop_runtime(self, oid);
             self.drop_terrain_component(oid);
         }
-        self.scene.finish_retirements(start);
+        if !self.recording_retirements {
+            // Keep the last frame and any outer removal's prefix, not every out-of-frame edit.
+            self.scene.truncate_retirements(start);
+        }
         true
     }
 
@@ -726,6 +752,46 @@ mod tests {
         assert_eq!(w.destroyed_this_frame().len(), 3, "off-frame edits must not accumulate");
         run_frame(&mut game, &mut w, 0.0);
         assert!(w.destroyed_this_frame().is_empty());
+    }
+
+    #[test]
+    fn restore_keeps_retirement_active_and_helpers_retire_before_the_next_root() {
+        use crate::game::{Game, run_frame};
+        use crate::trail::{self, TrailSpec};
+
+        struct Rewind;
+        impl Game for Rewind {
+            fn update(&mut self, w: &mut World, _: f32) {
+                let snapshot = w.snapshot();
+                let terrain = w.spawn_empty();
+                let node = w.node_id(terrain).unwrap();
+                w.apply(&crate::Command::AddComponent { node, component: "terrain".into(), value: None }).unwrap();
+                assert!(w.terrain_for_object(terrain).is_some());
+                let old = w.spawn_empty();
+                assert!(w.destroy_object(old));
+                assert_eq!(w.destroyed_this_frame(), [old]);
+                // A live terrain causes restore to swap the entire scene, even mid-frame.
+                w.restore(&snapshot).unwrap();
+                assert!(w.destroyed_this_frame().is_empty());
+
+                let [parent, owner, last] = std::array::from_fn(|_| w.spawn_empty());
+                w.scene.set_parent(owner, Some(parent)).unwrap();
+                trail::attach(w, owner, TrailSpec::default());
+                trail::update(w, 1.0 / 60.0);
+                w.scene[owner].transform.position = glam::Vec3::X;
+                trail::update(w, 1.0 / 60.0);
+                let ribbon = w.scene.iter().map(|(id, _)| id).find(|id| ![parent, owner, last].contains(id)).unwrap();
+
+                assert!(w.destroy_objects(&[parent, last]));
+                assert_eq!(w.destroyed_this_frame(), [parent, owner, ribbon, last]);
+                assert!(w.scene.is_empty());
+                assert_eq!(w.spawn_empty().index(), last.index());
+            }
+        }
+
+        let mut w = World::new();
+        run_frame(&mut Rewind, &mut w, 0.0);
+        assert_eq!(w.destroyed_this_frame().len(), 4);
     }
 
     #[test]

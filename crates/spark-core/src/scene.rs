@@ -620,7 +620,6 @@ pub struct Scene {
     /// Reused by nested subtree removals and retained for the duration of a game frame.
     /// Full handles (including generation); derived state, never serialized.
     retired: Vec<ObjectId>,
-    recording_retirements: bool,
     free: Vec<u32>,
     count: usize,
     pub camera: Camera,
@@ -670,7 +669,6 @@ impl Scene {
             runtime_revision: 0,
             interp_candidates: Vec::new(),
             retired: Vec::new(),
-            recording_retirements: false,
             free: Vec::new(),
             count: 0,
             camera: Camera::default(),
@@ -989,48 +987,38 @@ impl Scene {
     /// Remove a subtree of a standalone scene. In a game always use [`crate::World::destroy_object`]
     /// so subsystem state and resources belonging to these handles are retired too.
     pub fn destroy_collect(&mut self, id: ObjectId) -> Vec<ObjectId> {
-        let batch = self.destroy_subtrees(&[id], |_, _| (), |_, _, ()| ());
-        let ids = self.retired[batch.clone()].to_vec();
-        self.finish_retirements(batch.start);
-        ids
-    }
-
-    pub(crate) fn begin_retirements(&mut self) {
-        self.retired.clear();
-        self.recording_retirements = true;
-    }
-
-    pub(crate) fn end_retirements(&mut self) {
-        self.recording_retirements = false;
+        let mut roots = std::slice::from_ref(&id);
+        let batch = self.destroy_subtrees(&mut roots, |_, _| (), |_, _, ()| (), |_, _| false);
+        self.retired.split_off(batch.start)
     }
 
     pub(crate) fn retired(&self) -> &[ObjectId] {
         &self.retired
     }
 
-    /// Standalone edits (e.g. undo) have no next frame to clear this buffer. Only drop the
-    /// caller's suffix: an outer removal may still need the handles before this batch.
-    pub(crate) fn finish_retirements(&mut self, start: usize) {
-        if !self.recording_retirements {
-            self.retired.truncate(start);
-        }
+    pub(crate) fn truncate_retirements(&mut self, start: usize) {
+        self.retired.truncate(start);
     }
 
     /// The visitor gets the object exactly once and passes its result to that object's children.
-    /// Iterate in the old single-root order to keep slot reuse and event order deterministic.
+    /// Consume roots in order through the next subtree that requires an immediate cleanup;
+    /// its separate runtime helpers must retire before the subsequent roots reuse their slots.
     pub(crate) fn destroy_subtrees<T: Copy>(
         &mut self,
-        roots: &[ObjectId],
+        roots: &mut &[ObjectId],
         seed: impl Fn(&Scene, Option<ObjectId>) -> T,
         mut visit: impl FnMut(ObjectId, &Object, T) -> T,
+        needs_cleanup: impl Fn(ObjectId, &Object) -> bool,
     ) -> std::ops::Range<usize> {
         let start = self.retired.len();
         let mut stack = Vec::new();
         let mut parents = Vec::new();
         let mut scripts = 0;
         let mut cameras = false;
-        for &root in roots {
+        while let Some((&root, tail)) = roots.split_first() {
+            *roots = tail;
             let Some(parent) = self.get(root).map(Object::parent) else { continue };
+            let mut flush = false;
             if let Some(p) = parent {
                 parents.push(p);
             }
@@ -1044,11 +1032,17 @@ impl Scene {
                 slot.probe_edits = None;
                 scripts += u64::from(object.script.is_some());
                 cameras |= object.camera.is_some();
+                if !flush && !roots.is_empty() {
+                    flush = needs_cleanup(id, &object);
+                }
                 let state = visit(id, &object, parent_state);
                 stack.extend(object.children.into_iter().map(|child| (child, state)));
                 self.free.push(id.index());
                 self.count -= 1;
                 self.retired.push(id);
+            }
+            if flush {
+                break;
             }
         }
         let end = self.retired.len();

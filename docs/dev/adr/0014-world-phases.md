@@ -12,7 +12,9 @@ their historical file offsets, cleanup scans and field visibility:
   replacement use the same path. A repeated root, an overlapping subtree or an old generation is skipped. A
   standalone `Scene` has no runtime owners; its arena operations are not a substitute for destroying game objects.
 - Each removal appends full handles to the same frame buffer. The operation processes just its own range before
-  returning to the caller, including on paused frames. Nested helper removal appends a different range. Readers
+  returning to the caller, including on paused frames. Nested helper removal appends a different range. A batch
+  ends at a subtree owning a separate ribbon or terrain helper so it retires before the next root, preserving
+  the free-list order of sequential destruction. Frame recording survives a mid-frame scene swap. Readers
   inspect `World::destroyed_this_frame()` without taking another reader's events. The opening cleanup clears the
   previous frame's range. A reset or successful restore discards old handles; out-of-frame edits use scratch space
   but do not accumulate a log. This is derived state, not part of saves, hashes or the wire format.
