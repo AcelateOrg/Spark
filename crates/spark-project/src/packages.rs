@@ -554,10 +554,6 @@ pub fn read_lock(game: &Path) -> Result<Vec<Locked>, String> {
 
 /// Writes `spark.lock` (sorted by name).
 pub fn write_lock(game: &Path, locked: &[Locked]) -> Result<(), String> {
-    #[cfg(test)]
-    if tests::FAIL_LOCK_WRITE.get() {
-        return Err("test: failed to write spark.lock".into());
-    }
     let mut sorted = locked.to_vec();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     let mut text = String::from("# Written by `spark add` / `spark install`. Commit it with the game.\nformat = 1\n");
@@ -571,6 +567,13 @@ pub fn write_lock(game: &Path, locked: &[Locked]) -> Result<(), String> {
     }
     let path = game.join(LOCK);
     replace_synced(&path, text.as_bytes())
+}
+
+// A crash before publishing spark.lock must not strand its partially written temporary in the game.
+// The active journal owns both the temporary and the completed file until the final atomic move.
+fn commit_lock(game: &Path, stage: &Path, locked: &[Locked]) -> Result<(), String> {
+    write_lock(stage, locked)?;
+    durable_rename(&stage.join(LOCK), &game.join(LOCK))
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -597,6 +600,11 @@ fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
 fn replace_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension(format!("{}.{}.spark-tmp", std::process::id(), unique()));
     write_synced(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    #[cfg(test)]
+    if path.ends_with(LOCK) && tests::FAIL_LOCK_WRITE.get() {
+        // Leave the actual temporary behind, as if interrupted between sync and rename.
+        return Err("test: interrupted spark.lock write".into());
+    }
     durable_rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
@@ -962,7 +970,7 @@ fn edit_package(
         lock.push(entry.clone());
     }
     let changes = [(package.as_path(), adding), (Path::new(crate::manifest::FILE), true)];
-    commit_changes(game, &stage, changes, || write_lock(game, &lock))?;
+    commit_changes(game, &stage, changes, |active| commit_lock(game, active, &lock))?;
     Ok(locked)
 }
 
@@ -1059,8 +1067,8 @@ fn install_with_lock(game: &Path, strict: bool) -> Result<Vec<Locked>, String> {
             paths.push((Path::new(DIR).join(name), false));
         }
     }
-    commit_changes(game, &stage, paths.iter().map(|(path, replace)| (path.as_path(), *replace)), || {
-        if strict { Ok(()) } else { write_lock(game, &locked) }
+    commit_changes(game, &stage, paths.iter().map(|(path, replace)| (path.as_path(), *replace)), |active| {
+        if strict { Ok(()) } else { commit_lock(game, active, &locked) }
     })?;
     Ok(locked)
 }
@@ -1114,6 +1122,31 @@ fn finish_preparation<T>(stage: &Path, result: Result<T, String>) -> Result<T, S
     result
 }
 
+// A journal truncated at a table boundary can still parse as valid TOML. Check the actual backups
+// before moving anything, including for v1 journals written before change_count was added.
+fn verify_backups(stage: &Path, listed: &BTreeSet<&Path>) -> Result<(), String> {
+    let backup = stage.join("backup");
+    for relative in [Path::new(""), Path::new(DIR)] {
+        let dir = backup.join(relative);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = relative.join(entry.file_name());
+            if path == Path::new(DIR) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            if !listed.contains(path.as_path()) {
+                return Err(format!("{}: backup not listed in transaction journal", entry.path().display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Roll back a journaled transaction. The journal and backups are kept until every restore succeeds.
 fn recover_transaction(game: &Path, stage: &Path) -> Result<(), String> {
     let journal = stage.join("transaction.toml");
@@ -1122,19 +1155,31 @@ fn recover_transaction(game: &Path, stage: &Path) -> Result<(), String> {
     if plan.get("format").and_then(toml::Value::as_integer) != Some(1) {
         return Err(format!("{}: unsupported transaction journal", journal.display()));
     }
-    if stage.join("committed").is_file() {
-        return retire_stage(game, stage);
+    let marker = stage.join("committed");
+    let committed = present(&marker)?;
+    if committed && !marker.is_file() {
+        return Err(format!("{}: invalid transaction commit marker", marker.display()));
     }
     let lock_existed =
         plan.get("lock_existed").and_then(toml::Value::as_bool).ok_or_else(|| format!("{}: missing lock flag", journal.display()))?;
     let original_lock = stage.join("original-lock");
-    if lock_existed && !original_lock.is_file() {
-        return Err(format!("{}: original lock backup is missing", journal.display()));
+    if !lock_existed && present(&original_lock)? {
+        return Err(format!("{}: original lock backup not listed in transaction journal", original_lock.display()));
     }
+    let original = if lock_existed && !committed {
+        Some(std::fs::read(&original_lock).map_err(|e| format!("{}: cannot read original lock backup: {e}", original_lock.display()))?)
+    } else {
+        None
+    };
     let entries = match plan.get("change") {
         None => &[][..],
         Some(entries) => entries.as_array().map(Vec::as_slice).ok_or_else(|| format!("{}: invalid changes", journal.display()))?,
     };
+    if let Some(count) = plan.get("change_count")
+        && count.as_integer().and_then(|n| usize::try_from(n).ok()) != Some(entries.len())
+    {
+        return Err(format!("{}: incomplete transaction journal", journal.display()));
+    }
     let mut restore = Vec::new();
     let mut seen = BTreeSet::new();
     for entry in entries {
@@ -1152,6 +1197,9 @@ fn recover_transaction(game: &Path, stage: &Path) -> Result<(), String> {
             .get("replace")
             .and_then(toml::Value::as_bool)
             .ok_or_else(|| format!("{}: missing replacement flag", journal.display()))?;
+        if committed {
+            continue;
+        }
         let target = game.join(path);
         let saved = stage.join("backup").join(path);
         let incoming = stage.join("incoming").join(path);
@@ -1170,6 +1218,10 @@ fn recover_transaction(game: &Path, stage: &Path) -> Result<(), String> {
         };
         restore.push((target, saved, incoming, move_incoming, backup_exists));
     }
+    verify_backups(stage, &seen)?;
+    if committed {
+        return retire_stage(game, stage);
+    }
     for (target, saved, incoming, move_incoming, backup_exists) in restore.into_iter().rev() {
         if move_incoming {
             if let Some(parent) = incoming.parent() {
@@ -1182,8 +1234,7 @@ fn recover_transaction(game: &Path, stage: &Path) -> Result<(), String> {
         }
     }
     let lock = game.join(LOCK);
-    if lock_existed {
-        let original = std::fs::read(&original_lock).map_err(|e| format!("{}: {e}", original_lock.display()))?;
+    if let Some(original) = original {
         if !std::fs::read(&lock).is_ok_and(|current| current == original) {
             let temporary = stage.join("restore-lock.tmp");
             if present(&temporary)? {
@@ -1203,7 +1254,7 @@ fn commit_changes<'a>(
     game: &Path,
     stage: &Path,
     paths: impl IntoIterator<Item = (&'a Path, bool)>,
-    write_metadata: impl FnOnce() -> Result<(), String>,
+    write_metadata: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let paths: Vec<_> = paths.into_iter().collect();
     let prepared = (|| {
@@ -1212,7 +1263,7 @@ fn commit_changes<'a>(
         if lock_existed {
             copy_synced(&lock, &stage.join("original-lock")).map_err(|e| format!("{}: {e}", lock.display()))?;
         }
-        let mut journal = format!("format = 1\nlock_existed = {lock_existed}\n");
+        let mut journal = format!("format = 1\nchange_count = {}\nlock_existed = {lock_existed}\n", paths.len());
         let mut plan = Vec::with_capacity(paths.len());
         for (path, replace) in paths {
             let name = path.to_str().ok_or_else(|| format!("{}: transaction path is not UTF-8", path.display()))?.replace('\\', "/");
@@ -1251,7 +1302,7 @@ fn commit_changes<'a>(
                 durable_rename(&incoming.join(path), &target)?;
             }
         }
-        write_metadata()?;
+        write_metadata(&stage)?;
         let temporary = stage.join("committed.tmp");
         write_synced(&temporary, b"committed\n").map_err(|e| format!("{}: {e}", temporary.display()))?;
         durable_rename(&temporary, &stage.join("committed"))
@@ -1388,6 +1439,42 @@ replace = true
     }
 
     #[test]
+    fn incomplete_journal_preserves_unlisted_backups_before_any_rollback() {
+        let root = temp("incomplete-journal");
+        game(&root);
+        let stage = create_stage(&root).unwrap();
+        for name in ["alpha", "kit"] {
+            package(&stage.join("backup/packages").join(name), name, "1.0.0", "old");
+            package(&root.join(DIR).join(name), name, "2.0.0", "new");
+        }
+        std::fs::create_dir(stage.join("incoming/packages")).unwrap();
+        std::fs::write(stage.join("original-lock"), "old lock").unwrap();
+        std::fs::write(root.join(LOCK), "new lock").unwrap();
+        let stage = publish_stage(&root, &stage).unwrap();
+        let journal = stage.join("transaction.toml");
+        let alpha = "[[change]]\npath = 'packages/alpha'\noriginal = true\nreplace = true\n";
+        let kit = "[[change]]\npath = 'packages/kit'\noriginal = true\nreplace = true\n";
+        let header = "format = 1\nlock_existed = true\n";
+        for (count, reason) in [("change_count = 2\n", "incomplete transaction"), ("", "backup not listed")] {
+            std::fs::write(&journal, format!("{header}{count}{alpha}")).unwrap();
+            assert!(recover(&root).unwrap_err().contains(reason));
+            assert_eq!(std::fs::read(stage.join("backup/packages/kit/init.luau")).unwrap(), b"old");
+            assert_eq!(std::fs::read(root.join("packages/kit/init.luau")).unwrap(), b"new");
+            assert_eq!(std::fs::read(root.join("packages/alpha/init.luau")).unwrap(), b"new");
+            assert_eq!(std::fs::read(root.join(LOCK)).unwrap(), b"new lock");
+        }
+        // An intact older journal can resume even if rollback already moved one replacement back.
+        std::fs::write(&journal, format!("{header}{alpha}{kit}")).unwrap();
+        std::fs::rename(root.join("packages/kit"), stage.join("incoming/packages/kit")).unwrap();
+        assert!(recover(&root).unwrap());
+        assert_eq!(std::fs::read(root.join("packages/kit/init.luau")).unwrap(), b"old");
+        assert_eq!(std::fs::read(root.join("packages/alpha/init.luau")).unwrap(), b"old");
+        assert_eq!(std::fs::read(root.join(LOCK)).unwrap(), b"old lock");
+        assert!(!recover(&root).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn killed_package_process_releases_lock_and_recovers() {
         const CHILD: &str = "SPARK_PACKAGE_RECOVERY_CHILD";
         if let Some(directory) = std::env::var_os(CHILD) {
@@ -1397,8 +1484,8 @@ replace = true
             let dep = Dependency { name: "kit".into(), source: Source::Path("kit-source".into()), version: None };
             let installed = install_into(&root, &stage.join("incoming/packages"), &dep, None).unwrap();
             // Pause the real commit after the new lock is published, before the committed marker.
-            commit_changes(&root, &stage, [(Path::new("packages/kit"), true)], || {
-                write_lock(&root, &[installed])?;
+            commit_changes(&root, &stage, [(Path::new("packages/kit"), true)], |active| {
+                commit_lock(&root, active, &[installed])?;
                 std::fs::write(root.join("ready"), "").map_err(|e| e.to_string())?;
                 loop {
                     std::thread::park();
@@ -1529,10 +1616,17 @@ replace = true
         let lock = std::fs::read(g.join(LOCK)).unwrap();
         std::fs::create_dir(g.join("packages/unused")).unwrap();
         std::fs::write(g.join("packages/unused/data"), "preserve").unwrap();
+        let unrelated = g.join("spark.0.0.spark-tmp");
+        std::fs::write(&unrelated, "keep").unwrap();
         FAIL_LOCK_WRITE.set(true);
         std::fs::write(p.join("init.luau"), "return 99").unwrap();
 
         let assert_previous = || {
+            assert_eq!(std::fs::read(&unrelated).unwrap(), b"keep");
+            assert!(!std::fs::read_dir(&g).unwrap().any(|entry| {
+                let path = entry.unwrap().path();
+                path != unrelated && path.extension().is_some_and(|ext| ext == "spark-tmp")
+            }));
             assert_eq!(std::fs::read(g.join(crate::manifest::FILE)).unwrap(), manifest);
             assert_eq!(std::fs::read(g.join(LOCK)).unwrap(), lock);
             assert_eq!(std::fs::read_to_string(g.join("packages/ui-kit/init.luau")).unwrap(), "return 1");

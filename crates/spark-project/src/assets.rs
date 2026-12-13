@@ -467,7 +467,7 @@ impl TiledSource {
     }
 }
 
-/// Only direct game asset calls have a known root. Module paths and unknown literals keep their previous relative lookup.
+/// Known loads use the game root. Module paths and unknown literals keep their previous relative lookup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LiteralContext {
     GamePath,
@@ -514,23 +514,118 @@ struct ScriptSite {
     game_path: bool,
 }
 
+/// Definite loads in inline API options, not every user table with a key named "texture".
+/// Walk only code between strings; comments are already blank. Each frame keeps the start of
+/// its current argument/field so a nested call, table or subscript cannot borrow its parent's role.
+fn luau_table_paths(text: &str, strings: Vec<std::ops::Range<usize>>) -> BTreeSet<usize> {
+    #[derive(Clone, Copy)]
+    enum Scope {
+        Call(usize, usize),
+        Texture,
+        Maps,
+        Terrain,
+        Layers,
+        Layer,
+        Sprites,
+        Other,
+    }
+    use Scope::*;
+
+    fn word(s: &str) -> (&str, &str) {
+        let s = s.trim_end();
+        let rest = s.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        (rest.trim_end(), &s[rest.len()..])
+    }
+    fn options(prefix: &str, arg: usize) -> Scope {
+        let (rest, name) = word(prefix);
+        let (before, owner) = match rest.strip_suffix('.') {
+            Some(receiver) => word(receiver),
+            None => (rest, ""),
+        };
+        if before.ends_with(['.', ':']) || (owner.is_empty() && rest.ends_with('.')) {
+            return Other;
+        }
+        match (owner, name, arg) {
+            ("decals", "add", 0) | ("Tilemap", "new", 0) | ("line", "create", 1) | ("trail", "attach", 1) => Texture,
+            ("", "spawn", 1 | 2) | ("", "group", 0) => Maps,
+            ("draw", "sprites", 0) => Sprites,
+            ("terrain", "create", 0) => Terrain,
+            _ => Other,
+        }
+    }
+    fn key(prefix: &str) -> &str {
+        let Some(key) = prefix.trim().strip_suffix('=') else { return "" };
+        let key = key.trim_end();
+        let Some(inner) = key.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else { return key };
+        let inner = inner.trim();
+        ['\'', '"'].into_iter().find_map(|q| inner.strip_prefix(q)?.strip_suffix(q)).unwrap_or("")
+    }
+
+    let mut paths = BTreeSet::new();
+    let mut stack: Vec<(Scope, usize)> = Vec::new();
+    let mut cursor = 0;
+    for span in strings {
+        for (i, &byte) in text.as_bytes()[cursor..span.start].iter().enumerate() {
+            let at = cursor + i;
+            match byte {
+                b'(' => stack.push((Call(at, 0), at + 1)),
+                b'[' => stack.push((Other, at + 1)),
+                b'{' => {
+                    let scope = match stack.last().copied() {
+                        Some((Call(open, arg), start)) if text[start..at].trim().is_empty() => options(&text[..open], arg),
+                        Some((Terrain, start)) if key(&text[start..at]) == "layers" => Layers,
+                        Some((Layers, start)) if text[start..at].trim().is_empty() => Layer,
+                        Some((Sprites, start)) if text[start..at].trim().is_empty() => Texture,
+                        _ => options(&text[..at], 0), // Luau also accepts decals.add { ... }.
+                    };
+                    stack.push((scope, at + 1));
+                }
+                b')' | b']' | b'}' => {
+                    stack.pop();
+                }
+                b',' | b';' => {
+                    if let Some((scope, start)) = stack.last_mut() {
+                        *start = at + 1;
+                        if let Call(_, arg) = scope {
+                            *arg += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(&(scope, start)) = stack.last()
+            && matches!(
+                (scope, key(&text[start..span.start])),
+                (Texture | Layer, "texture")
+                    | (Maps | Layer, "normal_map")
+                    | (Maps, "orm_map" | "emissive_map")
+                    | (Terrain, "height" | "splat")
+            )
+        {
+            paths.insert(span.start);
+        }
+        cursor = span.end;
+    }
+    paths
+}
+
 /// String literals with the location of their first byte. The original source itself is never rewritten
 /// for scanning: even a multi-line comment with non-ASCII text keeps all following rename offsets stable.
-fn literals(text: &str, luau: bool) -> Vec<(u32, String, LiteralContext, Option<ScriptSite>)> {
+fn luau_literals(text: &str) -> Vec<(u32, String, LiteralContext, Option<ScriptSite>)> {
     use crate::luau::{Kind, fragments};
-    if !luau {
-        return scene_literals(text);
-    }
     let mut found = Vec::new();
     let mut masked = None;
+    let mut strings = Vec::new();
     for token in fragments(text) {
         match token.kind {
             Kind::Comment => {
                 let bytes = masked.get_or_insert_with(|| text.as_bytes().to_vec());
                 bytes[token.range].fill(b' ');
             }
-            Kind::LongString => {}
+            Kind::LongString => strings.push(token.range),
             Kind::Quoted(value) => {
+                strings.push(token.range.clone());
                 if text.as_bytes()[token.range.start] == b'`' && value.contains('{') {
                     // Interpolated strings need execution to know the actual path.
                     continue;
@@ -541,6 +636,7 @@ fn literals(text: &str, luau: bool) -> Vec<(u32, String, LiteralContext, Option<
     }
     let text = masked.as_deref().and_then(|b| std::str::from_utf8(b).ok()).unwrap_or(text);
     let mut out = Vec::new();
+    let table_paths = luau_table_paths(text, strings);
     let mut found = found.into_iter().peekable();
     while let Some((line, offset, range, mut value)) = found.next() {
         let left = &text[..range.start];
@@ -556,22 +652,69 @@ fn literals(text: &str, luau: bool) -> Vec<(u32, String, LiteralContext, Option<
             // Computed concatenations are not partial path errors.
             continue;
         }
-        let context = literal_context(left, true);
+        let context = if table_paths.contains(&range.start) && text[end..].trim_start().starts_with([',', ';', '}']) {
+            LiteralContext::GamePath
+        } else {
+            literal_context(left, true)
+        };
         let site = ScriptSite { offset, game_path: context == LiteralContext::GamePath };
         out.push((line, value, context, Some(site)));
     }
     out
 }
 
-fn scene_literals(text: &str) -> Vec<(u32, String, LiteralContext, Option<ScriptSite>)> {
+/// Match the actual TOML value, not every property called 'heightmap' (e.g. arbitrary script data).
+/// A span also distinguishes identical strings on one line and lets rename keep the game-relative spelling.
+fn terrain_paths(text: &str) -> BTreeMap<usize, (usize, String)> {
+    use toml_edit::{Document, Item};
+
+    let mut paths = BTreeMap::new();
+    let Ok(doc) = Document::parse(text) else { return paths };
+    let Some(nodes) = doc.get("node") else { return paths };
+    let mut note = |item: Option<&Item>| {
+        if let Some(item) = item
+            && let (Some(span), Some(path)) = (item.span(), item.as_str())
+        {
+            paths.insert(span.start, (span.end, path.to_owned()));
+        }
+    };
+    // Indexing handles [[node]] and an inline array of tables alike.
+    for node in (0usize..).map_while(|i| nodes.get(i)) {
+        note(node.get("terrain").and_then(|v| v.get("heightmap")));
+        if let Some(overrides) = node.get("overrides").and_then(Item::as_table_like) {
+            for (key, value) in overrides.iter() {
+                match key.rsplit_once('/') {
+                    Some((_, "terrain.heightmap")) => note(Some(value)),
+                    Some((_, "terrain")) => note(value.get("heightmap")),
+                    _ => {}
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn toml_literals(text: &str, scene: bool) -> Vec<(u32, String, LiteralContext, Option<ScriptSite>)> {
+    let mut terrain = if scene && (text.contains("heightmap") || text.contains('\\')) { terrain_paths(text) } else { BTreeMap::new() };
     let mut out = Vec::new();
-    for (n, line) in text.lines().enumerate() {
+    let mut offset = 0;
+    let mut skip_until = 0usize;
+    for (n, line) in text.split_inclusive('\n').enumerate() {
+        let start = offset;
+        offset += line.len();
         let bytes = line.as_bytes();
-        let mut i = 0;
+        let mut i = skip_until.saturating_sub(start);
         while i < bytes.len() && bytes[i] != b'#' {
             let quote = bytes[i];
             if !matches!(quote, b'"' | b'\'') {
                 i += 1;
+                continue;
+            }
+            if let Some((end, path)) = terrain.remove(&(start + i)) {
+                let site = ScriptSite { offset: i, game_path: true };
+                out.push((n as u32 + 1, path, LiteralContext::GamePath, Some(site)));
+                skip_until = end;
+                i = end - start;
                 continue;
             }
             let mut j = i + 1;
@@ -711,7 +854,9 @@ fn read_references(
             return;
         }
         let luau = rel.ends_with(".luau") || rel.ends_with(".lua");
-        for (line, s, context, site) in literals(text, luau) {
+        let scene = rel.ends_with(".scene") || rel.ends_with(".prefab");
+        let strings = if luau { luau_literals(text) } else { toml_literals(text, scene) };
+        for (line, s, context, site) in strings {
             if context == LiteralContext::Prose {
                 continue;
             }
@@ -736,8 +881,7 @@ fn read_references(
             {
                 deps.record(rel, line, &target);
             }
-            let required = context == LiteralContext::GamePath
-                || context == LiteralContext::Path && (rel.ends_with(".scene") || rel.ends_with(".prefab"));
+            let required = context == LiteralContext::GamePath || context == LiteralContext::Path && scene;
             if required
                 && !luau
                 && (s.ends_with(".luau") || s.ends_with(".lua"))
@@ -772,7 +916,7 @@ fn read_references(
             if s.len() > 260 || s.contains("://") || kind_of(&s).is_none() {
                 continue;
             }
-            // Like Assets::resolve, direct Luau asset calls never fall back to the module's directory.
+            // Like Assets::resolve, known game paths never fall back to the source file's directory.
             let mut candidates = Vec::new();
             if context == LiteralContext::GamePath {
                 candidates.extend(spark_core::vfs::game_relative(&s).ok());
@@ -1645,6 +1789,105 @@ mod tests {
         // Comments, URLs and strings with spaces are not references.
         assert!(!refs.iter().any(|r| r.text.contains("gone") || r.text.contains("http") || r.text.contains("not a path")), "{refs:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_requires_terrain_heightmaps_but_not_lookalike_script_properties() {
+        let scene = "[scene]\r\nformat_version = 2\r\n[[node]]\r\nid = 'hill'\r\n\
+                     [node.terrain]\r\nheightmap = './assets/ridge.png'\r\n\
+                     [node.script]\r\npath = 'main.luau'\r\n[node.script.props]\r\nheightmap = 'assets/optional.png'\r\n\
+                     [[node]]\r\nid = 'land'\r\nprefab = 'parts/land.prefab'\r\n\
+                     [node.overrides]\r\n'slope/terrain.heightmap' = 'assets/override.png'\r\n";
+        let dir = game(&[
+            ("main.luau", b"-- main\n"),
+            ("assets/ridge.png", b"ridge"),
+            ("scenes/assets/ridge.png", b"decoy"),
+            ("assets/prefab.png", b"prefab"),
+            ("assets/override.png", b"override"),
+            ("assets/optional.png", b"props"),
+            ("scenes/level.scene", scene.as_bytes()),
+            ("parts/land.prefab", b"[prefab]\nformat_version = 2\n[[node]]\nid = 'slope'\nterrain = { heightmap = 'assets/prefab.png' }\n"),
+        ]);
+        let mut files = vec![PathBuf::from("main.luau"), "scenes/level.scene".into(), "parts/land.prefab".into()];
+        let (mut report, deps) = validate::validate_for_export(&dir).unwrap();
+        assert!(report.ok(), "{report:?}");
+        deps.check(&files, &mut report);
+        assert_eq!(
+            report.errors().map(|f| (f.code, f.file.as_str(), f.line, f.target.as_deref())).collect::<Vec<_>>(),
+            [
+                (validate::CODE_NOT_SHIPPED, "parts/land.prefab", Some(5), Some("assets/prefab.png")),
+                (validate::CODE_NOT_SHIPPED, "scenes/level.scene", Some(6), Some("assets/ridge.png")),
+                (validate::CODE_NOT_SHIPPED, "scenes/level.scene", Some(15), Some("assets/override.png")),
+            ]
+        );
+        rename(&dir, "assets/ridge.png", "art/mountain.png", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("scenes/level.scene")).unwrap(),
+            scene.replace("./assets/ridge.png", "./art/mountain.png")
+        );
+        files.extend(["art/mountain.png", "assets/prefab.png", "assets/override.png"].map(PathBuf::from));
+        let (mut report, deps) = validate::validate_for_export(&dir).unwrap();
+        deps.check(&files, &mut report);
+        assert!(report.ok(), "{report:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_requires_inline_texture_loads_but_not_lookalike_tables() {
+        let script = r#"function start()
+    spawn(Mesh.cube(), "white")
+    decals.add({texture="assets/contact.png", position=vec3(0,.5,0), size=1})
+    decals . add { position = vec3(1,2,3), -- texture='assets/optional.png'
+        ["texture"] = './assets/' .. 'second.png' }
+    Tilemap.new({columns=1, data={0}, texture='assets/tiles.png'})
+    line.create({vec3(0,0,0), vec3(1,0,0)}, {texture='assets/line.png'})
+    draw.sprites({{x=0, y=0, texture='assets/sprite.png'}})
+    terrain.create({layers={{texture='assets/layer.png'}}, height='assets/hill.png'})
+    spawn(Mesh.cube(), "white", {normal_map='assets/normal.png'})
+    trail.attach(part, {texture='assets/line.png'})
+    local data = {texture='assets/optional.png', height='assets/optional.png'}
+    other.decals.add({texture='assets/optional.png'})
+    parent().group({normal_map='assets/optional.png'})
+    local example = [[decals.add({texture="assets/optional.png"})]]
+    decals.add({position=helper({texture='assets/optional.png'}), texture=dynamic .. 'suffix.png'})
+end"#;
+        let dir = game(&[
+            ("main.luau", script.as_bytes()),
+            ("assets/contact.png", b"a"),
+            ("assets/second.png", b"b"),
+            ("assets/tiles.png", b"c"),
+            ("assets/line.png", b"d"),
+            ("assets/sprite.png", b"e"),
+            ("assets/layer.png", b"f"),
+            ("assets/hill.png", b"g"),
+            ("assets/normal.png", b"h"),
+            ("assets/optional.png", b"unused"),
+            ("src/demo.luau", b"decals.add({texture='assets/optional.png'})"),
+        ]);
+        let mut files = vec![PathBuf::from("main.luau")];
+        let (mut report, deps) = validate::validate_for_export(&dir).unwrap();
+        assert!(report.ok(), "{report:?}");
+        deps.check(&files, &mut report);
+        let expected = [
+            (3, "assets/contact.png"),
+            (5, "assets/second.png"),
+            (6, "assets/tiles.png"),
+            (7, "assets/line.png"),
+            (8, "assets/sprite.png"),
+            (9, "assets/hill.png"),
+            (9, "assets/layer.png"),
+            (10, "assets/normal.png"),
+            (11, "assets/line.png"),
+        ];
+        assert_eq!(
+            report.errors().map(|f| (f.code, f.file.as_str(), f.line, f.target.as_deref())).collect::<Vec<_>>(),
+            expected.map(|(line, path)| (validate::CODE_NOT_SHIPPED, "main.luau", Some(line), Some(path)))
+        );
+        files.extend(expected.map(|(_, path)| PathBuf::from(path)));
+        let (mut report, deps) = validate::validate_for_export(&dir).unwrap();
+        deps.check(&files, &mut report);
+        assert!(report.ok(), "{report:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
