@@ -1552,6 +1552,8 @@ impl<G: Game> Runner<G> {
                     self.fail(event_loop, format!("{e}; recovery failed after 5 tries: {last}"));
                     return;
                 }
+                // The replacement adapter may have different compute limits, even while the game is paused.
+                renderer.configure_skinning(&mut self.world);
                 log::warn!("{e}: GPU device recreated");
             }
             Err(e) => {

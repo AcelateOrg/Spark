@@ -10,7 +10,7 @@ pub use spark_anim::animation::*;
 use crate::anim_graph::{Ik, Machine, Motion, State, Transition, solve_look_at, solve_two_bone};
 use crate::assets::MeshId;
 use crate::material::Material;
-use crate::mesh::MeshData;
+use crate::mesh::{MeshData, Vertex};
 use crate::mesh_source::MeshSource;
 use crate::model::{Clip, ModelData, ModelId, ModelNode, Primitive, Property};
 use crate::motion::{MotionDatabase, MotionMatchingSpec, MotionTarget};
@@ -925,50 +925,13 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
             ));
             continue;
         }
-        let mut vertices = base.vertices.clone();
-        for (i, v) in vertices.iter_mut().enumerate() {
-            for (target, weight) in prim.morph_targets.iter().zip(morph_weights.get(&p.node).into_iter().flatten()) {
-                if let Some(delta) = target.positions.get(i) {
-                    v.position = (Vec3::from_array(v.position) + Vec3::from_array(*delta) * *weight).to_array();
-                }
-                if let Some(delta) = target.normals.get(i) {
-                    v.normal = (Vec3::from_array(v.normal) + Vec3::from_array(*delta) * *weight).to_array();
-                }
-                if let Some(delta) = target.tangents.get(i) {
-                    let tangent = Vec4::from_array(v.tangent);
-                    v.tangent = (tangent.truncate() + Vec3::from_array(*delta) * *weight).extend(tangent.w).to_array();
-                }
-            }
-            let (Some(joints), Some(weights)) = (&joints, &prim.skin) else {
-                v.normal = Vec3::from_array(v.normal).normalize_or(Vec3::Y).to_array();
-                let tangent = Vec4::from_array(v.tangent);
-                v.tangent = tangent.truncate().normalize_or_zero().extend(tangent.w).to_array();
-                continue;
-            };
-            let (js, ws) = (weights.joints[i], weights.weights[i]);
-            let mut m = Mat4::ZERO;
-            for k in 0..4 {
-                if ws[k] > 0.0 {
-                    m += joints.get(js[k] as usize).copied().unwrap_or(Mat4::IDENTITY) * ws[k];
-                }
-            }
-            let pos = m * Vec4::new(v.position[0], v.position[1], v.position[2], 1.0);
-            let nrm = normal_transform(&m) * Vec3::from_array(v.normal);
-            v.position = pos.truncate().to_array();
-            v.normal = nrm.normalize_or(Vec3::Y).to_array();
-            let tangent = glam::Vec4::from_array(v.tangent);
-            let transformed = m.transform_vector3(tangent.truncate()).normalize_or_zero();
-            v.tangent = transformed.extend(tangent.w).to_array();
-        }
+        let weights = morph_weights.get(&p.node).map(Vec::as_slice).unwrap_or_default();
+        let vertices = cpu_vertices(base, prim, weights, joints.as_deref());
         jobs.push((p.object, p.mesh, vertices));
     }
     for (object, mesh, vertices) in jobs {
         world.animator.gpu_jobs.remove(&object);
-        world.assets.update_mesh_vertices(mesh, vertices);
-        let b = world.assets.mesh_bounds(mesh);
-        if let Some(o) = world.scene.get_mut(object) {
-            o.local_bounds = b;
-        }
+        publish_cpu_pose(world, object, mesh, vertices);
     }
     for (object, job, bounds) in gpu_jobs {
         if let Some(o) = world.scene.get_mut(object) {
@@ -981,6 +944,93 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
         inst.restore_nodes.clear();
         inst.morph_evaluated = morph_weights;
     }
+}
+
+fn cpu_vertices(base: &MeshData, prim: &Primitive, morph_weights: &[f32], joints: Option<&[Mat4]>) -> Vec<Vertex> {
+    let mut vertices = base.vertices.clone();
+    for (i, v) in vertices.iter_mut().enumerate() {
+        for (target, weight) in prim.morph_targets.iter().zip(morph_weights) {
+            if let Some(delta) = target.positions.get(i) {
+                v.position = (Vec3::from_array(v.position) + Vec3::from_array(*delta) * *weight).to_array();
+            }
+            if let Some(delta) = target.normals.get(i) {
+                v.normal = (Vec3::from_array(v.normal) + Vec3::from_array(*delta) * *weight).to_array();
+            }
+            if let Some(delta) = target.tangents.get(i) {
+                let tangent = Vec4::from_array(v.tangent);
+                v.tangent = (tangent.truncate() + Vec3::from_array(*delta) * *weight).extend(tangent.w).to_array();
+            }
+        }
+        let (Some(joints), Some(weights)) = (joints, &prim.skin) else {
+            v.normal = Vec3::from_array(v.normal).normalize_or(Vec3::Y).to_array();
+            let tangent = Vec4::from_array(v.tangent);
+            v.tangent = tangent.truncate().normalize_or_zero().extend(tangent.w).to_array();
+            continue;
+        };
+        let (js, ws) = (weights.joints[i], weights.weights[i]);
+        let mut m = Mat4::ZERO;
+        for k in 0..4 {
+            if ws[k] > 0.0 {
+                m += joints.get(js[k] as usize).copied().unwrap_or(Mat4::IDENTITY) * ws[k];
+            }
+        }
+        let pos = m * Vec4::new(v.position[0], v.position[1], v.position[2], 1.0);
+        let nrm = normal_transform(&m) * Vec3::from_array(v.normal);
+        v.position = pos.truncate().to_array();
+        v.normal = nrm.normalize_or(Vec3::Y).to_array();
+        let tangent = glam::Vec4::from_array(v.tangent);
+        let transformed = m.transform_vector3(tangent.truncate()).normalize_or_zero();
+        v.tangent = transformed.extend(tangent.w).to_array();
+    }
+    vertices
+}
+
+fn publish_cpu_pose(world: &mut World, object: ObjectId, mesh: MeshId, vertices: Vec<Vertex>) {
+    world.assets.update_mesh_vertices(mesh, vertices);
+    let b = world.assets.mesh_bounds(mesh);
+    if let Some(o) = world.scene.get_mut(object) {
+        o.local_bounds = b;
+    }
+}
+
+/// Installs the current renderer's compute limits. A replacement device can be less capable even
+/// when it can draw the scene. Held poses may never tick again: move only unsupported draws to
+/// their private CPU meshes now, using the final blended / IK palettes without advancing animation.
+pub fn configure_gpu_skinning(world: &mut World, enabled: bool, max_bytes: u64, max_workgroups: u32) {
+    let recheck = !enabled || max_bytes < world.gpu_skinning_max_bytes || max_workgroups < world.gpu_skinning_max_workgroups;
+    world.gpu_skinning = enabled;
+    world.gpu_skinning_max_bytes = max_bytes;
+    world.gpu_skinning_max_workgroups = max_workgroups;
+    if !recheck || world.animator.gpu_jobs.is_empty() {
+        return;
+    }
+
+    let mut jobs = std::mem::take(&mut world.animator.gpu_jobs);
+    jobs.retain(|&object, job| {
+        let Some(prim) = world.assets.model(job.model).and_then(|m| m.meshes.get(job.mesh_index)).and_then(|m| m.get(job.primitive)) else {
+            return false;
+        };
+        let (Some(base), Some(skin)) = (world.assets.mesh(prim.mesh), &prim.skin) else { return false };
+        let count = base.vertices.len();
+        if world.scene.get(object).is_none_or(|o| o.mesh != Some(job.mesh))
+            || !prim.morph_targets.is_empty()
+            || skin.joints.len() < count
+            || skin.weights.len() < count
+        {
+            return false;
+        }
+        if gpu_skin_eligible(world, prim, base, &job.joints) {
+            return true;
+        }
+        // Never overwrite a shared source or a replaced part with an obsolete palette.
+        if job.mesh == prim.mesh || world.assets.mesh(job.mesh).is_none_or(|m| m.vertices.len() != count) {
+            return false;
+        }
+        let vertices = cpu_vertices(base, prim, &[], Some(&job.joints));
+        publish_cpu_pose(world, object, job.mesh, vertices);
+        false
+    });
+    world.animator.gpu_jobs = jobs;
 }
 
 /// Decides whether a primitive can be skinned on the GPU this frame.
@@ -1580,6 +1630,62 @@ mod tests {
         assert_eq!(positions(body), positions(whole));
         let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
         assert!(!doll.bodies.contains(&foot));
+    }
+
+    #[test]
+    fn device_change_keeps_a_paused_blend_across_skinning_limits() {
+        let (mut world, model) = rig_world();
+        // One mesh, two primitives. The body needs two workgroups; the tag on the hand needs one.
+        let mut rig = world.assets.model(model).unwrap().clone();
+        let hand = rig.skins[0].joints.iter().position(|&n| rig.nodes[n].name == "hand.R").unwrap() as u16;
+        let mut tag = rig.meshes[0][0].clone();
+        tag.mesh = world.assets.add_mesh(MeshData::quad(0.1, 0.1));
+        tag.skin = Some(crate::model::SkinWeights { joints: vec![[hand; 4]; 4], weights: vec![[1.0, 0.0, 0.0, 0.0]; 4] });
+        rig.meshes[0].push(tag);
+        let model = world.assets.add_model(rig);
+        let pose = |world: &mut World| {
+            let root = spawn_model(world, model, None).unwrap();
+            play(world, root, "walk", AnimParams::default()).unwrap();
+            update(world, 0.125);
+            play(world, root, "reach", AnimParams { fade: 0.5, ..Default::default() }).unwrap();
+            update(world, 0.125);
+            set_speed(world, root, 0.0);
+            root
+        };
+        configure_gpu_skinning(&mut world, false, 0, 0);
+        let cpu = pose(&mut world);
+        let reference = world.animator.instances[&cpu].parts.clone();
+        configure_gpu_skinning(&mut world, true, u64::MAX, u32::MAX);
+        let root = pose(&mut world);
+        let parts = world.animator.instances[&root].parts.clone();
+        let tracks = |w: &World| w.animator.instances[&root].tracks.iter().map(|t| (t.time, t.weight)).collect::<Vec<_>>();
+        let paused = tracks(&world);
+        assert_eq!(paused, [(0.25, 0.75), (0.125, 0.25)]);
+        assert_eq!(world.animator.gpu_jobs.len(), 2);
+        for (part, expected) in parts.iter().zip(&reference) {
+            assert_ne!(world.assets.mesh(part.mesh).unwrap().vertices, world.assets.mesh(expected.mesh).unwrap().vertices);
+        }
+
+        // No update between device switches: check the very first frame, even when paused.
+        configure_gpu_skinning(&mut world, true, u64::MAX, 1);
+        assert_eq!(world.animator.gpu_jobs.len(), 1);
+        assert!(world.animator.gpu_jobs.contains_key(&parts[1].object));
+        configure_gpu_skinning(&mut world, false, 0, 0);
+        assert!(world.animator.gpu_jobs.is_empty());
+        configure_gpu_skinning(&mut world, true, u64::MAX, u32::MAX);
+        assert_eq!(tracks(&world), paused);
+        for (part, expected) in parts.iter().zip(&reference) {
+            assert_eq!(world.assets.mesh(part.mesh).unwrap().vertices, world.assets.mesh(expected.mesh).unwrap().vertices);
+            assert_eq!(world.scene[part.object].local_bounds, world.scene[expected.object].local_bounds);
+        }
+        set_speed(&mut world, root, 1.0);
+        update(&mut world, 0.0625);
+        assert_eq!(world.animator.gpu_jobs.len(), 2);
+        // A later device may support compute but not even one full palette.
+        let bytes = std::mem::size_of_val(world.animator.gpu_jobs[&parts[1].object].joints.as_slice()) as u64;
+        configure_gpu_skinning(&mut world, true, bytes - 1, u32::MAX);
+        assert!(world.animator.gpu_jobs.is_empty());
+        assert_ne!(world.assets.mesh(parts[1].mesh).unwrap().vertices, world.assets.mesh(reference[1].mesh).unwrap().vertices);
     }
 
     #[test]

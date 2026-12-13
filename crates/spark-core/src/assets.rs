@@ -1215,8 +1215,15 @@ impl Assets {
         self.generation += 1;
     }
 
-    /// Makes these assets different from any other world's for a renderer shared between worlds (tests, previews).
+    /// Kept for callers that already use this to switch worlds in renderer tests.
     pub fn clear_generation_for_tests(&mut self) {
+        self.isolate_renderer_cache();
+    }
+
+    /// Give an independent world its own renderer cache identity. Local handles may start at zero
+    /// in every document: both the generation and upload UIDs must differ when reusing one renderer.
+    /// Call once when creating a replacement world, not for individual material or texture edits.
+    pub fn isolate_renderer_cache(&mut self) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
         let base = NEXT.fetch_add(1 << 20, Ordering::Relaxed);

@@ -234,6 +234,8 @@ impl SceneDocument {
         let mut world = World::new();
         world.assets.root = root.to_path_buf();
         world.assets.confine = true;
+        // A scene view outlives the document, even across a reload of the same path.
+        world.assets.isolate_renderer_cache();
         world.randomize_node_ids();
         Self {
             path: path.to_path_buf(),
@@ -2105,6 +2107,14 @@ mod tests {
         assert_eq!(doc.world.assets.texture(id), Some(&engine::assets::ImageData::solid(engine::Color::RED)));
         let blue = engine::assets::ImageData::solid(engine::Color::BLUE);
         blue.save_png(&texture).unwrap();
+        // Another document may reuse the same local slot for different pixels. A shared
+        // renderer needs both a generation change and a cache miss on the former UID.
+        let other = SceneDocument::open(&game.0, &path).unwrap();
+        let other_id = other.world.scene[other.object(&a).unwrap()].material.texture.unwrap();
+        assert_eq!(other_id, id);
+        assert_eq!(other.world.assets.texture(other_id), Some(&blue));
+        assert_ne!(other.world.assets.generation(), doc.world.assets.generation());
+        assert_ne!(other.world.assets.texture_uid(other_id), doc.world.assets.texture_uid(id));
         assert!(doc.refresh_render_assets(&changed).is_empty());
         assert_eq!(doc.world.assets.texture(id), Some(&blue));
         assert_eq!(doc.object(&a), Some(handle));

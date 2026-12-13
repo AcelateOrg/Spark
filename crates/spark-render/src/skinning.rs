@@ -206,10 +206,15 @@ impl Renderer {
     }
 
     /// Selects GPU skinning for a world when this renderer supports it; otherwise CPU skinning remains active.
+    /// Call again after [`Self::recover`] to preserve held poses on a less capable replacement device.
     pub fn configure_skinning(&self, world: &mut World) {
-        world.gpu_skinning = self.supports_gpu_skinning();
-        world.gpu_skinning_max_bytes = self.device.limits().max_storage_buffer_binding_size;
-        world.gpu_skinning_max_workgroups = self.device.limits().max_compute_workgroups_per_dimension;
+        let limits = self.device.limits();
+        spark_core::animation::configure_gpu_skinning(
+            world,
+            self.supports_gpu_skinning(),
+            limits.max_storage_buffer_binding_size.min(limits.max_buffer_size),
+            limits.max_compute_workgroups_per_dimension,
+        );
     }
 
     /// Deforms every skinned instance of this frame.
