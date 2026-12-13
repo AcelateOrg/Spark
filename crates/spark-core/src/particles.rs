@@ -1,6 +1,9 @@
 //! Particle emitters: smoke, sparks, rain. An emitter is the `particles` component of an object: it is written in a
 //! scene file (or made by `obj:particles({ ... })`), saved with the scene, edited through the registry and the command
-//! layer, and simulated on the CPU; its particles are drawn as one mesh of camera-facing quads.
+//! layer, and simulated on the CPU by default. [`burst_gpu`] opts into a vertex-simulated
+//! ballistic burst. Both paths draw one mesh of camera-facing quads.
+
+mod ballistic;
 
 use std::collections::BTreeMap;
 
@@ -337,6 +340,8 @@ pub struct Emitter {
     pub spec: ParticleSpec,
     pub emitting: bool,
     alive: Vec<Particle>,
+    /// An opt-in batch leaves the birth records untouched while the shader advances them.
+    batch: Option<Box<ballistic::Batch>>,
     /// Part of a particle that is due.
     due: f32,
     age: f32,
@@ -413,6 +418,7 @@ impl Emitter {
 pub struct Particles {
     emitters: BTreeMap<ObjectId, Emitter>,
     shader: Option<ShaderId>,
+    burst_shader: Option<ShaderId>,
     /// Soft round sprite used by emitters without a texture; made on first use and shared by all of them.
     sprite: Option<TextureId>,
     /// Meshes of emitters that are gone or have grown, with their size in quads: used again.
@@ -476,7 +482,7 @@ pub fn attach(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
 fn start(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
     drop_runtime(world, owner);
     let rng = seed_rng(spec.seed);
-    let emitter = Emitter { spec, emitting: true, alive: Vec::new(), due: 0.0, age: 0.0, last: None, rng, drawn: None };
+    let emitter = Emitter { spec, emitting: true, alive: Vec::new(), batch: None, due: 0.0, age: 0.0, last: None, rng, drawn: None };
     world.particles.emitters.insert(owner, emitter);
 }
 
@@ -553,6 +559,9 @@ fn keep_spare(world: &mut World, mesh: MeshId) {
 /// `count` particles at once.
 pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
     let Some(e) = world.particles.attached_mut(&world.scene, owner) else { return false };
+    if count != 0 && e.count() < (e.spec.max as usize).min(MAX_PARTICLES) {
+        e.resume_cpu();
+    }
     let place = glam::Affine3A::from_mat4(world.scene.world_matrix(owner));
     // A burst can lose its owner before the first update. Do not reset world-space interpolation.
     if e.spec.local {
@@ -564,12 +573,40 @@ pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
     true
 }
 
+/// Emit once, using a static birth mesh when one ballistic cohort can be drawn without sorting.
+/// Returns None for a missing emitter; Some(false) is an ordinary CPU burst (or no births).
+/// Some(true) means a GPU batch is prepared, not that a headless run actually rendered it.
+pub fn burst_gpu(world: &mut World, owner: ObjectId, count: usize) -> Option<bool> {
+    let empty = world.particles.get(owner)?.alive.is_empty();
+    if !burst(world, owner, count) {
+        return None;
+    }
+    let e = world.particles.get(owner)?;
+    if !empty || e.alive.is_empty() || world.scene[owner].emitter != Some(e.spec) || !ballistic::Batch::supported(e) {
+        return Some(false);
+    }
+    let shader = match world.particles.burst_shader {
+        Some(shader) => shader,
+        None => match world.assets.add_shader("spark particle burst", ballistic::SHADER) {
+            Ok(shader) => shader,
+            Err(error) => {
+                log::warn!("particle burst shader unavailable, simulating on CPU: {error}");
+                return Some(false);
+            }
+        },
+    };
+    world.particles.burst_shader = Some(shader);
+    let e = world.particles.get_mut(owner)?;
+    e.batch = Some(Box::new(ballistic::Batch::new(e, shader)));
+    Some(true)
+}
+
 /// Forgets every emitter (the objects go with the scene).
 pub fn clear(world: &mut World) {
     world.particles = Particles::default();
 }
 
-/// Moves, adds and removes particles and rebuilds their meshes. Runs every frame after the camera has moved.
+/// Advances emitters after the camera has moved. Only CPU particles need new billboard vertices every frame.
 pub fn update(world: &mut World, dt: f32) {
     sync_attached(world);
     if world.particles.emitters.is_empty() {
@@ -588,14 +625,16 @@ pub fn update(world: &mut World, dt: f32) {
         if !attached || e.spec.duration.is_some_and(|d| e.age > d) {
             e.emitting = false;
         }
-        let (gravity, keep) = (e.spec.gravity, (-e.spec.drag * dt).exp());
-        for p in &mut e.alive {
-            p.age += dt;
-            p.vel = (p.vel + gravity * dt) * keep;
-            p.pos += p.vel * dt;
-            p.angle += p.spin * dt;
+        if !e.advance_batch(dt) {
+            let (gravity, keep) = (e.spec.gravity, (-e.spec.drag * dt).exp());
+            for p in &mut e.alive {
+                p.age += dt;
+                p.vel = (p.vel + gravity * dt) * keep;
+                p.pos += p.vel * dt;
+                p.angle += p.spin * dt;
+            }
+            e.alive.retain(|p| p.age < p.life);
         }
-        e.alive.retain(|p| p.age < p.life);
         let here: Vec3 = place.translation.into();
         if e.emitting && shown {
             let from = e.last.map_or(here, |pose| pose.translation.into());
@@ -632,35 +671,61 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     // The object may be gone with its scene; the mesh is still there.
     let mesh_id = e.drawn.map(|d| d.1);
     let object = e.drawn.map(|d| d.0).filter(|id| world.scene.contains(*id));
+    if let Some(id) = object {
+        if let Some(batch) = &e.batch
+            && batch.uploaded
+            && world.scene[id].mesh == mesh_id
+            && world.scene[id].material.shader == Some(batch.shader)
+        {
+            batch.present(&mut world.scene[id], shown);
+            return;
+        }
+        if quads == 0 && world.particles.burst_shader.is_some() && world.scene[id].material.shader == world.particles.burst_shader {
+            // An expired burst should not keep uploading a roomful of invisible vertices.
+            world.scene[id].visible = false;
+            world.scene[id].local_bounds = crate::mesh::Aabb::EMPTY;
+            return;
+        }
+    }
     let have = mesh_id.and_then(|m| world.assets.mesh(m)).map_or(0, |m| m.vertices.len() / 4);
     let room = if quads <= have { have } else { quads.next_power_of_two().max(32) };
     let mut vertices = Vec::with_capacity(room * 4);
-    for p in &e.alive {
-        let k = p.age / p.life;
-        let half = (e.spec.size[0] + (e.spec.size[1] - e.spec.size[0]) * k).max(0.0) * 0.5;
-        let c = e.spec.color[0].lerp(e.spec.color[1], k);
-        let rgb = c.to_linear();
-        let alpha = (c.a.clamp(0.0, 1.0) * 255.0).round() * 2.0;
-        let (sin, cos) = p.angle.sin_cos();
-        let (x, y) = ((cam_right * cos + cam_up * sin) * half, (cam_up * cos - cam_right * sin) * half);
-        let center = at(p);
-        let cell = ((k * (cols * rows) as f32) as u32).min(cols * rows - 1);
-        let size = Vec2::new(1.0 / cols as f32, 1.0 / rows as f32);
-        let uv = Vec2::new((cell % cols) as f32, (cell / cols) as f32) * size;
-        for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-            vertices.push(Vertex {
-                position: (center + x * dx + y * dy).to_array(),
-                normal: [rgb[0], rgb[1], rgb[2]],
-                uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
-                ..Default::default()
-            });
+    if let Some(batch) = &e.batch {
+        batch.vertices(&e.alive, &mut vertices);
+    } else {
+        for p in &e.alive {
+            let k = p.age / p.life;
+            let half = (e.spec.size[0] + (e.spec.size[1] - e.spec.size[0]) * k).max(0.0) * 0.5;
+            let c = e.spec.color[0].lerp(e.spec.color[1], k);
+            let rgb = c.to_linear();
+            let alpha = (c.a.clamp(0.0, 1.0) * 255.0).round() * 2.0;
+            let (sin, cos) = p.angle.sin_cos();
+            let (x, y) = ((cam_right * cos + cam_up * sin) * half, (cam_up * cos - cam_right * sin) * half);
+            let center = at(p);
+            let cell = ((k * (cols * rows) as f32) as u32).min(cols * rows - 1);
+            let size = Vec2::new(1.0 / cols as f32, 1.0 / rows as f32);
+            let uv = Vec2::new((cell % cols) as f32, (cell / cols) as f32) * size;
+            for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
+                vertices.push(Vertex {
+                    position: (center + x * dx + y * dy).to_array(),
+                    normal: [rgb[0], rgb[1], rgb[2]],
+                    uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
+                    ..Default::default()
+                });
+            }
         }
     }
     let spot = vertices.last().map_or([0.0; 3], |v| v.position);
     let grown = room != have;
     let spec = e.spec;
-    let shader = world.particles.shader.or_else(|| world.assets.add_shader("spark particles", SHADER).map_err(|m| log::error!("{m}")).ok());
-    world.particles.shader = shader;
+    let shader = if let Some(batch) = &e.batch {
+        Some(batch.shader)
+    } else {
+        let shader =
+            world.particles.shader.or_else(|| world.assets.add_shader("spark particles", SHADER).map_err(|m| log::error!("{m}")).ok());
+        world.particles.shader = shader;
+        shader
+    };
     if grown && let Some(m) = mesh_id {
         keep_spare(world, m);
     }
@@ -699,6 +764,7 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     };
     let stale = object.is_none()
         || grown
+        || world.scene[id].mesh != Some(mesh)
         || world.scene[id].material.texture != texture
         || world.scene[id].material.blend != spec.blend
         || world.scene[id].material.shader != shader;
@@ -713,6 +779,14 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         m.shader = shader;
         world.scene[id].material = m;
     }
+    if let Some(e) = world.particles.emitters.get_mut(&owner) {
+        e.drawn = Some((id, mesh));
+        if let Some(batch) = &mut e.batch {
+            batch.uploaded = true;
+            batch.present(&mut world.scene[id], shown);
+            return;
+        }
+    }
     let mut bounds = crate::mesh::Aabb::EMPTY;
     for v in world.assets.mesh(mesh).into_iter().flat_map(|m| &m.vertices[..quads * 4]) {
         bounds.min = bounds.min.min(v.position.into());
@@ -721,9 +795,6 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     let o = &mut world.scene[id];
     o.local_bounds = bounds;
     o.visible = shown && quads > 0;
-    if let Some(e) = world.particles.emitters.get_mut(&owner) {
-        e.drawn = Some((id, mesh));
-    }
 }
 
 #[cfg(test)]
@@ -741,6 +812,55 @@ mod tests {
     #[test]
     fn the_shader_compiles() {
         crate::shader::ShaderData::compile("particles", SHADER).unwrap();
+    }
+
+    #[test]
+    fn gpu_burst_keeps_one_mesh_and_hands_off_without_reseeding() {
+        let spec = ParticleSpec {
+            rate: 0.0,
+            life: [1.0; 2],
+            speed: [1.0, 6.0],
+            gravity: Vec3::NEG_Y * 9.0,
+            spin: [-2.0, 3.0],
+            spread: 2.7,
+            blend: BlendMode::Additive,
+            seed: 73,
+            max: 8192,
+            ..Default::default()
+        };
+        let (mut w, id) = world(spec);
+        let (mut cpu, reference) = world(spec);
+        assert_eq!(burst_gpu(&mut w, id, 4096), Some(true));
+        assert!(burst(&mut cpu, reference, 4096));
+        update(&mut w, 0.0);
+        let (drawn, mesh) = w.particles.get(id).unwrap().drawn.unwrap();
+        let version = w.assets.mesh_version(mesh);
+        for dt in [0.1, 0.0, 0.017, 0.21] {
+            update(&mut w, dt);
+            update(&mut cpu, dt);
+            assert_eq!(w.assets.mesh_version(mesh), version, "no vertex stream on the next frame");
+            let bounds = w.scene[drawn].local_bounds();
+            let (cpu_drawn, _) = cpu.particles.get(reference).unwrap().drawn.unwrap();
+            let actual = cpu.scene[cpu_drawn].local_bounds();
+            assert!(bounds.min.cmple(actual.min).all() && bounds.max.cmpge(actual.max).all());
+        }
+        // A second overlapping burst needs the CPU path, including the original RNG's next draws.
+        assert_eq!(burst_gpu(&mut w, id, 1), Some(false));
+        assert!(burst(&mut cpu, reference, 1));
+        let e = w.particles.get(id).unwrap();
+        assert_eq!(e.count(), 4097);
+        for (a, b) in e.alive.iter().zip(&cpu.particles.get(reference).unwrap().alive) {
+            assert!(a.pos.distance(b.pos) < 1e-5 && a.vel.distance(b.vel) < 1e-5 && (a.angle - b.angle).abs() < 1e-5);
+        }
+        update(&mut w, 1.1);
+        assert_eq!(w.particles.get(id).unwrap().count(), 0);
+        assert_eq!(burst_gpu(&mut w, id, 9000), Some(true));
+        assert_eq!(w.particles.get(id).unwrap().count(), 8192);
+        w.destroy_object(id);
+        update(&mut w, 0.25);
+        assert!(w.scene[drawn].visible);
+        update(&mut w, 1.0);
+        assert!(w.particles.get(id).is_none() && !w.scene.contains(drawn));
     }
 
     #[test]

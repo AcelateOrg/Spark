@@ -1038,7 +1038,15 @@ seed = 7                                         # the same document makes the s
 - `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
   the component). When the object is destroyed its particles finish. Local particles keep the last world transform,
   including their parents. You can read `p.count` as the effect fades, but not start new bursts or change its rate.
-- Simulated on the CPU, the same in every run. A GPU simulation is not implemented.
+- Normal bursts and continuous emitters simulate on the CPU. For many sparks at once, use
+  `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`
+  and call `p:burst_gpu(8192)` **once**. It emits even when it returns false: do not also call `burst`.
+  True means a vertex-shader batch was prepared, not that a headless run displayed a frame.
+  The emitter must be empty with zero rate and drag, one lifetime, additive blending and world-space motion.
+  Otherwise the same call uses the CPU (false), as it does when no particles are born or the shader is unavailable.
+  The usual seed, cap, gravity, spin and atlas apply. Birth records upload once, then the GPU evaluates each
+  billboard from elapsed game time and the batch's accumulated gravity. An edit or overlapping burst continues
+  on the CPU from the current poses. Counts and lifetimes do not require a GPU readback.
 
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
 `texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
@@ -1213,6 +1221,17 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   padded voxel bounds they touch. These are live probes, not a saved lightmap.
   In `examples/showcase/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
   light: red and green with a dark strip between them. Press **M** again to return to the single grid.
+- `graphics.gi_bake` (game-relative `.sparkgi` path or `nil`) supplies **initial** lighting for fixed grids.
+  Set your boxes and `graphics.gi_bake = "assets/rooms.sparkgi"` in `start()`, then run
+  `spark bake-gi . --out assets/rooms.sparkgi`. This validates the game and traces every probe on the CPU,
+  without a graphics adapter. A missing file leaves the property `nil`, so a new game can be baked before
+  it has any cache. To bake a level that is not ready at startup, add `--frames N` (fixed 60 Hz, seed 0).
+  For each admitted box the engine checks the positions of its probes, local opaque bounds and materials,
+  and the sun. Matching boxes light up at once; a stale or absent box uses normal live updates. Loading
+  this cache does not freeze lighting: moving an emitter or changing sunlight still triggers live updates.
+  Camera-following grids are not baked. An invalid version, checksum, record or unsafe path is an error,
+  not a silently accepted cache. Remove damaged caches before regenerating them. Assign a new path or
+  reload the game to read a changed file. This is a bounded warm start, not background disk streaming.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
 - `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.
@@ -2465,6 +2484,7 @@ What static checking does **not** cover:
 
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--types]
+spark bake-gi path/to/game --out assets/rooms.sparkgi [--frames N] [--json] # GPU-free; 0 frames means start() only
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every

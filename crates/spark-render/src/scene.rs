@@ -8,7 +8,7 @@ use spark_core::{Mat4, ObjectId, ShaderKind, TextureFilter, Vec3, World};
 use crate::clusters::build_clusters;
 use crate::consts::*;
 use crate::culling::*;
-use crate::gi_probes::{VoxelObject, world_bounds};
+use crate::gi_probes::voxel_objects;
 use crate::gpu_util::*;
 use crate::lighting::*;
 use crate::pass_graph::{FrameGraph, ScenePassKind, ScenePasses};
@@ -185,27 +185,7 @@ impl Renderer {
         // Diffuse probes: the bounce light of the whole scene, including geometry past the screen edge. Only opaque
         // meshes are solid to a probe ray; a transparent one lets light through and is left out.
         if rs.gi_probes.is_some() || !rs.gi_volumes.as_slice().is_empty() {
-            let mut objects = Vec::new();
-            for (id, obj) in scene.iter() {
-                let i = id.index() as usize;
-                if obj.mesh.is_none() || !vis[i] || obj.material.is_transparent() {
-                    continue;
-                }
-                let bounds = obj.local_bounds();
-                if bounds.is_empty() {
-                    continue;
-                }
-                let (min, max) = world_bounds(&mats[i], bounds.min, bounds.max);
-                let color = obj.material.color.to_linear();
-                // An unlit surface shows its color as is, so to a probe it is a light source, not a reflector.
-                let emissive = if obj.material.unlit { color } else { obj.material.emissive.to_linear() };
-                objects.push(VoxelObject {
-                    min,
-                    max,
-                    albedo: [color[0], color[1], color[2]],
-                    emissive: [emissive[0], emissive[1], emissive[2]],
-                });
-            }
+            let objects = voxel_objects(scene, &mats, &vis);
             self.gi_probes.sync(
                 &self.queue,
                 rs,

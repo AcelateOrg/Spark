@@ -109,6 +109,9 @@ impl UserData for LuaParticles {
         m.add_method("burst", |lua, this, n: usize| {
             with(lua, |w| if particles::burst(w, this.0, n) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
         });
+        m.add_method("burst_gpu", |lua, this, n: usize| {
+            with(lua, |w| particles::burst_gpu(w, this.0, n).ok_or_else(|| rt("particles: the emitter is gone")))
+        });
         m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(particles::remove(w, this.0))));
         m.add_meta_method(MetaMethod::ToString, |_, _, ()| Ok("Particles"));
     }

@@ -124,11 +124,19 @@ impl Pack {
 
     /// Contents of one packed file (`name` is case-insensitive, '/' separated).
     pub fn read(&self, name: &str) -> Option<Result<Vec<u8>, String>> {
+        self.read_bounded(name, MAX_FILE_BYTES)
+    }
+
+    /// Reject a large on-disk entry or inflated size before allocating either buffer.
+    fn read_bounded(&self, name: &str, limit: u64) -> Option<Result<Vec<u8>, String>> {
         let e = self.entries.get(&name.to_lowercase())?;
         // Sizes come from the file: check them before allocating.
         let end = self.start.checked_add(e.offset).and_then(|o| o.checked_add(e.stored));
         if e.stored > MAX_FILE_BYTES || e.size > MAX_FILE_BYTES || end.is_none_or(|end| end > self.index_start) {
             return Some(Err(format!("'{name}' is damaged in the game pack (rebuild with spark build)")));
+        }
+        if e.stored > limit || e.size > limit {
+            return Some(Err(format!("'{name}' exceeds the {limit}-byte asset limit")));
         }
         let mut data = vec![0u8; e.stored as usize];
         let res = {
@@ -221,7 +229,7 @@ pub mod module;
 /// shaders, fonts, texts. A tool that shows the game (the editor's preview) rebuilds it when one of these changes.
 pub const GAME_FILE_EXTENSIONS: &[&str] = &[
     "luau", "lua", "toml", "json", "csv", "scene", "prefab", "png", "jpg", "jpeg", "webp", "bmp", "ktx2", "hdr", "glb", "gltf", "fbx",
-    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj", "spv",
+    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj", "spv", "sparkgi",
 ];
 
 /// True when `path` is a file a game reads (see [`GAME_FILE_EXTENSIONS`]).
@@ -415,6 +423,60 @@ pub fn jail(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(root.join(game_relative(path)?))
 }
 
+/// Optional generated asset with a format-specific size limit. An installed pack is authoritative:
+/// a missing cache should fall back to live data, not a possibly unrelated loose file beside the exe.
+pub fn read_cache(root: &Path, relative: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    let name = game_relative(relative)?;
+    let limit = limit.min(MAX_FILE_BYTES);
+    if let Some(pack) = mounted_pack(root) {
+        return pack.read_bounded(&name, limit).transpose();
+    }
+    let path = cache_path(root, &name)?;
+    let err = |e: std::io::Error| format!("cannot read '{name}': {e}");
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(err(e)),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("'{name}' exceeds the {limit}-byte asset limit"));
+    }
+    Ok(Some(bytes))
+}
+
+/// Check every existing component for the loose-file cache reader and authoring writer. Do not
+/// follow a directory link or Windows junction into a location outside the project.
+pub fn cache_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let mut path = root.to_path_buf();
+    let name = game_relative(relative)?;
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if part.ends_with(['.', ' ']) {
+            return Err(format!("'{name}': invalid cache path component"));
+        }
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & 0x400 != 0 {
+                        return Err(format!("'{name}': cache path contains a reparse point"));
+                    }
+                }
+                if (parts.peek().is_some() && !meta.is_dir()) || (parts.peek().is_none() && !meta.is_file()) {
+                    return Err(format!("'{name}': expected regular directories and a file, not links"));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("'{name}': {e}")),
+        }
+    }
+    Ok(path)
+}
+
 /// Contents of a game file (browser overlay, pack, then disk).
 pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     if let Some(bytes) = from_web(path) {
@@ -548,6 +610,7 @@ mod tests {
         std::fs::write(&file, &out).unwrap();
         let pack = Pack::open(&file).unwrap().expect("has a pack");
         assert_eq!(pack.read("main.luau").unwrap().unwrap(), text.as_bytes());
+        assert!(pack.read_bounded("main.luau", 4).unwrap().is_err());
         assert_eq!(pack.read("SRC/player.luau").unwrap().unwrap(), b"return {}");
         assert_eq!(pack.read("assets/a.png").unwrap().unwrap(), vec![1, 2, 3]);
         assert!(pack.read("nope").is_none());

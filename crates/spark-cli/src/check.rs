@@ -337,7 +337,7 @@ pub fn check(path: &Path, frames: u32) -> Report {
 
 /// [`check`] with an explicit `math.random` seed.
 pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
-    check_recording(path, frames, seed, None)
+    check_recording(path, frames, seed, None, None)
 }
 
 /// Keep digests of the source actually passed to Luau, not a second read after the check.
@@ -411,8 +411,23 @@ impl CheckedScripts {
 
 pub(crate) fn check_export(dir: &Path, frames: u32) -> (Report, CheckedScripts) {
     let mut scripts = CheckedScripts::default();
-    let report = check_recording(dir, frames, 0, Some(&mut scripts));
+    let report = check_recording(dir, frames, 0, Some(&mut scripts), None);
     (report, scripts)
+}
+
+/// Run the same GPU-free validation and startup as an export, retaining the exact simulated world
+/// rather than executing the game a second time after validation.
+pub(crate) fn checked_world(dir: &Path, frames: u32) -> Result<(World, CheckedScripts), String> {
+    let mut scripts = CheckedScripts::default();
+    let mut world = None;
+    let report = check_recording(dir, frames, 0, Some(&mut scripts), Some(&mut world));
+    if let Some(error) = report.errors.first() {
+        return Err(format!("{}: {}: {}", error.code, error.file, error.message));
+    }
+    if report.frames != frames {
+        return Err(format!("the game stopped after {} of {frames} requested frames", report.frames));
+    }
+    world.map(|world| (world, scripts)).ok_or_else(|| "game startup did not complete".into())
 }
 
 // A bare entry point has an empty parent. Neither canonicalize nor the analyzer's
@@ -421,7 +436,13 @@ fn entry_parent(main: &Path) -> &Path {
     main.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
 }
 
-fn check_recording(path: &Path, frames: u32, seed: u64, mut scripts: Option<&mut CheckedScripts>) -> Report {
+fn check_recording(
+    path: &Path,
+    frames: u32,
+    seed: u64,
+    mut scripts: Option<&mut CheckedScripts>,
+    retain: Option<&mut Option<World>>,
+) -> Report {
     let mut report = Report { requested_frames: frames, seed, ..Report::default() };
     let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
     let Ok(dir) = entry_parent(&main).canonicalize() else {
@@ -554,6 +575,9 @@ fn check_recording(path: &Path, frames: u32, seed: u64, mut scripts: Option<&mut
             "the game called quit() after {}/{} frames: update and render were not exercised past that point",
             report.frames, frames
         ));
+    }
+    if let Some(slot) = retain {
+        *slot = Some(world);
     }
     report
 }
@@ -938,6 +962,40 @@ mod tests {
             std::fs::write(p, text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn bake_gi_exports_two_rooms_without_a_gpu_and_preserves_a_failed_destination() {
+        let name = "assets/rooms.sparkgi";
+        let entry = r##"
+            function start()
+                graphics.gi_volumes = {
+                    { min=vec3(-2,-2,-2), max=vec3(2,2,2), spacing=1 },
+                    { min=vec3(14,-2,-2), max=vec3(18,2,2), spacing=1 },
+                }
+                spawn(Mesh.cube(1),Material.unlit("#ff0000"),{position=vec3(-1,0,0)})
+                graphics.gi_bake = "assets/rooms.sparkgi"
+            end
+        "##;
+        let dir = game(&[("main.luau", entry)]);
+        let export = || crate::bake_gi::run(vec![dir.display().to_string(), "--out".into(), name.into(), "--json".into()]);
+        assert_eq!(export(), 0, "missing cache should permit the first bake");
+        let path = dir.join(name);
+        let bytes = std::fs::read(&path).unwrap();
+        let (world, _) = checked_world(&dir, 0).unwrap();
+        let loaded = world.render.gi_bake.as_ref().unwrap();
+        assert_eq!(loaded.name(), name);
+        assert_eq!((loaded.volume_count(), loaded.probe_count()), (2, 250));
+        assert_eq!(loaded.bytes(), bytes);
+        assert_eq!(export(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "a repeat bake must be deterministic");
+        std::fs::write(dir.join("main.luau"), "function start() graphics.gi_probes = {auto=true} end").unwrap();
+        assert_ne!(export(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "do not replace a cache when the scene cannot be baked");
+        std::fs::write(dir.join("main.luau"), entry).unwrap();
+        std::fs::write(&path, b"not a cache").unwrap();
+        assert_ne!(export(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a cache");
     }
 
     #[test]

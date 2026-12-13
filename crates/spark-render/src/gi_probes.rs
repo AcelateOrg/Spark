@@ -17,10 +17,11 @@
 //! share the same atlas and tracing budget; the shader blends them only where their bounds overlap.
 //! No GPU ray tracing or readback is involved.
 
+use spark_core::gi_bake::{Cell, GiBake, SceneKey};
 use spark_core::render::{GiVolumes, RenderSettings};
-use spark_core::{Mat4, Vec3};
+use spark_core::{Mat4, Scene, Vec3, World, sha256::Sha256};
 
-use crate::ibl::f32_to_half;
+use crate::ibl::{f32_to_half, half_to_f32};
 
 /// A probe grid axis never exceeds this many cells, which bounds the GPU texture and the CPU work.
 pub(crate) use crate::limits::MAX_PROBE_AXIS;
@@ -348,8 +349,7 @@ impl Volume {
         self.probes[index] = compute_probe(&self.voxels, position, sun_dir, sun_color);
     }
 
-    /// Traces every probe (tests and a scene that wants the whole volume at once).
-    #[cfg(test)]
+    /// Traces every probe for offline export without a GPU.
     pub(crate) fn compute_all(&mut self, sun_dir: Vec3, sun_color: [f32; 3]) {
         for i in 0..self.probes.len() {
             self.compute(i, sun_dir, sun_color);
@@ -502,13 +502,33 @@ struct Resident {
     remaining: usize,
     scene_key: u64,
     sunlight: (Vec3, [f32; 3]),
+    /// Consider a cache once on admission or replacement. Never hash an animated scene
+    /// cryptographically on each frame: subsequent edits use the ordinary live refresh budget.
+    checked_bake: Option<[u8; 32]>,
 }
 
 impl Resident {
     fn new(grid: Grid, objects: &[VoxelObject], sunlight: (Vec3, [f32; 3])) -> Self {
         let volume = Volume::for_grid(grid, objects);
         let scene_key = objects_hash(objects, &volume.voxels);
-        Self { volume, next: 0, remaining: grid.total(), scene_key, sunlight }
+        Self { volume, next: 0, remaining: grid.total(), scene_key, sunlight, checked_bake: None }
+    }
+
+    fn seed(&mut self, bake: Option<&GiBake>, objects: &[VoxelObject]) -> bool {
+        let stamp = bake.map(GiBake::digest);
+        if self.checked_bake == stamp {
+            return false;
+        }
+        self.checked_bake = stamp;
+        let Some(bake) = bake else { return false };
+        let key = bake_key(&self.volume, objects, self.sunlight);
+        let Some(cells) = bake.lookup(&key, self.volume.probes.len()) else { return false };
+        for (probe, cell) in self.volume.probes.iter_mut().zip(cells) {
+            *probe = unpack_probe(cell);
+        }
+        self.remaining = 0;
+        self.next = 0;
+        true
     }
 
     fn refresh(&mut self, objects: &[VoxelObject], sunlight: (Vec3, [f32; 3])) {
@@ -659,7 +679,7 @@ impl GiProbes {
                 max_offset: (if local { b.max } else { grid.max() }).extend(total as f32).to_array(),
             };
             let existing = old.iter().position(|v| v.as_ref().is_some_and(|r| r.volume.grid == grid));
-            let resident = if let Some(slot) = existing {
+            let mut resident = if let Some(slot) = existing {
                 repack |= slot != count || self.records[slot].max_offset[3] != total as f32;
                 let mut resident = old[slot].take().expect("matched resident grid");
                 resident.refresh(objects, sunlight);
@@ -675,6 +695,7 @@ impl GiProbes {
                 }
                 resident
             };
+            repack |= resident.seed(settings.gi_bake.as_ref().filter(|_| !b.auto), objects);
             self.residents[count] = Some(resident);
             records[count] = record;
             total += grid.total();
@@ -720,6 +741,86 @@ impl GiProbes {
     }
 }
 
+/// The live and offline paths see exactly the same world transforms, inherited visibility,
+/// opaque bounds and linear radiance. Do not cull by camera or use a renderer-specific mesh cache.
+pub(crate) fn voxel_objects(scene: &Scene, mats: &[Mat4], vis: &[bool]) -> Vec<VoxelObject> {
+    let mut objects = Vec::new();
+    for (id, obj) in scene.iter() {
+        let i = id.index() as usize;
+        if obj.mesh.is_none() || !vis[i] || obj.material.is_transparent() {
+            continue;
+        }
+        let bounds = obj.local_bounds();
+        if bounds.is_empty() {
+            continue;
+        }
+        let (min, max) = world_bounds(&mats[i], bounds.min, bounds.max);
+        let color = obj.material.color.to_linear();
+        let emit = if obj.material.unlit { color } else { obj.material.emissive.to_linear() };
+        objects.push(VoxelObject { min, max, albedo: [color[0], color[1], color[2]], emissive: [emit[0], emit[1], emit[2]] });
+    }
+    objects
+}
+
+/// Hash actual inputs, not asset ids or frame numbers. Preserve object order: the last overlapping
+/// box wins in the voxelizer. Strength and a fractional remainder beyond the last probe are applied
+/// by the shader only. Change the domain tag whenever tracing or radiance semantics change.
+fn bake_key(volume: &Volume, objects: &[VoxelObject], (direction, color): (Vec3, [f32; 3])) -> SceneKey {
+    let mut hash = Sha256::new();
+    hash.update(b"spark/gi/fibonacci48/l1-depth/v1");
+    let grid = volume.grid;
+    for count in grid.dims {
+        hash.update(&(count as u32).to_le_bytes());
+    }
+    let mut vector = |v: [f32; 3]| {
+        for component in v {
+            hash.update(&component.to_le_bytes());
+        }
+    };
+    vector(grid.min.to_array());
+    vector([grid.spacing, RAY_RANGE, RAY_BIAS]);
+    vector(direction.to_array());
+    vector(color);
+    for object in objects.iter().filter(|o| volume.voxels.intersects(o)) {
+        vector(object.min.to_array());
+        vector(object.max.to_array());
+        vector(object.albedo);
+        vector(object.emissive);
+    }
+    hash.finalize()
+}
+
+/// Trace the authored fixed volumes completely on the CPU. Ignores any previously loaded cache.
+/// An automatic camera-following grid has no stable position to export.
+pub fn bake_gi(world: &World, name: &str) -> Result<GiBake, String> {
+    let settings = &world.render;
+    let boxes = if settings.gi_volumes.as_slice().is_empty() { settings.gi_probes.as_slice() } else { settings.gi_volumes.as_slice() };
+    if boxes.is_empty() || boxes.iter().any(|b| b.auto) {
+        return Err("set graphics.gi_volumes or a fixed graphics.gi_probes grid before baking".into());
+    }
+    // Validate Rust-authored legacy bounds as strictly as new multi-box layouts.
+    GiVolumes::new(boxes.to_vec())?;
+    let mut mats = Vec::new();
+    let mut vis = Vec::new();
+    world.scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
+    let objects = voxel_objects(&world.scene, &mats, &vis);
+    let sun = &world.scene.sun;
+    let color = sun.color.to_linear();
+    let direction = sun.direction.normalize_or(Vec3::NEG_Y);
+    let radiance = std::array::from_fn(|i| color[i] * sun.intensity);
+    let mut entries = Vec::new();
+    for b in boxes {
+        let mut volume = Volume::for_grid(Grid::new(b.min, b.max, b.spacing), &objects);
+        let key = bake_key(&volume, &objects, (direction, radiance));
+        if entries.iter().any(|(k, _)| k == &key) {
+            continue;
+        }
+        volume.compute_all(direction, radiance);
+        entries.push((key, volume.probes.iter().map(pack_probe).collect()));
+    }
+    GiBake::encode(name, &entries)
+}
+
 /// The voxels reach two probe spacings beyond the grid, so a wall on the boundary still bounces.
 fn voxels_around(grid: &Grid, objects: &[VoxelObject]) -> Voxels {
     let pad = Vec3::splat(grid.spacing * 2.0);
@@ -753,9 +854,7 @@ fn page_bytes(total: usize) -> usize {
     total.div_ceil(PAGE_CELLS) * PAGE_CELLS * TEXELS_PER_PROBE * 8
 }
 
-fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) {
-    let page = index / PAGE_CELLS;
-    let xy = index % PAGE_CELLS;
+fn pack_probe(probe: &Probe) -> Cell {
     let texels = [
         [probe.c[0][0], probe.c[0][1], probe.c[0][2], probe.mean[0]],
         [probe.c[1][0], probe.c[1][1], probe.c[1][2], probe.mean[1]],
@@ -763,12 +862,31 @@ fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) {
         [probe.c[3][0], probe.c[3][1], probe.c[3][2], probe.mean[3]],
         [probe.mean[4], probe.mean[5], if probe.valid { 1.0 } else { 0.0 }, 0.0],
     ];
-    for (k, texel) in texels.iter().enumerate() {
+    let mut cell = [0; spark_core::gi_bake::CELL_BYTES];
+    for (word, &value) in cell.as_chunks_mut::<2>().0.iter_mut().zip(texels.as_flattened()) {
+        *word = f32_to_half(value).to_le_bytes();
+    }
+    cell
+}
+
+fn unpack_probe(cell: &Cell) -> Probe {
+    let words = cell.as_chunks::<2>().0;
+    let channel = |i: usize| half_to_f32(u16::from_le_bytes(words[i]));
+    Probe {
+        c: std::array::from_fn(|i| std::array::from_fn(|k| channel(i * 4 + k))),
+        mean: [3, 7, 11, 15, 16, 17].map(channel),
+        valid: channel(18) == 1.0,
+        gathered: true,
+    }
+}
+
+fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) {
+    let page = index / PAGE_CELLS;
+    let xy = index % PAGE_CELLS;
+    let cell = pack_probe(probe);
+    for (k, texel) in cell.as_chunks::<8>().0.iter().enumerate() {
         let at = ((page * TEXELS_PER_PROBE + k) * PAGE_CELLS + xy) * 8;
-        for (ch, value) in texel.iter().enumerate() {
-            let half = f32_to_half(*value);
-            bytes[at + ch * 2..at + ch * 2 + 2].copy_from_slice(&half.to_le_bytes());
-        }
+        bytes[at..at + 8].copy_from_slice(texel);
     }
 }
 
@@ -918,11 +1036,12 @@ mod tests {
         let screen = world.spawn(receiver, Material::pbr(Color::WHITE, 0.0, 1.0));
         world.scene[screen].transform.position.z = -5.0;
         let cube = world.add_mesh(MeshData::cube(1.0));
-        for (x, color) in [(-4.0, Color::rgb(1.0, 0.0, 0.0)), (4.0, Color::rgb(0.0, 0.0, 1.0))] {
+        let lamps = [(-4.0, Color::rgb(1.0, 0.0, 0.0)), (4.0, Color::rgb(0.0, 0.0, 1.0))].map(|(x, color)| {
             let lamp = world.spawn(cube, Material::unlit(color));
             world.scene[lamp].transform.position = Vec3::new(x, 0.0, -2.0);
             world.scene[lamp].transform.scale = Vec3::new(3.0, 4.0, 0.2);
-        }
+            lamp
+        });
         let room =
             |x| BoxSettings { min: Vec3::new(x, -1.5, -5.5), max: Vec3::new(x + 3.0, 1.5, -2.5), spacing: 1.0, ..Default::default() };
         let (left, right) = (room(-4.5), room(1.5));
@@ -947,6 +1066,38 @@ mod tests {
         let removed = renderer.screenshot(&world).unwrap();
         assert_eq!(removed.pixel(16, 32), [0, 0, 0, 255]);
         assert_eq!(removed.pixel(48, 32), blue);
+
+        // After a cold level load the two rooms need two live frames. A matching bake must
+        // reproduce the settled image on the first frame without spending a single trace.
+        world.render.gi_volumes = GiVolumes::new(vec![left, right]).unwrap();
+        let bake = bake_gi(&world, "assets/rooms.sparkgi").unwrap();
+        assert_eq!((bake.volume_count(), bake.probe_count()), (2, 128));
+        world.render.gi_bake = Some(bake);
+        renderer.gi_probes.level_changed();
+        world.time.frame += 1;
+        assert_eq!(renderer.screenshot(&world).unwrap().pixels, lit.pixels);
+        assert_eq!(renderer.gi_probes.last_frame, None);
+
+        // Changing one emitter before loading must not display its stale red light, or
+        // invalidate the blue room: all 64 live traces go to the changed room.
+        world.scene[lamps[0]].material = Material::unlit(Color::rgb(0.0, 1.0, 0.0));
+        renderer.gi_probes.level_changed();
+        world.time.frame += 1;
+        let mixed = renderer.screenshot(&world).unwrap();
+        let green = mixed.pixel(16, 32);
+        assert!(green[1] > green[0] && green[1] > green[2], "stale red room: {green:?}");
+        assert_eq!(mixed.pixel(48, 32), blue);
+        let remaining =
+            |renderer: &crate::Renderer| std::array::from_fn::<_, 2, _>(|i| renderer.gi_probes.residents[i].as_ref().unwrap().remaining);
+        assert_eq!(remaining(&renderer), [0, 0]);
+        assert_eq!(renderer.gi_probes.last_frame, Some(world.time.frame));
+
+        // Both boxes now miss: the sun is global. No stale box may skip the live queue.
+        world.scene.sun.intensity = 0.5;
+        renderer.gi_probes.level_changed();
+        world.time.frame += 1;
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(remaining(&renderer), [32, 32]);
     }
 
     /// A white floor under a red emissive wall on its -X side: a point next to the wall reads red bounce even though the

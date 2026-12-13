@@ -30,6 +30,7 @@ pub mod events;
 pub use spark_import::fbx;
 pub mod file_tx;
 pub mod game;
+pub mod gi_bake;
 pub mod history;
 pub use spark_types::input;
 pub use spark_types::material;

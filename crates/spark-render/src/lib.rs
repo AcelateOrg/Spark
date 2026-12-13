@@ -63,6 +63,7 @@ mod stats;
 mod transmission;
 mod uniforms;
 
+pub use gi_probes::bake_gi;
 pub use limits::GpuProfile;
 pub use pass_graph::{ViewGpuSample, ViewProfiler};
 pub use renderer::Renderer;

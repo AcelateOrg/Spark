@@ -173,6 +173,8 @@ pub struct RenderSettings {
     pub gi_probes: Option<GiProbes>,
     /// Bounded local volumes. A nonempty layout replaces the single grid without changing its settings.
     pub gi_volumes: GiVolumes,
+    /// Optional CPU-baked initial irradiance. A box without a matching source is traced normally.
+    pub gi_bake: Option<crate::gi_bake::GiBake>,
     /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
     /// each other, which the shadow map is too coarse for. Traced through the previous frame's depth.
     pub contact_shadows: f32,
@@ -272,6 +274,7 @@ impl Default for RenderSettings {
             ssgi_distance: 3.0,
             gi_probes: None,
             gi_volumes: GiVolumes::default(),
+            gi_bake: None,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
             fog_falloff: 0.0,

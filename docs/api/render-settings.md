@@ -79,6 +79,17 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   padded voxel bounds they touch. These are live probes, not a saved lightmap.
   In `examples/showcase/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
   light: red and green with a dark strip between them. Press **M** again to return to the single grid.
+- `graphics.gi_bake` (game-relative `.sparkgi` path or `nil`) supplies **initial** lighting for fixed grids.
+  Set your boxes and `graphics.gi_bake = "assets/rooms.sparkgi"` in `start()`, then run
+  `spark bake-gi . --out assets/rooms.sparkgi`. This validates the game and traces every probe on the CPU,
+  without a graphics adapter. A missing file leaves the property `nil`, so a new game can be baked before
+  it has any cache. To bake a level that is not ready at startup, add `--frames N` (fixed 60 Hz, seed 0).
+  For each admitted box the engine checks the positions of its probes, local opaque bounds and materials,
+  and the sun. Matching boxes light up at once; a stale or absent box uses normal live updates. Loading
+  this cache does not freeze lighting: moving an emitter or changing sunlight still triggers live updates.
+  Camera-following grids are not baked. An invalid version, checksum, record or unsafe path is an error,
+  not a silently accepted cache. Remove damaged caches before regenerating them. Assign a new path or
+  reload the game to read a changed file. This is a bounded warm start, not background disk streaming.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
 - `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.
@@ -196,6 +207,7 @@ graphics.ssgi: number
 graphics.ssgi_distance: number
 graphics.gi_probes: GiProbesSettings?
 graphics.gi_volumes: { GiVolumeSettings }?
+graphics.gi_bake: string?
 graphics.contact_shadows: number
 graphics.contact_shadow_length: number
 graphics.fog_falloff: number
@@ -228,6 +240,7 @@ graphics.vignette: VignetteSettings?
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
 - `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
 - `gi_volumes`: Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
+- `gi_bake`: Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
 - `contact_shadows`: screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
 - `contact_shadow_length`: maximum contact ray length in meters (default 0.4); local rays stop at the light
 - `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)

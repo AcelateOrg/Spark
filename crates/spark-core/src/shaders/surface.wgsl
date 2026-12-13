@@ -464,7 +464,9 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r);
         rgb = rgb + subsurface_transmission(n, v, sun_l, radiance, base);
         if (dot(n, sun_l) > 0.0) {
-            coat_direct = clearcoat_direct(n, v, sun_l, radiance) + sheen_direct(n, v, sun_l, radiance, base);
+            // Sheen sits under the clear coat and must still contribute on uncoated fabric.
+            rgb = rgb + sheen_direct(n, v, sun_l, radiance, base);
+            coat_direct = clearcoat_direct(n, v, sun_l, radiance);
         }
     }
     // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
@@ -496,7 +498,8 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         rgb = rgb + pbr_direct(n, v, ldir, radiance, base, m, r);
         rgb = rgb + subsurface_transmission(n, v, ldir, radiance, base);
         if (lit) {
-            coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance) + sheen_direct(n, v, ldir, radiance, base);
+            rgb = rgb + sheen_direct(n, v, ldir, radiance, base);
+            coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance);
         }
     }
     return clearcoat_layer(rgb + sheen_ambient(n, v, base), coat_direct, world_pos, n, v);

@@ -1098,6 +1098,8 @@ declare extern type Particles with
     count: number
     -- Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
     function burst(self, count: number): ()
+    -- Emits once. True selects a vertex-simulated burst; false means CPU fallback or no births.
+    function burst_gpu(self, count: number): boolean
     -- Removes the component (and its particles); false when the object has none.
     function remove(self): boolean
 end
@@ -2045,6 +2047,8 @@ declare graphics: {
     gi_probes: GiProbesSettings?,
     -- Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
     gi_volumes: { GiVolumeSettings }?,
+    -- Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
+    gi_bake: string?,
     -- screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
     contact_shadows: number,
     -- maximum contact ray length in meters (default 0.4); local rays stop at the light

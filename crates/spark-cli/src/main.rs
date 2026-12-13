@@ -26,6 +26,7 @@
 mod api_cmd;
 mod archive;
 mod assets_cmd;
+mod bake_gi;
 mod check;
 mod dist;
 mod doctor;
@@ -76,6 +77,8 @@ const USAGE: &str = "Usage:
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark new --list-templates              print the available names, one per line
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
+  spark bake-gi path/to/game --out assets/name.sparkgi [--frames N] [--json]
+                           trace fixed GI volumes on the CPU after start() (default 0 frames); output relative to the game
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]
                            one headless run, one JSON: per-system CPU, render counters, physics, resources, scene, identity
@@ -165,7 +168,7 @@ fn main() {
             println!("{USAGE}\n\n{HELP}");
             return;
         }
-        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update")) if rest.iter().any(|a| a == "--help" || a == "-h") => {
+        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update" | "bake-gi")) if rest.iter().any(|a| a == "--help" || a == "-h") => {
             // Their usage is a block of the overview: the line of the command and the indented lines after it.
             println!("{}", command_help(cmd));
             return;
@@ -195,6 +198,7 @@ fn main() {
         Some("new") => std::process::exit(new::run(&raw[1..])),
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),
         Some("check") => std::process::exit(check::run(&raw[1..])),
+        Some("bake-gi") => std::process::exit(bake_gi::run(rest)),
         Some("lint") => std::process::exit(lint::run(&rest)),
         Some("profile") => std::process::exit(profile::run(&raw[1..])),
         Some("report") => std::process::exit(report::run(&raw[1..])),

@@ -239,6 +239,7 @@ const RENDER_KEYS: &[&str] = &[
     "ssgi_distance",
     "gi_probes",
     "gi_volumes",
+    "gi_bake",
     "contact_shadows",
     "contact_shadow_length",
     "fog_falloff",
@@ -428,6 +429,20 @@ impl UserData for LuaRender {
             let layout = gi_volumes(value)?;
             with(lua, |w| {
                 w.render.gi_volumes = layout;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_bake", |lua, _| with(lua, |w| Ok(w.render.gi_bake.as_ref().map(|b| b.name().to_owned()))));
+        f.add_field_method_set("gi_bake", |lua, _, value: Value| {
+            let path = if value.is_nil() { None } else { Some(to_str(&value, "graphics.gi_bake")?) };
+            with(lua, |w| {
+                let bake = if let Some(path) = path {
+                    crate::untimed(|| spark_core::gi_bake::GiBake::load(&w.assets.root, &path))
+                        .map_err(|e| rt(format!("graphics.gi_bake: {e}")))?
+                } else {
+                    None
+                };
+                w.render.gi_bake = bake;
                 Ok(())
             })
         });

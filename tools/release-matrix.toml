@@ -40,8 +40,8 @@ sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
 [checks]
 # Coverage floors, not discovery lists. New games, scenarios and templates
 # run automatically; deleting coverage must be a reviewed matrix change.
-examples_min = 47
-scenarios_min = 16
+examples_min = 48
+scenarios_min = 17
 templates_min = 12
 check_frames = 90
 golden_frames = 40

@@ -236,6 +236,7 @@ spark build --web path/to/game [--out DIR] [--json]   экспериментал
 
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--replay FILE] [--types]   ошибки в скриптах без окна и GPU
+spark bake-gi path/to/game --out assets/rooms.sparkgi [--frames N] [--json]   заранее рассчитать освещение неподвижных сеток на CPU
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   сценарные тесты (tests/*.luau), снимки в tests/snapshots/
 spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]   почему объект невидим, стоит или сломан (коды SPK-)
 spark profile path/to/game [--frames N] [--json]   время CPU по системам за headless-запуск (по умолчанию 60 кадров)

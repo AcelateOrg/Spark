@@ -67,7 +67,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   saved and reloaded with the scene, undoable through the command layer, and seeded, so the same document makes the
   same particles in every run. `obj:particles()` returns the emitter the object already has, the editor inspector and
   MCP `scene_apply` edit its `particles.*` paths, and the runtime starts a saved emitter before any script runs.
-  Simulated on the CPU; a GPU simulation is not implemented.
+  CPU by default. `Particles:burst_gpu` can evaluate a single world-space, additive shower with one
+  lifetime in the vertex shader. An overlapping burst or emitter edit continues on the CPU from the
+  current positions and ages. Continuous emitters use the CPU.
 - **Cut-scenes.** A scripted `timeline` can coordinate camera shots, animation clips, sound and events.
   The `examples/cutscene` sequence pauses and resumes its own tracks without stopping an entire audio bus.
 - **Animation machines.** A state machine is the object's `animator` component: authored in a scene file as

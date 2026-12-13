@@ -45,12 +45,13 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | R-DEBUG | `graphics.debug_view` and `spark screenshot --debug-view` expose albedo, normals, roughness, metallic, lighting, SSR, local light complexity, indexed triangle edges (`wireframe`) and potential mesh overlap before depth rejection (`overdraw`) |
-| R-GI | Screen-space GI (`graphics.ssgi`), moving diffuse probe grids with overlap reuse and box-projected reflection probes. The CLI records refresh p95/p99. Left: measured scene budgets, offline baking, streamed baked volumes and coverage visualization |
+| R-GI | Screen-space GI (`graphics.ssgi`), moving diffuse probes with overlap reuse and box-projected reflections. `spark bake-gi` precomputes fixed grids on the CPU; each room can fall back to live lighting. The CLI records refresh p95/p99. Left: measured scene budgets, streamed baked volumes and coverage visualization |
 | R-VOLUME | Sun shafts, height fog and bounded point/spot scattering. Local shadows in fog use the allocated light shadow cubes |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Screen-space contacts also cover point and spot lights with a two-ray local budget per pixel |
 | R-MATERIAL | Clear coat, sheen, transmission and subsurface are implemented. Left: parity tests for glTF material extensions and representative production assets |
 | R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
 | R-GPU | GPU culling, indirect draws and reuse of unchanged instance records. Left: profiling with many unique meshes and materials, fully GPU-resident scene data, streaming budgets and meshlet LOD |
+| R-PARTICLES | `Particles:burst_gpu` evaluates one additive shower in the vertex shader. Continuous emission, overlapping bursts and local-space simulation still use the CPU |
 | R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `examples/showcase/day-cycle` |
 
 ## 3. Animation and physics

@@ -164,7 +164,15 @@ seed = 7                                         # the same document makes the s
 - `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
   the component). When the object is destroyed its particles finish. Local particles keep the last world transform,
   including their parents. You can read `p.count` as the effect fades, but not start new bursts or change its rate.
-- Simulated on the CPU, the same in every run. A GPU simulation is not implemented.
+- Normal bursts and continuous emitters simulate on the CPU. For many sparks at once, use
+  `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`
+  and call `p:burst_gpu(8192)` **once**. It emits even when it returns false: do not also call `burst`.
+  True means a vertex-shader batch was prepared, not that a headless run displayed a frame.
+  The emitter must be empty with zero rate and drag, one lifetime, additive blending and world-space motion.
+  Otherwise the same call uses the CPU (false), as it does when no particles are born or the shader is unavailable.
+  The usual seed, cap, gravity, spin and atlas apply. Birth records upload once, then the GPU evaluates each
+  billboard from elapsed game time and the batch's accumulated gravity. An edit or overlapping burst continues
+  on the CPU from the current poses. Counts and lifetimes do not require a GPU readback.
 
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
 `texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
@@ -261,6 +269,7 @@ particles.emitting: boolean
 particles.rate: number
 particles.count: number
 particles:burst(count: number)
+particles:burst_gpu(count: number) -> boolean
 particles:remove() -> boolean
 ```
 
@@ -268,6 +277,7 @@ particles:remove() -> boolean
 - `rate`: Writes the `particles.rate` field of the component, so the scene keeps the new rate.
 - `count`: Particles alive right now, including the ones fading after their owner was destroyed.
 - `burst`: Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
+- `burst_gpu`: Emits once. True selects a vertex-simulated burst; false means CPU fallback or no births.
 - `remove`: Removes the component (and its particles); false when the object has none.
 
 ### `Tween` (class)

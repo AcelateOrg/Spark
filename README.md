@@ -241,6 +241,7 @@ Check and measure:
 
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--replay FILE] [--types]   script errors, no window or GPU
+spark bake-gi path/to/game --out assets/rooms.sparkgi [--frames N] [--json]   precompute fixed diffuse lighting grids on the CPU
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   scenario tests (tests/*.luau), snapshots in tests/snapshots/
 spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]   why objects are invisible, still or broken (SPK- codes)
 spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)

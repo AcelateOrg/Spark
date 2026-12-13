@@ -13,6 +13,13 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+- `spark bake-gi . --out assets/rooms.sparkgi` precomputes fixed diffuse probe grids on the CPU.
+  Point `graphics.gi_bake` at the cache to start matching rooms at full coverage. Missing or changed
+  rooms trace live; corrupt caches are reported instead of silently loaded.
+- `Particles:burst_gpu(n)` moves a single additive, equal-lifetime shower to the vertex shader.
+  The same call falls back to the CPU for unsupported or overlapping bursts. Try Space in
+  `examples/showcase/particle-bursts` to compare two seeded fountains.
+- Direct sunlight and local lights now contribute to fabric sheen even without clear coat.
 - Author up to four local diffuse GI boxes with `graphics.gi_volumes`. They share one atlas and update
   budget. Try **M** and **P** in `examples/showcase/gi-probes` to see light stay inside each room.
 - Import glTF lacquer and frosted glass with their own roughness and PBR settings.
