@@ -1376,6 +1376,37 @@ mod tests {
     }
 
     #[test]
+    fn runtime_destroy_retires_only_the_current_prefab_member_and_its_overrides() {
+        let mut w = World::new();
+        let [root, leaf, old, fresh] = std::array::from_fn(|_| w.spawn_empty());
+        for child in [leaf, old, fresh] {
+            w.scene.set_parent(child, Some(root)).unwrap();
+        }
+        let root_id = w.node_id(root).unwrap();
+        let leaf_id = w.node_id(leaf).unwrap();
+        let reused = w.node_id(old).unwrap();
+        // Staged replacement has already registered the new generation under the old name.
+        w.bind_node(fresh, reused.clone());
+        w.register_prefab_instance(
+            root_id.clone(),
+            PrefabInstance {
+                path: "door.prefab".into(),
+                members: vec![(nid("door"), root_id.clone()), (nid("leaf"), leaf_id.clone()), (nid("handle"), reused.clone())],
+                replaced_components: HashMap::from([(leaf_id.clone(), vec!["mesh".into()]), (reused.clone(), vec!["material".into()])]),
+            },
+        );
+
+        assert!(w.destroy_objects(&[old, leaf]));
+        let live = w.prefab_instance(&root_id).unwrap();
+        assert_eq!(live.members, [(nid("door"), root_id.clone()), (nid("handle"), reused.clone())]);
+        assert!(!live.replaced_components.contains_key(&leaf_id));
+        assert!(live.replaced_components.contains_key(&reused));
+        assert_eq!(w.find_node(&reused), Some(fresh));
+        assert!(w.destroy_object(root));
+        assert!(w.prefabs.map.is_empty() && w.prefabs.owners.is_empty());
+    }
+
+    #[test]
     fn capture_instantiate_capture_is_stable() {
         let mut w = World::new();
         let cube = w.assets.add_mesh_from(&MeshSource::Cube { size: 2.0 }).unwrap();

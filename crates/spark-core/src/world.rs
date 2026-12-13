@@ -269,12 +269,20 @@ impl World {
     }
 
     fn destroy_batch(&mut self, roots: &mut &[ObjectId]) -> bool {
-        let nodes = &mut self.nodes;
+        // A direct runtime destroy has no Delete command to retire prefab membership.
+        // Never retire a replacement that already owns the same document name.
+        let mut retire_node = |id, object: &Object| {
+            if let Some(node) = object.node_id()
+                && self.nodes.unbind(id, Some(node))
+            {
+                self.prefabs.forget(node);
+            }
+        };
         // A ribbon is its own root. Authored terrain may own a detached helper, too.
         // Flush only at an owner, not for unrelated roots in scenes with these components.
         let needs_cleanup = |id, object: &Object| object.terrain_spec.is_some() || self.trails.get(id).is_some();
         let batch = if self.particles.is_empty() && !self.audio.has_attached_sources() {
-            self.scene.destroy_subtrees(roots, |_, _| (), |id, object, ()| nodes.unbind(id, object.node_id()), needs_cleanup)
+            self.scene.destroy_subtrees(roots, |_, _| (), |id, object, ()| retire_node(id, object), needs_cleanup)
         } else {
             // Capture the final pose even when a script moved and destroyed a parent this frame.
             self.scene.destroy_subtrees(
@@ -282,7 +290,7 @@ impl World {
                 |scene, parent| parent.map_or(glam::Mat4::IDENTITY, |p| scene.world_matrix(p)),
                 |oid, object, inherited| {
                     let pose = inherited * object.local_matrix();
-                    nodes.unbind(oid, object.node_id());
+                    retire_node(oid, object);
                     self.particles.remove_object(oid, pose);
                     self.audio.detach_object(oid, pose.w_axis.truncate());
                     pose

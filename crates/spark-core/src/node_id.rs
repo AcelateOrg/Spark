@@ -122,12 +122,14 @@ impl Default for NodeIndex {
 impl NodeIndex {
     /// A staged replacement may already have rebound the same name to a new generation.
     /// Only erase this object's own binding, without visiting every node in the scene.
-    pub(crate) fn unbind(&mut self, owner: ObjectId, node: Option<&NodeId>) {
+    pub(crate) fn unbind(&mut self, owner: ObjectId, node: Option<&NodeId>) -> bool {
         if let Some(node) = node
             && self.map.get(node) == Some(&owner)
         {
             self.map.remove(node);
+            return true;
         }
+        false
     }
 
     pub(crate) fn clear(&mut self) {
