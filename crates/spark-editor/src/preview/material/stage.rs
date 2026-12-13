@@ -2,7 +2,7 @@
 //! from the document is meaningless in the turntable's independent asset bank.
 use std::collections::HashMap;
 
-use engine::{Assets, CubemapId, Material, MeshSource, ObjectId, ShaderId, TextureId, World, texture_import::TextureMips};
+use engine::{Assets, CubemapId, Material, MeshSource, ObjectId, ShaderId, TextureId, World};
 
 use super::{MaterialScene, Shape, workbench::Texture};
 use crate::i18n::t;
@@ -49,16 +49,7 @@ impl Transfer<'_> {
         if let Some(local) = self.copied.get(&(id, data)) {
             return Ok(Some(*local));
         }
-        let image = self.from.texture(id).ok_or_else(|| t("preview.missing").to_owned())?;
-        // Never feed an sRGB import tail to a linear normal/ORM map.
-        let mips = if data { self.from.texture_data_mips(id) } else { self.from.texture_mips(id) };
-        let local = match mips {
-            Some(m) => self.to.add_texture_with_mips(
-                image.clone(),
-                TextureMips { format: m.format, rgba_tail: m.rgba_tail.clone(), blocks: m.blocks.clone() },
-            ),
-            None => self.to.add_texture(image.clone()),
-        };
+        let local = super::super::copy_texture(self.from, self.to, id, data)?;
         self.copied.insert((id, data), local);
         Ok(Some(local))
     }
@@ -104,12 +95,7 @@ impl Stage {
         if let Some(file) = replacement {
             world.set_material_asset(&mut material, "texture", Some(&file.path))?;
         }
-        let cubemap = if let Some(source) = shown.sky.and_then(|s| s.cubemap) {
-            let faces = from.cubemap(source).ok_or_else(|| t("preview.missing").to_owned())?;
-            Some(world.assets.add_cubemap(faces.clone())?)
-        } else {
-            None
-        };
+        let cubemap = super::super::copy_cubemap(from, &mut world.assets, shown.sky.and_then(|s| s.cubemap))?;
         let object = world.spawn(mesh, material);
         let mut stage = Self { world, object, cubemap };
         stage.update(doc, shown);

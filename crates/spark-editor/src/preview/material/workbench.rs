@@ -1,6 +1,9 @@
 //! A surface study is local to this tab until Apply. The scene (including
 //! ordinary undo, prefab overrides and save conflicts) stays the only author.
 use eframe::egui;
+use engine::material::BlendMode;
+use std::collections::BTreeMap;
+
 use engine::{Color, Command, Material, NodeId, ObjectId, file_tx};
 use spark_reflect::Value;
 
@@ -12,6 +15,8 @@ use crate::scene::{
     inspector::{self, material::Files},
 };
 use crate::theme::{self, icon};
+
+pub(super) type Maps = BTreeMap<&'static str, Texture>;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Texture {
@@ -31,15 +36,18 @@ impl Texture {
 }
 
 /// Only compare handles within their own material slot and scene.
-fn slot(m: &Material, field: &str) -> Option<u32> {
+fn map(m: &Material, field: &str) -> Option<engine::TextureId> {
     match field {
-        "shader" => m.shader.map(|id| id.0),
-        "texture" => m.texture.map(|id| id.0),
-        "normal_map" => m.normal_map.map(|id| id.0),
-        "orm_map" => m.orm_map.map(|id| id.0),
-        "emissive_map" => m.emissive_map.map(|id| id.0),
+        "texture" => m.texture,
+        "normal_map" => m.normal_map,
+        "orm_map" => m.orm_map,
+        "emissive_map" => m.emissive_map,
         _ => None,
     }
+}
+
+fn slot(m: &Material, field: &str) -> Option<u32> {
+    if field == "shader" { m.shader.map(|id| id.0) } else { map(m, field).map(|id| id.0) }
 }
 
 pub(super) struct Study {
@@ -49,7 +57,7 @@ pub(super) struct Study {
     name: String,
     before: Material,
     pub(super) edit: Material,
-    pub(super) replacement: Option<Texture>,
+    pub(super) maps: Maps,
 }
 
 impl Study {
@@ -65,12 +73,12 @@ impl Study {
             name: doc.display_name(id),
             before,
             edit: before,
-            replacement: None,
+            maps: Maps::new(),
         })
     }
 
-    fn pending(&self) -> bool {
-        self.edit != self.before || self.replacement.is_some()
+    pub(super) fn pending(&self) -> bool {
+        self.edit != self.before || !self.maps.is_empty()
     }
 
     fn here(&self, doc: &SceneDocument) -> bool {
@@ -79,7 +87,7 @@ impl Study {
             && doc.world.scene[self.object].mesh.is_some()
     }
 
-    fn check(&self, doc: &SceneDocument) -> Result<(), &'static str> {
+    pub(super) fn check(&self, doc: &SceneDocument) -> Result<(), &'static str> {
         if !self.here(doc) {
             return Err("surface_study.another_scene");
         }
@@ -95,10 +103,21 @@ impl Study {
         Ok(())
     }
 
-    fn pick_texture(&mut self, doc: &SceneDocument, path: &str) -> Result<(), String> {
+    fn remove_map(&mut self, field: &'static str) {
+        self.maps.remove(field);
+        match field {
+            "texture" => self.edit.texture = None,
+            "normal_map" => self.edit.normal_map = None,
+            "orm_map" => self.edit.orm_map = None,
+            "emissive_map" => self.edit.emissive_map = None,
+            _ => {}
+        }
+    }
+
+    fn pick_map(&mut self, doc: &SceneDocument, field: &'static str, path: &str) -> Result<(), String> {
         let file = Texture::pick(doc, path)?;
-        self.edit.texture = None;
-        self.replacement = Some(file);
+        self.remove_map(field);
+        self.maps.insert(field, file);
         Ok(())
     }
 
@@ -119,9 +138,7 @@ impl Study {
         for field in engine::MATERIAL_ASSETS {
             let previous = slot(&self.before, field);
             let next = slot(&self.edit, field);
-            let value = if field == "texture"
-                && let Some(file) = &self.replacement
-            {
+            let value = if let Some(file) = self.maps.get(field) {
                 if Texture::pick(doc, &file.path)? != *file {
                     return Err(t("surface_study.file_changed").to_owned());
                 }
@@ -129,11 +146,11 @@ impl Study {
                 // yesterday's pixels cached under the same path until the
                 // watcher catches up. Do not silently commit a different map.
                 let current = doc.world.assets.load_texture_ref(&file.path)?;
-                let shown = preview.world.scene[preview.object].material.texture.and_then(|id| preview.world.assets.texture(id));
+                let shown = map(&preview.world.scene[preview.object].material, field).and_then(|id| preview.world.assets.texture(id));
                 if shown.is_none() || shown != doc.world.assets.texture(current) {
                     return Err(t("surface_study.stale_cache").to_owned());
                 }
-                if self.before.texture == Some(current) {
+                if map(&self.before, field) == Some(current) {
                     continue;
                 }
                 Value::Asset(file.path.clone())
@@ -178,6 +195,16 @@ impl Workbench {
         self.lookup.clear();
     }
 
+    pub(super) fn refresh(&mut self, doc: &SceneDocument) {
+        if !self.pending()
+            && self.study.as_ref().is_none_or(|s| {
+                !s.here(doc) || doc.selection() != std::slice::from_ref(&s.target) || s.before != doc.world.scene[s.object].material
+            })
+        {
+            self.sync(doc);
+        }
+    }
+
     /// Tab switching, Play, selection changes and reloads never silently rebind
     /// an unsaved material to another node, even when node IDs are reused.
     pub(super) fn prepare(&mut self, ui: &mut egui::Ui, doc: Option<&mut SceneDocument>) -> bool {
@@ -191,13 +218,7 @@ impl Workbench {
             }
             return false;
         };
-        if !self.pending()
-            && self.study.as_ref().is_none_or(|s| {
-                !s.here(doc) || doc.selection() != std::slice::from_ref(&s.target) || s.before != doc.world.scene[s.object].material
-            })
-        {
-            self.sync(doc);
-        }
+        self.refresh(doc);
         let Some(study) = &mut self.study else {
             ui.weak(t("surface_study.pick"));
             return false;
@@ -217,115 +238,194 @@ impl Workbench {
         true
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, doc: &SceneDocument) {
-        let Some(study) = &mut self.study else { return };
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(t("surface_study.new")).on_hover_text(t("surface_study.local")).clicked() {
-                study.edit = Material::pbr(Color::WHITE, 0., 0.55);
-                study.replacement = None;
-                self.original = false;
-                self.error = None;
-            }
-            let copy = ui.menu_button(t("surface_study.copy"), |ui| material_source(ui, doc, &study.target, &mut self.lookup));
-            if copy.inner.is_none() {
-                self.lookup.clear();
-            }
-            if let Some(m) = copy.inner.flatten() {
-                study.edit = m;
-                study.replacement = None;
-                self.original = false;
-                self.error = None;
-            }
-        });
-        let previous = study.edit;
-        ui.horizontal_wrapped(|ui| {
-            let c = study.edit.color;
-            let mut srgb = inspector::color_to_u8([c.r, c.g, c.b, c.a]);
-            if ui.color_edit_button_srgba_unmultiplied(&mut srgb).changed() {
-                let [r, g, b, a] = inspector::color_from_u8(srgb);
-                study.edit.color = Color::rgba(r, g, b, a);
-            }
-            ui.label(t("surface_study.base"));
-        });
-        let active = study.replacement.as_ref().map(|f| f.path.clone()).or_else(|| doc.world.material_asset(&study.edit, "texture"));
-        let mut picked = None;
-        let row = ui.horizontal_wrapped(|ui| {
-            let menu = ui
-                .menu_button(t("surface_study.texture"), |ui| self.files.choose(ui, doc, "texture", engine::ImageData::SOURCE_EXTENSIONS));
-            if menu.inner.is_none() {
-                self.files = Files::default();
-            }
-            picked = menu.inner.flatten();
-            if (study.replacement.is_some() || study.edit.texture.is_some())
-                && theme::icon_button_sized(ui, icon::CLOSE, false, t("inspect_ui.clear_asset"), 22.).clicked()
-            {
-                study.replacement = None;
-                study.edit.texture = None;
-                self.original = false;
-                self.error = None;
-            }
-        });
-        let path = active.as_deref().unwrap_or_else(|| t("surface_study.drop"));
-        let file_label = ui.add(egui::Label::new(egui::RichText::new(path).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(path);
-        if let Some(payload) = row.response.union(file_label).dnd_release_payload::<AssetDrag>() {
-            picked = Some(payload.0.strip_prefix(doc.root()).ok().and_then(|p| p.to_str()).unwrap_or_default().replace('\\', "/"));
-        }
-        if let Some(path) = picked {
-            self.error = study.pick_texture(doc, &path).err();
-            self.original = false;
-        }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut study.edit.pbr, "PBR");
-            ui.checkbox(&mut study.edit.unlit, t("surface_study.unlit"));
-        });
-        if study.edit.shader.is_some() {
-            ui.colored_label(theme::WARN, t("surface_study.shader"));
-        }
-        if study.edit.orm_map.is_some() {
-            ui.weak(t("surface_study.orm"));
-        }
-        ui.add_enabled_ui(study.edit.pbr && !study.edit.unlit, |ui| {
-            finish_pad(ui, &mut study.edit);
-            for (key, n) in [("surface_study.rough", &mut study.edit.roughness), ("surface_study.metal", &mut study.edit.metallic)] {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(egui::DragValue::new(n).range(0.0..=1.0).speed(0.005).fixed_decimals(2));
-                    ui.label(t(key));
-                });
-            }
-        });
-        if previous != study.edit {
-            self.original = false;
-            self.error = None;
-        }
-        ui.weak(t("surface_study.local"));
+    fn recent(&self, doc: &SceneDocument) -> bool {
+        self.last_apply.as_ref().is_some_and(|(generation, revision, id)| {
+            self.study.as_ref().is_some_and(|study| *generation == study.generation && *revision == doc.revision() && *id == study.target)
+        })
     }
 
-    pub(super) fn header(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn header(&mut self, ui: &mut egui::Ui, doc: &SceneDocument) {
         let Some(study) = &self.study else { return };
-        ui.add(egui::Label::new(egui::RichText::new(study.name.as_str()).strong()).truncate()).on_hover_text(study.name.as_str());
-        if let Some(error) = &self.error {
-            ui.add(egui::Label::new(egui::RichText::new(error.as_str()).color(theme::ERROR)).truncate()).on_hover_text(error.as_str());
-        }
-        if study.pending() {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.original, true, t("surface_study.before"));
-                ui.selectable_value(&mut self.original, false, t("surface_study.after"));
+        let applied = self.recent(doc);
+        let mut source = None;
+        ui.horizontal(|ui| {
+            theme::symbol_label(ui, icon::MATERIAL, 16., theme::TEXT_DIM);
+            let name = egui::Label::new(egui::RichText::new(&study.name).size(13.).strong()).halign(egui::Align::Min).truncate();
+            ui.add_sized([(ui.available_width() - 34.).max(32.), 26.], name).on_hover_text(&study.name);
+            let menu = theme::icon_button(ui, icon::MENU, false, t("mat_studio.sources"));
+            let popup = egui::Popup::menu(&menu).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                if ui.button(t("surface_study.new")).on_hover_text(t("surface_study.local")).clicked() {
+                    source = Some(Material::pbr(Color::WHITE, 0., 0.55));
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(egui::RichText::new(t("surface_study.copy")).size(12.).color(theme::TEXT_DIM));
+                if let Some(material) = material_source(ui, doc, &study.target, &mut self.lookup) {
+                    source = Some(material);
+                }
             });
-        } else {
+            if popup.is_none() {
+                self.lookup.clear();
+            }
+        });
+        if let Some(m) = source
+            && let Some(s) = &mut self.study
+        {
+            s.edit = m;
+            s.maps.clear();
             self.original = false;
+            self.error = None;
+            ui.ctx().request_repaint();
+        }
+        let Some(study) = &self.study else { return };
+        let (status, color) = if let Some(error) = &self.error {
+            (error.clone(), theme::ERROR)
+        } else if study.pending() {
+            (t("mat_studio.pending").to_owned(), theme::ACCENT_HOVER)
+        } else if applied {
+            (crate::i18n::tf("mat_studio.applied", &[("name", &study.name)]), theme::TEXT)
+        } else {
+            (t("mat_studio.local").to_owned(), theme::TEXT_DIM)
+        };
+        let detail = self.error.as_deref().unwrap_or_else(|| t("surface_study.local"));
+        ui.add(egui::Label::new(egui::RichText::new(status).size(12.).color(color)).truncate()).on_hover_text(detail);
+    }
+
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, doc: &SceneDocument) {
+        let Some(study) = &mut self.study else { return };
+        let old = study.edit;
+        let mut slots = Slots { files: &mut self.files, opened: false, action: None };
+        ui.push_id(("material-form", study.generation, study.target.clone()), |ui| {
+            ui.spacing_mut().interact_size = egui::vec2(36., 26.);
+            let mut mode = Shading::of(&study.edit);
+            property(ui, t("inspector.env_lighting"), |ui, label| {
+                let options = [
+                    (Shading::Lit, t("mat_studio.diffuse")),
+                    (Shading::Pbr, t("mat_studio.pbr")),
+                    (Shading::Unlit, t("surface_study.unlit")),
+                ];
+                super::choice(ui, "lighting-model", &mut mode, &options, ui.available_width().min(200.)).labelled_by(label);
+            });
+            mode.select(&mut study.edit);
+            color_field(ui, t("surface_study.base"), &mut study.edit.color);
+            slots.show(ui, doc, study, "texture", t("inspect_ui.texture"));
+            if study.edit.shader.is_some() {
+                ui.label(egui::RichText::new(t("mat_studio.shader")).size(12.).color(theme::WARN)).on_hover_text(t("surface_study.shader"));
+            }
+            if mode == Shading::Pbr {
+                level(ui, t("surface_study.metal"), &mut study.edit.metallic);
+                level(ui, t("surface_study.rough"), &mut study.edit.roughness);
+                if study.edit.orm_map.is_some() || study.maps.contains_key("orm_map") {
+                    ui.label(egui::RichText::new(t("surface_study.orm")).size(12.).color(theme::TEXT_DIM));
+                }
+            }
+            ui.separator();
+            group(ui, t("mat_studio.maps"), |ui| {
+                if mode != Shading::Unlit {
+                    slots.show(ui, doc, study, "normal_map", t("inspect_ui.normal_map"));
+                }
+                if mode == Shading::Pbr {
+                    slots.show(ui, doc, study, "orm_map", t("inspect_ui.orm_map"));
+                }
+                property(ui, t("inspect_ui.tiling"), |ui, label| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::DragValue::new(&mut study.edit.tiling.x).speed(0.02).prefix("U ")).labelled_by(label);
+                        ui.add(egui::DragValue::new(&mut study.edit.tiling.y).speed(0.02).prefix("V ")).labelled_by(label);
+                    })
+                    .response
+                    .on_hover_text(t("inspect_ui.axis_uv"));
+                });
+            });
+            group(ui, t("inspect_ui.emissive"), |ui| {
+                color_field(ui, t("mat_studio.tint"), &mut study.edit.emissive);
+                slots.show(ui, doc, study, "emissive_map", t("inspect_ui.texture"));
+            });
+            group(ui, t("mat_studio.alpha"), |ui| {
+                let m = &mut study.edit;
+                if m.transmission <= 0. {
+                    property(ui, t("inspect_ui.blend"), |ui, label| {
+                        let blends = [
+                            (BlendMode::Auto, t("mat_studio.auto")),
+                            (BlendMode::Opaque, t("mat_studio.opaque")),
+                            (BlendMode::Alpha, t("mat_studio.blend_alpha")),
+                            (BlendMode::Additive, t("mat_studio.add")),
+                        ];
+                        super::choice(ui, "blend", &mut m.blend, &blends, ui.available_width().min(200.)).labelled_by(label);
+                    });
+                    level(ui, t("mat_studio.opacity"), &mut m.color.a);
+                    if !m.is_transparent() {
+                        level(ui, t("inspect_ui.alpha_cutoff"), &mut m.alpha_cutoff);
+                    }
+                }
+                if mode == Shading::Pbr || m.transmission > 0. {
+                    level(ui, t("inspect_ui.transmission"), &mut m.transmission);
+                    if m.transmission > 0. {
+                        property(ui, t("inspect_ui.ior"), |ui, label| {
+                            ui.add(egui::DragValue::new(&mut m.ior).range(1.0..=3.0).clamp_existing_to_range(false).speed(0.01))
+                                .labelled_by(label);
+                        });
+                        property(ui, t("inspect_ui.thickness"), |ui, label| {
+                            ui.add(
+                                egui::DragValue::new(&mut m.thickness)
+                                    .range(0.0..=10.0)
+                                    .clamp_existing_to_range(false)
+                                    .speed(0.005)
+                                    .suffix(format!(" {}", t("inspect_ui.metres"))),
+                            )
+                            .labelled_by(label);
+                        });
+                        color_field(ui, t("inspect_ui.transmission_tint"), &mut m.transmission_tint);
+                    }
+                }
+            });
+            if mode == Shading::Pbr {
+                group(ui, t("inspect_ui.coat"), |ui| {
+                    let m = &mut study.edit;
+                    level(ui, t("inspect_ui.clearcoat"), &mut m.clearcoat);
+                    if m.clearcoat > 0. {
+                        level(ui, t("inspect_ui.clearcoat_roughness"), &mut m.clearcoat_roughness);
+                    }
+                    level(ui, t("inspect_ui.sheen"), &mut m.sheen);
+                    if m.sheen > 0. {
+                        level(ui, t("inspect_ui.sheen_roughness"), &mut m.sheen_roughness);
+                    }
+                    finish_pad(ui, m);
+                });
+            }
+            group(ui, t("inspect_ui.shadows"), |ui| {
+                ui.checkbox(&mut study.edit.double_sided, t("inspect_ui.double_sided"));
+                ui.checkbox(&mut study.edit.cast_shadow, t("inspect_ui.cast_shadow"));
+            });
+        });
+        if !slots.opened {
+            *slots.files = Files::default();
+        }
+        if old != study.edit || slots.action.is_some() {
+            self.original = false;
+            self.error = None;
+            if let Some((field, path)) = slots.action {
+                if let Some(path) = path {
+                    self.error = study.pick_map(doc, field, &path).err();
+                } else {
+                    study.remove_map(field);
+                }
+            }
+            ui.ctx().request_repaint();
         }
     }
 
     pub(super) fn footer(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>, preview: Option<&Stage>) {
-        let Some(study) = &self.study else { return };
-        if study.pending() {
+        if self.pending() {
             ui.horizontal_wrapped(|ui| {
-                let apply = ui
+                if ui.button(t("surface_study.discard")).clicked() {
+                    self.sync(doc);
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                let response = ui
                     .add_enabled(preview.is_some() && !self.original, theme::primary_button(t("surface_study.apply")))
                     .on_disabled_hover_text(if self.original { t("surface_study.edit_draft") } else { t("surface_study.invalid") });
-                if apply.clicked()
+                if response.clicked()
                     && let (Some(study), Some(preview)) = (self.study.as_ref(), preview)
                 {
                     let old = doc.revision();
@@ -338,17 +438,13 @@ impl Workbench {
                         }
                         Err(e) => self.error = Some(e),
                     }
-                }
-                if ui.button(t("surface_study.discard")).clicked() {
-                    self.sync(doc);
+                    ui.ctx().request_repaint();
                 }
             });
         } else {
-            let recent = self.last_apply.as_ref().is_some_and(|(generation, revision, id)| {
-                *generation == study.generation && *revision == doc.revision() && *id == study.target
-            });
+            let recent = self.recent(doc);
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(doc.is_dirty(), theme::primary_button(t("surface_study.save"))).clicked() {
+                if ui.add_enabled(doc.is_dirty(), egui::Button::new(t("surface_study.save"))).clicked() {
                     events.push(SceneEvent::SaveScene);
                 }
                 if recent && theme::icon_button(ui, icon::UNDO, false, t("surface_study.undo")).clicked() {
@@ -356,9 +452,118 @@ impl Workbench {
                         Ok(_) => self.sync(doc),
                         Err(e) => self.error = Some(e),
                     }
+                    ui.ctx().request_repaint();
                 }
             });
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shading {
+    Lit,
+    Pbr,
+    Unlit,
+}
+impl Shading {
+    fn of(m: &Material) -> Self {
+        if m.unlit {
+            Self::Unlit
+        } else if m.pbr {
+            Self::Pbr
+        } else {
+            Self::Lit
+        }
+    }
+    fn select(self, m: &mut Material) {
+        // Old projects can legitimately have both flags set. Unlit wins in
+        // the shader; the dormant PBR flag and all its parameters survive.
+        m.unlit = self == Self::Unlit;
+        if !m.unlit {
+            m.pbr = self == Self::Pbr;
+        }
+    }
+}
+
+fn property(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui, egui::Id)) {
+    ui.push_id(title, |ui| {
+        let width = ui.available_width();
+        let measured = ui.painter().layout_no_wrap(title.to_owned(), egui::FontId::proportional(13.), theme::TEXT).size().x;
+        let cell = (width * 0.41).clamp(104., 132.);
+        let label = egui::Label::new(egui::RichText::new(title).size(13.).color(theme::TEXT)).halign(egui::Align::Min);
+        if width - cell >= 120. && measured <= cell {
+            ui.horizontal(|ui| {
+                let caption = ui.add_sized([cell, 26.], label);
+                control(ui, caption.id);
+            });
+        } else {
+            let caption = ui.add(label);
+            control(ui, caption.id);
+        }
+    });
+}
+
+fn group(ui: &mut egui::Ui, name: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::CollapsingHeader::new(egui::RichText::new(name).size(13.).color(theme::TEXT)).show_unindented(ui, body);
+}
+
+fn level(ui: &mut egui::Ui, key: &str, v: &mut f32) {
+    property(ui, key, |ui, label| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 56.).max(42.);
+        ui.add(egui::Slider::new(v, 0.0..=1.0).clamping(egui::SliderClamping::Edits).fixed_decimals(2)).labelled_by(label);
+    });
+}
+
+fn color_field(ui: &mut egui::Ui, key: &str, c: &mut Color) {
+    property(ui, key, |ui, label| {
+        let mut srgb = c.to_rgba8();
+        ui.horizontal_wrapped(|ui| {
+            if ui.color_edit_button_srgba_unmultiplied(&mut srgb).labelled_by(label).changed() {
+                let [r, g, b, a] = inspector::color_from_u8(srgb);
+                *c = Color::rgba(r, g, b, a);
+            }
+            let [r, g, b, _] = srgb;
+            ui.label(egui::RichText::new(format!("#{r:02X}{g:02X}{b:02X}")).size(12.).monospace().color(theme::TEXT_DIM));
+        });
+    });
+}
+
+struct Slots<'a> {
+    files: &'a mut Files,
+    opened: bool,
+    action: Option<(&'static str, Option<String>)>,
+}
+impl Slots<'_> {
+    fn show(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, study: &Study, field: &'static str, title: &str) {
+        let path = study.maps.get(field).map(|f| f.path.clone()).or_else(|| doc.world.material_asset(&study.edit, field));
+        let present = path.is_some() || slot(&study.edit, field).is_some();
+        let name = path
+            .as_deref()
+            .and_then(|p| p.rsplit('/').next())
+            .unwrap_or_else(|| if present { t("mat_studio.runtime") } else { t("mat_studio.choose") });
+        property(ui, title, |ui, label| {
+            let row = ui.horizontal(|ui| {
+                let width = (ui.available_width() - if present { 30. } else { 0. }).max(48.);
+                let button = ui
+                    .add_sized([width, 26.], egui::Button::new(name).truncate())
+                    .labelled_by(label)
+                    .on_hover_text(path.as_deref().unwrap_or_else(|| t("surface_study.drop")));
+                let menu = egui::Popup::menu(&button)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.files.choose(ui, doc, field, engine::ImageData::SOURCE_EXTENSIONS));
+                self.opened |= menu.is_some();
+                if let Some(selected) = menu.and_then(|m| m.inner) {
+                    self.action = Some((field, Some(selected)));
+                }
+                if present && theme::icon_button_sized(ui, icon::CLOSE, false, t("inspect_ui.clear_asset"), 24.).clicked() {
+                    self.action = Some((field, None));
+                }
+            });
+            if let Some(payload) = row.response.dnd_release_payload::<AssetDrag>() {
+                let path = payload.0.strip_prefix(doc.root()).ok().and_then(|p| p.to_str()).unwrap_or_default().replace('\\', "/");
+                self.action = Some((field, Some(path)));
+            }
+        });
     }
 }
 
@@ -452,7 +657,7 @@ fn finish_pad(ui: &mut egui::Ui, m: &mut Material) {
     if response.has_focus() {
         theme::focus_ring(ui, rect);
     }
-    ui.small(t("surface_study.axes"));
+    ui.label(egui::RichText::new(t("surface_study.axes")).size(12.).color(theme::TEXT_DIM));
 }
 
 #[cfg(test)]
@@ -461,6 +666,59 @@ mod tests {
     use super::*;
     use crate::scene::document::NewNode;
     use engine::{ImageData, Vec3};
+
+    #[test]
+    fn choosing_a_finish_and_maps_is_one_edit_and_preserves_a_legacy_unlit_material() {
+        use super::super::studio::{Key as StudioKey, Lighting, Sample, Turntable};
+        let root = crate::preview::fixtures::temp_dir("studio-maps");
+        let file = root.join("one.scene");
+        let image = root.join("detail.png");
+        ImageData::solid(Color::BLUE).save_png(&image).unwrap();
+        let mut doc = SceneDocument::new_scene(&root, &file);
+        let node = doc.create(&NewNode::sphere(), None, Vec3::ZERO).unwrap();
+        doc.select(node.clone());
+        for path in ["material.pbr", "material.unlit"] {
+            doc.set_property(std::slice::from_ref(&node), path, Value::Bool(true), false).unwrap();
+        }
+        doc.save().unwrap();
+        let mut study = Study::selected(&doc).unwrap();
+        let mode = Shading::of(&study.edit);
+        assert_eq!(mode, Shading::Unlit);
+        mode.select(&mut study.edit);
+        assert!(!study.pending(), "opening a legacy material must not alter either flag");
+        Shading::Pbr.select(&mut study.edit);
+        study.edit.clearcoat = 0.45;
+        study.edit.emissive = Color::WHITE;
+        let channels = ["normal_map", "emissive_map", "orm_map"];
+        for channel in channels {
+            study.pick_map(&doc, channel, "detail.png").unwrap();
+        }
+        let mut scene = resolve(&doc).unwrap();
+        scene.material = study.edit;
+        let key = StudioKey::new(&doc, &mut scene, Sample::Cylinder, Lighting::Studio, study.maps.clone());
+        let preview = Turntable::build(&doc, &scene, &key).unwrap().stage;
+        for channel in channels {
+            assert!(map(&preview.world.scene[preview.object].material, channel).is_some());
+        }
+        ImageData::solid(Color::RED).save_png(&image).unwrap();
+        assert!(study.apply(&mut doc, &preview).is_err());
+        assert!(!doc.is_dirty());
+        ImageData::solid(Color::BLUE).save_png(&image).unwrap();
+        for channel in channels {
+            study.pick_map(&doc, channel, "detail.png").unwrap();
+        }
+        let key = StudioKey::new(&doc, &mut scene, Sample::Cube, Lighting::Studio, study.maps.clone());
+        let preview = Turntable::build(&doc, &scene, &key).unwrap().stage;
+        study.apply(&mut doc, &preview).unwrap();
+        let applied = resolve(&doc).unwrap().material;
+        assert_eq!(Shading::of(&applied), Shading::Pbr);
+        assert_eq!(applied.clearcoat, study.edit.clearcoat);
+        for channel in channels {
+            assert_eq!(doc.world.material_asset(&applied, channel).as_deref(), Some("detail.png"));
+        }
+        doc.undo().unwrap();
+        assert_eq!(resolve(&doc).unwrap().material, study.before);
+    }
 
     #[test]
     fn texture_and_finish_are_local_until_a_checked_single_undoable_apply() {
@@ -477,10 +735,10 @@ mod tests {
         doc.save().unwrap();
         let mut study = Study::selected(&doc).unwrap();
         study.edit = Material::pbr(Color::WHITE, 0.8, 0.15);
-        study.pick_texture(&doc, "tile.png").unwrap();
+        study.pick_map(&doc, "texture", "tile.png").unwrap();
         let mut proposed = resolve(&doc).unwrap();
         proposed.material = study.edit;
-        let preview = Stage::build(&doc, &proposed, study.replacement.as_ref()).unwrap();
+        let preview = Stage::build(&doc, &proposed, study.maps.get("texture")).unwrap();
         let pixels = |stage: &Stage| {
             let map = stage.world.scene[stage.object].material.texture.unwrap();
             stage.world.assets.texture(map).unwrap().clone()
@@ -495,8 +753,8 @@ mod tests {
         blue.save_png(&file).unwrap();
         assert!(study.apply(&mut doc, &preview).is_err(), "image changed");
         assert!(!doc.is_dirty());
-        study.pick_texture(&doc, "tile.png").unwrap();
-        let preview = Stage::build(&doc, &proposed, study.replacement.as_ref()).unwrap();
+        study.pick_map(&doc, "texture", "tile.png").unwrap();
+        let preview = Stage::build(&doc, &proposed, study.maps.get("texture")).unwrap();
         assert_eq!(pixels(&preview), blue);
         assert!(study.apply(&mut doc, &preview).is_err(), "stale upload in scene cache");
         assert!(!doc.is_dirty());

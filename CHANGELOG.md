@@ -90,6 +90,16 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Runtime and rendering
 
+- Load authored scene terrain into the rendered world and physics. Vertical ground probes
+  no longer miss a floor one float short of a heightfield boundary. Simulation checkpoints
+  with authored terrain store its live height samples in v2; old and terrain-free v1 files still work.
+- Preserve glTF vertex colors (COLOR_0), including on skinned meshes and through the model cache.
+  Cutout materials use texture and vertex alpha for both sun and point/spot shadows.
+- Reposition existing decals by setting `mark.position` instead of recreating a decal every frame.
+- Block an export when an inline options table loads an excluded texture, such as
+  `decals.add({texture = "mark.png", ...})`. Package recovery refuses incomplete rollback
+  journals before moving any backups and keeps temporary lockfiles inside the transaction.
+
 - Observers receive short, budgeted follow-ups when a replicated body stops, rather than
   extrapolating its last movement until the next key frame. A host correction also fences off
   delayed owner moves and acknowledgements when both peers support the extension.
@@ -137,6 +147,17 @@ read the entries below for your old version and the new one, fix the code, then 
   camera cuts and newly uncovered surfaces reject the previous frame rather than dragging it over the new image.
 
 ### Editor and playable starters
+
+- Save, recall and manage named panel layouts across projects without putting project paths
+  in layout profiles. In embedded Play, watch world-space movement over 180 frames and pause
+  when a coordinate crosses a chosen value. A replacement object never inherits an old watch.
+
+- Use one document strip, context-aware side panels and compact Play controls. Preview a fixed
+  phone or desktop resolution; Shift+Esc returns keyboard control to the editor.
+- Inspect saved asset thumbnails in Project, edit transforms as a unit and sculpt heightmaps into
+  a new file. Preview materials in a studio, time clip events and test texture-atlas bursts.
+- Find a definition or its uses within a script, complete known names from the API and jump
+  from a unique scene reference to its object. No game code is executed to resolve the link.
 
 - Preview and apply material changes, place named events on imported character clips, and compare
   overrides on nested prefab members. Use the scene's undo history for each change.
@@ -211,6 +232,10 @@ read the entries below for your old version and the new one, fix the code, then 
   refused an anchor in the air); an unreachable link is an error instead of a link that silently never walks.
 
 ### 2D
+
+- Read Tiled object layers with `map.object_layers`, `map:objects` and `map:object`. Named points
+  and unrotated rectangles retain IDs, properties and group offsets, with optional draw origin
+  and scale. The editor can move them without flattening the rest of the map.
 
 - `draw.light2d` and `screen.ambient`: 2D lights with falloff, an ambient color, hard or soft shadows cast by visible
   `body2d` colliders and by solid tile cells in `draw.tilemap`, up to 64 lights and 4096 occluder segments per frame.

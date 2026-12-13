@@ -4363,6 +4363,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spark",
+ "spark-api",
  "spark-devtools",
  "spark-project",
  "spark-reflect",

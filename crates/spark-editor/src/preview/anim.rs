@@ -9,9 +9,13 @@
 //! An event track edits the model root in the active scene, never the source GLB/glTF.
 //! Clip sampling, hovering, drafting and cancelling leave both files and history alone.
 
+mod context;
 mod markers;
 mod rig;
+mod studio;
+mod timeline;
 mod track;
+mod transport;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -112,6 +116,8 @@ fn load(doc: &SceneDocument) -> Result<(Target, World, engine::ModelId), Blocked
     let mut world = World::new();
     world.assets.root = doc.root().to_path_buf();
     world.assets.confine = true;
+    world.assets.asset_memory_limit = doc.world.assets.asset_memory_limit;
+    world.assets.isolate_renderer_cache();
     let id = world.assets.load_model(&asset).map_err(Blocked::Unreadable)?;
     let model = world.assets.model(id).ok_or(Blocked::Missing)?;
     let clips: Vec<Clip> = model.clips.iter().map(|clip| Clip { name: clip.name.clone(), duration: clip.duration }).collect();
@@ -254,6 +260,7 @@ struct Loaded {
     target: Option<std::sync::Arc<Target>>,
     world: Option<World>,
     root: Option<ObjectId>,
+    stage: Option<studio::Stage>,
     /// Bind-pose bounds of the model: what the turntable frames.
     center: Vec3,
     radius: f32,
@@ -272,6 +279,7 @@ impl Loaded {
         self.target = None;
         self.world = None;
         self.root = None;
+        self.stage = None;
         let (target, mut world, id) = match load(doc) {
             Ok(loaded) => loaded,
             Err(blocked) => {
@@ -280,9 +288,21 @@ impl Loaded {
             }
         };
         let bounds = world.assets.model(id).map(|model| model.bounds).unwrap_or_default();
-        self.root = animation::spawn_model(&mut world, id, None);
+        let Some(root) = animation::spawn_model(&mut world, id, None) else {
+            self.blocked = Some(Blocked::NoModel);
+            return;
+        };
         self.center = bounds.center();
         self.radius = (bounds.size().length() * 0.5).max(0.1);
+        let stage = match studio::Stage::new(&mut world, root, bounds, self.radius) {
+            Ok(stage) => stage,
+            Err(e) => {
+                self.blocked = Some(Blocked::Unreadable(e));
+                return;
+            }
+        };
+        self.stage = Some(stage);
+        self.root = Some(root);
         self.world = Some(world);
         self.target = Some(std::sync::Arc::new(target));
     }
@@ -294,9 +314,12 @@ pub struct AnimationPreview {
     loaded: Loaded,
     choice: Choice,
     track: track::Track,
+    studio: studio::Studio,
+    grid: timeline::Grid,
     last_event: Option<String>,
     presented: Option<String>,
     revision: Option<(u64, Option<engine::file_tx::Revision>)>,
+    scene_dirty: bool,
     playing: bool,
     turntable: bool,
     /// Playback speed multiplier (0 freezes the pose, as in the game).
@@ -315,9 +338,12 @@ impl Default for AnimationPreview {
             loaded: Loaded::default(),
             choice: Choice::Clip(0),
             track: track::Track::default(),
+            studio: studio::Studio::default(),
+            grid: timeline::Grid::default(),
             last_event: None,
             presented: None,
             revision: None,
+            scene_dirty: false,
             playing: false,
             turntable: false,
             speed: 1.0,
@@ -333,14 +359,25 @@ impl AnimationPreview {
         self.surface.set_gpu(gpu);
     }
 
-    /// Plays `clip` from where the scrub left it, at the panel's speed: play and pause do not jump.
+    /// The ruler accepts frame keys but is not a text field. Leave undo and
+    /// save with the scene while it has focus, never while typing a marker name.
+    pub(crate) fn owns_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.track.focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
+    /// Plays the clip from where the scrub left it, at the panel's speed: play and pause do not jump.
     fn start(&mut self, doc: &SceneDocument, clip: &Clip) -> Result<(), String> {
         let (Some(world), Some(root)) = (&mut self.loaded.world, self.loaded.root) else { return Err(Blocked::NoModel.text()) };
         markers::bind(world, root, &clip.name, markers::machine(doc))?;
-        let params = AnimParams { looping: true, speed: 1.0, fade: 0.0, restart: false };
+        let range = self.track.window.range.unwrap_or(timeline::Span { start: 0.0, end: clip.duration });
+        if !range.contains(self.time) || self.time >= range.end {
+            self.time = range.start;
+        }
+        let params = AnimParams { looping: self.grid.looping && self.track.window.range.is_none(), speed: 1.0, fade: 0.0, restart: false };
         animation::play(world, root, &clip.name, params)?;
         animation::seek(world, root, self.time)?;
-        animation::set_speed(world, root, self.speed);
+        // Scale the delta once, before splitting it at a preview range boundary.
+        animation::set_speed(world, root, 1.0);
         self.playing = true;
         self.last_event = None;
         Ok(())
@@ -358,25 +395,72 @@ impl AnimationPreview {
         }
     }
 
-    fn advance(&mut self, dt: f32) {
+    /// A preview range is local, never saved to the runtime clip. Let the engine
+    /// cross its real markers up to the out-point; a seek doesn't emit events.
+    fn advance(&mut self, dt: f32) -> Result<(), String> {
         if let (Some(world), Some(root)) = (&mut self.loaded.world, self.loaded.root) {
-            animation::update(world, dt);
+            let delta = dt * self.speed;
+            if let Some(span) = self.track.window.range {
+                let left = (span.end - self.time).max(0.0);
+                if delta < left {
+                    animation::update(world, delta);
+                } else {
+                    if left > 0.0 {
+                        animation::update(world, left);
+                    }
+                    if self.grid.looping {
+                        let rest = delta - left;
+                        // The preview reports the most recent event, never runs gameplay
+                        // callbacks. A tiny loop may wrap hundreds of times in one frame:
+                        // one complete pass and the tail produce the same pose and badge.
+                        if rest >= span.size() {
+                            animation::seek(world, root, span.start)?;
+                            animation::update(world, span.size());
+                        }
+                        animation::seek(world, root, span.start)?;
+                        let tail = rest.rem_euclid(span.size());
+                        if tail > 0.0 {
+                            animation::update(world, tail);
+                        }
+                    } else {
+                        animation::seek(world, root, span.end)?;
+                        self.playing = false;
+                    }
+                }
+            } else {
+                animation::update(world, delta);
+                if !self.grid.looping && !animation::is_playing(world, root, None) {
+                    self.playing = false;
+                }
+            }
             self.time = animation::time(world, root);
             if let Some(event) = world.animator.take_events().last() {
                 self.last_event = Some(format!("{} · {:.3} {}", event.name, event.time, t("anim_track.seconds")));
             }
         }
+        Ok(())
     }
 
     fn sync_selection(&mut self, doc: &SceneDocument) {
         let refresh = !self.loaded.is_current(doc);
         let generation = (doc.revision(), doc.disk_revision());
-        if refresh || self.revision != Some(generation) {
-            self.track = track::Track::default();
+        // Ctrl+S can save the already accepted commands underneath an open
+        // draft. No scene revision moved. A reload, undo or model change still
+        // invalidates its old event index, even with an identical clip name.
+        let saved = self.scene_dirty && !doc.is_dirty() && self.revision.is_some_and(|(rev, _)| rev == generation.0);
+        if refresh || (self.revision != Some(generation) && !saved) {
+            if refresh {
+                self.track = track::Track::default();
+            } else {
+                self.track.draft = None;
+                self.track.selected = None;
+                self.track.window.anchor = None;
+            }
             self.playing = false;
             self.last_event = None;
-            self.revision = Some(generation);
         }
+        self.revision = Some(generation);
+        self.scene_dirty = doc.is_dirty();
         if refresh {
             self.loaded.refresh(doc);
             self.presented = None;
@@ -389,6 +473,7 @@ impl AnimationPreview {
                 Choice::Clip(0)
             };
             self.orbit = Orbit::framed(self.loaded.center, self.loaded.radius);
+            self.studio.fit = true;
         }
     }
 
@@ -406,6 +491,7 @@ impl AnimationPreview {
         self.choice = Choice::Machine;
         self.playing = false;
         self.orbit = Orbit::framed(self.loaded.center, self.loaded.radius);
+        self.studio.fit = true;
         if reverse {
             self.orbit.yaw += std::f32::consts::PI;
         }
@@ -417,10 +503,11 @@ impl AnimationPreview {
             self.presented = Some(clip.name.clone());
             self.time = marker.time;
             self.track.select(index);
+            self.load_motion(clip);
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, doc: Option<&mut SceneDocument>, events: &mut Vec<SceneEvent>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, doc: Option<&mut SceneDocument>, events: &mut Vec<SceneEvent>, inspector: bool) {
         let Some(doc) = doc else {
             self.loaded = Loaded::default();
             self.track = track::Track::default();
@@ -482,13 +569,16 @@ impl AnimationPreview {
             return;
         }
         let Some(target) = self.loaded.target.clone() else { return };
-        let height = ui.available_height();
-        if height < 215.0 {
-            egui::ScrollArea::vertical().id_salt("short-track").auto_shrink([false, false]).show(ui, |ui| {
-                self.panel(ui, doc, &target, events, 215.0, dt);
-            });
+        let min = egui::vec2(318.0, if inspector { 216.0 } else { 248.0 });
+        let size = ui.available_size();
+        let mut show = |ui: &mut egui::Ui| {
+            ui.set_width(size.x.max(min.x));
+            self.panel(ui, doc, &target, events, (size.y.max(min.y), dt), inspector);
+        };
+        if size.x < min.x || size.y < min.y {
+            egui::ScrollArea::both().id_salt("short-track").auto_shrink([false, false]).show(ui, show);
         } else {
-            self.panel(ui, doc, &target, events, height, dt);
+            show(ui);
         }
     }
 
@@ -501,93 +591,65 @@ impl AnimationPreview {
         }
     }
 
-    fn choose(&mut self, ui: &mut egui::Ui, target: &Target, doc: &SceneDocument) {
-        let machine = markers::machine(doc);
-        let state = machine.map(|m| m.initial.as_str()).filter(|name| !name.is_empty());
-        if self.choice == Choice::Machine && state.is_none() {
-            self.choice = Choice::Clip(0);
-        }
-        let text = |c: &Clip| format!("{} · {:.2} {}", c.name, c.duration, t("anim_track.seconds"));
-        let saved = tf("anim_track.saved", &[("state", &state.unwrap_or_default())]);
-        let current = match self.choice {
-            Choice::Clip(i) => target.clips.get(i).map(text).unwrap_or_default(),
-            Choice::Machine => saved.clone(),
-        };
-        ui.add_enabled_ui(!self.track.editing(), |ui| {
-            egui::ComboBox::from_id_salt("preview-animation-clip")
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(&current)
-                .show_ui(ui, |ui| {
-                    if state.is_some() {
-                        ui.selectable_value(&mut self.choice, Choice::Machine, &saved);
-                        ui.separator();
-                    }
-                    for (i, c) in target.clips.iter().enumerate() {
-                        ui.selectable_value(&mut self.choice, Choice::Clip(i), text(c));
-                    }
-                })
-                .response
-                .on_hover_text(format!("{}: {current}", t("preview.clip")));
-        });
-    }
-
-    fn transport(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, target: &Target, events: &mut Vec<SceneEvent>) -> bool {
-        let mut toggle = false;
-        let editable = !self.track.editing();
-        ui.horizontal(|ui| {
-            let (glyph, hint) = if self.playing { (icon::PAUSE, t("preview.pause")) } else { (icon::RUN, t("preview.play")) };
-            toggle = ui.add_enabled_ui(editable, |ui| theme::icon_button_sized(ui, glyph, self.playing, hint, 24.0)).inner.clicked();
-            if theme::icon_button_sized(ui, icon::CAMERA_RESET, false, t("preview.frame"), 24.0).clicked() {
-                self.orbit = Orbit::framed(self.loaded.center, self.loaded.radius);
-            }
-            if ui.available_width() >= 230.0 && theme::icon_button_sized(ui, icon::ROTATE, false, t("anim_track.reverse"), 24.0).clicked() {
-                self.orbit.yaw += std::f32::consts::PI;
-            }
-            if ui.available_width() >= 200.0
-                && theme::icon_button_sized(ui, icon::SPIN, self.turntable, t("anim_track.orbit"), 24.0).clicked()
-            {
-                self.turntable = !self.turntable;
-            }
-            if ui.available_width() > 385.0 {
-                ui.weak(t("preview.speed"));
-            }
-            if ui
-                .add(egui::DragValue::new(&mut self.speed).speed(0.02).range(0.0..=4.0).suffix("×"))
-                .on_hover_text(t("preview.speed"))
-                .changed()
-                && let (Some(world), Some(root)) = (&mut self.loaded.world, self.loaded.root)
-            {
-                animation::set_speed(world, root, self.speed);
-            }
-            if markers::can_author(doc)
-                && ui
-                    .add_enabled_ui(editable && doc.is_dirty(), |ui| {
-                        theme::icon_button_sized(ui, icon::SAVE, false, t("anim_track.save"), 24.0)
-                    })
-                    .inner
-                    .clicked()
-            {
-                events.push(SceneEvent::SaveScene);
-            }
-            if ui.available_width() > 380.0 {
-                ui.separator();
-                ui.weak(t("preview.clip"));
-            }
-            self.choose(ui, target, doc);
-        });
-        toggle
-    }
-
-    fn panel(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, target: &Target, events: &mut Vec<SceneEvent>, height: f32, dt: f32) {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        let toggle = self.transport(ui, doc, target, events);
-        let initial = markers::machine(doc).and_then(markers::initial);
-        let clip = match self.choice {
+    fn active<'a>(&self, doc: &SceneDocument, target: &'a Target) -> Option<&'a Clip> {
+        match self.choice {
             Choice::Clip(index) => target.clips.get(index),
-            Choice::Machine => target.clips.iter().find(|c| Some(c.name.as_str()) == initial),
-        };
-        let Some(clip) = clip else {
+            Choice::Machine => {
+                let name = markers::machine(doc).and_then(markers::initial)?;
+                target.clips.iter().find(|c| c.name == name)
+            }
+        }
+    }
+
+    fn load_motion(&mut self, clip: &Clip) {
+        self.track.motion = self.loaded.world.as_ref().and_then(|world| {
+            let instance = world.animator.instance(self.loaded.root?)?;
+            let model = world.assets.model(instance.model)?;
+            timeline::Motion::read(model, &clip.name)
+        });
+    }
+
+    fn prepare_clip(&mut self, clip: &Clip, events: &mut Vec<SceneEvent>) {
+        if self.presented.as_ref() != Some(&clip.name) {
+            self.track = track::Track::default();
+            self.presented = Some(clip.name.clone());
+            self.time = 0.0;
+            self.load_motion(clip);
+            self.seek(clip, events);
+        }
+    }
+
+    fn finish_edit(&mut self, before: f32, doc: &SceneDocument, clip: &Clip, events: &mut Vec<SceneEvent>) {
+        if self.time != before {
+            self.track.window.reveal(clip.duration, self.time);
+            self.seek(clip, events);
+        }
+        let generation = (doc.revision(), doc.disk_revision());
+        if self.track.editing() || self.revision != Some(generation) {
+            self.playing = false;
+            self.last_event = None;
+        }
+        // A successful Inspector apply and the canvas may run in either order.
+        // Preserve the newly selected event; external changes are handled in sync_selection.
+        self.revision = Some(generation);
+        self.scene_dirty = doc.is_dirty();
+    }
+
+    fn panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        target: &Target,
+        events: &mut Vec<SceneEvent>,
+        frame: (f32, f32),
+        inspector: bool,
+    ) {
+        let (height, dt) = frame;
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+        ui.spacing_mut().interact_size.y = 26.0;
+        let top = ui.cursor().min.y;
+        self.header(ui, target, doc);
+        let Some(clip) = self.active(doc, target) else {
             self.playing = false;
             ui.weak(t("anim_track.no_single"));
             return;
@@ -597,88 +659,69 @@ impl AnimationPreview {
             ui.weak(t("anim_track.bad_clip"));
             return;
         }
-        let start = initial == Some(clip.name.as_str());
-        if self.presented.as_ref() != Some(&clip.name) {
-            self.track = track::Track::default();
-            self.presented = Some(clip.name.clone());
-            self.time = 0.0;
-            self.seek(clip, events);
-        }
-        if toggle {
-            if self.playing {
-                self.playing = false;
-            } else if let Err(e) = self.start(doc, clip) {
-                events.push(SceneEvent::Error(e));
-            }
-        }
-        let editable = markers::can_author(doc);
-        let rest = if editable { 139.0 } else { 162.0 };
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width().max(40.0), (height - rest).max(56.0)), egui::Sense::click_and_drag());
+        self.prepare_clip(clip, events);
+        let rows = self.grid.rows(height).min(height - if inspector { 123.0 } else { 153.0 });
+        let used = ui.cursor().min.y - top;
+        let free = height - used - rows - 44.0 - if inspector { 0.0 } else { 30.0 };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), free.max(48.0)), egui::Sense::click_and_drag());
+        self.grid.grip(ui, height);
         let before = self.time;
-        ui.horizontal(|ui| {
-            if ui.available_width() >= 380.0 {
-                ui.weak(t("preview.scrub"));
-            }
-            ui.add(
-                egui::DragValue::new(&mut self.time)
-                    .range(0.0..=clip.duration)
-                    .speed(0.005)
-                    .fixed_decimals(3)
-                    .suffix(format!(" {}", t("anim_track.seconds"))),
-            )
-            .on_hover_text(t("anim_track.scrub_hint"));
-            if editable {
-                let name = if start { t("anim_track.start") } else { t("anim_track.set_start") };
-                let label = if ui.available_width() >= theme::command_width(ui, name) + 72.0 { name } else { "" };
-                if ui
-                    .add_enabled_ui(!self.track.editing(), |ui| {
-                        theme::command_button(ui, icon::FIRST_FRAME, label, start, t("anim_track.start_hint"))
-                    })
-                    .inner
-                    .clicked()
-                    && !start
-                    && let Err(e) = markers::set_start(doc, target, clip)
-                {
-                    events.push(SceneEvent::Error(e));
-                }
-            }
-            if let Some(node) = doc.primary() {
-                ui.add(egui::Label::new(egui::RichText::new(doc.display_name(node)).color(theme::TEXT_DIM)).truncate())
-                    .on_hover_text(target.model.display().to_string());
-            }
-        });
-        self.track.ui(ui, doc, clip, &mut self.time, editable, events);
-        if !editable {
-            Self::select_root(ui, doc);
-            ui.add(egui::Label::new(egui::RichText::new(t("anim_track.root_required")).color(theme::TEXT_DIM)).truncate())
-                .on_hover_text(t("anim_track.root_required"));
+        let mode = (self.grid.looping, self.track.window.range);
+        let mut toggle = self.transport(ui, doc, clip, events);
+        if let Err(e) = self.track.ui(ui, doc, clip, &mut self.time, self.grid, rows) {
+            events.push(SceneEvent::Error(e));
         }
-        if self.time != before {
-            self.seek(clip, events);
+        if let Some(draft) = &mut self.track.draft {
+            draft.time = self.time;
+        } else if ui.is_enabled() && self.owns_keyboard(ui.ctx()) && !egui::Popup::is_any_open(ui.ctx()) {
+            toggle |= ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space));
         }
-        if self.track.editing() || self.revision != Some((doc.revision(), doc.disk_revision())) {
+        if !inspector {
+            self.inline(ui, doc, target, clip, events);
+        }
+        self.finish_edit(before, doc, clip, events);
+        if toggle && self.playing {
             self.playing = false;
-            self.last_event = None;
+        } else if (toggle || (self.playing && mode != (self.grid.looping, self.track.window.range)))
+            && let Err(e) = self.start(doc, clip)
+        {
+            self.playing = false;
+            events.push(SceneEvent::Error(e));
         }
-        // Keep the accepted selection, but invalidate it on an external edit, Undo or Redo.
-        self.revision = Some((doc.revision(), doc.disk_revision()));
         let moved = self.orbit.interact(ui, &response);
         if self.playing && self.speed > 0.0 {
-            self.advance(dt);
+            if let Err(e) = self.advance(dt) {
+                self.playing = false;
+                events.push(SceneEvent::Error(e));
+            }
+            self.track.window.reveal(clip.duration, self.time);
             if self.turntable && !moved {
                 self.orbit.spin(dt);
             }
             ui.ctx().request_repaint();
         }
+        if (std::mem::take(&mut self.studio.fit) || response.double_clicked())
+            && let Some(stage) = &self.loaded.stage
+        {
+            stage.fit(&mut self.orbit, rect.aspect_ratio());
+        }
         if self.surface.has_gpu() {
-            if let Some(world) = &mut self.loaded.world {
-                super::environment(doc).apply_to(&mut world.scene);
+            if let (Some(world), Some(stage)) = (&mut self.loaded.world, &self.loaded.stage) {
                 self.orbit.apply(world);
-                self.surface.draw(ui, rect, world);
+                stage.light(world, &self.orbit, &self.studio);
+                if self.surface.draw(ui, rect, world).is_none() {
+                    stage.overlay(ui, rect, world, &self.studio);
+                }
             }
         } else {
-            ui.put(rect, egui::Label::new(Blocked::NoGpu.text()).wrap());
+            // Do not change the layout cursor after placing the time ruler.
+            ui.painter_at(rect).text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                Blocked::NoGpu.text(),
+                egui::FontId::proportional(12.0),
+                theme::TEXT_DIM,
+            );
         }
         if let Some(event) = &self.last_event {
             let at = rect.left_top() + egui::vec2(6.0, 6.0);
@@ -862,9 +905,9 @@ mod tests {
         assert!(!game.is_dirty());
         preview.time = 0.0;
         preview.start(&game, walk).unwrap();
-        preview.advance(0.55);
+        preview.advance(0.55).unwrap();
         assert!(preview.last_event.is_none());
-        preview.advance(0.1);
+        preview.advance(0.1).unwrap();
         assert!(preview.last_event.as_ref().is_some_and(|text| text.contains("heel")));
         animation::update(&mut game.world, 0.55);
         assert!(game.world.animator.take_events().is_empty());
@@ -875,6 +918,92 @@ mod tests {
         assert_eq!(fired[0].clip, "walk");
         assert_eq!(fired[0].name, "heel");
         assert_eq!(fired[0].payload, event.payload);
+    }
+
+    #[test]
+    fn loop_selection_is_preview_only_and_respects_the_actual_marker_crossings() {
+        let dir = folder("anim-loop");
+        let mut doc = SceneDocument::new_scene(&dir.0, &dir.0.join("level.scene"));
+        let model = fixtures::rig_glb(&dir.0);
+        super::rig::insert(&mut doc, &model).unwrap();
+        let target = resolve(&doc).unwrap();
+        let clip = target.clips.iter().find(|c| c.name == "idle").unwrap();
+        for (name, t) in [("before", 0.125), ("heel", 0.75), ("after", 1.01)] {
+            let mut d = markers::Draft::begin(&doc, clip, t, None).unwrap();
+            d.name = name.into();
+            d.commit(&mut doc, clip, false).unwrap();
+        }
+        let rev = doc.revision();
+        let mut preview = AnimationPreview::default();
+        preview.prepare_shot(&doc, false);
+        assert!(preview.loaded.stage.as_ref().unwrap().has_joints());
+        preview.track.window.select(1.0, 0.5, clip.duration);
+        preview.start(&doc, clip).unwrap();
+        assert_eq!(preview.time, 0.5);
+        preview.advance(0.125).unwrap();
+        assert!(preview.last_event.is_none());
+        preview.advance(0.5).unwrap();
+        assert_eq!(preview.time, 0.625);
+        assert!(preview.last_event.as_ref().is_some_and(|s| s.contains("heel")));
+        preview.advance(1.4).unwrap();
+        assert!((preview.time - 0.525).abs() < 0.00001);
+        assert!(preview.last_event.as_ref().is_some_and(|s| s.contains("heel")));
+        preview.grid.looping = false;
+        preview.start(&doc, clip).unwrap();
+        preview.advance(0.6).unwrap();
+        assert!(!preview.playing);
+        assert_eq!(preview.time, 1.0);
+        assert!(preview.last_event.as_ref().is_some_and(|s| s.contains("heel")));
+        assert_eq!(doc.revision(), rev);
+    }
+
+    #[test]
+    fn moving_the_event_editor_between_docks_preserves_the_draft_and_commit_is_one_undo() {
+        use egui::{Event, Key, Modifiers, Pos2, Rect, vec2};
+        use engine::anim_graph::EventArg;
+        let dir = folder("anim-context");
+        let mut doc = SceneDocument::new_scene(&dir.0, &dir.0.join("level.scene"));
+        let model = fixtures::rig_glb(&dir.0);
+        let node = super::rig::insert(&mut doc, &model).unwrap();
+        let target = resolve(&doc).unwrap();
+        let clip = target.clips.iter().find(|c| c.name == "idle").unwrap();
+        let mut mark = markers::Draft::begin(&doc, clip, 0.25, None).unwrap();
+        mark.name = "step".into();
+        mark.payload = vec![EventArg { name: "surface".into(), text: Some("wood".into()), ..Default::default() }];
+        mark.commit(&mut doc, clip, false).unwrap();
+        let mut preview = AnimationPreview::default();
+        preview.prepare_shot(&doc, false);
+        preview.track.begin(&doc, clip, 0.25, Some(0), true).unwrap();
+        preview.track.draft.as_mut().unwrap().payload[0].text = Some("stone".into());
+        doc.save().unwrap();
+        preview.sync_selection(&doc);
+        assert!(preview.track.editing(), "saving the scene must neither drop nor silently apply the draft");
+        assert_eq!(markers::machine(&doc).unwrap().events[0].payload[0].text.as_deref(), Some("wood"));
+        let ctx = egui::Context::default();
+        let key = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        for (side, events) in [(true, vec![]), (false, vec![]), (true, vec![key])] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(if side { 246.0 } else { 510.0 }, 296.0))),
+                events,
+                ..Default::default()
+            };
+            let mut messages = vec![];
+            let mut out = ctx.run_ui(input, |ui| {
+                if side {
+                    preview.inspector_ui(ui, Some(&mut doc), &mut messages);
+                } else {
+                    preview.ui(ui, Some(&mut doc), &mut messages, false);
+                }
+            });
+            out.textures_delta.clear();
+            assert!(messages.is_empty(), "{messages:?}");
+        }
+        assert!(!preview.track.editing());
+        assert_eq!(markers::machine(&doc).unwrap().events[0].payload[0].text.as_deref(), Some("stone"));
+        doc.undo().unwrap();
+        doc.select(node);
+        assert_eq!(markers::machine(&doc).unwrap().events[0].payload[0].text.as_deref(), Some("wood"));
+        assert!(!doc.is_dirty());
     }
 
     #[test]
@@ -890,11 +1019,11 @@ mod tests {
         let frame = |doc: &mut SceneDocument, preview: &mut AnimationPreview, events| {
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut messages = Vec::new();
-            let mut out = ctx.run_ui(input, |ui| preview.ui(ui, Some(doc), &mut messages));
+            let mut out = ctx.run_ui(input, |ui| preview.ui(ui, Some(doc), &mut messages, false));
             out.textures_delta.clear(); // Input-only harness: no GPU backend consumes the font atlas here.
             assert!(messages.is_empty(), "{messages:?}");
             out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.fill == theme::BG && (r.rect.height() - 41.0).abs() < 0.5 => Some(r.rect),
+                egui::Shape::Rect(r) if r.fill == theme::BG && (r.rect.height() - 82.0).abs() < 0.5 => Some(r.rect),
                 _ => None,
             })
         };
@@ -909,17 +1038,31 @@ mod tests {
         doc.save().unwrap();
         frame(&mut doc, &mut preview, vec![]);
         let lane = frame(&mut doc, &mut preview, vec![]).expect("a timeline is visible without a GPU");
-        let scrub = pos2(lane.center().x, lane.top() + 5.0);
-        let add = lane.left_bottom() + vec2(11.5, 15.5);
+        let layout = timeline::Layout::new(lane, preview.track.window.visible(2.0), preview.track.motion.is_some());
+        let scrub = pos2(layout.x(1.0), lane.top() + 5.0);
+        let add = lane.right_top() - vec2(14.0, 16.0);
         let click = |doc: &mut SceneDocument, preview: &mut AnimationPreview, pos| {
             frame(doc, preview, vec![Event::PointerMoved(pos), press(pos, true)]);
             frame(doc, preview, vec![press(pos, false)]);
         };
         click(&mut doc, &mut preview, scrub);
         assert!((preview.time - 1.0).abs() < 0.02);
+        assert!(preview.owns_keyboard(&ctx));
+        frame(&mut doc, &mut preview, vec![key(Key::End)]);
+        assert_eq!(preview.time, 2.0);
+        frame(&mut doc, &mut preview, vec![key(Key::ArrowLeft)]);
+        assert!((preview.time - 119.0 / 60.0).abs() < 0.00001);
+        frame(&mut doc, &mut preview, vec![key(Key::Home)]);
+        assert_eq!(preview.time, 0.0);
+        frame(&mut doc, &mut preview, vec![key(Key::Space)]);
+        assert!(preview.playing && preview.owns_keyboard(&ctx));
+        frame(&mut doc, &mut preview, vec![key(Key::Space)]);
+        assert!(!preview.playing);
+        click(&mut doc, &mut preview, scrub);
         click(&mut doc, &mut preview, add);
         assert!(preview.track.editing());
         frame(&mut doc, &mut preview, vec![]);
+        assert!(!preview.owns_keyboard(&ctx));
         frame(&mut doc, &mut preview, vec![Event::Text("step".into())]);
         frame(&mut doc, &mut preview, vec![key(Key::Enter)]);
         assert!(!preview.track.editing());
@@ -927,7 +1070,7 @@ mod tests {
         assert_eq!(mark.name, "step");
         assert!((mark.time - 1.0).abs() < 0.02);
         let rev = doc.revision();
-        let diamond = pos2(lane.center().x, lane.top() + 28.0);
+        let diamond = pos2(layout.x(1.0), layout.events.center().y);
         let to = diamond + vec2(80.0, 0.0);
         frame(&mut doc, &mut preview, vec![Event::PointerMoved(diamond), press(diamond, true)]);
         frame(&mut doc, &mut preview, vec![Event::PointerMoved(to)]);
@@ -940,5 +1083,21 @@ mod tests {
         doc.undo().unwrap();
         assert!(!doc.is_dirty());
         assert!(markers::machine(&doc).unwrap().events.is_empty());
+        // Drag the blue clip strip, not a diamond. The range is local, snapped
+        // to the chosen grid, and cannot create an authoring command.
+        frame(&mut doc, &mut preview, vec![]);
+        preview.grid.fps = 24;
+        preview.grid.snap = true;
+        let a = pos2(layout.x(0.24), layout.clip.center().y);
+        let b = pos2(layout.x(1.26), layout.clip.center().y);
+        frame(&mut doc, &mut preview, vec![Event::PointerMoved(a), press(a, true)]);
+        frame(&mut doc, &mut preview, vec![Event::PointerMoved(b)]);
+        frame(&mut doc, &mut preview, vec![press(b, false)]);
+        assert_eq!(preview.track.window.range, Some(timeline::Span { start: 0.25, end: 1.25 }));
+        preview.track.window.fit_range(2.0);
+        assert_eq!(preview.track.window.visible(2.0), preview.track.window.range.unwrap());
+        assert_eq!(preview.grid.step(0.25, 2.0, true), 7.0 / 24.0);
+        assert!(!preview.track.editing());
+        assert!(!doc.is_dirty());
     }
 }

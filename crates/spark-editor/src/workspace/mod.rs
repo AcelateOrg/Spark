@@ -17,10 +17,12 @@ mod export_plan;
 mod game;
 mod intake;
 mod layout;
+mod layout_profiles;
 mod palette;
 mod problems;
 mod profiler;
 mod project_options;
+mod terrain_brush;
 #[cfg(test)]
 mod tests;
 mod tilemap;
@@ -87,6 +89,8 @@ pub enum Action {
         expected: Option<spark_project::import_profile::ModelRule>,
         rule: Option<spark_project::import_profile::ModelRule>,
     },
+    /// Open an isolated copy of the exact height grid shown in the PNG tab.
+    SculptHeightmap(PathBuf),
     /// Refresh only the visible preview's cache. Never save a tab implicitly.
     RefreshAsset {
         path: PathBuf,
@@ -170,6 +174,10 @@ pub enum Action {
     /// Continue with the unsaved edits of the last session, or drop them.
     RestoreSceneDraft(SceneDraft),
     DiscardSceneDraft(SceneDraft),
+    ManageLayouts,
+    SaveLayoutAs,
+    ApplyLayout(String),
+    ConfirmLayout,
     ResetLayout,
     ToggleDrawer,
     FocusProject,
@@ -182,6 +190,7 @@ pub enum Action {
     OpenPalette(palette::Mode),
     /// Select a node of the open scene and look at it.
     SceneSelect(engine::NodeId),
+    SceneSelectByName(String),
     /// Place an instance of this prefab (game path) where the scene view looks.
     ScenePrefab(String),
     /// Show the code area: the last code tab, else the start page.
@@ -223,6 +232,7 @@ pub enum Tab {
 
 enum Dialog {
     ImportAssets(Box<intake::Batch>),
+    TerrainBrush(Box<terrain_brush::Brush>),
     ExportPlan(Box<export_plan::Preview>),
     Courier {
         /// None while checking this project. Closing the preview never installs anything.
@@ -252,6 +262,7 @@ enum Dialog {
     },
     /// Leaving the project with unsaved documents.
     CloseProject,
+    Layouts(layout_profiles::Form),
     Settings(Box<crate::welcome::Preferences>),
     ProjectSettings(Box<project_options::ProjectOptions>),
     NewScene {
@@ -280,7 +291,9 @@ enum Dialog {
 /// Whether Escape or a click outside may close the dialog. The draft question must be answered: closed without a choice,
 /// the next edit would overwrite the only copy of the draft.
 fn dismissable(d: &Dialog) -> bool {
-    !matches!(d, Dialog::SceneDraft { .. }) && !matches!(d, Dialog::ImportAssets(batch) if batch.running())
+    !matches!(d, Dialog::TerrainBrush(brush) if brush.pending())
+        && !matches!(d, Dialog::SceneDraft { .. })
+        && !matches!(d, Dialog::ImportAssets(batch) if batch.running())
 }
 
 pub struct Workspace {
@@ -290,8 +303,10 @@ pub struct Workspace {
     dock: DockState<Tab>,
     dock_lang: Option<Lang>,
     geometry: drawer::Geometry,
+    layout_fit: Option<layout_profiles::Fit>,
     /// A play session borrows the middle view; Stop returns to this exact editor tab if still open.
     before_play: Option<Tab>,
+    recent_work: Option<Tab>,
     docs: Documents,
     explorer: Explorer,
     console: Console,
@@ -340,8 +355,7 @@ pub struct Workspace {
 fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::SceneView, Tab::Viewport]);
     let tree = dock.main_surface_mut();
-    let [top, _bottom] =
-        tree.split_below(NodeIndex::root(), 0.72, vec![Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]);
+    let [top, _bottom] = tree.split_below(NodeIndex::root(), 0.72, vec![Tab::Explorer, Tab::Console, Tab::Problems]);
     let [_viewport, right] = tree.split_right(top, 0.70, vec![Tab::Hierarchy]);
     let [_hierarchy, _inspector] = tree.split_below(right, 0.42, vec![Tab::Inspector]);
     dock
@@ -390,7 +404,9 @@ impl Workspace {
             assets: AssetPreviews::default(),
             dock: default_layout(),
             geometry: drawer::Geometry::default(),
+            layout_fit: None,
             before_play: None,
+            recent_work: None,
             dock_lang: None,
             docs: Documents::default(),
             console: Console::default(),
@@ -437,6 +453,7 @@ impl Workspace {
         let root = ws.project.root.clone();
         let recent = settings.recent(&root).cloned().unwrap_or_default();
         ws.restore_layout(recent.layout);
+        ws.explorer.restore_browser(&recent.browser);
         for rel in &recent.open_files {
             let path = root.join(rel);
             if path.is_file() {
@@ -483,6 +500,14 @@ impl Workspace {
             "palette" => self.palette.open(palette::Mode::Commands),
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),
+            "game_phone" => {
+                self.show_tab(Tab::Viewport);
+                self.viewport.preview_phone();
+            }
+            "game_focus" => {
+                self.show_tab(Tab::Viewport);
+                self.viewport.maximized = true;
+            }
             step if step == "components" || step.starts_with("components:") => {
                 self.handle(Action::AddComponent, settings, toasts);
                 if let Some(query) = step.strip_prefix("components:") {
@@ -500,6 +525,9 @@ impl Workspace {
                 {
                     options.show_package();
                 }
+            }
+            "layouts" => {
+                self.handle(Action::ManageLayouts, settings, toasts);
             }
             "drawer_folded" => self.fold_drawer(true),
             "drawer_project" | "drawer_tree" | "drawer_short" => {
@@ -551,6 +579,10 @@ impl Workspace {
                     self.show_tab(Tab::Debug);
                 }
             }
+            step if step.starts_with("watch:") && self.viewport.is_starting_play() => {
+                self.viewport.prepare_watch(step["watch:".len()..].trim());
+                self.show_tab(Tab::Debug);
+            }
             "problems" => self.show_tab(Tab::Problems),
             "console" => self.show_tab(Tab::Console),
             "check" if !self.has_unsaved() => {
@@ -566,7 +598,34 @@ impl Workspace {
                 let tab = self.active_doc.clone().map(Tab::Doc).unwrap_or(Tab::Start);
                 self.show_tab(tab);
             }
+            "terrain" => {
+                if let Some(doc) = &mut self.scene
+                    && let Some(row) = crate::scene::hierarchy::build_rows(doc, |_, _| true)
+                        .into_iter()
+                        .find(|row| doc.object(&row.id).is_some_and(|o| doc.world.scene[o].terrain_spec.is_some()))
+                {
+                    doc.select(row.id.clone());
+                    self.hierarchy.reveal(doc, &row.id);
+                    self.scene_view.focus(doc, &row.id);
+                    self.inspector.show_terrain(doc);
+                    self.scene_focus = true;
+                    self.show_tab(Tab::SceneView);
+                    self.show_tab(Tab::Inspector);
+                }
+            }
             "material_workbench" => self.show_tab(Tab::MaterialPreview),
+            "particles:burst" => {
+                if let Some(doc) = &mut self.scene
+                    && let Some(row) = crate::scene::hierarchy::build_rows(doc, |_, _| true)
+                        .into_iter()
+                        .find(|row| doc.object(&row.id).is_some_and(|id| doc.world.scene[id].emitter.is_some()))
+                {
+                    doc.select(row.id.clone());
+                    self.hierarchy.reveal(doc, &row.id);
+                    self.particle_preview.prepare_shot(doc);
+                }
+                self.show_tab(Tab::ParticlePreview);
+            }
             "animation" | "animation:reverse" => {
                 if let Some(doc) = &mut self.scene {
                     // Show an actual authored track if one exists. Do not insert a rig,
@@ -626,8 +685,15 @@ impl Workspace {
         self.has_open_scene() && self.scene_view.rendered_scene()
     }
 
+    fn pending_brush(&self) -> bool {
+        matches!(&self.dialog, Some(Dialog::TerrainBrush(brush)) if brush.pending())
+    }
+
     pub fn has_unsaved(&self) -> bool {
-        self.material_preview.pending() || self.docs.any_dirty() || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
+        self.pending_brush()
+            || self.material_preview.pending()
+            || self.docs.any_dirty()
+            || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
     }
 
     /// Saves the scene document. `false` when it could not be written (the reason is shown).
@@ -703,6 +769,10 @@ impl Workspace {
     /// Saves the scene and every code file. `false` when something could not be written: whatever wanted to go on
     /// (close, quit, run, build) must stop then.
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
+        if self.pending_brush() {
+            toasts.warning(crate::i18n::t("heightmap.review"));
+            return false;
+        }
         if self.material_preview.pending() {
             self.show_tab(Tab::MaterialPreview);
             toasts.warning(crate::i18n::t("surface_study.review"));
@@ -768,6 +838,7 @@ impl Workspace {
         settings.remember_files(root, open, active);
         if let Some(recent) = settings.recent.iter_mut().find(|r| r.path == *root) {
             recent.layout = self.layout_preferences();
+            recent.browser = self.explorer.browser_preferences();
         }
     }
 }

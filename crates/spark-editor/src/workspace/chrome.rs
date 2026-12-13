@@ -1,4 +1,4 @@
-//! Menu, workspace switcher, play controls, status and command palette.
+//! Project menu, play controls, status and command palette.
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
 
@@ -17,78 +17,108 @@ pub enum WorkArea {
     Asset,
 }
 
-/// Keep target positions identical across game-state changes. Only the captions are conditional:
-/// first Restart, then Step, Pause and finally Play collapse to symbols as the window shrinks.
-struct Transport {
-    slots: [f32; 4],
+/// One measured row for project, menus, play and global tools. The idle Play button
+/// and Stop stay at the same coordinate, even when the external session starts.
+#[derive(Clone, Copy)]
+struct BarPlan {
+    project: egui::Rect,
+    menus: egui::Rect,
+    play: egui::Rect,
+    globals: egui::Rect,
+    compact: bool,
 }
 
-impl Transport {
-    fn fit(ui: &egui::Ui, width: f32) -> Self {
-        let mut slots = [
-            theme::command_width(ui, t("viewport.play")).max(theme::command_width(ui, t("viewport.stop"))),
-            theme::command_width(ui, t("game.pause")).max(theme::command_width(ui, t("game.resume"))),
-            theme::command_width(ui, t("game.step")).max(theme::command_width(ui, t("symbols.frame_one"))),
-            theme::command_width(ui, t("game.restart")),
-        ];
-        let mut needed = (Self { slots }).width();
-        for slot in slots.iter_mut().rev() {
-            if needed <= width {
-                break;
-            }
-            needed -= *slot - 22.0;
-            *slot = 22.0;
+const BUTTON: f32 = 28.0;
+const GAP: f32 = 3.0;
+const GROUP_GAP: f32 = 10.0;
+const BRAND: f32 = 24.0;
+const TRANSPORT: f32 = 4.0 * BUTTON + 3.0 * GAP;
+const GLOBALS: f32 = 5.0 * BUTTON + 4.0 * GAP;
+pub(super) const MENU_KEYS: [&str; 5] = ["menu.file", "shell.edit", "menu.game", "menu.view", "menu.help"];
+
+impl BarPlan {
+    fn fit(ui: &egui::Ui, bar: egui::Rect, project: &str) -> Self {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let measure = |name: &str| ui.painter().layout_no_wrap(name.into(), font.clone(), theme::TEXT).size().x;
+        // MenuBar replaces normal spacing. Account for each button's margins, not just its text.
+        let menu_w: f32 = MENU_KEYS.into_iter().map(|name| measure(t(name)) + 2.0 * ui.spacing().button_padding.x + 7.0).sum();
+        let global_x = bar.right() - GLOBALS;
+        let latest_play = global_x - GROUP_GAP - TRANSPORT;
+        let left_limit = (latest_play - GROUP_GAP - bar.left()).max(0.0);
+        let compact = left_limit < menu_w + BRAND + 84.0;
+        let menu_w = if compact { 0.0 } else { menu_w };
+        let available = (left_limit - menu_w).max(0.0);
+        let desired = BRAND + (measure(project) + 30.0).clamp(84.0, 198.0);
+        let project_w = desired.min(available);
+        let end = bar.left() + project_w + menu_w;
+        let play_x = (bar.center().x - BUTTON - GAP * 0.5).max(end + GROUP_GAP).min(latest_play);
+        let rect = |x, w| egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(w, bar.height()));
+        Self {
+            project: rect(bar.left(), project_w),
+            menus: rect(bar.left() + project_w, menu_w),
+            play: rect(play_x, TRANSPORT),
+            globals: rect(global_x, GLOBALS),
+            compact,
         }
-        Self { slots }
     }
 
-    fn width(&self) -> f32 {
-        // Four controls, three 2-point gaps and the group frame.
-        self.slots.iter().sum::<f32>() + 12.0
+    fn row(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> egui::Ui {
+        let mut row =
+            ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row.shrink_clip_rect(rect);
+        row.spacing_mut().item_spacing.x = GAP;
+        row
     }
+}
 
-    fn show(&self, ui: &mut egui::Ui, state: GameState, embedded: bool, actions: &mut Vec<Action>) {
-        let stopped = state == GameState::Stopped;
-        let paused = state == GameState::Paused;
-        let ready = matches!(state, GameState::Running | GameState::Paused);
-        let stop = if embedded { t("game.stop_embedded_hint") } else { t("game.stop_external_hint") };
-        let play = if stopped {
-            (icon::RUN, t("viewport.play"), format!("{} (F5)", t("game.run")), Action::TogglePlay)
-        } else {
-            (icon::STOP, t("viewport.stop"), format!("{stop} (Shift+F5)"), Action::Stop)
-        };
-        let pause = if paused { t("game.resume") } else { t("game.pause") };
-        let step = if stopped {
-            let key = ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
-            (icon::FIRST_FRAME, t("symbols.frame_one"), format!("{} ({key})", t("game.first_frame")), Action::FirstFrame)
-        } else {
-            (icon::STEP, t("game.step"), format!("{} (F7)", t("game.step")), Action::Step)
-        };
-        let commands = [
-            (play, state != GameState::Stopping, false),
-            ((if paused { icon::RUN } else { icon::PAUSE }, pause, format!("{pause} (F6)"), Action::TogglePause), ready, paused),
-            (step, stopped || ready, false),
-            (
-                (icon::RESTART, t("game.restart"), format!("{} (Ctrl+F5)", t("game.restart")), Action::Restart),
-                !stopped && state != GameState::Stopping,
-                false,
-            ),
-        ];
-        theme::group(ui, |ui| {
-            for (((glyph, label, mut hint, action), enabled, on), slot) in commands.into_iter().zip(self.slots) {
-                if !enabled {
-                    let why = if stopped { t("symbols.play_first") } else { game::state_label(state).1 };
-                    hint.push('\n');
-                    hint.push_str(why);
-                }
-                let caption = if slot > 22.0 { label } else { "" };
-                ui.add_enabled_ui(enabled, |ui| {
-                    if theme::command_slot(ui, glyph, caption, on, &hint, slot).clicked() {
-                        actions.push(action);
-                    }
-                });
+struct Transport;
+
+impl Transport {
+    fn show(ui: &mut egui::Ui, state: GameState, embedded: bool, actions: &mut Vec<Action>) {
+        if state == GameState::Stopped {
+            let toggle = theme::icon_button_sized(ui, icon::RUN, false, &format!("{} (F5)", t("game.run")), BUTTON);
+            if toggle.clicked() {
+                actions.push(Action::TogglePlay);
             }
-        });
+            let arrow = theme::icon_button_sized(ui, icon::CARET_DOWN, false, t("shell.launch"), BUTTON);
+            egui::Popup::menu(&arrow).show(|ui| {
+                let first = ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
+                for (glyph, label, key, action) in [
+                    (icon::RUN, t("game.run"), "F5", Action::TogglePlay),
+                    (icon::FIRST_FRAME, t("game.first_frame"), first.as_str(), Action::FirstFrame),
+                    (icon::VIEWPORT, t("game.run_devtools"), "", Action::Run),
+                    (icon::SETTINGS, t("project_options.title"), "", Action::ProjectSettings),
+                ] {
+                    let response = ui.add(egui::Button::new(format!("{glyph}   {label}")).shortcut_text(key));
+                    if response.clicked() {
+                        actions.push(action);
+                        ui.close();
+                    }
+                }
+            });
+            return;
+        }
+        let ready = matches!(state, GameState::Running | GameState::Paused);
+        let paused = state == GameState::Paused;
+        let stop = if embedded { t("game.stop_embedded_hint") } else { t("game.stop_external_hint") };
+        let pause = if paused { t("game.resume") } else { t("game.pause") };
+        let commands = [
+            (icon::STOP, format!("{stop} (Shift+F5)"), state != GameState::Stopping, Action::Stop),
+            (if paused { icon::RUN } else { icon::PAUSE }, format!("{pause} (F6)"), ready, Action::TogglePause),
+            (icon::STEP, format!("{} (F7)", t("game.step")), ready, Action::Step),
+            (icon::RESTART, format!("{} (Ctrl+F5)", t("game.restart")), state != GameState::Stopping, Action::Restart),
+        ];
+        for (glyph, mut hint, enabled, action) in commands {
+            if !enabled {
+                hint.push('\n');
+                hint.push_str(game::state_label(state).1);
+            }
+            ui.add_enabled_ui(enabled, |ui| {
+                if theme::icon_button_sized(ui, glyph, false, &hint, BUTTON).clicked() {
+                    actions.push(action);
+                }
+            });
+        }
     }
 }
 
@@ -107,240 +137,137 @@ impl Workspace {
         }
     }
 
-    /// Which work area the middle of the window shows.
-    pub(super) fn work_area(&self) -> WorkArea {
+    /// One authoritative centre tab. A click in a tool dock is not a switch
+    /// to another document, even in a split or in a detached window.
+    pub(super) fn work_tab(&self) -> Option<&Tab> {
+        let recent = self.recent_work.as_ref().filter(|tab| tab_visible(&self.dock, tab));
+        let current = self.focused_work();
         if self.scene_focus && self.editing_scene_visible() {
-            WorkArea::Scene
-        } else if let Some(tab) = self.focused_work() {
-            match tab {
-                Tab::Viewport => WorkArea::Game,
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => WorkArea::Scene,
-                Tab::Asset(_) => WorkArea::Asset,
-                _ => WorkArea::Script,
+            let scene_tab = |tab: &&Tab| matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview);
+            if let Some(tab) = current.filter(scene_tab).or_else(|| recent.filter(scene_tab)) {
+                return Some(tab);
             }
-        } else if tab_visible(&self.dock, &Tab::Viewport) {
-            WorkArea::Game
-        } else if self.editing_scene_visible() {
-            WorkArea::Scene
-        } else if self.visible_asset().is_some() {
-            WorkArea::Asset
-        } else {
-            WorkArea::Script
+            return self.dock.iter_all_tabs().map(|(_, tab)| tab).find(|tab| scene_tab(tab) && tab_visible(&self.dock, tab));
+        }
+        current.or(recent).or_else(|| {
+            let mut first = None;
+            for (_, leaf) in self.dock.iter_leaves() {
+                if leaf.collapsed {
+                    continue;
+                }
+                let Some(tab) = leaf.tabs.get(leaf.active.0) else {
+                    continue;
+                };
+                match tab {
+                    Tab::Doc(path) if self.active_doc.as_ref() == Some(path) => return Some(tab),
+                    Tab::Viewport
+                    | Tab::SceneView
+                    | Tab::MaterialPreview
+                    | Tab::AnimationPreview
+                    | Tab::Start
+                    | Tab::Doc(_)
+                    | Tab::Asset(_) => {
+                        first.get_or_insert(tab);
+                    }
+                    _ => {}
+                }
+            }
+            first
+        })
+    }
+
+    pub(super) fn context_doc(&self) -> Option<std::path::PathBuf> {
+        match self.work_tab() {
+            Some(Tab::Doc(path)) if self.docs.get(path).is_some() => Some(path.clone()),
+            _ => None,
         }
     }
 
-    /// The menu, play controls and project tools each have a reserved rectangle.
-    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let height = 28.0;
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
-        let state = self.transport_state();
-        let viewport_active = self.viewport.play_active();
-        // Preserve the menu and the project tools before opting into longer localized captions.
-        let transport = Transport::fit(ui, (bar.width() - 700.0).max(100.0));
-        let center_w = transport.width();
-        let ideal_center_left = bar.center().x - center_w * 0.5;
-        let min_left_w = 240.0_f32.min(bar.width() * 0.42);
-        let center_left = ideal_center_left.max(bar.left() + min_left_w + 6.0);
-        let center_right = (center_left + center_w).min(bar.right() - 120.0);
-        let center_rect =
-            egui::Rect::from_min_max(egui::pos2(center_left, bar.top()), egui::pos2(center_right.max(center_left), bar.bottom()));
-        let left_rect = egui::Rect::from_min_max(bar.min, egui::pos2((center_rect.left() - 6.0).max(bar.left()), bar.bottom()));
-        let right_rect = egui::Rect::from_min_max(egui::pos2((center_rect.right() + 6.0).min(bar.right()), bar.top()), bar.max);
+    pub(super) fn work_area(&self) -> WorkArea {
+        match self.work_tab() {
+            Some(Tab::Viewport) => WorkArea::Game,
+            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview) => WorkArea::Scene,
+            Some(Tab::Asset(_)) => WorkArea::Asset,
+            _ => WorkArea::Script,
+        }
+    }
 
-        let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        left_ui.set_clip_rect(left_rect);
-        left_ui.spacing_mut().item_spacing.x = 3.0;
-        if left_rect.width() > 284.0 {
-            crate::brand::mark(&mut left_ui, 16.0, theme::ACCENT);
-            left_ui.add_space(2.0);
+    /// One row. No second workspace switcher: the active document stays in the dock.
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, profiles: &toml::Table) {
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+        let plan = BarPlan::fit(ui, bar, &self.project.title);
+        let mut project = BarPlan::row(ui, "project-switch", plan.project);
+        if plan.project.width() >= BRAND + 40.0 {
+            crate::brand::mark(&mut project, 18.0, theme::ACCENT);
         }
-        // MenuBar otherwise consumes all available width even when only five short entries are painted.
-        let font = egui::TextStyle::Button.resolve(left_ui.style());
-        let menus = ["menu.file", "menu.scene", "menu.game", "menu.view", "menu.help"];
-        let menu_width: f32 = menus
-            .into_iter()
-            .map(|name| {
-                left_ui.painter().layout_no_wrap(t(name).into(), font.clone(), theme::TEXT).size().x
-                    + 2.0 * left_ui.spacing().button_padding.x
-                    + 5.0
-            })
-            .sum();
-        left_ui.allocate_ui_with_layout(
-            egui::vec2(menu_width.min(left_ui.available_width()), 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| self.menu_bar(ui, actions),
-        );
-        let area = self.work_area();
-        let modes = [
-            (
-                WorkArea::Scene,
-                icon::SCENE,
-                t("workspace.mode_scene"),
-                t("workbench.scene_return"),
-                "Alt+1",
-                Action::ShowTab(Tab::SceneView),
-            ),
-            (
-                WorkArea::Game,
-                icon::VIEWPORT,
-                t("workspace.mode_game"),
-                t("workbench.game_preview"),
-                "Alt+2",
-                Action::ShowTab(Tab::Viewport),
-            ),
-            (WorkArea::Script, icon::CODE, t("workbench.code"), t("workspace.mode_script_hint"), "Alt+3", Action::ShowScript),
-        ];
-        if left_ui.available_width() >= 88.0 {
-            theme::divider(&mut left_ui);
-            let labels = modes.iter().map(|m| theme::command_width(&left_ui, m.2) + 3.0).sum::<f32>() <= left_ui.available_width();
-            for (mode, glyph, caption, hint, key, action) in modes {
-                let text = if labels { caption } else { "" };
-                if theme::command_button(&mut left_ui, glyph, text, mode == area, &format!("{hint} ({key})")).clicked() {
-                    actions.push(action);
-                }
+        let name = if self.has_unsaved() { format!("{}  •", self.project.title) } else { self.project.title.clone() };
+        let width = project.available_width().max(0.0);
+        let (rect, project_button) = project.allocate_exact_size(egui::vec2(width, BUTTON), egui::Sense::click());
+        let project_button =
+            project_button.on_hover_text(self.project.root.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        project_button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, project.is_enabled(), &name));
+        if project_button.hovered() || project_button.is_pointer_button_down_on() {
+            project.painter().rect_filled(rect, theme::RADIUS, theme::RAISED);
+        }
+        if project_button.has_focus() {
+            theme::focus_ring(&project, rect);
+        }
+        let bounds = egui::Rect::from_min_max(rect.min + egui::vec2(4.0, 0.0), rect.max - egui::vec2(19.0, 0.0));
+        let painter = project.painter().with_clip_rect(bounds);
+        let mut job = egui::text::LayoutJob::simple_singleline(name, egui::TextStyle::Button.resolve(project.style()), theme::TEXT);
+        job.wrap.max_width = bounds.width().max(0.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = project.painter().layout_job(job);
+        painter.galley(bounds.left_center() - egui::vec2(0.0, galley.size().y * 0.5), galley, theme::TEXT);
+        theme::symbol(project.painter(), rect.right_center() - egui::vec2(10.0, 0.0), icon::CARET_DOWN, 13.0, theme::TEXT_DIM);
+        egui::Popup::menu(&project_button).show(|ui| {
+            if plan.compact {
+                self.menu_bar(ui, actions, true, profiles);
+                ui.separator();
             }
-        }
-        if left_ui.available_width() > 44.0 {
-            theme::divider(&mut left_ui);
-            left_ui.add_enabled_ui(self.has_unsaved(), |ui| {
-                if theme::icon_button_sized(ui, icon::SAVE, false, &format!("{} (Ctrl+S)", t("menu.save")), 22.0).clicked() {
-                    actions.push(Action::SaveActive);
-                }
-            });
-        }
-        if area == WorkArea::Scene
-            && self.scene_commands()
-            && left_ui.available_width() > 54.0
-            && let Some(scene) = &self.scene
-        {
-            for (glyph, name, detail, enabled, keys, action) in [
-                (icon::UNDO, t("scene.undo"), scene.undo_label(), scene.can_undo(), "Ctrl+Z", Action::SceneUndo),
-                (icon::REDO, t("scene.redo"), scene.redo_label(), scene.can_redo(), "Ctrl+Y", Action::SceneRedo),
+            for (glyph, label, action) in [
+                (icon::SETTINGS, t("project_options.title"), Action::ProjectSettings),
+                (icon::FOLDER_OPEN, t("menu.reveal_project"), Action::Reveal(self.project.root.clone())),
+                (icon::HOME, t("menu.close_project"), Action::CloseProject),
             ] {
-                let caption = detail.map_or_else(|| name.to_owned(), |d| format!("{name}: {d}"));
-                left_ui.add_enabled_ui(enabled, |ui| {
-                    if theme::icon_button_sized(ui, glyph, false, &format!("{caption} ({keys})"), 22.0).clicked() {
-                        actions.push(action);
-                    }
-                });
+                if ui.button(format!("{glyph}   {label}")).clicked() {
+                    actions.push(action);
+                    ui.close();
+                }
             }
+        });
+        if !plan.compact {
+            let mut menus = BarPlan::row(ui, "main-menu", plan.menus);
+            self.menu_bar(&mut menus, actions, false, profiles);
         }
-        if left_ui.available_width() > 80.0 {
-            theme::divider(&mut left_ui);
-            left_ui
-                .add(egui::Label::new(RichText::new(&self.project.title).size(12.5).strong().color(theme::TEXT_DIM)).truncate())
-                .on_hover_text(self.project.root.display().to_string());
-        }
+        let mut play = BarPlan::row(ui, "play-controls", plan.play);
+        Transport::show(&mut play, self.transport_state(), self.viewport.play_active(), actions);
 
-        // Center zone: single unified Play / Stop / Pause / Step / Restart group.
-        let mut center_ui = ui.new_child(
-            egui::UiBuilder::new().max_rect(center_rect).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
-        );
-        center_ui.set_clip_rect(center_rect);
-        transport.show(&mut center_ui, state, viewport_active, actions);
-
-        // Right zone: right-to-left with responsive progressive disclosure so items never overflow left.
-        let mut right_ui =
-            ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        right_ui.set_clip_rect(right_rect);
-        right_ui.spacing_mut().item_spacing.x = 4.0;
-        let ui = &mut right_ui;
-        if theme::icon_button_sized(ui, icon::SETTINGS, false, &format!("{} (Ctrl+,)", t("menu.settings")), 22.0).clicked() {
-            actions.push(Action::Settings);
-        }
+        let mut tools = BarPlan::row(ui, "global-tools", plan.globals);
+        let ui = &mut tools;
+        let checking = self.game.is_checking();
+        let write = self.game.write_blocker();
         let pending = self.assistant.has_pending();
         let hint = if pending { t("ai.review") } else { t("tab.assistant") };
-        let assistant =
-            theme::icon_button_sized(ui, icon::ASSISTANT, tab_visible(&self.dock, &Tab::Assistant), &format!("{hint} (Ctrl+L)"), 22.0);
-        if pending {
-            let at = assistant.rect.right_top() + egui::vec2(-3.0, 3.0);
-            ui.painter().circle_filled(at, 3.0, theme::WARN);
-        }
-        if assistant.clicked() {
-            actions.push(Action::ShowTab(Tab::Assistant));
-        }
-        if ui.available_width() > 140.0 {
-            let search = egui::Frame::new()
-                .fill(theme::INPUT_BG)
-                .stroke(egui::Stroke::new(1.0, theme::INPUT_BORDER))
-                .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-                .inner_margin(egui::Margin::symmetric(6, 1))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        theme::key_chip(ui, "Ctrl+K");
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(t("palette.search")).size(12.0).color(theme::TEXT_DIM));
-                        theme::symbol_label(ui, icon::SEARCH, 14.0, theme::TEXT_FAINT);
-                    });
-                })
-                .response
-                .interact(egui::Sense::click())
-                .on_hover_text(format!("{} (Ctrl+K)", t("palette.title")))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            search.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), t("palette.title")));
-            if search.has_focus() {
-                theme::focus_ring(ui, search.rect);
+        let commands = [
+            (icon::SEARCH, format!("{} (Ctrl+K)", t("palette.title")), true, Action::OpenPalette(palette::Mode::Commands)),
+            (icon::CHECK, format!("{} (F8)", if checking { t("game.checking") } else { t("game.check_hint") }), !checking, Action::Check),
+            (icon::BUILD, write.unwrap_or_else(|| t("game.build_hint")).to_string(), write.is_none(), Action::Build),
+            (icon::ASSISTANT, format!("{hint} (Ctrl+L)"), true, Action::ShowTab(Tab::Assistant)),
+            (icon::SETTINGS, format!("{} (Ctrl+,)", t("menu.settings")), true, Action::Settings),
+        ];
+        for (glyph, hint, enabled, action) in commands {
+            let selected = glyph == icon::ASSISTANT && tab_visible(&self.dock, &Tab::Assistant);
+            let button = ui.add_enabled_ui(enabled, |ui| theme::icon_button_sized(ui, glyph, selected, &hint, BUTTON)).inner;
+            if button.clicked() {
+                actions.push(action);
             }
-            if search.clicked() {
-                actions.push(Action::OpenPalette(palette::Mode::Commands));
-            }
-        } else if theme::icon_button_sized(ui, icon::SEARCH, false, &format!("{} (Ctrl+K)", t("palette.title")), 22.0).clicked() {
-            actions.push(Action::OpenPalette(palette::Mode::Commands));
-        }
-        if ui.available_width() > 72.0 {
-            theme::divider(ui);
-            let writing = self.game.write_blocker();
-            let checking = self.game.is_checking();
-            let busy = checking || writing.is_some();
-            let captions =
-                ui.available_width() >= theme::command_width(ui, t("game.build")) + theme::command_width(ui, t("game.check")) + 32.0;
-            ui.add_enabled_ui(writing.is_none(), |ui| {
-                let hint = writing.unwrap_or_else(|| t("game.build_hint"));
-                let caption = if captions { t("game.build") } else { "" };
-                if theme::command_button(ui, icon::BUILD, caption, false, hint).clicked() {
-                    actions.push(Action::Build);
-                }
-            });
-            ui.add_enabled_ui(!checking, |ui| {
-                let hint = if checking { t("game.checking") } else { t("game.check_hint") };
-                let caption = if captions { t("game.check") } else { "" };
-                if theme::command_button(ui, icon::CHECK, caption, false, &format!("{hint} (F8)")).clicked() {
-                    actions.push(Action::Check);
-                }
-            });
-            if busy && ui.available_width() >= 20.0 {
-                ui.spinner();
-            }
-        }
-        if ui.available_width() > 120.0 {
-            theme::divider(ui);
-            let (color, label) = match state {
-                GameState::Paused if viewport_active => (theme::WARN, t("viewport.mode_pause")),
-                GameState::Running if viewport_active => (theme::OK, t("viewport.mode_play")),
-                _ => game::state_label(state),
-            };
-            let text = match self.game.fps() {
-                Some(fps) if !viewport_active && state == GameState::Running => format!("{label} · {} FPS", game::fps_label(fps)),
-                _ => label.to_string(),
-            };
-            let chip = egui::Frame::new()
-                .fill(color.gamma_multiply(0.14))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::symmetric(7, 1))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(text).size(11.5).color(color));
-                        let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.0, color);
-                    });
-                })
-                .response
-                .interact(egui::Sense::click())
-                .on_hover_text(if viewport_active { t("tab.viewport") } else { t("tab.debug") })
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if chip.clicked() {
-                actions.push(Action::ShowTab(if viewport_active { Tab::Viewport } else { Tab::Debug }));
+            if glyph == icon::ASSISTANT && pending {
+                ui.painter().circle_filled(button.rect.right_top() + egui::vec2(-4.0, 4.0), 3.0, theme::WARN);
+            } else if (glyph == icon::CHECK && checking) || (glyph == icon::BUILD && self.game.is_building()) {
+                let center = button.rect.right_top() + egui::vec2(-4.0, 4.0);
+                ui.painter().circle_filled(center, 2.5, theme::INFO);
             }
         }
     }
@@ -377,11 +304,23 @@ impl Workspace {
                     t("status.external_hint")
                 };
                 let color = if self.live_behind || other_scene { theme::WARN } else { color };
-                ui.label(small(format!("{} · {state}", t("status.external")), color)).on_hover_text(hint);
+                let speed = self
+                    .game
+                    .fps()
+                    .filter(|_| external == GameState::Running)
+                    .map_or_else(String::new, |fps| format!(" · {} FPS", game::fps_label(fps)));
+                if clickable(ui, small(format!("{} · {state}{speed}", t("status.external")), color)).on_hover_text(hint).clicked() {
+                    actions.push(Action::ShowTab(Tab::Debug));
+                }
             }
-            if self.viewport.play_active() {
+            if self.viewport.play_active() && !tab_visible(&self.dock, &Tab::Viewport) {
                 let (color, state) = game::state_label(self.transport_state());
-                ui.label(small(format!("{} · {state}", t("status.embedded")), color)).on_hover_text(t("status.embedded_hint"));
+                if clickable(ui, small(format!("{} · {state}", t("status.embedded")), color))
+                    .on_hover_text(t("status.embedded_hint"))
+                    .clicked()
+                {
+                    actions.push(Action::ShowTab(Tab::Viewport));
+                }
             }
             // Report the edit target of Ctrl+S. A clean scene does not mean an open script is saved.
             let current = if work_area == WorkArea::Script {
@@ -573,6 +512,8 @@ impl Workspace {
             };
             out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), shortcut, Action::ShowTab(tab)));
         }
+        out.push(command(icon::SAVE, t("layouts.save_as"), String::new(), Action::SaveLayoutAs));
+        out.push(command(icon::LAYOUT, t("layouts.manage"), String::new(), Action::ManageLayouts));
         out.push(command(icon::LAYOUT, t("menu.reset_layout"), String::new(), Action::ResetLayout));
         out.push(command(icon::SETTINGS, t("project_options.title"), String::new(), Action::ProjectSettings));
         out.push(command(icon::SETTINGS, t("settings.title"), fmt(ctrl, Key::Comma), Action::Settings));
@@ -597,56 +538,66 @@ impl Workspace {
     }
 }
 
-/// A caption changing to an icon, or Pause changing to Resume, must never move a command
-/// under the pointer or leave a disabled command clickable. Exercise actual egui input.
+/// Exercise real clicks, including the idle split button. Starting Play cannot move
+/// Stop under another target when a long title forces compact menus.
 #[cfg(test)]
 #[test]
 fn transport_targets_survive_collapse_and_play_state() {
-    for (width, scale) in [(1920.0, 1.0), (1536.0, 1.0), (1280.0, 1.0), (1366.0 / 1.5, 1.5), (780.0, 1.0)] {
+    for (width, scale) in [(1920.0, 1.0), (1536.0, 1.0), (1280.0, 1.0), (1000.0, 1.0), (1366.0 / 1.5, 1.5), (780.0, 1.0), (528.0, 1.0)] {
         let ctx = egui::Context::default();
         theme::apply(&ctx, scale);
         let frame = |state, events| {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 60.0))),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 420.0))),
                 events,
                 ..Default::default()
             };
             let mut actions = Vec::new();
-            let mut targets = [egui::Pos2::ZERO; 4];
+            let mut positions = [egui::Pos2::ZERO; 4];
             let mut out = ctx.run_ui(input, |ui| {
-                let transport = Transport::fit(ui, (width - 700.0).max(100.0));
-                let bar = egui::Rect::from_center_size(egui::pos2(width * 0.5, 30.0), egui::vec2(transport.width(), 28.0));
-                let mut strip = ui.new_child(
-                    egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
-                );
-                strip.set_clip_rect(bar);
-                transport.show(&mut strip, state, true, &mut actions);
-                let mut x = bar.left() + 3.0;
-                for (target, slot) in targets.iter_mut().zip(transport.slots) {
-                    *target = egui::pos2(x + slot * 0.5, 30.0);
-                    x += slot + 2.0;
+                let rect = egui::Rect::from_min_size(egui::pos2(9.0, 4.0), egui::vec2(width - 18.0, 32.0));
+                let plan = BarPlan::fit(ui, rect, "Тестовая сцена с длинным именем / Shop / 02");
+                assert!(plan.project.width() >= 84.0, "title at {width}");
+                assert!(plan.menus.right() <= plan.play.left() && plan.play.right() < plan.globals.left());
+                assert!(plan.project.right() <= plan.play.left());
+                let mut strip = BarPlan::row(ui, "play-controls", plan.play);
+                Transport::show(&mut strip, state, true, &mut actions);
+                for (i, p) in positions.iter_mut().enumerate() {
+                    *p = plan.play.left_center() + egui::vec2(BUTTON * 0.5 + (BUTTON + GAP) * i as f32, 0.0);
                 }
             });
             out.textures_delta.clear();
-            (targets, actions)
+            let first = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(txt) if txt.galley.text().contains(t("game.first_frame")) => Some(txt.visual_bounding_rect().center()),
+                _ => None,
+            });
+            (positions, actions, first)
         };
-        let (targets, _) = frame(GameState::Stopped, vec![]);
-        let click = |state, index: usize| {
-            let pos = targets[index];
-            let button =
+        let (positions, _, _) = frame(GameState::Stopped, vec![]);
+        let click = |state, pos: egui::Pos2| {
+            let event =
                 |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
-            assert_eq!(frame(state, vec![egui::Event::PointerMoved(pos)]).0, targets);
-            frame(state, vec![button(true)]);
-            frame(state, vec![button(false)]).1
+            assert_eq!(frame(state, vec![egui::Event::PointerMoved(pos)]).0, positions);
+            frame(state, vec![event(true)]);
+            frame(state, vec![event(false)]).1
         };
-        assert!(matches!(click(GameState::Stopped, 0).as_slice(), [Action::TogglePlay]));
-        assert!(click(GameState::Stopped, 1).is_empty());
-        assert!(matches!(click(GameState::Stopped, 2).as_slice(), [Action::FirstFrame]));
-        assert!(click(GameState::Stopped, 3).is_empty());
-        assert!(matches!(click(GameState::Running, 1).as_slice(), [Action::TogglePause]));
-        assert!(matches!(click(GameState::Paused, 1).as_slice(), [Action::TogglePause]));
-        assert!(matches!(click(GameState::Paused, 2).as_slice(), [Action::Step]));
-        assert!(matches!(click(GameState::Running, 3).as_slice(), [Action::Restart]));
-        assert!(matches!(click(GameState::Running, 0).as_slice(), [Action::Stop]));
+        assert!(matches!(click(GameState::Stopped, positions[0]).as_slice(), [Action::TogglePlay]));
+        assert!(click(GameState::Stopped, positions[2]).is_empty());
+        assert!(click(GameState::Stopped, positions[3]).is_empty());
+        assert!(click(GameState::Stopped, positions[1]).is_empty());
+        let mut entry = None;
+        for _ in 0..3 {
+            entry = frame(GameState::Stopped, vec![]).2;
+        }
+        let entry = entry.expect("Play menu exposes the paused-first-frame command");
+        assert!(matches!(click(GameState::Stopped, entry).as_slice(), [Action::FirstFrame]));
+        assert!(matches!(click(GameState::Running, positions[1]).as_slice(), [Action::TogglePause]));
+        assert!(matches!(click(GameState::Paused, positions[1]).as_slice(), [Action::TogglePause]));
+        assert!(matches!(click(GameState::Paused, positions[2]).as_slice(), [Action::Step]));
+        assert!(matches!(click(GameState::Running, positions[3]).as_slice(), [Action::Restart]));
+        assert!(matches!(click(GameState::Running, positions[0]).as_slice(), [Action::Stop]));
+        for pos in positions {
+            assert!(click(GameState::Stopping, pos).is_empty());
+        }
     }
 }

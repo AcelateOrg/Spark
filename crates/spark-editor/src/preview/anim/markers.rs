@@ -1,7 +1,7 @@
 //! Scene-owned animation events, not a second animation format. An edit stays in the panel
 //! until accepted; the document sees one normal command, including after a long drag.
 
-use engine::anim_graph::{AnimMachine, AnimMarker, MachineState};
+use engine::anim_graph::{AnimMachine, AnimMarker, EventArg, MachineState};
 use engine::animation::{self, ClipMarker};
 use engine::{NodeId, ObjectId, World};
 use spark_reflect::{Reflect, Value};
@@ -72,6 +72,7 @@ pub(super) struct Draft {
     pub name: String,
     pub time: f32,
     pub focus: bool,
+    pub payload: Vec<EventArg>,
     before: Option<AnimMarker>,
     node: NodeId,
     revision: u64,
@@ -90,6 +91,7 @@ impl Draft {
             name: before.as_ref().map(|m| m.name.clone()).unwrap_or_default(),
             time: before.as_ref().map_or(time, |m| m.time),
             focus: true,
+            payload: before.as_ref().map(|m| m.payload.clone()).unwrap_or_default(),
             before,
             node,
             revision: doc.revision(),
@@ -98,7 +100,10 @@ impl Draft {
     }
 
     pub fn valid(&self, clip: &Clip) -> bool {
-        !self.name.trim().is_empty() && self.time.is_finite() && (0.0..=clip.duration).contains(&self.time)
+        !self.name.trim().is_empty()
+            && self.time.is_finite()
+            && (0.0..=clip.duration).contains(&self.time)
+            && self.payload.iter().all(|arg| arg.number.is_none_or(f32::is_finite) && arg.vector.is_none_or(|v| v.is_finite()))
     }
 
     /// Keep component order, even for equal-time markers. An Inspector edit, selection
@@ -124,6 +129,7 @@ impl Draft {
             let mut marker = self.before.clone().unwrap_or_else(|| AnimMarker { clip: clip.name.clone(), ..Default::default() });
             marker.time = self.time;
             marker.name.clone_from(&self.name);
+            marker.payload.clone_from(&self.payload);
             if let Some(i) = self.index {
                 if events[i] == marker {
                     return Ok(Some(i));

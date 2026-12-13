@@ -20,34 +20,35 @@ pub use symbols::{symbol, symbol_label};
 
 // ------------------------------------------------------------------------------------------------------- palette
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x7a, 0x1a);
+pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x85, 0x1b);
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xff, 0x92, 0x40);
 pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x7a, 0x3e, 0x14);
 /// Selected rows and active toggles: subtle accent tint over the panel.
-pub const SELECT: Color32 = Color32::from_rgb(0x32, 0x23, 0x1b);
+pub const SELECT: Color32 = Color32::from_rgb(0x3d, 0x2b, 0x1d);
 /// Level 0 — window background and dock gaps (#0F1115).
-pub const BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
+pub const BG: Color32 = Color32::from_rgb(0x11, 0x13, 0x18);
 /// Level 1 — main panels: Hierarchy, Inspector, Asset Browser, Console (#191B20).
-pub const PANEL: Color32 = Color32::from_rgb(0x19, 0x1b, 0x20);
+pub const PANEL: Color32 = Color32::from_rgb(0x19, 0x1c, 0x22);
 /// Level 2 — panel headers, active tabs, toolbars, component cards (#22252C).
-pub const SURFACE: Color32 = Color32::from_rgb(0x22, 0x25, 0x2c);
+pub const SURFACE: Color32 = Color32::from_rgb(0x20, 0x24, 0x2c);
 /// Level 3 — recessed inputs, DragValues, search bars, unchecked checkboxes (#121418).
-pub const INPUT_BG: Color32 = Color32::from_rgb(0x12, 0x14, 0x18);
+pub const INPUT_BG: Color32 = Color32::from_rgb(0x13, 0x16, 0x1b);
 /// Elevated buttons and hovered rows (#2B2F38).
-pub const RAISED: Color32 = Color32::from_rgb(0x2b, 0x2f, 0x38);
+pub const RAISED: Color32 = Color32::from_rgb(0x29, 0x2e, 0x38);
 /// Crisp 1px borders between panels and cards (#2A2E37).
-pub const BORDER: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x37);
+pub const BORDER: Color32 = Color32::from_rgb(0x2d, 0x32, 0x3c);
 /// Border for recessed text/number inputs (#2E323C).
 pub const INPUT_BORDER: Color32 = Color32::from_rgb(0x2e, 0x32, 0x3c);
 /// High-contrast border for unchecked checkboxes and toggles (#4A5160).
 pub const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x4a, 0x51, 0x60);
-pub const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xee);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x9a, 0xa1, 0xae);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x8c, 0x96, 0xa8);
+pub const TEXT: Color32 = Color32::from_rgb(0xe5, 0xe8, 0xed);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0xa1, 0xa9, 0xb6);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x85, 0x8e, 0x9d);
 const FOCUS: Color32 = Color32::from_rgb(0x8b, 0xc6, 0xff);
-pub const OK: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
-pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x4a);
-pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
+pub const OK: Color32 = Color32::from_rgb(0x42, 0xce, 0x82);
+pub const WARN: Color32 = Color32::from_rgb(0xe9, 0xb9, 0x49);
+pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x64, 0x64);
+pub const ASSISTANT: Color32 = Color32::from_rgb(0xae, 0x98, 0xf5);
 pub const INFO: Color32 = Color32::from_rgb(0x58, 0xa6, 0xff);
 /// X / Y / Z / W: muted engineering axis colors matching the gizmo.
 pub const AXES: [Color32; 4] = [
@@ -260,7 +261,7 @@ pub fn apply(ctx: &egui::Context, ui_scale: f32) {
         s.spacing.scroll.floating = true;
         s.interaction.tooltip_delay = 0.35;
         s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(12.5));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.0));
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
         s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(17.5));
         s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
@@ -387,6 +388,7 @@ pub fn command_tint(glyph: &str) -> Color32 {
         icon::RUN => OK,
         icon::STOP => ERROR,
         icon::PAUSE => WARN,
+        icon::ASSISTANT => ASSISTANT,
         _ => TEXT_DIM,
     }
 }
@@ -413,11 +415,19 @@ fn control(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str, slot: eg
         let hovered = enabled && response.hovered();
         let pressed = enabled && response.is_pointer_button_down_on();
         let danger = matches!(glyph, icon::TRASH | icon::STOP);
-        let selected = if danger { ERROR } else { ACCENT };
+        let selected = if danger {
+            ERROR
+        } else if glyph == icon::ASSISTANT {
+            ASSISTANT
+        } else {
+            ACCENT
+        };
         let radius = CornerRadius::same(RADIUS);
         if on || pressed || hovered {
             let fill = if pressed {
                 selected.gamma_multiply(0.28)
+            } else if on && glyph == icon::ASSISTANT {
+                ASSISTANT.gamma_multiply(0.20)
             } else if on {
                 SELECT
             } else if danger {
@@ -436,6 +446,8 @@ fn control(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str, slot: eg
             TEXT
         } else if danger && (hovered || on) {
             ERROR
+        } else if on && glyph == icon::ASSISTANT {
+            ASSISTANT
         } else if on {
             ACCENT_HOVER
         } else if hovered && tint == TEXT_DIM {
@@ -478,20 +490,6 @@ fn show_keyboard_focus(ui: &Ui, response: &Response) {
     if response.has_focus() {
         focus_ring(ui, response.rect);
     }
-}
-
-/// A rounded group of toolbar controls (a "segment" of the top bar or of a floating viewport toolbar).
-pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(RADIUS + 2))
-        .inner_margin(Margin::same(2))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal(add).inner
-        })
-        .inner
 }
 
 /// A floating toolbar over a 3D view: dark glass, rounded.

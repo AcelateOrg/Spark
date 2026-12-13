@@ -711,22 +711,11 @@ impl SceneView {
 
     /// The node under the mouse: lights, cameras and empties by their icon, else the meshes.
     fn pick(&self, doc: &SceneDocument, cam: &Camera, screen: Vec2, mouse: Vec2) -> Option<NodeId> {
-        let mut best: Option<(f32, ObjectId)> = None;
-        for (oid, o) in doc.world.scene.iter() {
-            if o.mesh.is_some() {
-                continue;
-            }
-            let Some((px, _)) = cam.world_to_screen(doc.world.scene.world_position(oid), screen) else { continue };
-            let d = px.distance(mouse);
-            if d <= 12.0 && best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, oid));
-            }
-        }
-        if let Some((_, oid)) = best {
-            return doc.id_of(oid);
+        if let Some(marker) = self.markers(doc, cam, screen).into_iter().find(|m| m.hit(mouse)) {
+            return Some(marker.id.clone());
         }
         let (origin, dir) = cam.screen_to_ray(mouse, screen);
-        let hit = doc.world.pick(origin, dir, cam.far.max(1000.0), None)?;
+        let hit = doc.world.pick_from_view(cam.position, origin, dir, cam.far.max(1000.0), None)?;
         doc.id_of(hit.object)
     }
 
@@ -756,7 +745,7 @@ impl SceneView {
         let (o, d) = cam.screen_to_ray(Vec2::new(p.x - rect.min.x, p.y - rect.min.y), Vec2::new(rect.width(), rect.height()));
         let surface = self.surface_drop != shift;
         let at = if surface {
-            surface_point(doc, o, d, cam.far)
+            surface_point(doc, cam.position, o, d, cam.far)
         } else {
             Some(super::gizmo::plane_hit(Vec3::ZERO, Vec3::Y, o, d).unwrap_or_else(|| self.spawn_point()))
         };
@@ -809,23 +798,24 @@ impl SceneView {
                 segment(Vec3::new(-g, 0.0, f), Vec3::new(g, 0.0, f), Stroke::new(width, color.unwrap_or(AXIS_COLORS[0])));
             }
         }
-        // Icons of the nodes without a mesh (lights, cameras, empties) so they can be seen and clicked.
-        for (oid, o) in doc.world.scene.iter() {
-            if o.mesh.is_some() || !doc.world.scene.is_visible(oid) {
+        for marker in self.markers(doc, &cam, screen) {
+            let p = to_pos(marker.pos);
+            if marker.compact {
+                // A quiet, hollow pivot is enough when the children already show the group.
+                painter.circle_stroke(p, 4.5, Stroke::new(3.0, theme::PANEL.gamma_multiply(0.65)));
+                painter.circle_stroke(p, 4.5, Stroke::new(1.25, theme::TEXT));
                 continue;
             }
-            let Some(p) = project(doc.world.scene.world_position(oid)) else { continue };
-            let id = doc.world.node_id_of(oid);
-            let selected = id.is_some_and(|id| doc.is_selected(id));
-            let color = if selected { theme::ACCENT } else { Color32::from_gray(220) };
-            let glyph = if o.camera().is_some() {
-                theme::icon::CAMERA
-            } else if o.light.is_some() {
-                id.map_or(theme::icon::POINT_LIGHT, |id| super::hierarchy::kind_icon(doc, id).0)
+            let selected = marker.rank <= MarkerRank::Selected;
+            let (glyph, tint) = super::hierarchy::kind_icon(doc, marker.id);
+            let color = if selected {
+                theme::ACCENT
+            } else if glyph == theme::icon::EMPTY {
+                theme::TEXT
             } else {
-                theme::icon::EMPTY
+                tint
             };
-            painter.circle_filled(p, 11.0, Color32::from_black_alpha(150));
+            painter.circle_filled(p, 11.0, theme::PANEL.gamma_multiply(0.78));
             if selected {
                 painter.circle_stroke(p, 11.0, Stroke::new(1.5, theme::ACCENT));
             }
@@ -834,13 +824,16 @@ impl SceneView {
         // Selection boxes.
         for id in doc.selection() {
             let Some(oid) = doc.object(id) else { continue };
-            let o = &doc.world.scene[oid];
-            let b = o.local_bounds();
-            if b.is_empty() {
-                continue;
-            }
-            let m = doc.world.scene.world_matrix(oid);
-            let c = box_corners(b.min, b.max).map(|p| m.transform_point3(p));
+            let c = if let Some(bounds) = terrain_bounds(doc, oid) {
+                bounds.corners()
+            } else {
+                let b = doc.world.scene[oid].local_bounds();
+                if b.is_empty() {
+                    continue;
+                }
+                let m = doc.world.scene.world_matrix(oid);
+                box_corners(b.min, b.max).map(|p| m.transform_point3(p))
+            };
             for (a, z) in BOX_EDGES {
                 segment(c[a], c[z], Stroke::new(1.5, theme::ACCENT));
             }
@@ -953,8 +946,8 @@ fn drag_command(tool: Tool, delta: Delta, pivot: Vec3, nodes: &[(NodeId, NodeSta
 }
 
 /// Match object picking: snap to actual triangles of the frontmost visible mesh, not a collider or its AABB.
-fn surface_point(doc: &SceneDocument, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
-    doc.world.pick(origin, ray, far, None).map(|h| h.point).filter(|p| p.is_finite())
+fn surface_point(doc: &SceneDocument, eye: Vec3, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
+    doc.world.pick_from_view(eye, origin, ray, far, None).map(|h| h.point).filter(|p| p.is_finite())
 }
 
 /// SceneDocument takes positions in the parent's space. A nested instance must hit the
@@ -998,9 +991,142 @@ pub fn spawn_point(pos: Vec3, forward: Vec3) -> Vec3 {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MarkerRank {
+    Primary,
+    Selected,
+    ActiveCamera,
+    CameraOrLight,
+    Empty,
+    Group,
+}
+
+struct Marker<'a> {
+    id: &'a NodeId,
+    pos: Vec2,
+    depth: f32,
+    rank: MarkerRank,
+    compact: bool,
+}
+
+impl Marker<'_> {
+    fn hit(&self, mouse: Vec2) -> bool {
+        let radius = if self.compact { 6.0 } else { 12.0 };
+        self.pos.distance_squared(mouse) <= radius * radius
+    }
+}
+
+impl SceneView {
+    /// Resolve in logical screen points, never offsetting a target from its actual pivot.
+    /// Both drawing and picking use this order; suppressed pivots must not intercept a mesh click.
+    fn markers<'a>(&self, doc: &'a SceneDocument, cam: &Camera, screen: Vec2) -> Vec<Marker<'a>> {
+        use std::collections::{HashMap, HashSet};
+        const GAP: f32 = 26.0; // 22 pt icon, outline and breathing space
+        const GROUP_GAP: f32 = 48.0; // also the search cell size
+        let scene = &doc.world.scene;
+        let active = scene.active_camera_node();
+        let selection: HashSet<_> = doc.selection().iter().collect();
+        let center = self.gizmo(doc, cam, screen).and_then(|g| cam.world_to_screen(g.origin, screen));
+        let mut candidates = Vec::new();
+        for (oid, node) in scene.objects() {
+            if !shows_icon(doc, oid) {
+                continue;
+            }
+            let Some(id) = doc.world.node_id_of(oid) else { continue };
+            let Some((pos, depth)) = cam.world_to_screen(scene.world_position(oid), screen) else { continue };
+            if !(0.0..=1.0).contains(&depth) || !(0.0..screen.x).contains(&pos.x) || !(0.0..screen.y).contains(&pos.y) {
+                continue;
+            }
+            let rank = if doc.primary() == Some(id) {
+                MarkerRank::Primary
+            } else if selection.contains(id) {
+                MarkerRank::Selected
+            } else if active == Some(oid) {
+                MarkerRank::ActiveCamera
+            } else if node.camera().is_some() || node.light.is_some() {
+                MarkerRank::CameraOrLight
+            } else if node.child_ids().is_empty() {
+                MarkerRank::Empty
+            } else {
+                // In particular, keep group roots out of the selected terrain's move handle.
+                if center.is_some_and(|(p, _)| p.distance_squared(pos) < GAP * GAP) {
+                    continue;
+                }
+                MarkerRank::Group
+            };
+            candidates.push(Marker { id, pos, depth, rank, compact: false });
+        }
+        // Nearest first for peers, stable node id for coincident pivots.
+        candidates.sort_unstable_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.depth.total_cmp(&b.depth)).then_with(|| a.id.cmp(b.id)));
+        // Only accepted points occupy cells. Check their neighbours too: a cell edge is not a gap.
+        let mut cells = HashMap::<(i32, i32), Vec<usize>>::new();
+        let mut kept: Vec<Marker<'a>> = Vec::new();
+        'next: for mut m in candidates {
+            let x = (m.pos.x / GROUP_GAP) as i32;
+            let y = (m.pos.y / GROUP_GAP) as i32;
+            for row in y - 1..=y + 1 {
+                for col in x - 1..=x + 1 {
+                    let Some(indices) = cells.get(&(col, row)) else { continue };
+                    for &index in indices {
+                        let other = &mut kept[index];
+                        let distance = m.pos.distance_squared(other.pos);
+                        if m.rank == MarkerRank::Group && distance < GROUP_GAP * GROUP_GAP {
+                            if other.rank == MarkerRank::Group {
+                                other.compact = true;
+                                continue 'next;
+                            }
+                            // The pivot still fits beside a light/camera in its smaller form.
+                            m.compact = true;
+                        }
+                        if distance < GAP * GAP {
+                            continue 'next;
+                        }
+                    }
+                }
+            }
+            cells.entry((x, y)).or_default().push(kept.len());
+            kept.push(m);
+        }
+        kept
+    }
+}
+
+/// The same marker must be visible and clickable. An active terrain already has a surface:
+/// an empty-node icon at its pivot would pick through another object in front of it.
+fn shows_icon(doc: &SceneDocument, oid: ObjectId) -> bool {
+    let node = &doc.world.scene[oid];
+    node.mesh.is_none() && doc.world.scene.is_visible(oid) && (node.terrain_spec.is_none() || doc.world.terrain_for_object(oid).is_none())
+}
+
+/// Include the owner's own mesh and only the active terrain's registered render parts. The
+/// collider, arbitrary child props and unrelated transient helpers do not enlarge its frame.
+fn terrain_bounds(doc: &SceneDocument, owner: ObjectId) -> Option<engine::Aabb> {
+    let scene = &doc.world.scene;
+    scene.get(owner)?.terrain_spec.as_ref()?;
+    let id = doc.world.terrain_for_object(owner)?;
+    let terrain = doc.world.terrains.get(id)?;
+    let root = terrain.object()?;
+    let helper = scene.get(root)?;
+    if !helper.is_transient() || helper.parent() != Some(owner) || helper.terrain() != Some(id) {
+        return None;
+    }
+    let mut bounds = scene.world_bounds(owner);
+    for part in terrain.chunk_objects() {
+        if let Some(chunk) = scene.get(part)
+            && chunk.is_transient()
+            && chunk.parent() == Some(root)
+            && chunk.terrain() == Some(id)
+            && chunk.mesh.is_some()
+        {
+            bounds = bounds.union(&scene.world_bounds(part));
+        }
+    }
+    (!bounds.is_empty()).then_some(bounds)
+}
+
 /// Center and radius of what a node shows (its mesh bounds, or 1 m around it).
 fn node_sphere(doc: &SceneDocument, oid: ObjectId) -> (Vec3, f32) {
-    let b = doc.world.scene.world_bounds(oid);
+    let b = terrain_bounds(doc, oid).unwrap_or_else(|| doc.world.scene.world_bounds(oid));
     if b.is_empty() {
         return (doc.world.scene.world_position(oid), 1.0);
     }
@@ -1035,6 +1161,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn crowded_pivots_share_drawing_and_picking_without_stealing_mesh_clicks() {
+        use super::super::document::NewNode;
+
+        let mut doc = SceneDocument::new_scene(Path::new("."), Path::new("crowded.scene"));
+        let view = SceneView::new();
+        let cam = Camera { position: Vec3::Z * 10.0, rotation: Quat::IDENTITY, ortho: Some(6.0), ..Camera::default() };
+        let screen = Vec2::new(800.0, 600.0);
+        let pick = |doc: &SceneDocument, x: f32| view.pick(doc, &cam, screen, Vec2::new(x, 300.0));
+        // Two groups 30 points apart across a cell edge. The nearer group wins.
+        let far = doc.create(&NewNode::Empty, None, Vec3::X * 0.4).unwrap();
+        let mesh = doc.create(&NewNode::cube(), Some(&far), Vec3::NEG_Z).unwrap();
+        let near = doc.create(&NewNode::Empty, None, Vec3::new(0.1, 0.0, 1.0)).unwrap();
+        doc.create(&NewNode::cube(), Some(&near), Vec3::Y * 2.0).unwrap();
+        let empty = doc.create(&NewNode::Empty, None, Vec3::NEG_X).unwrap();
+        let camera = doc.create(&NewNode::Camera, None, Vec3::NEG_X).unwrap();
+        doc.create(&NewNode::Empty, None, Vec3::X).unwrap();
+        let lamp = doc.create(&NewNode::PointLight, None, Vec3::X).unwrap();
+        doc.clear_selection();
+        let markers = view.markers(&doc, &cam, screen);
+        assert_eq!(markers.len(), 3);
+        assert!(markers.iter().any(|m| m.id == &near && m.compact));
+        assert_eq!(pick(&doc, 300.0), Some(camera.clone()));
+        assert_eq!(pick(&doc, 500.0), Some(lamp));
+        assert_eq!(pick(&doc, 410.0), Some(near));
+        assert_eq!(pick(&doc, 440.0), Some(mesh.clone()), "hidden parent must yield to the visible surface");
+        assert_eq!(pick(&doc, 419.0), Some(mesh.clone()), "no invisible full-size hit area around the compact pivot");
+        doc.select(mesh.clone());
+        assert_eq!(pick(&doc, 440.0), Some(mesh), "a parent at the move handle does not take selection");
+        doc.clear_selection();
+        let zoom = Camera { ortho: Some(3.0), ..cam };
+        assert_eq!(view.pick(&doc, &zoom, screen, Vec2::new(480.0, 300.0)), Some(far), "zoom restores individual pivots");
+        doc.set_selection(vec![camera, empty.clone()]);
+        assert_eq!(pick(&doc, 300.0), Some(empty), "active selection wins even at coincident pivots");
+    }
+
+    #[test]
+    fn terrain_focus_and_picking_follow_the_visible_owner_and_view_lod() {
+        use super::super::document::NewNode;
+        use engine::{Color, ImageData, TerrainComponent, TerrainSpec};
+        use spark_reflect::Reflect;
+
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("spark-terrain-pick-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut map = image::GrayImage::new(33, 33);
+        // An odd-index summit exists only in LOD 0. LOD 1 skips that sample.
+        map.put_pixel(11, 13, image::Luma([255]));
+        map.save(root.join("ridge.png")).unwrap();
+        let mut doc = SceneDocument::new_scene(&root, &root.join("level.scene"));
+        let pivot = Vec3::new(5.0, 3.0, -2.0);
+        let node = doc.create(&NewNode::Empty, None, pivot).unwrap();
+        let selection = std::slice::from_ref(&node);
+        let spec = TerrainComponent { width: 64.0, depth: 64.0, height_scale: 16.0, chunk_size: 16, heightmap: "ridge.png".into() };
+        doc.add_component(selection, "terrain", Some(spec.to_value())).unwrap();
+        doc.create(&NewNode::cube(), Some(&node), Vec3::X * 500.0).unwrap();
+        let owner = doc.object(&node).unwrap();
+        let (center, radius) = node_sphere(&doc, owner);
+        assert!((center.x - pivot.x).abs() < 1e-4 && (center.z - pivot.z).abs() < 1e-4);
+        assert!((45.0..55.0).contains(&radius), "frame all four chunks without the remote child: {radius}");
+        let mut view = SceneView::new();
+        view.focus(&doc, &node);
+        assert!((center - view.cam.pos).normalize().dot(view.cam.forward()) > 0.999);
+
+        let foot = pivot + Vec3::new(-10.0, 0.0, -6.0);
+        let origin = foot + Vec3::Y * 30.0;
+        let ray = Vec3::NEG_Y;
+        let hit = doc.world.pick(origin, ray, 100.0, None).unwrap();
+        assert_eq!(hit.object, owner);
+        assert!((hit.point.y - pivot.y - 16.0).abs() < 1e-4);
+        assert!(doc.world.pick(origin, ray, 100.0, Some(owner)).is_none());
+        let far_eye = foot + Vec3::Y * 150.0;
+        let snap = surface_point(&doc, far_eye, origin, ray, 100.0).unwrap();
+        assert!((snap.y - pivot.y).abs() < 1e-4, "must snap to the rendered coarse mesh: {snap}");
+        let mut camera = Camera { position: origin, rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), ..Default::default() };
+        let screen = Vec2::new(800.0, 600.0);
+        assert_eq!(view.pick(&doc, &camera, screen, screen * 0.5).as_ref(), Some(&node));
+
+        doc.set_property(selection, "visible", Value::Bool(false), false).unwrap();
+        let texture = doc.world.assets.add_texture(ImageData::solid(Color::WHITE));
+        doc.world.create_terrain(TerrainSpec::flat(Vec2::splat(64.0), 9, 10.0, texture)).unwrap();
+        assert!(doc.world.pick(origin, ray, 100.0, None).is_none(), "hidden and runtime-only surfaces stay out of picking");
+        camera.position = pivot + Vec3::Y * 30.0;
+        assert!(view.pick(&doc, &camera, screen, screen * 0.5).is_none(), "no hidden pivot or transient icon");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn twenty_prefab_pivots_follow_a_sloped_mesh_and_survive_save() {
         use super::super::document::NewNode;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -1065,12 +1278,14 @@ size = [0.1, 0.2, 0.1]
         let ramp = doc.create(&NewNode::plane(), None, Vec3::new(0.0, 2.0, 0.0)).unwrap();
         let angle = 0.18_f32;
         doc.set_property(std::slice::from_ref(&ramp), "transform.rotation", euler_degrees(Quat::from_rotation_z(angle)), false).unwrap();
-        assert!(surface_point(&doc, Vec3::new(20., 12., 0.), -Vec3::Y, 100.).is_none());
+        let outside = Vec3::new(20., 12., 0.);
+        assert!(surface_point(&doc, outside, outside, -Vec3::Y, 100.).is_none());
         let mut placed = Vec::new();
         for i in 0..20 {
             let x = (i % 5) as f32 * 1.5 - 3.;
             let z = (i / 5) as f32 * 1.5 - 2.25;
-            let hit = surface_point(&doc, Vec3::new(x, 12., z), -Vec3::Y, 100.).unwrap();
+            let above = Vec3::new(x, 12., z);
+            let hit = surface_point(&doc, above, above, -Vec3::Y, 100.).unwrap();
             assert!((hit.y - 2. - x * angle.tan()).abs() < 1e-4);
             let id = place_prefab(&mut doc, "post.prefab", hit).unwrap();
             placed.push((id, hit));

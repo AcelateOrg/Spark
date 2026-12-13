@@ -4,17 +4,17 @@
 use std::{ops::Range, path::Path};
 
 use eframe::egui::{
-    self, Key, Modifiers, RichText,
+    self, Key, Modifiers,
     text::{CCursor, CCursorRange},
 };
 
 use super::super::{
-    Action, Tab,
+    Action,
     problems::{Problem, Problems},
 };
-use super::{Document, Documents};
+use super::{Document, Documents, context, index::Index, picker};
 use crate::i18n::t;
-use crate::syntax::{self, Lang, Token};
+use crate::syntax::Lang;
 use crate::theme::{self, icon};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,10 +31,15 @@ pub(super) struct Navigation {
     focus: bool,
     message: Option<&'static str>,
     pub(super) selection: Option<CCursorRange>,
-    pub(super) markers: Vec<u32>,
+    pub(super) markers: Vec<(u32, String)>,
+    pub(super) index: Index,
+    pub(super) filter: String,
+    pub(super) input: Option<egui::Event>,
+    pub(super) picker: Option<picker::Picker>,
+    pending: Option<Edit>,
 }
 
-fn byte_at(text: &str, index: usize) -> usize {
+pub(super) fn byte_at(text: &str, index: usize) -> usize {
     text.char_indices().nth(index).map_or(text.len(), |(b, _)| b)
 }
 
@@ -45,7 +50,7 @@ fn byte_range(text: &str, selection: CCursorRange) -> Range<usize> {
     start..start + byte_at(&text[start..], len)
 }
 
-fn selection(start: usize, end: usize) -> CCursorRange {
+pub(super) fn selection(start: usize, end: usize) -> CCursorRange {
     CCursorRange::two(CCursor::new(start), CCursor::new(end))
 }
 
@@ -72,7 +77,7 @@ pub(super) fn line_start(text: &str, line: u32) -> CCursorRange {
     CCursorRange::one(CCursor::new(text[..start].chars().count()))
 }
 
-fn current_selection(ui: &egui::Ui, id: egui::Id) -> CCursorRange {
+pub(super) fn current_selection(ui: &egui::Ui, id: egui::Id) -> CCursorRange {
     egui::TextEdit::load_state(ui.ctx(), id)
         .and_then(|state| state.cursor.char_range())
         .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)))
@@ -163,32 +168,6 @@ fn search_row(ui: &mut egui::Ui, doc: &mut Document, id: egui::Id, input_id: egu
     }
 }
 
-/// A declaration list from the engine's syntax scanner, not a language server.
-/// Match named declarations only. Strings and block comments are not functions.
-fn outline(text: &str, lang: Lang) -> Vec<(u32, &str)> {
-    let word = match lang {
-        Lang::Luau => "function",
-        Lang::Wgsl => "fn",
-        _ => return Vec::new(),
-    };
-    let mut out = Vec::new();
-    let mut prev = 0;
-    let mut line = 1;
-    for (span, token) in syntax::highlight(lang, text) {
-        if token != Token::Keyword || &text[span.clone()] != word {
-            continue;
-        }
-        line += text[prev..span.start].matches('\n').count() as u32;
-        prev = span.start;
-        let rest = text[span.end..].trim_start_matches([' ', '\t']);
-        let end = rest.find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | ':' | '.')).unwrap_or(rest.len());
-        if end > 0 {
-            out.push((line, &rest[..end]));
-        }
-    }
-    out
-}
-
 /// Comment whole lines. A selection ending at column one excludes the next line.
 fn toggle_comment(text: &mut String, prefix: &str, current: CCursorRange) -> CCursorRange {
     let selected = byte_range(text, current);
@@ -244,7 +223,7 @@ fn comment_command(ui: &egui::Ui, doc: &mut Document, id: egui::Id) {
 
 /// Bind markers only to an exact path. Two different directories often both
 /// contain init.luau; a basename match would paint a different file's errors.
-fn matches(problem: &Problem, root: &Path, path: &Path) -> bool {
+pub(super) fn matches(problem: &Problem, root: &Path, path: &Path) -> bool {
     let Some(file) = problem.file.as_deref() else {
         return false;
     };
@@ -252,82 +231,89 @@ fn matches(problem: &Problem, root: &Path, path: &Path) -> bool {
     if file.is_absolute() { file == path } else { root.join(file) == path }
 }
 
-fn issues(ui: &mut egui::Ui, problems: &Problems, actions: &mut Vec<Action>) {
-    let count = problems.count();
-    let color = if count == 0 { theme::TEXT_DIM } else { theme::ERROR };
-    ui.menu_button(RichText::new(format!("{} {count}", icon::WARN)).color(color), |ui| {
-        if ui.button(t("tab.problems")).clicked() {
-            actions.push(Action::ShowTab(Tab::Problems));
+#[derive(Clone, Copy)]
+enum Edit {
+    Undo,
+    Redo,
+    Find,
+    Line,
+    Comment,
+    Jump(picker::Request),
+}
+
+/// Menu commands target the active document even though the menu itself has
+/// keyboard focus. Dispatch on the document's own frame, exactly like a key.
+pub(in crate::workspace) fn edit_menu(ui: &mut egui::Ui, path: &Path, docs: &mut Documents) {
+    let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) else { return };
+    let mut entry = |ui: &mut egui::Ui, label: &str, shortcut: &str, command| {
+        if ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+            doc.navigation.pending = Some(command);
             ui.close();
         }
-        if count == 0 {
-            return;
-        }
-        let width = (ui.ctx().content_rect().width() - 72.0).clamp(140.0, 460.0);
-        ui.set_width(width);
-        ui.separator();
-        egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.45).show(ui, |ui| {
-            for item in problems.items() {
-                let row = match &item.file {
-                    Some(file) => format!("{}:{}   {}", file, item.line.unwrap_or(1), item.message),
-                    None => item.message.clone(),
-                };
-                if ui.add_enabled(item.file.is_some(), egui::Button::new(row.as_str()).truncate().frame(false)).on_hover_text(row).clicked()
-                    && let Some(file) = &item.file
-                {
-                    actions.push(Action::OpenAt(file.into(), item.line.unwrap_or(1)));
-                    ui.close();
-                }
-            }
-        });
-    })
-    .response
-    .on_hover_text(t("code_tools.problems"));
-}
-
-fn switcher(ui: &mut egui::Ui, docs: &Documents, current: &Path, root: &Path, actions: &mut Vec<Action>) {
-    ui.menu_button(icon::LIST, |ui| {
-        let mut open = docs.iter().collect::<Vec<_>>();
-        open.sort_by(|left, right| left.path.cmp(&right.path));
-        ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(150.0, 430.0));
-        egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.45).show(ui, |ui| {
-            for tab in open {
-                let badge = if tab.conflict {
-                    icon::WARN
-                } else if tab.is_dirty() {
-                    icon::DOT
-                } else {
-                    icon::FILE
-                };
-                let path = tab.path.strip_prefix(root).unwrap_or(&tab.path);
-                let name = format!("{badge}  {}", path.display());
-                if ui
-                    .add(egui::Button::selectable(tab.path == current, name).truncate())
-                    .on_hover_text(tab.path.display().to_string())
-                    .clicked()
-                {
-                    actions.push(Action::OpenText(tab.path.clone()));
-                    ui.close();
-                }
-            }
-        });
-    })
-    .response
-    .on_hover_text(t("code_tools.documents"));
-}
-
-fn caption(doc: &Document) -> (&'static str, egui::Color32) {
-    if doc.conflict {
-        (t("code_tools.conflict"), theme::ERROR)
-    } else if doc.draft.is_some() {
-        (t("code_tools.recovery"), theme::WARN)
-    } else if doc.is_dirty() {
-        (t("code_tools.modified"), theme::WARN)
-    } else if doc.disk_revision.is_none() {
-        (t("code_tools.new"), theme::TEXT_DIM)
-    } else {
-        (t("code_tools.saved"), theme::TEXT_DIM)
+    };
+    entry(ui, t("scene.undo"), "Ctrl+Z", Edit::Undo);
+    entry(ui, t("scene.redo"), "Ctrl+Shift+Z", Edit::Redo);
+    ui.separator();
+    entry(ui, t("code_context.find"), "Ctrl+F", Edit::Find);
+    entry(ui, t("code_context.line"), "Ctrl+G", Edit::Line);
+    if doc.lang.line_comment().is_some() {
+        entry(ui, t("code_context.comment"), "Ctrl+/", Edit::Comment);
     }
+    if !matches!(doc.lang, Lang::Plain) {
+        ui.separator();
+        entry(ui, t("code_context.structure"), "Ctrl+Shift+O", Edit::Jump(picker::Request::Symbols));
+    }
+    if matches!(doc.lang, Lang::Luau | Lang::Wgsl) {
+        entry(ui, t("code_context.definition"), "F12", Edit::Jump(picker::Request::Definition));
+        entry(ui, t("code_context.uses"), "Shift+F12", Edit::Jump(picker::Request::Uses));
+    }
+    if doc.lang == Lang::Luau {
+        entry(ui, t("code_context.complete"), "Ctrl+Space", Edit::Jump(picker::Request::Complete));
+    }
+}
+
+/// Deliver one menu edit to this TextEdit only. Let egui's own history perform
+/// the operation, including cursor restoration. Do not copy its history on
+/// every open menu frame or leak a synthetic undo to another dock.
+pub(super) fn text_input<R>(ui: &mut egui::Ui, id: egui::Id, event: Option<egui::Event>, edit: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let Some(event) = event else { return edit(ui) };
+    ui.memory_mut(|m| m.request_focus(id));
+    let prior = ui.input_mut(|i| std::mem::replace(&mut i.events, vec![event]));
+    let result = edit(ui);
+    ui.input_mut(|i| i.events = prior);
+    result
+}
+
+fn shortcut(ui: &egui::Ui, lang: Lang, editing: bool) -> Option<Edit> {
+    ui.input_mut(|i| {
+        if i.consume_key(Modifiers::COMMAND, Key::F) {
+            return Some(Edit::Find);
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::G) {
+            return Some(Edit::Line);
+        }
+        if !editing {
+            return None;
+        }
+        if lang.line_comment().is_some() && i.consume_key(Modifiers::COMMAND, Key::Slash) {
+            return Some(Edit::Comment);
+        }
+        if lang != Lang::Plain && i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O) {
+            return Some(Edit::Jump(picker::Request::Symbols));
+        }
+        if matches!(lang, Lang::Luau | Lang::Wgsl) {
+            if i.consume_key(Modifiers::SHIFT, Key::F12) {
+                return Some(Edit::Jump(picker::Request::Uses));
+            }
+            if i.consume_key(Modifiers::NONE, Key::F12) {
+                return Some(Edit::Jump(picker::Request::Definition));
+            }
+        }
+        if lang == Lang::Luau && i.consume_key(Modifiers::COMMAND, Key::Space) {
+            return Some(Edit::Jump(picker::Request::Complete));
+        }
+        None
+    })
 }
 
 pub(in crate::workspace) fn toolbar(
@@ -337,162 +323,82 @@ pub(in crate::workspace) fn toolbar(
     docs: &mut Documents,
     problems: &Problems,
     actions: &mut Vec<Action>,
+    inspector: bool,
 ) {
-    let Some(doc) = docs.get(path).filter(|doc| !doc.is_tilemap()) else { return };
+    let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) else { return };
     let id = egui::Id::new(("code-editor", path));
     let input_id = id.with("search");
-    let relative = path.strip_prefix(root).unwrap_or(path).display().to_string();
-    let focused = ui.memory(|m| m.has_focus(id) || m.has_focus(input_id));
-    let mut find_key = false;
-    let mut line_key = false;
-    let mut comment = false;
-    let mut repeat = None;
-    let mut check = false;
-    let mut dismiss = false;
-    let mut jump = None;
     let editing = ui.memory(|m| m.has_focus(id));
-    if focused && ui.is_enabled() {
-        ui.input_mut(|i| {
-            if editing && doc.lang == Lang::Luau {
-                check = i.consume_key(Modifiers::COMMAND, Key::Enter);
+    let focused = editing || ui.memory(|m| m.has_focus(input_id));
+    let active = ui.is_enabled() && ui.memory(|m| m.top_modal_layer().is_none());
+    let mut command = doc.navigation.pending.take();
+    if active && focused && command.is_none() {
+        command = shortcut(ui, doc.lang, editing);
+        if command.is_none() && doc.navigation.picker.is_none() {
+            if editing && doc.lang == Lang::Luau && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+                actions.push(Action::CheckDocument(path.to_owned()));
+            } else if let Some(back) = ui.input_mut(|i| {
+                if i.consume_key(Modifiers::SHIFT, Key::F3) {
+                    Some(true)
+                } else if i.consume_key(Modifiers::NONE, Key::F3) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }) {
+                if doc.navigation.query.is_empty() { command = Some(Edit::Find) } else { next_match(doc, ui, id, back) }
+            } else if doc.navigation.mode.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                doc.navigation.mode = None;
+                ui.memory_mut(|m| m.request_focus(id));
             }
-            find_key = i.consume_key(Modifiers::COMMAND, Key::F);
-            line_key = i.consume_key(Modifiers::COMMAND, Key::G);
-            if doc.lang.line_comment().is_some() {
-                comment = i.consume_key(Modifiers::COMMAND, Key::Slash);
+        }
+    }
+    if let Some(command) = command {
+        doc.navigation.picker = None;
+        doc.navigation.mode = None;
+        match command {
+            Edit::Undo | Edit::Redo => {
+                doc.navigation.input = Some(egui::Event::Key {
+                    key: if matches!(command, Edit::Undo) { Key::Z } else { Key::Y },
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                });
             }
-            if i.consume_key(Modifiers::SHIFT, Key::F3) {
-                repeat = Some(true);
-            } else if i.consume_key(Modifiers::NONE, Key::F3) {
-                repeat = Some(false);
+            Edit::Find => begin(doc, ui, id, Mode::Find),
+            Edit::Line => begin(doc, ui, id, Mode::Line),
+            Edit::Comment => comment_command(ui, doc, id),
+            Edit::Jump(request) => {
+                if let Err(message) = picker::start(ui, doc, id, request) {
+                    actions.push(Action::Toast(false, message.into()));
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
             }
-            if doc.navigation.mode.is_some() {
-                dismiss = i.consume_key(Modifiers::NONE, Key::Escape);
-            }
+        }
+    }
+    // A visible Inspector already owns the file tools. In that case, an
+    // ordinary document consumes no additional top row whatsoever.
+    if !inspector {
+        let tools = ui.button(format!("{}  {}", icon::CODE, t("code_context.tools")));
+        // A menu closes when the user clicks into its filter or expands an API
+        // signature. This is a small inspector instead, not a command list.
+        egui::Popup::from_toggle_button_response(&tools).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 50.0).clamp(140.0, 340.0));
+            context::panel(ui, doc, root, problems, actions, true);
         });
     }
-    let wide = ui.available_width() >= 645.0;
-    let normal = ui.available_width() >= 425.0;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        switcher(ui, docs, path, root, actions);
-        if wide {
-            let width = (ui.available_width() - 470.0).clamp(96.0, 500.0);
-            ui.allocate_ui(egui::vec2(width, 22.0), |ui| {
-                ui.set_width(width);
-                ui.add(egui::Label::new(RichText::new(&relative).small().color(theme::TEXT_DIM)).truncate())
-                    .on_hover_text(path.display().to_string());
-            });
+    let nav = &mut doc.navigation;
+    nav.markers.clear();
+    for issue in problems.items().iter().filter(|p| matches(p, root, path)) {
+        if let Some(line) = issue.line.filter(|n| *n > 0) {
+            let message = issue.message.lines().find(|s| !s.starts_with("in ")).unwrap_or(&issue.message);
+            nav.markers.push((line, message.chars().take(240).collect()));
         }
-        let (state, color) = caption(doc);
-        if normal {
-            ui.label(RichText::new(state).small().color(color)).on_hover_text(&relative);
-        } else {
-            ui.label(RichText::new(icon::DOT).color(color)).on_hover_text(format!("{relative}\n{state}"));
-        }
-        if ui
-            .add_enabled_ui(!doc.conflict && (doc.is_dirty() || doc.disk_revision.is_none()), |ui| {
-                theme::icon_button(ui, icon::SAVE, false, t("code_tools.save"))
-            })
-            .inner
-            .clicked()
-        {
-            actions.push(Action::Save(path.to_owned()));
-        }
-        find_key |= theme::icon_button(ui, icon::SEARCH, doc.navigation.mode == Some(Mode::Find), t("code_tools.find")).clicked();
-        line_key |= ui.button(format!("{}:{}", doc.cursor.0, doc.cursor.1)).on_hover_text(t("code_tools.line")).clicked();
-        if matches!(doc.lang, Lang::Luau | Lang::Wgsl) {
-            ui.menu_button(icon::CODE, |ui| {
-                let names = outline(&doc.text, doc.lang);
-                if names.is_empty() {
-                    ui.label(t("code_tools.no_functions"));
-                    return;
-                }
-                ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(120.0, 360.0));
-                egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.45).show(ui, |ui| {
-                    for (line, name) in names {
-                        if ui.add(egui::Button::new(format!("{line}   {name}")).frame(false).truncate()).on_hover_text(name).clicked() {
-                            jump = Some(line);
-                            ui.close();
-                        }
-                    }
-                });
-            })
-            .response
-            .on_hover_text(t("code_tools.functions"));
-        }
-        if doc.lang == Lang::Luau {
-            if ui
-                .add_enabled_ui(!problems.checking && !doc.conflict && doc.draft.is_none(), |ui| {
-                    theme::icon_button(ui, icon::CHECK, false, t("code_tools.check"))
-                })
-                .inner
-                .clicked()
-                || check
-            {
-                actions.push(Action::CheckDocument(path.to_owned()));
-            }
-            if theme::icon_button(ui, icon::ASSISTANT, false, t("ai.ask_script")).clicked() {
-                crate::ai::panel::ask_script(ui, root, &doc.path, doc.cursor.0);
-            }
-        }
-        issues(ui, problems, actions);
-        ui.menu_button(icon::MENU, |ui| {
-            ui.add(egui::Label::new(RichText::new(&relative).strong()).truncate()).on_hover_text(path.display().to_string());
-            if ui.button(t("code_tools.find")).clicked() {
-                find_key = true;
-                ui.close();
-            }
-            if ui.button(t("code_tools.line")).clicked() {
-                line_key = true;
-                ui.close();
-            }
-            if doc.lang.line_comment().is_some() && ui.button(t("code_tools.comment")).clicked() {
-                comment = true;
-                ui.close();
-            }
-            if ui.button(t("code_tools.reveal")).clicked() {
-                actions.push(Action::Locate(path.to_owned()));
-                ui.close();
-            }
-            if ui.button(t("code_tools.copy_path")).clicked() {
-                ui.ctx().copy_text(relative.clone());
-                ui.close();
-            }
-            ui.separator();
-            ui.label(t("code_tools.shortcuts"));
-        })
-        .response
-        .on_hover_text(t("code_tools.commands"));
-    });
-    let Some(doc) = docs.get_mut(path) else { return };
-    doc.navigation.markers.clear();
-    doc.navigation
-        .markers
-        .extend(problems.items().iter().filter(|problem| matches(problem, root, path)).filter_map(|problem| problem.line));
-    doc.navigation.markers.sort_unstable();
-    if let Some(line) = jump {
-        doc.goto = Some(line);
     }
-    if dismiss {
-        doc.navigation.mode = None;
-        ui.memory_mut(|m| m.request_focus(id));
-    } else if line_key {
-        begin(doc, ui, id, Mode::Line);
-    } else if find_key || (repeat.is_some() && doc.navigation.query.is_empty()) {
-        begin(doc, ui, id, Mode::Find);
-    } else if let Some(back) = repeat {
-        next_match(doc, ui, id, back);
-    } else if comment {
-        comment_command(ui, doc, id);
-    }
+    nav.markers.sort_by_key(|(line, _)| *line);
+    picker::show(ui, doc, id);
     search_row(ui, doc, id, input_id);
-    if let Some(problem) = problems.items().iter().find(|problem| problem.line == Some(doc.cursor.0 as u32) && matches(problem, root, path))
-    {
-        ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::ERROR, problem.message)).small().color(theme::ERROR)).truncate())
-            .on_hover_text(&problem.message);
-    }
-    ui.separator();
 }
 
 #[cfg(test)]
@@ -526,6 +432,54 @@ mod tests {
     #[test]
     fn declarations_ignore_strings_and_comments() {
         let text = "--[[ function bad() end ]]\nlocal s = 'function fake()'\nlocal function one() end\nfunction Hero:move(dt) end\n";
-        assert_eq!(outline(text, Lang::Luau), vec![(3, "one"), (4, "Hero:move")]);
+        let index = Index::build(text, Lang::Luau, &crate::syntax::highlight(Lang::Luau, text));
+        let names = index.symbols.iter().map(|symbol| (symbol.line, symbol.name.as_str())).collect::<Vec<_>>();
+        assert_eq!(names, vec![(3, "one"), (4, "Hero:move")]);
+    }
+
+    #[test]
+    fn completion_and_menu_history_use_the_active_unicode_buffer() {
+        let root = Path::new("game");
+        let path = root.join("src/a/init.luau");
+        let original = "-- Привет\nlocal mesh = Mesh.cu";
+        let completed = "-- Привет\nlocal mesh = Mesh.cube";
+        let mut docs = Documents::default();
+        docs.docs.insert(path.clone(), Document::loaded(&path, original.to_owned(), None));
+        let ctx = egui::Context::default();
+        let drafts = crate::drafts::Drafts::at(None);
+        let id = egui::Id::new(("code-editor", &path));
+        let mut problems = Problems::default();
+        problems.set_runtime(Some("src/b/init.luau:2: wrong file"));
+        let draw = |docs: &mut Documents, events| {
+            let mut actions = Vec::new();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1366.0, 768.0) / 1.5);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.memory_mut(|m| m.request_focus(id));
+                let before = ui.cursor().top();
+                toolbar(ui, &path, root, docs, &problems, &mut actions, true);
+                assert_eq!(before, ui.cursor().top(), "the context inspector replaces the second document toolbar");
+                let doc = docs.get_mut(&path).unwrap();
+                assert!(doc.navigation.markers.is_empty(), "a sibling's init.luau must not mark this file");
+                super::super::editor_ui(ui, doc, root, &drafts, 14.0);
+            });
+            out.textures_delta.clear();
+            assert!(actions.is_empty());
+        };
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        draw(&mut docs, vec![]);
+        let end = original.chars().count();
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        state.cursor.set_char_range(Some(selection(end, end)));
+        state.store(&ctx, id);
+        draw(&mut docs, vec![key(Key::Space, Modifiers::COMMAND)]);
+        assert_eq!(docs.get(&path).unwrap().text, original);
+        draw(&mut docs, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(docs.get(&path).unwrap().text, completed);
+        docs.get_mut(&path).unwrap().navigation.pending = Some(Edit::Undo);
+        draw(&mut docs, vec![]);
+        assert!(!docs.get(&path).unwrap().is_dirty());
+        docs.get_mut(&path).unwrap().navigation.pending = Some(Edit::Redo);
+        draw(&mut docs, vec![]);
+        assert_eq!(docs.get(&path).unwrap().text, completed);
     }
 }

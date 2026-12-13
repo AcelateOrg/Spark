@@ -1,5 +1,5 @@
 //! Keyboard navigation and scroll restoration share the same virtual rows as the pointer.
-use super::{Action, Explorer, Node, Path, PathBuf, Search, egui, is_text_file, t};
+use super::{Action, Explorer, Node, Path, PathBuf, Search, egui, is_text_file, project_path, t};
 use crate::workspace::assets;
 use egui::{Id, Key, Modifiers};
 
@@ -89,7 +89,11 @@ impl Explorer {
             return;
         }
         if let Some(path) = self.selected.clone() {
-            if self.grid_mode {
+            if self.grid_mode && self.current_dir == path {
+                // In the tree a selected folder *is* the current directory. Locating
+                // that folder as if it were a file would silently go up one level.
+                self.navigate(path);
+            } else if self.grid_mode {
                 self.locate(&path);
             } else {
                 self.reveal(&path);
@@ -115,6 +119,7 @@ impl Explorer {
                 self.current_dir = node.path.clone();
             }
         } else if is_text_file(&node.path) || assets::kind(&node.path).is_some() || crate::scene::document::is_scene_file(&node.path) {
+            self.shortcuts.remember(&node.path);
             actions.push(Action::OpenFile(node.path.clone()));
         } else {
             // Merely browsing a project must not execute a binary through its OS file association.
@@ -130,6 +135,9 @@ impl Explorer {
             m.set_focus_lock_filter(focus, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
         });
         let key = ui.input_mut(|input| {
+            if input.consume_key(Modifiers::COMMAND, Key::C) || input.events.contains(&egui::Event::Copy) {
+                return Some(Key::C);
+            }
             if input.consume_key(Modifiers::ALT, Key::ArrowUp) {
                 return Some(Key::Backspace);
             }
@@ -173,6 +181,10 @@ impl Explorer {
         let next = match key {
             Key::Enter => {
                 self.activate(node, actions);
+                return;
+            }
+            Key::C if current.is_some() => {
+                ui.ctx().copy_text(project_path(&self.root, &node.path));
                 return;
             }
             Key::F2 if current.is_some() => {

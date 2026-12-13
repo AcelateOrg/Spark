@@ -25,6 +25,7 @@ use engine::NodeId;
 pub enum SceneEvent {
     /// Keep save conflict handling and notifications in the workspace.
     SaveScene,
+    SculptTerrain(Box<inspector::TerrainTarget>),
     MaterialWorkbench,
     AnimationTimeline,
     /// Show an error toast (a command was rejected, a file could not be read).

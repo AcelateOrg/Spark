@@ -28,6 +28,9 @@ use crate::theme;
 
 pub(crate) mod material;
 mod picker;
+mod terrain;
+
+pub use terrain::TerrainTarget;
 
 /// Width of the label column: a share of the panel, within limits.
 fn label_width(ui: &egui::Ui) -> f32 {
@@ -304,11 +307,12 @@ struct Cx<'a> {
     color_dirty: &'a mut bool,
     /// Mixed values across the selection: the property path or a specific vector axis.
     mixed: HashSet<String>,
+    link_scale: bool,
 }
 
 impl<'a> Cx<'a> {
     fn new(text: &'a mut TextBuffer, color_dirty: &'a mut bool) -> Self {
-        Self { edits: Vec::new(), owner: FieldOwner::Component, end: false, text, color_dirty, mixed: HashSet::new() }
+        Self { edits: Vec::new(), owner: FieldOwner::Component, end: false, text, color_dirty, mixed: HashSet::new(), link_scale: false }
     }
 
     fn push(&mut self, path: &str, value: Value, continuous: bool) {
@@ -440,6 +444,65 @@ fn number(
 
 const AXIS_LABELS: [&str; 4] = ["X", "Y", "Z", "W"];
 
+/// A transform never contains runtime handles. Copy the three editable fields,
+/// not an entire object, and keep a multi-selection paste atomic and undoable.
+#[derive(Clone, Debug)]
+struct TransformFields([Value; 3]);
+
+impl TransformFields {
+    const PATHS: [&'static str; 3] = ["transform.position", "transform.rotation", "transform.scale"];
+
+    fn read(doc: &SceneDocument, id: &NodeId) -> Option<Self> {
+        let object = &doc.world.scene[doc.object(id)?];
+        let [position, rotation, scale] = Self::PATHS.map(|path| registry().get_prop(object, path));
+        Some(Self([position.ok()?, rotation.ok()?, scale.ok()?]))
+    }
+
+    fn reset() -> Self {
+        Self([Value::Vec3([0.0; 3]), Value::Vec3([0.0; 3]), Value::Vec3([1.0; 3])])
+    }
+
+    fn apply(&self, doc: &mut SceneDocument, selection: &[NodeId]) -> Result<(), String> {
+        let mut edits = Vec::new();
+        for node in selection {
+            let previous = Self::read(doc, node).ok_or_else(|| t("shell.missing").to_owned())?;
+            for ((path, value), old) in Self::PATHS.into_iter().zip(&self.0).zip(previous.0) {
+                if old != *value {
+                    edits.push(engine::Command::SetProperty { node: node.clone(), path: path.into(), value: value.clone() });
+                }
+            }
+        }
+        if !edits.is_empty() {
+            doc.apply(engine::Command::Batch(edits))?;
+        }
+        Ok(())
+    }
+}
+
+/// Preserve non-uniform proportions. A zero denominator has no unique ratio:
+/// the per-axis editor remains usable until the zero axis has been repaired.
+fn linked_scale<const N: usize>(values: [f32; N], i: usize, edited: f32) -> Option<[f32; N]> {
+    if values[i].abs() < f32::EPSILON || edited.abs() < f32::EPSILON {
+        return None;
+    }
+    let factor = edited / values[i];
+    let mut result = values.map(|v| v * factor);
+    result[i] = edited;
+    result.iter().all(|v| v.is_finite()).then_some(result)
+}
+
+fn axis_min(ui: &egui::Ui, meta: &Meta, values: &[f32], badge: f32, padding: f32) -> f32 {
+    let font = ui.style().drag_value_text_style.resolve(ui.style());
+    values
+        .iter()
+        .map(|value| {
+            let text = ui.style().number_formatter.format(to_shown(meta, f64::from(*value)), 4..=4);
+            let width = ui.painter().layout_no_wrap(text, font.clone(), egui::Color32::WHITE).size().x;
+            badge + 2.0 * padding + width + 2.0
+        })
+        .fold(60.0, f32::max)
+}
+
 /// Keep complete axis controls together on a narrow dock. The axis index is independent of its row.
 fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &str, a: [f32; N], wrap: fn([f32; N]) -> Value) {
     let available = ui.available_width();
@@ -453,15 +516,8 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
     let padding = if compact { 2.0 } else { ui.spacing().button_padding.x };
     // Measure the actual DragValue style at its maximum precision. A monospace estimate
     // wraps even ordinary negative directions with the editor's proportional buttons.
-    let font = style.resolve(ui.style());
-    let min_axis = a
-        .iter()
-        .map(|value| {
-            let text = ui.style().number_formatter.format(to_shown(meta, f64::from(*value)), 4..=4);
-            let width = ui.painter().layout_no_wrap(text, font.clone(), egui::Color32::WHITE).size().x;
-            badge_w + 2.0 * padding + width + 2.0
-        })
-        .fold(60.0, f32::max);
+    let min_axis = axis_min(ui, meta, &a, badge_w, padding);
+    let linked = path == "transform.scale" && cx.link_scale;
     let columns = ((available + gap) / (min_axis + gap)).floor().clamp(1.0, N as f32) as usize;
     let width = ((available + gap) / columns as f32 - gap).max(badge_w + 1.0).floor();
     ui.vertical(|ui| {
@@ -473,7 +529,37 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                     let picked = ui
                         .allocate_ui_with_layout(egui::vec2(width, row_h), Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            let (badge, _) = ui.allocate_exact_size(egui::vec2(badge_w, row_h - 2.0), egui::Sense::hover());
+                            let can_reset = !meta.read_only
+                                && matches!(path, "transform.position" | "transform.rotation" | "transform.scale" | "material.tiling");
+                            let (badge, hit) = ui.allocate_exact_size(
+                                egui::vec2(badge_w, row_h - 2.0),
+                                if can_reset { egui::Sense::click() } else { egui::Sense::hover() },
+                            );
+                            if can_reset {
+                                let reset = if matches!(path, "transform.scale" | "material.tiling") { 1.0 } else { 0.0 };
+                                let mut apply = hit.double_clicked();
+                                hit.context_menu(|ui| {
+                                    if ui.button(t("shell.reset_axis")).clicked() {
+                                        apply = true;
+                                        ui.close();
+                                    }
+                                    if ui.button(t("inspect_ui.copy_property")).clicked() {
+                                        ui.ctx().copy_text(format!("{path}.{}", AXIS_LABELS[i].to_lowercase()));
+                                        ui.close();
+                                    }
+                                });
+                                if apply && (a[i] != reset || cx.mixed.contains(&format!("{path}#{i}"))) {
+                                    let mut out = a;
+                                    out[i] = reset;
+                                    cx.edits.push(Edit {
+                                        path: path.to_string(),
+                                        value: wrap(out),
+                                        continuous: false,
+                                        axis: Some((i, reset)),
+                                    });
+                                }
+                                hit.on_hover_text(t("shell.axis_hint")).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            }
                             let cr = egui::CornerRadius { nw: theme::RADIUS, sw: theme::RADIUS, ne: 0, se: 0 };
                             ui.painter().rect_filled(badge, cr, theme::AXES[i]);
                             // Center the visible ink, not the font box: at fractional zoom the
@@ -493,7 +579,13 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                         let mut out = a;
                         let clean = sanitize_zero(x) as f32;
                         out[i] = clean;
-                        cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, clean)) });
+                        if linked {
+                            if let Some(scale) = linked_scale(a, i, clean) {
+                                cx.push(path, wrap(scale), continuous);
+                            }
+                        } else {
+                            cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, clean)) });
+                        }
                     }
                 }
             });
@@ -717,9 +809,13 @@ fn transform_label(field: &str) -> Option<&'static str> {
 /// Display-only translations. Keep the reflection path in the tooltip and in every edit.
 fn field_label(path: &str, environment: bool) -> Option<&'static str> {
     if !environment {
+        if path == "animator.initial" {
+            return Some(t("shell.initial_clip"));
+        }
         return path
             .strip_prefix("transform.")
             .and_then(transform_label)
+            .or_else(|| path.strip_prefix("terrain.").and_then(terrain::label))
             .or_else(|| path.strip_prefix("material.").and_then(material::label));
     }
     Some(match path {
@@ -812,32 +908,107 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
             // its closure. Keep all three Transform vectors in a short dock by
             // tightening only the caption and its gap, not the draggable fields.
             let field_height = ui.spacing().interact_size.y;
-            if path.starts_with("transform.") && ui.clip_rect().height() < 240.0 {
-                let line = ui.text_style_height(&egui::TextStyle::Small).ceil();
-                ui.spacing_mut().interact_size.y = line.max(14.0);
-                ui.spacing_mut().item_spacing.y = 1.0;
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = 14.0;
-                ui.label(RichText::new(caption).small().color(theme::TEXT_DIM)).on_hover_text(hint);
-                if let Some(default) = reset
-                    && !meta.read_only
-                    && (default != *value || (0..axes).any(|axis| cx.mixed.contains(&format!("{path}#{axis}"))))
-                {
-                    let tip = if matches!(path, "transform.scale" | "material.tiling") {
-                        t("inspect_ui.reset_one")
-                    } else {
-                        t("inspect_ui.reset_zero")
-                    };
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, 18.0).clicked() {
-                            cx.push(path, default, false);
+            let mixed = (0..axes).any(|axis| cx.mixed.contains(&format!("{path}#{axis}")));
+            let changed = reset.as_ref().is_some_and(|default| default != value || mixed);
+            let tint = if changed { theme::TEXT } else { theme::TEXT_DIM };
+            let short = path.starts_with("transform.") && ui.clip_rect().height() < 240.0;
+            let variable = path == "transform.scale" && !meta.read_only;
+            let can_link = variable && !mixed && matches!(value,Value::Vec3(a) if a.iter().all(|v|v.abs()>=f32::EPSILON));
+            let lock_id = ui.make_persistent_id("scale-proportions");
+            let mut linked = can_link && ui.data(|d| d.get_temp::<bool>(lock_id).unwrap_or_default());
+            let saved = linked;
+            let mut clear = false;
+            let toggle = |ui: &mut egui::Ui, linked: &mut bool| {
+                ui.add_enabled_ui(can_link, |ui| {
+                    let glyph = if *linked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
+                    if theme::icon_button_sized(ui, glyph, *linked, if can_link { t("shell.link") } else { t("shell.no_link") }, 18.0)
+                        .clicked()
+                    {
+                        *linked = !*linked;
+                    }
+                });
+            };
+            let tip =
+                if matches!(path, "transform.scale" | "material.tiling") { t("inspect_ui.reset_one") } else { t("inspect_ui.reset_zero") };
+            // Align X under X and the reset controls along the right edge. Use the same
+            // text measurements as the actual DragValue; wide numbers fall back to rows.
+            let caption_width = [
+                format!("{} · {}", t("inspector.position"), t("inspect_ui.metres")),
+                format!("{} · °", t("inspector.rotation")),
+                t("inspector.scale").to_string(),
+            ]
+            .into_iter()
+            .map(|name| ui.painter().layout_no_wrap(name, egui::FontId::proportional(12.0), tint).size().x)
+            .fold(0.0, f32::max)
+            .ceil()
+                + 23.0;
+            let inputs = ui.available_width() - caption_width - 3.0 - 21.0;
+            let inline = path.starts_with("transform.") && matches!(value,Value::Vec3(a) if inputs>=3.0*axis_min(ui,meta,a,17.0,3.0)+9.0);
+            if inline {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(caption_width, field_height), Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&caption).size(12.0).color(tint)).truncate()).on_hover_text(&hint);
+                        if variable {
+                            toggle(ui, &mut linked);
                         }
                     });
+                    cx.link_scale = linked;
+                    ui.allocate_ui_with_layout(egui::vec2(inputs, field_height), Layout::top_down(Align::Min), |ui| {
+                        simple_widget(ui, cx, ty, meta, path, value)
+                    });
+                    if changed && !meta.read_only {
+                        clear = theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, 18.0).clicked();
+                    }
+                });
+            } else {
+                if short {
+                    let line = ui.text_style_height(&egui::TextStyle::Small).ceil();
+                    ui.spacing_mut().interact_size.y = line.max(14.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
                 }
-            });
-            ui.spacing_mut().interact_size.y = field_height;
-            simple_widget(ui, cx, ty, meta, path, value);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 14.0;
+                    ui.label(RichText::new(&caption).size(if short { 11.0 } else { 12.0 }).color(tint)).on_hover_text(&hint);
+                    if variable {
+                        // This row may be only 14pt tall in a small split; preserve all three axes.
+                        if short {
+                            let glyph = if linked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
+                            if ui
+                                .add_enabled_ui(can_link, |ui| {
+                                    theme::icon_button_sized(
+                                        ui,
+                                        glyph,
+                                        linked,
+                                        if can_link { t("shell.link") } else { t("shell.no_link") },
+                                        14.0,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                linked = !linked;
+                            }
+                        } else {
+                            toggle(ui, &mut linked);
+                        }
+                    }
+                    if changed && !meta.read_only {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            clear = theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, if short { 14.0 } else { 18.0 }).clicked();
+                        });
+                    }
+                });
+                cx.link_scale = linked;
+                ui.spacing_mut().interact_size.y = field_height;
+                simple_widget(ui, cx, ty, meta, path, value);
+            }
+            if saved != linked {
+                ui.data_mut(|d| d.insert_temp(lock_id, linked));
+            }
+            if clear && let Some(default) = reset {
+                cx.push(path, default, false);
+            }
+            cx.link_scale = false;
         });
         return;
     }
@@ -975,6 +1146,7 @@ pub struct InspectorPanel {
     picker: Option<picker::Picker>,
     reveal: Option<&'static str>,
     files: material::Files,
+    terrain_files: material::Files,
     /// Reclaimed on a scene switch, even when node IDs are reused.
     scene: std::path::PathBuf,
     /// Keep a failed edit in context after the global toast disappears.
@@ -988,6 +1160,7 @@ pub struct InspectorPanel {
     show_tags: bool,
     /// Locked target node: stays inspected even when the scene selection changes.
     locked: Option<NodeId>,
+    transform_buffer: Option<TransformFields>,
     /// Buffers from the previous node must never be applied to a newly selected node.
     displayed: Vec<NodeId>,
     /// Recently inspected nodes for Back / Forward navigation.
@@ -1023,6 +1196,7 @@ fn matches_field(component: &str, f: &FieldInfo, term: &str) -> bool {
         && (field.is_empty()
             || f.name.to_lowercase().contains(field)
             || theme::pretty(f.name).to_lowercase().contains(field)
+            || (component == "terrain" && terrain::label(f.name).is_some_and(|s| s.to_lowercase().contains(field)))
             || (component == "transform" && transform_label(f.name).is_some_and(|s| s.to_lowercase().contains(field))))
 }
 
@@ -1149,6 +1323,10 @@ impl InspectorPanel {
     }
 
     /// Global selection commands must never edit an unrelated pinned inspector.
+    pub(crate) fn pinned_to(&self, doc: &SceneDocument) -> bool {
+        self.scene == doc.path() && self.locked.as_ref().is_some_and(|id| doc.object(id).is_some())
+    }
+
     /// The inspector's own controls still act on the pinned target and name it in the picker.
     pub(crate) fn matches_selection(&self, doc: &SceneDocument) -> bool {
         let selection = doc.selection();
@@ -1228,6 +1406,7 @@ impl InspectorPanel {
         self.reveal = None;
         self.show_tags = false;
         self.files = material::Files::default();
+        self.terrain_files = material::Files::default();
         selection.clone_into(&mut self.displayed);
         true
     }
@@ -1547,7 +1726,7 @@ impl InspectorPanel {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let reserve = if component.required { 0.0 } else { 28.0 };
+                        let reserve = if component.required && name != "transform" { 0.0 } else { 28.0 };
                         let available = (ui.available_width() - reserve).max(1.0);
                         let title = if replaced { format!("{}  {}", info.title, theme::icon::PREFAB) } else { info.title.to_owned() };
                         let hint = if replaced {
@@ -1585,7 +1764,30 @@ impl InspectorPanel {
                         if reveal == Some(name) {
                             header.scroll_to_me(Some(Align::Min));
                         }
-                        if !component.required {
+                        if name == "transform" {
+                            let more = theme::icon_button_sized(ui, theme::icon::MENU, false, t("shell.properties"), 22.0);
+                            egui::Popup::menu(&more).show(|ui| {
+                                let mut requested = None;
+                                if ui.button(t("shell.reset_all")).clicked() {
+                                    requested = Some(TransformFields::reset());
+                                    ui.close();
+                                }
+                                if ui.add_enabled(selection.len() == 1, egui::Button::new(t("shell.copy_transform"))).clicked() {
+                                    self.transform_buffer = TransformFields::read(doc, id);
+                                    ui.close();
+                                }
+                                if ui.add_enabled(self.transform_buffer.is_some(), egui::Button::new(t("shell.paste_transform"))).clicked()
+                                {
+                                    requested = self.transform_buffer.clone();
+                                    ui.close();
+                                }
+                                if let Some(values) = requested
+                                    && let Err(error) = values.apply(doc, selection)
+                                {
+                                    events.push(SceneEvent::Error(error));
+                                }
+                            });
+                        } else if !component.required {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let button = theme::icon_button_sized(ui, theme::icon::TRASH, false, t("inspector.remove_hint"), 22.0);
                                 egui::Popup::menu(&button).width(230.0).show(|ui| {
@@ -1788,10 +1990,13 @@ impl InspectorPanel {
             }
         } else if component.name == "material" {
             material::fields(ui, &mut cx, component.info(), value, term.split('.').next().unwrap_or_default());
-        } else if term.is_empty() {
+        } else if term.is_empty() && component.name != "terrain" {
             struct_fields(ui, &mut cx, component.info(), component.name, value, false);
         } else {
             for field in component.info().fields.iter().filter(|f| matches_field(component.name, f, term)) {
+                if component.name == "terrain" && field.name == "heightmap" {
+                    continue;
+                }
                 field_row(
                     ui,
                     &mut cx,
@@ -1807,6 +2012,10 @@ impl InspectorPanel {
             self.material_assets(ui, doc, selection, events, term.split('.').next().unwrap_or_default());
         }
         self.apply(ui, doc, selection, edits, end, events);
+        if component.name == "terrain" && component.info().fields.iter().any(|f| f.name == "heightmap" && matches_field("terrain", f, term))
+        {
+            self.terrain_asset(ui, doc, events);
+        }
     }
 
     fn apply(
@@ -2347,6 +2556,26 @@ mod tests {
         assert!(panel.matches_selection(&doc));
         doc.clear_selection();
         assert!(!panel.matches_selection(&doc));
+    }
+
+    #[test]
+    fn paste_local_transform_keeps_unrelated_fields_and_can_be_reversed_once() {
+        assert_eq!(linked_scale([2.0, 4.0, 3.0], 1, 6.0), Some([3.0, 6.0, 4.5]));
+        assert!(linked_scale([0.0, 1.0, 1.0], 0, 2.0).is_none());
+        let mut doc = document();
+        let a = doc.create(&NewNode::cube(), None, engine::Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        let b = doc.create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+        doc.set_property(std::slice::from_ref(&a), "transform.scale", Value::Vec3([2.0, 4.0, 3.0]), false).unwrap();
+        let source = TransformFields::read(&doc, &a).unwrap();
+        let before = TransformFields::read(&doc, &b).unwrap();
+        let name = doc.name(&b);
+        source.apply(&mut doc, std::slice::from_ref(&b)).unwrap();
+        assert_eq!(TransformFields::read(&doc, &b).unwrap().0, source.0);
+        assert_eq!(doc.name(&b), name);
+        doc.undo().unwrap();
+        assert_eq!(TransformFields::read(&doc, &b).unwrap().0, before.0);
+        doc.redo().unwrap();
+        assert_eq!(TransformFields::read(&doc, &b).unwrap().0, source.0);
     }
 
     #[test]

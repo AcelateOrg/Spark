@@ -1,14 +1,16 @@
-//! Material Workbench: try a finish against the selected scene's lighting,
+//! Material Workbench: try a finish under studio or scene lighting,
 //! then apply the field-level delta as one undoable edit.
 mod stage;
+mod studio;
 mod workbench;
 
 use std::time::Instant;
 
 use eframe::egui;
 use eframe::egui_wgpu;
-use engine::{Color, Material, MeshSource, Quat, Sky, Sun, Vec3};
+use engine::{Color, Material, MeshSource, Sky, Sun};
 
+use self::studio::{Lighting, Sample};
 use super::Blocked;
 use super::gpu::Surface;
 use crate::i18n::t;
@@ -39,7 +41,7 @@ pub fn resolve(doc: &SceneDocument) -> Result<MaterialScene, Blocked> {
     let id = doc.primary().ok_or(Blocked::NoSelection)?;
     let object = doc.object(id).ok_or(Blocked::NoSelection)?;
     let env = super::environment(doc);
-    // The node's own shape where it has one: a cube or an imported mesh is as good a sphere for a material.
+    // The transfer stage needs one built-in primitive; the studio can swap in the selected mesh.
     let shape = match doc.world.scene[object].mesh.map(|mesh| doc.world.assets.mesh_source(mesh)) {
         Some(MeshSource::Quad { .. }) => Shape::Quad,
         _ => Shape::Sphere,
@@ -54,33 +56,139 @@ pub fn resolve(doc: &SceneDocument) -> Result<MaterialScene, Blocked> {
     })
 }
 
-/// How far the turntable camera sits from the shape, so that a 0.5 m sphere nearly fills the panel.
-const DISTANCE: f32 = 2.2;
-/// Vertical field of view of the preview camera, in degrees.
-const FOV: f32 = 40.0;
-
-/// The turntable camera around the shape.
-#[derive(Clone, Copy, Debug)]
-struct Orbit {
+/// View-only controls never alter scene settings or the target transform.
+const DISTANCE: f32 = 2.06;
+const FOV: f32 = 40.;
+struct View {
+    sample: Sample,
+    lighting: Lighting,
+    azimuth: f32,
+    spin: bool,
     yaw: f32,
     pitch: f32,
-    dist: f32,
+    distance: f32,
 }
-
-impl Default for Orbit {
+impl Default for View {
     fn default() -> Self {
-        Self { yaw: 0.5, pitch: -0.25, dist: DISTANCE }
+        Self { sample: Sample::Sphere, lighting: Lighting::Studio, azimuth: 0., spin: false, yaw: -0.52, pitch: -0.25, distance: DISTANCE }
+    }
+}
+impl View {
+    fn reset(&mut self) {
+        *self = Self { sample: self.sample, lighting: self.lighting, ..Default::default() };
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, original: &mut bool, pending: bool) {
+        let size = ui.available_width();
+        let samples = [
+            (Sample::Sphere, t("preview.shape_sphere")),
+            (Sample::Cube, t("hierarchy.cube")),
+            (Sample::Plane, t("hierarchy.plane")),
+            (Sample::Cylinder, t("hierarchy.cylinder")),
+            (Sample::Model, t("asset_browser.model")),
+        ];
+        let lights = [
+            (Lighting::Studio, t("mat_studio.studio")),
+            (Lighting::Soft, t("mat_studio.soft")),
+            (Lighting::Sunset, t("mat_studio.sunset")),
+            (Lighting::Dark, t("mat_studio.dark")),
+            (Lighting::Scene, t("mat_studio.scene")),
+        ];
+        let compare = if pending { 172. } else { 0. };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4., 4.);
+            ui.spacing_mut().interact_size.y = 26.;
+            if size >= 650. + compare {
+                for (value, label) in samples {
+                    ui.selectable_value(&mut self.sample, value, label).on_hover_text(if value == Sample::Model {
+                        t("mat_studio.actual")
+                    } else {
+                        label
+                    });
+                }
+                ui.separator();
+            } else {
+                choice(ui, t("mat_studio.sample"), &mut self.sample, &samples, size.clamp(80., 120.)).on_hover_text(t("mat_studio.actual"));
+            }
+            choice(ui, t("mat_studio.light"), &mut self.lighting, &lights, size.clamp(80., 140.)).on_hover_text(t("mat_studio.light"));
+            if self.lighting != Lighting::Scene {
+                let button = theme::icon_button(ui, theme::icon::POINT_LIGHT, self.azimuth != 0., t("mat_studio.turn_light"));
+                egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.set_width(196.);
+                    ui.label(t("mat_studio.turn_light"));
+                    ui.add(egui::Slider::new(&mut self.azimuth, -180.0..=180.0).fixed_decimals(0).suffix("°"));
+                    if ui.button(t("preview.reset")).clicked() {
+                        self.azimuth = 0.;
+                    }
+                });
+            }
+            if theme::icon_button(ui, theme::icon::SPIN, self.spin, t("mat_studio.spin")).clicked() {
+                self.spin = !self.spin;
+            }
+            if theme::icon_button(ui, theme::icon::CAMERA_RESET, false, t("mat_studio.reset")).clicked() {
+                self.reset();
+            }
+            if pending {
+                ui.separator();
+                ui.selectable_value(original, true, t("surface_study.before"));
+                ui.selectable_value(original, false, t("surface_study.after"));
+            } else {
+                *original = false;
+            }
+        });
+    }
+
+    fn interact(&mut self, ui: &egui::Ui, response: &egui::Response, dt: f32) {
+        let delta = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Primary) {
+            self.yaw += delta.x * 0.01;
+            self.pitch = (self.pitch - delta.y * 0.01).clamp(-1.5, if self.sample == Sample::Plane { 0.65 } else { 1.5 });
+            self.spin = false;
+        } else if self.lighting != Lighting::Scene && response.dragged_by(egui::PointerButton::Secondary) {
+            self.azimuth = (self.azimuth + delta.x * 0.65 + 180.).rem_euclid(360.) - 180.;
+        }
+        if response.hovered() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            self.distance = (self.distance * 0.9f32.powf(wheel / 40.)).clamp(0.82, 5.5);
+        }
+        if response.double_clicked() {
+            self.reset();
+        }
+        if self.spin {
+            self.yaw = (self.yaw + dt * 0.6).rem_euclid(std::f32::consts::TAU);
+            ui.ctx().request_repaint();
+        }
     }
 }
 
-/// One turntable per workspace. The approved scene and the local study are
-/// separate; switching tabs or playing never mutates (or loses) the draft.
+fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, current: &mut T, options: &[(T, &str)], width: f32) -> egui::Response {
+    let label = options.iter().find(|(value, _)| *value == *current).map_or("", |(_, label)| *label);
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .truncate()
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for &(value, label) in options {
+                ui.selectable_value(current, value, label);
+            }
+        })
+        .response
+}
+
+/// A contextual Inspector may paint before the canvas. Apply is allowed only
+/// for the exact target, draft and uploaded maps that reached the turntable.
+struct Presented {
+    pass: u64,
+    target: engine::ObjectId,
+    material: Material,
+    original: bool,
+}
+
 pub struct MaterialPreview {
     surface: Surface,
-    shape: Option<Shape>,
-    spin: bool,
-    orbit: Orbit,
-    stage: Option<(stage::Key, Result<stage::Stage, String>)>,
+    view: View,
+    stage: Option<(studio::Key, Result<studio::Turntable, String>)>,
+    presented: Option<Presented>,
     bench: workbench::Workbench,
     last_frame: Instant,
 }
@@ -89,10 +197,9 @@ impl Default for MaterialPreview {
     fn default() -> Self {
         Self {
             surface: Surface::default(),
-            shape: None,
-            spin: false,
-            orbit: Orbit::default(),
+            view: View::default(),
             stage: None,
+            presented: None,
             bench: workbench::Workbench::default(),
             last_frame: Instant::now(),
         }
@@ -103,7 +210,6 @@ impl MaterialPreview {
     pub fn set_gpu(&mut self, gpu: Option<&egui_wgpu::RenderState>) {
         self.surface.set_gpu(gpu);
     }
-
     pub(crate) fn pending(&self) -> bool {
         self.bench.pending()
     }
@@ -111,140 +217,167 @@ impl MaterialPreview {
         self.bench.error = Some(t("surface_study.review").to_owned());
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, mut doc: Option<&mut SceneDocument>, events: &mut Vec<SceneEvent>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut doc: Option<&mut SceneDocument>, events: &mut Vec<SceneEvent>, inspector: bool) {
         if !self.bench.prepare(ui, doc.as_deref_mut()) {
             self.stage = None;
+            self.presented = None;
             return;
         }
         let Some(doc) = doc else { return };
-        let Ok(scene) = resolve(doc) else { return };
         let panel = ui.available_rect_before_wrap();
-        if panel.width() < 480. || panel.height() < 210. {
-            // A previously docked preview may still be beside Inspector. Keep
-            // every action reachable there without squeezing the renderer away.
+        if inspector {
+            self.canvas(ui, doc);
+        } else if panel.width() < 630. || panel.height() < 236. {
+            // Pinned, detached or very narrow: the same fields, never a
+            // second set. No fixed-height child that can strand the buttons.
             egui::ScrollArea::vertical().id_salt("study-stack").show(ui, |ui| {
-                self.bench.header(ui);
-                self.toolbar(ui, scene.shape);
-                let height = (ui.available_width() * 0.72).clamp(128., 220.);
+                let height = (ui.available_width() * 0.76).clamp(248., 370.);
                 let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
                 let mut preview = child(ui, "view", rect);
-                ui.advance_cursor_after_rect(preview.max_rect());
-                let valid = self.draw(&mut preview, doc, scene);
-                self.footer(ui, doc, events, valid);
-                ui.separator();
-                self.bench.controls(ui, doc);
+                ui.advance_cursor_after_rect(rect);
+                self.canvas(&mut preview, doc);
+                self.properties(ui, doc, events, false);
             });
+        } else {
+            let split = panel.right() - (panel.width() * 0.34).clamp(258., 334.);
+            let mut left = panel;
+            left.max.x = split - 8.;
+            let mut right = panel;
+            right.min.x = split + 8.;
+            ui.painter().vline(split, panel.y_range(), egui::Stroke::new(1., theme::BORDER));
+            self.canvas(&mut child(ui, "view", left), doc);
+            self.properties(&mut child(ui, "study", right), doc, events, true);
+            ui.advance_cursor_after_rect(panel);
+        }
+    }
+
+    pub(crate) fn inspector_ui(&mut self, ui: &mut egui::Ui, doc: Option<&mut SceneDocument>, events: &mut Vec<SceneEvent>) {
+        // Recovery controls are owned by the canvas, not two simultaneous
+        // discard actions pointing at different scene nodes.
+        let Some(doc) = doc else {
+            ui.weak(t("preview.no_scene"));
             return;
-        }
-
-        let split = panel.right() - (panel.width() * 0.34).clamp(212., 310.);
-        let mut left = panel;
-        left.max.x = split - 8.;
-        let mut right = panel;
-        right.min.x = split + 8.;
-        ui.painter().vline(split, panel.y_range(), egui::Stroke::new(1., theme::BORDER));
-        let mut preview = child(ui, "view", left);
-        self.toolbar(&mut preview, scene.shape);
-        let mut controls = child(ui, "study", right);
-        self.bench.header(&mut controls);
-        controls.separator();
-        let footer_height = if right.width() < 244. { 64. } else { 42. };
-        let scroll_height = (controls.available_height() - footer_height).max(12.);
-        egui::ScrollArea::vertical()
-            .id_salt("study-controls")
-            .max_height(scroll_height)
-            .auto_shrink([false, false])
-            .show(&mut controls, |ui| self.bench.controls(ui, doc));
-        let valid = self.draw(&mut preview, doc, scene);
-        controls.separator();
-        self.footer(&mut controls, doc, events, valid);
-        ui.advance_cursor_after_rect(panel);
-    }
-
-    fn footer(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>, valid: bool) {
-        let approved = self.stage.as_ref().and_then(|(_, stage)| stage.as_ref().ok()).filter(|_| valid);
-        self.bench.footer(ui, doc, events, approved);
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui, default_shape: Shape) {
-        let picked = self.shape.unwrap_or(default_shape);
-        let mut shape = picked;
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut shape, Shape::Sphere, t("preview.shape_sphere"));
-            ui.selectable_value(&mut shape, Shape::Quad, t("preview.shape_quad"));
-            if theme::icon_button(ui, theme::icon::SPIN, self.spin, t("preview.spin")).clicked() {
-                self.spin = !self.spin;
-            }
-            if theme::icon_button(ui, theme::icon::CAMERA_RESET, false, t("preview.reset")).clicked() {
-                self.orbit = Orbit::default();
-                self.spin = false;
-            }
-        });
-        if shape != picked {
-            self.shape = Some(shape);
-        }
-    }
-
-    fn draw(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, mut shown: MaterialScene) -> bool {
-        shown.shape = self.shape.unwrap_or(shown.shape);
-        let draft = self.bench.study.as_ref().filter(|_| !self.bench.original);
-        if let Some(study) = draft {
-            shown.material = study.edit;
-        }
-        let replacement = draft.and_then(|s| s.replacement.as_ref());
-        let key = stage::Key::of(doc, &shown, replacement);
-        if self.stage.as_ref().is_none_or(|(last, _)| last != &key) {
-            self.stage = Some((key, stage::Stage::build(doc, &shown, replacement)));
-        }
-        let Some((_, stage)) = &mut self.stage else {
-            return false;
         };
+        self.bench.refresh(doc);
+        if self.bench.study.as_ref().is_some_and(|study| study.check(doc).is_ok()) {
+            self.properties(ui, doc, events, true);
+        } else if self.pending() {
+            ui.weak(t("surface_study.kept"));
+        } else {
+            ui.weak(t("surface_study.pick"));
+        }
+    }
+
+    fn properties(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>, docked: bool) {
+        ui.spacing_mut().interact_size.y = 26.;
+        ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
+        let reserve = if ui.available_width() < 202. { 84. } else { 52. };
+        let sticky = docked && ui.available_height() > reserve + 112.;
+        if sticky {
+            self.bench.header(ui, doc);
+            ui.separator();
+        }
+        let body = |ui: &mut egui::Ui, this: &mut Self, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>| {
+            if !sticky {
+                this.bench.header(ui, doc);
+                ui.separator();
+            }
+            this.bench.controls(ui, doc);
+            if !sticky {
+                this.footer(ui, doc, events);
+            }
+        };
+        if docked {
+            let height = if sticky { (ui.available_height() - reserve).max(8.) } else { ui.available_height() };
+            egui::ScrollArea::vertical()
+                .id_salt("study-controls")
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| body(ui, self, doc, events));
+        } else {
+            body(ui, self, doc, events);
+        }
+        if sticky {
+            self.footer(ui, doc, events);
+        }
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        ui.separator();
+        let preview = self.presented.as_ref().and_then(|seen| {
+            let study = self.bench.study.as_ref()?;
+            if !study.pending()
+                || self.bench.original
+                || seen.original
+                || ui.ctx().cumulative_pass_nr().saturating_sub(seen.pass) > 1
+                || doc.primary().and_then(|id| doc.object(id)) != Some(seen.target)
+                || seen.material != study.edit
+            {
+                return None;
+            }
+            let (last, stage) = self.stage.as_ref()?;
+            let mut scene = resolve(doc).ok()?;
+            scene.material = study.edit;
+            let key = studio::Key::new(doc, &mut scene, self.view.sample, self.view.lighting, study.maps.clone());
+            if *last != key {
+                return None;
+            }
+            Some(&stage.as_ref().ok()?.stage)
+        });
+        self.bench.footer(ui, doc, events, preview);
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui, doc: &SceneDocument) {
+        self.presented = None;
+        let Ok(mut scene) = resolve(doc) else { return };
+        let Some(target) = doc.primary().and_then(|id| doc.object(id)) else { return };
+        let pending = self.pending();
+        self.view.toolbar(ui, &mut self.bench.original, pending);
+        let draft = self.bench.study.as_ref().filter(|_| !self.bench.original);
+        let maps = if let Some(study) = draft {
+            scene.material = study.edit;
+            study.maps.clone()
+        } else {
+            workbench::Maps::new()
+        };
+        let key = studio::Key::new(doc, &mut scene, self.view.sample, self.view.lighting, maps);
+        if self.stage.as_ref().is_none_or(|(last, _)| last != &key) {
+            let next = studio::Turntable::build(doc, &scene, &key);
+            self.stage = Some((key, next));
+        }
+        let Some((_, stage)) = &mut self.stage else { return };
         let stage = match stage {
             Ok(stage) => stage,
             Err(error) => {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.colored_label(theme::ERROR, error.as_str());
                 });
-                return false;
+                return;
             }
         };
-        stage.update(doc, &shown);
-        if !self.surface.has_gpu() {
-            ui.weak(Blocked::NoGpu.text());
-            return true;
+        let rect = ui.available_rect_before_wrap();
+        if rect.width() < 2. || rect.height() < 2. {
+            return;
         }
-
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        let rect = ui.available_rect_before_wrap();
-        if rect.width() < 2. || rect.height() < 2. {
-            return false;
+        if self.surface.has_gpu() {
+            let response = ui
+                .allocate_rect(rect, egui::Sense::click_and_drag())
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(if self.view.lighting == Lighting::Scene { t("mat_studio.scene_hint") } else { t("preview.material_hint") });
+            self.view.interact(ui, &response, dt);
+            stage.update(doc, &scene, &self.view, rect.aspect_ratio());
+            if (ui.is_rect_visible(rect) || pending) && self.surface.draw(ui, rect, &mut stage.stage.world).is_some() {
+                return;
+            }
+        } else {
+            stage.update(doc, &scene, &self.view, rect.aspect_ratio());
+            ui.weak(Blocked::NoGpu.text());
         }
-        if !ui.is_rect_visible(rect) {
-            return true;
-        }
-        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag()).on_hover_text(t("preview.material_hint"));
-        if response.dragged_by(egui::PointerButton::Primary) {
-            let d = response.drag_delta();
-            self.orbit.yaw -= d.x * 0.01;
-            self.orbit.pitch = (self.orbit.pitch - d.y * 0.01).clamp(-1.45, 1.45);
-        }
-        if self.spin && !response.dragged() {
-            self.orbit.yaw += dt * 0.6;
-        }
-        if self.spin {
-            ui.ctx().request_repaint();
-        }
-        let orbit = self.orbit;
-        let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
-        let camera = &mut stage.world.scene.camera;
-        camera.rotation = rotation;
-        camera.position = rotation * Vec3::new(0.0, 0.0, orbit.dist * (rect.height() / rect.width()).max(1.));
-        camera.fov = FOV;
-        camera.near = (orbit.dist * 0.01).max(0.001);
-        camera.far = orbit.dist * 8.;
-        self.surface.draw(ui, rect, &mut stage.world).is_none()
+        self.presented =
+            Some(Presented { pass: ui.ctx().cumulative_pass_nr(), target, material: scene.material, original: self.bench.original });
     }
 }
 
@@ -258,7 +391,7 @@ fn child(ui: &mut egui::Ui, slug: &'static str, rect: egui::Rect) -> egui::Ui {
 mod tests {
     use super::*;
     use crate::scene::document::NewNode;
-    use engine::material::BlendMode;
+    use engine::{Vec3, material::BlendMode};
     use spark_reflect::Value;
 
     fn document(tag: &str) -> SceneDocument {
@@ -308,5 +441,107 @@ mod tests {
     fn nothing_selected_says_so() {
         let doc = document("material-empty");
         assert_eq!(resolve(&doc).unwrap_err(), Blocked::NoSelection);
+    }
+
+    #[test]
+    fn studio_uses_the_selected_geometry_without_relighting_the_document() {
+        let mut doc = document("material-turntable");
+        let node = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        doc.select(node.clone());
+        let target = doc.object(&node).unwrap();
+        let mesh = doc.world.scene[target].mesh.unwrap();
+        let initial = resolve(&doc).unwrap();
+        let revision = doc.revision();
+        let object_count = doc.world.scene.iter().count();
+        let mut scene = initial.clone();
+        let mut view = View { sample: Sample::Model, ..Default::default() };
+        let key = studio::Key::new(&doc, &mut scene, view.sample, view.lighting, workbench::Maps::new());
+        let mut turntable = studio::Turntable::build(&doc, &scene, &key).unwrap();
+        turntable.update(&doc, &scene, &view, 1.5);
+        let stage = &turntable.stage;
+        let object = &stage.world.scene[stage.object];
+        assert_eq!(stage.world.assets.mesh(object.mesh.unwrap()), doc.world.assets.mesh(mesh));
+        assert!(stage.world.scene.sky.unwrap().lighting > 0.);
+        let first = stage.world.scene.sun;
+        view.azimuth = 90.;
+        turntable.update(&doc, &scene, &view, 1.5);
+        assert_ne!(first.direction, turntable.stage.world.scene.sun.direction);
+        assert_eq!(resolve(&doc).unwrap(), initial);
+        assert_eq!(doc.world.scene.iter().count(), object_count);
+        assert_eq!(doc.revision(), revision);
+
+        // A live edit to vertex positions need not change the mesh handle.
+        let mut changed = doc.world.assets.mesh(mesh).unwrap().vertices.clone();
+        changed[0].position[0] += 0.125;
+        doc.world.assets.update_mesh_vertices(mesh, changed);
+        assert!(key != studio::Key::new(&doc, &mut scene, view.sample, view.lighting, workbench::Maps::new()));
+
+        view.lighting = Lighting::Scene;
+        let mut copy = initial.clone();
+        let key = studio::Key::new(&doc, &mut copy, view.sample, view.lighting, workbench::Maps::new());
+        let mut natural = studio::Turntable::build(&doc, &copy, &key).unwrap();
+        natural.update(&doc, &copy, &view, 1.);
+        assert_eq!(natural.stage.world.scene.sun, initial.sun);
+        assert_eq!(natural.stage.world.scene.sky, initial.sky);
+        assert_eq!(natural.stage.world.scene.iter().count(), 1);
+    }
+
+    #[test]
+    fn one_apply_target_survives_switching_between_pinned_and_context_inspectors() {
+        let mut doc = document("material-context");
+        let node = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.select(node);
+        let before = resolve(&doc).unwrap().material;
+        let mut preview = MaterialPreview::default();
+        preview.bench.refresh(&doc);
+        let finish = Material::pbr(Color::ORANGE, 0.65, 0.35);
+        preview.bench.study.as_mut().unwrap().edit = finish;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(880., 310.));
+        let frame = |doc: &mut SceneDocument, preview: &mut MaterialPreview, context: bool, events| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut messages = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                if context {
+                    let mut right = screen;
+                    right.min.x = 620.;
+                    let mut left = screen;
+                    left.max.x = 612.;
+                    // The side pane may render first, depending on docking.
+                    preview.inspector_ui(&mut child(ui, "right", right), Some(doc), &mut messages);
+                    preview.ui(&mut child(ui, "main", left), Some(doc), &mut messages, true);
+                } else {
+                    preview.ui(ui, Some(doc), &mut messages, false);
+                }
+            });
+            out.textures_delta.clear();
+            assert!(messages.is_empty());
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(g)
+                        if matches!(g.galley.text(), "Apply" | "Применить")
+                            && screen.intersect(s.clip_rect).contains_rect(g.visual_bounding_rect()) =>
+                    {
+                        Some(g.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for context in [true, false, true] {
+            frame(&mut doc, &mut preview, context, vec![]);
+            let apply = frame(&mut doc, &mut preview, context, vec![]);
+            assert_eq!(apply.len(), 1, "one visible Apply button in either layout");
+            assert_eq!(resolve(&doc).unwrap().material, before);
+        }
+        let pos = frame(&mut doc, &mut preview, true, vec![])[0];
+        let click =
+            |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
+        frame(&mut doc, &mut preview, true, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(&mut doc, &mut preview, true, vec![click(false)]);
+        assert_eq!(resolve(&doc).unwrap().material, finish);
+        doc.undo().unwrap();
+        assert_eq!(resolve(&doc).unwrap().material, before);
     }
 }

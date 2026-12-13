@@ -1,7 +1,13 @@
 //! Open files and the code editor widget (syntax highlighting, line numbers, go-to-line).
 
+mod api;
+mod context;
+mod index;
 mod navigation;
-pub(super) use navigation::toolbar;
+mod picker;
+
+pub(super) use context::inspector_ui;
+pub(super) use navigation::{edit_menu, toolbar};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -535,21 +541,48 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         {
                             return galley.clone();
                         }
-                        let galley = ui.fonts_mut(|f| f.layout_job(layout_job(src, lang, &font)));
+                        // Reuse syntax tokens for both color and navigation. In
+                        // particular, never rescan a whole script per sidebar frame.
+                        let spans = syntax::highlight(lang, src);
+                        navigation.index = index::Index::build(src, lang, &spans);
+                        let galley = ui.fonts_mut(|f| f.layout_job(layout_job(src, spans, &font)));
+                        ui.ctx().request_repaint();
                         *highlight = Some((key, galley.clone()));
                         galley
                     };
-                    let output = egui::TextEdit::multiline(text)
-                        .id(id)
-                        .font(font.clone())
-                        .code_editor()
-                        .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::ZERO)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(lines)
-                        .lock_focus(true)
-                        .layouter(&mut layouter)
-                        .show(ui);
+                    let output = navigation::text_input(ui, id, navigation.input.take(), |ui| {
+                        egui::TextEdit::multiline(text)
+                            .id(id)
+                            .font(font.clone())
+                            .code_editor()
+                            .frame(egui::Frame::NONE)
+                            .margin(egui::Margin::ZERO)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(lines)
+                            .lock_focus(true)
+                            .layouter(&mut layouter)
+                            .show(ui)
+                    });
+                    if lang == Lang::Luau
+                        && output.response.hovered()
+                        && let Some(pos) = ui.ctx().pointer_hover_pos()
+                    {
+                        let point = pos - output.galley_pos;
+                        let at = output.galley.cursor_from_pos(point);
+                        let pos = output.galley.layout_from_cursor(at);
+                        if output.galley.rows.get(pos.row).is_some_and(|r| r.rect().contains(point.to_pos2()))
+                            && let Some(word) = navigation.index.word_at(text, pos.row, pos.column.0)
+                            && let Some(entry) = api::catalog().get(&api::canonical(word))
+                        {
+                            output.response.response.clone().on_hover_ui(|ui| {
+                                ui.set_max_width((ui.ctx().content_rect().width() - 44.0).clamp(120.0, 430.0));
+                                ui.add(egui::Label::new(RichText::new(&entry.signature).monospace().size(13.0)).wrap());
+                                if !entry.doc.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(&entry.doc).color(theme::TEXT_DIM).size(12.0)).wrap());
+                                }
+                            });
+                        }
+                    }
                     if output.response.changed()
                         && let Some(view) = tiles
                     {
@@ -591,11 +624,27 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                             let full = egui::Rect::from_x_y_ranges(clip.x_range(), row_rect.y_range());
                             ui.painter().set(active, egui::Shape::rect_filled(full, 0.0, theme::PANEL));
                         }
-                        let problem = navigation.markers.binary_search(&(n as u32)).is_ok();
-                        if problem {
+                        let issue = navigation.markers.binary_search_by_key(&(n as u32), |(line, _)| *line).ok();
+                        if let Some(index) = issue {
                             numbers.circle_filled(egui::pos2(gutter.left() + 6.0, row_rect.center().y), 3.0, theme::ERROR);
+                            let message = &navigation.markers[index].1;
+                            if gutter_click.hover_pos().is_some_and(|p| row_rect.contains(p)) {
+                                gutter_click.clone().on_hover_text(message);
+                            }
+                            // Annotate blank space only, never cover source text.
+                            let x = (output.galley_pos.x + row.rect().right() + 20.0).max(clip.left());
+                            let width = clip.right() - x - 8.0;
+                            if width >= 100.0 && !message.is_empty() {
+                                let mut job =
+                                    LayoutJob::simple_singleline(message.clone(), FontId::proportional(font_size.min(12.0)), theme::ERROR);
+                                job.wrap.max_width = width;
+                                job.wrap.max_rows = 1;
+                                let hint = ui.fonts_mut(|f| f.layout_job(job));
+                                let origin = egui::pos2(x, row_rect.center().y - hint.size().y * 0.5);
+                                ui.painter().galley(origin, hint, theme::ERROR);
+                            }
                         }
-                        let color = if problem {
+                        let color = if issue.is_some() {
                             theme::ERROR
                         } else if current {
                             theme::TEXT
@@ -628,9 +677,9 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
     event
 }
 
-fn layout_job(text: &str, lang: Lang, font: &FontId) -> LayoutJob {
+fn layout_job(text: &str, spans: Vec<syntax::Span>, font: &FontId) -> LayoutJob {
     let mut job = LayoutJob::default();
-    for (range, token) in syntax::highlight(lang, text) {
+    for (range, token) in spans {
         job.append(&text[range], 0.0, egui::TextFormat::simple(font.clone(), theme::token_color(token)));
     }
     job.wrap.max_width = f32::INFINITY;

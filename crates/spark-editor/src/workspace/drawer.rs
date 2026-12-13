@@ -156,6 +156,9 @@ impl Workspace {
             matches!(tab, Tab::Doc(_) | Tab::Asset(_) | Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Start)
                 && tab_visible(&self.dock, tab)
         };
+        if let Some(tab) = self.work_tab().filter(|tab| visible(tab)) {
+            return Some(tab.clone());
+        }
         if self.scene_focus {
             if let Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview)) = self.focused_work() {
                 return Some(tab.clone());

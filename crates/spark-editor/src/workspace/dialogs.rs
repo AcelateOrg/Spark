@@ -18,6 +18,7 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
     let folder = |dir: &Path| tf("dialog.in_folder", &[("path", &format!("/{}", relative(dir)))]);
     let changes = |title: &str| Sheet::new(icon::WARN, title, 480.0).warning();
     match dialog {
+        Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0).context(relative(brush.source())),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
         Dialog::Courier { .. } => Sheet::new(icon::CUBE, t("courier.title"), 488.0).context(project),
         Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),
@@ -32,6 +33,7 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
         Dialog::MakePrefab { .. } => Sheet::new(icon::PREFAB, t("dialog.make_prefab"), 480.0).context(scene),
         Dialog::SceneDraft { .. } => changes(&tf("draft.scene_title", &[("name", &scene)])).context(project),
         Dialog::SceneConflict => changes(&tf("scene.conflict_title", &[("name", &scene)])).context(project),
+        Dialog::Layouts(form) => form.sheet(),
         Dialog::Settings(_) => Sheet::new(icon::SETTINGS, t("preferences.title"), 620.0),
         Dialog::ProjectSettings(_) => Sheet::new(icon::SETTINGS, t("project_options.title"), 620.0).context(project),
     }
@@ -85,6 +87,14 @@ impl Workspace {
         let id = egui::Id::new(("workspace-dialog", std::mem::discriminant(&*dialog)));
         let modal = sheet(dialog, &self.project.title, &self.project.root, &scene_name).show(ctx, id, |ui| {
             match dialog {
+                Dialog::TerrainBrush(brush) => {
+                    let saved = brush.saved();
+                    let scene = self.scene.as_mut().map(|doc| (&self.inspector, doc));
+                    close = brush.ui(ui, &self.project.root, &self.docs, self.game.write_blocker(), actions, scene);
+                    if !saved && brush.saved() {
+                        self.explorer.invalidate();
+                    }
+                }
                 Dialog::ExportPlan(preview) => {
                     close = preview.ui(ui, &self.clock, &self.project.root, actions);
                 }
@@ -336,6 +346,7 @@ impl Workspace {
                         || Action::SceneReload,
                     );
                 }
+                Dialog::Layouts(form) => close = form.ui(ui, settings, actions),
                 Dialog::Settings(form) => {
                     let decision = form.ui(ui, settings);
                     if decision == crate::welcome::Decision::Applied {
@@ -363,7 +374,7 @@ impl Workspace {
 }
 
 /// F2 selects the stem only. egui cursor offsets are characters, not UTF-8 bytes.
-fn name_field(ui: &mut egui::Ui, name: &mut String, focus: bool, keep_extension: bool) -> egui::Response {
+pub(super) fn name_field(ui: &mut egui::Ui, name: &mut String, focus: bool, keep_extension: bool) -> egui::Response {
     let mut field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY).show(ui);
     if focus {
         let selection = if keep_extension {

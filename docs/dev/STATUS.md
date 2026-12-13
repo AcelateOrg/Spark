@@ -22,7 +22,13 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   colliders. The visual editor handles finite
   orthogonal maps with multiple embedded or linked `.tsj` tilesets and plain JSON tile arrays. Locked layers remain read-only in the visual
   editor. Unsupported maps open in the text editor.
-- **Editor workflow.** Scene, Game and Code share the project, not three separate copies of the game.
+- **Scene and map authoring.** A scene terrain node builds transient render and collision chunks from a
+  heightmap on load; a hit identifies the authored owner, even at grid seams. Simulation checkpoints
+  store the authored terrain and its sculpted height samples in v2 without rereading the image on
+  restore. Terrain-free checkpoints remain v1. Runtime terrain handles are not rewound. Tiled object layers expose named points and
+  rectangles to scripts, including group offsets. They never instantiate objects automatically.
+- **Editor workflow.** One document strip selects Scene, Game, scripts and studios. The right dock follows
+  the active document; a pinned scene inspector does not get replaced by script tools.
   Selection and the focused document determine which object, file or import profile receives an edit.
   Inspecting a running object is read-only. Ctrl+F7 starts a paused session on its first frame;
   F7 advances it by a fixed tick. The Project browser keeps its view when the dock shrinks.

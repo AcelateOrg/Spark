@@ -1,106 +1,67 @@
-//! One zoom-independent event lane. The marker index is the component index, not its
-//! visual position. The menu can reach every marker even when several occupy one pixel.
-
-use eframe::egui::{self, Align2, FontId, Key, Pos2, Rect, Response, Sense, pos2, vec2};
+//! Event identities always use the source component index, not a row number in
+//! the sorted timeline. The Inspector list can disambiguate coincident events.
+use eframe::egui::{self, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense, pos2, vec2};
 use engine::anim_graph::AnimMarker;
 
 use super::Clip;
 use super::markers::{self, Draft};
+use super::timeline::{Grid, Layout, Motion, Window};
 use crate::i18n::{t, tf};
-use crate::scene::{SceneEvent, document::SceneDocument};
-use crate::theme::{self, icon};
+use crate::scene::document::SceneDocument;
+use crate::theme;
 
 #[derive(Default)]
 pub(super) struct Track {
-    selected: Option<usize>,
-    draft: Option<Draft>,
+    pub selected: Option<usize>,
+    pub draft: Option<Draft>,
+    pub window: Window,
+    pub motion: Option<Motion>,
+    pub focus: Option<egui::Id>,
+    drag_offset: f32,
     return_time: f32,
+    return_selection: Option<usize>,
 }
 
-type Entry<'a> = (usize, &'a AnimMarker);
+pub(super) type Entry<'a> = (usize, &'a AnimMarker);
 
-fn label(marker: &AnimMarker) -> String {
+pub(super) fn entries<'a>(doc: &'a SceneDocument, clip: &Clip) -> Vec<Entry<'a>> {
+    let mut list: Vec<_> =
+        markers::machine(doc).into_iter().flat_map(|m| m.events.iter().enumerate()).filter(|(_, m)| m.clip == clip.name).collect();
+    list.sort_by(|a, b| a.1.time.total_cmp(&b.1.time));
+    list
+}
+
+pub(super) fn label(marker: &AnimMarker) -> String {
     format!("{:.3} {} · {}", marker.time, t("anim_track.seconds"), marker.name)
 }
 
-fn hit(markers: &[Entry<'_>], rect: Rect, duration: f32, pos: Pos2) -> Option<usize> {
-    if (pos.y - rect.center().y).abs() > 10.0 {
-        return None;
-    }
-    markers
-        .iter()
-        .map(|(i, m)| (*i, (rect.left() + rect.width() * (m.time / duration).clamp(0.0, 1.0) - pos.x).abs()))
-        .filter(|(_, dx)| *dx <= 8.0)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+struct Mark<'a> {
+    index: Option<usize>,
+    name: &'a str,
+    time: f32,
+    primary: bool,
+    position: Pos2,
+    hit: Rect,
+    left_limit: f32,
 }
 
-fn lane(
-    ui: &mut egui::Ui,
-    markers: &[Entry<'_>],
-    selected: Option<usize>,
-    draft: Option<&Draft>,
-    clip: &Clip,
-    time: f32,
-) -> (Response, Rect) {
-    let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 41.0), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(time), t("preview.scrub")));
-    let track = Rect::from_min_max(outer.left_top() + vec2(8.0, 18.0), outer.right_bottom() - vec2(8.0, 3.0));
-    let x = |v: f32| track.left() + track.width() * (v / clip.duration).clamp(0.0, 1.0);
-    let y = track.center().y;
-    let p = ui.painter_at(outer);
-    p.rect_filled(outer, theme::RADIUS, theme::BG);
-    p.line_segment([track.left_center(), track.right_center()], (1.0, theme::BORDER));
-    let ticks = if track.width() > 310.0 { 20 } else { 10 };
-    for n in 0..=ticks {
-        let f = n as f32 / ticks as f32;
-        let pos = track.left() + track.width() * f;
-        let major = n == 0 || n == ticks || n == ticks / 2;
-        if major && (n != ticks / 2 || track.width() > 190.0) {
-            let align = if n == 0 {
-                Align2::LEFT_TOP
-            } else if n == ticks {
-                Align2::RIGHT_TOP
-            } else {
-                Align2::CENTER_TOP
-            };
-            p.text(pos2(pos, outer.top() + 1.0), align, format!("{:.2}", clip.duration * f), FontId::monospace(10.5), theme::TEXT_DIM);
-        }
-        let length = if major { 6.0 } else { 3.0 };
-        p.line_segment([pos2(pos, y - length), pos2(pos, y + length)], (1.0, if major { theme::TEXT_DIM } else { theme::BORDER }));
-    }
-    let diamond = |at: f32, primary: bool| {
-        let v = if primary { 6.0 } else { 4.5 };
-        let center = pos2(x(at), y);
-        let points = [vec2(0.0, -v), vec2(v, 0.0), vec2(0.0, v), vec2(-v, 0.0)].map(|d| center + d);
-        p.add(egui::Shape::convex_polygon(points.to_vec(), if primary { theme::ACCENT } else { theme::TEXT_DIM }, (1.0, theme::BG)));
-    };
-    for &(i, m) in markers {
-        if draft.is_none_or(|d| d.index != Some(i)) {
-            diamond(m.time, false);
+impl Mark<'_> {
+    fn paint(&self, ui: &egui::Ui, layout: Layout) {
+        let p = ui.painter_at(layout.outer);
+        let side = if self.primary { 6.5 } else { 5.0 };
+        let points = [vec2(0.0, -side), vec2(side, 0.0), vec2(0.0, side), vec2(-side, 0.0)].map(|d| self.position + d);
+        p.add(egui::Shape::convex_polygon(points.to_vec(), if self.primary { theme::ACCENT } else { theme::TEXT_DIM }, (1.0, theme::BG)));
+        if self.hit.width() > 17.0 && !self.name.is_empty() {
+            let ink = if self.primary { theme::ACCENT_HOVER } else { theme::TEXT };
+            let text = p.layout_no_wrap(self.name.to_owned(), FontId::proportional(12.0), ink);
+            let x = if self.hit.left() < self.position.x - 8.0 { self.position.x - 10.0 - text.size().x } else { self.position.x + 10.0 };
+            p.with_clip_rect(self.hit).galley(pos2(x, self.position.y - text.size().y * 0.5), text, ink);
         }
     }
-    if let Some(d) = draft {
-        diamond(d.time, true);
-    } else if let Some((_, m)) = markers.iter().find(|(i, _)| Some(*i) == selected) {
-        diamond(m.time, true);
-    }
-    let head = x(time);
-    p.line_segment([pos2(head, track.top()), pos2(head, track.bottom())], (1.5, theme::ACCENT_HOVER));
-    p.line_segment([pos2(head - 3.0, track.top()), pos2(head + 3.0, track.top())], (2.0, theme::ACCENT_HOVER));
-    if response.has_focus() {
-        theme::focus_ring(ui, outer);
-    }
-    let tip = response
-        .hover_pos()
-        .and_then(|pos| hit(markers, track, clip.duration, pos))
-        .and_then(|id| markers.iter().find(|(i, _)| id == *i))
-        .map(|(_, m)| label(m));
-    (response.on_hover_text(tip.unwrap_or_else(|| t("anim_track.scrub_hint").into())), track)
 }
 
 impl Track {
-    pub(super) fn select(&mut self, index: usize) {
+    pub fn select(&mut self, index: usize) {
         self.selected = Some(index);
     }
 
@@ -108,16 +69,23 @@ impl Track {
         self.draft.is_some()
     }
 
-    fn begin(&mut self, doc: &SceneDocument, clip: &Clip, time: f32, index: Option<usize>, focus: bool) -> Result<(), String> {
+    pub fn begin(&mut self, doc: &SceneDocument, clip: &Clip, time: f32, index: Option<usize>, focus: bool) -> Result<(), String> {
         let mut draft = Draft::begin(doc, clip, time, index)?;
         draft.focus = focus;
         self.draft = Some(draft);
         self.return_time = time;
+        self.return_selection = self.selected;
         self.selected = index;
         Ok(())
     }
 
-    fn commit(&mut self, doc: &mut SceneDocument, clip: &Clip, delete: bool) -> Result<(), String> {
+    pub fn cancel(&mut self, time: &mut f32) {
+        self.draft = None;
+        self.selected = self.return_selection;
+        *time = self.return_time;
+    }
+
+    pub fn commit(&mut self, doc: &mut SceneDocument, clip: &Clip, delete: bool) -> Result<(), String> {
         if let Some(d) = &self.draft {
             self.selected = d.commit(doc, clip, delete)?;
             self.draft = None;
@@ -125,154 +93,243 @@ impl Track {
         Ok(())
     }
 
-    fn input(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, clip: &Clip, time: &mut f32, editable: bool) -> Result<(), String> {
-        let markers: Vec<Entry<'_>> =
-            markers::machine(doc).into_iter().flat_map(|m| m.events.iter().enumerate()).filter(|(_, m)| m.clip == clip.name).collect();
-        let (response, rect) = lane(ui, &markers, self.selected, self.draft.as_ref(), clip, *time);
-        if response.drag_started_by(egui::PointerButton::Primary)
-            && editable
-            && !self.editing()
-            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
-            && let Some(index) = hit(&markers, rect, clip.duration, origin)
-        {
-            self.begin(doc, clip, *time, Some(index), false)?;
+    fn marks<'a>(&'a self, ui: &egui::Ui, layout: Layout, entries: &[Entry<'a>]) -> Vec<Mark<'a>> {
+        let mut labels: Vec<_> = entries
+            .iter()
+            .filter(|(i, _)| self.draft.as_ref().is_none_or(|d| d.index != Some(*i)))
+            .map(|&(i, m)| (Some(i), m.name.as_str(), m.time, self.draft.is_none() && self.selected == Some(i)))
+            .chain(self.draft.iter().map(|d| (d.index, d.name.as_str(), d.time, true)))
+            .filter(|(_, _, time, _)| layout.span.contains(*time))
+            .collect();
+        labels.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let rows = (layout.events.height() / 21.0).floor().clamp(1.0, 4.0) as usize;
+        let mut ends = [layout.plot.left() - 10.0; 4];
+        let mut left_limits = [layout.plot.left(); 4];
+        let mut marks = Vec::with_capacity(labels.len());
+        let h = layout.events.height() / rows as f32;
+        let mut used = 0;
+        for (index, name, time, primary) in labels {
+            let x = layout.x(time);
+            let row = (0..rows)
+                .find(|&r| ends[r] <= x - 9.0)
+                .unwrap_or_else(|| (0..rows).min_by(|&a, &b| ends[a].total_cmp(&ends[b])).unwrap_or(0));
+            used = used.max(row + 1);
+            let y = layout.events.top() + h * (row as f32 + 0.5);
+            let width = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(12.0), theme::TEXT).size().x;
+            let left_limit = left_limits[row];
+            left_limits[row] = x + 9.0;
+            ends[row] = x + width + 11.0;
+            let hit = Rect::from_min_max(pos2(x - 8.0, y - 10.0), pos2(ends[row], y + 10.0));
+            marks.push(Mark { index, name, time, primary, position: pos2(x, y), hit, left_limit });
         }
-        if (response.clicked()
-            || response.dragged_by(egui::PointerButton::Primary)
-            || response.drag_stopped_by(egui::PointerButton::Primary))
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            *time = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) * clip.duration;
-            if response.clicked() && !self.editing() {
-                self.selected = hit(&markers, rect, clip.duration, pos);
-                if let Some((_, m)) = markers.iter().find(|(i, _)| Some(*i) == self.selected) {
-                    *time = m.time.clamp(0.0, clip.duration);
+        // Pack from the right edge so a final label can borrow space from
+        // earlier labels, but never from a diamond's hit target.
+        // Centre the stack of occupied lanes, not a row with room for
+        // four more. Move hit targets and labels together.
+        let shift = vec2(0.0, h * (rows - used) as f32 * 0.5);
+        let mut next = [layout.outer.right() - 3.0; 4];
+        for mark in marks.iter_mut().rev() {
+            let row = (((mark.position.y - layout.events.top()) / h) as usize).min(rows - 1);
+            if mark.hit.right() > next[row] {
+                let left = mark.position.x - (mark.hit.right() - mark.position.x);
+                mark.hit.max.x = mark.position.x + 8.0;
+                if left >= mark.left_limit {
+                    mark.hit.min.x = left;
+                }
+            }
+            // Two adjacent captions facing each other need a visible word gap.
+            next[row] = mark.hit.left() - if mark.hit.left() < mark.position.x - 8.0 { 8.0 } else { 1.0 };
+            mark.position += shift;
+            mark.hit = mark.hit.translate(shift);
+        }
+        marks
+    }
+
+    fn input(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &SceneDocument,
+        clip: &Clip,
+        time: &mut f32,
+        grid: Grid,
+        height: f32,
+    ) -> Result<(), String> {
+        let editable = markers::can_author(doc);
+        let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width().max(170.0), height), Sense::click_and_drag());
+        self.focus = Some(response.id);
+        response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*time), t("preview.scrub")));
+        let layout = Layout::new(outer, self.window.visible(clip.duration), self.motion.is_some());
+        self.window.wheel(ui, &response, layout, clip.duration);
+        let layout = Layout::new(outer, self.window.visible(clip.duration), self.motion.is_some());
+        let events = entries(doc, clip);
+        let marks = self.marks(ui, layout, &events);
+        let hit = |pos: Pos2| {
+            marks
+                .iter()
+                .filter(|m| m.hit.contains(pos))
+                .min_by(|a, b| (a.position.x - pos.x).abs().total_cmp(&(b.position.x - pos.x).abs()).then(b.primary.cmp(&a.primary)))
+        };
+        layout.paint(ui, &clip.name, clip.duration, grid, self.window.range, self.motion.as_ref());
+        layout.playhead(ui, *time);
+        for marker in marks.iter().filter(|m| !m.primary).chain(marks.iter().filter(|m| m.primary)) {
+            marker.paint(ui, layout);
+        }
+        if marks.is_empty() && events.is_empty() && self.draft.is_none() && editable && layout.plot.width() > 190.0 {
+            ui.painter_at(layout.events).text(
+                layout.events.left_center(),
+                egui::Align2::LEFT_CENTER,
+                t("anim_track.first"),
+                FontId::proportional(12.0),
+                theme::TEXT_FAINT,
+            );
+        }
+        let tip = response.hover_pos().map(|p| {
+            if let Some(m) = hit(p) {
+                format!("{} · {:.3} {}", m.name, m.time, t("anim_track.seconds"))
+            } else if layout.motion_hint(p)
+                && let Some(motion) = &self.motion
+            {
+                tf("anim_track.root_hint", &[("name", &motion.node)])
+            } else if layout.clip.contains(p) {
+                t("anim_track.range_hint").into()
+            } else {
+                t("anim_track.scrub_hint").into()
+            }
+        });
+        let response = if let Some(tip) = tip { response.on_hover_text(tip) } else { response };
+        let active = ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx());
+        let gesture = response.is_pointer_button_down_on() || response.clicked_by(PointerButton::Primary);
+        if active && gesture && !response.has_focus() {
+            response.request_focus();
+        }
+        let focused = active && response.has_focus();
+        if focused {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        escape: self.window.range.is_some() || self.editing(),
+                        ..Default::default()
+                    },
+                )
+            });
+            theme::focus_ring(ui, outer);
+        }
+        let dragged = response.dragged_by(PointerButton::Primary);
+        let released = response.drag_stopped_by(PointerButton::Primary);
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let begin_drag = response.drag_started_by(PointerButton::Primary);
+
+        let origin_marker = origin.and_then(hit).and_then(|m| m.index);
+        let selected = response.interact_pointer_pos().and_then(hit).map(|m| (m.index, m.time));
+        drop(marks);
+        let at = |x| grid.quantize(layout.at(x), clip.duration);
+        if begin_drag && let Some(pos) = origin {
+            if !self.editing() && (layout.clip.contains(pos) || ui.input(|i| i.modifiers.shift)) {
+                self.window.anchor = Some(at(pos.x));
+            } else if editable
+                && !self.editing()
+                && let Some(index) = origin_marker
+            {
+                self.begin(doc, clip, *time, Some(index), false)?;
+                if let Some(draft) = &self.draft {
+                    self.drag_offset = draft.time - layout.at(pos.x);
                 }
             }
         }
-        if response.has_focus() {
-            ui.input_mut(|input| {
-                for (key, sign) in [(Key::ArrowLeft, -1.0), (Key::ArrowRight, 1.0)] {
-                    if input.consume_key(egui::Modifiers::NONE, key) {
-                        *time = (*time + sign * 0.01).clamp(0.0, clip.duration);
+        if (response.clicked() || dragged || released)
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let value = if self.drag_offset != 0.0 { grid.quantize(layout.at(pos.x) + self.drag_offset, clip.duration) } else { at(pos.x) };
+            if let Some(anchor) = self.window.anchor {
+                self.window.select(anchor, value, clip.duration);
+                *time = if released { anchor.min(value) } else { value };
+            } else if response.clicked() && !self.editing() {
+                if let Some((index, when)) = selected {
+                    self.selected = index;
+                    *time = when.clamp(0.0, clip.duration);
+                    if response.double_clicked() && editable {
+                        self.begin(doc, clip, *time, index, true)?;
                     }
+                } else {
+                    self.selected = None;
+                    *time = value;
+                    if response.double_clicked() && layout.clip.contains(pos) {
+                        self.window.range = None;
+                    }
+                }
+            } else {
+                *time = value;
+            }
+        }
+        if released || !ui.input(|i| i.pointer.primary_down()) {
+            self.window.anchor = None;
+            self.drag_offset = 0.0;
+        }
+        if focused {
+            ui.input_mut(|input| {
+                for (key, forward) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
+                    if input.consume_key(Modifiers::NONE, key) {
+                        *time = grid.step(*time, clip.duration, forward);
+                    }
+                }
+                if input.consume_key(Modifiers::NONE, Key::Home) {
+                    *time = 0.0;
+                }
+                if input.consume_key(Modifiers::NONE, Key::End) {
+                    *time = clip.duration;
+                }
+                if !self.editing() && input.consume_key(Modifiers::NONE, Key::Escape) {
+                    self.window.range = None;
                 }
             });
         }
-        if let Some(d) = &mut self.draft {
-            d.time = *time;
-        }
         Ok(())
     }
 
-    fn fields(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, clip: &Clip, time: &mut f32) -> Result<(), String> {
-        let Some(d) = &mut self.draft else { return Ok(()) };
-        let valid = d.valid(clip);
-        let save = ui
-            .add_enabled_ui(valid, |ui| theme::icon_button_sized(ui, icon::CHECK_MARK, true, t("anim_track.apply"), 23.0))
-            .inner
-            .on_disabled_hover_text(t("anim_track.invalid"));
-        let cancel = theme::icon_button_sized(ui, icon::CLOSE, false, t("anim_track.cancel"), 23.0);
-        let name = ui
-            .add(
-                egui::TextEdit::singleline(&mut d.name)
-                    .id_salt(("marker-name", d.index, doc.revision(), doc.primary(), &clip.name))
-                    .desired_width(ui.available_width().max(40.0))
-                    .hint_text(t("anim_track.name")),
-            )
-            .on_hover_text(t("anim_track.name"));
-        if std::mem::take(&mut d.focus) {
-            name.request_focus();
-        }
-        let enter = name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-        if cancel.clicked() || ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-            name.surrender_focus();
-            self.draft = None;
-            *time = self.return_time;
-        } else if save.clicked() || enter {
-            name.surrender_focus();
-            self.commit(doc, clip, false)?;
-        }
-        Ok(())
-    }
-
-    fn tools(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, clip: &Clip, time: &mut f32) -> Result<(), String> {
-        if self.editing() {
-            return self.fields(ui, doc, clip, time);
-        }
-        if theme::icon_button_sized(ui, icon::PLUS, false, t("anim_track.new"), 23.0).clicked() {
-            self.begin(doc, clip, *time, None, true)?;
-            return Ok(());
-        }
-        let (edit, delete) = ui
-            .add_enabled_ui(self.selected.is_some(), |ui| {
-                let edit = theme::icon_button_sized(ui, icon::BROOM_NEW, false, t("anim_track.edit"), 23.0).clicked();
-                let delete = theme::icon_button_sized(ui, icon::TRASH, false, t("anim_track.delete"), 23.0).clicked();
-                (edit, delete)
-            })
-            .inner;
-        if let Some(i) = self.selected
-            && (edit || delete)
-        {
-            self.begin(doc, clip, *time, Some(i), true)?;
-            if delete {
-                self.commit(doc, clip, true)?;
-            } else if let Some(d) = &self.draft {
-                *time = d.time.clamp(0.0, clip.duration);
-            }
-            return Ok(());
-        }
-        let Some(machine) = markers::machine(doc) else { return Ok(()) };
-        let mut entries: Vec<_> = machine.events.iter().enumerate().filter(|(_, m)| m.clip == clip.name).collect();
-        entries.sort_by(|a, b| a.1.time.total_cmp(&b.1.time));
-        let current = entries
-            .iter()
-            .find(|(i, _)| Some(*i) == self.selected)
-            .map(|(_, m)| label(m))
-            .unwrap_or_else(|| tf("anim_track.count", &[("n", &entries.len())]));
-        if entries.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(t("anim_track.first")).color(theme::TEXT_DIM)).truncate())
-                .on_hover_text(t("anim_track.new"));
-        } else {
-            egui::ComboBox::from_id_salt("marker-pick")
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(&current)
-                .show_ui(ui, |ui| {
-                    for (i, marker) in entries {
-                        if ui.selectable_label(Some(i) == self.selected, format!("#{}  {}", i + 1, label(marker))).clicked() {
-                            self.selected = Some(i);
-                            *time = marker.time.clamp(0.0, clip.duration);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(current);
-        }
-        Ok(())
-    }
-
-    /// The caller poses the model once after all edits in this frame, including keyboard ones.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        doc: &mut SceneDocument,
+        doc: &SceneDocument,
         clip: &Clip,
         time: &mut f32,
-        editable: bool,
-        events: &mut Vec<SceneEvent>,
-    ) {
-        if !editable {
+        grid: Grid,
+        height: f32,
+    ) -> Result<(), String> {
+        if !markers::can_author(doc) {
             self.draft = None;
         }
-        if let Err(e) = self.input(ui, doc, clip, time, editable) {
-            events.push(SceneEvent::Error(e));
-        }
-        if editable {
-            let result = ui.horizontal(|ui| self.tools(ui, doc, clip, time)).inner;
-            if let Err(e) = result {
-                events.push(SceneEvent::Error(e));
+        self.input(ui, doc, clip, time, grid, height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::timeline::Span;
+    use super::*;
+
+    #[test]
+    fn small_ruler_preserves_motion_and_all_four_walk_captions() {
+        let events = [(0.18, "footstep"), (0.36, "bag_rustle"), (0.58, "footstep"), (0.76, "bag_rustle")].map(|(time, name)| AnimMarker {
+            time,
+            name: name.into(),
+            ..Default::default()
+        });
+        let entries = events.iter().enumerate().collect::<Vec<_>>();
+        let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let outer = Rect::from_min_size(Pos2::ZERO, vec2(613.0, 82.0));
+            let layout = Layout::new(outer, Span { start: 0.0, end: 0.8 }, true);
+            assert!(layout.motion_hint(pos2(300.0, 70.0)));
+            let track = Track::default();
+            let marks = track.marks(ui, layout, &entries);
+            assert_eq!(marks.len(), 4);
+            for m in &marks {
+                let w = ui.painter().layout_no_wrap(m.name.to_owned(), FontId::proportional(12.0), theme::TEXT).size().x;
+                assert!(m.hit.width() >= w + 18.0 && layout.events.contains(m.position));
             }
-        }
+            assert!(marks.windows(2).all(|pair| pair[0].hit.right() <= pair[1].hit.left()));
+        });
+        out.textures_delta.clear();
     }
 }

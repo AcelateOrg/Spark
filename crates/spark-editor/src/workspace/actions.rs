@@ -62,6 +62,14 @@ impl Workspace {
             Action::ModelImport { model, expected, rule } => {
                 self.edit_import(&model, ImportPin::Model(expected), ImportPin::Model(rule), toasts)
             }
+            Action::SculptHeightmap(path) => {
+                if self.dialog.is_none() && tab_visible(&self.dock, &Tab::Asset(path.clone())) {
+                    match self.assets.heightmap(&self.project.root, &path) {
+                        Ok(brush) => self.open_dialog(Dialog::TerrainBrush(Box::new(brush))),
+                        Err(error) => toasts.error(error),
+                    }
+                }
+            }
             Action::RefreshAsset { path, expected } => {
                 let result = self.prepare_asset_refresh(&path, expected, toasts).and_then(|source| {
                     let spark = process::find_spark(settings.spark_path.as_deref()).ok_or(t("game.no_spark"))?;
@@ -111,16 +119,7 @@ impl Workspace {
                 }
                 // While editing an asset's import controls the asterisk and Ctrl+S
                 // belong to its profile, not to an unrelated hidden script or scene.
-                let preview = self.visible_asset().map(Path::to_path_buf).or_else(|| {
-                    if !self.scene_focus
-                        && let Some(Tab::Asset(asset)) = self.focused_work()
-                    {
-                        Some(asset.clone())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(asset) = preview {
+                if let Some(asset) = self.visible_asset().map(Path::to_path_buf) {
                     assets::import_path(&self.project.root, &asset)?;
                     let profile = self.project.root.join(import_profile::FILE);
                     if let Some(doc) = self.docs.get(&profile).filter(|doc| doc.is_dirty()) {
@@ -141,13 +140,7 @@ impl Workspace {
                     }
                     return None;
                 }
-                let path = match self.focused_work() {
-                    Some(Tab::Doc(path)) => Some(path.clone()),
-                    // A side panel can own dock focus while a map or script is open.
-                    None => self.active_doc.clone().filter(|p| tab_visible(&self.dock, &Tab::Doc(p.clone()))),
-                    _ => None,
-                };
-                if let Some(path) = path
+                if let Some(path) = self.context_doc()
                     && self.docs.get(&path).is_some_and(|doc| doc.is_dirty() || (doc.disk_version().is_none() && !doc.has_recovery()))
                 {
                     self.save(&path, settings, toasts);
@@ -383,6 +376,28 @@ impl Workspace {
                     self.palette.open(mode);
                 }
             }
+            Action::SceneSelectByName(name) => {
+                if self.viewport.play_active() || self.game.is_running() {
+                    toasts.info(t("hierarchy.edit_scene"));
+                } else if let Some(doc) = &self.scene {
+                    let mut todo = doc.roots();
+                    let mut found = None;
+                    while let Some(id) = todo.pop() {
+                        todo.extend(doc.children(&id));
+                        if doc.name(&id) == name && found.replace(id).is_some() {
+                            toasts.info(t("shell.ambiguous"));
+                            return None;
+                        }
+                    }
+                    if let Some(id) = found {
+                        self.show_tab(Tab::Inspector);
+                        return self.handle(Action::SceneSelect(id), settings, toasts);
+                    }
+                    toasts.info(t("shell.missing"));
+                } else {
+                    toasts.info(t("scene.none_open"));
+                }
+            }
             Action::SceneSelect(id) => {
                 if let Some(doc) = &mut self.scene {
                     doc.select(id.clone());
@@ -528,7 +543,21 @@ impl Workspace {
                     self.open_dialog(Dialog::SceneConflict);
                 }
             }
+            Action::ManageLayouts | Action::SaveLayoutAs => {
+                if self.dialog.is_some() {
+                    return None;
+                }
+                let new = matches!(action, Action::SaveLayoutAs) || settings.layout_profiles.is_empty();
+                self.open_dialog(Dialog::Layouts(super::layout_profiles::Form::open(new)));
+            }
+            Action::ApplyLayout(name) => {
+                if !self.apply_layout(settings, &name) {
+                    toasts.warning(t("layouts.invalid"));
+                }
+            }
+            Action::ConfirmLayout => return self.confirm_layout(settings, toasts),
             Action::ResetLayout => {
+                self.layout_fit = None;
                 let focused = if tab_visible(&self.dock, &Tab::Viewport) { Some(Tab::Viewport) } else { self.editing_tab() };
                 let open: Vec<Tab> = self
                     .dock
@@ -834,11 +863,23 @@ impl Workspace {
     }
 
     pub(super) fn show_tab(&mut self, tab: Tab) {
+        if tab != Tab::Viewport {
+            self.viewport.maximized = false;
+        }
         // Explorer and assistant reveals bypass Action::ShowTab.
         match &tab {
             Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => self.scene_focus = true,
             Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
             _ => {}
+        }
+        if matches!(
+            &tab,
+            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start
+        ) {
+            self.recent_work = Some(tab.clone());
+            if let Tab::Doc(path) = &tab {
+                self.active_doc = Some(path.clone());
+            }
         }
         self.reveal_drawer_tab(&tab);
         match self.dock.find_tab(&tab) {

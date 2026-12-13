@@ -12,7 +12,12 @@ use crate::theme::{self, icon};
 
 mod browser;
 mod navigation;
+mod shortcuts;
+mod thumbnails;
+use crate::settings::CardSize;
 use navigation::ScrollAnchor;
+use shortcuts::Shortcuts;
+use thumbnails::Thumbnails;
 
 /// Never shown.
 const ALWAYS_HIDDEN: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
@@ -213,6 +218,9 @@ pub struct Explorer {
     current_dir: PathBuf,
     filter: String,
     grid_mode: bool,
+    card_size: CardSize,
+    shortcuts: Shortcuts,
+    thumbnails: Thumbnails,
     sidebar: bool,
     focus_search: bool,
     focus_files: bool,
@@ -240,6 +248,9 @@ impl Explorer {
             current_dir: root.to_path_buf(),
             filter: String::new(),
             grid_mode: true,
+            card_size: CardSize::Regular,
+            shortcuts: Shortcuts::default(),
+            thumbnails: Thumbnails::default(),
             sidebar: true,
             focus_search: false,
             focus_files: false,
@@ -322,12 +333,17 @@ impl Explorer {
                     self.nodes = scan.nodes;
                     self.search = scan.search;
                     self.scan_issue = scan.first_issue;
-                    // Filesystem changes arrive from the watcher, not from a blocking stat on every frame.
-                    if !self.current_dir.starts_with(&self.root) || !self.current_dir.is_dir() {
-                        self.current_dir = self.root.clone();
-                    }
-                    if self.selected.as_ref().is_some_and(|p| !p.exists()) {
-                        self.selected = None;
+                    // A scan started before a create/rename is already stale. Reconcile only
+                    // against a complete, current snapshot; never stat selected files in the UI.
+                    if !self.needs_scan && self.scan_issue.is_none() {
+                        self.shortcuts.prune(&self.nodes, &self.root);
+                        if self.current_dir != self.root && !indexed(&self.nodes, &self.root, &self.current_dir).is_some_and(|n| n.dir) {
+                            self.current_dir = self.root.clone();
+                            self.folder_anchor = Some(self.root.clone());
+                        }
+                        if self.selected.as_deref().is_some_and(|p| p != self.root && indexed(&self.nodes, &self.root, p).is_none()) {
+                            self.selected = None;
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => return,
@@ -383,7 +399,7 @@ impl Explorer {
         if (!self.grid_mode || !self.filter.trim().is_empty())
             && let Some(path) = self.selected.as_deref().filter(|p| p.starts_with(&self.root))
         {
-            if path.is_dir() {
+            if path == self.root || indexed(&self.nodes, &self.root, path).is_some_and(|n| n.dir) {
                 return path.to_path_buf();
             }
             if let Some(parent) = path.parent().filter(|p| p.starts_with(&self.root)) {
@@ -465,10 +481,11 @@ fn copy_paths(ui: &mut egui::Ui, root: &Path, path: &Path) {
     }
 }
 
-fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>) {
+fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>, shortcuts: &mut Shortcuts) {
     let preview = super::assets::kind(path).is_some();
     let scene = crate::scene::document::is_scene_file(path);
     if (is_text_file(path) || preview || scene) && ui.button(t("explorer.open")).clicked() {
+        shortcuts.remember(path);
         actions.push(Action::OpenFile(path.to_path_buf()));
     }
     if let Some(game) = crate::scene::hierarchy::prefab_game_path(root, path)
@@ -476,10 +493,12 @@ fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Acti
     {
         actions.push(Action::ScenePrefab(game));
     }
+    shortcuts.pin_button(ui, path);
     if ui.button(t("asset_browser.locate")).clicked() {
         actions.push(Action::Locate(path.to_path_buf()));
     }
     if (scene || super::tilemap::is_map(path) || (preview && is_text_file(path))) && ui.button(t("asset.open_text")).clicked() {
+        shortcuts.remember(path);
         actions.push(Action::OpenText(path.to_path_buf()));
     }
     if ui.button(t("explorer.open_external")).clicked() {
@@ -518,12 +537,27 @@ fn grid_items<'a>(nodes: &'a [Node], root: &Path, directory: &Path) -> &'a [Node
     let Ok(relative) = directory.strip_prefix(root) else { return &[] };
     let mut children = nodes;
     for component in relative.components() {
-        let Some(node) = children.iter().find(|node| node.dir && node.path.file_name() == Some(component.as_os_str())) else {
+        let folders = &children[..children.partition_point(|node| node.dir)];
+        let Some(node) = folders.iter().find(|node| node.path.file_name() == Some(component.as_os_str())) else {
             return &[];
         };
         children = &node.children;
     }
     children
+}
+
+fn indexed<'a>(nodes: &'a [Node], root: &Path, path: &Path) -> Option<&'a Node> {
+    // Match scan_dir's two sorted runs. Restoring dozens of favorites must not
+    // search the same 10,000-file folder linearly for each one after every save.
+    let siblings = grid_items(nodes, root, path.parent()?);
+    let (dirs, files) = siblings.split_at(siblings.partition_point(|node| node.dir));
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    for run in [files, dirs] {
+        if let Ok(i) = run.binary_search_by(|node| node.name.to_lowercase().cmp(&name).then_with(|| node.path.as_path().cmp(path))) {
+            return Some(&run[i]);
+        }
+    }
+    None
 }
 
 fn scan_dir(dir: &Path, show_hidden: bool, dimmed: bool, depth: usize, first_issue: &mut Option<String>) -> Vec<Node> {

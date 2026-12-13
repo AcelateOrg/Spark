@@ -1117,20 +1117,111 @@ fn view_and_project_commands_show_tabs_reset_layout_and_leave() {
 }
 
 #[test]
-fn default_layout_has_every_panel() {
+fn named_layout_keeps_dirty_documents_and_play_target_when_the_screen_and_tab_count_change() {
+    use layout_profiles::Form;
+    let (root, mut ws, mut settings, mut toasts) = workspace("named-layout");
+    let script = root.join("main.luau");
+    let code = Tab::Doc(script.clone());
+    let before = on_disk(&root);
+    edit_both(&mut ws, &root);
+    let at = ws.dock.find_tab(&code).unwrap();
+    let editor = ws.dock.remove_tab(at).unwrap();
+    let split = ws.dock.find_tab(&Tab::SceneView).unwrap().node;
+    ws.dock.main_surface_mut().split_right(split, 0.84, vec![editor]);
+    ws.dock.add_window(vec![Tab::Debug]);
+    ws.show_tab(Tab::Profiler);
+    ws.fold_drawer(true);
+    ws.show_tab(code.clone());
+
+    // Use the real name field and confirmation button in a short 150% sheet.
+    ws.handle(Action::SaveLayoutAs, &mut settings, &mut toasts);
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx, 1.5);
+    let mut frame = |events| {
+        let mut actions = Vec::new();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1366.0, 768.0) / 1.5);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |_| {
+            ws.dialogs(&ctx, &mut settings, &mut actions);
+        });
+        out.textures_delta.clear();
+        let save = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == t("dialog.save") && screen.intersect(s.clip_rect).contains_rect(text.visual_bounding_rect()) =>
+            {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        (save, actions)
+    };
+    frame(vec![]);
+    frame(vec![]);
+    frame(vec![egui::Event::Text("  Скрипты  ".into())]);
+    let pos = frame(vec![]).0.expect("visible Save layout");
+    let press = |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
+    frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+    let (_, actions) = frame(vec![press(false)]);
+    assert!(matches!(actions.as_slice(), [Action::ConfirmLayout]));
+    assert!(matches!(ws.handle(Action::ConfirmLayout, &mut settings, &mut toasts), Some(AppAction::SettingsChanged)));
+    let snapshot = toml::to_string(&settings.layout_profiles).unwrap();
+    assert!(
+        !snapshot.contains("main.luau")
+            && !snapshot.contains("main.scene")
+            && !snapshot.contains("-- two")
+            && !snapshot.contains("spark-editor-ws")
+    );
+    settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+    ws.open_dialog(Dialog::Layouts(Form::Name { old: Some("Скрипты".into()), value: "Code".into(), focus: false }));
+    ws.handle(Action::ConfirmLayout, &mut settings, &mut toasts);
+    assert!(!settings.layout_profiles.contains_key("Скрипты") && settings.layout_profiles.contains_key("Code"));
+
+    ws.handle(Action::ResetLayout, &mut settings, &mut toasts);
+    let extra = root.join("game.toml");
+    ws.open_file(&extra, None, &mut toasts);
+    ws.show_tab(Tab::MaterialPreview);
+    ws.show_tab(code.clone());
+    ws.before_play = ws.editing_tab();
+    ws.show_tab(Tab::Viewport);
+    ws.handle(Action::ApplyLayout("Code".into()), &mut settings, &mut toasts);
+    assert!(matches!(ws.drawer_state(), Some((Tab::Profiler, true))));
+    assert!(!ws.dock.find_tab(&Tab::Debug).unwrap().surface.is_main());
+    assert_eq!(ws.work_tab(), Some(&Tab::Viewport));
+    assert_ne!(ws.dock.find_tab(&code).unwrap().node_path(), ws.dock.find_tab(&Tab::SceneView).unwrap().node_path());
+    for tab in [code.clone(), Tab::Doc(extra), Tab::MaterialPreview] {
+        assert_eq!(ws.dock.iter_all_tabs().filter(|(_, t)| **t == tab).count(), 1);
+    }
+    let fraction = |ws: &mut Workspace, size| {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        ws.layout_fit.as_mut().unwrap().resize(&mut ws.dock, rect, false);
+        let egui_dock::Node::Horizontal(part) = &ws.dock.main_surface()[split] else { panic!("missing code split") };
+        part.fraction
+    };
+    let full = egui::vec2(1920.0, 1000.0);
+    let original = fraction(&mut ws, full);
+    assert!(fraction(&mut ws, egui::vec2(910.7, 440.0)) < original);
+    assert_eq!(fraction(&mut ws, full), original);
+    ws.return_from_play();
+    assert_eq!(ws.context_doc().as_ref(), Some(&script));
+
+    settings.layout_profiles.insert("old".into(), toml::Value::Integer(0));
+    ws.handle(Action::ApplyLayout("old".into()), &mut settings, &mut toasts);
+    ws.open_dialog(Dialog::Layouts(Form::Delete("Code".into())));
+    ws.handle(Action::ConfirmLayout, &mut settings, &mut toasts);
+    assert!(!settings.layout_profiles.contains_key("Code"));
+    assert_eq!(ws.context_doc().as_ref(), Some(&script));
+    assert_eq!(ws.docs.get(&script).unwrap().text, "-- two\n");
+    assert!(ws.scene.as_ref().unwrap().is_dirty() && ws.has_unsaved());
+    assert_eq!(on_disk(&root), before);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn default_layout_opens_authoring_and_keeps_runtime_tools_on_demand() {
     let dock = default_layout();
-    for tab in [
-        Tab::Explorer,
-        Tab::Console,
-        Tab::Problems,
-        Tab::Debug,
-        Tab::Profiler,
-        Tab::Scene,
-        Tab::Viewport,
-        Tab::Hierarchy,
-        Tab::Inspector,
-        Tab::SceneView,
-    ] {
+    for tab in [Tab::Debug, Tab::Profiler, Tab::Scene] {
+        assert!(dock.find_tab(&tab).is_none(), "{tab:?} should open on demand");
+    }
+    for tab in [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Viewport, Tab::Hierarchy, Tab::Inspector, Tab::SceneView] {
         assert!(dock.find_tab(&tab).is_some(), "{tab:?}");
     }
     assert!(tab_visible(&dock, &Tab::Explorer), "Asset Browser is the default active bottom tab");
@@ -1283,6 +1374,21 @@ fn the_palette_finds_commands_files_and_nodes_and_inserts_objects() {
     assert_eq!(ws.scene.as_ref().unwrap().selection(), std::slice::from_ref(&id));
     assert!(tab_visible(&ws.dock, &Tab::SceneView), "picking a node shows the scene");
 
+    // A script reference must not choose one of two nodes just by traversal order.
+    let doc = ws.scene.as_mut().unwrap();
+    let child = doc.create(&NewNode::Empty, Some(&id), engine::Vec3::ZERO).unwrap();
+    let original = doc.name(&id);
+    doc.rename(&child, &original).unwrap();
+    doc.select(id.clone());
+    ws.handle(Action::ShowScript, &mut settings, &mut toasts);
+    ws.handle(Action::SceneSelectByName(original), &mut settings, &mut toasts);
+    assert_eq!(ws.work_area(), chrome::WorkArea::Script);
+    assert_eq!(ws.scene.as_ref().unwrap().selection(), std::slice::from_ref(&id));
+    ws.scene.as_mut().unwrap().rename(&child, "Dock").unwrap();
+    ws.handle(Action::SceneSelectByName("Dock".into()), &mut settings, &mut toasts);
+    assert_eq!(ws.scene.as_ref().unwrap().selection(), std::slice::from_ref(&child));
+    assert_eq!(ws.work_area(), chrome::WorkArea::Scene);
+
     // A prefab of the project shows up in the insert picker and lands in the scene as one undo step.
     let crate_id = ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
     ws.handle(Action::CreatePrefab(crate_id, "prefabs/crate.prefab".into()), &mut settings, &mut toasts);
@@ -1358,6 +1464,36 @@ fn the_insert_picker_needs_an_open_scene_and_the_work_areas_switch_the_middle() 
 }
 
 #[test]
+fn the_map_in_another_split_cannot_intercept_game_sidebars_or_save() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("game-map-split");
+    let path = root.join("route.tmj");
+    let saved = r#"{"layers":[{"data":[1]}]}"#;
+    std::fs::write(&path, saved).unwrap();
+    ws.handle(Action::OpenText(path.clone()), &mut settings, &mut toasts);
+    let tile = Tab::Doc(path.clone());
+    let at = ws.dock.find_tab(&tile).unwrap();
+    ws.dock.remove_tab(at);
+    let center = ws.dock.find_tab(&Tab::SceneView).unwrap().node;
+    ws.dock.main_surface_mut().split_right(center, 0.5, vec![tile.clone()]);
+    ws.show_tab(tile.clone());
+    ws.docs.get_mut(&path).unwrap().text.push('\n');
+    assert_eq!(ws.visible_map().as_ref(), Some(&path));
+    ws.show_tab(Tab::Viewport);
+    let side = ws.dock.find_tab(&Tab::Hierarchy).unwrap();
+    ws.dock.set_focused_node_and_surface(side.node_path());
+    assert!(tab_visible(&ws.dock, &tile));
+    assert_eq!(ws.work_area(), chrome::WorkArea::Game);
+    assert!(ws.visible_map().is_none());
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    assert!(ws.docs.get(&path).unwrap().is_dirty());
+    ws.show_tab(tile);
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{saved}\n"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_palette_keys_are_editor_wide() {
     let keys = global_shortcuts();
     let action_for = |modifiers, key| keys.iter().find(|(s, _)| s.modifiers == modifiers && s.logical_key == key).map(|(_, a)| a);
@@ -1368,11 +1504,18 @@ fn the_palette_keys_are_editor_wide() {
 /// Everything about the running game shares one bottom dock; the right side is the inspector and its previews.
 #[test]
 fn the_game_panels_share_the_bottom_dock() {
-    let dock = default_layout();
+    let (root, mut ws, _, _) = workspace("runtime-panels");
+    for tab in [Tab::Debug, Tab::Profiler, Tab::Scene] {
+        ws.show_tab(tab.clone());
+        assert!(tab_visible(&ws.dock, &tab));
+    }
+    let dock = &ws.dock;
     let leaf_of = |tab: &Tab| dock.find_tab(tab).map(|p| p.node_path());
     for tab in [Tab::Explorer, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene] {
         assert_eq!(leaf_of(&tab), leaf_of(&Tab::Console), "{tab:?}");
     }
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// "Like in the editor": the assistant reads the open scene, adds a light as one undo step, selects it, and a code

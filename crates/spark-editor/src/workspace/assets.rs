@@ -17,6 +17,7 @@ use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Tween};
 use spark_project::import_profile::{self, ImportProfile, ModelRule, TextureRole};
 
 use super::documents::{Document, Documents};
+use super::terrain_brush::Brush;
 use super::{Action, ImportPin};
 use crate::i18n::{t, tf};
 use crate::preview::{Blocked, asset};
@@ -108,6 +109,18 @@ impl AssetPreviews {
             self.close(&old);
             self.open(&new);
         }
+    }
+
+    pub(super) fn heightmap(&self, root: &Path, path: &Path) -> Result<Brush, String> {
+        if let Some(Preview::Image(p)) = self.previews.get(path)
+            && p.job.is_none()
+            && p.error.is_none()
+            && p.can_sculpt
+            && let Some(image) = &p.image
+        {
+            return Brush::open(root, path, image);
+        }
+        Err(t("heightmap.unsupported").into())
     }
 
     /// Saved / replaced files reload their preview.
@@ -694,6 +707,7 @@ struct ImagePreview {
     pan: Vec2,
     smooth: bool,
     checker: bool,
+    can_sculpt: bool,
 }
 
 impl ImagePreview {
@@ -710,6 +724,7 @@ impl ImagePreview {
             pan: Vec2::ZERO,
             smooth: true,
             checker: true,
+            can_sculpt: false,
         };
         p.reload();
         p
@@ -746,6 +761,7 @@ impl ImagePreview {
                         Some(tex) => tex.set(image.clone(), options),
                         None => self.texture = Some(ctx.load_texture(name, image.clone(), options)),
                     }
+                    self.can_sculpt = Brush::eligible(&image);
                     self.image = Some(image);
                     self.error = None;
                 }
@@ -790,6 +806,17 @@ impl ImagePreview {
                 }
             }
             ui.checkbox(&mut self.checker, t("asset.checker")).on_hover_text(t("asset.checker_hint"));
+            if self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                && self.job.is_none()
+                && self.error.is_none()
+                && ui
+                    .add_enabled(self.can_sculpt, egui::Button::new(format!("{}  {}", icon::TERRAIN, t("heightmap.title"))))
+                    .on_hover_text(t("heightmap.hint"))
+                    .on_disabled_hover_text(t("heightmap.unsupported"))
+                    .clicked()
+            {
+                actions.push(Action::SculptHeightmap(self.path.clone()));
+            }
             ui.separator();
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));

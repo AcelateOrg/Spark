@@ -18,12 +18,28 @@ for example `check_on_save`, then choose **Apply**. **File → Project Settings*
 window in `game.toml`, not the editor's size. Resolve any pending manifest edits or recovery draft
 first. **Extensions** shows the data-only `spark.import.toml` rules, not executable plugins.
 
+## Choose a panel layout
+
+Move the panels into place, then use **View → Panel layouts → Save layout as…**. Choose the
+name in that menu to apply it to the current project. **Manage layouts…** can rename, update
+or remove an arrangement. It stores split positions and panel roles in editor preferences, not
+project paths or document contents. Your open files, unsaved edits and active document stay
+with the current project. Smaller windows fit the layout to the available space.
+
 ## Switch between editing and running
 
 Use **Alt+1** for Scene, **Alt+2** for Game and **Alt+3** for code. Switching to Game alone does not
 start the player. **F5** starts embedded Play, **F6** pauses or resumes, **F7** advances one paused
 frame and **Shift+F5** stops. Stop returns from Game to the editing tab you left. While the player
-has keyboard capture, release it before using editor shortcuts.
+has keyboard capture, use **Shift+Esc** to give it back to the editor. This does not inject Escape
+into the game. With Game in front and input released, F11 or the frame button expands Game inside
+the editor. F11 restores the same split layout. Switch between Fit, an aspect ratio and a fixed
+output such as 720 × 1280. Fixed output scales the picture, not input coordinates or the game canvas.
+
+The project menu opens project settings, the folder or the launcher. **Edit** follows the foreground
+document. Runtime tools (Debugger, Profiler and Live Scene) open from the bottom **+** instead of
+competing with Project, Console and Problems. Only a visible, unpinned Inspector follows a script,
+a material or an animation. If the panel is unavailable, the document keeps its own tools.
 
 To inspect setup or a moving object without chasing the Pause button, choose **Game → Start paused
 on the first frame** (Ctrl+F7) while stopped. This follows the same save rules as Play. The game runs
@@ -40,10 +56,14 @@ Project remembers its view and dock sizes per recent project; resetting the layo
 
 ## Fix a script error
 
-Click a diagnostic in **Problems** or open the warning menu in a code tab to jump to the file and
-line. The file menu in the code toolbar lists the open buffers by relative path. The function list
-navigates named Luau and WGSL declarations. **Ask about this line** prepares an assistant message
-for review; it does not send it.
+Click an entry in **Problems** to jump to its file and line. With a script in front, the right side
+lists open files, declarations, diagnostics and references. Use the symbol filter to look up the
+bundled API. A scene lookup selects a node only if its name is unique in the open document; it
+does not try to evaluate runtime expressions. **Ask about this line** prepares an assistant
+message for review; it does not send it.
+
+- Ctrl+Space completes known names. F12 goes to a unique definition in this file. Shift+F12 finds
+  occurrences in this file. These commands do not claim project-wide type inference.
 
 - Ctrl+F finds exact text. F3 and Shift+F3 repeat the search. Ctrl+G jumps to a line. Esc returns to code.
 - Ctrl+/ toggles line comments for Luau, WGSL and TOML. Ctrl+Z undoes the change.
@@ -51,6 +71,11 @@ for review; it does not send it.
   are not part of that check. Use F8 to save everything and check the whole project.
 
 ## Find a file in a large project
+
+**Ctrl+click** selects without opening. **Ctrl+C** copies the selected relative path. Right-click a
+file or folder to add it to Favorites. Choose a tile size in Project options. Thumbnails load on
+a worker. Geometry previews show saved shapes and base colors, not the result of running scripts
+or the final shader. Hover a preview for detail.
 
 Type a filename in **Project** to search across folders, or include part of a path such as `enemies/icon`
 to distinguish it from `hud/icon.png`. Both slash styles work. Results show the game-relative path.
@@ -85,8 +110,9 @@ game code. An existing folder, even a partly edited kit, is never merged or repl
 
 Select one mesh, open **Material Workbench** from its material in Inspector and switch between
 **Original** and **Draft**. Start from that surface, choose **New PBR** or **Copy from…**, then pick a
-texture in this project. Drag across the roughness/metallic square to compare finishes. These controls
-adjust the preview, not the scene. **Discard** cancels the draft.
+texture in this project. Compare the surface in neutral studio light or the scene environment.
+Change the sample shape and adjust the finish in Inspector, or use the roughness/metallic pad.
+This adjusts the preview, not the scene. **Discard** cancels the draft.
 
 In **Draft**, choose **Apply** to commit just the changed fields as one undoable edit, then **Save scene**
 to write the scene. If you selected another object, return to the original target first. If the scene
@@ -111,7 +137,9 @@ can preview clips, but it cannot store events for the character.
 Choose a clip and click **Set as start** if the game should start there. Scrub to a footfall, click
 **+**, type `footstep` and press Enter. Drag a diamond to move the event, then apply or cancel with
 Esc. The event list also works when multiple markers overlap. Start playback before the marker to
-see its name as it fires; scrubbing alone never emits an event.
+see its name as it fires; scrubbing alone never emits an event. Drag a range to loop a section,
+double-click to clear it and use the wheel to zoom. Local playback at the ruler is separate
+from F5: it cannot start or stop the game.
 
 Ctrl+Z / Ctrl+Y undo and redo the edit. Ctrl+S saves the scene, not the source animation. The game
 receives `name, clip, seconds, payload` through `runner:on("animation_event", callback)` when
@@ -170,7 +198,11 @@ replace a connected area with the same tile and transform (Shift-right-click era
 previews a layer without changing visibility in the file. The inspector shows the brush and last cell.
 Use **Fit**, **+** and **−** to zoom;
 scroll to pan (Shift+wheel for horizontal scrolling). Ctrl+Z and Ctrl+Y undo and redo a whole stroke.
-Ctrl+S saves only the changed cell IDs. If Tiled changed the file first, review the conflict before saving.
+Save the document with Ctrl+S. If Tiled changed the file first, review the conflict before saving.
+An object layer can provide spawn points and gates without a tile convention. Select and drag
+a point or axis-aligned rectangle, undo/redo and save. In Luau use `map:object("Port/Route", "Start")`
+or `map:objects("Port/Route")`. Missing names return nil; a duplicate name needs a numeric Tiled id.
+Object layers do not spawn physics bodies by themselves.
 
 Try painting the first brush across the runner's starting position two rows above the floor.
 Press F5: the runner now lands on that platform. Both rock brushes are solid; grass is decoration.
@@ -206,7 +238,20 @@ Other maps open in the text editor with an explanation. The JSON button switches
 with **Tile editor**. Editing the raw source replaces the visual undo history. This does not change the
 formats that the runtime can load.
 
+## Sculpt terrain without replacing a source image
+
+Add Terrain to an object and choose a square grayscale PNG. **Brush** edits a copy; pick the
+affected area in the view. Review the result, then write a new PNG and assign it to the selected
+object. Undo restores the previous property; it does not delete the exported image. Save the scene
+and load it from your game to use the authored surface. Simulation snapshot v1 cannot store live
+terrain chunks: save the source scene and game progress separately.
+
 ## Scene editor
+
+The Transform menu copies or resets the complete local transform. Pasting over multiple objects
+makes one undo step. The scale lock preserves proportions when the initial axes are nonzero and
+not mixed. Double-click an axis badge to reset just that axis. These are local values, not the
+world-space result of a parent transform.
 
 The main dock holds the scene, game and documents. The right dock stacks Hierarchy and Inspector.
 Project, console, problems, debugger, profiler and live scene share the bottom dock.
@@ -325,6 +370,14 @@ sample conversation, `tilemap:assets/terrain/valley.tmj` in the platformer, `ass
 the kit without installing, `export_plan` to preview the shipping inputs, or `external` to start the separate player.
 These runs use isolated editor settings and request an inactive editor window where the OS supports it.
 Use a disposable project for Play: it runs the game's real scripts.
+
+During embedded Play, select a running object in Hierarchy, then **Watch in Debug** in its Inspector.
+Each watch plots a world-space coordinate over the last 180 simulation frames. Choose X, Y or Z and
+hover for the exact position and frame. To catch a fall through the floor, select Y, set **< 0**, then
+arm **Pause on crossing**. The first transition into the condition pauses after that frame and selects
+the object. Step or resume with F7/F6. The trigger disarms after firing; re-arm it explicitly to stop again.
+Watch up to eight objects. These are read-only samples of the current run, not script local variables:
+a destroyed object, a replaced level or a new Play session cannot inherit a watch.
 
 During embedded Play, open **Profiler**, let the scene warm up, then press **Reset**. The tab records the most
 recent 512 CPU render submissions and up to 512 asynchronous reflection updates. Each line shows its own sample

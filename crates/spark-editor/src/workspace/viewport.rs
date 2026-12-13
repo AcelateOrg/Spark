@@ -25,6 +25,8 @@ use crate::theme::{self, icon};
 
 use super::{Action, game};
 
+mod watch;
+
 /// The view the engine draws into (same as a window surface: sRGB).
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EDIT_DT: f32 = 1.0 / 60.0;
@@ -47,6 +49,8 @@ pub enum ViewportEvent {
     Error(Option<String>),
     /// The game or the engine panicked inside the editor; the game was stopped (text is ready to show).
     Panicked(String),
+    /// A user pinned an object or a sampled world coordinate crossed its threshold.
+    Watch { paused: bool },
 }
 
 /// Longest a script call may run in the viewport before the watchdog raises a script error.
@@ -157,6 +161,7 @@ impl FlyCam {
 #[derive(Default)]
 struct PlayTree {
     level: u64,
+    watches: watch::Watches,
     scanned: Option<(u64, Instant)>,
     rows: Vec<(ObjectId, usize)>,
     toggled: HashSet<ObjectId>,
@@ -287,13 +292,64 @@ impl PlayTree {
     }
 }
 
+/// Display geometry and game resolution are separate: a phone canvas must still
+/// report its native coordinates if the editor only has room for a scaled preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum GameFrame {
+    #[default]
+    Fit,
+    Ratio(u16, u16),
+    Pixels(u16, u16),
+}
+impl GameFrame {
+    const CHOICES: [Self; 8] = [
+        Self::Fit,
+        Self::Ratio(16, 9),
+        Self::Ratio(4, 3),
+        Self::Ratio(1, 1),
+        Self::Ratio(9, 16),
+        Self::Pixels(1280, 720),
+        Self::Pixels(1920, 1080),
+        Self::Pixels(720, 1280),
+    ];
+    fn label(self) -> String {
+        match self {
+            Self::Fit => t("shell.fit").into(),
+            Self::Ratio(x, y) => format!("{x}:{y}"),
+            Self::Pixels(x, y) => format!("{x} × {y}"),
+        }
+    }
+    fn fit(self, area: Rect, ppp: f32) -> (Rect, (u32, u32)) {
+        let rect = match self {
+            Self::Fit => area,
+            Self::Ratio(x, y) | Self::Pixels(x, y) => {
+                let extent = egui::vec2(f32::from(x), f32::from(y));
+                let factor = (area.width() / extent.x).min(area.height() / extent.y).max(0.0);
+                Rect::from_center_size(area.center(), extent * factor)
+            }
+        };
+        let pixels = match self {
+            Self::Pixels(x, y) => (x.into(), y.into()),
+            _ => ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32),
+        };
+        (rect, pixels)
+    }
+    fn local(rect: Rect, pixels: (u32, u32), point: Pos2) -> Vec2 {
+        let p = point - rect.min;
+        Vec2::new(p.x * pixels.0 as f32 / rect.width().max(1.0), p.y * pixels.1 as f32 / rect.height().max(1.0))
+    }
+}
+
 pub struct Viewport {
+    pub(super) maximized: bool,
+    output: GameFrame,
     entry: PathBuf,
     gpu: Option<egui_wgpu::RenderState>,
     renderer: Option<Renderer>,
     target: Option<Target>,
     session: Option<Session>,
     play_tree: PlayTree,
+    shot_watch: Option<String>,
     /// A build that is still running (a newer one replaces it; the result of the older is thrown away).
     pending: Option<Pending>,
     mode: Mode,
@@ -326,10 +382,13 @@ impl Viewport {
         Self {
             entry: entry.to_path_buf(),
             gpu: None,
+            maximized: false,
+            output: GameFrame::Fit,
             renderer: None,
             target: None,
             session: None,
             play_tree: PlayTree::default(),
+            shot_watch: None,
             pending: None,
             mode: Mode::Edit,
             cam: FlyCam::default(),
@@ -381,12 +440,66 @@ impl Viewport {
         !self.is_edit() || self.is_starting_play()
     }
 
+    /// Frozen Game is a snapshot of the script, not the current edit scene.
+    /// Its objects have no document ids and are always read-only.
+    pub(super) fn frozen_panel(&mut self, ui: &mut egui::Ui, hierarchy: bool, actions: &mut Vec<Action>) {
+        if let Some(session) = self.session.as_ref().filter(|_| self.pending.is_none()) {
+            if hierarchy {
+                self.play_tree.ui(ui, &session.world);
+                return;
+            }
+            self.play_tree.refresh(&session.world);
+            if let Some(object) = self.play_tree.selected_object(&session.world) {
+                game::runtime_object(ui, &object);
+                return;
+            }
+        } else if hierarchy {
+            ui.weak(if self.pending.is_some() { t("viewport.building") } else { t("shell.empty") });
+            return;
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.strong(t("shell.frozen"));
+            if let Some(target) = &self.target {
+                ui.label(format!("{} × {}", target.size.0, target.size.1));
+            }
+            ui.add_space(6.0);
+            ui.label(t("shell.frozen_help"));
+            ui.separator();
+            if theme::command_button(ui, icon::CODE, t("shell.entry"), false, t("shell.entry")).clicked() {
+                actions.push(Action::OpenFile(self.entry.clone()));
+            }
+            if theme::command_button(ui, icon::SETTINGS, t("project_options.title"), false, t("project_options.title")).clicked() {
+                actions.push(Action::ProjectSettings);
+            }
+        });
+    }
+
+    pub(super) fn preview_phone(&mut self) {
+        self.output = GameFrame::Pixels(720, 1280);
+    }
+
     pub(super) fn play_hierarchy_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) {
             self.play_tree.ui(ui, &session.world);
         } else {
             ui.weak(t("viewport.building"));
         }
+    }
+
+    /// The Debug drawer follows the in-process session. The external devtools
+    /// socket has no authority over a game running in this viewport.
+    pub(super) fn watches_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) else {
+            ui.weak(t("viewport.building"));
+            return;
+        };
+        let world = &session.world;
+        self.play_tree.refresh(world);
+        self.play_tree.watches.ui(ui, world, &mut self.play_tree.selected);
+    }
+
+    pub(super) fn prepare_watch(&mut self, name: &str) {
+        self.shot_watch = Some(name.to_owned());
     }
 
     pub(super) fn play_inspector_ui(&mut self, ui: &mut egui::Ui) {
@@ -399,6 +512,11 @@ impl Viewport {
         // Reuse the same cached, generation-aware snapshot. Engine helpers are not game objects.
         self.play_tree.refresh(world);
         if let Some(object) = self.play_tree.selected_object(world) {
+            if let Some(id) = self.play_tree.selected
+                && self.play_tree.watches.button(ui, world, id)
+            {
+                self.events.push(ViewportEvent::Watch { paused: false });
+            }
             game::runtime_object(ui, &object);
         } else {
             let stats = Stats {
@@ -410,7 +528,9 @@ impl Viewport {
                 paused: self.is_paused(),
                 ..Default::default()
             };
-            game::runtime_summary(ui, t("status.embedded"), &stats, Some(self.play_tree.count));
+            egui::CollapsingHeader::new(t("shell.statistics")).default_open(true).show(ui, |ui| {
+                game::runtime_summary(ui, t("status.embedded"), &stats, Some(self.play_tree.count));
+            });
         }
     }
 
@@ -505,6 +625,7 @@ impl Viewport {
     }
 
     pub fn stop(&mut self) {
+        self.maximized = false;
         self.build(Mode::Edit);
         self.mode = Mode::Edit;
     }
@@ -555,6 +676,7 @@ impl Viewport {
     /// [`Self::poll_build`]. A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops,
     /// the editor lives.
     fn build(&mut self, mode: Mode) {
+        self.shot_watch = None;
         let play = mode != Mode::Edit;
         // Disconnect the superseded worker even if spawning its replacement fails.
         self.pending = None;
@@ -607,6 +729,18 @@ impl Viewport {
                     self.render_history = Default::default();
                     self.mode = mode;
                     self.focus_next = mode == Mode::Play;
+                    if let Some(name) = self.shot_watch.take()
+                        && let Some(s) = self.session.as_ref()
+                    {
+                        let mut matches = s.world.scene.objects().filter(|(_, o)| o.name == name);
+                        if let Some((id, _)) = matches.next()
+                            && matches.next().is_none()
+                        {
+                            self.play_tree.refresh(&s.world);
+                            self.play_tree.selected = Some(id);
+                            self.play_tree.watches.watch(&s.world, id);
+                        }
+                    }
                     if mode == Mode::Pause {
                         // Run exactly the same fixed tick as F7, with no keyboard capture
                         // and no elapsed-time step from the asynchronous build.
@@ -647,7 +781,20 @@ impl Viewport {
         }
         s.world.debug.record_frame(dt);
         match run_guarded(|| run_frame(&mut s.game, &mut s.world, dt)) {
-            Ok(()) => self.report_error(),
+            Ok(()) => {
+                if self.play_tree.level != s.world.level().generation {
+                    self.play_tree = PlayTree { level: s.world.level().generation, ..Default::default() };
+                } else if let Some(id) = self.play_tree.watches.capture(&s.world) {
+                    self.play_tree.selected = Some(id);
+                    if self.mode == Mode::Play {
+                        self.toggle_pause();
+                        self.focused = false;
+                        self.focus_next = false;
+                    }
+                    self.events.push(ViewportEvent::Watch { paused: true });
+                }
+                self.report_error();
+            }
             Err(message) => self.on_panic("frame", message),
         }
     }
@@ -729,6 +876,9 @@ impl Viewport {
 
     fn render(&mut self) {
         let (Some(r), Some(target), Some(s)) = (&mut self.renderer, &self.target, &mut self.session) else { return };
+        // Paused and edit mode don't advance simulation when the output preset
+        // changes, but their next draw must already use the selected dimensions.
+        s.world.canvas.set_output_size(target.size.0, target.size.1);
         let game_camera = s.world.scene.camera;
         if self.mode != Mode::Play {
             let cam = &mut s.world.scene.camera;
@@ -789,15 +939,16 @@ impl Viewport {
     pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
         self.toolbar(ui, actions);
-        let rect = ui.available_rect_before_wrap();
+        let area = ui.available_rect_before_wrap();
+        let (rect, size) = self.output.fit(area, ctx.pixels_per_point());
+        ui.painter().rect_filled(area, 0.0, theme::BG);
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         if self.gpu.is_none() {
             self.renderer_unavailable(&ctx);
             ui.put(rect, egui::Label::new(RichText::new(t("viewport.no_gpu")).color(theme::TEXT_DIM)));
             return;
         }
-        let ppp = ctx.pixels_per_point();
-        let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
+
         if rect.width() < 2.0 || rect.height() < 2.0 {
             self.release_focus(&ctx);
             return;
@@ -838,6 +989,10 @@ impl Viewport {
             self.focus_next = false;
             response.request_focus();
         }
+        if response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Escape)) {
+            response.surrender_focus();
+            self.release_focus(&ctx);
+        }
         let focused = response.has_focus();
         if focused {
             ui.memory_mut(|m| {
@@ -864,7 +1019,11 @@ impl Viewport {
             }
             self.feed_input(ui, rect, pointer_moved);
             self.advance(dt);
-            self.game_cursor(&ctx, rect, pointer_moved);
+            if self.mode == Mode::Play {
+                self.game_cursor(&ctx, rect, pointer_moved);
+            } else {
+                self.release_focus(&ctx);
+            }
             if self.session.as_ref().is_some_and(|s| s.world.quit_requested()) {
                 self.stop();
             }
@@ -916,7 +1075,8 @@ impl Viewport {
             if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.0).clicked() {
                 actions.push(Action::ReloadViewport);
             }
-            if theme::icon_button_sized(ui, icon::CAMERA_RESET, false, t("viewport.camera_reset"), 22.0).clicked()
+            if self.mode == Mode::Edit
+                && theme::icon_button_sized(ui, icon::CAMERA_RESET, false, t("viewport.camera_reset"), 22.0).clicked()
                 && let Some(s) = &self.session
             {
                 self.cam = FlyCam::from_camera(&s.world.scene.camera, self.cam.speed);
@@ -926,25 +1086,52 @@ impl Viewport {
                 self.mute = !self.mute;
                 self.reload();
             }
+            let scale = if self.maximized { t("shell.restore") } else { t("shell.expand") };
+            if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &format!("{scale} (F11)"), 22.0).clicked() {
+                self.maximized = !self.maximized;
+            }
+            if ui.available_width() >= 125.0 {
+                egui::ComboBox::from_id_salt("game-output")
+                    .width(112.0)
+                    .selected_text(self.output.label())
+                    .show_ui(ui, |ui| {
+                        for f in GameFrame::CHOICES {
+                            ui.selectable_value(&mut self.output, f, f.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("shell.resolution"));
+            } else {
+                let frame = theme::icon_button_sized(ui, icon::VIEWPORT, false, t("shell.resolution"), 22.0);
+                egui::Popup::menu(&frame).show(|ui| {
+                    for f in GameFrame::CHOICES {
+                        if ui.selectable_value(&mut self.output, f, f.label()).clicked() {
+                            ui.close();
+                        }
+                    }
+                });
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.pending.is_some() {
                     ui.label(RichText::new(t("viewport.building")).size(11.5).color(theme::WARN));
                 } else if self.mode == Mode::Play {
-                    if self.fps > 0.0 {
-                        let fps = game::fps_label(self.fps);
-                        ui.label(RichText::new(format!("{fps} FPS")).size(11.5).color(theme::OK).monospace());
-                    }
-                    // Keep the entire scene usable: even a bottom banner can obscure a platform
-                    // or the HUD. The hint is also a real way to give the game focus.
-                    if !self.focused && ui.available_width() >= 24.0 {
-                        let hint = t("viewport.click_to_play");
-                        let text = RichText::new(format!("{}  {hint}", icon::VIEWPORT)).size(11.5).color(theme::TEXT_DIM);
+                    if ui.available_width() >= 30.0 {
+                        let hint = if self.focused { t("shell.release_input") } else { t("viewport.click_to_play") };
+                        let text = RichText::new(format!("{}  {hint}", icon::VIEWPORT)).size(12.0).color(if self.focused {
+                            theme::INFO
+                        } else {
+                            theme::TEXT_DIM
+                        });
                         if ui
                             .add_sized([ui.available_width(), 22.0], egui::Button::new(text).frame(false).truncate())
                             .on_hover_text(hint)
                             .clicked()
                         {
-                            self.focus_next = true;
+                            if self.focused {
+                                self.release_focus(ui.ctx());
+                            } else {
+                                self.focus_next = true;
+                            }
                         }
                     }
                 } else if self.mode == Mode::Pause {
@@ -962,10 +1149,10 @@ impl Viewport {
 
     fn overlay(&self, ui: &mut egui::Ui, rect: Rect) {
         let painter = ui.painter_at(rect);
-        // Play Mode 2px frame around the viewport (s&box / Unreal style).
+        // The frame distinguishes Play from ordinary scene selection.
         match self.mode {
             Mode::Play => {
-                painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::OK), egui::StrokeKind::Inside);
+                painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, theme::OK.gamma_multiply(0.68)), egui::StrokeKind::Inside);
             }
             Mode::Pause => {
                 painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
@@ -1027,7 +1214,7 @@ impl Viewport {
         if !focused {
             return;
         }
-        let ppp = ui.ctx().pixels_per_point();
+        let pixels = self.target.as_ref().map_or_else(|| self.output.fit(rect, ui.ctx().pixels_per_point()).1, |target| target.size);
         let input = &mut s.world.input;
         let mut release_grab = false;
         ui.input(|i| {
@@ -1062,8 +1249,7 @@ impl Viewport {
             sync_modifier(input, i.modifiers.alt, SKey::LAlt, SKey::RAlt);
         });
         if !locked && let Some(p) = pointer_moved {
-            let local = (p - rect.min) * ppp;
-            input.mouse_moved(Vec2::new(local.x, local.y));
+            input.mouse_moved(GameFrame::local(rect, pixels, p));
         }
         if release_grab {
             // Esc frees the mouse (the game still sees the key, e.g. to open its menu).
@@ -1467,6 +1653,26 @@ mod tests {
     }
 
     #[test]
+    fn fixed_game_output_keeps_input_and_letterboxing_in_pixel_space() {
+        for (extent, ppp) in [(egui::vec2(694.0, 378.0), 1.0), (egui::vec2(1088.0, 574.0), 1.5)] {
+            let area = Rect::from_min_size(egui::pos2(16.0, 68.0), extent);
+            for f in GameFrame::CHOICES {
+                let (rect, pixels) = f.fit(area, ppp);
+                assert!(area.expand(0.01).contains_rect(rect));
+                if let GameFrame::Pixels(x, y) = f {
+                    assert_eq!(pixels, (u32::from(x), u32::from(y)));
+                }
+                let middle = GameFrame::local(rect, pixels, area.center());
+                assert!((middle - Vec2::new(pixels.0 as f32, pixels.1 as f32) * 0.5).length() < 0.001);
+                if f == GameFrame::Pixels(720, 1280) {
+                    assert!(!rect.contains(area.left_center()));
+                    assert!(GameFrame::local(rect, pixels, area.left_center()).x < 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn escape_releases_the_grab_and_held_input_but_reaches_the_game() {
         let mut v = Viewport::new(Path::new("main.luau"));
         v.mode = Mode::Play;
@@ -1495,6 +1701,54 @@ mod tests {
         assert!(input.pressed(SKey::Escape) && !input.down(SKey::Escape));
         assert!(input.released(SKey::W) && !input.down(SKey::W));
         assert!(!input.mouse_down(SButton::Left));
+    }
+
+    #[test]
+    fn embedded_watch_pauses_on_world_crossing_once_and_never_adopts_a_reused_slot() {
+        let entry = slow_game("motion-watch", 0.);
+        let mut v = Viewport::new(&entry);
+        v.mute = true;
+        v.play();
+        finish(&mut v);
+        let world = &mut v.session.as_mut().unwrap().world;
+        let parent = world.scene.add(engine::Object::empty());
+        let child = world.scene.add(engine::Object::empty());
+        world.scene.set_parent(child, Some(parent)).unwrap();
+        world.scene[child].transform.position = Vec3::Y * 2.0;
+        v.play_tree.refresh(world);
+        v.play_tree.watches.arm_fall(world, child, 1.);
+        v.focused = true;
+        v.advance(EDIT_DT);
+        assert!(v.wants_keyboard());
+        v.session.as_mut().unwrap().world.scene[parent].transform.position = Vec3::NEG_Y * 1.5;
+        v.advance(EDIT_DT);
+        assert!(v.is_paused() && !v.wants_keyboard());
+        assert_eq!(v.play_tree.selected, Some(child));
+        assert!(v.take_events().iter().any(|e| matches!(e, ViewportEvent::Watch { paused: true })));
+        let n = v.play_tree.watches.samples(child);
+        v.step();
+        assert_eq!(v.play_tree.watches.samples(child), n + 1);
+        assert!(v.is_paused());
+        v.toggle_pause();
+        v.session.as_mut().unwrap().world.scene[parent].transform.position = Vec3::Y;
+        v.advance(EDIT_DT);
+        v.session.as_mut().unwrap().world.scene[parent].transform.position = Vec3::NEG_Y * 2.;
+        v.advance(EDIT_DT);
+        assert!(!v.is_paused(), "a threshold only breaks once until re-armed");
+        let world = &mut v.session.as_mut().unwrap().world;
+        assert!(world.destroy_object(child));
+        let replacement = world.scene.add(engine::Object::empty());
+        assert_eq!(child.index(), replacement.index());
+        v.advance(EDIT_DT);
+        assert_eq!(v.play_tree.watches.samples(child), 0);
+        assert_eq!(v.play_tree.watches.samples(replacement), 0);
+        let world = &mut v.session.as_mut().unwrap().world;
+        v.play_tree.watches.arm_fall(world, replacement, 1.);
+        world.note_scene_loaded("another.scene", true);
+        v.advance(EDIT_DT);
+        assert_eq!(v.play_tree.watches.samples(replacement), 0);
+        drop(v);
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
     }
 
     #[test]

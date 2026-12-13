@@ -28,6 +28,9 @@ pub struct Settings {
     /// Where "New project" puts games by default.
     pub projects_dir: Option<PathBuf>,
     pub recent: Vec<RecentProject>,
+    /// Decode profiles separately, on demand. A newer or broken profile must not invalidate editor.toml.
+    #[serde(skip_serializing_if = "toml::Table::is_empty")]
+    pub layout_profiles: toml::Table,
     /// The assistant's OpenAI-compatible endpoint (URL, model, name of the key variable; never the key). `None` = the
     /// default (TokenRouter, or `SPARK_AI_BASE_URL` / `SPARK_AI_MODEL`).
     pub ai_endpoint: Option<crate::ai::openai::Endpoint>,
@@ -48,6 +51,7 @@ impl Default for Settings {
             show_hidden_files: false,
             projects_dir: None,
             recent: Vec::new(),
+            layout_profiles: toml::Table::new(),
             ai_endpoint: None,
             unrecognized: toml::Table::new(),
         }
@@ -68,6 +72,45 @@ pub struct WorkspaceLayout {
     pub hide_folders: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardSize {
+    Compact,
+    Large,
+    #[default]
+    #[serde(other)]
+    Regular,
+}
+
+/// Paths here are portable project keys, never native absolute paths. Restoring
+/// a shortcut does not open a document; the Project index must also confirm it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserPreferences {
+    pub card_size: CardSize,
+    pub favorites: Vec<String>,
+    pub recent_files: Vec<String>,
+}
+
+impl BrowserPreferences {
+    pub const MAX_FAVORITES: usize = 64;
+    pub const MAX_FILES: usize = 12;
+
+    pub fn sanitize(&mut self) {
+        for (paths, limit) in [(&mut self.favorites, Self::MAX_FAVORITES), (&mut self.recent_files, Self::MAX_FILES)] {
+            let mut seen = std::collections::HashSet::new();
+            paths.retain(|key| {
+                seen.len() < limit
+                    && key.len() <= 1024
+                    && !key.chars().any(|ch| ch.is_control() || matches!(ch, '*' | '?' | '"' | '<' | '>' | '|'))
+                    && engine::vfs::game_relative(key).is_ok_and(|clean| clean == *key)
+                    && key.split('/').all(|part| !part.ends_with(['.', ' ']) && !engine::file_tx::is_guard_name(part))
+                    && seen.insert(key.clone())
+            });
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RecentProject {
@@ -79,6 +122,7 @@ pub struct RecentProject {
     pub open_files: Vec<PathBuf>,
     pub active_file: Option<PathBuf>,
     pub layout: WorkspaceLayout,
+    pub browser: BrowserPreferences,
 }
 
 impl Default for RecentProject {
@@ -90,6 +134,7 @@ impl Default for RecentProject {
             open_files: Vec::new(),
             active_file: None,
             layout: WorkspaceLayout::default(),
+            browser: BrowserPreferences::default(),
         }
     }
 }
@@ -175,6 +220,27 @@ impl Settings {
         update(&base.projects_dir, &self.projects_dir, &mut disk.projects_dir)?;
         update(&base.ai_endpoint, &self.ai_endpoint, &mut disk.ai_endpoint)?;
         update(&base.unrecognized, &self.unrecognized, &mut disk.unrecognized)?;
+        // Merge per name, not per catalog. Check the source of a rename too: never resurrect a
+        // profile that another editor window already removed or replaced.
+        let old = &base.layout_profiles;
+        let new = &self.layout_profiles;
+        for key in old.keys().chain(new.keys().filter(|key| !old.contains_key(*key))) {
+            if old.get(key) == new.get(key) {
+                continue;
+            }
+            if disk.layout_profiles.get(key) != old.get(key) {
+                return Err(t("preferences.stale").into());
+            }
+            disk.layout_profiles.remove(key);
+        }
+        for (key, profile) in new {
+            if old.get(key) != Some(profile) {
+                if disk.layout_profiles.keys().any(|other| other.to_lowercase() == key.to_lowercase()) {
+                    return Err(t("preferences.stale").into());
+                }
+                disk.layout_profiles.insert(key.clone(), profile.clone());
+            }
+        }
         if self.recent == base.recent || disk.recent == self.recent {
             return Ok(());
         }
@@ -197,11 +263,26 @@ impl Settings {
             if old == Some(next) || current == Some(next) {
                 continue;
             }
-            if current != old {
-                return Err(t("preferences.stale").into());
-            }
+            let merged = if current != old {
+                // Keep the existing project revision rule for tabs/layout, but browser
+                // preferences may change independently. Never silently union two edits
+                // to one favorites list: a removed pin would return on the next launch.
+                let Some((old, current)) = old.zip(current) else { return Err(t("preferences.stale").into()) };
+                let mut ours = next.clone();
+                let mut merged = current.clone();
+                ours.browser.clone_from(&old.browser);
+                merged.browser.clone_from(&old.browser);
+                update(old, &ours, &mut merged)?;
+                merged.browser.clone_from(&current.browser);
+                update(&old.browser.favorites, &next.browser.favorites, &mut merged.browser.favorites)?;
+                update(&old.browser.recent_files, &next.browser.recent_files, &mut merged.browser.recent_files)?;
+                update(&old.browser.card_size, &next.browser.card_size, &mut merged.browser.card_size)?;
+                merged
+            } else {
+                next.clone()
+            };
             disk.remove_recent(&next.path);
-            disk.recent.insert(0, next.clone());
+            disk.recent.insert(0, merged);
         }
         disk.recent.sort_by_key(|project| std::cmp::Reverse(project.last_opened));
         disk.recent.truncate(MAX_RECENT);
@@ -212,6 +293,9 @@ impl Settings {
         self.ui_scale = self.ui_scale.clamp(0.75, 2.5);
         self.editor_font_size = self.editor_font_size.clamp(8.0, 32.0);
         self.recent.truncate(MAX_RECENT);
+        for project in &mut self.recent {
+            project.browser.sanitize();
+        }
     }
 
     pub fn language(&self) -> Lang {
@@ -293,6 +377,31 @@ mod tests {
         assert!(hub.save_to(&path, &mut b).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn browser_settings_merge_independent_changes_but_refuse_a_conflicting_pin_list() {
+        let root = crate::preview::fixtures::temp_dir("browser-merge");
+        let path = root.join("editor.toml");
+        let mut a = Settings::default();
+        a.touch_recent(Path::new("one"), "One");
+        let mut saved = None;
+        a.save_to(&path, &mut saved).unwrap();
+        let mut b = a.clone();
+        let mut saved_b = saved.clone();
+        a.recent[0].browser.favorites.push("levels/one.scene".into());
+        a.save_to(&path, &mut saved).unwrap();
+        b.recent[0].browser.card_size = CardSize::Large;
+        b.recent[0].layout.folded = true;
+        b.save_to(&path, &mut saved_b).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let merged = Settings::parse(&before).unwrap();
+        assert_eq!(merged.recent[0].browser.favorites, ["levels/one.scene"]);
+        assert_eq!(merged.recent[0].browser.card_size, CardSize::Large);
+        assert!(merged.recent[0].layout.folded);
+        b.recent[0].browser.favorites.push("levels/two.scene".into());
+        assert!(b.save_to(&path, &mut saved_b).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), before);
     }
 
     #[test]
