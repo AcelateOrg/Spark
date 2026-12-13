@@ -230,7 +230,7 @@ pub const PAGES: &[Page] = &[
         sections: &[
             section("3D models and animation (glTF)", "Loading glTF models, clips, cross-fades, bones, IK and animation state."),
             section("Particles", "`obj:particles(spec)`: rates, life, shapes, gravity, textures, bursts and limits."),
-            section("Cut-scene timeline", "`timeline(cues)` interpolates properties and runs callbacks in game time."),
+            section("Cut-scene timeline", "`timeline(cues)`: camera shots, animation, audio, events and property changes in game time."),
             section("Tweens", "`tween(target, to, seconds, ease)`: interpolate object, camera and light properties."),
         ],
         items: &[
@@ -239,12 +239,14 @@ pub const PAGES: &[Page] = &[
             "class:Particles",
             "class:Tween",
             "class:Timeline",
+            "table:Cutscene",
             "fn:tween",
             "fn:timeline",
             "type:Ease",
             "type:LodLevel",
             "type:TweenOptions",
             "type:TimelineCue",
+            "type:CameraShot",
             "type:ParticleSpec",
             "type:AnimStates",
             "type:AnimTransition",

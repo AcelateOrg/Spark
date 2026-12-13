@@ -172,7 +172,7 @@ fn paint(w: &mut World, id: ObjectId, m: Material) {
     }
 }
 
-fn anim_params(opts: Option<Table>) -> LuaResult<AnimParams> {
+pub(crate) fn anim_params(opts: Option<Table>) -> LuaResult<AnimParams> {
     let mut p = AnimParams::default();
     let Some(t) = opts else { return Ok(p) };
     for pair in t.pairs::<String, Value>() {

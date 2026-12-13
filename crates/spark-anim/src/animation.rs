@@ -165,6 +165,8 @@ pub struct Instance {
     /// Scene object of every model node (same order as `ModelData::nodes`).
     pub nodes: Vec<ObjectId>,
     pub tracks: Vec<Track>,
+    /// The timeline owns the pause flag. Replacing the clip or dropping the timeline releases it.
+    pub clip_pause: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     pub layers: BTreeMap<String, Layer>,
     /// Resolved once at attachment, never re-expand bone masks during normal playback.
     pub state_layers: Option<Vec<BTreeMap<String, Layer>>>,
@@ -321,6 +323,7 @@ impl Instance {
             model,
             nodes: Vec::new(),
             tracks: Vec::new(),
+            clip_pause: None,
             layers: BTreeMap::new(),
             state_layers: None,
             restore_nodes: BTreeSet::new(),

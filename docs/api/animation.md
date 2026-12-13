@@ -166,20 +166,39 @@ sort characters by their feet position when drawing a 2D world.
 
 ## Cut-scene timeline
 
-`timeline(cues)` starts a sequence in game time. Each cue has `at` in seconds and either an `action` callback or a
-`target`, a table of destination properties in `to`, and an optional `duration`. Property tracks interpolate linearly
-from their value at the start of the cue. Callbacks can play sounds, start animations, or trigger game events. Cues at
-the same time run in their input order. The returned handle exposes `active`, `finished`, `paused`, `time`, `duration`,
-and `pause()`, `resume()`, `cancel()`. Cancelling leaves properties where they are. Conflicting tracks on the same
-property are applied in cue order.
+`timeline(cues)` starts a sequence in game time. Mix the four `Cutscene` tracks with direct property moves and
+callbacks. Times are seconds from the start. Cues at the same time run in list order, so put the target's move
+before its camera shot when tracking a moving object.
 
 ```lua
-timeline({
-    { at = 0, target = camera, to = { fov = 40 }, duration = 1 },
-    { at = 0.5, action = function() hero:play("wave") end },
-    { at = 1, action = function() emit("scene_finished") end },
+on("gate", function(message) print(message) return nil end)
+local scene = timeline({
+    Cutscene.camera(0, { position = vec3(0, 2.5, 6), fov = 43, look_at = door }, 1),
+    Cutscene.animation(0.1, latch, "unlock"),
+    Cutscene.audio(0.22, "assets/latch.wav", { at = latch, volume = 0.65 }, 0.8),
+    { at = 1, target = door, to = { position = vec3(0, 6, 0) }, duration = 2 },
+    Cutscene.event(3, "gate", "The door is open"),
 })
 ```
+
+- `Cutscene.camera(at, shot, duration?)` cuts immediately or moves from the current camera over `duration`.
+  Supply any of `position`, `fov` (1..179), and either `rotation` or `look_at`. A point or live object in `look_at`
+  keeps the camera aimed throughout the shot. Stop any active camera rig before taking over the camera.
+- `Cutscene.animation(at, actor, clip, opts?, duration?)` plays a model clip. Takes the options of `actor:play`
+  but defaults to `loop = false, restart = true`. A later call to `actor:play`, even for the same clip, transfers
+  control back to the game.
+- `Cutscene.audio(at, path, opts?, duration?)` starts one voice with the same options as `sound.play`, including
+  a positional source in `opts.at`. The first argument is the cue time, not the sound position.
+- A positive playback `duration` stops that clip or sound at the end of its span and extends the timeline as
+  needed. Loops require a duration. Without one, a one-shot only schedules its start and can play past a natural finish.
+- `Cutscene.event(at, name, ...)` calls `emit(name, ...)` once. For arbitrary script code use `{ at = 1, action = fn }`.
+- `{ at = 1, target = door, to = { y = 6 }, duration = 2 }` moves properties linearly from their values when the
+  cue starts. With no duration, it sets them immediately. Conflicting tracks apply in cue order.
+
+The returned handle exposes `active`, `finished`, `paused`, `time`, and `duration`. Use `scene:pause()` and
+`scene:resume()` to hold or continue the clock, active clips and individual sounds without pausing a whole mixer bus.
+`scene:cancel()` stops owned playback, drops future cues and leaves camera and property values where they are.
+Sounds and animations started in an arbitrary callback remain under your control. Try Space in `examples/cutscene`.
 
 ## Tweens
 
@@ -266,6 +285,20 @@ timeline:resume()
 timeline:cancel() -> boolean
 ```
 
+### `Cutscene` (table)
+
+Create cues for timeline(). Times and optional playback lengths are in game seconds.
+
+```luau
+Cutscene.camera(at: number, shot: CameraShot, duration: number?) -> TimelineCue
+Cutscene.animation(at: number, actor: Object, clip: string, opts: PlayOptions?, duration: number?) -> TimelineCue
+Cutscene.audio(at: number, path: string, opts: SoundOptions?, duration: number?) -> TimelineCue
+Cutscene.event(at: number, name: string, ...any) -> TimelineCue
+```
+
+- `animation`: Starts from the beginning and plays once by default. Supply a duration when looping.
+- `audio`: A duration stops this particular sound, not its bus. Required when looping.
+
 ### `tween` (function)
 
 ```luau
@@ -317,6 +350,19 @@ type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [stri
 - `target`: `any?`
 - `to`: `{ [string]: any }?`
 - `duration`: `number?`
+
+### `CameraShot` (type)
+
+```luau
+type CameraShot = { position: vector?, rotation: vector?, fov: number?, look_at: (vector | Object)?, }
+```
+
+A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
+
+- `position`: `vector?`
+- `rotation`: `vector?`
+- `fov`: `number?`
+- `look_at`: `(vector | Object)?`
 
 ### `ParticleSpec` (type)
 

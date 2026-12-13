@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
@@ -326,6 +327,37 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
     Ok(())
 }
 
+/// Control of one particular play call, not the clip name. A later play (even of the same
+/// clip) or a state machine takes ownership away from the previous sequence.
+pub struct ScopedClip {
+    root: ObjectId,
+    paused: Arc<AtomicBool>,
+}
+
+/// Like play, but returns a handle for a timeline to pause or cancel just this playback.
+pub fn play_scoped(world: &mut World, root: ObjectId, clip: &str, params: AnimParams) -> Result<ScopedClip, String> {
+    play(world, root, clip, params)?;
+    let paused = Arc::new(AtomicBool::new(false));
+    let instance = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    instance.clip_pause = Some(Arc::downgrade(&paused));
+    Ok(ScopedClip { root, paused })
+}
+
+impl ScopedClip {
+    /// This does not overwrite the object's own speed or pause unrelated overlay layers.
+    pub fn pause(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn stop(&self, world: &mut World) {
+        if let Some(flag) = world.animator.instance(self.root).and_then(|inst| inst.clip_pause.as_ref())
+            && flag.ptr_eq(&Arc::downgrade(&self.paused))
+        {
+            stop(world, self.root, 0.0);
+        }
+    }
+}
+
 /// Only restore bones actually touched by the old layer, never unrelated transforms outside its mask.
 fn retire_layer(inst: &mut Instance, model: &ModelData, layer: Layer) {
     inst.restore_nodes.extend(
@@ -410,6 +442,7 @@ fn clear_state_layers(inst: &mut Instance, model: &ModelData) {
 }
 
 fn leave_animator(inst: &mut Instance, model: &ModelData) {
+    inst.clip_pause = None;
     if inst.state_layers.take().is_some() {
         clear_state_layers(inst, model);
     }
@@ -683,21 +716,30 @@ pub fn update(world: &mut World, dt: f32) {
                 retire_layer(inst, model, layer);
             }
         }
+        // Pausing a cut-scene freezes its base clip, fade and root-motion window together.
+        // Do not suppress independent IK or layer updates. Dropping the owner releases the pause.
+        let paused = if let Some(flag) = inst.clip_pause.as_ref().and_then(std::sync::Weak::upgrade) {
+            flag.load(Ordering::Relaxed)
+        } else {
+            inst.clip_pause = None;
+            false
+        };
+        let clip_dt = if paused { 0.0 } else { dt };
         let mut motion = Vec3::ZERO;
         let mut predicted = Vec3::ZERO;
         let total: f32 = inst.tracks.iter().map(|t| t.weight).sum();
-        let warp = inst.motion_warp.filter(|_| total > 0.0 && dt > 0.0 && speed != 0.0);
+        let warp = inst.motion_warp.filter(|_| total > 0.0 && clip_dt > 0.0 && speed != 0.0);
         for t in &mut inst.tracks {
             let d = model.clips[t.clip].duration;
             let before = t.time;
-            t.time += dt * t.speed * speed;
+            t.time += clip_dt * t.speed * speed;
             if (t.weight > 0.0 || t.target > 0.0)
                 && let Some(markers) = inst.markers.get(&t.clip)
             {
                 collect_markers(&mut fired, root, &model.clips[t.clip], markers, (before, t.time), t.looping, t.played == 0.0);
             }
             if d > 0.0 {
-                t.played += (dt * t.speed * speed).abs() / d;
+                t.played += (clip_dt * t.speed * speed).abs() / d;
             }
             if let Some(rm) = inst.root_motion
                 && total > 0.0
@@ -715,7 +757,7 @@ pub fn update(world: &mut World, dt: f32) {
             } else {
                 t.time = t.time.clamp(0.0, d);
             }
-            let step = if t.rate.is_finite() { t.rate * dt } else { 1.0 };
+            let step = if t.rate.is_finite() { t.rate * clip_dt } else { 1.0 };
             if t.weight < t.target {
                 t.weight = (t.weight + step).min(t.target);
             } else if t.weight > t.target {
@@ -723,7 +765,7 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         inst.tracks.retain(|t| t.weight > 0.0 || t.target > 0.0);
-        let active = (changing || !inst.layers.is_empty()) && speed != 0.0
+        let active = ((changing && !paused) || !inst.layers.is_empty()) && speed != 0.0
             || !inst.ik.is_empty()
             || inst.foot_ik.is_some()
             || inst.full_body.is_some()
@@ -1539,6 +1581,7 @@ pub fn apply_animator(world: &mut World, root: ObjectId) -> Result<(), String> {
         overlays.push(layers);
     }
     let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
+    inst.clip_pause = None;
     inst.state_layers = Some(overlays);
     enter_state(inst, model, built.initial);
     inst.machine = Some(Machine::new(built.states, built.transitions, built.triggers, built.initial));
@@ -1836,6 +1879,33 @@ mod tests {
         assert_eq!(positions(body), positions(whole));
         let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
         assert!(!doll.bodies.contains(&foot));
+    }
+
+    #[test]
+    fn scoped_clip_pauses_only_its_own_playback_and_relinquishes_the_actor() {
+        let (mut world, model) = rig_world();
+        let root = spawn_model(&mut world, model, None).unwrap();
+        set_speed(&mut world, root, 0.5);
+        let scope = play_scoped(&mut world, root, "reach", AnimParams::default()).unwrap();
+        play_layer(&mut world, root, "overlay", "walk", LayerParams::default()).unwrap();
+        update(&mut world, 0.2);
+        scope.pause(true);
+        update(&mut world, 0.2);
+        assert_eq!(time(&world, root), 0.1);
+        assert_eq!(world.animator.instances[&root].layers["overlay"].time, 0.2);
+        scope.pause(false);
+        update(&mut world, 0.2);
+        assert_eq!(time(&world, root), 0.2);
+        play(&mut world, root, "reach", AnimParams { restart: true, ..Default::default() }).unwrap();
+        scope.pause(true);
+        scope.stop(&mut world);
+        update(&mut world, 0.2);
+        assert_eq!(time(&world, root), 0.1, "an old sequence must not cancel a new play of the same clip");
+        let next = play_scoped(&mut world, root, "walk", AnimParams::default()).unwrap();
+        next.pause(true);
+        drop(next);
+        update(&mut world, 0.2);
+        assert_eq!(time(&world, root), 0.1, "tearing down a paused timeline must not leave the actor frozen");
     }
 
     #[test]

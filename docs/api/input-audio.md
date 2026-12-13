@@ -89,6 +89,7 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 - `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
   in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
   sonic boom.
+- `s:pause(fade=0)` and `s:resume(fade=0)` affect just this voice, not its bus.
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
@@ -217,6 +218,8 @@ sound.enabled() -> boolean
 
 ```luau
 sound.playing: boolean
+sound:pause(fade: number?)
+sound:resume(fade: number?)
 sound:stop(fade: number?)
 sound:set_volume(volume: number, fade: number?)
 sound:set_pitch(pitch: number, fade: number?)
@@ -224,6 +227,7 @@ sound:set_pan(pan: number)
 sound:set_position(at: vector | Object)
 ```
 
+- `pause`: Pause or resume this voice without touching the rest of its mixer bus.
 - `set_position`: Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error.
 
 ### `ReverbZone` (class)

@@ -95,6 +95,14 @@ impl UserData for LuaSound {
                 Ok(())
             })
         });
+        for (name, paused) in [("pause", true), ("resume", false)] {
+            m.add_method(name, move |lua, this, ONum(fade): ONum| {
+                with(lua, |w| {
+                    w.audio_mut().pause(this.0, paused, fade_of(fade)?);
+                    Ok(())
+                })
+            });
+        }
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Sound#{}", this.0.0)));
     }
 }

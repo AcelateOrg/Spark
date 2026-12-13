@@ -812,6 +812,24 @@ end
 
 export type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
 
+-- A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
+export type CameraShot = {
+    position: vector?,
+    rotation: vector?,
+    fov: number?,
+    look_at: (vector | Object)?,
+}
+
+-- Create cues for timeline(). Times and optional playback lengths are in game seconds.
+declare Cutscene: {
+    camera: (at: number, shot: CameraShot, duration: number?) -> TimelineCue,
+    -- Starts from the beginning and plays once by default. Supply a duration when looping.
+    animation: (at: number, actor: Object, clip: string, opts: PlayOptions?, duration: number?) -> TimelineCue,
+    -- A duration stops this particular sound, not its bus. Required when looping.
+    audio: (at: number, path: string, opts: SoundOptions?, duration: number?) -> TimelineCue,
+    event: (at: number, name: string, ...any) -> TimelineCue,
+}
+
 declare extern type Joint with
     alive: boolean
     function remove(self): boolean
@@ -895,6 +913,9 @@ end
 
 declare extern type Sound with
     playing: boolean
+    -- Pause or resume this voice without touching the rest of its mixer bus.
+    function pause(self, fade: number?): ()
+    function resume(self, fade: number?): ()
     function stop(self, fade: number?): ()
     function set_volume(self, volume: number, fade: number?): ()
     function set_pitch(self, pitch: number, fade: number?): ()

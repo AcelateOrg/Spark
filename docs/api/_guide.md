@@ -1037,20 +1037,39 @@ sort characters by their feet position when drawing a 2D world.
 
 ## Cut-scene timeline
 
-`timeline(cues)` starts a sequence in game time. Each cue has `at` in seconds and either an `action` callback or a
-`target`, a table of destination properties in `to`, and an optional `duration`. Property tracks interpolate linearly
-from their value at the start of the cue. Callbacks can play sounds, start animations, or trigger game events. Cues at
-the same time run in their input order. The returned handle exposes `active`, `finished`, `paused`, `time`, `duration`,
-and `pause()`, `resume()`, `cancel()`. Cancelling leaves properties where they are. Conflicting tracks on the same
-property are applied in cue order.
+`timeline(cues)` starts a sequence in game time. Mix the four `Cutscene` tracks with direct property moves and
+callbacks. Times are seconds from the start. Cues at the same time run in list order, so put the target's move
+before its camera shot when tracking a moving object.
 
 ```lua
-timeline({
-    { at = 0, target = camera, to = { fov = 40 }, duration = 1 },
-    { at = 0.5, action = function() hero:play("wave") end },
-    { at = 1, action = function() emit("scene_finished") end },
+on("gate", function(message) print(message) return nil end)
+local scene = timeline({
+    Cutscene.camera(0, { position = vec3(0, 2.5, 6), fov = 43, look_at = door }, 1),
+    Cutscene.animation(0.1, latch, "unlock"),
+    Cutscene.audio(0.22, "assets/latch.wav", { at = latch, volume = 0.65 }, 0.8),
+    { at = 1, target = door, to = { position = vec3(0, 6, 0) }, duration = 2 },
+    Cutscene.event(3, "gate", "The door is open"),
 })
 ```
+
+- `Cutscene.camera(at, shot, duration?)` cuts immediately or moves from the current camera over `duration`.
+  Supply any of `position`, `fov` (1..179), and either `rotation` or `look_at`. A point or live object in `look_at`
+  keeps the camera aimed throughout the shot. Stop any active camera rig before taking over the camera.
+- `Cutscene.animation(at, actor, clip, opts?, duration?)` plays a model clip. Takes the options of `actor:play`
+  but defaults to `loop = false, restart = true`. A later call to `actor:play`, even for the same clip, transfers
+  control back to the game.
+- `Cutscene.audio(at, path, opts?, duration?)` starts one voice with the same options as `sound.play`, including
+  a positional source in `opts.at`. The first argument is the cue time, not the sound position.
+- A positive playback `duration` stops that clip or sound at the end of its span and extends the timeline as
+  needed. Loops require a duration. Without one, a one-shot only schedules its start and can play past a natural finish.
+- `Cutscene.event(at, name, ...)` calls `emit(name, ...)` once. For arbitrary script code use `{ at = 1, action = fn }`.
+- `{ at = 1, target = door, to = { y = 6 }, duration = 2 }` moves properties linearly from their values when the
+  cue starts. With no duration, it sets them immediately. Conflicting tracks apply in cue order.
+
+The returned handle exposes `active`, `finished`, `paused`, `time`, and `duration`. Use `scene:pause()` and
+`scene:resume()` to hold or continue the clock, active clips and individual sounds without pausing a whole mixer bus.
+`scene:cancel()` stops owned playback, drops future cues and leaves camera and property values where they are.
+Sounds and animations started in an arbitrary callback remain under your control. Try Space in `examples/cutscene`.
 
 ## Tweens
 
@@ -1938,6 +1957,7 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 - `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
   in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
   sonic boom.
+- `s:pause(fade=0)` and `s:resume(fade=0)` affect just this voice, not its bus.
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
