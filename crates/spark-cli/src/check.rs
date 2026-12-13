@@ -195,6 +195,20 @@ pub fn message_parts(message: &str) -> MessageParts {
             None => break,
         }
     }
+    // luau-lsp wraps long types, then lists nested causes which may have their own "but got".
+    // Expose the outer mismatch in JSON and retain the whole explanation in the message.
+    let outer = message.split_once("\ncaused by:").map_or(message, |(head, _)| head);
+    if let Some(detail) = outer.strip_prefix("Expected this to be")
+        && let Some((wanted, got)) = detail.split_once("\nbut got\n").or_else(|| detail.split_once(", but got "))
+    {
+        let wanted = wanted.trim().trim_start_matches("exactly").trim();
+        let got = got.trim_start().lines().next().unwrap_or("").trim();
+        if !wanted.is_empty() && !got.is_empty() {
+            parts.expected = Some(wanted.to_string());
+            parts.actual = Some(got.to_string());
+            return parts;
+        }
+    }
     if let Some(at) = message.rfind(", got ").map(|i| i + ", got ".len()).or_else(|| message.rfind(" got ").map(|i| i + " got ".len())) {
         let value: String = message[at..].lines().next().unwrap_or("").trim_end_matches(['.', ')']).trim().to_string();
         if !value.is_empty() {
@@ -780,7 +794,8 @@ fn analyzer_version() -> Option<String> {
 /// Warnings and hints are ignored.
 pub fn parse_lsp_output(text: &str) -> Vec<Problem> {
     let mut out = Vec::new();
-    for raw in text.lines() {
+    let mut lines = text.lines().peekable();
+    while let Some(raw) = lines.next() {
         let line = raw.trim();
         let Some(at) = line.find(".luau") else { continue };
         let lower = line.to_lowercase();
@@ -799,7 +814,23 @@ pub fn parse_lsp_output(text: &str) -> Vec<Problem> {
             .filter_map(|m| line.find(m).map(|i| line[i + m.len()..].trim()))
             .next()
             .unwrap_or(line);
-        out.push(Problem { file, line: Some(number), code: "SPK-1101", message: message.to_string(), node: None });
+        let mut message = message.to_string();
+        // A table mismatch often starts with just "Expected this to be". Its types and the missing
+        // field names are on continuation lines; a following diagnostic (including warnings) is not.
+        while let Some(detail) = lines.next_if(|next| {
+            let s = next.trim();
+            !s.is_empty()
+                && !s.contains(".luau:")
+                && !s.contains(".luau(")
+                && (next.starts_with([' ', '\t'])
+                    || matches!(s, "but got" | "caused by:")
+                    || s.starts_with("Expected this to be")
+                    || s.starts_with("Table type "))
+        }) {
+            message.push('\n');
+            message.push_str(detail.trim_end());
+        }
+        out.push(Problem { file, line: Some(number), code: "SPK-1101", message, node: None });
     }
     out
 }
@@ -1108,6 +1139,29 @@ mod tests {
         assert!(p[0].message.starts_with("Type 'string'"), "{}", p[0].message);
         assert_eq!((p[1].file.as_str(), p[1].line), ("main.luau", Some(7)));
         assert_eq!(p[1].message, "Unknown global 'spwan'");
+    }
+
+    #[test]
+    fn multiline_luau_types_keep_the_outer_mismatch_and_the_missing_field() {
+        let text = concat!(
+            "main.luau:4.2-4.9: TypeError: Expected this to be exactly\r\n",
+            "\t'{ speed: number?, fade: number? }'\r\nbut got\r\n\t'{ speed: number? }'\r\n",
+            "caused by:\n  None of the union options are compatible. For example:\n",
+            "Expected this to be 'number', but got 'nil'\n",
+            "Table type is missing field 'fade'\n",
+            "  src/ui.luau:5:9: warning: unused local\n",
+            "src/player.luau:7.1-7.9: TypeError: Expected this to be 'number', but got 'number?'\n",
+            "caused by:\nExpected this to be\n\t'number'\nbut got\n\t'nil'\n",
+        );
+        let report = Report { errors: parse_lsp_output(text), ..Report::default() };
+        assert_eq!(report.errors.len(), 2);
+        let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        let errors = &json["errors"];
+        assert_eq!(errors[0]["expected"], "'{ speed: number?, fade: number? }'");
+        assert_eq!(errors[0]["actual"], "'{ speed: number? }'");
+        assert!(report.errors[0].message.ends_with("missing field 'fade'"));
+        assert_eq!(errors[1]["expected"], "'number'");
+        assert_eq!(errors[1]["actual"], "'number?'");
     }
 
     #[test]
