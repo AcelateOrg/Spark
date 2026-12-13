@@ -260,6 +260,7 @@ const OBJ_METHODS: &[&str] = &[
     "animation_state",
     "animations",
     "ik",
+    "full_body_ik",
     "foot_ik",
     "motion_matching",
     "motion_target",

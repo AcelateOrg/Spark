@@ -178,6 +178,7 @@ pub struct Instance {
     pub machine: Option<Machine>,
     pub ik: BTreeMap<String, Ik>,
     pub foot_ik: Option<FootIk>,
+    pub full_body: Option<Arc<crate::full_body::BodyRig>>,
     pub foot_ik_state: FootIkState,
     pub root_motion: Option<RootMotion>,
     /// What the root motion moved in the last update (world space).
@@ -323,6 +324,7 @@ impl Instance {
             machine: None,
             ik: BTreeMap::new(),
             foot_ik: None,
+            full_body: None,
             foot_ik_state: FootIkState::default(),
             root_motion: None,
             motion: Vec3::ZERO,

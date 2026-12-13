@@ -18,3 +18,19 @@ end)
 actor:play("idle")
 test.frames(12)
 test.expect(hits == 1, "an animation marker delivers its payload once")
+
+local hand = assert(actor:find("hand.R"))
+local foot = assert(actor:find("foot.L"))
+local planted = foot:world_position()
+local goal = vec3(0, 1.8, 0.4)
+actor:full_body_ik({root = "root", targets = {
+    {bone = "hand.R", target = goal},
+    {bone = "foot.L", target = planted},
+}})
+test.frames(2)
+test.expect(length(hand:world_position() - goal) < 0.02, "shared-chain IK reaches the grip")
+test.expect(length(foot:world_position() - planted) < 0.01, "the supporting foot stays planted")
+actor:full_body_ik(nil)
+actor:play_layer("arm", "reach", {mask = {"hand.R"}})
+test.frames(3)
+test.expect(hand:world_position().z < 0, "the hand returns to the layered clip")

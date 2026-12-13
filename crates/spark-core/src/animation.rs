@@ -6,6 +6,8 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3, Vec4};
 
 pub use spark_anim::animation::*;
+use spark_anim::full_body::BodyRig;
+pub use spark_anim::full_body::{BodyTarget, FullBodyIk, MAX_TARGETS};
 
 use crate::anim_graph::{Ik, Machine, Motion, State, Transition, solve_look_at, solve_two_bone};
 use crate::assets::MeshId;
@@ -712,8 +714,11 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         inst.tracks.retain(|t| t.weight > 0.0 || t.target > 0.0);
-        let active =
-            (changing || !inst.layers.is_empty()) && speed != 0.0 || !inst.ik.is_empty() || inst.foot_ik.is_some() || !inst.skinned_once;
+        let active = (changing || !inst.layers.is_empty()) && speed != 0.0
+            || !inst.ik.is_empty()
+            || inst.foot_ik.is_some()
+            || inst.full_body.is_some()
+            || !inst.skinned_once;
         let moved = inst.root_motion.map(|rm| {
             let up = up_in_parent(&world.scene, inst, model, root, rm.node);
             let parent = model.nodes[rm.node].parent.map_or(root, |p| inst.nodes[p]);
@@ -915,6 +920,11 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
         let n = &model.nodes[bone];
         pose.entry(bone).or_insert((n.translation, n.rotation, n.scale));
     }
+    let body = inst.full_body.clone();
+    for bone in body.iter().flat_map(|rig| rig.driven()) {
+        let n = &model.nodes[bone];
+        pose.entry(bone).or_insert((n.translation, n.rotation, n.scale));
+    }
     let nodes = inst.nodes.clone();
     let mut morph_weights = inst.morph_weights.clone();
     for (&node, base) in &inst.morph_weights {
@@ -962,6 +972,9 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
     apply_foot_ik(world, root, dt);
     for k in &ik {
         apply_ik(world, &nodes, k);
+    }
+    if let Some(rig) = body {
+        apply_full_body(world, &nodes, &rig);
     }
 
     skin_current_pose(world, root);
@@ -1188,6 +1201,29 @@ fn apply_ik(world: &mut World, nodes: &[ObjectId], ik: &Ik) {
             let q = solve_look_at(world.scene.world_position(id), forward, *target, *limit, *weight);
             turn(world, id, q);
         }
+    }
+}
+
+fn apply_full_body(world: &mut World, nodes: &[ObjectId], rig: &BodyRig) {
+    let mut positions = Vec::new();
+    for bone in rig.bones() {
+        let Some(&id) = nodes.get(bone).filter(|&&id| world.scene.contains(id)) else { return };
+        let matrix = world.scene.world_matrix(id);
+        if !matrix.is_finite() || matrix.determinant().abs() < 1e-12 {
+            return;
+        }
+        positions.push(matrix.transform_point3(Vec3::ZERO));
+    }
+    let Some(solution) = rig.solve(&positions) else { return };
+    for (bone, delta) in rig.bones().rev().zip(solution.turns.into_iter().rev()) {
+        if delta != Quat::IDENTITY {
+            turn(world, nodes[bone], delta);
+        }
+    }
+    if let Some(origin) = rig.bones().next()
+        && solution.offset != Vec3::ZERO
+    {
+        world.scene.translate_world(nodes[origin], solution.offset);
     }
 }
 
@@ -1593,6 +1629,28 @@ pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> 
     Ok(())
 }
 
+/// Simultaneous world-space targets on one rig. Replacing the goal set is atomic.
+pub fn set_full_body_ik(world: &mut World, root: ObjectId, spec: Option<FullBodyIk>) -> Result<(), String> {
+    attach(world, root);
+    let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    let model = world.assets.model(inst.model).ok_or("model was unloaded")?;
+    let next = match spec {
+        Some(spec) => {
+            let rig = BodyRig::build(model, spec)?;
+            if rig.bones().any(|bone| inst.nodes.get(bone).is_none_or(|&id| id == root || !world.scene.contains(id))) {
+                return Err("full body IK requires all bones to be present in this model instance".into());
+            }
+            Some(Arc::new(rig))
+        }
+        None => None,
+    };
+    if let Some(old) = std::mem::replace(&mut inst.full_body, next) {
+        inst.restore_nodes.extend(old.driven());
+    }
+    inst.skinned_once = false;
+    Ok(())
+}
+
 /// Adds, replaces or removes (`None`) automatic foot placement on uneven ground.
 pub fn set_foot_ik(world: &mut World, root: ObjectId, foot_ik: Option<FootIk>) -> Result<(), String> {
     attach(world, root);
@@ -1743,6 +1801,44 @@ mod tests {
         assert_eq!(positions(body), positions(whole));
         let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
         assert!(!doll.bodies.contains(&foot));
+    }
+
+    #[test]
+    fn full_body_reaches_while_the_other_branch_stays_planted_then_releases() {
+        let (mut world, model) = rig_world();
+        let root = spawn_model(&mut world, model, None).unwrap();
+        let hips = bone(&mut world, root, "root").unwrap();
+        let foot = bone(&mut world, root, "foot.L").unwrap();
+        let hand = bone(&mut world, root, "hand.R").unwrap();
+        let spine = bone(&mut world, root, "spine").unwrap();
+        let nodes = world.animator.instances[&root].nodes.clone();
+        let position = |w: &World, i: usize| w.scene.world_position(nodes[i]);
+        let rest = position(&world, hand);
+        let pivot = position(&world, spine);
+        let goal = pivot + Quat::from_rotation_y(1.0) * (rest - pivot);
+        let planted = position(&world, foot);
+        let mut spec = FullBodyIk {
+            root: hips,
+            targets: vec![BodyTarget { bone: hand, target: goal, weight: 1.0 }, BodyTarget { bone: foot, target: planted, weight: 1.0 }],
+            ..Default::default()
+        };
+        set_full_body_ik(&mut world, root, Some(spec.clone())).unwrap();
+        spec.targets[0].target = Vec3::NAN;
+        assert!(set_full_body_ik(&mut world, root, Some(spec.clone())).is_err());
+        update(&mut world, 0.1);
+        assert!(position(&world, hand).distance(goal) < 0.001);
+        assert!(position(&world, foot).distance(planted) < 0.001);
+        spec.targets[0].target = Vec3::splat(1e4);
+        spec.max_shift = 0.1;
+        spec.limit = 0.25;
+        set_full_body_ik(&mut world, root, Some(spec)).unwrap();
+        update(&mut world, 0.1);
+        assert!(position(&world, hips).length() <= 0.1001);
+        assert!(world.scene[nodes[spine]].transform.rotation.angle_between(Quat::IDENTITY) <= 0.2501);
+        assert!((position(&world, hand).distance(position(&world, spine)) - rest.distance(pivot)).abs() < 1e-5);
+        set_full_body_ik(&mut world, root, None).unwrap();
+        update(&mut world, 0.1);
+        assert!(position(&world, hand).distance(rest) < 1e-5);
     }
 
     #[test]

@@ -345,6 +345,58 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
     }
 }
 
+fn full_body_spec(w: &mut World, root: ObjectId, table: &Table) -> LuaResult<animation::FullBodyIk> {
+    let mut spec = animation::FullBodyIk::default();
+    let mut origin = None;
+    let bone = |w: &mut World, v: &Value, at: &str| {
+        let name = to_str(v, at)?;
+        animation::bone(w, root, &name).map_err(|why| rt(format!("{at}: {why}")))
+    };
+    for entry in table.pairs::<String, Value>() {
+        let (key, value) = entry?;
+        let at = format!("full_body_ik: {key}");
+        match key.as_str() {
+            "root" => origin = Some(bone(w, &value, &at)?),
+            "max_shift" => spec.max_shift = non_negative(to_num(&value, &at)?, &at)?,
+            "limit" => spec.limit = radians(to_num(&value, &at)?, std::f32::consts::PI, &at)?,
+            "iterations" => {
+                let count = to_num(&value, &at)?;
+                if count.fract() != 0.0 {
+                    return Err(rt("full_body_ik: iterations must be an integer"));
+                }
+                spec.iterations = count as usize;
+            }
+            "targets" => {
+                let Value::Table(list) = value else { return Err(rt("full_body_ik: targets must be a list")) };
+                for (i, entry) in list.sequence_values::<Table>().enumerate() {
+                    if i >= animation::MAX_TARGETS {
+                        return Err(rt(format!("full_body_ik: at most {} targets", animation::MAX_TARGETS)));
+                    }
+                    let (mut tip, mut target, mut weight) = (None, None, 1.0);
+                    for pair in entry?.pairs::<String, Value>() {
+                        let (key, value) = pair?;
+                        let at = format!("full_body_ik: targets[{}].{key}", i + 1);
+                        match key.as_str() {
+                            "bone" => tip = Some(bone(w, &value, &at)?),
+                            "target" => target = Some(to_point(w, &value, &at)?),
+                            "weight" => weight = to_num(&value, &at)?,
+                            _ => return Err(unknown_key("full_body_ik target", &key, "bone, target, weight")),
+                        }
+                    }
+                    spec.targets.push(animation::BodyTarget {
+                        bone: tip.ok_or_else(|| rt("full_body_ik: each target needs a bone"))?,
+                        target: target.ok_or_else(|| rt("full_body_ik: each target needs a target point"))?,
+                        weight,
+                    });
+                }
+            }
+            _ => return Err(unknown_key("full_body_ik", &key, "root, targets, max_shift, limit, iterations")),
+        }
+    }
+    spec.root = origin.ok_or_else(|| rt("full_body_ik: needs a root bone"))?;
+    Ok(spec)
+}
+
 /// `{ upper, lower, tip }`: the three bones of one foot.
 fn foot_chain(w: &mut World, root: ObjectId, t: &Table, what: &str) -> LuaResult<FootChain> {
     let mut bones = std::collections::BTreeMap::new();
@@ -638,6 +690,12 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                 None => None,
             };
             animation::set_ik(w, this.0, &name, ik).map_err(|e| rt(format!("ik: {e}")))
+        })
+    });
+    m.add_method("full_body_ik", |lua, this, spec: Option<Table>| {
+        with(lua, |w| {
+            let spec = spec.as_ref().map(|t| full_body_spec(w, this.0, t)).transpose()?;
+            animation::set_full_body_ik(w, this.0, spec).map_err(|e| rt(format!("full_body_ik: {e}")))
         })
     });
     m.add_method("foot_ik", |lua, this, spec: Option<Table>| {

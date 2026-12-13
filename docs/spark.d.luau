@@ -982,6 +982,10 @@ export type FootIkSpec = {
     -- collision layer(s) that count as ground (default all)
     layers: (string | { string })?,
 }
+export type BodyIkTarget = { bone: string, target: vector | Object, weight: number? }
+export type FullBodyIkSpec = {
+    root: string, targets: { BodyIkTarget }, max_shift: number?, limit: number?, iterations: number?,
+}
 export type MotionMatchingSpec = {
     -- clips the pose database is built from (animation names)
     clips: { string },
@@ -1297,6 +1301,8 @@ declare extern type Object with
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
     function ik(self, name: string, spec: IkSpec?): ()
+    -- solve several world-space goals on one skeleton after limb IK; nil releases them
+    function full_body_ik(self, spec: FullBodyIkSpec?): ()
     -- plants the feet on uneven ground every frame after the clips; nil removes it
     function foot_ik(self, spec: FootIkSpec?): ()
     -- builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
