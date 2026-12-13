@@ -199,9 +199,12 @@ but a failed or skipped GPU check is not a desktop pass. Do not lower the gate's
    Windows, install Git for Windows and the Visual Studio Build Tools C++ desktop workload with the x64 MSVC headers,
    libraries and a Windows SDK. If a native dependency reports missing `stddef.h`, check the MSVC
    and SDK UCRT include directories in an x64 Developer PowerShell before rebuilding. No permanent
-   environment change is required. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
-   use a running display server. Xvfb can provide the display on Linux. A usable wgpu adapter is required: a renderer test that
-   cannot create a device fails the gate instead of skipping.
+   environment change is required. On Linux, install the [desktop build dependencies](../../README.md#build-from-source)
+   and check `pkg-config --cflags --libs wayland-client` before the long build. The separate `spark-script`
+   benchmark links the Wayland client directly even if the CLI and editor build with dynamic loading. A version
+   query alone can overlook a missing dependency such as `libffi.pc` in a custom sysroot. For window tests, use a
+   running display server or Xvfb. A usable wgpu adapter is required: a renderer test that cannot create a device
+   fails the gate instead of skipping.
 4. Run `python tools/verify.py --install-tools --jobs 2` (`python3` on Unix if needed) to install the CLI and editor
    minimum Rust versions through Rustup, the pinned Cargo dependency checkers and the verified luau-lsp analyzer.
    The gate checks the plugin versions against `tools/release-matrix.toml` and runs `spark check --types` with the analyzer.
@@ -244,6 +247,10 @@ A fallback API, software adapter or missing comparison fails the run. The report
 the comparison errors and baseline digest for each image. The primary example rows are Vulkan; the
 `dx12/` rows are Direct3D 12. Extra private goldens stay separate from the public 29 on both APIs.
 Other installed-player checks remain on Vulkan. Two APIs on one GPU are not two hardware targets.
+
+The minimum renderer-test count in the matrix is a coverage floor, not a count of physical devices.
+A renderer test can initialize on software Vulkan. Record the actual adapter for every required API;
+a software run cannot replace hardware verification on the target desktop.
 
 ### Frame and memory budgets
 

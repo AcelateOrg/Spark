@@ -16,9 +16,8 @@ const FRAMES: usize = 40;
 const RUNS: usize = 5;
 
 /// Every budget is this many times the value measured on the gate machine, so noise (a scheduler hiccup, a
-/// thermal step, another job on the same box) cannot fail a case that is still near its baseline. 2.5x:
-/// the worst observed spread on this machine was 1.8x (the blend case while two cargo jobs shared the box),
-/// so 2.5 leaves room for noise and still catches a real regression.
+/// thermal step, another job on the same box) cannot fail a case that is still near its baseline.
+/// The observed spread reached about 1.8x on that machine.
 const HEADROOM: f64 = 2.5;
 
 /// Best (lowest) time per frame of one case over [`RUNS`] back-to-back runs, with extra spawn properties (`", body = \"static\""`) for objects that need a component.
@@ -87,7 +86,7 @@ fn check_budget(label: &str, t: Duration, measured_ms: f64) {
     println!("BENCH {label:<32} {ms:>9.3} ms/frame ({OBJECTS} objects)");
     assert!(
         ms <= budget_ms,
-        "{label}: {ms:.3} ms/frame is over the {budget_ms:.3} ms budget (2x the {measured_ms:.3} ms measured on the gate machine)"
+        "{label}: {ms:.3} ms/frame is over the {budget_ms:.3} ms budget ({HEADROOM}x the {measured_ms:.3} ms measured on the gate machine)"
     );
 }
 
@@ -95,21 +94,20 @@ fn check_budget(label: &str, t: Duration, measured_ms: f64) {
 #[ignore = "benchmark: run in release mode with --ignored --nocapture"]
 fn object_field_access_per_frame() {
     // (label, Luau body, measured ms/frame). Measured on an AMD Ryzen 5 5500 (12 threads, Windows 11,
-    // Rust 1.99.1) in release on 2026-12-08, quiet box, best of RUNS runs of FRAMES frames; budget is HEADROOM
-    // (2x). Four sessions on this box ranged from these numbers up to 1.8x them (blend 9.699 to 16.449,
-    // double_sided 4.921 to 9.024), so the 2x is the noise band, not slack for a regression.
+    // Rust 1.99.1) in release on 2026-12-08, quiet box, best of RUNS runs of FRAMES frames.
+    // Across four sessions, blend ranged from 9.699 to 16.449 ms and double_sided from 4.921 to 9.024 ms.
     let cases = [
-        ("position read+write", "local p = o.position\n    o.position = p", 4.872), // measured 4.872 ms, budget 9.744 ms
-        ("position read+write (new vec)", "local p = o.position\n    o.position = vec3(p.x + 0.001, p.y, p.z)", 7.216), // measured 7.216 ms, budget 14.432 ms
-        ("rotation read+write", "local r = o.rotation\n    o.rotation = r", 5.852), // measured 5.852 ms, budget 11.704 ms
-        ("scale read+write", "local s = o.scale\n    o.scale = s", 6.902),          // measured 6.902 ms, budget 13.804 ms
-        ("name read+write", "local n = o.name\n    o.name = n", 9.064),             // measured 9.064 ms, budget 18.128 ms
-        ("visible read+write", "local v = o.visible\n    o.visible = v", 4.751),    // measured 4.751 ms, budget 9.502 ms
-        ("x read+write", "o.x = o.x + 0.001", 4.922),                               // measured 4.922 ms, budget 9.844 ms
-        ("color read+write", "local c = o.color\n    o.color = c", 10.105),         // measured 10.105 ms, budget 20.210 ms
-        ("metallic read+write", "local m = o.metallic\n    o.metallic = m", 4.954), // measured 4.954 ms, budget 9.908 ms
-        ("blend read+write", "local b = o.blend\n    o.blend = b", 9.699),          // measured 9.699 ms, budget 19.398 ms
-        ("double_sided read+write", "local d = o.double_sided\n    o.double_sided = d", 4.921), // measured 4.921 ms, budget 9.842 ms
+        ("position read+write", "local p = o.position\n    o.position = p", 4.872),
+        ("position read+write (new vec)", "local p = o.position\n    o.position = vec3(p.x + 0.001, p.y, p.z)", 7.216),
+        ("rotation read+write", "local r = o.rotation\n    o.rotation = r", 5.852),
+        ("scale read+write", "local s = o.scale\n    o.scale = s", 6.902),
+        ("name read+write", "local n = o.name\n    o.name = n", 9.064),
+        ("visible read+write", "local v = o.visible\n    o.visible = v", 4.751),
+        ("x read+write", "o.x = o.x + 0.001", 4.922),
+        ("color read+write", "local c = o.color\n    o.color = c", 10.105),
+        ("metallic read+write", "local m = o.metallic\n    o.metallic = m", 4.954),
+        ("blend read+write", "local b = o.blend\n    o.blend = b", 9.699),
+        ("double_sided read+write", "local d = o.double_sided\n    o.double_sided = d", 4.921),
     ];
     let bodies: Vec<&str> = cases.iter().map(|(_, body, _)| *body).collect();
     for ((label, _, measured), t) in cases.iter().zip(bench_cases("", &bodies)) {
@@ -122,13 +120,13 @@ fn object_field_access_per_frame() {
 #[ignore = "benchmark: run in release mode with --ignored --nocapture"]
 fn body_field_access_per_frame() {
     // (label, Luau body, measured ms/frame). Measured on an AMD Ryzen 5 5500 (12 threads, Windows 11,
-    // Rust 1.99.1) in release on 2026-12-08, quiet box, best of RUNS runs of FRAMES frames; budget is HEADROOM
-    // (2x). Four sessions on this box ranged from these numbers up to 1.6x them (sensor 9.078 to 14.827).
+    // Rust 1.99.1) in release on 2026-12-08, quiet box, best of RUNS runs of FRAMES frames.
+    // Across four sessions, sensor ranged from 9.078 to 14.827 ms.
     let cases = [
-        ("control: x on static bodies", "o.x = o.x + 0.001", 12.094), // measured 12.094 ms, budget 24.188 ms
-        ("body velocity read+write", "local v = o.velocity\n    o.velocity = v", 12.110), // measured 12.110 ms, budget 24.220 ms
-        ("body mass read+write", "local m = o.mass\n    o.mass = m", 9.908), // measured 9.908 ms, budget 19.816 ms
-        ("body sensor read+write", "local s = o.sensor\n    o.sensor = s", 9.078), // measured 9.078 ms, budget 18.156 ms
+        ("control: x on static bodies", "o.x = o.x + 0.001", 12.094),
+        ("body velocity read+write", "local v = o.velocity\n    o.velocity = v", 12.110),
+        ("body mass read+write", "local m = o.mass\n    o.mass = m", 9.908),
+        ("body sensor read+write", "local s = o.sensor\n    o.sensor = s", 9.078),
     ];
     let bodies: Vec<&str> = cases.iter().map(|(_, body, _)| *body).collect();
     for ((label, _, measured), t) in cases.iter().zip(bench_cases(", body = \"static\"", &bodies)) {
@@ -141,8 +139,7 @@ fn body_field_access_per_frame() {
 #[ignore = "benchmark: run in release mode with --ignored --nocapture"]
 fn light_field_access_per_frame() {
     // Measured 13.683 ms on an AMD Ryzen 5 5500 (12 threads, Windows 11, Rust 1.99.1) in release on
-    // 2026-12-08, quiet box, best of RUNS runs of FRAMES frames; budget 27.366 ms = 2x. Four sessions on this
-    // box ranged from 13.683 to 21.069 ms.
+    // 2026-12-08, quiet box, best of RUNS runs of FRAMES frames. Four sessions ranged from 13.683 to 21.069 ms.
     let t = bench_with(", light = \"point\"", "local l = o.light\n    l.intensity = l.intensity");
     check_budget("light intensity read+write", t, 13.683);
 }

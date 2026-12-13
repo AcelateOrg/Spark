@@ -143,12 +143,19 @@ spark editor              # открыть Spark Editor
 Для движка и команды `spark` нужен [Rust](https://rustup.rs) 1.89+ (для Spark Editor — 1.95+, см. ниже).
 В Windows установи рабочую нагрузку «Разработка классических приложений на C++» из Visual Studio Build Tools
 с заголовками и библиотеками MSVC x64 и Windows SDK. Если Cargo не находит инструменты, запусти x64 Developer PowerShell.
-На Linux ещё dev-пакеты для звука, геймпадов и клавиатуры, плюс инструменты headless-проверки:
+В Linux установи пакеты для сборки и инструменты для проверок без графического сеанса:
 
 ```sh
-sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers xvfb xauth   # Debian / Ubuntu
-sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel mesa-vulkan-drivers xorg-x11-server-Xvfb   # Fedora
+# Debian / Ubuntu
+sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev libwayland-dev \
+    pkg-config mesa-vulkan-drivers xvfb xauth
+# Fedora
+sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel wayland-devel \
+    pkgconf-pkg-config mesa-vulkan-drivers xorg-x11-server-Xvfb
 ```
+
+Если собирать тесты `spark-script` отдельно, библиотека клиента Wayland нужна даже в X11. Проверь
+параметры сборки командой `pkg-config --cflags --libs wayland-client`. Запускать сеанс Wayland для этого не нужно.
 
 ```
 git clone https://github.com/dimskoff/Spark.git

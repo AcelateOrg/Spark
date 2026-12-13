@@ -144,12 +144,19 @@ XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external bl
 The engine and the `spark` command line need [Rust](https://rustup.rs) 1.89+ (Spark Editor needs 1.95+, see below).
 On Windows, install the Visual Studio Build Tools Desktop development with C++ workload with the x64 MSVC
 headers and libraries and a Windows SDK. Use an x64 Developer PowerShell if Cargo cannot locate the tools.
-On Linux also the development packages for audio, gamepads and keyboard, plus the headless verification tools:
+On Linux, install the desktop development packages and the tools for headless checks:
 
 ```sh
-sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers xvfb xauth   # Debian / Ubuntu
-sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel mesa-vulkan-drivers xorg-x11-server-Xvfb   # Fedora
+# Debian / Ubuntu
+sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev libwayland-dev \
+    pkg-config mesa-vulkan-drivers xvfb xauth
+# Fedora
+sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel wayland-devel \
+    pkgconf-pkg-config mesa-vulkan-drivers xorg-x11-server-Xvfb
 ```
+
+The standalone `spark-script` tests link the Wayland client library even under X11. Check its build flags
+with `pkg-config --cflags --libs wayland-client`. You do not need to start a Wayland session for this check.
 
 ```
 git clone https://github.com/dimskoff/Spark.git
