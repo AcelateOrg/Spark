@@ -415,11 +415,16 @@ pub(crate) fn check_export(dir: &Path, frames: u32) -> (Report, CheckedScripts) 
     (report, scripts)
 }
 
+// A bare entry point has an empty parent. Neither canonicalize nor the analyzer's
+// working directory can use it: `check main.luau` must mean `check ./main.luau`.
+fn entry_parent(main: &Path) -> &Path {
+    main.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
 fn check_recording(path: &Path, frames: u32, seed: u64, mut scripts: Option<&mut CheckedScripts>) -> Report {
     let mut report = Report { requested_frames: frames, seed, ..Report::default() };
     let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
-    let Some(dir) = main.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|d| d.canonicalize().ok())
-    else {
+    let Ok(dir) = entry_parent(&main).canonicalize() else {
         report.errors.push(problem(&main.display().to_string(), None, "game folder not found"));
         return report;
     };
@@ -737,8 +742,8 @@ fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Resul
 /// field types that only fail at runtime otherwise). Asked for explicitly, so a check that could not run is an error.
 pub(crate) fn check_types(path: &Path, report: &mut Report) {
     report.types = Some(Types { requested: true, version: analyzer_version(), ..Types::default() });
-    let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
-    match crate::api_cmd::game_declarations(&dir) {
+    let dir = if path.is_dir() { path } else { entry_parent(path) };
+    match crate::api_cmd::game_declarations(dir) {
         Ok(None) => {}
         Ok(Some(note)) => report.notes.push(format!("--types uses the game's local definitions. {note}")),
         Err(e) => {
@@ -747,11 +752,11 @@ pub(crate) fn check_types(path: &Path, report: &mut Report) {
         }
     }
     let mut files = Vec::new();
-    luau_files(&dir, &dir, &mut files);
+    luau_files(dir, dir, &mut files);
     let files: Vec<String> = files.iter().map(|f| f.to_string_lossy().replace('\\', "/")).collect();
     // `standard` is Spark's platform: no Roblox DataModel globals and no missing-definitions warning.
     let output = std::process::Command::new("luau-lsp")
-        .current_dir(&dir)
+        .current_dir(dir)
         .args(["analyze", "--platform=standard", "--definitions=@spark=docs/spark.d.luau", "--formatter=gnu"])
         .args(&files)
         .output();
@@ -792,6 +797,19 @@ fn analyzer_version() -> Option<String> {
     Some(line.strip_prefix("luau-lsp ").unwrap_or(line).to_string())
 }
 
+/// A folder or file stem may contain `.luau`. Only the suffix followed by an analyzer
+/// location ends the path; a later mention of another file belongs to the message.
+fn lsp_location(line: &str) -> Option<(&str, u32, &str)> {
+    line.match_indices(".luau").find_map(|(at, ext)| {
+        let (file, tail) = line.split_at(at + ext.len());
+        let tail = tail.strip_prefix([':', '('])?;
+        let end = tail.find(|c| !matches!(c, '0'..='9' | '.' | ',' | ':' | ')' | '-'))?;
+        let (range, diagnostic) = tail.split_at(end);
+        let number = range.strip_suffix(':')?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        Some((file, number, diagnostic.trim_start()))
+    })
+}
+
 /// Errors from `luau-lsp analyze` output: `file.luau:12.5-12.9: TypeError: message` (gnu), `file.luau:12:5: error: message`
 /// or `file.luau(12,5): TypeError: message`.
 /// Warnings and hints are ignored.
@@ -799,32 +817,19 @@ pub fn parse_lsp_output(text: &str) -> Vec<Problem> {
     let mut out = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(raw) = lines.next() {
-        let line = raw.trim();
-        let Some(at) = line.find(".luau") else { continue };
-        let lower = line.to_lowercase();
-        if !(lower.contains("error:") || lower.contains("typeerror") || lower.contains("syntaxerror")) {
+        let Some((file, number, diagnostic)) = lsp_location(raw.trim()) else { continue };
+        let Some((kind, message)) = diagnostic.split_once(':') else { continue };
+        if !kind.trim().to_ascii_lowercase().ends_with("error") {
             continue;
         }
-        let file_end = at + 5;
-        let rest = &line[file_end..];
-        let Some(open) = rest.chars().next().filter(|c| matches!(c, ':' | '(')) else { continue };
-        let digits: String = rest[open.len_utf8()..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        let Ok(number) = digits.parse::<u32>() else { continue };
-        let file = line[..file_end].replace('\\', "/");
-        // The message is whatever follows the last "error:" / "TypeError:" marker.
-        let message = ["TypeError:", "SyntaxError:", "error:"]
-            .iter()
-            .filter_map(|m| line.find(m).map(|i| line[i + m.len()..].trim()))
-            .next()
-            .unwrap_or(line);
-        let mut message = message.to_string();
+        let file = file.replace('\\', "/");
+        let mut message = message.trim().to_string();
         // A table mismatch often starts with just "Expected this to be". Its types and the missing
         // field names are on continuation lines; a following diagnostic (including warnings) is not.
         while let Some(detail) = lines.next_if(|next| {
             let s = next.trim();
             !s.is_empty()
-                && !s.contains(".luau:")
-                && !s.contains(".luau(")
+                && lsp_location(s).is_none()
                 && (next.starts_with([' ', '\t'])
                     || matches!(s, "but got" | "caused by:")
                     || s.starts_with("Expected this to be")

@@ -1342,6 +1342,10 @@ impl<G: Game> Runner<G> {
         self.sync_window_input(minimized);
         // Keep consuming hotplug events even in the background.
         self.gamepads.poll(&mut self.world.input);
+        // A first speaker can appear while minimized, when music advances without redraws.
+        if self.pending_audio.as_ref().is_some_and(|pending| pending.try_install(self.world.audio_mut())) {
+            self.pending_audio = None;
+        }
         run
     }
 
@@ -1471,9 +1475,6 @@ impl<G: Game> Runner<G> {
         let real = (now - self.last).as_secs_f32();
         self.last = now;
         let run = self.begin_window_frame(self.window_minimized());
-        if self.pending_audio.as_ref().is_some_and(|pending| pending.try_install(self.world.audio_mut())) {
-            self.pending_audio = None;
-        }
         self.world.debug.record_frame(real);
 
         if let Some(r) = &self.renderer {

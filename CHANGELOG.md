@@ -12,6 +12,15 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+- Rewinding retires paths tied to discarded object generations. Evicting a rewind entry releases
+  its cloth mesh references unless another live snapshot, scene object, script or export needs them.
+- Humanoid retargeting accounts for mirrored parent transforms. Reflection probes share capture time
+  across eligible slots; still captures refresh live probes without waiting for obsolete results.
+- `spark check main.luau --types` accepts a bare entry file and preserves analyzer locations inside
+  folders with `.luau` in their name.
+- A delayed audio output can connect while the game window is minimized. Full Linux and macOS
+  snapshots require native Vulkan and Metal adapters respectively. The hosted macOS CLI smoke
+  records graphics availability separately; it is not release acceptance.
 - `Cutscene.camera`, `Cutscene.animation`, `Cutscene.audio` and `Cutscene.event` coordinate cues on one
   timeline. `Sound:pause()` and `Sound:resume()` affect a single voice. Try `examples/cutscene`.
 - `graphics.debug_view` and `spark screenshot --debug-view` accept `wireframe` for triangle edges and

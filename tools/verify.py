@@ -512,12 +512,20 @@ def check_preview_update(spark, work, env, archive):
     return "unsigned and corrupt local inputs refused; installed binaries unchanged"
 
 
-def probe_gpu(spark, work, env, gate, backend=None):
+def unix_snapshot_backend(quick):
+    # A plain --snapshot child can run without the parent's flag. The export marker also
+    # covers public/private snapshots; --quick keeps the developer's chosen backend.
+    if quick or not (ROOT / SNAPSHOT).is_file():
+        return None
+    return {"Linux": "vulkan", "Darwin": "metal"}.get(platform.system())
+
+
+def probe_gpu(spark, work, env, gate, backend=None, *, require_native=False):
     proc = subprocess.run([spark, "doctor", "--json"], cwd=work, env=env, timeout=60, capture_output=True, check=False)
     report = json.loads(proc.stdout.decode("utf-8", errors="replace"))
     gpu = next((item for item in report["checks"] if item["name"] == "gpu"), {})
     detail = gpu.get("detail", "doctor did not report an adapter")
-    if backend is None or backend == "vulkan":
+    if backend in (None, "vulkan", "metal"):
         gate.report["gpu"] = detail
     if backend:
         gate.report.setdefault("graphics_adapters", {})[backend] = gpu
@@ -528,6 +536,9 @@ def probe_gpu(spark, work, env, gate, backend=None):
     # and the frame budgets do not describe it. Only an adapter that reports "ok" may pass the gate.
     if gpu.get("status") != "ok":
         raise ValueError(detail)
+    if require_native and gpu.get("device_type") not in ("IntegratedGpu", "DiscreteGpu"):
+        raise ValueError(f"{backend}: native snapshot requires an integrated or discrete GPU, "
+                         f"got {gpu.get('device_type')!r}: {detail}")
     if proc.returncode:
         raise ValueError(f"doctor failed: {report['checks']}")
     return detail
@@ -1369,9 +1380,10 @@ def verify_candidate(args, gate, fixtures):
     sha = gate.report["sha"]
     public = gate.report["mode"] in PUBLIC_MODES
     graphics = getattr(args, "windows_graphics", False)
-    if graphics:
-        gate.report["golden_backends"] = ["vulkan", "dx12"]
-        env["WGPU_BACKEND"] = "vulkan"
+    primary = "vulkan" if graphics else unix_snapshot_backend(args.quick)
+    if primary:
+        gate.report["golden_backends"] = [primary, "dx12"] if graphics else [primary]
+        env["WGPU_BACKEND"] = primary
     ready = True
     # The dist safety test can only prove the symlink exclusions where the host allows creating links.
     symlinks = can_create_symlinks()
@@ -1442,14 +1454,15 @@ def verify_candidate(args, gate, fixtures):
         )
         gate.check("preview self-update refusal", lambda: check_preview_update(spark, work, isolated, archive), needs=installed)
         secondary = None
+        if primary:
+            isolated["WGPU_BACKEND"] = primary
+        gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate, primary,
+                                                         require_native=primary is not None and not graphics),
+                         needs=installed)
         if graphics:
-            isolated["WGPU_BACKEND"] = "vulkan"
             dx12 = {**isolated, "WGPU_BACKEND": "dx12"}
-            gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate, "vulkan"), needs=installed)
             dx12_ready = gate.check("DX12 GPU adapter", lambda: probe_gpu(spark, work, dx12, gate, "dx12"), needs=installed)
             secondary = (dx12, dx12_ready)
-        else:
-            gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate), needs=installed)
         gate.check("locked package checkout and recovery",
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/packages.py", spark,
                                shutil.which("git") or "git", work, cwd=work, env=isolated, timeout=150, capture=True),

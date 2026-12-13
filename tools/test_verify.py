@@ -370,6 +370,33 @@ class VerifyTests(unittest.TestCase):
             self.assertEqual(calls[0][:2], ["spark", "test"])
             self.assertIn("--ci", calls[0], "the gate must not let spark test write a snapshot")
 
+    def test_unix_snapshot_requires_the_native_api_and_hardware(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)),
+              patch.object(verify.platform, "system") as system, patch.object(subprocess, "run") as run):
+            work = Path(tmp)
+            system.return_value = "Linux"
+            self.assertIsNone(verify.unix_snapshot_backend(False), "keep working-tree diagnostics selectable")
+            (work / verify.SNAPSHOT).touch()
+            system.return_value = "Windows"
+            self.assertIsNone(verify.unix_snapshot_backend(False), "Windows has its own matrix")
+            for host, backend in (("Linux", "vulkan"), ("Darwin", "metal")):
+                system.return_value = host
+                self.assertIsNone(verify.unix_snapshot_backend(True), "public quick also exports HEAD")
+                self.assertEqual(verify.unix_snapshot_backend(False), backend)
+                gate = SimpleNamespace(report={})
+                env = {"WGPU_BACKEND": backend}
+                gpu = {"name": "gpu", "status": "ok", "backend": backend.title(), "detail": "test adapter"}
+                for device in ("IntegratedGpu", "DiscreteGpu", "VirtualGpu", "Other", "Cpu", None):
+                    adapter = {**gpu, "device_type": device}
+                    run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({"checks": [adapter]}).encode())
+                    if device in ("IntegratedGpu", "DiscreteGpu"):
+                        verify.probe_gpu("spark", work, env, gate, backend, require_native=True)
+                        self.assertEqual(gate.report["gpu"], gpu["detail"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "native snapshot requires"):
+                            verify.probe_gpu("spark", work, env, gate, backend, require_native=True)
+                    self.assertEqual(gate.report["graphics_adapters"][backend], adapter)
+
     def test_backend_matrix_refuses_fallback_and_mismatched_comparison(self):
         gpu = {"name": "gpu", "status": "ok", "backend": "Vulkan", "detail": "test adapter"}
         gate = SimpleNamespace(report={})

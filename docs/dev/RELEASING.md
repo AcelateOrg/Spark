@@ -27,6 +27,35 @@ private scenarios run only with explicit external inputs. Neither a
 [public preview](#public-preview) nor a [private run](#private-fixture-run-not-a-self-contained-release)
 qualifies an archive for publication.
 
+### Windows Preview 18fceb8
+
+**Проверен архив из `18fceb87592aa128cfb5f86b27e36af4e34b1219`** от 13 декабря 2026 г.
+Это обновлённый Windows x64 Preview с игровым примером `cutscene`, режимами `wireframe` и `overdraw`,
+исправленным направлением прижимной силы, диагностикой деклараций Luau и обновлённым ночным небом.
+Команда в чистой рабочей копии этой ревизии: `python -B tools/playcheck.py --package --jobs 2`.
+
+| Файл | SHA-256 |
+| --- | --- |
+| `spark-windows-x64.zip` | `55397190bd39ead27ee2d9a2c5f0214395a69a5c91d91235f431433f4954517e` |
+| `spark-windows-x64-18fceb87592a-install-check.zip` | `39746fe58f65ecb5dbbe951a3bf1066ee1e58beae7fbb94d11a9f1ba0303853b` |
+
+`desktop-playcheck`: 46/46. Проверены установка и повторная установка в изолированный профиль,
+версии обоих исполняемых файлов, 15/15 игровых сценариев, управление небом, свет и пять эталонов
+на каждом из Vulkan и DX12, два независимых сохранения после перезапуска, неверный путь и потоковая
+загрузка мира в автономной игре. Контрольная сумма исходного снимка не изменилась.
+
+`gi-probes`, NVIDIA GeForce GTX 1660 SUPER, 480×270, 10 кадров прогрева и 90 измерений:
+
+| API | p50 / p95 / p99, мс | Дольше 16,67 мс |
+| --- | --- | --- |
+| Vulkan | 1,033 / 1,576 / 1,778 | 0/90 |
+| DX12 | 1,576 / 2,044 / 2,386 | 0/90 |
+
+Это одна сцена на одном ПК. Нет подтверждения полной проверки `verify.py --snapshot`, установки
+на втором чистом ПК, физического ввода и звука, других GPU или подписи. Версии для Linux и macOS
+этим прогоном не проверялись. Последующие исправления перемотки, зеркальных скелетов, отражений
+и диагностики путей Luau, а также подключение звука при свёрнутом окне доступны в исходниках и не входят в этот ZIP.
+
 ### Windows Preview 6977f43
 
 **Аудит сборки Windows x64, 13 декабря 2026 г.** Архив собран из снимка
@@ -174,6 +203,15 @@ A fallback API, software adapter or missing comparison fails the run. The report
 the comparison errors and baseline digest for each image. The primary example rows are Vulkan; the
 `dx12/` rows are Direct3D 12. Extra private goldens stay separate from the public 29 on both APIs.
 Other installed-player checks remain on Vulkan. Two APIs on one GPU are not two hardware targets.
+
+### Linux and macOS graphics
+
+Full snapshots, including public previews, select Vulkan on Linux x64 and Metal on macOS ARM64 for
+the renderer tests and the installed CLI. The report lists the requested API in `golden_backends` and
+the actual `spark doctor --json` result in `graphics_adapters`. A different API, a missing adapter or a
+device not reported as integrated or discrete blocks this check. Software or virtual rendering can still
+be inspected with `spark screenshot`; it is not native GPU acceptance. The quick source check does not
+force a backend. Passing a headless image comparison does not verify a window, audio or input.
 
 ### Private fixture run (not a self-contained release)
 

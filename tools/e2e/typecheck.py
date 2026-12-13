@@ -13,12 +13,12 @@ def require(condition, message):
 
 
 def check(spark, work, analyzer):
-    analyzer = Path(analyzer)
+    analyzer = Path(analyzer).resolve()
     env = os.environ.copy()
     env["PATH"] = str(analyzer.parent) + os.pathsep + env.get("PATH", "")
 
-    def run(*argv, code=0, env=env):
-        proc = subprocess.run(argv, cwd=work, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+    def run(*argv, code=0, env=env, cwd=work):
+        proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         require(proc.returncode == code,
                 f"{subprocess.list2cmdline(argv)}: wanted {code}, got {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
         return proc
@@ -45,6 +45,11 @@ end
 function update(dt) end
 """
     (game / "main.luau").write_text(broken, encoding="utf-8")
+    # A module under a directory containing .luau must not lose its diagnostic
+    # just because the analyzer also reported a problem in main.luau.
+    module = game / "src" / "widgets.luau" / "buttons.luau"
+    module.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text('--!strict\nlocal size: number = "wrong"\nreturn size\n', encoding="utf-8")
 
     plain = json.loads(run(spark, "check", game, "--frames", "0", "--json", code=0).stdout)
     require(plain["ok"] is True, f"the static check already failed: {plain}")
@@ -62,8 +67,11 @@ function update(dt) end
                          ("obj.mass", "number?"), ("obj.layer", "string?"), ("obj.gravity_scale", "number?"),
                          ("lamp.angle", "number?"), ("lamp.softness", "number?")]:
         line = next(i for i, text in enumerate(broken.splitlines(), 1) if expr in text)
-        require(any(e["code"] == "SPK-1101" and e["line"] == line and detail in e["message"] for e in bad["errors"]),
+        require(any(e["code"] == "SPK-1101" and e["file"] == "main.luau" and e["line"] == line and detail in e["message"]
+                    for e in bad["errors"]),
                 f"expected {detail} diagnostic for {expr}: {bad}")
+    require(any(e["code"] == "SPK-1101" and e["file"] == module.relative_to(game).as_posix() and e["line"] == 2
+                for e in bad["errors"]), f"the nested module lost its own diagnostic: {bad}")
 
     clean = """--!strict
 local key: Key = "space"
@@ -95,7 +103,8 @@ end
 function update(dt) end
 """
     (game / "main.luau").write_text(clean, encoding="utf-8")
-    good = json.loads(run(spark, "check", game, "--types", "--frames", "1", "--json", code=0).stdout)
+    module.write_text("--!strict\nreturn 42\n", encoding="utf-8")
+    good = json.loads(run(spark, "check", "main.luau", "--types", "--frames", "1", "--json", cwd=game).stdout)
     require(good["ok"] is True and good["types"]["ran"] is True and good["frames"] == 1,
             f"the typed game did not run: {good}")
 

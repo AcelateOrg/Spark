@@ -125,6 +125,8 @@ The desktop gate builds and verifies one archive per platform ([tools/release-ma
 To check an unmodified export of your commit, run `python tools/verify.py --public --quick`. Replace `--quick`
 with `--snapshot` for the installed [public desktop preview](docs/dev/RELEASING.md#public-preview).
 The Windows manual workflow adds `--windows-graphics`: Vulkan and DX12 compare against the same approved images.
+Full Linux and macOS snapshots require hardware Vulkan and Metal respectively; a software or virtual adapter
+can help debug rendering but does not establish native desktop support.
 The pull-request workflow covers compilation, linting and CPU tests on hosted Windows, Linux and macOS runners.
 Neither workflow substitutes for release acceptance. Windows is the desktop preview target;
 Linux and macOS stay "not verified" until their own desktop and device checks pass. The open platform item is
