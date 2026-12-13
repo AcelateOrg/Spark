@@ -9,6 +9,7 @@ use egui_dock::{DockState, Node, NodePath};
 #[derive(Default)]
 pub(super) struct Geometry {
     size: Vec2,
+    compact: bool,
     preferences: WorkspaceLayout,
 }
 
@@ -16,23 +17,39 @@ pub(super) fn is_panel(tab: &Tab) -> bool {
     matches!(tab, Tab::Explorer | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene)
 }
 
+const ROOT: NodePath = NodePath::MAIN_ROOT;
+const WORK: NodePath = ROOT.left_node();
+const CENTER: NodePath = WORK.right_node();
+const NARROW: f32 = 1024.;
+
 fn drawer(dock: &DockState<Tab>) -> Option<NodePath> {
-    let path = NodePath::MAIN_ROOT.right_node();
-    let leaf = dock.leaf(path).ok()?;
-    (matches!(dock.node(NodePath::MAIN_ROOT), Ok(Node::Vertical(_))) && !leaf.tabs.is_empty() && leaf.tabs.iter().all(is_panel))
-        .then_some(path)
+    // Older named layouts have a bottom split across the whole window.
+    // In all topologies only fold a dedicated leaf of tools, never a document.
+    [ROOT, WORK, CENTER].into_iter().find_map(|split| {
+        if !matches!(dock.node(split), Ok(Node::Vertical(_))) {
+            return None;
+        }
+        let path = split.right_node();
+        let leaf = dock.leaf(path).ok()?;
+        let drawer_only = leaf.tabs.iter().all(|tab| is_panel(tab) || (split == WORK && *tab == Tab::Hierarchy));
+        (drawer_only && leaf.tabs.iter().any(is_panel)).then_some(path)
+    })
 }
 
-fn dimensions(size: Vec2, layout: WorkspaceLayout) -> (f32, f32, f32) {
-    // At 150% on a 1366x768 screen, after the menu and status bar, about 440 logical points remain.
-    // Keep at least one usable row in the drawer and enough room for both side panels.
-    let available = size.max(Vec2::splat(1.0));
-    let height = if layout.drawer_height == 0 { (available.y * 0.21).clamp(116.0, 224.0) } else { layout.drawer_height as f32 };
-    let width = if layout.sidebar_width == 0 { (available.x * 0.22).clamp(282.0, 364.0) } else { layout.sidebar_width as f32 };
-    let hierarchy = if layout.hierarchy_share == 0 { 0.34 } else { layout.hierarchy_share as f32 / 1000.0 };
-    let bottom = height.clamp(96.0, (available.y - 198.0).max(96.0));
-    let side = width.clamp(158.0, (available.x - 240.0).max(158.0));
-    ((1.0 - bottom / available.y).clamp(0.35, 0.96), (1.0 - side / available.x).clamp(0.38, 0.96), hierarchy.clamp(0.15, 0.85))
+fn dimensions(size: Vec2, layout: WorkspaceLayout, compact: bool) -> [f32; 3] {
+    let area = size.max(Vec2::splat(1.));
+    let height = if layout.drawer_height == 0 { (area.y * 0.24).clamp(128., 264.) } else { layout.drawer_height as f32 };
+    let width = if layout.sidebar_width == 0 { (area.x * 0.24).clamp(284., 412.) } else { layout.sidebar_width as f32 };
+    let hierarchy = if layout.hierarchy_width == 0 { (area.x * 0.18).clamp(192., 316.) } else { layout.hierarchy_width as f32 };
+    let bottom = height.clamp(96., (area.y - 198.).max(96.));
+    // Keep an editable viewport even when a wider previous screen allowed
+    // large sidebars. Temporary constraints must not overwrite those choices.
+    let min_work = if compact { 260. } else { 580. };
+    let side = width.clamp(158., (area.x - min_work).max(158.));
+    let left = (1. - side / area.x).clamp(0.38, 0.96);
+    let work = (left * area.x).max(1.);
+    let tree = if compact { 0. } else { hierarchy.clamp(158., (work - 380.).max(158.)) / work };
+    [(1. - bottom / area.y).clamp(0.35, 0.96), left, tree]
 }
 
 impl Workspace {
@@ -59,15 +76,18 @@ impl Workspace {
 
     pub(super) fn fold_drawer(&mut self, folded: bool) {
         let Some(bottom) = drawer(&self.dock) else { return };
-        let root = NodePath::MAIN_ROOT;
-        // Only the direct child of the main split is handled here. Never fold documents or floating windows.
         let node = &mut self.dock[bottom];
         if folded {
             node.set_tab_bar_hidden(false);
         }
         node.set_collapsed(folded);
-        let count = self.dock[root.left_node()].collapsed_leaf_count() + self.dock[bottom].collapsed_leaf_count();
-        self.dock[root].set_collapsed_leaf_count(count);
+        // egui_dock stores aggregate counts at each level, not just at root.
+        let mut current = bottom;
+        while let Some(parent) = current.node.parent() {
+            current.node = parent;
+            let count = self.dock[current.left_node()].collapsed_leaf_count() + self.dock[current.right_node()].collapsed_leaf_count();
+            self.dock[current].set_collapsed_leaf_count(count);
+        }
     }
 
     pub(super) fn reveal_drawer_tab(&mut self, tab: &Tab) {
@@ -79,42 +99,81 @@ impl Workspace {
         }
     }
 
+    /// Only reflow a known stock layout. Moving one tab preserves document
+    /// order, focus, collapsed state, pending edits and the selected tool.
+    fn arrange_hierarchy(&mut self, compact: bool) {
+        let focused =
+            self.dock.focused_leaf().and_then(|path| self.dock.leaf(path).ok()).and_then(|leaf| leaf.tabs.get(leaf.active.0)).cloned();
+        let folded = self.drawer_state().is_some_and(|(_, collapsed)| collapsed);
+        let at = self.dock.find_tab(&Tab::Hierarchy).expect("checked stock layout");
+        let hierarchy = self.dock.remove_tab(at).expect("checked hierarchy");
+        if compact {
+            let tools = self.dock.leaf_mut(WORK.right_node()).expect("stock drawer");
+            tools.tabs.push(hierarchy);
+            tools.tab_bar_hidden = false;
+            if focused == Some(Tab::Hierarchy) && !folded {
+                tools.active.0 = tools.tabs.len() - 1;
+            }
+        } else {
+            self.dock.main_surface_mut().split_left(WORK.node, 0.22, vec![hierarchy]);
+        }
+        self.geometry.compact = compact;
+        self.fold_drawer(folded);
+        if let Some(at) = focused.and_then(|tab| self.dock.find_tab(&tab)) {
+            self.dock.set_focused_node_and_surface(at.node_path());
+        }
+    }
+
     /// The pre-draw snapshot lets us persist only user changes, not temporary constraints imposed by a smaller window.
     pub(super) fn fit_dock(&mut self, size: Vec2) -> Option<[f32; 3]> {
+        // A named profile owns its topology and resize policy, even if its
+        // split paths happen to coincide with the stock arrangement.
+        if self.layout_fit.is_some() {
+            return None;
+        }
         let before = self.standard_splits()?;
         if self.geometry.size == size {
             return Some(before);
         }
-        let (top, left, hierarchy) = dimensions(size, self.geometry.preferences);
-        let root = NodePath::MAIN_ROOT;
-        if let Node::Vertical(s) = &mut self.dock[root] {
-            s.fraction = top;
+        let compact = size.x < NARROW;
+        if compact != self.geometry.compact {
+            self.arrange_hierarchy(compact);
         }
-        if let Node::Horizontal(s) = &mut self.dock[root.left_node()] {
-            s.fraction = left;
+        let after = dimensions(size, self.geometry.preferences, compact);
+        let center = if compact { WORK } else { CENTER };
+        if let Node::Vertical(s) = &mut self.dock[center] {
+            s.fraction = after[0];
         }
-        if let Node::Vertical(s) = &mut self.dock[root.left_node().right_node()] {
-            s.fraction = hierarchy;
+        if let Node::Horizontal(s) = &mut self.dock[ROOT] {
+            s.fraction = after[1];
+        }
+        if let Node::Horizontal(s) = &mut self.dock[WORK] {
+            s.fraction = after[2];
         }
         self.geometry.size = size;
-        Some([top, left, hierarchy])
+        Some(after)
     }
 
     fn standard_splits(&self) -> Option<[f32; 3]> {
-        drawer(&self.dock)?;
-        let root = NodePath::MAIN_ROOT;
-        let upper = root.left_node();
-        let sidebar = upper.right_node();
-        if self.dock.find_tab(&Tab::SceneView)?.node_path() != upper.left_node()
-            || self.dock.find_tab(&Tab::Hierarchy)?.node_path() != sidebar.left_node()
-            || self.dock.find_tab(&Tab::Inspector)?.node_path() != sidebar.right_node()
+        let compact = self.geometry.compact;
+        let center = if compact { WORK } else { CENTER };
+        let hierarchy = if compact { center.right_node() } else { WORK.left_node() };
+        if drawer(&self.dock)? != center.right_node()
+            || self.dock.find_tab(&Tab::SceneView)?.node_path() != center.left_node()
+            || self.dock.find_tab(&Tab::Hierarchy)?.node_path() != hierarchy
+            || self.dock.find_tab(&Tab::Inspector)?.node_path() != ROOT.right_node()
+            || (!compact && self.dock.leaf(hierarchy).ok()?.tabs.len() != 1)
         {
             return None;
         }
-        let Node::Vertical(top) = self.dock.node(root).ok()? else { return None };
-        let Node::Horizontal(left) = self.dock.node(upper).ok()? else { return None };
-        let Node::Vertical(hierarchy) = self.dock.node(sidebar).ok()? else { return None };
-        Some([top.fraction, left.fraction, hierarchy.fraction])
+        let Node::Horizontal(side) = self.dock.node(ROOT).ok()? else { return None };
+        let Node::Vertical(top) = self.dock.node(center).ok()? else { return None };
+        let tree = match self.dock.node(WORK).ok()? {
+            Node::Horizontal(split) => split.fraction,
+            Node::Vertical(_) if compact => 0.,
+            _ => return None,
+        };
+        Some([top.fraction, side.fraction, tree])
     }
 
     pub(super) fn resized_splits(&mut self, before: Option<[f32; 3]>) {
@@ -127,8 +186,8 @@ impl Workspace {
         if before[1] != after[1] {
             prefs.sidebar_width = ((1.0 - after[1]) * size.x).round() as u16;
         }
-        if before[2] != after[2] {
-            prefs.hierarchy_share = (after[2] * 1000.0).round() as u16;
+        if before[2] != after[2] && !self.geometry.compact {
+            prefs.hierarchy_width = (after[2] * after[1] * size.x).round() as u16;
         }
     }
 

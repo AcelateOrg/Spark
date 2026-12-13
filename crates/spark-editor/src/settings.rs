@@ -65,8 +65,10 @@ pub struct WorkspaceLayout {
     /// Logical points. Zero means responsive sizing, not a closed panel.
     pub drawer_height: u16,
     pub sidebar_width: u16,
-    /// Share of the right side used by Hierarchy, in thousandths.
+    /// Retained for old profiles with a vertically split right sidebar.
     pub hierarchy_share: u16,
+    /// Preferred width of the full-height hierarchy, in logical points.
+    pub hierarchy_width: u16,
     pub folded: bool,
     pub tree_view: bool,
     pub hide_folders: bool,

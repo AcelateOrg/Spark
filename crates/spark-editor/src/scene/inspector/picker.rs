@@ -52,22 +52,22 @@ impl Entry {
     fn matches(&self, query: &str) -> bool {
         let searchable =
             format!("{} {} {} {}", self.name.replace('_', " "), self.info.group, self.info.title, self.info.summary).to_lowercase();
-        query.split_whitespace().all(|word| searchable.contains(word) || self.name.contains(word))
+        query.split_whitespace().all(|word| searchable.contains(word) || self.name.contains(word) || super::physics::query(self.name, word))
     }
 
-    /// The button owns the complete text layout, including line breaks and keyboard focus.
-    /// No fixed row height or independent painting of the second line.
+    /// Keep a predictable target at every scale. The full description is
+    /// available on hover and in the fixed area for the current choice.
     fn show(&self, ui: &mut egui::Ui, selected: bool) -> egui::Response {
         let mut job = egui::text::LayoutJob::default();
         for part in [
             RichText::new(format!("{}  ", theme::component_icon(self.name))).size(16.0).color(theme::component_color(self.name)),
             RichText::new(self.info.title).strong().color(theme::TEXT),
-            RichText::new(format!("\n{}", self.info.summary)).size(12.0).color(theme::TEXT_DIM),
         ] {
             part.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
         }
-        let size = egui::vec2(ui.available_width(), 46.0);
-        ui.add(egui::Button::selectable(selected, job).right_text("").wrap().min_size(size))
+        let size = egui::vec2(ui.available_width(), 28.0);
+        ui.add(egui::Button::selectable(selected, job).right_text("").truncate().min_size(size))
+            .on_hover_text(format!("{}\n{}", self.info.title, self.info.summary))
     }
 }
 
@@ -232,7 +232,7 @@ impl Picker {
                 ui.place(rect, egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).halign(Align::Max).selectable(false));
             }
         };
-        let height = dialog::body_height(ui, 410.0);
+        let height = dialog::body_height(ui, 380.0);
         if results.is_empty() {
             position(ui, 0);
             ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
@@ -260,7 +260,9 @@ impl Picker {
                 }
             });
         }
-        egui::ScrollArea::vertical().id_salt("components").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+        let detail = if height >= 136.0 { 44.0 } else { 0. };
+        let list = (height - detail - ui.spacing().item_spacing.y).max(0.);
+        egui::ScrollArea::vertical().id_salt("components").max_height(list).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             let mut last_group = None;
             for (index, entry) in results.iter().enumerate() {
@@ -280,6 +282,10 @@ impl Picker {
                 }
             }
         });
+        if detail > 0. {
+            let text = results[self.selected].info.summary;
+            ui.add_sized([ui.available_width(), detail], egui::Label::new(RichText::new(text).size(12.).color(theme::TEXT_DIM)).wrap());
+        }
         position(ui, self.selected);
         (choice, Some(results[self.selected].name))
     }
@@ -323,5 +329,29 @@ impl Picker {
             },
         );
         add
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_locales_find_colliders_without_confusing_dimensions() {
+        for query in ["коллайдер", "Колайдер", "collider", "rigidbody", "collision", "триггер"] {
+            let picker = Picker::new(vec!["body2d", "body", "camera"], query);
+            assert_eq!(picker.query, query);
+            let needle = query.to_lowercase();
+            let results = picker.options.iter().filter(|e| e.matches(&needle)).map(|e| e.name).collect::<Vec<_>>();
+            assert_eq!(results, ["body", "body2d"], "{query}");
+        }
+        for (query, expected) in [("тело 3d", "body"), ("3д collider", "body"), ("2д коллайдер", "body2d"), ("trigger 2d", "body2d")]
+        {
+            for name in ["body", "body2d"] {
+                // A translation may mention none of these aliases.
+                let info = Description { rank: 0, group: "", title: "", summary: "" };
+                assert_eq!(Entry { name, info }.matches(query), name == expected, "{query}");
+            }
+        }
     }
 }

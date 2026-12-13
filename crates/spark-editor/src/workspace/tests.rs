@@ -1231,7 +1231,37 @@ fn default_layout_opens_authoring_and_keeps_runtime_tools_on_demand() {
     }
     assert!(tab_visible(&dock, &Tab::Explorer), "Asset Browser is the default active bottom tab");
     assert!(tab_visible(&dock, &Tab::Inspector), "Inspector is uncluttered and visible by default");
-    assert!(tab_visible(&dock, &Tab::Hierarchy), "Hierarchy is stacked above Inspector");
+    assert!(tab_visible(&dock, &Tab::Hierarchy), "Hierarchy has its own leaf");
+}
+
+#[test]
+fn responsive_layout_keeps_full_height_properties_and_preserves_a_folded_drawer() {
+    let (root, mut ws, _, _) = workspace("responsive-dock");
+    let script = root.join("main.luau");
+    ws.open_file(&script, None, &mut Toasts::default());
+    ws.show_tab(Tab::Problems);
+    let wide = egui::vec2(1920., 1000.);
+    let small = egui::vec2(1366., 660.) / 1.5;
+    let full = ws.fit_dock(wide).unwrap();
+    let inspector = egui_dock::NodePath::MAIN_ROOT.right_node();
+    let location = |ws: &Workspace, tab: &Tab| ws.dock.find_tab(tab).unwrap().node_path();
+    assert_eq!(location(&ws, &Tab::Inspector), inspector);
+    assert_ne!(location(&ws, &Tab::Hierarchy), location(&ws, &Tab::Explorer));
+    ws.fold_drawer(true);
+    let tight = ws.fit_dock(small).unwrap();
+    assert_eq!(location(&ws, &Tab::Inspector), inspector);
+    assert_eq!(location(&ws, &Tab::Hierarchy), location(&ws, &Tab::Explorer));
+    assert!(matches!(ws.drawer_state(), Some((Tab::Problems, true))));
+    assert!(small.x * (1. - tight[1]) >= 280.);
+    ws.show_tab(Tab::Hierarchy);
+    assert!(tab_visible(&ws.dock, &Tab::Hierarchy) && tab_visible(&ws.dock, &Tab::Inspector));
+    ws.show_tab(Tab::Explorer);
+    assert!(tab_visible(&ws.dock, &Tab::Explorer) && tab_visible(&ws.dock, &Tab::Inspector));
+    assert_eq!(ws.fit_dock(wide), Some(full));
+    assert_ne!(location(&ws, &Tab::Hierarchy), location(&ws, &Tab::Explorer));
+    assert!(tab_visible(&ws.dock, &Tab::Doc(script)));
+    assert_eq!(ws.dock.iter_all_tabs().filter(|(_, t)| **t == Tab::Hierarchy).count(), 1);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The in-editor game pays for frame timing only while the Profiler tab is the one showing.

@@ -359,9 +359,11 @@ pub struct Workspace {
 fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::SceneView, Tab::Viewport]);
     let tree = dock.main_surface_mut();
-    let [top, _bottom] = tree.split_below(NodeIndex::root(), 0.72, vec![Tab::Explorer, Tab::Console, Tab::Problems]);
-    let [_viewport, right] = tree.split_right(top, 0.70, vec![Tab::Hierarchy]);
-    let [_hierarchy, _inspector] = tree.split_below(right, 0.42, vec![Tab::Inspector]);
+    // The inspector keeps the full window height. Narrow layouts move
+    // Hierarchy beside Project without moving any document or tool tabs.
+    let [authoring, _inspector] = tree.split_right(NodeIndex::root(), 0.76, vec![Tab::Inspector]);
+    let [center, _hierarchy] = tree.split_left(authoring, 0.22, vec![Tab::Hierarchy]);
+    tree.split_below(center, 0.76, vec![Tab::Explorer, Tab::Console, Tab::Problems]);
     dock
 }
 

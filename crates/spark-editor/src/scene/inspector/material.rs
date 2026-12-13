@@ -1,12 +1,38 @@
 //! Presentation only: keep registry paths (including any future fields) and all writes intact.
 use eframe::egui::{self, RichText};
-use engine::NodeId;
+use engine::{Command, Material, NodeId};
 use spark_reflect::{FieldFlags, TypeInfo, Value};
 
 use super::super::AssetDrag;
 use super::{
     Cx, InspectorPanel, SceneDocument, SceneEvent, checked_file, field_row, inspected_object, project_files, t, text_field, theme,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shading {
+    Lit,
+    Pbr,
+    Unlit,
+}
+impl Shading {
+    pub(crate) fn of(m: &Material) -> Self {
+        if m.unlit {
+            Self::Unlit
+        } else if m.pbr {
+            Self::Pbr
+        } else {
+            Self::Lit
+        }
+    }
+    pub(crate) fn select(self, m: &mut Material) {
+        // Old projects can legitimately have both flags set. Unlit wins in
+        // the shader; the dormant PBR flag and all its parameters survive.
+        m.unlit = self == Self::Unlit;
+        if !m.unlit {
+            m.pbr = self == Self::Pbr;
+        }
+    }
+}
 
 pub(super) fn label(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -69,13 +95,108 @@ fn group(name: &str) -> usize {
     }
 }
 
-pub(super) fn fields(ui: &mut egui::Ui, cx: &mut Cx, info: &'static TypeInfo, value: &Value, needle: &str) {
+fn caption(mode: Shading) -> &'static str {
+    match mode {
+        Shading::Pbr => t("mat_studio.pbr"),
+        Shading::Lit => t("mat_studio.diffuse"),
+        Shading::Unlit => t("surface_study.unlit"),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Lighting {
+    pub(super) mode: Option<Shading>,
+    glass: bool,
+}
+
+impl Lighting {
+    fn available(self, field: &str) -> bool {
+        let pbr = self.mode == Some(Shading::Pbr);
+        // Refraction is evaluated *after* lighting, including for unlit
+        // materials. Keep its active values accessible after changing mode.
+        match field {
+            "normal_map" => self.glass || matches!(self.mode, Some(Shading::Lit | Shading::Pbr)),
+            "roughness" | "orm_map" | "transmission" | "ior" | "thickness" | "transmission_tint" => self.glass || pbr,
+            "metallic" | "sheen_color_map" | "sheen_roughness_map" => pbr,
+            _ if matches!(group(field), 2 | 3) => pbr,
+            _ => true,
+        }
+    }
+}
+
+pub(super) fn lighting(doc: &SceneDocument, selection: &[NodeId]) -> Lighting {
+    let mut materials = selection.iter().filter_map(|id| doc.object(id)).map(|o| &doc.world.scene[o].material);
+    let Some(first) = materials.next() else { return Lighting { mode: None, glass: false } };
+    let mut style = Lighting { mode: Some(Shading::of(first)), glass: first.transmission > 0. };
+    for material in materials {
+        if style.mode != Some(Shading::of(material)) {
+            style.mode = None;
+        }
+        style.glass &= material.transmission > 0.;
+    }
+    style
+}
+
+/// One mode change, one undo step. Only write the two flags that actually
+/// differ; dormant PBR values, texture references and prefab overrides survive.
+pub(super) fn set_mode(doc: &mut SceneDocument, selection: &[NodeId], mode: Shading) -> Result<(), String> {
+    let mut changes = Vec::new();
+    for node in selection {
+        let Some(object) = doc.object(node) else { continue };
+        let before = doc.world.scene[object].material;
+        let mut after = before;
+        mode.select(&mut after);
+        for (path, old, new) in [("material.pbr", before.pbr, after.pbr), ("material.unlit", before.unlit, after.unlit)] {
+            if old != new {
+                changes.push(Command::SetProperty { node: node.clone(), path: path.into(), value: Value::Bool(new) });
+            }
+        }
+    }
+    if !changes.is_empty() {
+        doc.apply(Command::Batch(changes))?;
+    }
+    Ok(())
+}
+
+pub(super) fn fields(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    info: &'static TypeInfo,
+    value: &Value,
+    needle: &str,
+    lighting: Lighting,
+) -> Option<Shading> {
+    let mode = lighting.mode;
+    let mut chosen = None;
+    super::row(ui, t("inspector.env_lighting"), "material.unlit · material.pbr", |ui| {
+        egui::ComboBox::from_id_salt("material-shading")
+            .width(ui.available_width().max(46.))
+            .selected_text(mode.map_or(t("inspect_ui.mixed"), caption))
+            .truncate()
+            .show_ui(ui, |ui| {
+                for option in [Shading::Unlit, Shading::Lit, Shading::Pbr] {
+                    if ui.selectable_label(mode == Some(option), caption(option)).clicked() {
+                        chosen = Some(option);
+                    }
+                }
+            });
+    });
+    if mode != Some(Shading::Pbr) {
+        let reason = if mode == Some(Shading::Unlit) { t("inspect_ui.inactive_pbr") } else { t("inspect_ui.enable_pbr") };
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("inspect_ui.activate_pbr")).clicked() {
+                chosen = Some(Shading::Pbr);
+            }
+            ui.label(RichText::new(reason).small().color(theme::TEXT_DIM));
+        });
+    }
     let groups =
         [t("inspect_ui.surface"), t("inspect_ui.shadows"), t("inspect_ui.coat"), t("inspect_ui.translucency"), t("inspect_ui.extra")];
     let by_name = !needle.is_empty();
     for (index, title) in groups.into_iter().enumerate() {
         let show = |f: &&spark_reflect::FieldInfo| {
             group(f.name) == index
+                && !matches!(f.name, "pbr" | "unlit")
                 && !f.flags.contains(FieldFlags::HIDDEN)
                 && !f.flags.contains(FieldFlags::TRANSIENT)
                 && (!by_name || matches(f.name, needle))
@@ -90,22 +211,16 @@ pub(super) fn fields(ui: &mut egui::Ui, cx: &mut Cx, info: &'static TypeInfo, va
             .open(by_name.then_some(true))
             .show_unindented(ui, |ui| {
                 for f in visible {
-                    field_row(ui, cx, f, false, &format!("material.{}", f.name), value.field(f.name).unwrap_or(&Value::None));
-                    if f.name == "pbr" && !cx.mixed.contains("material.pbr") && !cx.mixed.contains("material.unlit") {
-                        let tip = if value.field("unlit") == Some(&Value::Bool(true)) {
-                            Some(t("inspect_ui.inactive_pbr"))
-                        } else if value.field("pbr") == Some(&Value::Bool(false)) {
-                            Some(t("inspect_ui.enable_pbr"))
-                        } else {
-                            None
-                        };
-                        if let Some(tip) = tip {
-                            ui.label(RichText::new(tip).small().color(theme::TEXT_DIM));
-                        }
-                    }
+                    let enabled = lighting.available(f.name);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        field_row(ui, cx, f, !enabled, &format!("material.{}", f.name), value.field(f.name).unwrap_or(&Value::None));
+                    })
+                    .response
+                    .on_disabled_hover_text(t("inspect_ui.enable_pbr"));
                 }
             });
     }
+    chosen
 }
 
 /// A menu takes one snapshot on open. Do not walk the whole project on every mouse move.
@@ -165,6 +280,7 @@ impl InspectorPanel {
             return;
         };
         let material = doc.world.scene[oid].material;
+        let lighting = lighting(doc, selection);
         let filtered = !needle.is_empty();
         if filtered && !engine::MATERIAL_ASSETS.iter().any(|f| matches(f, needle)) {
             self.files = Files::default();
@@ -203,6 +319,11 @@ impl InspectorPanel {
                     let shown = if mixed { "" } else { current.as_deref().unwrap_or_default() };
                     let path = format!("material.{field}");
                     let title = label(field).unwrap_or(field);
+                    if !lighting.available(field) {
+                        ui.add_enabled(false, egui::Label::new(format!("{title} · {shown}")).truncate())
+                            .on_disabled_hover_text(t("inspect_ui.enable_pbr"));
+                        continue;
+                    }
                     let mut selected = None;
                     let row = ui.push_id(field, |ui| {
                         ui.horizontal(|ui| {

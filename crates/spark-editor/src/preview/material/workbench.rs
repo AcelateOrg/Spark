@@ -12,7 +12,10 @@ use crate::i18n::t;
 use crate::scene::{
     AssetDrag, SceneEvent,
     document::SceneDocument,
-    inspector::{self, material::Files},
+    inspector::{
+        self,
+        material::{Files, Shading},
+    },
 };
 use crate::theme::{self, icon};
 
@@ -318,6 +321,8 @@ impl Workbench {
             }
             if mode == Shading::Pbr {
                 level(ui, t("surface_study.metal"), &mut study.edit.metallic);
+            }
+            if mode == Shading::Pbr || study.edit.transmission > 0. {
                 level(ui, t("surface_study.rough"), &mut study.edit.roughness);
                 if study.edit.orm_map.is_some() || study.maps.contains_key("orm_map") {
                     ui.label(egui::RichText::new(t("surface_study.orm")).size(12.).color(theme::TEXT_DIM));
@@ -325,10 +330,10 @@ impl Workbench {
             }
             ui.separator();
             group(ui, t("mat_studio.maps"), |ui| {
-                if mode != Shading::Unlit {
+                if mode != Shading::Unlit || study.edit.transmission > 0. {
                     slots.show(ui, doc, study, "normal_map", t("inspect_ui.normal_map"));
                 }
-                if mode == Shading::Pbr {
+                if mode == Shading::Pbr || study.edit.transmission > 0. {
                     slots.show(ui, doc, study, "orm_map", t("inspect_ui.orm_map"));
                 }
                 property(ui, t("inspect_ui.tiling"), |ui, label| {
@@ -477,32 +482,6 @@ impl Workbench {
                     ui.ctx().request_repaint();
                 }
             });
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shading {
-    Lit,
-    Pbr,
-    Unlit,
-}
-impl Shading {
-    fn of(m: &Material) -> Self {
-        if m.unlit {
-            Self::Unlit
-        } else if m.pbr {
-            Self::Pbr
-        } else {
-            Self::Lit
-        }
-    }
-    fn select(self, m: &mut Material) {
-        // Old projects can legitimately have both flags set. Unlit wins in
-        // the shader; the dormant PBR flag and all its parameters survive.
-        m.unlit = self == Self::Unlit;
-        if !m.unlit {
-            m.pbr = self == Self::Pbr;
         }
     }
 }
