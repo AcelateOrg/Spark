@@ -89,6 +89,14 @@ impl Workspace {
                 }
                 self.show_tab(Tab::Console);
             }
+            Action::VisitModule { from, caret } => {
+                if let Some((file, line)) = self.docs.visit_module(&self.project.root, &from, caret) {
+                    self.explorer.reveal(&file);
+                    self.open_doc(&file, Some(line), toasts);
+                } else {
+                    toasts.info(if caret.is_some() { t("code_context.no_module") } else { t("code_context.back_changed") });
+                }
+            }
             Action::OpenAt(path, line) => {
                 if let Some(full) = self.resolve(&path) {
                     self.explorer.reveal(&full);

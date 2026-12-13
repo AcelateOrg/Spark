@@ -175,7 +175,7 @@ impl Index {
         self.word(text, byte)
     }
 
-    fn in_code(&self, byte: usize) -> bool {
+    pub(super) fn in_code(&self, byte: usize) -> bool {
         let i = self.ignored.partition_point(|range| range.end <= byte);
         self.ignored.get(i).is_none_or(|range| !range.contains(&byte))
     }

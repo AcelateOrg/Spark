@@ -3,6 +3,7 @@
 mod api;
 mod context;
 mod index;
+mod module_nav;
 mod navigation;
 mod picker;
 mod text_layout;
@@ -385,6 +386,7 @@ impl Document {
 #[derive(Default)]
 pub struct Documents {
     docs: HashMap<PathBuf, Document>,
+    visits: Vec<module_nav::Visit>,
 }
 
 impl Documents {
@@ -406,6 +408,7 @@ impl Documents {
     }
 
     pub fn close(&mut self, path: &Path) {
+        self.forget_visits(path);
         self.docs.remove(path);
     }
 
@@ -423,6 +426,8 @@ impl Documents {
 
     /// After a rename / move on disk.
     pub fn rename(&mut self, from: &Path, to: &Path) {
+        self.forget_visits(from);
+        self.forget_visits(to);
         let moved: Vec<PathBuf> = self.docs.keys().filter(|p| p.starts_with(from)).cloned().collect();
         for old in moved {
             if let Some(mut doc) = self.docs.remove(&old) {

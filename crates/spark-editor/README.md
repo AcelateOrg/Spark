@@ -62,8 +62,12 @@ bundled API. A scene lookup selects a node only if its name is unique in the ope
 does not try to evaluate runtime expressions. **Ask about this line** prepares an assistant
 message for review; it does not send it.
 
-- Ctrl+Space completes known names. F12 goes to a unique definition in this file. Shift+F12 finds
-  occurrences in this file. These commands do not claim project-wide type inference.
+- Ctrl+Space completes known names. F12 goes to a unique definition in this file. On a call like
+  `Level.build()` in the starter, it can also follow a direct relative Luau import such as
+  `local Level = require("./src/level")` in the file header. The module must end in a named table
+  return and have one matching declaration. The editor uses open buffers, doesn't run code and
+  doesn't guess dynamic paths. Alt+Left returns to the call if its buffer is unchanged.
+  Shift+F12 finds occurrences in this file, not across the whole project.
 
 - Ctrl+F finds exact text. F3 and Shift+F3 repeat the search. Ctrl+G jumps to a line. Esc returns to code.
 - Ctrl+/ toggles line comments for Luau, WGSL and TOML. Ctrl+Z undoes the change.

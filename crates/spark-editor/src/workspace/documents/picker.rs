@@ -1,11 +1,13 @@
 //! Keyboard requests appear at the caret, never as a second permanent toolbar.
 //! The picker owns no file, and only explicit acceptance changes text.
 
+use super::super::Action;
 use super::{
     Document, api,
     navigation::{byte_at, current_selection, selection},
 };
 use crate::i18n::t;
+use crate::syntax::Lang;
 use crate::theme;
 use eframe::egui::{self, Key, Modifiers, RichText, text::CCursorRange};
 use std::ops::Range;
@@ -65,7 +67,13 @@ fn suggestions(doc: &Document, byte: usize) -> Option<(Vec<Choice>, Range<usize>
     Some((choices, replace))
 }
 
-pub(super) fn start(ui: &egui::Ui, doc: &mut Document, id: egui::Id, request: Request) -> Result<(), &'static str> {
+pub(super) fn start(
+    ui: &egui::Ui,
+    doc: &mut Document,
+    id: egui::Id,
+    request: Request,
+    actions: &mut Vec<Action>,
+) -> Result<(), &'static str> {
     let caret = current_selection(ui, id);
     let byte = byte_at(&doc.text, caret.primary.index.0);
     let index = &doc.navigation.index;
@@ -92,7 +100,13 @@ pub(super) fn start(ui: &egui::Ui, doc: &mut Document, id: egui::Id, request: Re
         Request::Definition | Request::Uses => {
             let Some(word) = index.word(&doc.text, byte) else { return Err(t("code_context.choose_symbol")) };
             if matches!(request, Request::Definition) {
-                doc.goto = Some(index.definition(word).ok_or(t("code_context.no_definition"))?);
+                if let Some(line) = index.definition(word) {
+                    doc.goto = Some(line);
+                } else if doc.lang == Lang::Luau && word.contains('.') {
+                    actions.push(Action::VisitModule { from: doc.path.clone(), caret: Some(caret) });
+                } else {
+                    return Err(t("code_context.no_definition"));
+                }
                 return Ok(());
             }
             let mut hits = index.occurrences(&doc.text, word).into_iter().peekable();

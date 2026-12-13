@@ -100,6 +100,11 @@ pub enum Action {
     },
     /// Open and go to a line; relative paths are relative to the project.
     OpenAt(PathBuf, u32),
+    /// A caret follows a static import. No caret returns to the preceding call.
+    VisitModule {
+        from: PathBuf,
+        caret: Option<eframe::egui::text::CCursorRange>,
+    },
     Save(PathBuf),
     /// Save, then close the tab; a failed save keeps it open.
     SaveAndClose(PathBuf),

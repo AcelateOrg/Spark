@@ -241,11 +241,13 @@ enum Edit {
     Line,
     Comment,
     Jump(picker::Request),
+    Back,
 }
 
 /// Menu commands target the active document even though the menu itself has
 /// keyboard focus. Dispatch on the document's own frame, exactly like a key.
 pub(in crate::workspace) fn edit_menu(ui: &mut egui::Ui, path: &Path, docs: &mut Documents) {
+    let back = docs.can_return(path);
     let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) else { return };
     let mut entry = |ui: &mut egui::Ui, label: &str, shortcut: &str, command| {
         if ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked() {
@@ -270,6 +272,9 @@ pub(in crate::workspace) fn edit_menu(ui: &mut egui::Ui, path: &Path, docs: &mut
         entry(ui, t("code_context.uses"), "Shift+F12", Edit::Jump(picker::Request::Uses));
     }
     if doc.lang == Lang::Luau {
+        if back {
+            entry(ui, t("code_context.back"), "Alt+←", Edit::Back);
+        }
         entry(ui, t("code_context.complete"), "Ctrl+Space", Edit::Jump(picker::Request::Complete));
     }
 }
@@ -327,6 +332,7 @@ pub(in crate::workspace) fn toolbar(
     actions: &mut Vec<Action>,
     inspector: bool,
 ) {
+    let back = docs.can_return(path);
     let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) else { return };
     let id = egui::Id::new(("code-editor", path));
     let input_id = id.with("search");
@@ -335,7 +341,11 @@ pub(in crate::workspace) fn toolbar(
     let active = ui.is_enabled() && ui.memory(|m| m.top_modal_layer().is_none()) && !egui::Popup::is_any_open(ui.ctx());
     let mut command = doc.navigation.pending.take();
     if active && focused && command.is_none() {
-        command = shortcut(ui, doc.lang, editing);
+        command = if editing && back && doc.navigation.picker.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft)) {
+            Some(Edit::Back)
+        } else {
+            shortcut(ui, doc.lang, editing)
+        };
         if command.is_none() && doc.navigation.picker.is_none() {
             if editing && doc.lang == Lang::Luau && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
                 actions.push(Action::CheckDocument(path.to_owned()));
@@ -371,8 +381,9 @@ pub(in crate::workspace) fn toolbar(
             Edit::Find => begin(doc, ui, id, Mode::Find),
             Edit::Line => begin(doc, ui, id, Mode::Line),
             Edit::Comment => comment_command(ui, doc, id),
+            Edit::Back => actions.push(Action::VisitModule { from: path.into(), caret: None }),
             Edit::Jump(request) => {
-                if let Err(message) = picker::start(ui, doc, id, request) {
+                if let Err(message) = picker::start(ui, doc, id, request, actions) {
                     actions.push(Action::Toast(false, message.into()));
                     ui.memory_mut(|m| m.request_focus(id));
                 }
