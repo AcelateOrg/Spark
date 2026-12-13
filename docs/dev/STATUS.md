@@ -263,7 +263,9 @@ During development of `04b33e3`, a Windows build (no embedded revision, CLI SHA-
 
 The historical [desktop gate](RELEASING.md) passed on Windows 11 x64 at `dbee85f` (2026-12-08): 94 of 95 checks and
 one documented skip (symlink creation unavailable). That report does not verify subsequent commits. This preview
-still needs a clean-machine installation and native Linux and macOS acceptance. Use `python tools/verify.py --quick --jobs 2` while iterating. Only a fresh `--snapshot` run naming the candidate commit is evidence for it.
+still needs a clean-machine installation. [Current scope](RELEASING.md#current-preview-scope): Windows preview,
+Linux development CLI, macOS postponed. Use `python tools/verify.py --quick --jobs 2` while iterating.
+Only a fresh `--snapshot` run naming the candidate commit is evidence for it.
 
 On 2026-12-12 a Windows x64 development build (working tree based on `8353714`, **not** a release artifact)
 was exercised on a GTX 1660 SUPER with Vulkan. These are authoring checks, not a clean-machine pass:
@@ -306,7 +308,7 @@ Headless Debian 13 x86-64, Rust 1.99.1, 2026-12-12:
 
 | ID | Risk | Closes when |
 |---|---|---|
-| XPLAT-01 | Linux and macOS are unverified (filesystem case, backends, audio, input) | `python tools/verify.py` passes on both |
+| XPLAT-01 | Linux desktop remains unverified; macOS is postponed | Native desktop, filesystem, hardware graphics, audio and input checks pass on each platform before shipping it |
 | NET-03 | Replication ordering and reconnect are only tested on Windows sockets | ADR 0010 matrix passes on Linux and macOS |
 | PKG-01 | Package installs are untested against power loss | Fault-injection plan passes on each OS |
 | FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |

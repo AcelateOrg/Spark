@@ -29,7 +29,7 @@ unverified build stable or to hold the preview for work on unrelated platforms.
 | Agent workflow | Verify the installed CLI, generated documentation, starter scenarios and packaging. Independent model scoring is optional research. |
 | Multiplayer | Verify ownership, leave/rejoin and continued play under latency and loss, then repeat multi-process play across native hosts. A localhost run does not cover routing, sleep or device migration. |
 | Extensions | Version the editor/import/export data contract. Verify edited settings, diagnostics and failure without modifying unrelated artifacts. Native in-process code is not part of this contract. |
-| Desktop portability | Pass the same locked desktop gate on Linux x64 and macOS arm64 with real rendering, input and sound. Headless checks establish compile and CPU coverage only. |
+| Desktop portability | Before shipping a Linux desktop, pass its locked gate with real graphics, input and sound. The development CLI is not a desktop release. macOS is deferred and does not gate this preview. |
 
 ## 1. Architecture and tooling (now)
 
@@ -70,8 +70,8 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 
 | ID | Work |
 |---|---|
-| X-LINUX | Pending: run the full native desktop gate on Linux x64 and verify installation, graphics, audio and input |
-| X-MAC | Pending: run the full native desktop gate on Apple Silicon and verify installation, Metal, audio and input |
+| X-LINUX | Development CLI tested. Run the full native desktop gate on Linux x64 and verify installation, graphics, audio and input before shipping |
+| X-MAC | Postponed. Before a future release, run the full desktop gate on Apple Silicon and verify installation, Metal, audio and input |
 | X-WEB | Experimental WebGPU export: wasm32 runtime, browser VFS, `spark build --web` ([ADR 0016](adr/0016-experimental-web-target.md)). Left: browser CI gate, threads, `net.*`/`storage.*`, device recovery, mobile browsers |
 | X-MOBILE | Future work, not shipped: Android, then iOS. Touch input, ASTC textures, lifecycle and mobile packaging |
 
@@ -99,5 +99,6 @@ must activate it in a running game, and undo, replacement and reload must preser
 
 ## External blockers
 
-Linux and macOS need native runners with working graphics and audio. No result from a Windows development host
-substitutes for a clean installation, device-loss checks or power-loss acceptance.
+The [Windows preview](RELEASING.md#current-preview-scope) still needs a clean installation, device-loss checks
+and power-loss acceptance. Linux desktop support needs native hardware graphics and audio. The postponed macOS
+release needs equivalent checks on its own hardware.

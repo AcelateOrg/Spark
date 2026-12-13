@@ -1,5 +1,40 @@
 # Releasing Spark
 
+## Current preview scope
+
+- **Windows 10/11 x64** is the preview target. The [locally tested archive documented below](#windows-preview-18fceb8)
+  is from `18fceb8`, not the current source tree. It passed the installation and gameplay checks below
+  on a development PC. A new archive needs its own results, including a clean installation on a second
+  system. Check real devices and complete the signing steps before claiming stable support.
+- **Linux x64** has a development CLI, not a desktop release. At `5bc6a90` the CLI built on Debian 13;
+  rewind, sensor contacts, material import and local GI ran with software rendering where required.
+  The GUI, native hardware Vulkan, audio and input still need a desktop run.
+- **macOS** is postponed and does not block this preview. Keep its Metal checks for a future release.
+  Android, iOS and Web are not part of this desktop preview.
+
+### Source checks after the Windows archive
+
+The changes in `03f1c858be13` (`git rev-parse 03f1c858be13:crates` →
+`887532a25ec0f05ddcad3aaff11c360457ee80cf`) were checked with a local Windows development CLI
+(SHA-256 `af9c0a592f56f4407bb5491ee1752d7909ec4832982ccd45796f53d4090f9339`).
+They are not in the `18fceb8` archive above. This is targeted evidence, not a desktop release gate.
+
+- On a GTX 1660 SUPER, two rooms baked to 128 probes (5,236 bytes). All 16 replay frames matched
+  byte for byte across Vulkan, DX12 and the Vulkan standalone player. A changed room retraced
+  without disturbing its neighbour. A failed export preserved the previous cache.
+- The two fountains in `examples/showcase/particle-bursts` emitted 8,192 particles. At frames 36
+  and 53 on Vulkan and DX12, the mean scene RGB difference against the same CPU seeds was
+  at most 0.00171 on the 0–255 scale, excluding the HUD. In a separate Vulkan overlap
+  check with 12,288 particles, fallback to the CPU differed by at most one colour step.
+- With the corrected direct sheen, only `examples/_golden/fabrics.png` was replaced after review.
+  At frame 40 (480×270), Vulkan and DX12 differed by one red level in two pixels; `spark diff`
+  reported mean RGBA error 1.51295×10⁻⁸ and zero bad pixels at the original 0.001 thresholds.
+- `spark api compat` compared with `18fceb8` found eight additions, no breaks and no review items.
+  Compared with `243a1f0`, it found 75 additions and the same five breaks and six cases listed
+  in the [preview migration](LUAU_PREVIEW_MIGRATION.md).
+
+## Local checks
+
 For a short local gameplay pass run `python tools/playcheck.py target/debug/spark.exe` after building the CLI.
 For a packaged preview, commit the intended changes and run **one** command instead:
 
@@ -195,7 +230,7 @@ python3 tools/verify.py --snapshot --jobs 2
 6. Perform the manual editor, input, audio and native-dialog checks on each supported platform, including a clean
    machine without the Rust development toolchain. The automated artifact smoke uses a temporary installation and
    a PATH with no Rust tools. It opens the scene project in the installed GUI editor and waits for a frame.
-   Windows is the desktop preview target. Linux and macOS remain verification targets until accepted.
+   Apply these checks to each platform before promoting it from its [current scope](#current-preview-scope).
 
 ### Windows graphics matrix
 

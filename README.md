@@ -19,8 +19,8 @@
 </p>
 
 ---
-> Spark 1.0.0 is a desktop preview: Windows 10/11 x64 is the supported target and the engine ships "as-is". Linux and
-> macOS have no verified build yet - see [Platforms](#platforms) and [Status](#status).
+> Spark 1.0.0 is a preview for Windows 10/11 x64, distributed as-is. Linux has a development CLI build only.
+> The macOS release is postponed. See [Platforms](#platforms) and [Status](#status).
 
 ## Why
 
@@ -113,8 +113,8 @@ spark editor              # open Spark Editor
 | OS | Status | Graphics | Notes |
 |---|---|---|---|
 | Windows 10/11 x64 | supported desktop target; no desktop-gate run for this commit is recorded in the repository (see [Status](#status)) | DirectX 12 / Vulkan | player builds hide the console window |
-| Linux x64 (X11 and Wayland) | not verified, not shipped | Vulkan (OpenGL fallback) | build from source; needs ALSA and libudev at runtime (present on desktop distros) |
-| macOS 11+ Apple Silicon | not verified, not shipped | Metal | build from source; `spark build --app` also makes a `.app` bundle |
+| Linux x64 (X11 and Wayland) | development CLI tested, desktop unverified | Vulkan (OpenGL fallback) | build from source; needs ALSA and libudev at runtime |
+| macOS 11+ Apple Silicon | release postponed | Metal | build from source; `spark build --app` also makes a `.app` bundle |
 | others (Linux arm64, Intel Mac, ...) | not shipped | | build from source |
 
 `spark build` makes the executable for the OS it runs on: `Name.exe` + `Name.zip` on Windows, `Name` (executable bit set)
@@ -129,8 +129,8 @@ Full Linux and macOS snapshots require hardware Vulkan and Metal respectively; a
 can help debug rendering but does not establish native desktop support.
 Run checks locally. A [clean VM or second desktop](docs/dev/RELEASING.md#second-desktop-test-the-actual-archive-without-a-checkout)
 can check the packaged files. A VM without hardware graphics cannot certify desktop support.
-Windows is the desktop preview target;
-Linux and macOS stay "not verified" until their own desktop and device checks pass. The open platform item is
+See the [preview scope and tested revisions](docs/dev/RELEASING.md#current-preview-scope).
+The open platform item is
 XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external blocker is in
 [docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), and what the gate proved is in
 [docs/dev/STATUS.md](docs/dev/STATUS.md).
@@ -336,8 +336,9 @@ Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, radian
 
 ## Status
 
-The Windows preview reports engine version **1.0.0** (`spark --version`). Within 1.x the Luau API stays
-backward compatible and a breaking change bumps the major version ([CHANGELOG.md](CHANGELOG.md)). `spark docs` keeps a
+The Windows preview reports engine version **1.0.0** (`spark --version`). The stable 1.x compatibility
+policy does not cover early preview corrections. [Compare your Luau declarations](CHANGELOG.md)
+before replacing them. `spark docs` keeps a
 game's API reference and `AGENTS.md` in sync with the engine, and `spark check` reports a `game.toml` version mismatch
 under `notes` (`spark doctor` reports it too).
 
