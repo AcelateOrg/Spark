@@ -1939,7 +1939,8 @@ declare function background(color: ColorLike): ()
 declare function fog(color: ColorLike?, near: number?, far: number?): ()
 -- atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 -- (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
--- (time of day); follow_sun = false keeps the first bake.
+-- (time of day); follow_sun = false keeps the first bake. Setting clouds, stars or moon selects this atmosphere,
+-- even at 0 or false. Omit these keys for an image cubemap.
 export type SkySpec = {
     -- Gradient color straight up.
     top: ColorLike?,
@@ -1953,6 +1954,12 @@ export type SkySpec = {
     exposure: number?,
     sun_disk: boolean?,
     follow_sun: boolean?,
+    -- Cloud coverage, clamped to 0..1. Default 0.
+    clouds: number?,
+    -- Star brightness after sunset, clamped to 0..1. Default 0.
+    stars: number?,
+    -- Draw the moon opposite the sun at night. Default false.
+    moon: boolean?,
 }
 -- Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
 declare function sky(spec: (SkySpec | boolean)?): ()
