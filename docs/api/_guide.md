@@ -826,6 +826,11 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   copies an animation to a loaded model. Unmapped node names must match, and each animated node needs a unique match.
   Translation, rotation and scale are transferred relative to each model's bind pose. `scale` multiplies translation
   offsets. The new clip belongs to the loaded model and is available to its instances until that model is reloaded.
+- `target_model:retarget_humanoid(source_model, "walk", "hero_walk", { Pelvis = "hips" })` is the opt-in humanoid
+  variant. An optional source-to-target map wins over exact names and then common aliases such as `mixamorig:LeftArm`
+  and `upper_arm.L`. It transfers joint turns through the two parent bind frames and scales translation offsets by
+  corresponding bone lengths (median ratio for roots). The rigs need a common facing direction and corresponding
+  animated bones. Supply explicit names for ambiguous matches. This does not invent missing joints or foot contacts.
 - `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
   finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,

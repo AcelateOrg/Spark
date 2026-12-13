@@ -59,6 +59,23 @@ impl UserData for LuaModel {
                 })
             },
         );
+        m.add_method(
+            "retarget_humanoid",
+            |lua, this, (source, clip, name, overrides): (mlua::UserDataRef<LuaModel>, String, String, Option<Table>)| {
+                let mut mapping = std::collections::BTreeMap::new();
+                if let Some(overrides) = overrides {
+                    for pair in overrides.pairs::<String, String>() {
+                        let (from, to) = pair?;
+                        mapping.insert(from, to);
+                    }
+                }
+                with(lua, |w| {
+                    w.assets
+                        .retarget_humanoid(this.0, source.0, &clip, &name, &mapping)
+                        .map_err(|why| rt(format!("retarget_humanoid: {why}")))
+                })
+            },
+        );
         m.add_method("duration", |lua, this, name: String| {
             with(lua, |w| {
                 let model = w.assets.model(this.0).ok_or_else(|| rt("model was unloaded"))?;

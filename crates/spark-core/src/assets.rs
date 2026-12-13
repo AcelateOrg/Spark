@@ -780,6 +780,22 @@ impl Assets {
         Ok(())
     }
 
+    /// Adds a proportion- and bind-frame-aware humanoid clip only after the whole rig validates.
+    pub fn retarget_humanoid(
+        &mut self,
+        target: ModelId,
+        source: ModelId,
+        clip: &str,
+        name: &str,
+        mapping: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let from = self.model(source).ok_or("source model was unloaded")?;
+        let to = self.model(target).ok_or("target model was unloaded")?;
+        let clip = to.retarget_humanoid(from, clip, name, mapping)?;
+        self.models.get_mut(target.0 as usize).and_then(Option::as_mut).ok_or("target model was unloaded")?.clips.push(clip);
+        Ok(())
+    }
+
     pub fn mesh_count(&self) -> usize {
         self.meshes.len()
     }

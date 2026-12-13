@@ -236,7 +236,155 @@ pub struct ModelData {
     pub dependencies: BTreeMap<String, [u8; 32]>,
 }
 
+/// Match conventional exporter prefixes and left/right suffixes, never by fuzzy substring.
+fn humanoid_key(name: &str) -> String {
+    let name = name.rsplit([':', '|']).next().unwrap_or(name).to_ascii_lowercase();
+    let name = name.strip_prefix("mixamorig").unwrap_or(&name);
+    let mut side = "";
+    let mut stem = name;
+    for (tag, label) in [("left", "l"), ("right", "r"), ("l", "l"), ("r", "r")] {
+        if let Some(rest) = name.strip_prefix(tag).filter(|r| tag.len() > 1 || r.starts_with(['.', '_', '-'])) {
+            side = label;
+            stem = rest;
+            break;
+        }
+        if let Some(rest) = name.strip_suffix(tag).filter(|r| tag.len() > 1 || r.ends_with(['.', '_', '-'])) {
+            side = label;
+            stem = rest;
+            break;
+        }
+    }
+    let raw: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+    let key = match raw.as_str() {
+        "pelvis" | "hips" => "hips",
+        "arm" | "upperarm" => "upperarm",
+        "forearm" | "lowerarm" => "forearm",
+        "upleg" | "thigh" | "upperleg" => "thigh",
+        "leg" | "shin" | "calf" | "lowerleg" => "shin",
+        "shoulder" | "clavicle" => "shoulder",
+        "toe" | "toebase" => "toe",
+        other => other,
+    };
+    format!("{side}:{key}")
+}
+
+/// Parent-first global bind transforms, including rotated armatures and unit conversions.
+fn bind_frames(model: &ModelData) -> Result<Vec<(Mat4, Quat)>, String> {
+    let mut frames = vec![(Mat4::IDENTITY, Quat::IDENTITY); model.nodes.len()];
+    let mut done = vec![false; model.nodes.len()];
+    for bone in 0..model.nodes.len() {
+        let mut path = Vec::new();
+        let mut next = Some(bone);
+        while let Some(i) = next {
+            let node = model.nodes.get(i).ok_or("missing bind pose parent")?;
+            if done[i] {
+                break;
+            }
+            if path.len() >= model.nodes.len() {
+                return Err("cyclic bind pose hierarchy".into());
+            }
+            path.push(i);
+            next = node.parent;
+        }
+        for i in path.into_iter().rev() {
+            let node = &model.nodes[i];
+            let (matrix, rotation) = node.parent.map_or((Mat4::IDENTITY, Quat::IDENTITY), |p| frames[p]);
+            let q = unit_quat(node.rotation);
+            frames[i] = (matrix * Mat4::from_scale_rotation_translation(node.scale, q, node.translation), unit_quat(rotation * q));
+            done[i] = true;
+        }
+    }
+    Ok(frames)
+}
+
 impl ModelData {
+    /// Transfer rotations in the shared model basis, compensate differing parent axes, and
+    /// adapt translation offsets to the target proportions. The exact-name API stays unchanged.
+    pub fn retarget_humanoid(
+        &self,
+        source: &ModelData,
+        clip: &str,
+        name: &str,
+        mapping: &BTreeMap<String, String>,
+    ) -> Result<Clip, String> {
+        let source_clip = source.clip(clip).and_then(|i| source.clips.get(i)).ok_or_else(|| format!("unknown animation '{clip}'"))?;
+        let source_frames = bind_frames(source)?;
+        let target_frames = bind_frames(self)?;
+        let mut exact = BTreeMap::new();
+        let mut aliases = BTreeMap::<String, Option<usize>>::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            exact.insert(node.name.as_str(), i);
+            aliases.entry(humanoid_key(&node.name)).and_modify(|v| *v = None).or_insert(Some(i));
+        }
+        let mut resolved = mapping.clone();
+        let mut ratios = Vec::new();
+        let mut lengths = BTreeMap::new();
+        for (i, node) in source.nodes.iter().enumerate() {
+            let found = if let Some(to) = mapping.get(&node.name) {
+                exact.get(to.as_str()).copied()
+            } else {
+                exact.get(node.name.as_str()).copied().or_else(|| aliases.get(&humanoid_key(&node.name)).copied().flatten())
+            };
+            let Some(j) = found else { continue };
+            let to = &self.nodes[j];
+            if node.name != to.name
+                && source_clip
+                    .channels
+                    .iter()
+                    .map(|ch| ch.node)
+                    .chain(source_clip.morph_channels.iter().map(|ch| ch.node))
+                    .any(|bone| bone == i)
+            {
+                resolved.insert(node.name.clone(), to.name.clone());
+            }
+            if let (Some(a), Some(b)) = (node.parent, to.parent) {
+                let from_len = source_frames[a].0.transform_vector3(node.translation).length();
+                let to_len = target_frames[b].0.transform_vector3(to.translation).length();
+                let ratio = to_len / from_len;
+                if from_len > 1e-6 && to_len > 1e-6 && ratio.is_finite() {
+                    ratios.push(ratio);
+                    lengths.insert(i, ratio);
+                }
+            }
+        }
+        ratios.sort_by(f32::total_cmp);
+        let stature = ratios.get(ratios.len() / 2).copied().unwrap_or(1.0);
+        // Reuse strict validation for missing/ambiguous names, duplicate destinations, scales and morph counts.
+        let mut result = self.retarget_clip(source, clip, name, &resolved, 1.0)?;
+        for (from, out) in source_clip.channels.iter().zip(&mut result.channels) {
+            let src = &source.nodes[from.node];
+            let dst = &self.nodes[out.node];
+            let (sm, sq) = src.parent.map_or((Mat4::IDENTITY, Quat::IDENTITY), |p| source_frames[p]);
+            let (tm, tq) = dst.parent.map_or((Mat4::IDENTITY, Quat::IDENTITY), |p| target_frames[p]);
+            let basis = tq.inverse() * sq;
+            let end = unit_quat(src.rotation).inverse() * basis.inverse() * unit_quat(dst.rotation);
+            let ratio = lengths.get(&from.node).copied().unwrap_or(stature);
+            if from.property == Property::Translation && (!tm.is_finite() || tm.determinant().abs() < 1e-12) {
+                return Err(format!("target node '{}' has a singular parent transform", dst.name));
+            }
+            let shift = if from.property == Property::Translation { tm.inverse() * sm } else { Mat4::IDENTITY };
+            for (i, (input, value)) in from.values.iter().zip(&mut out.values).enumerate() {
+                let tangent = from.interpolation == Interpolation::Cubic && i % 3 != 1;
+                *value = match from.property {
+                    Property::Translation => {
+                        let delta = if tangent { input.truncate() } else { input.truncate() - src.translation };
+                        let moved = shift.transform_vector3(delta) * ratio;
+                        if tangent { moved } else { dst.translation + moved }.extend(0.0)
+                    }
+                    Property::Rotation => {
+                        let q = basis * Quat::from_vec4(*input) * end;
+                        if tangent { q.into() } else { unit_quat(q).into() }
+                    }
+                    Property::Scale => continue,
+                };
+                if !value.is_finite() {
+                    return Err(format!("retargeted animation '{name}' contains a non-finite value"));
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// Builds a clip for this skeleton from another model. The mapping is source node name to target node name;
     /// omitted names match exactly. Values are transferred relative to each node's bind pose.
     pub fn retarget_clip(
@@ -1074,6 +1222,50 @@ mod tests {
         assert_eq!(ch.sample(1.5).y, 2.0);
         assert_eq!(ch.sample(9.0).y, 4.0);
         assert_eq!(ch.sample(-1.0).x, 0.0);
+    }
+
+    #[test]
+    fn humanoid_retarget_maps_sides_scales_and_converts_parent_axes() {
+        let mut arm = node("mixamorig:LeftArm", Some(0));
+        arm.translation = Vec3::X;
+        let mut rig = node("root", None);
+        rig.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let mut target_arm = node("upper_arm.L", Some(0));
+        target_arm.translation = Vec3::X * 2.0;
+        let source = ModelData {
+            nodes: vec![node("root", None), arm],
+            clips: vec![Clip {
+                name: "reach".into(),
+                duration: 1.0,
+                morph_channels: vec![],
+                channels: vec![
+                    Channel {
+                        node: 1,
+                        property: Property::Translation,
+                        interpolation: Interpolation::Cubic,
+                        times: vec![0.0],
+                        values: vec![Vec4::X, Vec4::X * 2.0, Vec4::Y],
+                    },
+                    Channel {
+                        node: 1,
+                        property: Property::Rotation,
+                        interpolation: Interpolation::Linear,
+                        times: vec![0.0],
+                        values: vec![Quat::from_rotation_x(0.4).into()],
+                    },
+                ],
+            }],
+            ..Default::default()
+        };
+        let mut target = ModelData { nodes: vec![rig, target_arm], ..Default::default() };
+        let clip = target.retarget_humanoid(&source, "reach", "copy", &BTreeMap::new()).unwrap();
+        assert_eq!(clip.channels[0].node, 1);
+        assert!(clip.channels[0].values[0].abs_diff_eq(-2.0 * Vec4::Y, 1e-5));
+        assert!(clip.channels[0].values[1].abs_diff_eq(2.0 * (Vec4::X - Vec4::Y), 1e-5));
+        let q = Quat::from_vec4(clip.channels[1].values[0]);
+        assert!(q.dot(Quat::from_rotation_y(-0.4)).abs() > 0.99999);
+        target.nodes.push(node("LeftArm", Some(0)));
+        assert!(target.retarget_humanoid(&source, "reach", "copy", &BTreeMap::new()).is_err());
     }
 
     #[test]

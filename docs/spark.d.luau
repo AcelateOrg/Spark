@@ -698,6 +698,8 @@ declare extern type Model with
     size: vector
     function duration(self, clip: string): number
     function retarget(self, source: Model, clip: string, name: string, opts: { map: { [string]: string }?, scale: number? }?): ()
+    -- transfer across bind frames and different proportions, optionally overriding source-to-target bone names
+    function retarget_humanoid(self, source: Model, clip: string, name: string, map: { [string]: string }?): ()
     -- drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
     function free(self): ()
 end
