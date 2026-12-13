@@ -982,7 +982,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
 
 /// `sky(nil | false | true | { top, bottom, cubemap, blend, lighting })`.
 fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
-    const KEYS: &str = "top, bottom, cubemap, blend, lighting, atmosphere, turbidity, exposure, sun_disk, follow_sun";
+    const KEYS: &str = "top, bottom, cubemap, blend, lighting, atmosphere, turbidity, exposure, sun_disk, follow_sun, clouds, stars, moon";
     let t = match v {
         Value::Nil | Value::Boolean(false) => return Ok(None),
         Value::Boolean(true) => return Ok(Some(spark_core::Sky::default())),
@@ -990,7 +990,9 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
         _ => return Err(rt(format!("sky: expected a table {{ {KEYS} }}, true or nil, got {}", v.type_name()))),
     };
     let mut sky = spark_core::Sky::default();
+    let mut cubemap_path = None;
     let mut atmosphere: Option<spark_core::atmosphere::Atmosphere> = None;
+    let mut details = spark_core::atmosphere::SkyDetails::default();
     let mut follow_sun = true;
     for pair in t.pairs::<String, Value>() {
         let (k, x) = pair?;
@@ -999,14 +1001,9 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
             "top" => sky.top = to_color(&x, &what)?,
             "bottom" => sky.bottom = to_color(&x, &what)?,
             "cubemap" => {
-                sky.cubemap = match &x {
+                cubemap_path = match &x {
                     Value::Nil | Value::Boolean(false) => None,
-                    Value::String(path) => {
-                        let c =
-                            crate::untimed(|| w.assets.load_cubemap(&path.to_string_lossy())).map_err(|e| rt(format!("{what}: {e}")))?;
-                        w.assets.pin_cubemap(c);
-                        Some(c)
-                    }
+                    Value::String(path) => Some(path.to_string_lossy()),
                     _ => return Err(rt(format!("{what}: expected an image path (a 6:1 strip of +X -X +Y -Y +Z -Z faces)"))),
                 }
             }
@@ -1023,24 +1020,39 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
             "turbidity" => atmosphere.get_or_insert_with(Default::default).turbidity = to_num(&x, &what)?.clamp(0.1, 50.0),
             "exposure" => atmosphere.get_or_insert_with(Default::default).exposure = to_num(&x, &what)?.max(0.0),
             "sun_disk" => atmosphere.get_or_insert_with(Default::default).sun_disk = to_bool(&x, &what)?,
+            "clouds" | "stars" | "moon" => {
+                atmosphere.get_or_insert_with(Default::default);
+                match k.as_str() {
+                    "clouds" => details.clouds = to_num(&x, &what)?.clamp(0.0, 1.0),
+                    "stars" => details.stars = to_num(&x, &what)?.clamp(0.0, 1.0),
+                    _ => details.moon = to_bool(&x, &what)?,
+                }
+            }
             "follow_sun" => follow_sun = to_bool(&x, &what)?,
             _ => return Err(rt(format!("sky: unknown option '{k}' (allowed: {KEYS})"))),
         }
     }
     if let Some(air) = atmosphere {
-        if sky.cubemap.is_some() {
+        if cubemap_path.is_some() {
             return Err(rt("sky: `atmosphere` makes its own cube from the sun; drop `cubemap`".to_string()));
         }
         // Baked from the sun as it is now, and again whenever the sun turns (`follow_sun`, default on).
-        let cube = spark_core::atmosphere::bake(w, &air).map_err(|e| rt(format!("sky.atmosphere: {e}")))?;
+        let cube = spark_core::atmosphere::bake_detailed(w, &air, details).map_err(|e| rt(format!("sky.atmosphere: {e}")))?;
         if let Some(old) = w.live_sky.take() {
             w.assets.unpin_cubemap(old.cube);
             w.assets.free_cubemap(old.cube);
         }
         let baked_at = w.time.elapsed;
-        w.live_sky = Some(spark_core::atmosphere::LiveSky::new(air, follow_sun, w.scene.sun.direction, cube, baked_at));
+        let mut live = spark_core::atmosphere::LiveSky::new(air, follow_sun, w.scene.sun.direction, cube, baked_at);
+        live.details = details;
+        w.live_sky = Some(live);
         sky.cubemap = Some(cube);
         sky.blend = 1.0;
+    } else if let Some(path) = cubemap_path {
+        // Validate the entire spec first. Invalid atmospheric options must not load or pin an unused cube.
+        let cube = crate::untimed(|| w.assets.load_cubemap(&path)).map_err(|e| rt(format!("sky.cubemap: {e}")))?;
+        w.assets.pin_cubemap(cube);
+        sky.cubemap = Some(cube);
     }
     Ok(Some(sky))
 }

@@ -10,7 +10,7 @@
 //! along the light ray. The camera sits [`EYE_ALTITUDE`] above the ground. Below the horizon the ground is a dark,
 //! sun-lit albedo, so reflections of the lower hemisphere are not black.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::assets::ImageData;
 
@@ -56,6 +56,90 @@ pub struct Atmosphere {
 impl Default for Atmosphere {
     fn default() -> Self {
         Self { turbidity: 1.0, exposure: 1.0, sun_disk: true }
+    }
+}
+
+/// Optional sky layers. Kept separate so existing Rust `Atmosphere` literals and clear-sky bakes stay unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkyDetails {
+    /// Cloud coverage, from 0 (clear) to 1 (overcast).
+    pub clouds: f32,
+    /// Brightness of the night stars, 0..1.
+    pub stars: f32,
+    /// A moon opposite the sun.
+    pub moon: bool,
+}
+
+fn ramp(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+// Use a direction-space lattice, not face coordinates or game time. Adjacent cube faces must agree
+// at the seams, and a rebake for a moving sun must not reshuffle the stars or cloud shapes.
+fn sky_hash(x: i32, y: i32, z: i32) -> f32 {
+    let key = (x as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32).wrapping_mul(0x85eb_ca6b) ^ (z as u32).wrapping_mul(0xc2b2_ae35);
+    let state = key.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+    ((word >> 22) ^ word) as f32 / u32::MAX as f32
+}
+
+fn cloud_noise(p: Vec2) -> f32 {
+    let base = p.floor();
+    let [x, y] = base.as_ivec2().to_array();
+    let f = p - base;
+    let row = |j| {
+        let a = sky_hash(x, j, 17);
+        a + (sky_hash(x + 1, j, 17) - a) * ramp(f.x)
+    };
+    let a = row(y);
+    a + (row(y + 1) - a) * ramp(f.y)
+}
+
+impl SkyDetails {
+    /// Overlay the same linear radiance on the background, diffuse IBL and reflection source.
+    fn radiance(self, view: Vec3, sun: Vec3, mut sky: Vec3, exposure: f32) -> Vec3 {
+        if view.y <= 0.0 {
+            return sky;
+        }
+        let horizon = ramp(view.y / 0.13);
+        let night = ramp((-sun.y - 0.015) / 0.17) * horizon;
+        if night > 0.0 && self.stars > 0.0 {
+            let p = view * 17.0;
+            let cell = p.round();
+            let [x, y, z] = cell.as_ivec3().to_array();
+            let seed = sky_hash(x, y, z);
+            if seed > 0.95 {
+                let brightness = (seed - 0.95) * 20.0;
+                let falloff = ramp(1.0 - (p - cell).length_squared() / 0.23);
+                let tint = Vec3::new(0.65, 0.8, 1.0).lerp(Vec3::new(1.0, 0.88, 0.72), sky_hash(z, x, y));
+                sky += tint * (night * self.stars.clamp(0.0, 1.0) * exposure * brightness * falloff);
+            }
+        }
+        if night > 0.0 && self.moon {
+            // A slightly enlarged disk remains visible between texel centres at the 64 px face resolution.
+            let d2 = (view + sun).length_squared();
+            let disk = 1.0 - ramp((d2 - 0.0012) / 0.0024);
+            let glow = 0.045 / (1.0 + 80.0 * d2);
+            sky += Vec3::new(0.77, 0.86, 1.0) * ((disk + glow) * night * exposure);
+        }
+        if self.clouds > 0.0 {
+            // A shallow curved layer: the horizon fades to clear air instead of stretching an infinite sheet.
+            let mut p = Vec2::new(view.x, view.z) * (2.1 / (view.y + 0.24)) + Vec2::new(6.7, -3.2);
+            let mut density = 0.0;
+            for weight in [0.55, 0.27, 0.13, 0.05] {
+                density += weight * cloud_noise(p);
+                p = Vec2::new(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y) + Vec2::splat(1.7);
+            }
+            let coverage = self.clouds.clamp(0.0, 1.0);
+            let thickness = ramp((density + coverage - 0.86) / 0.28);
+            let daylight = ramp((sun.y + 0.12) / 0.35);
+            let warm = Vec3::new(1.0, 0.47, 0.25).lerp(Vec3::new(0.94, 0.97, 1.0), ramp(sun.y / 0.32));
+            let rim = view.dot(sun).max(0.0).powi(10) * (1.0 - thickness);
+            let lit = warm * (daylight * (0.95 - 0.48 * density + rim)) + Vec3::new(0.006, 0.009, 0.017);
+            sky = sky.lerp(lit * exposure, horizon * thickness * ramp(coverage * 8.0));
+        }
+        sky
     }
 }
 
@@ -172,6 +256,10 @@ pub fn sky_faces(sun_direction: Vec3, atmosphere: &Atmosphere, size: u32) -> [Im
 
 /// One face (0..6 = +X, -X, +Y, -Y, +Z, -Z) of [`sky_faces`], so a re-bake can be spread over frames.
 pub fn sky_face(face: usize, sun_direction: Vec3, atmosphere: &Atmosphere, size: u32) -> ImageData {
+    detailed_face(face, sun_direction, atmosphere, size, SkyDetails::default())
+}
+
+fn detailed_face(face: usize, sun_direction: Vec3, atmosphere: &Atmosphere, size: u32, details: SkyDetails) -> ImageData {
     let size = size.clamp(4, 512);
     let to_sun = if sun_direction.length_squared() > 1e-12 { -sun_direction.normalize() } else { Vec3::Y };
     let mut pixels = Vec::with_capacity((size * size * 4) as usize);
@@ -179,6 +267,7 @@ pub fn sky_face(face: usize, sun_direction: Vec3, atmosphere: &Atmosphere, size:
         for x in 0..size {
             let dir = face_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
             let c = sky_radiance(dir, to_sun, atmosphere);
+            let c = if details == SkyDetails::default() { c } else { details.radiance(dir, to_sun, c, atmosphere.exposure) };
             let srgb = crate::color::Color::rgb(c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0));
             pixels.extend_from_slice(&linear_to_srgb8(srgb));
         }
@@ -218,12 +307,30 @@ mod tests {
         assert!(one.iter().zip(&two).all(|(x, y)| x.pixels == y.pixels));
         assert!(one.iter().all(|f| f.width == 8 && f.pixels.len() == 8 * 8 * 4));
     }
+
+    #[test]
+    fn sky_layers_follow_sunlight_and_do_not_reshuffle_between_bakes() {
+        let a = Atmosphere::default();
+        let stars = SkyDetails { stars: 1.0, ..Default::default() };
+        let moon = SkyDetails { moon: true, ..stars };
+        assert_eq!(detailed_face(2, Vec3::NEG_Y, &a, 8, moon).pixels, sky_face(2, Vec3::NEG_Y, &a, 8).pixels);
+        let night = detailed_face(2, Vec3::Y, &a, 64, stars);
+        let count = night.pixels.chunks_exact(4).filter(|rgba| rgba[2] > 45).count();
+        assert!((1..512).contains(&count), "expected a sparse star field: {count}");
+        assert_eq!(night.pixels, detailed_face(2, Vec3::Y, &a, 64, stars).pixels);
+        let moonlit = detailed_face(2, Vec3::Y, &a, 64, moon);
+        assert!(moonlit.pixels[(32 * 64 + 32) * 4 + 2] > 230, "the moon should rise opposite the sun");
+        let overcast = SkyDetails { clouds: 1.0, ..moon };
+        assert!(detailed_face(2, Vec3::Y, &a, 64, overcast).pixels[(32 * 64 + 32) * 4 + 2] < 100);
+        assert_ne!(detailed_face(2, Vec3::NEG_Y, &a, 8, overcast).pixels, sky_face(2, Vec3::NEG_Y, &a, 8).pixels);
+    }
 }
 
 /// The atmosphere sky of a world (`sky { atmosphere = true }`), re-baked when the sun turns (time of day).
 #[derive(Clone, Debug)]
 pub struct LiveSky {
     pub atmosphere: Atmosphere,
+    pub details: SkyDetails,
     /// Re-bake when the sun moves; `false` keeps the sky as it was baked.
     pub follow_sun: bool,
     /// The sun direction the current cube was baked for.
@@ -238,7 +345,13 @@ pub struct LiveSky {
 
 impl LiveSky {
     pub fn new(atmosphere: Atmosphere, follow_sun: bool, baked_for: Vec3, cube: crate::CubemapId, baked_at: f64) -> Self {
-        Self { atmosphere, follow_sun, baked_for, cube, baked_at, pending: None }
+        Self { atmosphere, details: SkyDetails::default(), follow_sun, baked_for, cube, baked_at, pending: None }
+    }
+
+    fn face(&self, face: usize, sun: Vec3) -> ImageData {
+        // Keep the star lattice at the initial resolution through a day/night cycle, still one face per frame.
+        let size = if self.details == SkyDetails::default() { LIVE_FACE_SIZE } else { DEFAULT_FACE_SIZE };
+        detailed_face(face, sun, &self.atmosphere, size, self.details)
     }
 }
 
@@ -254,7 +367,12 @@ const REBAKE_SECONDS: f64 = 0.25;
 
 /// Bakes the atmosphere for the current sun into a new pinned cube.
 pub fn bake(world: &mut crate::World, atmosphere: &Atmosphere) -> Result<crate::CubemapId, String> {
-    let faces = sky_faces(world.scene.sun.direction, atmosphere, DEFAULT_FACE_SIZE);
+    bake_detailed(world, atmosphere, SkyDetails::default())
+}
+
+/// Bake optional layers into the same cube used by the background and both IBL filters.
+pub fn bake_detailed(world: &mut crate::World, atmosphere: &Atmosphere, details: SkyDetails) -> Result<crate::CubemapId, String> {
+    let faces = std::array::from_fn(|face| detailed_face(face, world.scene.sun.direction, atmosphere, DEFAULT_FACE_SIZE, details));
     let cube = world.assets.add_cubemap(faces)?;
     world.assets.pin_cubemap(cube);
     Ok(cube)
@@ -272,7 +390,7 @@ pub fn update(world: &mut crate::World) {
     }
     // A re-bake in progress gets one more face this frame; the cube changes once all six are done.
     if let Some((sun, mut faces)) = live.pending.take() {
-        faces.push(sky_face(faces.len(), sun, &live.atmosphere, LIVE_FACE_SIZE));
+        faces.push(live.face(faces.len(), sun));
         if faces.len() < 6 {
             live.pending = Some((sun, faces));
         } else if let Ok(faces) = <[ImageData; 6]>::try_from(faces)
@@ -287,7 +405,7 @@ pub fn update(world: &mut crate::World) {
     let now = world.time.elapsed;
     let turned = sun.dot(live.baked_for.try_normalize().unwrap_or(Vec3::NEG_Y)) < REBAKE_COS;
     if live.follow_sun && turned && now - live.baked_at >= REBAKE_SECONDS {
-        live.pending = Some((world.scene.sun.direction, vec![sky_face(0, world.scene.sun.direction, &live.atmosphere, LIVE_FACE_SIZE)]));
+        live.pending = Some((world.scene.sun.direction, vec![live.face(0, world.scene.sun.direction)]));
         live.baked_for = sun;
         live.baked_at = now;
     }
