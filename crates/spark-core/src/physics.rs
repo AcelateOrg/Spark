@@ -875,6 +875,11 @@ pub fn recover_ragdoll(world: &mut World, root: ObjectId, seconds: f32) -> Resul
     Ok(())
 }
 
+/// Simulation and the recovery blend both own the bone transforms, even between fixed steps.
+pub(crate) fn ragdoll_owns_pose(world: &World, root: ObjectId) -> bool {
+    world.physics.ragdolls.get(&root).is_some_and(|state| !state.recovered)
+}
+
 /// Every live bone of the ragdoll is nearly at rest (also true while it recovers and after it did).
 pub fn ragdoll_settled(world: &World, root: ObjectId) -> bool {
     world.physics.ragdolls.get(&root).is_none_or(|state| state.settled || state.recovered || state.recovery.is_some())
@@ -916,6 +921,10 @@ fn advance_ragdoll_recovery(world: &mut World, dt: f32) {
             animation::skin(world, root);
         } else if let Some(state) = world.physics.ragdolls.get_mut(&root) {
             state.recovery = Some(time);
+            // Without a solver step there is no post-step skinning, but recovery still moves the bones.
+            if !world.physics.enabled || world.physics.backend.is_none() {
+                animation::skin(world, root);
+            }
         }
     }
 }

@@ -482,8 +482,9 @@ pub fn seek(world: &mut World, root: ObjectId, time: f32) -> Result<(), String> 
 /// Deforms the skinned meshes of `root` from the bone transforms that are in the scene right now, without
 /// advancing a clip. Physics uses this after it moved the bones of a ragdoll.
 pub(crate) fn skin(world: &mut World, root: ObjectId) {
-    attach(world, root);
-    skin_and_pose(world, root, false, 0.0);
+    if attach(world, root) {
+        skin_current_pose(world, root);
+    }
 }
 
 /// World-space linear and angular velocity of every node, from the pose before the latest update to the pose in the
@@ -556,6 +557,14 @@ pub fn update(world: &mut World, dt: f32) {
     for root in roots {
         if !world.scene.contains(root) {
             world.animator.remove_object(root);
+            continue;
+        }
+        if crate::physics::ragdoll_owns_pose(world, root) {
+            // Frozen tracks are retained for recovery, not sampled over the physics pose.
+            if let Some(inst) = world.animator.instances.get_mut(&root) {
+                inst.motion = Vec3::ZERO;
+                inst.pose_dt = 0.0;
+            }
             continue;
         }
         // Motion matching gives the desired path in world space; the database works in the model's frame.
@@ -721,6 +730,9 @@ fn collect_markers(
 }
 
 fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f32) {
+    if crate::physics::ragdoll_owns_pose(world, root) {
+        return;
+    }
     let Some(inst) = world.animator.instances.get_mut(&root) else { return };
     let Some(model) = world.assets.model(inst.model) else { return };
 
@@ -844,7 +856,6 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
         pose.entry(bone).or_insert((n.translation, n.rotation, n.scale));
     }
     let nodes = inst.nodes.clone();
-    let parts = inst.parts.clone();
     let mut morph_weights = inst.morph_weights.clone();
     for (&node, base) in &inst.morph_weights {
         if total > 0.0 && tracks.iter().any(|(clip, _, _)| model.clips[*clip].morph_channels.iter().any(|ch| ch.node == node)) {
@@ -874,7 +885,8 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
             }
         }
     }
-    let model_id = inst.model;
+    inst.morph_evaluated = morph_weights;
+    inst.restore_nodes.clear();
     for (node, (t, r, s)) in pose {
         // A clip may also animate a different glTF scene or a sibling outside the selected subtree.
         if let Some(&id) = nodes.get(node)
@@ -892,11 +904,19 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
         apply_ik(world, &nodes, k);
     }
 
-    // 2. Skinning on the CPU or prepare a validated GPU skinning job.
+    skin_current_pose(world, root);
+}
+
+/// Consume only the final scene transforms. A physics step must never sample a clip or re-run IK.
+fn skin_current_pose(world: &mut World, root: ObjectId) {
+    let Some(inst) = world.animator.instances.get(&root) else { return };
+    let model_id = inst.model;
     let Some(model) = world.assets.model(model_id) else { return };
+    let nodes = &inst.nodes;
+    let morph_weights = &inst.morph_evaluated;
     let mut jobs = Vec::new();
     let mut gpu_jobs = Vec::new();
-    for p in &parts {
+    for p in &inst.parts {
         if !world.scene.contains(p.object) {
             continue;
         }
@@ -940,8 +960,6 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
     }
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.skinned_once = true;
-        inst.restore_nodes.clear();
-        inst.morph_evaluated = morph_weights;
     }
 }
 
@@ -1475,6 +1493,10 @@ pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> 
         None => inst.ik.remove(name),
     };
     inst.skinned_once = false;
+    if crate::physics::ragdoll_owns_pose(world, root) {
+        return Ok(());
+    }
+    let inst = &world.animator.instances[&root];
     // Bones of the old chain go back to the bind pose (clips that move them win).
     let Some(model) = world.assets.model(inst.model) else { return Ok(()) };
     for b in old.iter().flat_map(ik_bones) {
@@ -1499,6 +1521,10 @@ pub fn set_foot_ik(world: &mut World, root: ObjectId, foot_ik: Option<FootIk>) -
     inst.foot_ik_state = FootIkState::default();
     inst.skinned_once = false;
     let Some(old) = old else { return Ok(()) };
+    if crate::physics::ragdoll_owns_pose(world, root) {
+        return Ok(());
+    }
+    let inst = &world.animator.instances[&root];
     // Bones of the old setup go back to the bind pose (clips that move them win on the next update).
     let Some(model) = world.assets.model(inst.model) else { return Ok(()) };
     for chain in [old.left, old.right].into_iter().flatten() {
@@ -1629,6 +1655,34 @@ mod tests {
         assert_eq!(positions(body), positions(whole));
         let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
         assert!(!doll.bodies.contains(&foot));
+    }
+
+    #[test]
+    fn ragdoll_skinning_and_recovery_do_not_replay_clips_or_ik() {
+        let (mut world, model) = rig_world();
+        let root = spawn_model(&mut world, model, None).unwrap();
+        play(&mut world, root, "idle", AnimParams::default()).unwrap();
+        let bone = bone(&mut world, root, "spine").unwrap();
+        let spine = world.animator.instances[&root].nodes[bone];
+        let look = Ik::LookAt { bone, axis: Vec3::Z, target: Vec3::X, limit: 1.0, weight: 1.0 };
+        set_ik(&mut world, root, "look", Some(look)).unwrap();
+        update(&mut world, 0.125);
+        let before = world.scene[spine].transform.position;
+        crate::physics::spawn_ragdoll(&mut world, root, &Default::default()).unwrap();
+        let fallen = before + Vec3::X;
+        world.scene[spine].transform.position = fallen;
+        world.scene[spine].transform.rotation = Quat::IDENTITY;
+        skin(&mut world, root);
+        update(&mut world, 0.1);
+        assert_eq!(world.scene[spine].transform.position, fallen);
+        assert_eq!(world.scene[spine].transform.rotation, Quat::IDENTITY);
+        crate::physics::recover_ragdoll(&mut world, root, 0.5).unwrap();
+        crate::physics::step(&mut world, 0.25).unwrap();
+        update(&mut world, 0.1);
+        assert!(world.scene[spine].transform.position.abs_diff_eq(fallen.lerp(before, 0.5), 1e-5));
+        crate::physics::step(&mut world, 0.25).unwrap();
+        assert_eq!(world.scene[spine].transform.position, before);
+        assert_eq!(world.animator.instances[&root].speed, 1.0);
     }
 
     #[test]
