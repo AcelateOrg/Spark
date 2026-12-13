@@ -121,7 +121,7 @@ const USAGE: &str = "Usage:
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
                 [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
-  spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
+  spark serve <path> [--port N] [--public] [--input FILE] run the game as a dedicated server (no window or GPU)
   spark add <name>[@version]              add a package from the registry (game.toml registry = \"url\")
   spark add <name> --path DIR | --git URL add a package from a folder or git URL to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
@@ -290,7 +290,7 @@ fn command_help(cmd: &str) -> String {
 fn serve(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "usage: spark serve path/to/game [--port N] [--public] [--fixed-dt S] [--timeout S]\n\
+            "usage: spark serve path/to/game [--port N] [--public] [--input FILE] [--fixed-dt S] [--timeout S]\n\
                   Runs the game without a window until it calls quit(); net.host listens on --port (and on every address with --public)."
         );
         return util::EXIT_OK;

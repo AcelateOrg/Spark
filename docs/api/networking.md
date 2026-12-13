@@ -124,6 +124,11 @@ real time without a window, GPU or sound. It does not start a match on its own. 
 is true from `start()`, even before `net.host`. It is false in a normal `--headless` run, editor Play and
 `spark test`. Use `net.is_host` to ask whether a session is actually hosting.
 
+For a repeatable local input sequence, add `--input controls.txt --frames 180` to either command.
+For example, put `1 key down right` and `61 key up right` on separate lines. Events run once before
+the numbered logic frame, starting at 1. Each process reads its own file. This scripts local controls,
+not packet timing or remote input. Leave `--public` off for loopback testing.
+
 ```lua
 function start()
     if net.dedicated then net.host({ port = 7777 }) end

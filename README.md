@@ -227,7 +227,7 @@ spark editor --version [--json]         query the installed editor without openi
 spark new path/to/game                  new game with the recommended layout: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
       [--template NAME]   template (default 3d)
 spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
-spark serve path/to/game [--port N] [--public]   run the game as a dedicated server (no window or GPU)
+spark serve path/to/game [--port N] [--public] [--input FILE]   run the game as a dedicated server (no window or GPU)
 spark build path/to/game [--out DIR] [--loose] [--no-zip] [--json]   one executable with everything inside (+ .zip / .tar.gz)
       [--app] [--skip-check] [--allow-broken] [--check-frames N]     macOS .app; package unvalidated; package with errors; validate N frames
 spark build --web path/to/game [--out DIR] [--json]   experimental WebGPU export: a folder to serve over HTTP (needs a source checkout)

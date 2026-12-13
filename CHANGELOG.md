@@ -8,6 +8,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- `spark serve` and packaged games running with `--serve` now play `--input FILE` on numbered logic
+  frames. Local UDP clients bind to loopback when connecting to a loopback host.
+
 - `spark schema --json` describes the supported `spark.import.toml` v1 settings. Import results list
   the policy and required caches. Invalid rules report `SPK-1608`. When an external move has multiple
   byte-identical candidates, `SPK-1609` leaves the asset identities untouched until you disambiguate.

@@ -24,7 +24,7 @@ spark editor [path/to/game]   # opens Spark Editor (a separate program installed
 spark editor mygame/assets/terrain/valley.tmj  # open this project directly on a map, scene, script or asset
 spark editor --version --json # check the installed editor's version and revision without opening it
 spark update [v0.2.0]         # self-update is disabled in the preview; install the release manually
-spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
+spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public, --input FILE)
 spark add NAME[@version]      # adds a package from the registry (shared Luau code), see "Packages"
 spark search WORD             # find packages in the registry by name or description
 spark update [NAME]           # update every registry package, or one, to the newest compatible version

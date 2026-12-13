@@ -280,7 +280,13 @@ impl Udp {
             .map_err(|e| NetError::Io(format!("'{addr}': {e} (expected host:port)")))?
             .next()
             .ok_or_else(|| NetError::Io(format!("'{addr}' has no address")))?;
-        let local = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        // A local match should not expose the client's ephemeral port on other interfaces.
+        let local = match (server.is_ipv4(), server.ip().is_loopback()) {
+            (true, true) => "127.0.0.1:0",
+            (false, true) => "[::1]:0",
+            (true, false) => "0.0.0.0:0",
+            (false, false) => "[::]:0",
+        };
         let socket = UdpSocket::bind(local).map_err(|e| NetError::Io(e.to_string()))?;
         socket.set_nonblocking(true).map_err(|e| NetError::Io(e.to_string()))?;
         let now = Instant::now();
@@ -861,6 +867,7 @@ mod tests {
         let mut h = Udp::host("127.0.0.1:0", 4).unwrap();
         let addr = h.local_addr().unwrap().to_string();
         let mut c = Udp::connect(&addr).unwrap();
+        assert!(c.local_addr().unwrap().ip().is_loopback());
         if let Some(k) = cond {
             h = h.with_conditioner(k);
             c = c.with_conditioner(LinkConditioner { seed: k.seed + 1, ..k });

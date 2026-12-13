@@ -30,7 +30,7 @@ Spark Engine flags:
   --snapshot-out PATH   save the newest snapshot at exit (implies --snapshot-ring 1)
   --restore PATH        start from a saved snapshot after start(), before the first frame (see `spark state-diff --restore`)
   --screenshot-every N  also save a PNG every N frames (PATH-00042.png next to --screenshot)
-  --input FILE          scripted input for headless runs, one event per line:
+  --input FILE          scripted input for --headless and --serve, one event per line (logic frames start at 1):
                         `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`, `FRAME wheel AMOUNT`, `FRAME text STRING`
   --save-file PATH      use a separate save file for this Luau game, including headless and packed runs
   --bench               headless: draw every frame and print frame times as JSON at exit (see `spark bench`)
@@ -413,7 +413,7 @@ impl App {
         }
         let interactive = !self.args.headless && !self.args.serve;
         let result = if self.args.serve {
-            run_server(self, game)
+            run_server(&self.args, game)
         } else if self.args.headless {
             run_headless(self, game)
         } else {
@@ -944,14 +944,30 @@ impl Drop for Watchdog {
     }
 }
 
+/// Replay once per logic frame (not per fixed step). Restored frames consume all events due so far.
+fn scripted_input(args: &RunArgs) -> Result<impl FnMut(&mut World), String> {
+    let events = match &args.input {
+        Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {}: {e}", p.display()))?)?,
+        None => Vec::new(),
+    };
+    let mut events = events.into_iter().peekable();
+    Ok(move |world: &mut World| {
+        let frame = world.time.frame + 1;
+        while let Some((_, event)) = events.next_if(|(at, _)| *at <= frame) {
+            apply_input(world, &event);
+        }
+    })
+}
+
 /// A dedicated server: the game runs in real time without a window, a GPU or sound until it calls `quit()` (or the
 /// process is stopped). Frames are paced to `time.fixed_dt` (1/60 s by default); a slow frame is caught up by the
 /// fixed-step accumulator, capped so it cannot spiral. A script error ends the run through the shared shutdown path
 /// (exit code 1).
-fn run_server<G: Game>(app: App, game: G) -> Result<(), String> {
-    let _watchdog = Watchdog::start(app.args.timeout);
+fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
+    let _watchdog = Watchdog::start(args.timeout);
     let started = Instant::now();
-    let mut world = new_world(&app.args);
+    let mut replay_input = scripted_input(args)?;
+    let mut world = new_world(args);
     let mut game = Some(game);
     let game_mut = game.as_mut().expect("the game is alive until shutdown");
     log::info!("Spark {VERSION} server (no window, no GPU)");
@@ -965,13 +981,13 @@ fn run_server<G: Game>(app: App, game: G) -> Result<(), String> {
             reason = EndReason::Error(format!("script error: {e}"));
             break;
         }
-        if let Some(limit) = app.args.timeout
+        if let Some(limit) = args.timeout
             && started.elapsed().as_secs_f32() > limit
         {
             reason = EndReason::Timeout;
             break;
         }
-        if app.args.frames.is_some_and(|n| world.time.frame >= n) {
+        if args.frames.is_some_and(|n| world.time.frame >= n) {
             reason = EndReason::Frames;
             break;
         }
@@ -981,6 +997,7 @@ fn run_server<G: Game>(app: App, game: G) -> Result<(), String> {
         let now = Instant::now();
         let real = (now - last).as_secs_f32();
         last = now;
+        replay_input(&mut world);
         run_frame(game_mut, &mut world, real);
         next += step;
         let now = Instant::now();
@@ -992,7 +1009,7 @@ fn run_server<G: Game>(app: App, game: G) -> Result<(), String> {
     }
     let frames = world.time.frame;
     let mut renderer = None;
-    let result = shutdown(game, &mut world, &mut renderer, &app.args, None, &reason, false);
+    let result = shutdown(game, &mut world, &mut renderer, args, None, &reason, false);
     log::info!("server stopped after {frames} frames");
     result
 }
@@ -1020,6 +1037,7 @@ fn headless_step<G: Game>(game: &mut G, world: &mut World, real: f32) -> f32 {
 fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let _watchdog = Watchdog::start(app.args.timeout);
     let started = Instant::now();
+    let mut replay_input = scripted_input(&app.args)?;
     let (w, h) = output_size(&app);
     let mut renderer = Some(Renderer::new_headless(w, h)?);
     log::info!("Spark {VERSION} (headless {w}x{h}) | GPU: {}", renderer.as_ref().expect("renderer").info());
@@ -1038,11 +1056,6 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     {
         reason = EndReason::Error(e);
     }
-    let script = match &app.args.input {
-        Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {}: {e}", p.display()))?)?,
-        None => Vec::new(),
-    };
-    let mut next_event = 0;
     let mut bench = Bench::default();
     let mut capture_draws = 0u64;
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
@@ -1075,12 +1088,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
             // A restored frame may already meet the --frames limit.
             continue;
         }
-        // Events for the frame about to run (frame numbers start at 1, like time.frame).
-        let frame = world.time.frame + 1;
-        while next_event < script.len() && script[next_event].0 <= frame {
-            apply_input(&mut world, &script[next_event].1);
-            next_event += 1;
-        }
+        replay_input(&mut world);
         if let Some(e) = game_mut.error() {
             reason = EndReason::Error(format!("script error: {e}"));
             break;
@@ -1883,6 +1891,32 @@ mod input_script_tests {
         // The event loop's `exiting` (or a second close) must not clean up again.
         assert!(!shutdown.claim(EndReason::Error("second".into())));
         assert_eq!(shutdown.reason(), Some(&EndReason::Quit));
+    }
+
+    #[test]
+    fn server_replays_input_by_logic_frame() {
+        use spark_core::Key;
+        use std::io::Write;
+
+        struct Probe<'a>(&'a mut Vec<(bool, bool, bool)>);
+        impl Game for Probe<'_> {
+            fn update(&mut self, w: &mut World, _: f32) {
+                let key = Key::Space;
+                self.0.push((w.input.pressed(key), w.input.down(key), w.input.released(key)));
+            }
+        }
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("spark-server-input-{}-{stamp}", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(b"3 key up space\n1 key down space\n").unwrap();
+        drop(file);
+        let args = RunArgs { serve: true, frames: Some(3), input: Some(path.clone()), ..RunArgs::default() };
+        let mut seen = Vec::new();
+        let result = run_server(&args, Probe(&mut seen));
+        std::fs::remove_file(path).unwrap();
+        result.unwrap();
+        assert_eq!(seen, [(true, true, false), (false, true, false), (false, false, true)]);
     }
 
     #[test]
