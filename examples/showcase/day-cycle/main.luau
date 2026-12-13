@@ -1,10 +1,11 @@
+--!strict
 -- Showcase: a day in 40 seconds. Only the sun moves; the physically based sky and its lighting follow it.
 -- C toggles clouds. N switches to a moonlit night facing the camera, then back to the cycle.
 local DAY_SECONDS = 40
 local START = 0.36 -- part of the day at the start: late afternoon
 local cloudy, night = false, false
 
-local function place_sun(t)
+local function place_sun(t: number)
     local angle = (START + t / DAY_SECONDS) * math.pi * 2
     -- The sun rises in the east (+X), peaks at 60 degrees, sets in the west.
     local dir = vec3(-math.cos(angle), -math.sin(angle) * 0.87, -0.5)
@@ -26,7 +27,7 @@ function start()
     camera.fov = 65
 end
 
-function update(dt)
+function update(_dt: number)
     local clouds_changed, night_changed = input.pressed("c"), input.pressed("n")
     if clouds_changed then cloudy = not cloudy end
     if night_changed then night = not night end
