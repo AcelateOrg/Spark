@@ -663,19 +663,14 @@ fn destroy_parts(world: &mut World, rope: &mut Rope) {
     for id in rope.joints.drain(..) {
         world.physics_mut().remove_joint(id);
     }
-    for id in rope.segments.drain(..) {
-        world.destroy_object(id);
-    }
-    if world.scene.contains(rope.root) {
-        world.destroy_object(rope.root);
-    }
+    // One retirement pass for the entire cable, even if an endpoint or link was
+    // destroyed earlier. Never include a user-owned hook or load in this batch.
+    let mut removed = std::mem::take(&mut rope.segments);
+    removed.push(rope.root);
+    removed.append(&mut rope.anchors);
+    world.destroy_objects(&removed);
     // The tube was made for this rope alone.
     world.assets.free_mesh(rope.mesh);
-    for id in rope.anchors.drain(..) {
-        if world.scene.contains(id) {
-            world.destroy_object(id);
-        }
-    }
     rope.b = None;
     rope.previous.clear();
 }
@@ -811,16 +806,14 @@ pub fn cut(world: &mut World, id: u64, index: u32) -> Result<(), String> {
     for joint in rope.joints.drain(index..) {
         world.physics_mut().remove_joint(joint);
     }
-    for segment in rope.segments.split_off(index) {
-        world.destroy_object(segment);
-    }
+    let mut removed = rope.segments.split_off(index);
     if let Some(b) = rope.b.take()
         && let Some(position) = rope.anchors.iter().position(|&anchor| anchor == b)
     {
-        rope.anchors.remove(position);
-        if world.scene.contains(b) {
-            world.destroy_object(b);
-        }
+        removed.push(rope.anchors.remove(position));
+    }
+    if !removed.is_empty() {
+        world.destroy_objects(&removed);
     }
     rope.length = rope.spacing * rope.segments.len() as f32;
     rope.previous.clear();
