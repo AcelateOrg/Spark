@@ -17,6 +17,7 @@ spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no win
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark lint path/to/game       # static warnings for traps that compile but do nothing (see "Lint"; --json, never fails)
 spark api search WORD         # find API names and signatures; a search with no hit exits 1 (`--json`: ok false)
+spark api compat approved/spark.d.luau --json  # compare embedded declarations with an approved file; exit 1 for breaking or review, not a type/runtime check
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)

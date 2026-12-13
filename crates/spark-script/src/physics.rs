@@ -932,15 +932,18 @@ pub(crate) fn dispatch_water(lua: &Lua) -> LuaResult<()> {
     }
     let rtc = runtime::runtime(lua)?;
     for event in events {
+        // Collisions run first. A pickup may be gone, or a previous water handler may
+        // have removed it or drained the pond. A live body still exits a removed volume.
+        let live = || with(lua, |w| Ok(w.scene.contains(event.object) && (!event.entered || w.physics().water(event.water).is_some())));
         let name = if event.entered { "water_enter" } else { "water_exit" };
         let handle = Value::UserData(lua.create_userdata(LuaWater(event.water))?);
         let local_event = object_event(name, event.object);
         if rtc.borrow().bus.listener_count(&local_event) > 0 {
-            runtime::emit(lua, &local_event, MultiValue::from_vec(vec![handle.clone()]))?;
+            runtime::emit_while(lua, &local_event, MultiValue::from_vec(vec![handle.clone()]), live)?;
         }
         if rtc.borrow().bus.listener_count(name) > 0 {
             let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(event.object))?), handle]);
-            runtime::emit(lua, name, args)?;
+            runtime::emit_while(lua, name, args, live)?;
         }
     }
     Ok(())
@@ -949,6 +952,87 @@ pub(crate) fn dispatch_water(lua: &Lua) -> LuaResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_removal_retires_both_joint_kinds_and_skips_stale_water_callbacks() -> LuaResult<()> {
+        let lua = Lua::new();
+        let mut world = spark_core::World::new();
+        spark_physics::install(&mut world);
+        lua.set_app_data(Shared(std::rc::Rc::new(std::cell::RefCell::new(world))));
+        lua.set_app_data::<runtime::SharedRuntime>(Default::default());
+        crate::api::install(&lua)?;
+        lua.load(
+            r#"
+            hits, entered, exited, timer = 0, 0, 0, false
+            function pond()
+                return physics.water({ min = vec3(-6, -2, -6), max = vec3(6, 2, 6), level = 0 })
+            end
+            function crate(name, x)
+                return group({ name = name, position = vec3(x, 0, 0), body = { shape = "box", mass = 500 } })
+            end
+            pond()
+            local function collect(actor, event, hinge)
+                actor:after(0, function() error("timer of a deleted pickup") end)
+                actor:on(event, function(other, info)
+                    assert(info.sensor and other:exists() and hinge.alive)
+                    assert(actor:destroy() and not hinge.alive)
+                    assert(not pcall(function() hinge:set_motor(1) end))
+                    assert(not hinge:remove())
+                    hits += 1
+                end)
+            end
+            local a = crate("Pickup", 0)
+            local b = group({ body = { type = "static", shape = "box", sensor = true } })
+            local c = group({ body2d = { type = "dynamic" } })
+            local d = group({ body2d = { type = "static", sensor = true } })
+            local hinge = { type = "hinge", collide = true }
+            collect(a, "collision", physics.joint(a, b, hinge))
+            collect(c, "collision2d", physics2d.joint(d, c, hinge))
+            after(0, function() timer = true end)
+            -- The first pickup entered water in the very step that produced its collision.
+            once("water_enter", function(obj, water)
+                assert(obj:exists() and obj.name == "Second" and water.alive)
+                assert(obj:destroy())
+                entered += 1
+            end)
+            once("water_enter", function(obj, water)
+                assert(obj:exists() and obj.name == "Third" and water:remove())
+                entered += 1
+            end)
+            once("water_enter", function(obj, water)
+                assert(obj:exists() and water.alive)
+                entered += 1
+            end)
+            on("water_exit", function(obj, water)
+                assert(obj:exists() and water.alive == (exited == 1))
+                exited += 1
+            end)
+            "#,
+        )
+        .exec()?;
+        let step = || -> LuaResult<()> {
+            runtime::begin_frame(&lua, 1.0 / 60.0, 1.0 / 60.0)?;
+            with(&lua, |w| {
+                spark_core::physics::step(w, 1.0 / 60.0).map_err(rt)?;
+                spark_core::physics2d::step(w, 1.0 / 60.0).map_err(rt)
+            })?;
+            dispatch_collisions(&lua)?;
+            dispatch_water(&lua)?;
+            runtime::run_timers(&lua)
+        };
+        step()?;
+        lua.load("assert(hits == 2 and entered == 0 and timer); crate('Second', 3)").exec()?;
+        step()?;
+        lua.load("assert(entered == 1); survivor = crate('Third', 3)").exec()?;
+        step()?;
+        lua.load("assert(entered == 2 and exited == 0)").exec()?;
+        step()?;
+        lua.load("assert(exited == 1); pond()").exec()?;
+        step()?;
+        lua.load("assert(entered == 3); survivor.position = vec3(20, 0, 0)").exec()?;
+        step()?;
+        lua.load("assert(exited == 2)").exec()
+    }
 
     #[test]
     fn restoring_a_checkpoint_discards_stale_contacts_without_consuming_once() -> LuaResult<()> {

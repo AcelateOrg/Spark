@@ -949,7 +949,7 @@ pub struct Physics {
     /// The last [`RECENT_COLLISIONS`] collisions of earlier frames with the frame they happened in (for inspection:
     /// `events` is empty again at the start of every frame).
     pub recent: std::collections::VecDeque<(u64, Collision)>,
-    /// Joints by number; joints of destroyed objects are removed at the next step.
+    /// Joints by number; destroying either endpoint retires the handle immediately.
     joints: BTreeMap<u64, Joint>,
     next_joint: u64,
     /// Pairs of layers (sorted names) that do not collide.
@@ -1011,6 +1011,10 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    pub(crate) fn prune_joints(&mut self, scene: &crate::scene::Scene) {
+        self.joints.retain(|_, j| scene.contains(j.a) && scene.contains(j.b));
+    }
+
     pub(crate) fn remove_object(&mut self, id: ObjectId) {
         self.ragdolls.remove(&id);
     }

@@ -90,6 +90,7 @@ const USAGE: &str = "Usage:
   spark test path/to/game [NAME...]       run scenario tests (tests/*.luau) headless; snapshots in tests/snapshots/
                           [--update]      accept changed snapshots   [--json]   [--max-time SECONDS]
   spark api search <words>|show <name>|list   look the Luau API up [--json]
+  spark api compat <approved/spark.d.luau> [--json]   compare embedded declarations; exit 1 for breaking changes or review
   spark schema [--json]                   the machine-readable contract: components (type, unit, default), events, globals
   spark doctor [path/to/game]             check this machine (GPU, editor, luau-lsp) and the game's docs [--json]
   spark screenshot path/to/game           render a PNG headless [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]

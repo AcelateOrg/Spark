@@ -201,6 +201,50 @@ impl Default for ZoneReverb {
     }
 }
 
+/// A desktop player that started without a speaker waits for its first output off the frame
+/// thread. Until delivery the world has no backend: sound.enabled() remains false.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PendingOutput {
+    ready: std::sync::mpsc::Receiver<Box<dyn AudioBackend>>,
+    // The last sender disconnects on shutdown, waking the sleeping worker without a join.
+    _stop: std::sync::mpsc::Sender<()>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PendingOutput {
+    /// Start after the initial open failed. That failure has already been logged.
+    pub fn watch_default() -> std::io::Result<Self> {
+        use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+        let (send, ready) = mpsc::sync_channel::<Box<dyn AudioBackend>>(1);
+        let (stop, quit) = mpsc::channel();
+        std::thread::Builder::new().name("spark-audio-discovery".into()).spawn(move || {
+            let mut host = CpalHost;
+            let wait = Duration::from_millis(GAVE_UP_PROBE_MS);
+            while let Err(RecvTimeoutError::Timeout) = quit.recv_timeout(wait) {
+                let Ok(manager) = host.open() else { continue };
+                if matches!(quit.try_recv(), Err(TryRecvError::Empty)) {
+                    let _ = send.try_send(Box::new(KiraBackend::from_manager(host, manager)));
+                }
+                break;
+            }
+        })?;
+        Ok(Self { ready, _stop: stop })
+    }
+
+    /// True when the player can drop the watcher. Never replace a backend installed by the game.
+    pub fn try_install(&self, audio: &mut spark_core::audio::Audio) -> bool {
+        if audio.has_backend() {
+            return true;
+        }
+        match self.ready.try_recv() {
+            Ok(backend) => audio.set_backend(backend),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+        true
+    }
+}
+
 /// Plays sounds through the default output device, and reopens it when it disappears.
 ///
 /// H is the [DeviceHost] that opens the device: [CpalHost] on a real machine, [SilentDevice] (or a test's
@@ -210,6 +254,8 @@ pub struct KiraBackend<H: DeviceHost = CpalHost> {
     host: H,
     /// The open device. None while the device is gone: its kira handles died with the old manager.
     manager: Option<AudioManager<H::Backend>>,
+    /// The world already polled the device for this batch; direct apply callers still poll once.
+    prepared: bool,
     /// Name of the device last opened, for the lifecycle log lines. A report names a device only while
     /// one is open, so this is not what a lost backend reports.
     device: String,
@@ -259,9 +305,14 @@ impl<H: DeviceHost> KiraBackend<H> {
         let manager = host.open().inspect_err(|no_device| {
             log::warn!("audio unavailable: code={} detail={}", no_device.code, no_device.detail);
         })?;
+        Ok(Self::from_manager(host, manager))
+    }
+
+    fn from_manager(host: H, manager: AudioManager<H::Backend>) -> Self {
         let mut backend = Self {
             host,
             manager: None,
+            prepared: false,
             device: String::new(),
             status: DeviceStatus::Unavailable,
             event: DeviceEvent::NoDevice,
@@ -280,7 +331,7 @@ impl<H: DeviceHost> KiraBackend<H> {
             zone_reverb: ZoneReverb::default(),
         };
         backend.adopt(manager, false);
-        Ok(backend)
+        backend
     }
 
     /// Takes a freshly opened manager: the device name, the status, and - after a loss - the epoch, the
@@ -715,10 +766,17 @@ impl<H: DeviceHost> AudioBackend for KiraBackend<H>
 where
     H::Backend: Send,
 {
-    fn apply(&mut self, commands: Vec<AudioCommand>) {
-        // Before the commands: a device that died this frame must not be played to, and one that can be
-        // reopened must be reopened before the world's restored mixer arrives.
+    fn prepare_device(&mut self) {
         self.poll_device();
+        self.prepared = true;
+    }
+
+    fn apply(&mut self, commands: Vec<AudioCommand>) {
+        // Poll exactly once. Switching again after the world prepared its mix would let new
+        // sounds start on the default settings of a device it has never seen.
+        if !std::mem::take(&mut self.prepared) {
+            self.poll_device();
+        }
         self.sounds.retain(|_, (h, _)| h.state() != PlaybackState::Stopped);
         self.custom.retain(|id, _| self.sounds.contains_key(id));
         // Keep a bounded history to distinguish completed tracks from tracks
@@ -952,6 +1010,88 @@ mod tests {
         assert_eq!(backend.device_epoch(), 0, "the world must not restore anything on the first device");
         assert!(backend.is_device_ready());
         assert_eq!(control.opens(), 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_late_or_replaced_output_receives_mute_before_play_and_keeps_paused_tracks() {
+        use spark_core::audio::flush;
+        use std::sync::{Arc, Mutex, mpsc};
+
+        // Use the real silent device lifecycle but record plays instead of opening any media.
+        struct Recorder(KiraBackend<SilentDevice>, Arc<Mutex<Vec<AudioCommand>>>);
+        impl AudioBackend for Recorder {
+            fn prepare_device(&mut self) {
+                self.0.retry_at = None; // Advance the test past backoff without a wall-clock sleep.
+                self.0.prepare_device();
+            }
+            fn apply(&mut self, commands: Vec<AudioCommand>) {
+                let mut seen = self.1.lock().unwrap();
+                if self.0.is_device_ready() {
+                    seen.extend(commands.iter().cloned());
+                } else {
+                    seen.clear();
+                }
+                drop(seen);
+                self.0.apply(commands.into_iter().filter(|c| !matches!(c, AudioCommand::Play { .. })).collect());
+            }
+            fn is_playing(&self, sound: SoundId) -> bool {
+                self.1.lock().unwrap().iter().any(|c| matches!(c, AudioCommand::Play { id, .. } if *id == sound))
+            }
+            fn is_device_ready(&self) -> bool {
+                self.0.is_device_ready()
+            }
+            fn device_epoch(&self) -> u64 {
+                self.0.device_epoch()
+            }
+        }
+
+        let mut world = spark_core::World::new();
+        let music = world.audio.bus("music");
+        world.audio.set_master_volume(0.0);
+        world.audio.set_bus_volume(music, 0.25, 0.0);
+        let params = PlayParams { bus: Some(music), ..Default::default() };
+        let held = world.audio.playlist(vec!["one".into(), "two".into()], params, 0.0, false).unwrap();
+        flush(&mut world);
+
+        let (send, ready) = mpsc::sync_channel::<Box<dyn AudioBackend>>(1);
+        let (stop, _quit) = mpsc::channel();
+        let pending = PendingOutput { ready, _stop: stop };
+        assert!(!pending.try_install(&mut world.audio));
+        let (backend, control) = silent("speaker");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        assert!(send.try_send(Box::new(Recorder(backend, seen.clone()))).is_ok());
+        assert!(pending.try_install(&mut world.audio));
+        flush(&mut world);
+        let check_first = |track: &str| {
+            let commands = seen.lock().unwrap();
+            let first = commands.iter().position(|c| matches!(c, AudioCommand::Play { .. })).unwrap();
+            assert!(commands[..first].iter().any(|c| matches!(c, AudioCommand::MasterVolume { volume } if *volume == 0.0)));
+            assert!(
+                commands[..first]
+                    .iter()
+                    .any(|c| matches!(c, AudioCommand::BusVolume { bus, volume, .. } if *bus == music && *volume == 0.25))
+            );
+            assert!(matches!(&commands[first], AudioCommand::Play { path, .. } if path.as_path() == Path::new(track)));
+            assert_eq!(commands.iter().filter(|c| matches!(c, AudioCommand::Play { .. })).count(), 1);
+        };
+        check_first("one");
+
+        assert!(world.audio.pause_playlist(held, true, 0.0));
+        control.lose();
+        flush(&mut world);
+        control.restore("headset");
+        let _new = world.audio.playlist(vec!["new".into()], params, 0.0, false).unwrap();
+        flush(&mut world);
+        check_first("new");
+        flush(&mut world);
+        check_first("new");
+        assert_eq!(world.audio.playlist_paused(held), Some(true));
+        assert!(world.audio.pause_playlist(held, false, 0.0));
+        flush(&mut world);
+        assert_eq!(world.audio.playlist_status(held), Some((0, true)));
+        assert!(seen.lock().unwrap().iter().any(|c| matches!(c, AudioCommand::Play { path, .. } if path.as_path() == Path::new("one"))));
+        assert_eq!(control.opens(), 2);
     }
 
     #[test]

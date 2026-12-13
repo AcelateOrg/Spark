@@ -427,8 +427,8 @@ impl Physics2d {
         self.joints.get(&id)
     }
 
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.joints.retain(|_, j| j.a != id && j.b != id);
+    pub(crate) fn prune_joints(&mut self, scene: &Scene) {
+        self.joints.retain(|_, j| scene.contains(j.a) && scene.contains(j.b));
     }
 
     pub fn remove_joint(&mut self, id: u64) -> bool {

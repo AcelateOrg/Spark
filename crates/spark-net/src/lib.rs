@@ -162,6 +162,8 @@ impl Backlog {
 struct Player {
     /// The transport connection now; `None` while lost.
     link: Option<PeerId>,
+    /// Negotiated once when the slot is created; a resumed link keeps the slot's protocol.
+    owner_epochs: bool,
     token: u64,
     lost_since: Option<Instant>,
     /// Reliable messages sent while the link was lost.
@@ -347,7 +349,7 @@ impl Net {
         port: u16,
         dial: Option<Dial>,
     ) -> Self {
-        let hello = json!({ "t": "hello", "magic": MAGIC, "v": PROTOCOL, "game": game, "pw": password });
+        let hello = json!({ "t": "hello", "magic": MAGIC, "v": PROTOCOL, "game": game, "pw": password, "owner_epochs": true });
         let started = transport.now();
         Self {
             transport,
@@ -404,6 +406,12 @@ impl Net {
             Side::Client { state, .. } if !self.closed && !matches!(state, ClientState::Joining { .. }) => vec![HOST],
             Side::Client { .. } => Vec::new(),
         }
+    }
+
+    /// Whether this client understands a fresh move epoch on a reliable owner correction.
+    /// Protocol-5 clients that did not advertise the extension keep their original wire semantics.
+    pub fn supports_owner_epochs(&self, player: u32) -> bool {
+        matches!(&self.side, Side::Host { players, .. } if players.get(&player).is_some_and(|p| p.owner_epochs))
     }
 
     /// Quality of the link to a player.
@@ -781,7 +789,8 @@ impl Net {
             }
             std::collections::btree_map::Entry::Vacant(entry) => {
                 *next_player += 1;
-                entry.insert(Player { link: Some(link), token, lost_since: None, backlog: Backlog::default() });
+                let owner_epochs = hello.get("owner_epochs").and_then(Value::as_bool).unwrap_or(false);
+                entry.insert(Player { link: Some(link), owner_epochs, token, lost_since: None, backlog: Backlog::default() });
                 out.push(Event::Join(id));
             }
         }
@@ -1000,6 +1009,22 @@ mod tests {
         fn peers(&self) -> Vec<PeerId> {
             self.inner.peers()
         }
+    }
+
+    #[test]
+    fn old_and_new_owners_can_share_a_session() {
+        let lab = NetLab::new(LinkConditioner::default());
+        let mut host = lab.host(HostConfig { port: 7777, max_players: 2, public: false, game: "test".into(), password: None }).unwrap();
+        let mut current = lab.join("7777", "test", None).unwrap();
+        let mut legacy = lab.join("7777", "test", None).unwrap();
+        let Side::Client { hello, .. } = &mut legacy.side else { unreachable!() };
+        hello.as_object_mut().unwrap().remove("owner_epochs");
+        current.poll();
+        assert_eq!(host.poll(), [Event::Join(2)]);
+        legacy.poll();
+        assert_eq!(host.poll(), [Event::Join(3)]);
+        assert!(host.supports_owner_epochs(2));
+        assert!(!host.supports_owner_epochs(3));
     }
 
     #[test]

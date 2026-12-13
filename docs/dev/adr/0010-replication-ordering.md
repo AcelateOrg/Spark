@@ -18,6 +18,22 @@ and an older client drops the unknown tag in `read_state` before any replica cha
 chunk. No field of an existing tag changed width, order or meaning; interpolation, key frames and the correction
 semantics are untouched.
 
+## Ordering an owner teleport without changing observer identity
+
+The host can receive an old absolute position even after issuing a reliable correction. An old
+acknowledgement can also reach the owner after the correction. Clock comparisons cannot prove
+which moves incorporated it. New clients advertise `owner_epochs: true` in the session hello. A host
+records this per player, across resumptions, not globally. A legacy peer in either direction
+keeps the previous protocol-5 behavior (a zero correction sequence, no epoch change).
+
+For a negotiated owner, the reliable correction names the current owner epoch, initially the
+spawn incarnation. Its previously zero sequence carries a fresh non-zero epoch drawn from the
+same counter as spawns. After successful enqueue the host expects this new epoch in owner moves,
+and uses it in acknowledgements only after accepting fresh input. The client switches atomically
+when applying the correction, clearing prior predictions and smoothing. Consecutive corrections
+chain over the ordered reliable stream. Observer snapshots, ownership changes and despawns still
+use the original object identity. No per-packet bytes or extra channel are required.
+
 ## Problem
 
 The previous host state stream sent independent chunks through one sequenced channel. A later chunk

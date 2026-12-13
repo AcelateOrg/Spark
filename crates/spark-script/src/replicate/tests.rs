@@ -12,12 +12,44 @@ fn pose(x: f32) -> Pose {
 #[test]
 fn clients_accumulate_credit_and_rotate_dirty_order() {
     let mut c = Client::default();
-    c.dirty.extend([(1, ALL), (2, ALL), (3, ALL)]);
+    for id in 1..=3 {
+        c.changed(id, ALL, false);
+    }
     assert_eq!(c.replenish(100.0, 1000.0), 100);
     assert_eq!(c.replenish(100.0, 1000.0), 200);
     assert_eq!(c.replenish(1000.0, 1000.0), 1000);
     c.cursor = 3;
     assert_eq!(c.ordered_dirty().map(|(&i, _)| i).collect::<Vec<_>>(), [3, 1, 2]);
+}
+
+#[test]
+fn stopped_motion_supplies_zero_velocity_after_a_delayed_or_lost_state() {
+    // Duel: a remote player releases the key at -1.5 m. Without a stop sample
+    // extrapolation drifts another quarter metre while waiting for the key frame.
+    for lost in 0..3 {
+        let mut c = Client::default();
+        let mut history = VecDeque::from([(0.0, pose(-1.0)), (3.0, pose(-1.25))]);
+        c.changed(7, POS | ROT, true);
+        for sample in 0..3 {
+            if sample == 1 {
+                c.changed(7, FIELDS, false);
+            }
+            let expected = [POS | ROT, POS | FIELDS, POS][sample];
+            // Reading the queue without enough credit does not consume a repeat.
+            for _ in 0..2 {
+                assert_eq!(c.ordered_dirty().next(), Some((&7, expected)));
+            }
+            if sample != lost {
+                history.push_back((6.0 + sample as f64 * 3.0, pose(-1.5)));
+            }
+            c.sent_or_skipped(7, true);
+        }
+        assert!(c.dirty.is_empty(), "stationary players do not consume bandwidth forever");
+        assert_eq!(displayed_pose(&history, 36.0, 3.0).unwrap().pos.x, -1.5);
+        c.changed(7, ALL, false);
+        c.sent_or_skipped(7, true);
+        assert!(c.dirty.is_empty(), "a key frame alone must not trigger repeats");
+    }
 }
 
 #[test]
@@ -27,6 +59,7 @@ fn respawning_a_node_before_the_next_host_frame_retires_its_old_owner_and_update
         oid,
         index,
         incarnation: u32::from(index),
+        owner_epoch: u32::from(index),
         last_owned_sequence: None,
         sync: Vec::new(),
         owner,
@@ -42,12 +75,12 @@ fn respawning_a_node_before_the_next_host_frame_retires_its_old_owner_and_update
     let (old, next) = (ObjectId::from_bits(0), ObjectId::from_bits(1));
     track_spawn(&mut rep, make(old, 7, 2));
     assert_eq!(owner(&rep, old), Some(2));
-    assert_eq!(rep.clients[&3].dirty.get(&7), Some(&ALL));
+    assert_eq!(rep.clients[&3].dirty.get(&7), Some(&PendingState::FULL));
     track_spawn(&mut rep, make(next, 8, 4));
     assert_eq!(rep.sent.len(), 1, "no old node left to despawn after its replacement");
     assert_eq!(owner(&rep, old), None);
     assert_eq!(owner(&rep, next), Some(4));
-    assert_eq!(rep.clients[&3].dirty, BTreeMap::from([(8, ALL)]));
+    assert_eq!(rep.clients[&3].dirty, BTreeMap::from([(8, PendingState::FULL)]));
 }
 
 #[test]
@@ -114,6 +147,7 @@ fn entries_are_small_and_precise() {
         oid: ObjectId::from_bits(0),
         index: 7,
         incarnation: 2,
+        owner_epoch: 2,
         last_owned_sequence: None,
         sync: Vec::new(),
         owner: spark_net::HOST,
@@ -241,6 +275,7 @@ fn acknowledgements_round_trip_and_leave_the_old_tags_alone() {
         oid: ObjectId::from_bits(0),
         index: 7,
         incarnation: 2,
+        owner_epoch: 2,
         last_owned_sequence: None,
         sync: Vec::new(),
         owner: 2,
@@ -486,6 +521,7 @@ fn a_refused_move_snaps_and_forgets_the_moves_the_host_did_not_apply() {
     client_states(&lua, &mut rep, &chunk).unwrap();
 
     let body = &rep.received[&7];
+    assert_eq!(body.owner_epoch, 2, "a legacy correction keeps the same owner stream");
     assert!(body.pending.is_empty(), "a refused move is not replayed");
     assert_eq!(body.shift, Vec3::ZERO);
     let position = with(&lua, |w| Ok(w.scene[oid].transform.position)).unwrap();
@@ -667,4 +703,69 @@ fn fragmented_states_converge_over_conditioned_udp() {
         assert!(start.elapsed() < Duration::from_secs(12), "replicas did not converge");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// In Duel a delayed pre-respawn move used to put the guest back at frame 3,
+/// and a stale acknowledgement then smoothed the owner away from the host.
+#[test]
+fn respawn_rejects_both_directions_of_old_input_but_next_move_is_accepted() {
+    let lab = spark_net::NetLab::new(spark_net::LinkConditioner::default());
+    lab.pause_clock();
+    let mut host =
+        lab.host(spark_net::HostConfig { port: 7777, max_players: 1, public: false, game: "duel".into(), password: None }).unwrap();
+    let mut player = lab.join("7777", "duel", None).unwrap();
+    player.poll();
+    assert_eq!(host.poll(), [spark_net::Event::Join(2)]);
+    player.poll();
+
+    let lua = Lua::new();
+    lua.set_app_data(Shared(Default::default()));
+    crate::net::install(&lua, &lua.globals()).unwrap();
+    let origin = with(&lua, |w| Ok(w.spawn_empty())).unwrap();
+    let copy = with(&lua, |w| Ok(w.spawn_empty())).unwrap();
+    let mut rep = Replication::new();
+    let opts = Options { sync: Vec::new(), owner: 2, validate: None, always: false };
+    replicate(&lua, &mut rep, &mut host, &Obj(origin), opts).unwrap();
+    host_frame(&lua, &mut rep, &mut host).unwrap();
+    player.poll();
+    let index = rep.sent[0].index;
+    let initial = rep.sent[0].incarnation;
+    let mut owner = Received::new(copy, initial, pose(0.0), 2, true);
+    owner.sent = 17;
+    predict(&mut owner.pending, 17, pose(2.0));
+    rep.received.insert(index, owner);
+    let send = |rep: &mut Replication, host: &mut spark_net::Net, epoch, sequence, x| {
+        let mut bytes = state_header(OWNED_TAG, 42.0, sequence);
+        encode_entry_header(&mut bytes, index, epoch, POS | ROT);
+        encode_transform(&mut bytes, POS | ROT, mm(pose(x).pos), quat16(Quat::IDENTITY), Vec3::ONE);
+        finish_state(&mut bytes, 1);
+        host_owned(&lua, rep, host, 2, &bytes).unwrap();
+    };
+    for x in [3.0, 5.0] {
+        with(&lua, |w| {
+            w.scene[origin].transform.position = pose(x).pos;
+            Ok(())
+        })
+        .unwrap();
+        correct(&lua, &mut rep, &mut host, origin).unwrap();
+    }
+    send(&mut rep, &mut host, initial, 17, 2.0);
+    assert_eq!(with(&lua, |w| Ok(w.scene[origin].transform.position)).unwrap(), pose(5.0).pos);
+    assert!(rep.sent[0].last_owned_sequence.is_none());
+    for event in player.poll() {
+        if let spark_net::Event::Raw { bytes, .. } = event {
+            client_states(&lua, &mut rep, &bytes).unwrap();
+        }
+    }
+    let fresh = rep.sent[0].owner_epoch;
+    assert_ne!(fresh, initial);
+    assert_eq!(rep.received[&index].owner_epoch, fresh);
+    assert_eq!(rep.received[&index].incarnation, initial);
+    client_states(&lua, &mut rep, &ack_chunk(42.0, &[(index, initial, mm(pose(2.0).pos), Quat::IDENTITY, 17)])).unwrap();
+    let owner = &rep.received[&index];
+    assert!(owner.last_ack.is_none() && owner.pending.is_empty() && owner.shift == Vec3::ZERO);
+    assert_eq!(with(&lua, |w| Ok(w.scene[copy].transform.position)).unwrap(), pose(5.0).pos);
+    send(&mut rep, &mut host, fresh, 18, 5.25);
+    assert_eq!(rep.sent[0].last_owned_sequence, Some(18));
+    assert_eq!(with(&lua, |w| Ok(w.scene[origin].transform.position)).unwrap(), pose(5.25).pos);
 }

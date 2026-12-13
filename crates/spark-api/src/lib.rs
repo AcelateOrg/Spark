@@ -7,11 +7,12 @@
 //! The component part of the file (`Object` fields, `SpawnProps`, `BodySpec`, `LightSpec`, `LightRef`) is generated
 //! from the reflection registry between `-- @generated components begin/end` markers; see [`components`].
 //!
-//! The registry is checked against the running engine by `crates/spark-script/tests/api_drift.rs`: a function that exists
-//! in the VM but not in the registry (or the other way round) fails CI. See `docs/adr/0001-api-registry.md`.
+//! The registry is checked against the running engine by `crates/spark-script/src/api_drift_tests.rs`: a function that exists
+//! in the VM but not in the registry (or the other way round) fails CI. See `docs/dev/adr/0001-api-registry.md`.
 #![forbid(unsafe_code)]
 
 pub mod codes;
+pub mod compat;
 pub mod components;
 pub mod guide;
 mod parse;

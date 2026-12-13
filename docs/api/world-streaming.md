@@ -45,7 +45,9 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
 - `world.stream(opts?)` loads cells around the camera, or around `opts.target` (an object). `radius` 0..64 (default 2),
   `budget` 1..64 cells per frame (default 1).
 - Reading, parsing, prefab expansion and decoding of plain textures and model files happen on a background thread;
-  the frame thread installs them and instantiates at most `budget` cells. A `guid:` asset reference is resolved when
+  the frame thread attempts at most `budget` installations and checks at most 64 new paths per frame. Jumping to
+  another area cancels irrelevant work. Returning to a cell never installs a late result from an earlier visit.
+  A `guid:` asset reference is resolved when
   the cell is instantiated.
 - `world.on("cell_loaded" | "cell_unloaded", fn, opts?)` gives the handler `{ x, z, file }`. Both are ordinary events,
   so priorities, `owner` and `once` work like every other `on`.

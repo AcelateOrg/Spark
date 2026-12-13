@@ -500,6 +500,10 @@ fn open_url(url: &str) {
     }
 }
 
+fn wants_audio(args: &RunArgs) -> bool {
+    !args.headless && !args.serve && !args.mute
+}
+
 /// A world with the physics backend installed (and audio unless muted / headless).
 fn new_world(args: &RunArgs) -> World {
     let mut world = World::new();
@@ -509,9 +513,7 @@ fn new_world(args: &RunArgs) -> World {
     if args.serve {
         world.serve = Some(spark_core::ServeSettings { port: args.port, public: args.public });
     }
-    if !args.headless
-        && !args.serve
-        && !args.mute
+    if wants_audio(args)
         && let Some(audio) = spark_audio::KiraBackend::new()
     {
         world.audio.set_backend(Box::new(audio));
@@ -1214,7 +1216,13 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let now = Instant::now();
     let mut world = new_world(&app.args);
     world.window.fullscreen = (app.fullscreen || app.args.fullscreen) && !app.args.windowed;
+    let pending_audio = if wants_audio(&app.args) && !world.audio.has_backend() {
+        spark_audio::PendingOutput::watch_default().inspect_err(|e| log::warn!("cannot watch for an audio device: {e}")).ok()
+    } else {
+        None
+    };
     let mut runner = Runner {
+        pending_audio,
         app,
         game: Some(game),
         splash,
@@ -1256,6 +1264,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
 
 struct Runner<G: Game> {
     app: App,
+    pending_audio: Option<spark_audio::PendingOutput>,
     /// The game, alive until the shutdown path drops it (its `Drop` flushes the save).
     game: Option<G>,
     world: World,
@@ -1462,6 +1471,9 @@ impl<G: Game> Runner<G> {
         let real = (now - self.last).as_secs_f32();
         self.last = now;
         let run = self.begin_window_frame(self.window_minimized());
+        if self.pending_audio.as_ref().is_some_and(|pending| pending.try_install(&mut self.world.audio)) {
+            self.pending_audio = None;
+        }
         self.world.debug.record_frame(real);
 
         if let Some(r) = &self.renderer {

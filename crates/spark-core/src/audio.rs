@@ -396,7 +396,7 @@ pub enum DeviceEvent {
     Reopened,
     /// A reopen attempt failed; the next one is later.
     ReopenFailed,
-    /// Every reopen attempt failed: audio stays off until the process makes a new backend.
+    /// The fast reopen attempts failed; a slow probe keeps watching for a returning device.
     GaveUp,
     /// There was nothing to open (headless host, no default output device, muted).
     NoDevice,
@@ -481,6 +481,9 @@ pub struct MixerDump {
 /// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
 /// the UI thread).
 pub trait AudioBackend: Send {
+    /// Poll the output before the world reads the device epoch and prepares this frame's mix.
+    /// A backend that switches devices must keep this selection through the following [`Self::apply`].
+    fn prepare_device(&mut self) {}
     /// Executes the queued commands of this frame (in order).
     fn apply(&mut self, commands: Vec<AudioCommand>);
     /// Is this sound still playing?
@@ -528,7 +531,7 @@ pub struct Audio {
     /// Camera position of the previous frame, for the listener velocity Doppler needs.
     last_camera: Option<Vec3>,
     /// The backend's device generation the mixer was last restored for (see [`Audio::flush`]).
-    device_epoch: u64,
+    device_epoch: Option<u64>,
 }
 
 impl std::fmt::Debug for Audio {
@@ -543,6 +546,14 @@ impl std::fmt::Debug for Audio {
 
 impl Audio {
     pub fn set_backend(&mut self, backend: Box<dyn AudioBackend>) {
+        // A speaker connected after a silent start has epoch zero too. It has never received
+        // the game's mixer, even though its epoch can match the old backend's.
+        let fresh = self.backend.is_none()
+            && !self.master_set
+            && self.buses.is_empty()
+            && self.playlists.is_empty()
+            && self.reverb == ReverbState::default();
+        self.device_epoch = fresh.then(|| backend.device_epoch());
         self.backend = Some(backend);
     }
 
@@ -678,8 +689,8 @@ impl Audio {
         if self.backend.is_none() {
             return;
         }
-        // A backend that lost its device may have reopened it: restore before the playlists notice dead handles.
-        self.restore_mixer();
+        // Prepare the device before interpreting dead handles as completed tracks.
+        self.prepare_device();
         // While the device is gone there is nothing to decide: the playlist resumes on its track when audio returns.
         if self.backend.as_ref().is_some_and(|b| !b.is_device_ready()) {
             return;
@@ -1179,7 +1190,18 @@ impl Audio {
     /// A backend that opened a new device has its mixer re-sent and its playlists resumed first
     /// (see [`Audio::restore_mixer`]).
     pub fn flush(&mut self) {
+        self.prepare_device();
+        self.apply_prepared();
+    }
+
+    fn prepare_device(&mut self) {
+        if let Some(backend) = &mut self.backend {
+            backend.prepare_device();
+        }
         self.restore_mixer();
+    }
+
+    fn apply_prepared(&mut self) {
         let commands = std::mem::take(&mut self.commands);
         if let Some(b) = self.backend.as_mut() {
             b.apply(commands);
@@ -1221,10 +1243,20 @@ impl Audio {
     fn restore_mixer(&mut self) {
         let Some(backend) = self.backend.as_mut() else { return };
         let epoch = backend.device_epoch();
-        if epoch == self.device_epoch {
+        if self.device_epoch == Some(epoch) || !backend.is_device_ready() {
             return;
         }
-        self.device_epoch = epoch;
+        self.device_epoch = Some(epoch);
+        // This frame may already contain new sounds. The new output must see master mute,
+        // bus settings and reverb before any Play, not one frame (or one sound) later.
+        let queued = std::mem::take(&mut self.commands);
+        let starts: std::collections::HashSet<_> = queued
+            .iter()
+            .filter_map(|command| match command {
+                AudioCommand::Play { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
         if self.master_set {
             self.commands.push(AudioCommand::MasterVolume { volume: self.master_volume });
         }
@@ -1246,6 +1278,13 @@ impl Audio {
         let mut playlists = std::mem::take(&mut self.playlists);
         for playlist in &mut playlists {
             playlist.failures = 0;
+            playlist.outgoing.retain(|sound| starts.contains(sound));
+            if playlist.sound.is_some_and(|sound| starts.contains(&sound)) {
+                continue; // Already queued on this device. Replaying would leave a second copy running.
+            }
+            // Even a paused playlist lost its handle. Resume must start the same track,
+            // not interpret its missing handle as a failed track and skip to the next.
+            playlist.sound = None;
             if !playlist.playing || playlist.paused {
                 continue;
             }
@@ -1255,6 +1294,18 @@ impl Audio {
             playlist.sound = Some(self.play(playlist.tracks[playlist.index].clone(), params));
         }
         self.playlists = playlists;
+        // The snapshot already contains the final values, including changes made during the gap.
+        // Old volume ramps must not undo the mute. Preserve sound commands in their original order.
+        self.commands.extend(queued.into_iter().filter(|command| {
+            !matches!(
+                command,
+                AudioCommand::MasterVolume { .. }
+                    | AudioCommand::BusVolume { .. }
+                    | AudioCommand::PauseBus { .. }
+                    | AudioCommand::BusEffects { .. }
+                    | AudioCommand::Reverb { .. }
+            )
+        }));
     }
 }
 
@@ -1306,7 +1357,8 @@ pub fn flush(world: &mut World) {
     world.audio.update_reverb(&world.scene);
     world.audio.update_occlusion(&world.scene, &world.physics, dt);
     world.audio.update_spatial(&world.scene, dt);
-    world.audio.flush();
+    // update_playlists prepared the device. Do not select another output underneath this mix.
+    world.audio.apply_prepared();
 }
 
 #[cfg(test)]

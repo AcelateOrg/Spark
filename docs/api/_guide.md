@@ -15,6 +15,7 @@ spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no win
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark lint path/to/game       # static warnings for traps that compile but do nothing (see "Lint"; --json, never fails)
 spark api search WORD         # find API names and signatures; a search with no hit exits 1 (`--json`: ok false)
+spark api compat approved/spark.d.luau --json  # compare embedded declarations with an approved file; exit 1 for breaking or review, not a type/runtime check
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)
@@ -768,7 +769,9 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
 - `world.stream(opts?)` loads cells around the camera, or around `opts.target` (an object). `radius` 0..64 (default 2),
   `budget` 1..64 cells per frame (default 1).
 - Reading, parsing, prefab expansion and decoding of plain textures and model files happen on a background thread;
-  the frame thread installs them and instantiates at most `budget` cells. A `guid:` asset reference is resolved when
+  the frame thread attempts at most `budget` installations and checks at most 64 new paths per frame. Jumping to
+  another area cancels irrelevant work. Returning to a cell never installs a late result from an earlier visit.
+  A `guid:` asset reference is resolved when
   the cell is instantiated.
 - `world.on("cell_loaded" | "cell_unloaded", fn, opts?)` gives the handler `{ x, z, file }`. Both are ordinary events,
   so priorities, `owner` and `once` work like every other `on`.
@@ -2995,6 +2998,8 @@ crate:destroy()                                 -- gone on every client too
 - The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
   overwritten. Scripts on replicated objects run everywhere: check `net.is_host`. `net.replicated(obj)` tells whether an
   object is replicated (on the host or a client).
+- When motion stops, up to two position-only follow-ups tell observers to stop extrapolating. They share the
+  normal state budget and carry the latest position, never a saved old pose. A periodic key frame still covers longer losses.
 - Closing or losing a client session destroys its replicated copies. A subsequent session recreates its own copies.
 - Message names that start with `spark:` belong to the engine.
 
@@ -3012,7 +3017,9 @@ The host stays authoritative and the owner is corrected without a visible snap:
   back, not jitter.
 - A refused move, or a gap bigger than `net.snap_distance`, puts the body at the host's pose at once and forgets the moves
   the host never applied, so a refused move is never replayed. `net.correct(obj)` on the host does exactly that (a
-  teleport, a respawn).
+  teleport, a respawn). With a current host and owner, a correction starts a new move stream:
+  moves and acknowledgements already in flight cannot undo the respawn. A legacy protocol-5 peer
+  still connects, but does not support this extra ordering guarantee.
 - `net.prediction(obj)` reports `sequence` (the last acknowledged move number), `pending` (moves not confirmed yet),
   `error` (metres of the last measured disagreement) and `position` (the host's pose at that acknowledgement); nil for an
   object this client does not own.

@@ -207,6 +207,10 @@ impl World {
         if removed.is_empty() {
             return false;
         }
+        // The entire subtree is gone. Retire both sets of joint handles before returning to
+        // script, scanning each set once rather than once per descendant.
+        self.physics.prune_joints(&self.scene);
+        self.physics2d.prune_joints(&self.scene);
         for oid in removed {
             self.nodes.remove_object(oid);
             self.animator.remove_object(oid);
@@ -214,7 +218,6 @@ impl World {
             self.nav.remove_object(oid);
             self.path_followers.remove_object(oid);
             self.physics.remove_object(oid);
-            self.physics2d.remove_object(oid);
             self.skeletons2d.remove_object(oid);
             crate::trail::drop_runtime(self, oid);
         }

@@ -12,6 +12,7 @@
 //!   every client.
 //! - **State:** `net.send_rate` times a second (20 by default) the host sends independently delivered binary chunks
 //!   with changes to position (to 1 mm), rotation, scale and synced fields. Each group tracks freshness separately.
+//!   Position changes queue two budgeted follow-ups: a stationary pose ends extrapolation even after a lost packet.
 //!   Each client has a byte budget per second (`net.bandwidth`, 64 KiB by default); what does not fit waits for the next
 //!   send, oldest first. Once a second a client gets everything again (a key frame), so a lost state never leaves it
 //!   wrong for long.
@@ -98,6 +99,9 @@ pub(super) struct Sent {
     pub(super) oid: ObjectId,
     pub(super) index: u16,
     pub(super) incarnation: u32,
+    /// The object's incarnation on the owner stream only. A respawn fences off in-flight moves
+    /// without re-spawning the node or disturbing interpolation on other clients.
+    pub(super) owner_epoch: u32,
     pub(super) last_owned_sequence: Option<u32>,
     pub(super) sync: Vec<String>,
     /// The player who moves it (`HOST`: the host itself).
@@ -117,6 +121,8 @@ pub(super) struct Sent {
 pub(super) struct Received {
     pub(super) oid: ObjectId,
     pub(super) incarnation: u32,
+    /// The owner stream can advance independently of the observer stream.
+    pub(super) owner_epoch: u32,
     /// (host tick, pose), oldest first.
     pub(super) history: VecDeque<(f64, Pose)>,
     /// The last full pose (a state may carry only the parts that changed).
@@ -143,6 +149,7 @@ impl Received {
         Self {
             oid,
             incarnation,
+            owner_epoch: incarnation,
             history: VecDeque::new(),
             last,
             freshness: Freshness::default(),
@@ -175,11 +182,23 @@ pub(super) fn advance_sequence(previous: &mut Option<u32>, sequence: u32) -> boo
     }
 }
 
+/// Only the mask is encoded. The follow-ups belong to this client: a congested peer
+/// must still learn that motion stopped even after another peer has caught up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PendingState {
+    mask: u8,
+    followups: u8,
+}
+
+impl PendingState {
+    const FULL: Self = Self { mask: ALL, followups: 0 };
+}
+
 /// What one client still has to get.
 #[derive(Default)]
 pub(super) struct Client {
     /// Parts (POS, ROT, ...) of each object (by number) not sent yet.
-    pub(super) dirty: BTreeMap<u16, u8>,
+    dirty: BTreeMap<u16, PendingState>,
     pub(super) last_key: Option<f64>,
     pub(super) credit: f64,
     pub(super) cursor: u16,
@@ -191,8 +210,30 @@ impl Client {
         self.credit as usize
     }
 
-    fn ordered_dirty(&self) -> impl Iterator<Item = (&u16, &u8)> {
-        self.dirty.range(self.cursor..).chain(self.dirty.range(..self.cursor))
+    fn changed(&mut self, index: u16, mask: u8, moved: bool) {
+        let pending = self.dirty.entry(index).or_default();
+        pending.mask |= mask;
+        if moved {
+            // The first equal sample supplies zero velocity. A second covers one
+            // lost state without continuously resending every stationary object.
+            pending.followups = 2;
+        }
+    }
+
+    fn sent_or_skipped(&mut self, index: u16, sent: bool) {
+        if sent
+            && let Some(pending) = self.dirty.get_mut(&index)
+            && pending.followups > 0
+        {
+            pending.mask = POS;
+            pending.followups -= 1;
+        } else {
+            self.dirty.remove(&index);
+        }
+    }
+
+    fn ordered_dirty(&self) -> impl Iterator<Item = (&u16, u8)> {
+        self.dirty.range(self.cursor..).chain(self.dirty.range(..self.cursor)).map(|(i, entry)| (i, entry.mask))
     }
 }
 

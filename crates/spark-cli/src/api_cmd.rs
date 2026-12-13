@@ -1,4 +1,4 @@
-//! `spark api search <words> | show <name> | list` - look the Luau API up from the terminal.
+//! `spark api search <words> | show <name> | list | compat <baseline>` - look up or compare Luau declarations.
 
 use serde_json::{Value, json};
 
@@ -34,7 +34,7 @@ fn documented(hits: &[spark_api::Hit]) -> Vec<Value> {
         .collect()
 }
 
-const USAGE: &str = "usage: spark api search <words...> [--limit N] [--json]\n       spark api show <name> [--json]     (name: spawn, Mesh.cube, Object.rotate_x, ...)\n       spark api list [--json]            (every global function, table and class)";
+const USAGE: &str = "usage: spark api search <words...> [--limit N] [--json]\n       spark api show <name> [--json]     (name: spawn, Mesh.cube, Object.rotate_x, ...)\n       spark api list [--json]            (every global function, table and class)\n       spark api compat <approved/spark.d.luau> [--json]";
 
 /// In-process JSON execution for `spark api search`. Returns `(json_envelope, exit_code)`.
 pub fn search_json(query: &str, limit: usize) -> (Value, i32) {
@@ -67,6 +67,11 @@ pub fn show_json(name: &str) -> (Value, i32) {
 
 pub fn run(mut args: Vec<String>) -> i32 {
     let json = take_flag(&mut args, "--json");
+    if let [cmd, rest @ ..] = args.as_slice()
+        && cmd == "compat"
+    {
+        return compat(rest, json);
+    }
     let limit = match take_value(&mut args, "--limit") {
         Ok(Some(n)) => match n.parse::<usize>() {
             Ok(n @ 1..=100) => n,
@@ -147,6 +152,49 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         other => usage(json, &format!("unknown subcommand '{other}'")),
     }
+}
+
+fn compat(args: &[String], json: bool) -> i32 {
+    let invalid = |msg: &str| {
+        if json {
+            print_json(&json_error("api compat", msg));
+        } else {
+            eprintln!("spark api compat: {msg}");
+        }
+        EXIT_USAGE
+    };
+    let [path] = args else { return invalid("expected one baseline: spark api compat approved/spark.d.luau [--json]") };
+    if path.starts_with('-') {
+        return invalid(&format!("unexpected option: {path}"));
+    }
+    let baseline = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return invalid(&format!("cannot read {path}: {e}")),
+    };
+    let report = match spark_api::compat::compare(&baseline, spark_api::D_LUAU) {
+        Ok(report) => report,
+        Err(e) => return invalid(&format!("{path}: {e}")),
+    };
+    let code = if report.ok() { EXIT_OK } else { EXIT_FAILED };
+    let scope = "Spark Luau declarations only; not a type check or a runtime test";
+    if json {
+        print_json(&json!({
+            "command": "api compat", "ok": report.ok(), "exit_code": code,
+            "baseline": path, "version": env!("CARGO_PKG_VERSION"), "scope": scope,
+            "added": report.added, "breaking": report.breaking, "review": report.review,
+        }));
+    } else {
+        println!("{path} -> Spark {} ({scope})", env!("CARGO_PKG_VERSION"));
+        for (label, changes) in [("breaking", &report.breaking), ("review", &report.review), ("added", &report.added)] {
+            println!("{label}: {}", changes.len());
+            for change in changes {
+                let before = change.before.as_deref().unwrap_or("-");
+                let after = change.after.as_deref().unwrap_or("-");
+                println!("  {}: {} ({before} => {after})", change.name, change.reason);
+            }
+        }
+    }
+    code
 }
 
 fn usage(json: bool, msg: &str) -> i32 {
@@ -285,6 +333,14 @@ fn suggestions(api: &spark_api::Api, name: &str, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compat_uses_the_shipped_api_and_requires_one_explicit_baseline() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spark.d.luau");
+        assert_eq!(run(vec!["compat".into(), path.to_string_lossy().into(), "--json".into()]), EXIT_OK);
+        assert_eq!(run(vec!["compat".into(), "--json".into()]), EXIT_USAGE);
+        assert_eq!(run(vec!["compat".into(), "--limit".into(), "8".into(), "--json".into()]), EXIT_USAGE);
+    }
 
     #[test]
     fn save_discovery_includes_basic_operations_and_the_installed_guide() {

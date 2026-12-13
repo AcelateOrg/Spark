@@ -11,12 +11,12 @@
 //! Each cell's nodes live under one invisible root object, so unloading a cell is one subtree (and one `Scene::destroy`).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, Table, Value};
 use spark_core::assets::LevelAssets;
@@ -35,10 +35,12 @@ pub(crate) const DEFAULT_FOLDER: &str = "world";
 pub(crate) const DEFAULT_RADIUS: i32 = 2;
 /// Cells instantiated per frame when `world.stream` names no `budget`.
 pub(crate) const DEFAULT_BUDGET: usize = 1;
-/// Cells read on background threads at once. More would only queue behind the frame thread's one instantiate per frame.
+/// Outstanding requests for the current area. One background worker services them in order.
 const MAX_INFLIGHT: usize = 2;
 /// Finished cells waiting for the frame thread; beyond this the stream stops asking for more.
 const MAX_READY: usize = 16;
+/// Cap synchronous directory lookups too: radius 64 spans 16,641 possible files.
+const MAX_LOOKUPS_PER_FRAME: usize = 64;
 /// A cell stays loaded until it is this many cells beyond the radius (hysteresis).
 const UNLOAD_MARGIN: i32 = 1;
 /// Largest radius a script may ask for (a 129x129 square is already 16k cells).
@@ -89,17 +91,32 @@ impl Owned {
     }
 }
 
+// Do not put an unbounded history of teleports in a FIFO. The worker takes one task at a time
+// from this small, replaceable queue; notifications coalesce into a single wake-up.
 struct Worker {
-    jobs: Sender<JobMsg>,
-    results: Receiver<Msg>,
-    cancelled: Arc<AtomicBool>,
+    jobs: Arc<Mutex<VecDeque<Task>>>,
+    wake: SyncSender<()>,
 }
 
-impl Drop for Worker {
+impl Worker {
+    fn mailbox() -> (Self, Receiver<()>) {
+        let (wake, rx) = mpsc::sync_channel(1);
+        (Self { jobs: Arc::default(), wake }, rx)
+    }
+}
+
+type CellResult = Result<Box<CellPayload>, String>;
+
+// Every request owns a separate reply channel. Dropping A before a teleport both asks the
+// decoder to stop and disconnects its reply, even if a new request for A already exists.
+struct Request {
+    cancelled: Arc<AtomicBool>,
+    result: Receiver<CellResult>,
+}
+
+impl Drop for Request {
     fn drop(&mut self) {
-        // Wake an idle worker and cancel in-flight raw model decoding on stop or a switch to another world.
         self.cancelled.store(true, Ordering::Relaxed);
-        let _ = self.jobs.send(JobMsg::Shutdown);
     }
 }
 
@@ -111,14 +128,23 @@ struct Job {
     root: PathBuf,
 }
 
-enum JobMsg {
-    Cell(Box<Job>),
-    Shutdown,
+struct Task {
+    job: Job,
+    cancelled: Arc<AtomicBool>,
+    reply: SyncSender<CellResult>,
 }
 
-enum Msg {
-    Loaded { cell: (i32, i32), payload: Box<CellPayload> },
-    Failed { cell: (i32, i32), error: String },
+impl Task {
+    fn run(self) {
+        let cancelled = || self.cancelled.load(Ordering::Relaxed);
+        if cancelled() {
+            return;
+        }
+        let result = load_cell(&self.job, &cancelled).map(Box::new);
+        if !cancelled() {
+            let _ = self.reply.try_send(result);
+        }
+    }
 }
 
 /// Textures decoded off the frame thread, by game-relative path.
@@ -133,16 +159,25 @@ struct CellPayload {
     models: PreparedModels,
 }
 
+struct CellPlan {
+    center: (i32, i32),
+    radius: i32,
+    ordered: Arc<[(i32, i32)]>,
+}
+
 #[derive(Default)]
 struct WorldStream {
     config: Option<Config>,
     loaded: BTreeMap<(i32, i32), LoadedCell>,
     /// Cells whose worker has not answered yet.
-    requested: BTreeSet<(i32, i32)>,
+    requested: BTreeMap<(i32, i32), Request>,
     /// Finished cells waiting for an instantiate slot.
     ready: BTreeMap<(i32, i32), CellPayload>,
-    /// Cells that are absent or failed: not asked for again while this stream lives.
-    seen: BTreeSet<(i32, i32)>,
+    /// Only actual parse/instantiate failures last for the lifetime of the stream.
+    failed: BTreeSet<(i32, i32)>,
+    /// Missing coordinates in an open, sparse world are unbounded. Only cache nearby ones.
+    empty: BTreeSet<(i32, i32)>,
+    plan: Option<CellPlan>,
     worker: Option<Worker>,
     owned: Owned,
     // Inspect only the detached owners tracked during an unload, not the entire scene each frame.
@@ -191,6 +226,10 @@ impl WorldStream {
             WorldManifest::load(&dir).map_err(|e| format!("world.stream: {e}"))?
         };
         let grid = manifest.grid();
+        // Each job owns its input path. Switching folders can reuse the same thread.
+        if self.worker.is_none() {
+            self.worker = Some(spawn_worker()?);
+        }
         if let Some(current) = &self.config
             && current.folder == folder
             && current.grid == grid
@@ -199,19 +238,18 @@ impl WorldStream {
             self.update_stats(world);
             return Ok(());
         }
-        let worker = spawn_worker()?;
+        self.requested.clear();
         self.unload_all(world);
         if self.fading.is_empty() {
             self.owned.return_to_level(world);
         }
-        self.seen.clear();
+        self.failed.clear();
+        self.empty.clear();
+        self.plan = None;
         self.ready.clear();
-        self.requested.clear();
-        self.worker = Some(worker);
         self.config = Some(Config { folder: folder.clone(), grid, radius, budget, target });
         if let Err(error) = self.load_persistent(world, &folder) {
             self.config = None;
-            self.worker = None;
             world.stream = StreamStats::default();
             return Err(error);
         }
@@ -238,12 +276,15 @@ impl WorldStream {
     }
 
     fn stop(&mut self, world: &mut World) {
+        // Cancel reads now. Keep this Lua host's one worker idle until restart or host drop:
+        // stop/start loops must not leave one detached decoder per trip.
+        self.requested.clear();
         self.unload_all(world);
         self.config = None;
-        self.worker = None;
-        self.requested.clear();
         self.ready.clear();
-        self.seen.clear();
+        self.failed.clear();
+        self.empty.clear();
+        self.plan = None;
         if self.fading.is_empty() {
             self.owned.return_to_level(world);
         }
@@ -276,7 +317,15 @@ impl WorldStream {
     }
 
     /// Cells that should be loaded now, nearest first (distance, then X, then Z: deterministic).
-    fn wanted(config: &Config, center: (i32, i32)) -> Vec<(i32, i32)> {
+    fn wanted(&mut self, config: &Config, center: (i32, i32)) -> Arc<[(i32, i32)]> {
+        if let Some(plan) = &self.plan
+            && plan.center == center
+            && plan.radius == config.radius
+        {
+            return Arc::clone(&plan.ordered);
+        }
+        let keep = config.radius + UNLOAD_MARGIN;
+        self.empty.retain(|cell| config.grid.within(center, *cell, keep));
         let mut cells = Vec::new();
         for dx in -config.radius..=config.radius {
             for dz in -config.radius..=config.radius {
@@ -285,7 +334,32 @@ impl WorldStream {
             }
         }
         cells.sort_unstable();
-        cells.into_iter().map(|(_, x, z)| (x, z)).collect()
+        cells.dedup(); // Extreme coordinates saturate at the i32 boundaries.
+        let ordered: Arc<[_]> = cells.into_iter().map(|(_, x, z)| (x, z)).collect();
+        self.plan = Some(CellPlan { center, radius: config.radius, ordered: Arc::clone(&ordered) });
+        ordered
+    }
+
+    fn request_cell(&mut self, job: Job) -> bool {
+        let Some(worker) = &self.worker else { return false };
+        // Neither the decoder nor a full wake-up channel may stall the frame. On contention
+        // leave this cell pending until the next pump, still ahead of more distant cells.
+        let Ok(mut jobs) = worker.jobs.try_lock() else { return false };
+        jobs.retain(|task| !task.cancelled.load(Ordering::Relaxed));
+        if jobs.len() >= MAX_INFLIGHT {
+            return false;
+        }
+        let cell = job.cell;
+        let (reply, result) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        jobs.push_back(Task { job, cancelled: Arc::clone(&cancelled), reply });
+        drop(jobs);
+        if matches!(worker.wake.try_send(()), Err(TrySendError::Disconnected(_))) {
+            self.worker = None;
+            return false;
+        }
+        self.requested.insert(cell, Request { cancelled, result });
+        true
     }
 
     fn pump(&mut self, world: &mut World, events: &mut Vec<(String, (i32, i32))>) {
@@ -298,24 +372,29 @@ impl WorldStream {
             }
         }
         let Some(config) = self.config.clone() else { return };
-        if let Some(worker) = &self.worker {
-            while let Ok(msg) = worker.results.try_recv() {
-                match msg {
-                    Msg::Loaded { cell, payload } => {
-                        self.requested.remove(&cell);
-                        self.ready.insert(cell, *payload);
-                    }
-                    Msg::Failed { cell, error } => {
-                        self.requested.remove(&cell);
-                        self.seen.insert(cell);
-                        log::warn!("world.stream: cell ({}, {}): {error}", cell.0, cell.1);
-                        world.stream.errors += 1;
-                    }
-                }
-            }
-        }
         let center = self.center(world);
-        let wanted = Self::wanted(&config, center);
+        let wanted_now = |cell| config.grid.within(center, cell, config.radius);
+        // Decide what is relevant before accepting either payloads or errors. A superseded
+        // request must not mark the coordinate as failed on a future trip back.
+        self.requested.retain(|&cell, request| {
+            if !wanted_now(cell) {
+                return false;
+            }
+            let error = match request.result.try_recv() {
+                Ok(Ok(payload)) => {
+                    self.ready.insert(cell, *payload);
+                    return false;
+                }
+                Ok(Err(error)) => error,
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => "the loading thread stopped".into(),
+            };
+            self.failed.insert(cell);
+            log::warn!("world.stream: cell ({}, {}): {error}", cell.0, cell.1);
+            world.stream.errors += 1;
+            false
+        });
+        let wanted = self.wanted(&config, center);
         let keep = config.radius + UNLOAD_MARGIN;
         // A `scene.load` or a script can destroy a cell root behind the stream's back: forget such cells (and their
         // assets) instead of counting objects that are gone; the cell is requested again if it is still wanted.
@@ -341,15 +420,16 @@ impl WorldStream {
             self.free_assets(world);
         }
         // Finished cells that are no longer wanted are dropped (their textures were never installed).
-        let wanted_set: BTreeSet<(i32, i32)> = wanted.iter().copied().collect();
-        self.ready.retain(|cell, _| wanted_set.contains(cell));
+        self.ready.retain(|&cell, _| wanted_now(cell));
         // Install at most `budget` cells this frame.
         let mut installed = 0usize;
-        for &cell in &wanted {
-            if installed >= config.budget {
+        let mut remaining = config.budget;
+        for &cell in wanted.iter() {
+            if remaining == 0 {
                 break;
             }
             let Some(payload) = self.ready.remove(&cell) else { continue };
+            remaining -= 1; // A failed instantiate and its rollback cost work too.
             match instantiate_cell(world, cell, payload) {
                 Ok((root, created, warnings)) => {
                     for warning in warnings {
@@ -362,7 +442,7 @@ impl WorldStream {
                     events.push(("cell_loaded".into(), cell));
                 }
                 Err(error) => {
-                    self.seen.insert(cell);
+                    self.failed.insert(cell);
                     log::warn!("world.stream: cell ({}, {}): {error}", cell.0, cell.1);
                     world.stream.errors += 1;
                 }
@@ -372,42 +452,43 @@ impl WorldStream {
             world.stream.max_cells_per_frame = world.stream.max_cells_per_frame.max(installed);
         }
         // Ask for what is missing, nearest first, but do not queue more than the frame thread can install.
-        let mut inflight = self.requested.len();
-        for &cell in &wanted {
-            if inflight >= MAX_INFLIGHT || self.ready.len() >= MAX_READY {
+        let mut lookups = 0;
+        for &cell in wanted.iter() {
+            if lookups >= MAX_LOOKUPS_PER_FRAME
+                || self.requested.len() >= MAX_INFLIGHT
+                || self.ready.len() + self.requested.len() >= MAX_READY
+            {
                 break;
             }
             if self.loaded.contains_key(&cell)
-                || self.seen.contains(&cell)
-                || self.requested.contains(&cell)
+                || self.failed.contains(&cell)
+                || self.empty.contains(&cell)
+                || self.requested.contains_key(&cell)
                 || self.ready.contains_key(&cell)
             {
                 continue;
             }
+            lookups += 1;
             let path = format!("{}/{}", config.folder, config.grid.file_name(cell));
             if !has_stream_file(&world.assets.root, &path) {
                 // An empty cell is legal: a world need not be a full rectangle.
-                self.seen.insert(cell);
+                self.empty.insert(cell);
                 continue;
             }
-            let Some(worker) = &self.worker else { break };
-            if worker.jobs.send(JobMsg::Cell(Box::new(Job { cell, path, root: world.assets.root.clone() }))).is_err() {
-                self.worker = None;
+            if !self.request_cell(Job { cell, path, root: world.assets.root.clone() }) {
                 break;
             }
-            self.requested.insert(cell);
-            inflight += 1;
         }
         self.update_stats_from(world, &config, &wanted);
     }
 
-    fn update_stats(&self, world: &mut World) {
+    fn update_stats(&mut self, world: &mut World) {
         let Some(config) = self.config.clone() else {
             world.stream = StreamStats::default();
             return;
         };
         let center = self.center(world);
-        let wanted = Self::wanted(&config, center);
+        let wanted = self.wanted(&config, center);
         self.update_stats_from(world, &config, &wanted);
     }
 
@@ -415,7 +496,11 @@ impl WorldStream {
         let pending = wanted
             .iter()
             .filter(|c| {
-                !self.loaded.contains_key(c) && !self.requested.contains(c) && !self.ready.contains_key(c) && !self.seen.contains(c)
+                !self.loaded.contains_key(c)
+                    && !self.requested.contains_key(c)
+                    && !self.ready.contains_key(c)
+                    && !self.failed.contains(c)
+                    && !self.empty.contains(c)
             })
             .count();
         let old = world.stream.clone();
@@ -473,34 +558,33 @@ impl WorldStream {
 }
 
 fn spawn_worker() -> Result<Worker, String> {
-    let (jobs, job_rx) = mpsc::channel::<JobMsg>();
-    let (result_tx, results) = mpsc::channel::<Msg>();
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let stop = Arc::clone(&cancelled);
+    let (worker, wake) = Worker::mailbox();
+    let jobs = Arc::clone(&worker.jobs);
     let spawned = std::thread::Builder::new().name("spark-world-stream".into()).spawn(move || {
-        let cancelled = || stop.load(Ordering::Relaxed);
-        while let Ok(msg) = job_rx.recv() {
-            let JobMsg::Cell(job) = msg else { break };
-            if cancelled() {
-                break;
-            }
-            let result = match load_cell(&job, &cancelled) {
-                Ok(payload) => Msg::Loaded { cell: job.cell, payload: Box::new(payload) },
-                Err(error) => Msg::Failed { cell: job.cell, error },
-            };
-            if cancelled() || result_tx.send(result).is_err() {
-                break;
+        // Dropping the last sender wakes the idle worker on shutdown. No join on the frame thread.
+        while wake.recv().is_ok() {
+            loop {
+                // Release the queue lock before any file access, decode or reply.
+                let task = jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front();
+                let Some(task) = task else { break };
+                task.run();
             }
         }
     });
     spawned.map_err(|error| format!("world.stream: could not start the loading thread: {error}"))?;
-    Ok(Worker { jobs, results, cancelled })
+    Ok(worker)
 }
 
 fn load_cell(job: &Job, cancelled: &dyn Fn() -> bool) -> Result<CellPayload, String> {
     let full = vfs::jail(&job.root, &job.path)?;
     let text = vfs::read_string(&full)?;
+    if cancelled() {
+        return Err("cell read cancelled".into());
+    }
     let file = spark_scene::parse(&text).map_err(|e| e.to_string())?.file;
+    if cancelled() {
+        return Err("cell parse cancelled".into());
+    }
     let mut files = FsLoader::new(job.root.clone(), true);
     let doc = expand(&file, &mut files, &|_| false).map_err(|e| e.to_string())?;
     let (textures, models) = decode_assets(&job.root, &doc, cancelled);
@@ -513,6 +597,9 @@ fn decode_assets(root: &Path, doc: &SceneFile, cancelled: &dyn Fn() -> bool) -> 
     let mut texture_paths: BTreeSet<String> = BTreeSet::new();
     let mut model_paths: BTreeSet<String> = BTreeSet::new();
     for node in &doc.nodes {
+        if cancelled() {
+            break;
+        }
         for (name, value) in &node.components {
             match name.as_str() {
                 "material" => {
@@ -551,6 +638,9 @@ fn decode_assets(root: &Path, doc: &SceneFile, cancelled: &dyn Fn() -> bool) -> 
         }
         let Ok(full) = vfs::jail(root, &path) else { continue };
         let Ok(bytes) = vfs::read(&full) else { continue };
+        if cancelled() {
+            break;
+        }
         if let Ok((image, mips)) = texture_import::load(root, &full, &bytes) {
             textures.push((path, image, mips));
         }
@@ -762,6 +852,75 @@ pub(crate) fn pump(lua: &Lua) -> LuaResult<()> {
 mod tests {
     use super::*;
     use spark_core::particles::{self, ParticleSpec};
+
+    #[test]
+    fn teleport_replaces_inflight_cells_and_ignores_old_replies_on_return() {
+        // Drive the real mailbox by hand: hold one read across both teleports without sleeps.
+        let mut world = World::new();
+        world.assets.root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/open-world");
+        let (worker, _wake) = Worker::mailbox();
+        let jobs = Arc::clone(&worker.jobs);
+        let mut stream = WorldStream { worker: Some(worker), ..Default::default() };
+        stream.start(&mut world, "world".into(), 1, 1, None).unwrap();
+        let grid = stream.config.as_ref().unwrap().grid;
+        let mut events = Vec::new();
+        let a = (0, 0);
+        let b = (6, 6);
+        world.scene.camera.position = grid.origin(a);
+        stream.pump(&mut world, &mut events);
+        let old = jobs.lock().unwrap().pop_front().unwrap();
+        assert_eq!(old.job.cell, a);
+        let stale = load_cell(&old.job, &|| false).unwrap();
+        // An answer already sent but not polled also belongs to the old area.
+        let neighbour = jobs.lock().unwrap().pop_front().unwrap();
+        assert!(neighbour.reply.try_send(Err("late read".into())).is_ok());
+        for cell in [b, a].into_iter().cycle().take(32) {
+            world.scene.camera.position = grid.origin(cell);
+            stream.pump(&mut world, &mut events);
+            let pending = jobs.lock().unwrap();
+            assert_eq!(pending.len(), MAX_INFLIGHT);
+            assert_eq!(pending.front().unwrap().job.cell, cell);
+            assert_eq!(world.stream.cells_loading, MAX_INFLIGHT);
+        }
+        assert!(old.cancelled.load(Ordering::Relaxed));
+        assert!(matches!(old.reply.try_send(Ok(Box::new(stale))), Err(TrySendError::Disconnected(_))));
+        assert_eq!(world.stream.errors, 0);
+        assert!(events.is_empty());
+        // Both replies land together. The new centre must win and budget=1 must hold.
+        let batch = std::mem::take(&mut *jobs.lock().unwrap());
+        for task in batch {
+            task.run();
+        }
+        stream.pump(&mut world, &mut events);
+        assert_eq!(events, vec![("cell_loaded".to_string(), a)]);
+        assert!(world.scene.find("Ground").is_some());
+        assert_eq!(stream.ready.len(), 1);
+        stream.pump(&mut world, &mut events);
+        assert_eq!(world.stream.loads, 2);
+        assert_eq!(world.stream.max_cells_per_frame, 1);
+        assert_eq!(world.stream.errors, 0);
+
+        // A sparse landscape contains an unlimited number of missing coordinates.
+        // Teleport far outside the authored map; neither the cache nor I/O per frame
+        // should grow with distance travelled. Failed authored cells remain separate.
+        stream.start(&mut world, "world".into(), 5, 1, None).unwrap();
+        for jump in 1..=16 {
+            world.scene.camera.position = grid.origin((1000 * jump, -1000));
+            stream.pump(&mut world, &mut events);
+            assert_eq!(stream.empty.len(), MAX_LOOKUPS_PER_FRAME);
+            assert_eq!(world.stream.cells_pending, 121 - MAX_LOOKUPS_PER_FRAME);
+        }
+        let plan = Arc::clone(&stream.plan.as_ref().unwrap().ordered);
+        stream.pump(&mut world, &mut events);
+        assert!(Arc::ptr_eq(&plan, &stream.plan.as_ref().unwrap().ordered));
+        assert_eq!(stream.empty.len(), 121);
+        assert_eq!(world.stream.cells_pending, 0);
+        stream.stop(&mut world);
+        assert!(stream.empty.is_empty() && stream.plan.is_none());
+        assert!(stream.requested.is_empty());
+        assert!(jobs.lock().unwrap().iter().all(|task| task.cancelled.load(Ordering::Relaxed)));
+        assert!(Arc::ptr_eq(&stream.worker.as_ref().unwrap().jobs, &jobs));
+    }
 
     #[test]
     fn streamed_model_keeps_imported_lods_across_scene_save_and_reload() {

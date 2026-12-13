@@ -97,7 +97,8 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
     let snap = rep.snap_distance as f32;
     for StateEntry { index, incarnation, pos, rot, scale, fields, ack } in entries {
         let Some(obj) = rep.received.get_mut(&index) else { continue };
-        if obj.incarnation != incarnation {
+        let expected = if acknowledgement || correction { obj.owner_epoch } else { obj.incarnation };
+        if expected != incarnation {
             continue;
         }
         if acknowledgement {
@@ -141,6 +142,13 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
         if correction {
             // The host overrides the owner: it jumps there, and the moves it did not apply are forgotten (a refused
             // move must never be replayed).
+            if sequence != 0 {
+                // A reliable correction carries the next move epoch. Older hosts sent zero.
+                // Do not let an earlier measurement steer this body back after a teleport.
+                obj.owner_epoch = sequence;
+                obj.last_ack = None;
+                obj.error = 0.0;
+            }
             obj.pending.clear();
             obj.shift = Vec3::ZERO;
             let oid = obj.oid;
@@ -310,7 +318,7 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
         return Ok(());
     }
     let owned: Vec<(u16, ObjectId, u32)> =
-        rep.received.iter().filter(|(_, r)| r.owned).map(|(&index, r)| (index, r.oid, r.incarnation)).collect();
+        rep.received.iter().filter(|(_, r)| r.owned).map(|(&index, r)| (index, r.oid, r.owner_epoch)).collect();
     if owned.is_empty() {
         return Ok(());
     }
