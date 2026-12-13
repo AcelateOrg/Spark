@@ -630,21 +630,14 @@ impl GiProbes {
         if self.remaining > 0 && (rebuilt || self.last_frame != Some(frame)) {
             self.last_frame = Some(frame);
             let count = self.remaining.min(PROBE_BUDGET);
-            let mut lo = if rebuilt { [0; 3] } else { grid.dims };
-            let mut hi = if rebuilt { grid.dims } else { [0; 3] };
             for _ in 0..count {
                 let index = volume.order[self.next];
                 self.next = (self.next + 1) % grid.total();
                 volume.compute(index, sun_dir, sun_color);
                 write_probe(&mut self.bytes, &volume.grid, index, &volume.probes[index]);
-                let (x, y, z) = grid.xyz(index);
-                for (axis, at) in [x, y, z].into_iter().enumerate() {
-                    lo[axis] = lo[axis].min(at);
-                    hi[axis] = hi[axis].max(at + 1);
-                }
             }
             self.remaining -= count;
-            write_texture(queue, &self.texture, &self.bytes, lo, hi);
+            write_texture(queue, &self.texture, &self.bytes);
         }
         self.enabled = true;
     }
@@ -696,23 +689,18 @@ fn write_probe(bytes: &mut [u8], grid: &Grid, index: usize, probe: &Probe) {
     }
 }
 
-/// One copy of the active or changed probe box. Pitches are those of the full CPU mirror, even for a sub-box.
-fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, bytes: &[u8], lo: [usize; 3], hi: [usize; 3]) {
-    let origin = wgpu::Origin3d { x: lo[0] as u32, y: lo[1] as u32, z: (lo[2] * TEXELS_PER_PROBE) as u32 };
-    let first = ((lo[2] * TEXELS_PER_PROBE * TEXTURE_AXIS + lo[1]) * TEXTURE_AXIS + lo[0]) * 8;
+/// Keep the uploaded slice height identical to the CPU pitch. A padded sub-box loses probe planes
+/// on D3D12 (visible in gi-probes). No upload is needed after convergence.
+fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, bytes: &[u8]) {
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
-        &bytes[first..],
+        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        bytes,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some((TEXTURE_AXIS * 8) as u32),
             rows_per_image: Some(TEXTURE_AXIS as u32),
         },
-        wgpu::Extent3d {
-            width: (hi[0] - lo[0]) as u32,
-            height: (hi[1] - lo[1]) as u32,
-            depth_or_array_layers: ((hi[2] - lo[2]) * TEXELS_PER_PROBE) as u32,
-        },
+        texture.size(),
     );
 }
 
