@@ -19,7 +19,8 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
     let changes = |title: &str| Sheet::new(icon::WARN, title, 480.0).warning();
     match dialog {
         Dialog::Launch(review) => Sheet::new(icon::RUN, review.title(), 480.).context(project),
-        Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0).context(relative(brush.source())),
+        Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
+            .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
         Dialog::Courier { .. } => Sheet::new(icon::CUBE, t("courier.title"), 488.0).context(project),
         Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),

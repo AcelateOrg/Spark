@@ -110,16 +110,20 @@ impl InspectorPanel {
                 })
                 .response
                 .on_hover_text(t("terrain_slot.drop"));
-                if !map.is_empty() {
-                    let paint = map.to_ascii_lowercase().ends_with(".png") && target.spec.height_scale > 0.0;
-                    sculpt = ui
-                        .add_enabled(paint, egui::Button::new(t("terrain_slot.paint")))
-                        .on_hover_text(t("terrain_slot.hint"))
-                        .on_disabled_hover_text(t("terrain_slot.require"))
-                        .clicked();
-                    if theme::icon_button_sized(ui, theme::icon::CLOSE, false, t("terrain_slot.clear"), 20.0).clicked() {
-                        picked = Some(String::new());
-                    }
+                let flat = map.is_empty();
+                let paint = (flat || map.to_ascii_lowercase().ends_with(".png")) && target.spec.height_scale > 0.;
+                let (title, hint) = if flat {
+                    (t("terrain_slot.create"), t("terrain_slot.flat_hint"))
+                } else {
+                    (t("terrain_slot.paint"), t("terrain_slot.hint"))
+                };
+                sculpt = ui
+                    .add_enabled(paint, egui::Button::new(title))
+                    .on_hover_text(hint)
+                    .on_disabled_hover_text(t("terrain_slot.require"))
+                    .clicked();
+                if !flat && theme::icon_button_sized(ui, theme::icon::CLOSE, false, t("terrain_slot.clear"), 20.).clicked() {
+                    picked = Some(String::new());
                 }
             });
         });

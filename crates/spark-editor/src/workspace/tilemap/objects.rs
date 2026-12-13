@@ -1,7 +1,7 @@
 //! Tiled object layers are authoring overlays, not tile IDs or automatic scene nodes.
 //! Coordinates in the JSON are local pixels. Group offsets are applied only in the view.
 
-use super::{Board, Change, Color32, GroupStyle, Pos2, RawValue, Rect, Replacement, Vec2, egui, t, theme};
+use super::{Board, Change, Color32, GroupStyle, Pos2, Preserved, RawValue, Rect, Replacement, Vec2, egui, t, theme};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ struct SourceObject<'a> {
     #[serde(default)]
     height: f32,
     #[serde(default)]
-    rotation: f32,
+    rotation: f64,
     #[serde(default)]
     ellipse: bool,
     #[serde(default)]
@@ -34,7 +34,9 @@ struct SourceObject<'a> {
     visible: Option<bool>,
     // A tile, text, template or path can also have positive width and height.
     // Don't infer a rectangle from those dimensions.
-    #[serde(alias = "gid", alias = "polygon", alias = "polyline", alias = "text", alias = "template", alias = "shape")]
+    #[serde(alias = "polyline")]
+    polygon: Option<serde::de::IgnoredAny>,
+    #[serde(alias = "gid", alias = "text", alias = "template", alias = "shape")]
     unsupported: Option<serde::de::IgnoredAny>,
 }
 
@@ -101,12 +103,10 @@ struct Object {
 }
 
 impl Object {
-    fn parse(raw: &RawValue, text: &str, index: usize) -> Option<Self> {
-        let src: SourceObject<'_> = serde_json::from_str(raw.get()).ok()?;
+    fn parse(src: SourceObject<'_>, text: &str, index: usize) -> Option<Self> {
         let size = egui::vec2(src.width, src.height);
         if src.unsupported.is_some()
             || src.visible == Some(false)
-            || src.rotation != 0.0
             || src.ellipse
             || (src.point && size != Vec2::ZERO)
             || (!src.point && size.min_elem() <= 0.0)
@@ -137,9 +137,30 @@ pub(super) struct ObjectLayer {
 }
 
 impl ObjectLayer {
-    pub(super) fn parse(name: String, style: GroupStyle, source: &[&RawValue], text: &str) -> Self {
-        let items: Vec<_> = source.iter().enumerate().filter_map(|(i, raw)| Object::parse(raw, text, i)).collect();
+    pub(super) fn parse(name: String, style: GroupStyle, source: &[&RawValue], text: &str, preserved: &mut Preserved) -> Self {
+        let mut items = Vec::new();
+        for (i, raw) in source.iter().enumerate() {
+            let Ok(src) = serde_json::from_str::<SourceObject<'_>>(raw.get()) else {
+                preserved.other += 1;
+                continue;
+            };
+            // A rotated polygon is still one object, never a rectangle and
+            // never two warnings. Preserve its unparsed coordinates verbatim.
+            if src.polygon.is_some() {
+                preserved.paths += 1;
+            } else if src.rotation != 0.0 {
+                preserved.rotated += 1;
+            } else if let Some(item) = Object::parse(src, text, i) {
+                items.push(item);
+            } else {
+                preserved.other += 1;
+            }
+        }
         Self { name, style, skipped: source.len() - items.len(), items }
+    }
+
+    pub(super) fn offset(&self) -> Vec2 {
+        self.style.offset
     }
 
     pub(super) fn hidden(&self) -> bool {
@@ -451,15 +472,18 @@ mod tests {
 
     // Root group (10, 3) px; the object layer adds (2, 11) px. The UI must
     // transform input once and write the local position, not the world position.
+    const SET: &str = r#"{"columns":1,"tilecount":1,"tilewidth":16,"tileheight":16,"image":"tiles.png","custom":7.000}"#;
     const PORT: &str = r#"{"orientation":"orthogonal","width":8,"height":4,"tilewidth":16,"tileheight":16,
- "tilesets":[{"firstgid":1,"columns":1,"tilecount":1,"tilewidth":16,"tileheight":16,"image":"tiles.png"}],
- "layers":[{"type":"group","name":"Port","x":1,"offsetx":-6,"offsety":3,"layers":[
+ "tilesets":[{"firstgid":1,"source":"dock.tsj"}],
+ "layers":[{"type":"imagelayer","image":"background.png"},{"type":"group","name":"Port","x":1,"offsetx":-6,"offsety":3,"layers":[
   {"type":"tilelayer","name":"Ground","width":8,"height":4,"data":[0,   0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},
   {"type":"objectgroup","name":"Spawns","offsetx":2,"y":1,"offsety":-5,"objects":[
    {"id":7,"name":"Старт","point":true, "x" : 4.50, "y":2.00e+1,
     "properties":[{"name":"dock","type":"object","value":8},{"name":"x","value":4.50}]},
    {"id":8,"name":"Dock","class":"Goal","x":46,"y":14,"width":16,"height":12,"rotation":0},
-   {"id":9,"name":"Ring","ellipse":true,"x":90,"y":15,"width":12,"height":12}
+   {"id":9,"name":"Ring","ellipse":true,"x":90,"y":15,"width":12,"height":12},
+   {"id":10,"x":31.50,"y":41,"rotation":10,"width":9,"height":8,"polygon":[{"x":0,"y":0},{"x":9,"y":0},{"x":6,"y":8}]},
+   {"id":11,"x":76,"y":40,"width":9,"height":11,"rotation":27.0}
   ]}]}],"custom":1.00}"#;
 
     #[test]
@@ -471,6 +495,8 @@ mod tests {
         ));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("port.tmj");
+        let set = root.join("dock.tsj");
+        std::fs::write(&set, SET).unwrap();
         std::fs::write(&path, PORT.replace('\n', "\r\n")).unwrap();
         image::RgbaImage::new(16, 16).save(root.join("tiles.png")).unwrap();
         let mut doc = Document::load(&path).unwrap();
@@ -479,7 +505,8 @@ mod tests {
         let mut editor = TileEditor::default();
         let initial = editor.request(&doc.text).decode(&path, &root);
         editor.accept(&ctx, initial);
-        let frame = |editor: &mut TileEditor, text: &mut String, events| {
+        let seen_before_edit = std::cell::Cell::new(false);
+        let frame = |editor: &mut TileEditor, text: &mut String, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(870.0, 360.0))),
                 events,
@@ -496,6 +523,19 @@ mod tests {
                 assert!(editor.ui(&mut map, &root, &path, text));
             });
             out.textures_delta.clear();
+            // The map opens on its tile layer. Limitations must be visible
+            // there already, not just after selecting a particular object.
+            if !seen_before_edit.get() {
+                seen_before_edit.set(out.shapes.iter().any(|s| {
+                    let egui::Shape::Text(label) = &s.shape else { return false };
+                    let title = label.galley.text();
+                    title.contains(t("tiles.preserved"))
+                        && title.contains(t("tiles.paths"))
+                        && title.contains(t("tiles.rotated"))
+                        && s.clip_rect.contains(label.visual_bounding_rect().center())
+                        && label.visual_bounding_rect().center().x > 225.0
+                }));
+            }
             out.shapes.iter().find_map(|s| match &s.shape {
                 egui::Shape::Text(label)
                     if label.galley.text().contains("Port/Spawns") && label.visual_bounding_rect().center().x < 215.0 =>
@@ -508,6 +548,31 @@ mod tests {
         let button =
             |pos, pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
         frame(&mut editor, &mut doc.text, vec![]);
+        frame(&mut editor, &mut doc.text, vec![]);
+        assert!(seen_before_edit.get(), "the initial tile canvas must identify skipped shapes");
+        let board = &editor.canvas.as_ref().unwrap().board;
+        let omitted = &board.preserved;
+        assert_eq!((omitted.paths, omitted.rotated, omitted.other, omitted.layers), (1, 1, 1, 1));
+        assert_eq!(board.atlases.0[0].external.as_deref(), Some(set.as_path()));
+        let grid = editor.canvas.as_ref().unwrap().grid;
+        let mut click = |x: usize, key, fill: bool| {
+            let pos = grid.min + grid.size() * egui::vec2((x as f32 + 0.5) / 8.0, 0.5 / 4.0);
+            let modifiers = if fill { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+            let event = |pressed| egui::Event::PointerButton { pos, pressed, button: key, modifiers };
+            frame(&mut editor, &mut doc.text, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pos), event(true)]);
+            frame(&mut editor, &mut doc.text, vec![event(false)]);
+            editor.canvas.as_ref().unwrap().brush
+        };
+        click(0, egui::PointerButton::Primary, false);
+        assert_eq!(click(1, egui::PointerButton::Middle, false), 0);
+        assert_eq!(click(0, egui::PointerButton::Middle, false), 1);
+        click(1, egui::PointerButton::Primary, true);
+        frame(&mut editor, &mut doc.text, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert!(editor.canvas.as_ref().unwrap().board.layers[0].cells.iter().all(|gid| *gid == 1));
+        editor.history(false, &mut doc.text);
+        assert_eq!(doc.text, PORT.replace("[0,   0", "[1,   0"));
+        editor.history(false, &mut doc.text);
+        assert_eq!(doc.text, PORT);
         let row = frame(&mut editor, &mut doc.text, vec![]).expect("object layer in the hierarchy");
         frame(&mut editor, &mut doc.text, vec![egui::Event::PointerMoved(row), button(row, true)]);
         frame(&mut editor, &mut doc.text, vec![button(row, false)]);
@@ -515,7 +580,8 @@ mod tests {
         let canvas = editor.canvas.as_ref().unwrap();
         assert_eq!(canvas.objects.as_ref().unwrap().layer, 0);
         assert_eq!(canvas.board.layers[0].offset, egui::vec2(10.0, 3.0));
-        assert_eq!(canvas.board.object_layers[0].skipped, 1);
+        assert_eq!(canvas.board.object_layers[0].skipped, 3);
+        assert_eq!(canvas.board.object_layers[0].offset(), egui::vec2(12., 14.));
         let grid = canvas.grid;
         let zoom = grid.width() / 128.0;
         let drag = |editor: &mut TileEditor, text: &mut String, start: Vec2, by: Vec2, cancel: bool| {
@@ -554,6 +620,10 @@ mod tests {
         assert_eq!(doc.text, both);
         drag(&mut editor, &mut doc.text, egui::vec2(108.0, 35.0), egui::vec2(5.0, 0.0), false);
         assert_eq!(doc.text, both, "an ellipse is not a rectangle or a paint target");
+        for at in [egui::vec2(47.0, 58.0), egui::vec2(91.0, 58.0)] {
+            drag(&mut editor, &mut doc.text, at, egui::vec2(-7.0, 0.0), false);
+            assert_eq!(doc.text, both, "a polygon or rotated object must remain untouched");
+        }
         editor.history(false, &mut doc.text);
         assert_eq!(doc.text, first);
         editor.history(false, &mut doc.text);
@@ -579,6 +649,19 @@ mod tests {
         board.history(true, &mut text);
         board.history(true, &mut text);
         assert_eq!(text, both.replace("[0,   0", "[1,   0").replace("14.50", "10.50"));
+        assert_eq!(std::fs::read_to_string(&set).unwrap(), SET);
+        // Tileset offsets differ from supported per-layer offsets. Explain
+        // the text-only fallback before offering an inaccurate paint target.
+        let shifted = SET.replacen('{', r#"{"tileoffset":{"x":2,"y":-3},"#, 1);
+        std::fs::write(&set, &shifted).unwrap();
+        let mut fallback = TileEditor::default();
+        let result = fallback.request(&doc.text).decode(&path, &root);
+        fallback.accept(&ctx, result);
+        let detail = crate::i18n::tf("tiles.set_offset", &[("x", &2), ("y", &-3)]);
+        assert!(fallback.error.as_deref().is_some_and(|message| message.contains(&detail)));
+        assert!(fallback.canvas.is_none());
+        assert_eq!(std::fs::read_to_string(&set).unwrap(), shifted);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), both.replace('\n', "\r\n"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

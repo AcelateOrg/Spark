@@ -227,23 +227,32 @@ a cell to select its set, tile and orientation. Keep `firstgid` ranges in increa
 ID gaps are preserved: if the first set starts at 7 and the next at 12, its first tile is 6 in Luau.
 Refreshing one image keeps the others in memory. An invalid replacement leaves the current map intact.
 
-The visual view accepts finite orthogonal JSON maps. Nested groups keep their Tiled order, names
-(such as `Harbor/Water` in `map:get`), tint, visibility, opacity, locks and `spark.markers`. Edit the
-tile layers inside a group; its object and image layers remain untouched in the JSON. Groups with
-offsets still open as text. Use one image per set (up to 4096×4096, 96 MiB of
-decoded RGBA across distinct images), explicit columns and tile count, matching tile dimensions with no
-offset, optional margin and spacing, and aligned, uncompressed tile layers (up to 262,144 cells including hidden
-layers). The external .tsj must be at most 8 MiB. Image collections, nested sets and XML .tsx are not supported.
+The canvas accepts finite orthogonal JSON maps. Nested groups keep their Tiled order, names
+(such as `Harbor/Water` in `map:get`), tint, visibility, opacity, locks and `spark.markers`. The inspector
+shows the layer origin including inherited offsets. Dragging a point changes its local coordinates,
+not the layer origin. **JSON only** flags polygons, rotated shapes and other objects or layers
+that the canvas omits. Painting or moving another object leaves their source data intact.
+
+Layer offsets are supported; nonzero *tileset* offsets open in the text editor. Use one image per
+set (up to 4096×4096, 96 MiB of decoded RGBA across distinct images), explicit columns and tile
+count, matching tile dimensions, optional margin and spacing, and uncompressed tile layers
+matching the map size (up to 262,144 cells including hidden layers).
+The external .tsj must be at most 8 MiB. Image collections, nested sets and XML .tsx are not supported.
 Other maps open in the text editor with an explanation. The JSON button switches to the source; switch back
 with **Tile editor**. Editing the raw source replaces the visual undo history. This does not change the
 formats that the runtime can load.
 
 ## Sculpt terrain without replacing a source image
 
-Add Terrain to an object and choose a square grayscale PNG. **Brush** edits a copy; pick the
-affected area in the view. Review the result, then write a new PNG and assign it to the selected
-object. Undo restores the previous property; it does not delete the exported image. Save the scene
-and load it from your game to use the authored surface. Simulation snapshot v1 cannot store live
+Add **Terrain** to an object and keep **Height Y** above zero. On flat ground, choose **Sculpt**.
+The brush starts from the same flat grid as the scene. Raise a hill, undo or redo whole strokes,
+then choose **Save new PNG** to create a file in the project root. Opening or discarding the
+brush creates no image. To start from an existing square grayscale PNG instead, choose it in the
+inspector and use **Brush** to save a new image beside the original. Neither mode replaces a file.
+
+Confirm **Assign heightmap** to apply the new file to the selected object. Scene undo restores the
+previous surface without deleting the image. Save the scene and load it from your game to use the
+new surface for rendering and collision. Simulation snapshot v1 cannot store live
 terrain chunks: save the source scene and game progress separately.
 
 ## Scene editor

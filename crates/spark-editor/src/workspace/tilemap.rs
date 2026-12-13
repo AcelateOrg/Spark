@@ -15,7 +15,10 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
-use crate::{i18n::t, theme};
+use crate::{
+    i18n::{t, tf},
+    theme,
+};
 
 pub(super) fn is_map(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tmj"))
@@ -233,8 +236,40 @@ impl Change {
     }
 }
 
+/// Things the canvas cannot show or edit. Count them during decoding, not
+/// per frame, and make the limitation visible before the first brush stroke.
+/// Saving still patches only changed number tokens in the original JSON.
+#[derive(Default)]
+struct Preserved {
+    paths: usize,
+    rotated: usize,
+    other: usize,
+    layers: usize,
+}
+
+impl Preserved {
+    fn notice(&self) -> Option<String> {
+        if self.paths + self.rotated + self.other + self.layers == 0 {
+            return None;
+        }
+        let mut parts = vec![format!("{} {}", theme::icon::WARN, t("tiles.preserved"))];
+        for (n, title) in [
+            (self.paths, t("tiles.paths")),
+            (self.rotated, t("tiles.rotated")),
+            (self.other, t("tiles.other")),
+            (self.layers, t("tiles.omitted_layers")),
+        ] {
+            if n > 0 {
+                parts.push(format!("{title}: {n}"));
+            }
+        }
+        Some(parts.join(" · "))
+    }
+}
+
 struct Board {
     tile: Vec2,
+    preserved: Preserved,
     bounds: Rect,
     object_layers: Vec<ObjectLayer>,
     width: usize,
@@ -300,6 +335,7 @@ impl Board {
         let mut layers = Vec::new();
         let mut object_layers = Vec::new();
         let mut object_budget = 16_384usize;
+        let mut preserved = Preserved::default();
         let mut pending = vec![(map.layers.into_iter(), String::new(), GroupStyle::ROOT)];
         // A shared long prefix must not expand into gigabytes of copied paths.
         let mut path_budget = 8usize << 20;
@@ -309,6 +345,7 @@ impl Board {
                 continue;
             };
             if !matches!(layer.kind.as_str(), "group" | "tilelayer" | "objectgroup") {
+                preserved.layers += 1;
                 continue;
             }
             let style = parent.child(&layer, tile).ok_or(unsupported)?;
@@ -320,7 +357,7 @@ impl Board {
             }
             if layer.kind == "objectgroup" {
                 object_budget = object_budget.checked_sub(1 + layer.objects.len()).ok_or(unsupported)?;
-                object_layers.push(ObjectLayer::parse(name, style, &layer.objects, text));
+                object_layers.push(ObjectLayer::parse(name, style, &layer.objects, text, &mut preserved));
                 continue;
             }
             // Hidden layers still participate in runtime get(), collisions and layer ordering.
@@ -363,6 +400,7 @@ impl Board {
         }
         let mut board = Self {
             tile,
+            preserved,
             bounds: Rect::NOTHING,
             object_layers,
             width: map.width,
@@ -578,6 +616,11 @@ impl Atlas {
     }
 
     fn validate(&self, width: u32, height: u32) -> Result<(), String> {
+        if let Some(offset) = &self.tileoffset
+            && (offset.x != 0.0 || offset.y != 0.0)
+        {
+            return Err(tf("tiles.set_offset", &[("x", &offset.x), ("y", &offset.y)]));
+        }
         if self.firstgid == 0
             || self.columns == 0
             || self.tilecount == 0
@@ -586,7 +629,6 @@ impl Atlas {
             || self.tileheight != height
             || width == 0
             || height == 0
-            || self.tileoffset.as_ref().is_some_and(|offset| offset.x != 0.0 || offset.y != 0.0)
         {
             return Err(t("tiles.unsupported").into());
         }
@@ -1119,6 +1161,13 @@ impl Canvas {
 
     fn inspector_ui(&mut self, ui: &mut egui::Ui) {
         let board = &self.board;
+        let offset = match self.target() {
+            Target::Tiles(i) => board.layers[i].offset,
+            Target::Objects(i) => board.object_layers[i].offset(),
+        };
+        if offset != Vec2::ZERO {
+            ui.small(tf("tiles.layer_offset", &[("x", &offset.x), ("y", &offset.y)]));
+        }
         if let Some(selection) = &self.objects {
             selection.inspector(ui, &board.object_layers[selection.layer]);
             return;
@@ -1292,6 +1341,10 @@ impl Canvas {
             }
         });
         self.select_target(selected);
+        if let Some(notice) = self.board.preserved.notice() {
+            let label = egui::Label::new(egui::RichText::new(&notice).small().color(theme::WARN)).truncate();
+            ui.add(label).on_hover_text(format!("{notice}\n{}", t("tiles.preserved_hint")));
+        }
         if let Some(selection) = &mut self.objects {
             if as_text {
                 selection.cancel();

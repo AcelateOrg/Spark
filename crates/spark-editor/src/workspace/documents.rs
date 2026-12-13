@@ -533,24 +533,22 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                     let active = ui.painter().add(egui::Shape::Noop);
                     let mut layouter = |ui: &egui::Ui, buf: &dyn TextBuffer, _wrap: f32| {
                         let src = buf.as_str();
+                        let previous = highlight.as_ref().map(|(_, galley)| galley);
+                        if layout.unchanged_fonts(ui, &font, lang)
+                            && let Some(galley) = previous
+                            && galley.text() == src
+                        {
+                            return galley.clone();
+                        }
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         src.hash(&mut h);
                         lang.hash(&mut h);
                         font_size.to_bits().hash(&mut h);
                         ui.ctx().pixels_per_point().to_bits().hash(&mut h);
                         let key = h.finish();
-                        if layout.same_fonts(ui, &font)
-                            && let Some((k, galley)) = highlight.as_ref()
-                            && *k == key
-                            && galley.text() == src
-                        {
-                            return galley.clone();
-                        }
-                        // Reuse syntax tokens for both color and navigation. In
-                        // particular, never rescan a whole script per sidebar frame.
-                        let spans = syntax::highlight(lang, src);
-                        navigation.index = index::Index::build(src, lang, &spans);
-                        let galley = layout.shape(ui, layout_job(src, spans, &font));
+                        let spans = layout.tokenize(lang, previous.map(|galley| galley.text()), src);
+                        navigation.index = index::Index::build(src, lang, spans);
+                        let galley = layout.shape(ui, src, &font);
                         ui.ctx().request_repaint();
                         *highlight = Some((key, galley.clone()));
                         galley

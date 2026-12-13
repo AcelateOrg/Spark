@@ -249,10 +249,16 @@ fn find_long_close(s: &[u8], from: usize, level: usize) -> usize {
 }
 
 fn code(text: &str, keywords: &[&str], builtins: &[&str], comments: Comments) -> Vec<Span> {
+    scan(text, keywords, builtins, comments, 0..text.len())
+}
+
+/// Start on a known token boundary and finish the token containing the
+/// checkpoint. Lookahead, long brackets and escapes still see the full buffer.
+fn scan(text: &str, keywords: &[&str], builtins: &[&str], comments: Comments, range: Range<usize>) -> Vec<Span> {
     let s = text.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < s.len() {
+    let mut i = range.start;
+    while i < range.end {
         let c = s[i];
         let start = i;
         // Comments
@@ -351,6 +357,63 @@ fn code(text: &str, keywords: &[&str], builtins: &[&str], comments: Comments) ->
     out
 }
 
+/// Refresh a single edited line of a long script. The old token stream is an
+/// implicit list of restart points, including around multiline comments. If
+/// either endpoint is no longer a safe restart point, discard this shortcut.
+pub(crate) fn refresh_script(lang: Lang, old: &str, new: &str, spans: &mut Vec<Span>) -> bool {
+    let (keywords, builtins, comments) = match lang {
+        Lang::Luau => (LUAU_KEYWORDS, LUAU_BUILTINS, Comments::Luau),
+        Lang::Wgsl => (WGSL_KEYWORDS, WGSL_BUILTINS, Comments::CLike),
+        _ => return false,
+    };
+    if spans.last().is_none_or(|(r, _)| r.end != old.len()) {
+        return false;
+    }
+    const CHUNK: usize = 512;
+    let shared = old.len().min(new.len());
+    let prefix = old.as_bytes()[..shared]
+        .chunks(CHUNK)
+        .zip(new.as_bytes()[..shared].chunks(CHUNK))
+        .enumerate()
+        .find(|(_, (a, b))| a != b)
+        .map_or(shared, |(block, (a, b))| block * CHUNK + a.iter().zip(b).position(|(a, b)| a != b).unwrap());
+    let line = old.as_bytes()[..prefix].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let next = old.as_bytes()[prefix..].iter().position(|&b| b == b'\n').map_or(old.len(), |i| prefix + i + 1);
+    let Some(tail) = new.len().checked_sub(old.len() - next) else { return false };
+    if tail < line || new.get(tail..) != Some(&old[next..]) || (next < old.len() && !new[..tail].ends_with('\n')) {
+        return false;
+    }
+    // A word before whitespace can become a call when '(' appears on the
+    // following line. Include that word even across several blank lines.
+    let before = old[..line].trim_ascii_end().len();
+    let first = spans.partition_point(|(r, _)| r.end < before);
+    let last = spans.partition_point(|(r, _)| r.start < next);
+    let start = spans[first].0.start;
+    let shift = |byte: usize| byte - next + tail;
+    let end = shift(spans.get(last).map_or(old.len(), |(r, _)| r.start));
+    let mut fresh = scan(new, keywords, builtins, comments, start..end);
+    if fresh.last().map_or(start, |(r, _)| r.end) != end {
+        return false;
+    }
+    let mut through = last;
+    if let Some((r, t)) = spans.get(last) {
+        push(&mut fresh, shift(r.start)..shift(r.end), *t);
+        through += 1;
+    }
+    let mut from = first;
+    if first > 0 && fresh.first().is_some_and(|(_, token)| *token == spans[first - 1].1) {
+        from -= 1;
+        fresh[0].0.start = spans[from].0.start;
+    }
+    if tail != next {
+        for (r, _) in &mut spans[through..] {
+            *r = shift(r.start)..shift(r.end);
+        }
+    }
+    spans.splice(from..through, fresh);
+    true
+}
+
 fn toml(text: &str) -> Vec<Span> {
     let mut out = Vec::new();
     let mut offset = 0;
@@ -436,6 +499,42 @@ mod tests {
 
     fn kinds(lang: Lang, text: &str) -> Vec<(&str, Token)> {
         highlight(lang, text).into_iter().map(|(r, t)| (&text[r], t)).filter(|(s, _)| !s.trim().is_empty()).collect()
+    }
+
+    #[test]
+    fn line_refresh_matches_a_full_scan_including_multiline_boundaries_and_whitespace_lookahead() {
+        let inputs = [
+            "local имя = 'мир'\nthing\n  \n(arg)\nlocal x=1\n",
+            "--[=[ comment\n ]] more ]=] foo(\n 'ok')\n\nnext()",
+            "let a=1; /* block\nline */\n/* next */\nfn main() {}\n",
+            "local t = \"escaped\\\nnext\"\n--[[a\nb]]\nnext()",
+            "x = [[a\nb]]\n-- comment\nx\n=\ny\n",
+            "\n\n\nfoo = bar \n\n",
+        ];
+        for lang in [Lang::Luau, Lang::Wgsl] {
+            for source in inputs {
+                let initial = highlight(lang, source);
+                for i in source.char_indices().map(|(i, _)| i).chain([source.len()]) {
+                    for extra in ["", "я", " ", "\n", "(a)", "--[[", "]]", "/*", "*/", "\\", "'", "\n\nfoo\n"] {
+                        let mut text = source.to_owned();
+                        if extra.is_empty() && i < source.len() {
+                            text.remove(i);
+                        } else {
+                            text.insert_str(i, extra);
+                        }
+                        let mut spans = initial.clone();
+                        if refresh_script(lang, source, &text, &mut spans) {
+                            assert_eq!(spans, highlight(lang, &text), "{lang:?} {source:?} -> {text:?}");
+                        }
+                    }
+                }
+            }
+        }
+        let source = "local title = 'Привет'\n".repeat(2000);
+        let mut spans = highlight(Lang::Luau, &source);
+        let edited = source.replacen("Привет", "Привет, мир", 1);
+        assert!(refresh_script(Lang::Luau, &source, &edited, &mut spans));
+        assert_eq!(spans, highlight(Lang::Luau, &edited));
     }
 
     #[test]

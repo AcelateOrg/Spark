@@ -35,9 +35,15 @@ struct Stroke {
     last: Option<Vec2>,
 }
 
+/// Blank terrain has no file to read, copy or accidentally overwrite.
+/// Bind its destination to the original project even if the user switches projects.
+enum Source {
+    Image { path: PathBuf, revision: Revision },
+    Flat { project: PathBuf },
+}
+
 pub(super) struct Brush {
-    source: PathBuf,
-    revision: Revision,
+    origin: Source,
     name: String,
     side: usize,
     original: Vec<u8>,
@@ -70,8 +76,12 @@ impl Workspace {
             return Err(t("terrain_slot.stale").into());
         }
         let root = &self.project.root;
-        let key = checked_file(root, &target.spec.heightmap, &["png"]).ok_or(t("heightmap.unsupported"))?;
-        let brush = Brush::load(root, &root.join(key), None, Some(target))?;
+        let brush = if target.spec.heightmap.is_empty() {
+            Brush::flat(root, target)?
+        } else {
+            let key = checked_file(root, &target.spec.heightmap, &["png"]).ok_or(t("heightmap.unsupported"))?;
+            Brush::load(root, &root.join(key), None, Some(target))?
+        };
         self.open_dialog(Dialog::TerrainBrush(Box::new(brush)));
         Ok(())
     }
@@ -110,9 +120,24 @@ impl Brush {
         }
         let grid: Vec<_> = image.pixels.iter().map(Color32::r).collect();
         let name = format!("{}-height", path.file_stem().unwrap_or_default().to_string_lossy());
-        Ok(Self {
-            source: path.into(),
-            revision: Revision::of(&bytes),
+        let source = Source::Image { path: path.into(), revision: Revision::of(&bytes) };
+        Ok(Self::from_grid(source, name, side, grid, target))
+    }
+
+    fn flat(root: &Path, target: TerrainTarget) -> Result<Self, String> {
+        let spec = &target.spec;
+        if !spec.heightmap.is_empty() || !(16..=512).contains(&spec.chunk_size) || spec.height_scale <= 0.0 {
+            return Err(t("terrain_slot.require").into());
+        }
+        // Match TerrainComponent's own flat grid, including its edge sample.
+        let side = spec.chunk_size as usize + 1;
+        let origin = Source::Flat { project: root.canonicalize().map_err(|e| e.to_string())? };
+        Ok(Self::from_grid(origin, "terrain-height".into(), side, vec![0; side * side], Some(target)))
+    }
+
+    fn from_grid(origin: Source, name: String, side: usize, grid: Vec<u8>, target: Option<TerrainTarget>) -> Self {
+        Self {
+            origin,
             name,
             side,
             original: grid.clone(),
@@ -127,11 +152,21 @@ impl Brush {
             error: None,
             saved: None,
             target,
-        })
+        }
     }
 
-    pub(super) fn source(&self) -> &Path {
-        &self.source
+    pub(super) fn source(&self) -> Option<&Path> {
+        match &self.origin {
+            Source::Image { path, .. } => Some(path),
+            Source::Flat { .. } => None,
+        }
+    }
+
+    fn current_source(&self, root: &Path) -> bool {
+        match &self.origin {
+            Source::Image { path, revision } => read_source(root, path).is_ok_and(|bytes| Revision::of(&bytes) == *revision),
+            Source::Flat { project } => root.canonicalize().is_ok_and(|path| path == *project),
+        }
     }
 
     pub(super) fn saved(&self) -> bool {
@@ -247,11 +282,11 @@ impl Brush {
             return Err(t("dialog.bad_name").into());
         }
         let name = format!("{stem}.png");
-        let target = self.source.with_file_name(&name);
+        let target = self.source().map_or_else(|| root.join(&name), |source| source.with_file_name(&name));
         let key = import_path(root, &target).ok_or(t("dialog.bad_name"))?;
         let exists = || tf("dialog.exists", &[("name", &name)]);
         let same_target = |p: &Path| p == target || cfg!(windows) && p.as_os_str().eq_ignore_ascii_case(target.as_os_str());
-        if same_target(&self.source) || docs.iter().any(|d| same_target(&d.path)) {
+        if self.source().is_some_and(same_target) || docs.iter().any(|d| same_target(&d.path)) {
             return Err(exists());
         }
         let n = self.side as u32;
@@ -260,10 +295,14 @@ impl Brush {
             .write_image(&self.grid, n, n, image::ExtendedColorType::L8)
             .map_err(|e| e.to_string())?;
         // Never follow a source moved out of the project, even to create the directory guard.
-        ImportSource::checked(root, &self.source, ImportPin::Texture(None))?;
-        let dir = self.source.parent().ok_or(t("heightmap.changed"))?;
+        if let Some(source) = self.source() {
+            ImportSource::checked(root, source, ImportPin::Texture(None))?;
+        } else if !self.current_source(root) {
+            return Err(t("terrain_slot.stale").into());
+        }
+        let dir = target.parent().ok_or(t("heightmap.changed"))?;
         let _guard = DirectoryGuard::acquire(dir).map_err(|e| e.to_string())?;
-        if Revision::of(&read_source(root, &self.source)?) != self.revision {
+        if !self.current_source(root) {
             return Err(t("heightmap.changed").into());
         }
         // Also exclude writers outside Spark, including a late file or a dangling link.
@@ -281,10 +320,10 @@ impl Brush {
         let stale = t("terrain_slot.stale");
         let target = self.target.as_ref().filter(|target| target.current(panel, doc)).ok_or(stale)?;
         let (key, copy) = self.saved.as_ref().ok_or(stale)?;
-        for (path, revision) in [(&self.source, self.revision), (&doc.root().join(key), *copy)] {
-            if !read_source(doc.root(), path).is_ok_and(|bytes| Revision::of(&bytes) == revision) {
-                return Err(t("terrain_slot.changed").into());
-            }
+        if !self.current_source(doc.root())
+            || !read_source(doc.root(), &doc.root().join(key)).is_ok_and(|bytes| Revision::of(&bytes) == *copy)
+        {
+            return Err(t("terrain_slot.changed").into());
         }
         target.assign(panel, doc, key)
     }
@@ -363,7 +402,7 @@ impl Brush {
             }
         });
         ui.separator();
-        ui.label(t("heightmap.name"));
+        ui.label(if self.source().is_some() { t("heightmap.name") } else { t("terrain_slot.new_name") });
         let field = ui
             .horizontal(|ui| {
                 let field = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width((ui.available_width() - 50.0).max(64.0)));
@@ -459,7 +498,8 @@ impl Brush {
             ui.small(format!("{} × {} px  ·  PNG L8", self.side, self.side));
         }
         let dirty = self.pending();
-        let decision = Actions::new(t("heightmap.save")).enabled(dirty && self.stroke.is_none() && blocker.is_none());
+        let label = if self.source().is_some() { t("heightmap.save") } else { t("terrain_slot.save") };
+        let decision = Actions::new(label).enabled(dirty && self.stroke.is_none() && blocker.is_none());
         let decision = if dirty { decision.discard(t("heightmap.discard")).required() } else { decision };
         match decision.show(ui) {
             Choice::Primary if blocker.is_none() => {
@@ -577,4 +617,88 @@ fn brush_stroke_round_trips_as_a_new_luau_terrain_without_touching_the_source() 
     assert!(brush.save(&root, &docs).is_err());
     assert!(!root.join("assets/stale.png").exists());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn flat_ground_uses_an_in_memory_brush_until_save_then_updates_the_play_collider() {
+    use super::{Tab, tests::workspace};
+    use crate::scene::{SceneEvent, document::NewNode};
+    use egui::{Event, PointerButton};
+    use engine::{Game, World, run_frame, script::ScriptGame};
+
+    let (root, mut ws, _, _) = workspace("sculpt-flat");
+    ws.show_tab(Tab::SceneView);
+    let doc = ws.scene.as_mut().unwrap();
+    let node = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+    doc.add_component(std::slice::from_ref(&node), "terrain", None).unwrap();
+    doc.select(node.clone());
+    doc.save().unwrap();
+    let entry = root.join("main.luau");
+    fs::write(&entry, r#"function start() scene.load("scenes/main.scene",{replace=true}) end"#).unwrap();
+    let ctx = egui::Context::default();
+    ws.inspector.show_terrain(doc);
+    let mut events = Vec::new();
+    let mut inspect = |input| {
+        let mut frame = ctx.run_ui(egui::RawInput { events: input, ..Default::default() }, |ui| {
+            ws.inspector.ui(ui, doc, &mut events);
+        });
+        frame.textures_delta.clear();
+        frame.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(txt) if txt.galley.text() == t("terrain_slot.create") => Some(txt.visual_bounding_rect().center()),
+            _ => None,
+        })
+    };
+    inspect(vec![]);
+    let pos = inspect(vec![]).expect("Sculpt must be available before choosing an image");
+    let click = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    inspect(vec![Event::PointerMoved(pos), click(true)]);
+    inspect(vec![click(false)]);
+    let target = events.into_iter().find_map(|e| if let SceneEvent::SculptTerrain(t) = e { Some(*t) } else { None }).unwrap();
+    ws.open_terrain_brush(target).unwrap();
+    let Some(Dialog::TerrainBrush(mut brush)) = ws.dialog.take() else { panic!("no terrain brush") };
+    let copy = root.join("terrain-height.png");
+    assert_eq!(brush.side, 33);
+    assert!(brush.source().is_none() && !brush.pending() && brush.grid.iter().all(|v| *v == 0));
+    brush.paint(vec2(16.0, 16.0));
+    brush.finish();
+    let height = brush.grid[16 * 33 + 16] as f32 * brush.metres();
+    assert!(height > 1.0 && brush.pending());
+    brush.history(false);
+    assert!(!brush.pending());
+    brush.history(true);
+    assert!(brush.pending() && !copy.exists());
+    assert!(brush.save(&root.join("scenes"), &ws.docs).is_err(), "an open brush cannot move to another project");
+    assert!(!root.join("scenes/terrain-height.png").exists());
+    fs::write(&copy, b"existing PNG").unwrap();
+    assert!(brush.save(&root, &ws.docs).is_err());
+    assert_eq!(fs::read(&copy).unwrap(), b"existing PNG");
+    fs::remove_file(&copy).unwrap();
+    brush.saved = Some(brush.save(&root, &ws.docs).unwrap());
+    let saved = fs::read(&copy).unwrap();
+
+    let doc = ws.scene.as_mut().unwrap();
+    assert!(!doc.is_dirty(), "saving a PNG does not assign it");
+    fs::write(&copy, b"another writer").unwrap();
+    assert!(brush.assign_saved(&ws.inspector, doc).is_err());
+    assert_eq!(fs::read(&copy).unwrap(), b"another writer");
+    fs::write(&copy, &saved).unwrap();
+    brush.assign_saved(&ws.inspector, doc).unwrap();
+    let hit = |doc: &SceneDocument| doc.world.pick(Vec3::Y * 30., Vec3::NEG_Y, 40., None).unwrap().point.y;
+    assert!((hit(doc) - height).abs() < 0.001);
+    doc.undo().unwrap();
+    assert!(hit(doc).abs() < 0.001 && !doc.is_dirty() && copy.is_file());
+    doc.redo().unwrap();
+    doc.save().unwrap();
+    let mut world = World::new();
+    engine::physics::install(&mut world);
+    let mut game = ScriptGame::new(entry).network(false).hot_reload(false);
+    game.start(&mut world);
+    run_frame(&mut game, &mut world, 1. / 60.);
+    assert_eq!(game.error(), None);
+    let contact = world.physics().raycast(Vec3::Y * 30., Vec3::NEG_Y, 40., None).unwrap();
+    assert!((contact.point.y - height).abs() < 0.001);
+    assert_eq!(fs::read(&copy).unwrap(), saved);
+    drop(game);
+    drop(ws);
+    fs::remove_dir_all(&root).unwrap();
 }
