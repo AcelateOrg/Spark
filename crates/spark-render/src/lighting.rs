@@ -521,6 +521,46 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_blocks_lamp_scattering_and_a_foreground_surface_ends_the_ray() {
+        use spark_core::{Fog, Material, MeshData, Sky, World};
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        renderer.set_occlusion(false);
+        let mut world = World::new();
+        world.scene.camera.position = Vec3::ZERO;
+        world.scene.camera.look_at(Vec3::NEG_Z);
+        world.scene.sky = Some(Sky::gradient(Color::BLACK, Color::BLACK));
+        world.scene.fog = Some(Fog { color: Color::BLACK, near: 0.0, far: 10.0 });
+        world.scene.sun.intensity = 0.0;
+        world.render.volumetric_light = 1.0;
+        world.render.light_shadows = 1;
+        world.render.light_shadow_size = 128;
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+        let lamp = world.spawn_empty();
+        world.scene[lamp].transform.position = Vec3::new(2.0, 0.0, -5.0);
+        world.scene[lamp].light = Some(Light { shadows: true, ..Light::point(Color::WHITE, 30.0, 4.0) });
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        let wall = world.spawn(cube, Material::unlit(Color::BLACK));
+        // The side wall blocks the path from the lamp to the central fog, never the camera ray.
+        world.scene[wall].transform.position = Vec3::new(1.0, 0.0, -5.0);
+        world.scene[wall].transform.scale = Vec3::new(0.1, 6.0, 10.0);
+        world.scene[wall].material.cast_shadow = true;
+        let sample = |renderer: &mut Renderer, world: &World| renderer.screenshot(world).unwrap().pixel(16, 16)[0];
+        let shaded = sample(&mut renderer, &world);
+        world.scene[wall].material.cast_shadow = false;
+        world.time.frame += 1;
+        let lit = sample(&mut renderer, &world);
+        assert!(lit > shaded.saturating_add(32), "lamp should illuminate the fog only when visible: {lit} vs {shaded}");
+        world.scene[wall].transform.position = Vec3::new(0.0, 0.0, -0.75);
+        world.scene[wall].transform.scale = Vec3::new(2.0, 2.0, 0.1);
+        world.render.light_shadows = 0;
+        world.time.frame += 1;
+        assert!(sample(&mut renderer, &world) < 3, "a lamp beyond its range glowed through the foreground");
+    }
+
+    #[test]
     fn lights_over_the_budget_are_reported_as_dropped() {
         let (scene, mats) = light_line(300);
         let selected = collect_lights(&scene, &mats, &[true; 300], &open_planes());

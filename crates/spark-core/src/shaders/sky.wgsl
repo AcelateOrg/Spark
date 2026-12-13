@@ -139,6 +139,9 @@ const SPARK_SSR_SELF_PIXELS: f32 = 6.0;
 fn spark_ssr_linear(raw: f32) -> f32 {
     let near = frame.camera.x;
     let far = frame.camera.y;
+    if (frame.proj[3][3] > 0.5) {
+        return far - raw * (far - near);
+    }
     return far * near / (near + raw * (far - near));
 }
 
@@ -391,7 +394,14 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, ray_
     let size = vec2<f32>(textureDimensions(spark_ssr_depth));
     let step = ray_length / f32(SPARK_CONTACT_STEPS);
     let p = world_pos + n * (0.01 + 0.001 * distance(world_pos, frame.camera_pos.xyz));
-    let jitter = spark_hash_world(world_pos, u32(frame.time.w) ^ 0x9e3779b9u);
+    var jitter = spark_hash_world(world_pos, u32(frame.time.w) ^ 0x9e3779b9u);
+    if (local_lamp) {
+        // Interleave strata across neighbouring pixels. A fixed phase for the whole screen
+        // projects the same silhouette sixteen times; a frame-dependent phase sparkles without TAA.
+        let clip = frame.view_proj * vec4<f32>(world_pos, 1.0);
+        let pixel = floor((clip.xy / max(clip.w, 1e-5) * vec2<f32>(0.5, -0.5) + 0.5) * size);
+        jitter = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+    }
     var t = step * (0.5 + jitter);
     let samples = select(SPARK_CONTACT_STEPS, 16u, local_lamp);
     var occlusion = 0.0;
@@ -399,7 +409,7 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, ray_
         // A lamp has a finite endpoint. Use stable, closely spaced samples at the
         // receiver so the foot of a short shadow does not sparkle between frames.
         if (local_lamp) {
-            let u = (f32(i) + 0.5) / f32(samples);
+            let u = (f32(i) + jitter) / f32(samples);
             t = ray_length * u * (0.5 + 0.5 * u);
         }
         let clip = spark_history_clip(p + direction * t);
@@ -408,7 +418,7 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, ray_
         }
         let ndc = clip.xyz / clip.w;
         let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+        if (ndc.z < 0.0 || ndc.z > 1.0 || any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
             break;
         }
         let px = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
@@ -438,6 +448,51 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, ray_
 // Visible point / spot lights of this frame (a storage buffer): the first `frame.light_count.x` entries are valid,
 // closest first. Kept out of the frame uniform so moving one light does not re-upload the whole block.
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
+// The same cube faces are used for surface illumination and scattering in front of geometry or sky.
+@group(0) @binding(2) var spark_shadow_sampler: sampler_comparison;
+@group(0) @binding(5) var spark_light_shadow_map: texture_depth_2d_array;
+
+fn spark_lamp_layer(li: Light, p: vec3<f32>) -> u32 {
+    let d = p - li.position.xyz;
+    let a = abs(d);
+    var face = 0u;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(1u, 0u, d.x > 0.0);
+    } else if (a.y >= a.z) {
+        face = select(3u, 2u, d.y > 0.0);
+    } else {
+        face = select(5u, 4u, d.z > 0.0);
+    }
+    return (u32(li.params.y + 0.5) - 1u) * 6u + face;
+}
+
+// Equal intervals in atan((t - t0) / h) integrate equal amounts of inverse-square light.
+// Concentrate the shadow taps around the lamp, not on metres of nearly unlit foreground.
+const SPARK_FOG_SHADOW_TAPS: u32 = 8u;
+fn spark_fog_visibility(li: Light, dir: vec3<f32>, t0: f32, h: f32, angles: vec2<f32>) -> f32 {
+    var light = 0.0;
+    for (var k = 0u; k < SPARK_FOG_SHADOW_TAPS; k = k + 1u) {
+        let u = (f32(k) + 0.5) / f32(SPARK_FOG_SHADOW_TAPS);
+        let t = t0 + h * tan(mix(angles.x, angles.y, u));
+        let p = frame.camera_pos.xyz + dir * t;
+        var weight = 1.0;
+        if (li.color.w > 0.5) {
+            let d = p - li.position.xyz;
+            let cosine = dot(d, li.direction.xyz) / max(length(d), 1e-5);
+            weight = smoothstep(li.direction.w, max(li.params.x, li.direction.w + 1e-6), cosine);
+        }
+        let layer = spark_lamp_layer(li, p);
+        let clip = frame.light_shadow_view_proj[layer] * vec4<f32>(p, 1.0);
+        // The small gap inside the shadow camera's near plane is unoccluded.
+        if (clip.z > 0.0 && clip.w > 1e-5) {
+            let q = clip.xyz / clip.w;
+            let uv = q.xy * vec2<f32>(0.5, -0.5) + 0.5;
+            weight *= textureSampleCompareLevel(spark_light_shadow_map, spark_shadow_sampler, uv, layer, q.z - 0.00015);
+        }
+        light += weight;
+    }
+    return light / f32(SPARK_FOG_SHADOW_TAPS);
+}
 
 // Closest a view ray may pass a lamp (m) in the scattering integral: nearer, the 1/h term of a point light blows up.
 const SPARK_FOG_LIGHT_MIN_DISTANCE: f32 = 0.15;
@@ -448,7 +503,7 @@ const SPARK_FOG_LIGHTS: u32 = 64u;
 
 // Light of point and spot lamps scattered by the fog towards the camera along `ray` (camera -> end point): halos round
 // street lamps, the cone of a searchlight in the mist. The inverse-square in-scattering of a point light along a
-// straight ray has a closed form (an arctangent), so a lamp costs a few instructions and no march. No light shadows.
+// straight ray has a closed form. Only lamps with an assigned shadow cube take the additional visibility taps.
 fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
     let ray_length = length(ray);
     let count = min(frame.light_count.x, SPARK_FOG_LIGHTS);
@@ -468,27 +523,34 @@ fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
         if (miss >= range) {
             continue;
         }
+        let half_chord = sqrt(max(range * range - miss * miss, 0.0));
+        let entry = max(t0 - half_chord, 0.0);
+        let exit = min(t0 + half_chord, ray_length);
+        if (entry >= exit) {
+            continue;
+        }
         let h = max(miss, SPARK_FOG_LIGHT_MIN_DISTANCE);
-        // Integral of 1 / (h^2 + (t - t0)^2) for t from the camera to the end of the ray.
-        let integral = (atan((ray_length - t0) / h) - atan(-t0 / h)) / h;
+        let angles = atan((vec2<f32>(entry, exit) - t0) / h);
+        let integral = (angles.y - angles.x) / h;
         let x = miss / range;
         let window = (1.0 - x * x) * (1.0 - x * x);
         var cone = 1.0;
-        if (li.color.w > 0.5) {
+        if (frame.light_shadow.x > 0.5 && li.params.y > 0.5) {
+            cone = spark_fog_visibility(li, dir, t0, h, angles);
+        } else if (li.color.w > 0.5) {
             // The cone has to be tested on the lit side of the lamp. The point of the ray closest to the lamp is
             // perpendicular to the spot axis when the camera looks straight down the beam (a searchlight aimed away),
             // where the cone weight is zero. Test the closest point and both ends of the segment inside the lamp's
             // reach, and keep the best alignment: a ray down the beam is lit at its far end.
-            let half_chord = sqrt(max(range * range - miss * miss, 0.0));
-            let near = origin + dir * clamp(t0 - half_chord, 0.0, ray_length);
-            let far = origin + dir * clamp(t0 + half_chord, 0.0, ray_length);
+            let near = origin + dir * entry;
+            let far = origin + dir * exit;
             let foot = origin + dir * clamp(t0, 0.0, ray_length);
             let axis = li.direction.xyz;
             let near_align = dot(normalize(near - li.position.xyz + vec3<f32>(1e-5)), axis);
             let far_align = dot(normalize(far - li.position.xyz + vec3<f32>(1e-5)), axis);
             let foot_align = dot(normalize(foot - li.position.xyz + vec3<f32>(1e-5)), axis);
             let best = max(far_align, max(near_align, foot_align));
-            cone = smoothstep(li.direction.w, li.params.x, best);
+            cone = smoothstep(li.direction.w, max(li.params.x, li.direction.w + 1e-6), best);
         }
         sum = sum + li.color.rgb * (integral * window * cone);
     }
