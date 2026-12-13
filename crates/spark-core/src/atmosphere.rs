@@ -315,7 +315,7 @@ mod tests {
         let moon = SkyDetails { moon: true, ..stars };
         assert_eq!(detailed_face(2, Vec3::NEG_Y, &a, 8, moon).pixels, sky_face(2, Vec3::NEG_Y, &a, 8).pixels);
         let night = detailed_face(2, Vec3::Y, &a, 64, stars);
-        let count = night.pixels.chunks_exact(4).filter(|rgba| rgba[2] > 45).count();
+        let count = night.pixels.as_chunks::<4>().0.iter().filter(|rgba| rgba[2] > 45).count();
         assert!((1..512).contains(&count), "expected a sparse star field: {count}");
         assert_eq!(night.pixels, detailed_face(2, Vec3::Y, &a, 64, stars).pixels);
         let moonlit = detailed_face(2, Vec3::Y, &a, 64, moon);
