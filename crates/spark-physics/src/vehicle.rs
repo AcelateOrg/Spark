@@ -81,8 +81,9 @@ pub(crate) fn drive(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle
     let angular = sv(rigid.angvel());
     let mass = rigid.mass();
 
-    if vehicle.drivetrain.is_some() {
-        drive_drivetrain(world, body, vehicle, dt, position, rotation, linear, angular, mass);
+    if let Some(drivetrain) = vehicle.drivetrain.take() {
+        drive_drivetrain(world, body, vehicle, &drivetrain, dt, position, rotation, linear, angular, mass);
+        vehicle.drivetrain = Some(drivetrain);
     } else {
         drive_simple(world, body, vehicle, dt, position, rotation, linear, angular, mass);
     }
@@ -192,6 +193,7 @@ fn drive_drivetrain(
     world: &mut rp::PhysicsWorld,
     body: RigidBodyHandle,
     vehicle: &mut Vehicle,
+    drivetrain: &Drivetrain,
     dt: f32,
     position: Vec3,
     rotation: Quat,
@@ -199,8 +201,6 @@ fn drive_drivetrain(
     angular: Vec3,
     mass: f32,
 ) {
-    // A clone per step keeps the borrow of the component simple; the struct is small (two dozen floats and three lists).
-    let Some(drivetrain) = vehicle.drivetrain.clone() else { return };
     let handbrake = vehicle.input.handbrake;
     // A handbrake is a full brake and ignores the throttle, so holding it can never drive through the rear lock.
     let throttle = if handbrake { 0.0 } else { vehicle.input.throttle.clamp(-1.0, 1.0) };
@@ -285,9 +285,9 @@ fn drive_drivetrain(
     }
 
     // 3. Engine speed from the driven wheels through the engaged gear, then the automatic shift.
-    vehicle.rpm = engine_rpm(vehicle, &drivetrain);
-    auto_shift(vehicle, &drivetrain, throttle, forward_speed);
-    vehicle.rpm = engine_rpm(vehicle, &drivetrain);
+    vehicle.rpm = engine_rpm(vehicle, drivetrain);
+    auto_shift(vehicle, drivetrain, throttle, forward_speed);
+    vehicle.rpm = engine_rpm(vehicle, drivetrain);
 
     // 4. Engine torque, traction control and the differential split.
     let reverse = vehicle.gear < 0;
@@ -310,7 +310,7 @@ fn drive_drivetrain(
     }
     let gear_ratio = drivetrain.ratio(vehicle.gear).abs();
     let total_torque = engine_torque * gear_ratio * drivetrain.final_drive * if reverse { -1.0 } else { 1.0 };
-    let drive_torque = split_torque(vehicle, &drivetrain, total_torque);
+    let drive_torque = split_torque(vehicle, drivetrain, total_torque);
 
     // 5. Per wheel: the brake first, then tyre force from the resulting slip, then drive and tyre reaction.
     let nominal_load = mass * STANDARD_GRAVITY / wheel_count as f32;
@@ -326,7 +326,9 @@ fn drive_drivetrain(
         let right = contact.forward.cross(contact.normal).normalize_or_zero();
         let v_long = contact.velocity.dot(contact.forward);
         let v_lat = contact.velocity.dot(right);
-        let brake_torque = if locked { 0.0 } else { brake_input * brake_force * wheel.radius };
+        // Only wheels configured for the service brake receive its torque. The handbrake
+        // still acts on every wheel, locking the rear axle before the tyre force is computed.
+        let brake_torque = if !locked && (wheel.brake || handbrake) { brake_input * brake_force * wheel.radius } else { 0.0 };
         let mut omega = if locked { 0.0 } else { vehicle.wheel_velocity[index] };
         // The brake acts before the tyre reads the wheel speed. A locked wheel must slip from zero in this step, not
         // from the free-spinning speed it had at the start: a hard brake otherwise alternates lock / release every
@@ -408,7 +410,7 @@ fn drive_drivetrain(
     }
 
     // 7. Telemetry: the engine speed after any shift and the new wheel speeds.
-    vehicle.rpm = engine_rpm(vehicle, &drivetrain);
+    vehicle.rpm = engine_rpm(vehicle, drivetrain);
 }
 
 /// Engine speed (rpm) from the driven wheels and the engaged gear.
@@ -524,7 +526,7 @@ fn traction_factor(vehicle: &Vehicle, contacts: &[Contact]) -> f32 {
         let v_long = contacts[index].velocity.dot(contacts[index].forward);
         let denominator = v_long.abs().max(LOW_SPEED_SLIP);
         let slip = (vehicle.wheel_velocity[index] * wheel.radius - v_long) / denominator;
-        max_slip = max_slip.max(slip);
+        max_slip = max_slip.max(if vehicle.gear < 0 { -slip } else { slip });
     }
     if max_slip > TC_SLIP_THRESHOLD { (TC_SLIP_THRESHOLD / max_slip).clamp(TC_MIN_FACTOR, 1.0) } else { 1.0 }
 }

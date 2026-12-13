@@ -245,6 +245,31 @@ fn compliant_cables_stretch_under_load_and_recover_with_similar_strain_at_two_re
 }
 
 #[test]
+fn drivetrain_brakes_only_the_selected_wheels_until_the_handbrake_is_set() {
+    use spark_core::vehicle::{Drivetrain, Vehicle, VehicleTuning, Wheel};
+    let mut world = setup();
+    // In the air only the brake torques act on these free-spinning wheels.
+    let chassis = ball_at(&mut world, Vec3::Y * 10.0, Body::dynamic());
+    let wheels = vec![
+        Wheel { position: Vec3::NEG_Z, brake: true, ..Wheel::default() },
+        Wheel { position: Vec3::Z, brake: false, ..Wheel::default() },
+    ];
+    let mut vehicle = Vehicle::new(wheels, VehicleTuning::default()).with_drivetrain(Drivetrain::default());
+    vehicle.wheel_velocity.fill(30.0);
+    vehicle.input.brake = 1.0;
+    world.scene[chassis].vehicle = Some(vehicle);
+    run(&mut world, 1.0 / 60.0);
+    let car = world.scene[chassis].vehicle.as_mut().unwrap();
+    assert!(car.wheel_velocity[0] < 30.0);
+    assert_eq!(car.wheel_velocity[1], 30.0);
+    car.input.handbrake = true;
+    run(&mut world, 1.0 / 60.0);
+    let car = world.scene[chassis].vehicle.as_ref().unwrap();
+    assert_eq!(car.wheel_velocity[1], 0.0);
+    assert!(car.drivetrain.is_some());
+}
+
+#[test]
 fn joints_hold_limit_and_drive() {
     let mut world = setup();
     let free = || Body { gravity_scale: 0.0, ..Body::dynamic() };

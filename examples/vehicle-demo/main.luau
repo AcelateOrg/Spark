@@ -11,6 +11,7 @@ function start()
     spawn(Mesh.box(6, 0.5, 12), "#7a6a5a", { position = vec3(-7, 0.6, -32), rotation = vec3(math.rad(9), math.rad(24), 0), body = "static" })
 
     car = spawn(Mesh.box(1.8, 0.5, 4), "#c8543a", {
+        name = "drivetrain car",
         position = vec3(0, 1.0, 0),
         body = { type = "dynamic", mass = 1200 },
     })

@@ -30,7 +30,7 @@ use rapier3d::prelude::{
 use spark_core::physics::{BallLimits, BallMotor, MAX_LAYERS};
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
-    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Vehicle, Water, WaterEvent, World, layer_name,
+    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Water, WaterEvent, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
@@ -1073,16 +1073,13 @@ impl RapierBackend {
 
     /// One fixed step of every vehicle: forces are applied before rapier integrates, state is written back to the scene.
     fn drive_vehicles(&mut self, world: &mut World, dt: f32) {
-        // Collect first: the raycasts need `&self.world` while the result is written to the scene.
-        let cars: Vec<(ObjectId, RigidBodyHandle, Vehicle)> = self
-            .entries
-            .iter()
-            .filter_map(|(&id, entry)| world.scene.get(id).and_then(|o| o.vehicle.clone()).map(|v| (id, entry.body, v)))
-            .collect();
-        for (id, body, mut vehicle) in cars {
-            vehicle::drive(&mut self.world, body, &mut vehicle, dt);
-            if let Some(object) = world.scene.get_mut(id) {
-                object.vehicle = Some(vehicle);
+        // Rapier and the scene are disjoint. Borrow only the actual cars mutably: no per-step
+        // clone of wheel buffers, gearbox ratios or torque curves, and no dirtied non-vehicle bodies.
+        for (&id, entry) in &self.entries {
+            if world.scene.get(id).is_some_and(|o| o.vehicle.is_some())
+                && let Some(car) = world.scene[id].vehicle.as_mut()
+            {
+                vehicle::drive(&mut self.world, entry.body, car, dt);
             }
         }
     }
