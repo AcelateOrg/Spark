@@ -212,6 +212,39 @@ fn long_loaded_chain_winches_and_releases_its_bodies_far_from_the_origin() {
 }
 
 #[test]
+fn compliant_cables_stretch_under_load_and_recover_with_similar_strain_at_two_resolutions() {
+    use spark_core::rope::{self, RopeEnd, RopeOptions};
+    let mut world = setup();
+    let mut loads = Vec::new();
+    for (x, segments) in [(-2.0, 4), (2.0, 8)] {
+        let hook = Vec3::new(x, 8.5, 0.0);
+        let load = ball_at(&mut world, hook - Vec3::Y * 4.5, Body { mass: Some(5.0), ..Body::dynamic() });
+        let options = RopeOptions { segments, stiffness: 0.0, ..RopeOptions::default() };
+        let cable = rope::spawn(&mut world, RopeEnd::Point(hook), RopeEnd::Object(load), &options).unwrap();
+        loads.push((load, cable));
+    }
+    run(&mut world, 1.0);
+    let mut extensions = Vec::new();
+    for &(load, cable) in &loads {
+        let extension = 4.0 - world.scene.world_position(load).y;
+        assert!((0.2..0.75).contains(&extension), "spring extension: {extension}");
+        assert!((world.physics().rope(cable).unwrap().length - 4.0).abs() < 1e-4);
+        extensions.push(extension);
+        world.scene[load].body.as_mut().unwrap().gravity_scale = 0.0;
+    }
+    assert!((extensions[0] - extensions[1]).abs() < 0.08, "segment count changed the material: {extensions:?}");
+    run(&mut world, 1.0);
+    for (load, cable) in loads {
+        let displacement = (4.0 - world.scene.world_position(load).y).abs();
+        assert!(displacement < 0.15, "unloaded length did not recover: {displacement}");
+        rope::cut(&mut world, cable, 2).unwrap();
+        assert_eq!(world.physics().rope(cable).unwrap().segments().len(), 2);
+    }
+    run(&mut world, 0.1);
+    assert_eq!(world.physics().joints().count(), 4);
+}
+
+#[test]
 fn joints_hold_limit_and_drive() {
     let mut world = setup();
     let free = || Body { gravity_scale: 0.0, ..Body::dynamic() };

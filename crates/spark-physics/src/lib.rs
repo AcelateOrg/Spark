@@ -451,37 +451,57 @@ impl RapierBackend {
                 made.handle.remove(&mut self.world);
             }
         }
+        // Built only when a compliant joint is inserted or re-framed. Existing cables and
+        // ordinary rigid chains do not need an extra lookup or allocation on a steady step.
+        let mut spans = None;
         for (id, j) in world.physics().joints() {
             if self.joints.contains_key(&id) {
                 continue;
             }
             // Bodies that do not exist (yet): the joint waits.
             let (Some(a), Some(b)) = (self.entries.get(&j.a).map(|e| e.body), self.entries.get(&j.b).map(|e| e.body)) else { continue };
-            let mut generic = rapier_joint(j);
-            if let Some(softness) = j.softness {
-                generic.softness = joint_softness(softness);
-            }
-            // An articulation needs the second body to be the root of its own chain: true for a fresh rope segment,
-            // false for a body that already hangs off another chain (or a load that does). Then keep an impulse joint.
-            // Rapier accepts a non-dynamic child on insertion but asserts in forward kinematics.
-            // A joint can outlive a change of body kind. Choose again using the live bodies on every rebuild.
-            // Coupled distance axes (rope/spring) must also stay in the impulse solver.
-            let articulated =
-                j.multibody && self.world.bodies[b].is_dynamic() && !matches!(j.kind, JointKind::Rope { .. } | JointKind::Spring { .. });
-            let handle = if articulated {
-                match self.world.insert_multibody_joint(a, b, generic) {
-                    Some(handle) => {
-                        // One articulation is one rigid assembly: its links must not push each other. Ropes rely on
-                        // this (a capsule tied to a crate starts on the crate's surface and must not tunnel into it),
-                        // and rapier otherwise lets distant links of the same chain collide.
-                        if let Some((multibody, _)) = self.world.multibody_joints.get_mut(handle) {
-                            multibody.set_self_contacts_enabled(false);
-                        }
-                        JointHandle::Multibody(handle)
-                    }
-                    None => JointHandle::Impulse(self.world.insert_impulse_joint(a, b, generic)),
-                }
+            let spring = j.softness.filter(|&s| s > 0.0 && matches!(j.kind, JointKind::Ball)).and_then(|s| {
+                spans
+                    .get_or_insert_with(|| world.physics().ropes().flat_map(|(_, r)| r.segment_joints()).collect::<BTreeMap<_, _>>())
+                    .get(&id)
+                    .map(|&span| CableSpring::new(span, s))
+            });
+            let mut generic = if let Some(spring) = spring {
+                spring.joint(j)
             } else {
+                let mut generic = rapier_joint(j);
+                if let Some(softness) = j.softness {
+                    generic.softness = joint_softness(softness);
+                }
+                generic
+            };
+            // Rapier accepts a non-dynamic child on insertion but asserts in forward kinematics.
+            // Re-evaluate the live body kind on rebuild. Coupled distance axes (rope/spring)
+            // and softened locked axes without a cable's extra degree of freedom need impulse joints.
+            let articulated = j.multibody
+                && self.world.bodies[b].is_dynamic()
+                && !matches!(j.kind, JointKind::Rope { .. } | JointKind::Spring { .. })
+                && (spring.is_some() || j.softness.unwrap_or_default() <= 0.0);
+            let handle = if articulated && let Some(handle) = self.world.insert_multibody_joint(a, b, generic) {
+                if let Some((multibody, index)) = self.world.multibody_joints.get_mut(handle) {
+                    multibody.set_self_contacts_enabled(false);
+                    if let Some(spring) = spring
+                        && let Some(link) = multibody.link_mut(index)
+                    {
+                        // X is the only free linear degree of freedom and hence the first coordinate.
+                        // Rapier integrates the spring and its damping implicitly, even on a long cable.
+                        link.joint.set_spring(0, spring.stiffness, 0.0);
+                        let axis = link.assembly_id();
+                        multibody.damping_mut()[axis] = spring.damping;
+                    }
+                }
+                JointHandle::Multibody(handle)
+            } else {
+                // A fixed far attachment or a body already belonging to another articulation.
+                if let Some(spring) = spring {
+                    generic.set_motor_position(JointAxis::LinX, 0.0, spring.stiffness, spring.damping);
+                    generic.set_motor_model(JointAxis::LinX, rp::MotorModel::ForceBased);
+                }
                 JointHandle::Impulse(self.world.insert_impulse_joint(a, b, generic))
             };
             self.world.wake_up(a, true);
@@ -1301,6 +1321,41 @@ fn query_shape(shape: Shape) -> SharedShape {
         Shape::Capsule { radius, height } => SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius),
         Shape::Cylinder { radius, height } => SharedShape::cylinder(height * 0.5, radius),
         Shape::Auto => SharedShape::ball(0.5),
+    }
+}
+
+/// Kelvin–Voigt cable material. The springs are in series: k = EA / rest_length,
+/// so adding segments refines the curve without changing the compliance of the rope.
+#[derive(Clone, Copy)]
+struct CableSpring {
+    stiffness: f32,
+    damping: f32,
+    travel: f32,
+}
+
+impl CableSpring {
+    fn new(span: f32, softness: f32) -> Self {
+        // At the softest setting a 5 kg hanging load stretches a light cable by about 10%.
+        const AXIAL_RIGIDITY: f32 = 500.0; // N
+        const RELAXATION_TIME: f32 = 0.1; // s
+        const MAX_STRAIN: f32 = 0.5;
+        let compliance_length = span * softness;
+        let stiffness = AXIAL_RIGIDITY / compliance_length.max(1.0e-5);
+        Self { stiffness, damping: RELAXATION_TIME * stiffness, travel: MAX_STRAIN * compliance_length }
+    }
+
+    fn joint(self, joint: &Joint) -> GenericJoint {
+        // A ball joint's three linear axes are locked, so changing only its solver softness
+        // cannot stretch an articulation. Free X along the parent capsule's local +Y. Rotate
+        // both frames together to preserve the rest orientation on insertion and after a winch.
+        let axial = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let child = joint.frame_b.1 * joint.frame_a.1.inverse() * axial;
+        GenericJointBuilder::new(JointAxesMask::LIN_Y | JointAxesMask::LIN_Z)
+            .local_frame1(pose(joint.frame_a.0, axial))
+            .local_frame2(pose(joint.frame_b.0, child))
+            .limits(JointAxis::LinX, [0.0, self.travel])
+            .contacts_enabled(false)
+            .build()
     }
 }
 

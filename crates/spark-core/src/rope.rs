@@ -2,7 +2,8 @@
 //!
 //! A rope is an engine helper made of transient objects: `segments` capsule bodies on one collision layer, a static
 //! anchor for every end given as a world point, and one ball joint between each pair of neighbours. The joints are
-//! articulated (`Joint::multibody`), so a long chain carries a load without stretching like a spring.
+//! articulated (`Joint::multibody`). At full stiffness they are rigid. A compliant cable instead has one
+//! axial spring per segment, retaining the ball joints' freedom to bend.
 //!
 //! The requested `length` decides the rest shape: shorter than the distance between the anchors the rope is taut and
 //! pulls the load (a winch), longer it sags into the lowest deterministic V that fits the length. Every fixed step the
@@ -148,6 +149,12 @@ impl Rope {
     /// The capsule bodies, first end to load.
     pub fn segments(&self) -> &[ObjectId] {
         &self.segments
+    }
+
+    /// Far-end joint and unstretched length of each connected capsule. The first joint belongs to
+    /// the anchor, not a capsule. A cut tip has no joint and therefore carries no axial load.
+    pub fn segment_joints(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
+        self.joints.iter().skip(1).map(|&id| (id, self.spacing))
     }
 
     /// The body at the first end.
@@ -518,12 +525,11 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
         } else {
             (segments[k - 1], segments[k])
         };
-        let joint = if k == segments.len() && !is_dynamic(world, b_object) {
-            // A static far end cannot be a multibody link; an impulse joint pins it instead.
-            ball_joint(world, parent, child, path.anchors[k], false, options.stiffness)
-        } else {
-            ball_joint(world, parent, child, path.anchors[k], true, options.stiffness)
-        };
+        // The near end stays tied to the hook. Each subsequent joint stretches along its
+        // preceding capsule. A static far end must use the impulse solver.
+        let stiffness = if k == 0 { 1.0 } else { options.stiffness };
+        let articulated = k != segments.len() || is_dynamic(world, b_object);
+        let joint = ball_joint(world, parent, child, path.anchors[k], articulated, stiffness);
         joints.push(world.physics_mut().add_joint(joint));
     }
 

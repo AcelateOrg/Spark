@@ -8,3 +8,13 @@ test.tap("space")
 test.wait_text("cut.")
 test.frames(55)
 test.expect(load.y < y - 0.5 and load.y > 0, "the freed crate falls onto the floor")
+
+-- A soft rope stretches under a suspended mass; the same length of rigid cable must not.
+local elastic = spawn(Mesh.cube(), { position = vec3(-12, 4, 0), body = { mass = 5 } })
+local rigid = spawn(Mesh.cube(), { position = vec3(-16, 4, 0), body = { mass = 5 } })
+local cord = physics.rope(vec3(-12, 8.5, 0), elastic, { stiffness = 0, segments = 6 })
+local chain = physics.rope(vec3(-16, 8.5, 0), rigid, { segments = 6 })
+test.frames(45)
+test.expect(elastic.y < rigid.y - 0.1 and elastic.y > 3, "the soft cord yields without dropping its load")
+test.expect(math.abs(cord.length - chain.length) < 0.001, "elastic extension does not change winch length")
+test.expect(cord:remove() and chain:remove(), "both cables release their loads")
