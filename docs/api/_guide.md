@@ -1147,8 +1147,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
   haze, 1 strong god rays. Shafts only appear where geometry shadows the sun inside the fog (columns, trees, windows);
   an open scene gets an even glow, and above about 0.5 it washes out. Turn on `graphics.taa` to smooth the march.
-  Point and spot lights scatter in the same fog: halos round street lamps and the cone of a searchlight, against the
-  ground and the sky (the 64 nearest lights, no light shadows in the air).
+  The 64 nearest point and spot lights also scatter in the fog, against both geometry and the sky. Each lights
+  only the part of the view ray inside its range. A lamp with an assigned shadow cube casts shadows in the fog;
+  other lamps still scatter light but cannot darken the air behind an obstacle.
 - `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.4). Reflects what was
   on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
   default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.
@@ -1158,13 +1159,15 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
   `graphics.ssr`). Only what is on screen bounces; pair it with `graphics.taa` for a steady image.
 - `graphics.gi_probes` (`nil` / `false` = off, `true` = defaults, or a table): diffuse irradiance probes, the bounce light
-  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces 64 probes per
-  frame round robin (a fixed budget, so a large volume refreshes over several frames rather than stalling one), then PBR
-  surfaces trilinearly sample the result. A red wall keeps tinting the floor after the camera turns away from it. The
+  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces up to 64 probes
+  per frame. Once the grid reflects the current scene and sunlight, tracing and uploads stop until something changes.
+  PBR surfaces sample the result: a red wall keeps tinting the floor after the camera turns away from it. The
   table: `min` / `max` (volume corners in meters), `spacing` (meters between probes, 0.25..16, default 2), `strength`
   (0..1, how much of the bounce is added to the sky's indirect light, default 1) and `auto` (default false: use
-  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). A value outside those
-  ranges is an error, as is a `min` that is not below `max` on every axis. Each probe also stores
+  `min` / `max`; true ignores them and follows the camera in steps of `spacing`). The automatic grid spans up to
+  32 m, with at most 32 probes per axis. When it moves, overlapping probes retain their values while the newly
+  exposed region fills in first. A value outside those ranges is an error, as is a `min` that is not below
+  `max` on every axis. Each probe also stores
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.

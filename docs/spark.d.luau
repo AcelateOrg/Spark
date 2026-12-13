@@ -1967,8 +1967,8 @@ export type AutoExposureSettings = {
 export type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
 -- Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
 -- `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
--- between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce, `auto` follows the camera with a
--- 32 m cube instead of `min` / `max` (default false).
+-- between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),
+-- a grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes.
 export type GiProbesSettings = {
     min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?,
 } | boolean
@@ -1998,7 +1998,8 @@ declare graphics: {
     light_shadow_size: number,
     light_shadow_updates: number,
     light_shadow_soft: boolean,
-    -- sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
+    -- Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa).
+    -- Sun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube.
     volumetric_light: number,
     -- screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
     ssr: number,
@@ -2012,7 +2013,7 @@ declare graphics: {
     gi_probes: GiProbesSettings?,
     -- screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
     contact_shadows: number,
-    -- how far (meters) a contact shadow ray looks towards the sun (default 0.4)
+    -- maximum contact ray length in meters (default 0.4); local rays stop at the light
     contact_shadow_length: number,
     -- height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
     fog_falloff: number,
