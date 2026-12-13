@@ -60,15 +60,15 @@ pub fn install(world: &mut World) {
 /// One forward merge of the backend's ordered keys and the solver's validated scene bodies.
 /// Both streams have unique keys in ObjectId order (slot, then generation, not to_bits).
 /// Each key is consumed at most once; a replacement in the same slot is a different body.
-fn live_body_cursor(ids: impl Iterator<Item = ObjectId>) -> impl FnMut(&ObjectId) -> bool {
+fn live_body_cursor(ids: impl Iterator<Item = (ObjectId, BodyKind)>) -> impl FnMut(&ObjectId) -> Option<BodyKind> {
     let mut ids = ids.peekable();
     move |id| {
-        while let Some(next) = ids.next_if(|candidate| candidate <= id) {
+        while let Some((next, kind)) = ids.next_if(|(candidate, _)| candidate <= id) {
             if next == *id {
-                return true;
+                return Some(kind);
             }
         }
-        false
+        None
     }
 }
 
@@ -242,7 +242,7 @@ fn compound_frame(scene: &Scene, id: ObjectId, local: Option<Transform>) -> (Qua
     }
 }
 
-/// Everything that requires rebuilding the collider when it changes.
+/// The collider we actually installed (including scale before any sub-tolerance edits).
 #[derive(Clone)]
 struct ColliderKey {
     shape: Shape,
@@ -252,15 +252,34 @@ struct ColliderKey {
     scale: Vec3,
     /// Scene linear transform relative to the rigid rotation, for compound shapes and parented terrain.
     basis: Option<Mat3>,
+    settings: ColliderSettings,
+}
+
+/// Editing a material, filter or mass doesn't require rebuilding a mesh or a compound hull.
+#[derive(Clone, Copy, PartialEq)]
+struct ColliderSettings {
     mass: Option<f32>,
     friction: f32,
     bounciness: f32,
     sensor: bool,
-    groups: (u32, u32),
+    groups: InteractionGroups,
 }
 
-impl PartialEq for ColliderKey {
-    fn eq(&self, o: &Self) -> bool {
+impl ColliderSettings {
+    fn apply(self, c: &mut rp::Collider) {
+        c.set_friction(self.friction);
+        c.set_restitution(self.bounciness);
+        c.set_sensor(self.sensor);
+        c.set_collision_groups(self.groups);
+        match self.mass {
+            Some(m) => c.set_mass(m.max(1e-4)),
+            None => c.set_density(1.0),
+        }
+    }
+}
+
+impl ColliderKey {
+    fn same_geometry(&self, o: &Self) -> bool {
         // Scale comes out of a matrix decomposition: float noise (rotating parents, interpolation)
         // must not rebuild the collider every step. Only real scale changes (> 0.01 %) count.
         let basis_same = match (self.basis, o.basis) {
@@ -271,15 +290,7 @@ impl PartialEq for ColliderKey {
             (None, None) => (self.scale - o.scale).abs().cmple(self.scale.abs().max(Vec3::splat(1e-3)) * 1e-4).all(),
             _ => false,
         };
-        basis_same
-            && self.shape == o.shape
-            && self.mesh == o.mesh
-            && self.terrain == o.terrain
-            && self.mass == o.mass
-            && self.friction == o.friction
-            && self.bounciness == o.bounciness
-            && self.sensor == o.sensor
-            && self.groups == o.groups
+        basis_same && self.shape == o.shape && self.mesh == o.mesh && self.terrain == o.terrain
     }
 }
 
@@ -682,16 +693,14 @@ impl RapierBackend {
 
     /// Brings rapier in line with the scene (creates / removes / updates bodies; applies impulses when a step follows).
     fn sync_bodies(&mut self, world: &mut World, step: bool) -> Result<(), String> {
-        let ids: Vec<ObjectId> = world.scene.body_objects().filter(|(_, o)| o.body.is_some()).map(|(id, _)| id).collect();
-        // Both lists are in object order.
-        if self.entries.len() != ids.len() || self.entries.keys().zip(&ids).any(|(a, b)| a != b) {
-            let mut alive = live_body_cursor(ids.iter().copied());
-            let dead: Vec<ObjectId> = self.entries.keys().filter(|id| !alive(id)).copied().collect();
-            // A joint to a dead body goes first: removing the body would make rapier dismantle the articulation.
-            self.drop_joints_of(&dead);
-            for id in dead {
-                self.remove(id);
-            }
+        let ids: Vec<_> = world.scene.body_objects().filter_map(|(id, o)| o.body.as_ref().map(|b| (id, b.kind))).collect();
+        // A kind change replaces the body too. Retire the entire sorted batch together:
+        // scan the joint graph once, leaf first, instead of once for each changed body.
+        let mut live_kind = live_body_cursor(ids.iter().copied());
+        let retired: Vec<_> = self.entries.iter().filter_map(|(id, e)| (live_kind(id) != Some(e.kind)).then_some(*id)).collect();
+        self.drop_joints_of(&retired);
+        for id in retired {
+            self.remove(id);
         }
         let filters = self.layer_filters(world)?;
 
@@ -710,7 +719,7 @@ impl RapierBackend {
                 self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
             }
         }
-        for id in ids {
+        for &(id, _) in &ids {
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
@@ -747,44 +756,50 @@ impl RapierBackend {
                 terrain,
                 scale,
                 basis,
-                mass: body.mass,
-                friction: body.friction,
-                bounciness: body.bounciness,
-                sensor: body.sensor,
-                groups: (bit, filters[bit.trailing_zeros() as usize]),
+                settings: ColliderSettings {
+                    mass: body.mass,
+                    friction: body.friction,
+                    bounciness: body.bounciness,
+                    sensor: body.sensor,
+                    groups: InteractionGroups::new(
+                        Group::from_bits_retain(bit),
+                        Group::from_bits_retain(filters[bit.trailing_zeros() as usize]),
+                        InteractionTestMode::And,
+                    ),
+                },
             };
-            // A fresh body has no backend joints. Inserting a streamed batch must not scan
-            // every joint in the scene once per new body.
-            let previous_kind = self.entries.get(&id).map(|e| e.kind);
-            if previous_kind != Some(body.kind) {
-                if previous_kind.is_some() {
-                    self.drop_joints_of(&[id]);
-                    self.remove(id);
-                }
-                self.create(world, id, o, body, pos, rot, key);
-            } else {
-                let e = self.entries.get_mut(&id).expect("exists");
-                if e.key != key || e.parts != body.colliders {
-                    let next = make_collider(world, id, o, body, &key);
-                    if e.key.basis.is_some() || key.basis.is_some() {
-                        // Keep the collider handle so changing a part can end or retain an existing contact. Reattaching
-                        // also updates Rapier's CCD extent for the new geometry without recreating the rigid body/joints.
-                        let (bodies, colliders) = (&mut self.world.bodies, &mut self.world.colliders);
+            if let Some(e) = self.entries.get_mut(&id) {
+                let geometry_changed = !e.key.same_geometry(&key) || e.parts != body.colliders;
+                if geometry_changed || e.key.settings != key.settings {
+                    // Keep the collider handle. Removing it would lose the old pair's stop event
+                    // and report another start for a contact that never actually ended.
+                    let (bodies, colliders) = (&mut self.world.bodies, &mut self.world.colliders);
+                    let mass_changed = e.key.settings.mass != key.settings.mass;
+                    if geometry_changed {
+                        // Reattachment also refreshes Rapier's CCD extent for the new geometry.
+                        let next = make_collider(world, id, o, body, &key);
                         colliders.set_parent(e.collider, None, bodies);
-                        colliders[e.collider].copy_from(&next.build());
+                        colliders[e.collider].copy_from(&next);
                         colliders.set_parent(e.collider, Some(e.body), bodies);
                         let c = &mut colliders[e.collider];
-                        c.set_position_wrt_parent(next.position);
-                        c.set_position(*bodies[e.body].position() * next.position);
+                        let offset = *next.position();
+                        c.set_position_wrt_parent(offset);
+                        c.set_position(*bodies[e.body].position() * offset);
+                        e.key = key;
+                        e.parts.clone_from(&body.colliders);
                     } else {
-                        self.world.remove_collider(e.collider);
-                        e.collider = self.world.insert_collider(next, Some(e.body));
+                        // The shape is shared. copy_from also invalidates cached contacts, which
+                        // Rapier's friction/restitution setters alone don't do.
+                        let mut next = colliders[e.collider].clone();
+                        key.settings.apply(&mut next);
+                        colliders[e.collider].copy_from(&next);
+                        e.key.settings = key.settings;
                     }
-                    // Rapier adds the new collider's mass immediately but defers subtracting the
-                    // old one until the pipeline runs. Queries, impulses and vehicles run first.
-                    self.world.bodies[e.body].recompute_mass_properties_from_colliders(&self.world.colliders);
-                    e.key = key;
-                    e.parts.clone_from(&body.colliders);
+                    if geometry_changed || mass_changed {
+                        // Rapier defers the mass refresh until its pipeline runs. Queries,
+                        // impulses and vehicles run first.
+                        bodies[e.body].recompute_mass_properties_from_colliders(colliders);
+                    }
                     // A changed collider (another layer, another shape) must be noticed by what lies on it.
                     self.world.wake_up(e.body, true);
                 }
@@ -824,6 +839,8 @@ impl RapierBackend {
                         rb.set_angvel(rv(body.angular_velocity), true);
                     }
                 }
+            } else {
+                self.create(world, id, o, body, pos, rot, key);
             }
 
             // One-shot impulses / forces.
@@ -1506,24 +1523,15 @@ fn terrain_geometry(terrain: &spark_core::Terrain, basis: Mat3) -> ColliderBuild
 }
 
 /// Adds contact and material properties to the collider's geometry.
-fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> ColliderBuilder {
+fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> rp::Collider {
     let reported = o.parent().filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain()).unwrap_or(id);
-    let builder = collider_geometry(world, o, body, key.scale, key.basis)
-        .friction(body.friction)
-        .restitution(body.bounciness)
-        .sensor(body.sensor)
-        .collision_groups(InteractionGroups::new(
-            Group::from_bits_retain(key.groups.0),
-            Group::from_bits_retain(key.groups.1),
-            InteractionTestMode::And,
-        ))
+    let mut collider = collider_geometry(world, o, body, key.scale, key.basis)
         .active_events(ActiveEvents::COLLISION_EVENTS)
         .active_collision_types(ActiveCollisionTypes::all())
-        .user_data(reported.to_bits() as u128);
-    match body.mass {
-        Some(m) => builder.mass(m.max(1e-4)),
-        None => builder.density(1.0),
-    }
+        .user_data(reported.to_bits() as u128)
+        .build();
+    key.settings.apply(&mut collider);
+    collider
 }
 
 fn cuboid(half: Vec3) -> ColliderBuilder {

@@ -37,6 +37,8 @@
 //! - the level bookkeeping ([`World::level`]: the loaded scene files and their generation) and the reset counter
 //!   ([`World::resets`]): they are recorded in the payload for tools, but `World` owns them privately with no setter,
 //!   so `restore` leaves both alone;
+//! - trail components, their samples and transient ribbons. Standalone lines belong to the receiving script:
+//!   their handles and current points survive, and their ribbons are rebuilt on the next update;
 //! - the prefab table and the node id generator's position. Node ids themselves are restored, and a fresh id still
 //!   cannot equal a live one (the generator checks).
 //!
@@ -1999,6 +2001,7 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan, terrai
         camera_nodes: plan.camera_nodes,
         root_seq: plan.root_seq,
     });
+    crate::trail::after_restore(world);
     world.path_followers.retain_live(&world.scene);
     if let Some(old) = old_scene {
         world.rebind_terrain_helpers(&old);

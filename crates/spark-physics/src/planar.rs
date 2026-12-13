@@ -200,9 +200,10 @@ impl RapierBackend2d {
         {
             // BTreeMap::retain visits entries in key order. Only bodies that passed the
             // shape, ownership and finite-pose checks above may keep a backend handle.
-            let mut alive = crate::live_body_cursor(bodies.iter().map(|(id, _, _)| *id));
+            let mut live_kind = crate::live_body_cursor(bodies.iter().map(|(id, body, _)| (*id, body.kind)));
             self.entries.retain(|id, entry| {
-                if alive(id) {
+                // In 2D type changes are applied in place below, not separate articulations.
+                if live_kind(id).is_some() {
                     true
                 } else {
                     self.world.remove_body(entry.body);

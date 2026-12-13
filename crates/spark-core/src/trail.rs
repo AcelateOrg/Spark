@@ -240,6 +240,23 @@ pub fn clear(world: &mut World) {
     world.lines = Lines::default();
 }
 
+/// A successful rewind replaced the whole scene, including the transient ribbon objects.
+/// Release just their private buffers: retiring old object ids against the restored scene is wrong.
+/// Line handles belong to the script, so keep their points and let the next update redraw them.
+pub(crate) fn after_restore(world: &mut World) {
+    for trail in world.trails.trails.values() {
+        if let Some((_, mesh)) = trail.drawn {
+            world.assets.free_mesh(mesh);
+        }
+    }
+    world.trails.trails.clear();
+    for line in world.lines.lines.values_mut() {
+        if let Some((_, mesh)) = line.drawn.take() {
+            world.assets.free_mesh(mesh);
+        }
+    }
+}
+
 /// Samples the trails and rebuilds their ribbons. Lines are rebuilt from their points every frame. Runs in the
 /// particles phase, after the camera has moved.
 pub fn update(world: &mut World, dt: f32) {
@@ -635,6 +652,33 @@ mod tests {
         assert_eq!(world.trails.get(id).unwrap().count(), 0);
         let (object, _) = world.trails.get(id).unwrap().drawn.unwrap();
         assert!(!world.scene[object].visible);
+    }
+
+    #[test]
+    fn rewind_rebuilds_script_lines_without_stale_trail_drawings() {
+        let (mut world, car) = trail_world();
+        let initial_bytes = world.assets.mesh_bytes();
+        let route = add_line(&mut world, LineSpec { points: vec![Vec3::ZERO, Vec3::X], ..LineSpec::default() });
+        let dt = 1.0 / 60.0;
+        update(&mut world, dt);
+        world.scene[car].transform.position = Vec3::X;
+        update(&mut world, dt);
+        let checkpoint = world.snapshot();
+        for _ in 0..3 {
+            let (old, _) = world.lines.lines[&route].drawn.unwrap();
+            world.restore(&checkpoint).unwrap();
+            assert_eq!(world.assets.mesh_bytes(), initial_bytes);
+            assert!(world.trails.is_empty());
+            let other = world.spawn_empty();
+            assert!(set_line_points(&mut world, route, vec![Vec3::X, Vec3::Z]));
+            update(&mut world, dt);
+            let (current, _) = world.lines.lines[&route].drawn.unwrap();
+            assert_ne!(old, current);
+            assert!(world.scene[current].visible);
+            assert!(world.scene[other].mesh.is_none());
+        }
+        assert!(remove_line(&mut world, route));
+        assert_eq!(world.assets.mesh_bytes(), initial_bytes);
     }
 
     #[test]

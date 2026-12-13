@@ -86,7 +86,7 @@ fn collider_edits_use_the_new_mass_for_queries_and_same_step_impulses() {
     spark_core::physics::sync(&mut world).unwrap();
     assert!((world.physics().body_mass(id).unwrap() - 4.0).abs() < 1e-4);
 
-    // Even a material change rebuilds the collider. The impulse must act on just its current mass.
+    // A material edit must not change the mass used by this step's impulse.
     let body = world.scene[id].body.as_mut().unwrap();
     body.friction = 0.25;
     body.impulse = Vec3::X * 8.0;
@@ -186,17 +186,29 @@ fn queries_see_layers_sensors_and_everything_on_the_way() {
 #[test]
 fn multibody_falls_back_when_the_child_is_no_longer_dynamic() {
     let mut world = setup();
-    let a = ball_at(&mut world, Vec3::new(0.0, 5.0, 0.0), Body::dynamic());
-    let b = ball_at(&mut world, Vec3::new(0.0, 7.0, 0.0), Body::dynamic());
-    let mut joint = Joint::at(&world, a, b, JointKind::Ball, Vec3::Y * 6.0, Vec3::Y).unwrap();
-    joint.multibody = true;
-    let id = world.physics_mut().add_joint(joint);
+    // Alternate switched and untouched pairs in object order. A joint on either
+    // side of a batch of replacements must stay attached to the right two bodies.
+    let pairs: Vec<_> = (0..24)
+        .map(|i| {
+            let origin = Vec3::X * (i as f32 * 4.0);
+            let a = ball_at(&mut world, origin + Vec3::Y * 5.0, Body::dynamic());
+            let b = ball_at(&mut world, origin + Vec3::Y * 7.0, Body::dynamic());
+            let mut joint = Joint::at(&world, a, b, JointKind::Ball, origin + Vec3::Y * 6.0, Vec3::Y).unwrap();
+            joint.multibody = true;
+            (a, b, world.physics_mut().add_joint(joint))
+        })
+        .collect();
     for kind in [BodyKind::Dynamic, BodyKind::Static, BodyKind::Kinematic, BodyKind::Dynamic] {
-        world.scene[b].body.as_mut().unwrap().kind = kind;
+        for &(_, b, _) in pairs.iter().step_by(2) {
+            world.scene[b].body.as_mut().unwrap().kind = kind;
+        }
         run(&mut world, 0.1);
-        assert!(world.physics().joint(id).is_some());
-        let distance = world.scene.world_position(a).distance(world.scene.world_position(b));
-        assert!((distance - 2.0).abs() < 0.05, "{kind:?}: {distance}");
+        for &(a, b, id) in &pairs {
+            let joint = world.physics().joint(id).expect("live pair");
+            assert_eq!((joint.a, joint.b), (a, b));
+            let distance = world.scene.world_position(a).distance(world.scene.world_position(b));
+            assert!((distance - 2.0).abs() < 0.05, "{kind:?}: {distance}");
+        }
     }
 }
 
