@@ -12,7 +12,8 @@
 //!
 //! Cost is bounded by [`PROBE_BUDGET`]: at most that many probes are traced per frame, from the grid centre outwards,
 //! so the probes a camera in the middle samples light up first and a volume of 2197 probes refreshes in about 35 frames.
-//! Only geometry already in the scene is read; no GPU ray tracing and no readback are involved.
+//! Unchanged volumes stop tracing and uploading when converged. A snapped camera move retains overlapping
+//! samples in world space while the newly exposed part streams in. No GPU ray tracing or readback is involved.
 
 use spark_core::{Mat4, Vec3};
 
@@ -60,6 +61,8 @@ pub(crate) struct Probe {
     pub(crate) mean: [f32; 6],
     /// False for a probe that is empty (inside geometry, or not traced yet): it contributes no light.
     pub(crate) valid: bool,
+    /// An empty probe inside a wall has already consumed its turn. Do not retry it ahead of new cells.
+    gathered: bool,
 }
 
 impl Probe {
@@ -85,8 +88,18 @@ impl Grid {
     pub(crate) fn new(min: Vec3, max: Vec3, spacing: f32) -> Self {
         let spacing = if spacing.is_finite() { spacing.clamp(MIN_SPACING, MAX_SPACING) } else { DEFAULT_SPACING };
         let extent = (max - min).max(Vec3::ZERO);
-        let axis = |e: f32| ((e / spacing).floor() as usize + 1).clamp(1, MAX_PROBE_AXIS);
+        let axis = |e: f32| ((e / spacing).floor() as usize).min(MAX_PROBE_AXIS - 1) + 1;
         Self { min, spacing, dims: [axis(extent.x), axis(extent.y), axis(extent.z)] }
+    }
+
+    /// Limit the extent *before* placing the lower corner. Clipping a 32 m box from its lower corner
+    /// puts the entire grid behind the camera when the author requests 25 cm spacing.
+    fn following(camera: Vec3, spacing: f32) -> Self {
+        let cells = ((2.0 * AUTO_EXTENT / spacing).floor() as usize).min(MAX_PROBE_AXIS - 1);
+        let snapped = (camera / spacing).round() * spacing;
+        let center = if snapped.is_finite() { snapped } else { Vec3::ZERO };
+        let min = center - Vec3::splat(0.5 * cells as f32 * spacing);
+        Self { min, spacing, dims: [cells + 1; 3] }
     }
 
     pub(crate) fn total(&self) -> usize {
@@ -105,7 +118,6 @@ impl Grid {
         (x, y, z)
     }
 
-    #[cfg(test)]
     fn index(&self, x: usize, y: usize, z: usize) -> usize {
         (z * self.dims[1] + y) * self.dims[0] + x
     }
@@ -165,6 +177,12 @@ impl Voxels {
     }
 
     fn add(&mut self, object: &VoxelObject) {
+        // Only clamp boxes that actually intersect this volume. Otherwise a distant building becomes
+        // a phantom wall (and potentially an emitter) on the nearest border of the voxel grid.
+        let max = self.min + Vec3::from_array(self.dims.map(|n| n as f32)) * self.cell;
+        if !object.min.is_finite() || !object.max.is_finite() || object.max.cmplt(self.min).any() || object.min.cmpge(max).any() {
+            return;
+        }
         let cell_of = |p: Vec3, i: usize| {
             let local = (p - self.min) / self.cell;
             let at = local.to_array()[i].floor();
@@ -269,10 +287,12 @@ pub(crate) struct Volume {
 }
 
 impl Volume {
-    /// Builds the volume and the voxels around it (the voxels reach two probe spacings beyond the grid so a wall on the
-    /// boundary still bounces).
+    #[cfg(test)]
     pub(crate) fn new(min: Vec3, max: Vec3, spacing: f32, objects: &[VoxelObject]) -> Self {
-        let grid = Grid::new(min, max, spacing);
+        Self::for_grid(Grid::new(min, max, spacing), objects)
+    }
+
+    fn for_grid(grid: Grid, objects: &[VoxelObject]) -> Self {
         let voxels = voxels_around(&grid, objects);
         let probes = vec![Probe::default(); grid.total()];
         let mut volume = Self { grid, voxels, probes, order: Vec::new() };
@@ -282,6 +302,29 @@ impl Volume {
         order.sort_unstable_by_key(|&i| (grid.position(i).distance_squared(centre).to_bits(), i));
         volume.order = order;
         volume
+    }
+
+    /// Keep only samples at the same world positions. Newly exposed and not-yet-gathered cells
+    /// precede reused samples, still centre first, so repeated short moves make forward progress.
+    fn inherit(&mut self, old: &Self) {
+        let grid = self.grid;
+        if grid.spacing != old.grid.spacing {
+            return;
+        }
+        let shift = (grid.min - old.grid.min) / grid.spacing;
+        if !shift.is_finite() || (shift - shift.round()).abs().max_element() > 0.001 || shift.abs().max_element() >= MAX_PROBE_AXIS as f32 {
+            return;
+        }
+        let [dx, dy, dz] = shift.round().as_ivec3().to_array();
+        let [nx, ny, nz] = old.grid.dims;
+        for (index, probe) in self.probes.iter_mut().enumerate() {
+            let (x, y, z) = grid.xyz(index);
+            let (x, y, z) = ((x as i32 + dx) as usize, (y as i32 + dy) as usize, (z as i32 + dz) as usize);
+            if x < nx && y < ny && z < nz {
+                *probe = old.probes[old.grid.index(x, y, z)];
+            }
+        }
+        self.order.sort_by_key(|&i| self.probes[i].gathered);
     }
 
     /// Rebuilds only the voxels (geometry moved); the traced probe values stay until the budget refreshes them.
@@ -378,7 +421,7 @@ fn direction_index(v: Vec3) -> usize {
 fn compute_probe(voxels: &Voxels, position: Vec3, sun_dir: Vec3, sun_color: [f32; 3]) -> Probe {
     // A probe inside geometry would see its own walls at zero distance and leak; it is simply empty.
     if voxels.solid(position) {
-        return Probe::default();
+        return Probe { gathered: true, ..Default::default() };
     }
     let mut c = [[0.0f32; 3]; 4];
     let (mut sum, mut hits) = ([0.0f32; 6], [0u32; 6]);
@@ -408,7 +451,7 @@ fn compute_probe(voxels: &Voxels, position: Vec3, sun_dir: Vec3, sun_color: [f32
     }
     // A direction with no hit looks at open space, so nothing there can be behind an occluder.
     let mean = std::array::from_fn(|i| if hits[i] == 0 { RAY_RANGE } else { sum[i] / hits[i] as f32 });
-    Probe { c, mean, valid: true }
+    Probe { c, mean, valid: true, gathered: true }
 }
 
 /// A deterministic point on the unit sphere (Fibonacci / golden-angle distribution).
@@ -425,7 +468,7 @@ fn fibonacci(i: usize, n: usize) -> Vec3 {
 pub(crate) use crate::limits::PROBES_BINDING;
 /// Texels per probe in z: (c0, mean+X), (c1, mean-X), (c2, mean+Y), (c3, mean-Y), (mean+Z, mean-Z, valid, -).
 const TEXELS_PER_PROBE: usize = 5;
-/// Packed texture size: a fixed axis so the bind group never changes; unused cells stay zero.
+/// Packed texture size: a fixed axis so the bind group never changes. The shader clamps to the active grid.
 const TEXTURE_AXIS: usize = MAX_PROBE_AXIS;
 
 /// How the CPU texture is laid out for `queue.write_texture`: width 32 * 8 bytes = 256, the copy alignment.
@@ -440,12 +483,11 @@ pub(crate) struct GiProbes {
     volume: Option<Volume>,
     /// Next probe to trace, round robin.
     next: usize,
-    /// Hash of the probe grid the volume was built for.
-    grid_key: Option<u64>,
+    /// Number of probes left before the current geometry and sunlight are fully represented.
+    remaining: usize,
+    sunlight: Option<(Vec3, [f32; 3])>,
     /// Hash of the geometry and materials the voxels were built from (probes survive a scene-only change).
     scene_key: Option<u64>,
-    /// Something changed and the texture must be written before the frame samples it.
-    dirty: bool,
     /// Honest state for the frame block: false = the grid is off.
     enabled: bool,
     /// How much of the gathered bounce is added (the settings' strength, 0 while off).
@@ -478,9 +520,9 @@ impl GiProbes {
             bytes: vec![0; cells * 8],
             volume: None,
             next: 0,
-            grid_key: None,
+            remaining: 0,
+            sunlight: None,
             scene_key: None,
-            dirty: false,
             enabled: false,
             strength: 0.0,
             last_frame: None,
@@ -509,7 +551,7 @@ impl GiProbes {
     /// Invalidate even while the effect is off: the next sync clears the texture before sampling.
     pub(crate) fn level_changed(&mut self) {
         self.off();
-        self.grid_key = None;
+        self.volume = None;
     }
 
     #[cfg(test)]
@@ -548,54 +590,61 @@ impl GiProbes {
         }
         self.strength = strength;
         let spacing = if settings.spacing.is_finite() { settings.spacing.clamp(MIN_SPACING, MAX_SPACING) } else { DEFAULT_SPACING };
-        let (min, max) = if settings.auto {
-            // Snap to the spacing so a moving camera does not swim the whole grid every frame.
-            let half = Vec3::splat(AUTO_EXTENT);
-            let min = ((camera - half) / spacing).floor() * spacing;
-            (min, min + half * 2.0)
+        let grid = if settings.auto {
+            Grid::following(camera, spacing)
         } else {
             // A non-finite bound (from a script) must not reach the shader or the loop counters.
             let lo = if settings.min.is_finite() { settings.min } else { Vec3::splat(-AUTO_EXTENT) };
             let hi = if settings.max.is_finite() { settings.max } else { Vec3::splat(AUTO_EXTENT) };
-            (lo, hi)
+            Grid::new(lo, hi, spacing)
         };
-        let grid = Grid::new(min, max, spacing);
-        let grid_key = grid_hash(&grid);
         let scene_key = objects_hash(objects);
-        let rebuilt = self.grid_key != Some(grid_key);
+        let rebuilt = self.volume.as_ref().is_none_or(|v| v.grid != grid);
         if rebuilt {
-            self.volume = Some(Volume::new(min, max, spacing, objects));
-            self.next = 0;
-            self.grid_key = Some(grid_key);
-            self.scene_key = Some(scene_key);
-            self.bytes.fill(0);
-            self.dirty = true;
-        } else if self.scene_key != Some(scene_key) {
-            // Geometry moved: the voxels are new, the probes in hand stay and refresh round robin (no pop to black).
-            if let Some(volume) = self.volume.as_mut() {
-                volume.rebuild(objects);
+            let mut volume = Volume::for_grid(grid, objects);
+            if settings.auto
+                && let Some(old) = &self.volume
+            {
+                volume.inherit(old);
             }
-            self.scene_key = Some(scene_key);
+            self.next = 0;
+            self.bytes.fill(0);
+            for (index, probe) in volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
+                write_probe(&mut self.bytes, &grid, index, probe);
+            }
+            self.volume = Some(volume);
+        } else if self.scene_key != Some(scene_key)
+            && let Some(volume) = self.volume.as_mut()
+        {
+            // Geometry moved: the voxels are new, the probes in hand stay and refresh round robin (no pop to black).
+            volume.rebuild(objects);
         }
         let Some(volume) = self.volume.as_mut() else { return };
+        if rebuilt || self.scene_key != Some(scene_key) || self.sunlight != Some((sun_dir, sun_color)) {
+            // A continually moving sun or object must not restart at probe zero and starve the corners.
+            self.remaining = grid.total();
+            self.scene_key = Some(scene_key);
+            self.sunlight = Some((sun_dir, sun_color));
+        }
         // A screenshot draws the same frame again: the round robin must not advance there.
-        if rebuilt || self.last_frame != Some(frame) {
+        if self.remaining > 0 && (rebuilt || self.last_frame != Some(frame)) {
             self.last_frame = Some(frame);
-            let count = volume.probes.len();
-            for _ in 0..PROBE_BUDGET.min(count) {
-                if self.next >= count {
-                    self.next = 0;
-                }
+            let count = self.remaining.min(PROBE_BUDGET);
+            let mut lo = if rebuilt { [0; 3] } else { grid.dims };
+            let mut hi = if rebuilt { grid.dims } else { [0; 3] };
+            for _ in 0..count {
                 let index = volume.order[self.next];
-                self.next += 1;
+                self.next = (self.next + 1) % grid.total();
                 volume.compute(index, sun_dir, sun_color);
                 write_probe(&mut self.bytes, &volume.grid, index, &volume.probes[index]);
-                self.dirty = true;
+                let (x, y, z) = grid.xyz(index);
+                for (axis, at) in [x, y, z].into_iter().enumerate() {
+                    lo[axis] = lo[axis].min(at);
+                    hi[axis] = hi[axis].max(at + 1);
+                }
             }
-        }
-        if self.dirty {
-            write_texture(queue, &self.texture, &self.bytes);
-            self.dirty = false;
+            self.remaining -= count;
+            write_texture(queue, &self.texture, &self.bytes, lo, hi);
         }
         self.enabled = true;
     }
@@ -605,25 +654,6 @@ impl GiProbes {
 fn voxels_around(grid: &Grid, objects: &[VoxelObject]) -> Voxels {
     let pad = Vec3::splat(grid.spacing * 2.0);
     Voxels::build(grid.min - pad, grid.max() + pad, objects)
-}
-
-fn grid_hash(grid: &Grid) -> u64 {
-    // FNV-1a over the grid: the voxels and the probe positions depend on it.
-    fn mix(h: &mut u64, bits: u64) {
-        *h ^= bits;
-        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    fn f(h: &mut u64, v: f32) {
-        mix(h, u64::from(v.to_bits()));
-    }
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for v in [grid.min.x, grid.min.y, grid.min.z, grid.spacing] {
-        f(&mut h, v);
-    }
-    for d in grid.dims {
-        mix(&mut h, d as u64);
-    }
-    h
 }
 
 fn objects_hash(objects: &[VoxelObject]) -> u64 {
@@ -666,19 +696,22 @@ fn write_probe(bytes: &mut [u8], grid: &Grid, index: usize, probe: &Probe) {
     }
 }
 
-fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, bytes: &[u8]) {
+/// One copy of the active or changed probe box. Pitches are those of the full CPU mirror, even for a sub-box.
+fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, bytes: &[u8], lo: [usize; 3], hi: [usize; 3]) {
+    let origin = wgpu::Origin3d { x: lo[0] as u32, y: lo[1] as u32, z: (lo[2] * TEXELS_PER_PROBE) as u32 };
+    let first = ((lo[2] * TEXELS_PER_PROBE * TEXTURE_AXIS + lo[1]) * TEXTURE_AXIS + lo[0]) * 8;
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        bytes,
+        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
+        &bytes[first..],
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some((TEXTURE_AXIS * 8) as u32),
             rows_per_image: Some(TEXTURE_AXIS as u32),
         },
         wgpu::Extent3d {
-            width: TEXTURE_AXIS as u32,
-            height: TEXTURE_AXIS as u32,
-            depth_or_array_layers: (TEXTURE_AXIS * TEXELS_PER_PROBE) as u32,
+            width: (hi[0] - lo[0]) as u32,
+            height: (hi[1] - lo[1]) as u32,
+            depth_or_array_layers: ((hi[2] - lo[2]) * TEXELS_PER_PROBE) as u32,
         },
     );
 }
@@ -713,6 +746,62 @@ mod tests {
 
     fn red() -> [f32; 3] {
         [0.8, 0.03, 0.03]
+    }
+
+    #[test]
+    fn a_distant_emitter_is_not_clamped_onto_the_volume_boundary() {
+        let wall = VoxelObject { min: Vec3::new(100.0, -4.0, -4.0), max: Vec3::new(101.0, 4.0, 4.0), albedo: red(), emissive: red() };
+        let voxels = Voxels::build(Vec3::splat(-4.0), Vec3::splat(4.0), &[wall]);
+        assert!(voxels.trace(Vec3::ZERO, Vec3::X, RAY_RANGE).is_none());
+        let crossing = VoxelObject { min: Vec3::new(3.0, -4.0, -4.0), ..wall };
+        let voxels = Voxels::build(Vec3::splat(-4.0), Vec3::splat(4.0), &[crossing]);
+        assert_eq!(voxels.trace(Vec3::ZERO, Vec3::X, RAY_RANGE).unwrap().emissive, red());
+    }
+
+    #[test]
+    fn a_moving_grid_keeps_world_light_and_prioritises_the_open_edge() {
+        let fine = Grid::following(Vec3::ZERO, MIN_SPACING);
+        assert_eq!(fine.dims, [MAX_PROBE_AXIS; 3]);
+        assert_eq!(fine.max(), -fine.min);
+        let mut old = Volume::for_grid(Grid::following(Vec3::ZERO, 8.0), &[]);
+        for (i, probe) in old.probes.iter_mut().enumerate() {
+            probe.gathered = true;
+            probe.valid = true;
+            probe.c[0] = [i as f32; 3];
+        }
+        let mut moved = Volume::for_grid(Grid::following(Vec3::X * 8.0, 8.0), &[]);
+        moved.inherit(&old);
+        let shared = moved.grid.index(0, 2, 2);
+        assert_eq!(moved.probes[shared].c[0], old.probes[old.grid.index(1, 2, 2)].c[0]);
+        assert!(moved.order[..25].iter().all(|&i| !moved.probes[i].valid && moved.grid.xyz(i).0 == 4));
+        let mut cut = Volume::for_grid(Grid::following(Vec3::X * 128.0, 8.0), &[]);
+        cut.inherit(&moved);
+        assert!(cut.probes.iter().all(|p| !p.valid));
+    }
+
+    #[test]
+    fn a_static_grid_sleeps_until_the_sun_or_geometry_changes() {
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        let settings = Some(spark_core::render::GiProbes { spacing: 8.0, ..Default::default() });
+        let grid = &mut renderer.gi_probes;
+        let frame = |grid: &mut GiProbes, tick, objects: &[VoxelObject], sun| {
+            grid.sync(&renderer.queue, settings, tick, Vec3::ZERO, objects, Vec3::NEG_Y, sun);
+        };
+        frame(grid, 1, &[], white());
+        frame(grid, 1, &[], white());
+        assert_eq!(grid.remaining, 125 - PROBE_BUDGET, "a second view must not spend the same frame's budget twice");
+        frame(grid, 2, &[], white());
+        assert_eq!(grid.remaining, 0);
+        frame(grid, 3, &[], white());
+        assert_eq!(grid.last_frame, Some(2), "an unchanged scene should incur no trace/upload");
+        frame(grid, 4, &[], red());
+        assert_eq!(grid.remaining, 125 - PROBE_BUDGET);
+        let wall = VoxelObject { min: Vec3::new(-2.0, -4.0, -4.0), max: Vec3::new(-1.0, 4.0, 4.0), albedo: red(), emissive: red() };
+        frame(grid, 5, &[wall], red());
+        assert_eq!(grid.remaining, 125 - PROBE_BUDGET);
+        frame(grid, 6, &[wall], red());
+        assert!(grid.sample(Vec3::ZERO, Vec3::NEG_X)[0] > 0.01);
     }
 
     /// A white floor under a red emissive wall on its -X side: a point next to the wall reads red bounce even though the
