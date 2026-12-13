@@ -431,7 +431,7 @@ The two sheen slots can have independent mappings, including when both use one p
 Each mapping is an inline table, for example `sheen_color_uv = { offset = [0, 1], scale = [1, -1] }` or
 `sheen_roughness_uv = { rotation = 1.5707964 }`. Rotation is in radians, as in glTF. The shader scales
 the mesh's fabric coordinates (UV0 by default), rotates around the top left and adds the offset.
-Identity mappings are omitted. Rigid GLB meshes may supply a separate embedded UV set for each
+Identity mappings are omitted. Rigid glTF and GLB meshes may supply a separate dense or sparse UV set for each
 fabric map. The original model and its mesh reference carry these sets, not the material table.
 
 ### Asset ids and renames

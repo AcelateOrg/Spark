@@ -596,14 +596,13 @@ impl ModelData {
         }
         json.extensions_required.retain(|e| e != SHEEN && e != TEXTURE_TRANSFORM);
         gltf.document = gltf::Document::from_json(json).map_err(|e| err(e.to_string()))?;
-        let dir = path.parent().unwrap_or(Path::new("."));
         let mut dependencies = BTreeMap::new();
         let mut buffers: Vec<Vec<u8>> = Vec::new();
         for b in gltf.buffers() {
             checkpoint()?;
             let data = match b.source() {
                 gltf::buffer::Source::Bin => gltf.blob.clone().ok_or_else(|| err("missing GLB binary chunk".into()))?,
-                gltf::buffer::Source::Uri(uri) => read_uri(dir, uri, &mut dependencies).map_err(err)?,
+                gltf::buffer::Source::Uri(uri) => read_uri(path, uri, &mut dependencies).map_err(err)?,
             };
             if data.len() < b.length() {
                 return Err(err(format!("buffer {} is too short", b.index())));
@@ -628,7 +627,7 @@ impl ModelData {
                     let end = view.offset().checked_add(view.length()).ok_or("image view out of range")?;
                     buf.get(view.offset()..end).ok_or("image view out of range")?.to_vec()
                 }
-                gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri, &mut dependencies)?,
+                gltf::image::Source::Uri { uri, .. } => read_uri(path, uri, &mut dependencies)?,
             };
             let id = assets.add_texture(ImageData::decode(&data).map_err(|e| format!("image {index}: {e}"))?);
             images[index] = Some(id);
@@ -808,7 +807,8 @@ impl ModelData {
                             if streams.is_none() {
                                 return Ok(false);
                             }
-                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, Some(&p), gltf.blob.as_deref())
+                            // The normal loader has already resolved and fingerprinted every buffer.
+                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, &p, get)
                         })?;
                         if let Some(notice) = notice {
                             unsupported(&notice, true);
@@ -1125,15 +1125,14 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 }
 
 /// Reads an external file or a `data:...;base64,` URI.
-fn read_uri(dir: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
-    if let Some(rest) = uri.strip_prefix("data:") {
-        let (_, data) = rest.split_once(";base64,").ok_or("unsupported data URI")?;
-        return base64_decode(data).ok_or_else(|| "bad base64 data".into());
+fn read_uri(owner: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
+    if uri.starts_with("data:") {
+        return decode_data_uri(uri);
     }
     let rel = external_model_path(uri)
         .ok_or_else(|| format!("refusing external file '{uri}': model files may only reference files next to / below the model"))?;
     let name = rel.to_string_lossy().replace('\\', "/");
-    let bytes = spark_types::vfs::read(&dir.join(&rel)).inspect_err(|_| {
+    let bytes = spark_types::vfs::read_companion(owner, &name).inspect_err(|_| {
         dependencies.insert(name.clone(), UNREAD_DEPENDENCY);
     })?;
     let mut hash = spark_codecs::sha256::Sha256::new();
@@ -1188,6 +1187,11 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, String> {
+    let (_, data) = uri.strip_prefix("data:").and_then(|rest| rest.split_once(";base64,")).ok_or("unsupported data URI")?;
+    base64_decode(data).ok_or_else(|| "bad base64 data".into())
 }
 
 fn base64_decode(s: &str) -> Option<Vec<u8>> {

@@ -530,6 +530,23 @@ pub fn same_layer(source: &Path, companion: &Path) -> bool {
     layer(source) == layer(companion)
 }
 
+/// Read one companion within an asset's own directory and provider. A packed
+/// asset cannot fall back to loose data, or vice versa. For disk files, apply
+/// the same component checks as the cache reader before opening anything.
+pub fn read_companion(owner: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    let relative = game_relative(relative)?;
+    let dir = owner.parent().unwrap_or(Path::new(""));
+    let path = dir.join(&relative);
+    let provider = layer(owner);
+    if layer(&path) != provider {
+        return Err(format!("'{relative}' is not in the same asset layer as the model"));
+    }
+    if provider == Layer::Disk {
+        cache_path(dir, &relative)?;
+    }
+    read(&path)
+}
+
 /// True if the file exists in the browser overlay, the pack or on disk.
 pub fn is_file(path: &Path) -> bool {
     layer(path) != Layer::Disk || path.is_file()

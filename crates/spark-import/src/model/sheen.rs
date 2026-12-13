@@ -110,32 +110,96 @@ impl SheenTexture {
     }
 }
 
-/// Secondary UVs live in the GLB's embedded BIN, never in the material's positional
-/// record. A mesh primitive has a single material, and each map may select a different
-/// accessor. The unselected half always follows UV0. Share this decoder on cache hits.
-pub(crate) fn alternate_uv(
+/// Only a rigid primitive can use the second stream. Deformation can replace or
+/// reorder the vertex data, so keep its existing required/optional UV0 contract.
+pub(crate) fn alternate_accessor<'a>(p: &gltf::Primitive<'a>, set: u32) -> Option<gltf::Accessor<'a>> {
+    if p.get(&gltf::Semantic::Joints(0)).is_some() || p.morph_targets().next().is_some() {
+        return None;
+    }
+    p.get(&gltf::Semantic::TexCoords(set))
+}
+
+/// Bound a view to the declared buffer length too: a GLB may end in padding and a
+/// loose file can be longer than the range the glTF document actually declares.
+fn view_bytes<'a, 'b>(view: &gltf::buffer::View<'a>, get: &impl Fn(gltf::Buffer<'a>) -> Option<&'b [u8]>) -> Option<&'b [u8]> {
+    let buffer = view.buffer();
+    let declared = buffer.length();
+    get(buffer)?.get(..declared)?.get(view.offset()..view.offset().checked_add(view.length())?)
+}
+
+/// The glTF crate merges sparse values into an optional base, but does not
+/// reject an unordered index stream: later entries can simply go unused.
+/// Enforce the glTF 2.0 sparse contract before using that shared decoder.
+fn valid_layout<'a, 'b>(accessor: &gltf::Accessor<'a>, get: &impl Fn(gltf::Buffer<'a>) -> Option<&'b [u8]>) -> Option<()> {
+    use gltf::accessor::sparse::IndexType;
+    let size = accessor.size();
+    let component = accessor.data_type().size();
+    if let Some(view) = accessor.view() {
+        let stride = view.stride().unwrap_or(size);
+        let offset = accessor.offset();
+        let tail = stride.checked_mul(accessor.count().checked_sub(1)?)?.checked_add(size)?;
+        if stride < size || !offset.is_multiple_of(component) || !view.offset().is_multiple_of(component) {
+            return None;
+        }
+        view_bytes(&view, get)?.get(offset..offset.checked_add(tail)?)?;
+    } else if accessor.offset() != 0 || accessor.sparse().is_none() {
+        return None;
+    }
+    let Some(sparse) = accessor.sparse() else { return Some(()) };
+    let count = sparse.count();
+    if count == 0 || count > accessor.count() {
+        return None;
+    }
+    let indices = sparse.indices();
+    let values = sparse.values();
+    let raw = |view: gltf::buffer::View<'a>, offset: usize, element: usize, alignment: usize| {
+        if view.target().is_some()
+            || view.stride().is_some()
+            || !view.offset().is_multiple_of(alignment)
+            || !offset.is_multiple_of(alignment)
+        {
+            return None;
+        }
+        view_bytes(&view, get)?.get(offset..offset.checked_add(count.checked_mul(element)?)?)
+    };
+    let width = indices.index_type().size();
+    let bytes = raw(indices.view(), indices.offset(), width, width)?;
+    raw(values.view(), values.offset(), size, component)?;
+    let mut previous = None;
+    for chunk in bytes.chunks_exact(width) {
+        let index = match indices.index_type() {
+            IndexType::U8 => chunk[0] as usize,
+            IndexType::U16 => u16::from_le_bytes(chunk.try_into().ok()?) as usize,
+            IndexType::U32 => u32::from_le_bytes(chunk.try_into().ok()?) as usize,
+        };
+        if index >= accessor.count() || previous.is_some_and(|p| p >= index) {
+            return None;
+        }
+        previous = Some(index);
+    }
+    Some(())
+}
+
+/// Each map can select a distinct accessor; the unselected half follows UV0.
+/// Both direct and warm paths use the same validated, normalized glTF decoder.
+pub(crate) fn alternate_uv<'a, 'b>(
     out: &mut Vec<[f32; 4]>,
     vertices: &[Vertex],
     slot: usize,
     set: u32,
-    primitive: Option<&gltf::Primitive<'_>>,
-    bin: Option<&[u8]>,
+    p: &'a gltf::Primitive<'a>,
+    get: impl Fn(gltf::Buffer<'a>) -> Option<&'b [u8]> + Clone,
 ) -> Result<bool, String> {
     use gltf::accessor::{DataType, Dimensions};
-    let (Some(p), Some(bin)) = (primitive, bin) else { return Ok(false) };
-    // These paths replace or reorder vertex data. Do not silently detach a second stream.
-    if p.get(&gltf::Semantic::Joints(0)).is_some() || p.morph_targets().next().is_some() {
-        return Ok(false);
-    }
-    let Some(a) = p.get(&gltf::Semantic::TexCoords(set)) else { return Ok(false) };
-    if a.sparse().is_some() || !a.view().is_some_and(|v| matches!(v.buffer().source(), gltf::buffer::Source::Bin)) {
-        return Ok(false);
-    }
+    let Some(a) = alternate_accessor(p, set) else { return Ok(false) };
     let types = matches!((a.data_type(), a.normalized()), (DataType::U8 | DataType::U16, true) | (DataType::F32, false));
     if !types || a.dimensions() != Dimensions::Vec2 || a.count() != vertices.len() {
         return Err(format!("{SHEEN}: invalid TEXCOORD_{set} type or count"));
     }
-    let reader = p.reader(|b| matches!(b.source(), gltf::buffer::Source::Bin).then_some(bin));
+    if valid_layout(&a, &get).is_none() {
+        return Err(format!("{SHEEN}: invalid TEXCOORD_{set} view or sparse layout"));
+    }
+    let reader = p.reader(get);
     let coords = reader.read_tex_coords(set).ok_or_else(|| format!("{SHEEN}: cannot read TEXCOORD_{set}"))?.into_f32();
     if coords.len() != vertices.len() {
         return Err(format!("{SHEEN}: incomplete TEXCOORD_{set}"));

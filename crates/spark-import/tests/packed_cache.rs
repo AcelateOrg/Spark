@@ -49,6 +49,7 @@ fn packed_sources_use_only_their_own_imports() {
         pack.add(&format!("{name}.png"), &png).unwrap();
         pack.add(&format!("{name}.gltf"), TRIANGLE).unwrap();
     }
+    pack.add("included.bin", b"packed").unwrap();
     pack.add("spark-import/included.png.sptex", &mips).unwrap();
     pack.add("spark-import/included.gltf.spmdl", &baked).unwrap();
     pack.add("spark-import/stale.png.sptex", &texture(50).1).unwrap();
@@ -61,6 +62,7 @@ fn packed_sources_use_only_their_own_imports() {
         fs::create_dir_all(&cache).unwrap();
         fs::write(root.join("mod.png"), &png).unwrap();
         fs::write(root.join("mod.gltf"), TRIANGLE).unwrap();
+        fs::write(root.join("loose.bin"), b"loose").unwrap();
         for name in ["missing", "stale", "mod"] {
             fs::write(cache.join(format!("{name}.png.sptex")), &mips).unwrap();
             fs::write(cache.join(format!("{name}.gltf.spmdl")), &baked).unwrap();
@@ -76,6 +78,12 @@ fn packed_sources_use_only_their_own_imports() {
         check(root, "included", true);
         check(root, "stale", false);
         check(root, "missing", false);
+        let packed = root.join("included.gltf");
+        let loose = root.join("mod.gltf");
+        assert_eq!(vfs::read_companion(&packed, "included.bin").unwrap(), b"packed");
+        assert_eq!(vfs::read_companion(&loose, "loose.bin").unwrap(), b"loose");
+        assert!(vfs::read_companion(&packed, "loose.bin").is_err());
+        assert!(vfs::read_companion(&loose, "included.bin").is_err());
     }
     env::set_current_dir(cwd).unwrap();
     let _ = fs::remove_dir_all(dir);

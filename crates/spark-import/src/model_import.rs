@@ -1,5 +1,9 @@
 //! Portable offline model artifacts. Untrusted artifacts are validated before publication.
 
+#[cfg(test)]
+mod alternate_sources;
+mod dependencies;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -7,6 +11,7 @@ use glam::{Vec2, Vec3};
 
 use crate::model::{Interpolation, Primitive, UNREAD_DEPENDENCY, check_tree, external_model_path};
 use crate::sink::{PreparedModel, PreparedModelWithStreams, SheenStreams};
+use dependencies::Dependencies;
 use spark_types::MeshId;
 use spark_types::clock::SystemTime;
 use spark_types::material::wire::SheenTable;
@@ -92,6 +97,11 @@ fn fingerprint(bytes: &[u8]) -> [u8; 32] {
     sha.finalize()
 }
 
+fn read_dependency(owner: &Path, file: &Path) -> Option<Vec<u8>> {
+    let relative = file.strip_prefix(owner.parent()?).ok()?.to_str()?;
+    spark_types::vfs::read_companion(owner, relative).ok()
+}
+
 /// Original API for callers staging only the UV0 payload.
 pub fn load(
     root: &Path,
@@ -127,7 +137,7 @@ fn load_impl(
     }
     if let Some(cache) = runtime_cache_path(root, &path)
         && let Ok(encoded) = spark_types::vfs::read(&cache)
-        && let Some(model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| spark_types::vfs::read(file).ok())
+        && let Some(model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| read_dependency(&path, file))
     {
         return Ok(model);
     }
@@ -135,7 +145,7 @@ fn load_impl(
 }
 
 pub fn is_current(path: &Path, source: &[u8], cache: &[u8], lod: bool) -> bool {
-    is_current_with(path, source, cache, lod, |file| spark_types::vfs::read(file).ok())
+    is_current_with(path, source, cache, lod, |file| read_dependency(path, file))
 }
 
 /// Validate a prepared model against one dependency source, e.g. the staged player pack.
@@ -146,12 +156,12 @@ pub fn is_current_with(path: &Path, source: &[u8], cache: &[u8], lod: bool, read
 }
 
 pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8]) -> Option<PreparedModel> {
-    decode_with(path, stamp, source, cache, false, |file| spark_types::vfs::read(file).ok()).map(|p| p.prepared)
+    decode_with(path, stamp, source, cache, false, |file| read_dependency(path, file)).map(|p| p.prepared)
 }
 
 /// Rebuild alternate streams from the exact fingerprinted source without modifying the cache.
 pub fn decode_with_streams(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8]) -> Option<PreparedModelWithStreams> {
-    decode_with(path, stamp, source, cache, true, |file| spark_types::vfs::read(file).ok())
+    decode_with(path, stamp, source, cache, true, |file| read_dependency(path, file))
 }
 
 // Bincode stores struct fields in order without field names. Decode the old 12-float
@@ -219,17 +229,12 @@ fn decode_with(
     }
     // An older SPKMDL02 may have cached the runtime fallback, even with a matching image hash.
     let mut sheen_uvs = SheenStreams::new();
-    let notices =
-        spark_types::panics::caught(|| check_source(source, &mut model, legacy, with_streams.then_some(&mut sheen_uvs))).ok()?.ok()?;
-    for (name, hash) in &model.model.dependencies {
-        if *hash == UNREAD_DEPENDENCY || spark_types::vfs::game_relative(name).ok()?.as_str() != name {
-            return None;
-        }
-        let parent = path.parent()?;
-        if fingerprint(&dependency(&parent.join(name))?) != *hash {
-            return None;
-        }
-    }
+    let notices = spark_types::panics::caught(|| {
+        let inputs = Dependencies::new(path, &mut dependency);
+        check_source(source, &mut model, legacy, with_streams.then_some(&mut sheen_uvs), Some(inputs))
+    })
+    .ok()?
+    .ok()?;
     for notice in notices {
         log::warn!("{}: {notice} is not supported and was ignored", model.model.name);
     }
@@ -238,8 +243,9 @@ fn decode_with(
     Some(PreparedModelWithStreams { prepared: model, sheen_uvs })
 }
 
-/// Check triangle attributes, material factors and images without external I/O or decoding textures.
-/// Alternate UVs borrow the embedded BIN from the already fingerprinted GLB.
+/// Check triangle attributes, material factors and images without decoding textures.
+/// Cold compilation already decoded the UVs. On cache hits restore from fingerprinted
+/// inputs only, using the same staged or live provider for all dependencies.
 /// Checking *all* declared images would break lazy imports, e.g. a material not used by any triangle.
 /// Return non-fatal UV diagnostics so warm loads don't make an unsupported mapping disappear.
 fn check_source(
@@ -247,6 +253,7 @@ fn check_source(
     prepared: &mut PreparedModel,
     legacy: bool,
     mut streams: Option<&mut SheenStreams>,
+    mut inputs: Option<Dependencies<'_>>,
 ) -> Result<BTreeSet<String>, String> {
     use crate::model::sheen::{SHEEN, Sheen, TEXTURE_TRANSFORM};
     use gltf::json::{self, validation::Checked};
@@ -282,13 +289,13 @@ fn check_source(
             return Err(format!("unsupported required extension {name}"));
         }
     }
-    // Only multi-UV GLBs need an accessor index. The BIN is borrowed from the already
-    // fingerprinted source; no extra file reads or new SPKMDL layout.
-    let inputs = refs.meshes.iter().flat_map(|mesh| &mesh.primitives);
+    // Only warm, stream-aware loads need an accessor index. The source and external
+    // buffers are already covered by the existing cache hashes.
+    let primitives = refs.meshes.iter().flat_map(|mesh| &mesh.primitives);
     let doc = if streams.is_some()
-        && bin.is_some()
+        && inputs.is_some()
         && refs.materials.iter().any(|m| m.extensions.as_ref().is_some_and(|e| e.others.contains_key(SHEEN)))
-        && inputs.clone().any(|p| p.attributes.keys().any(|a| matches!(a, Checked::Valid(gltf::Semantic::TexCoords(1..)))))
+        && primitives.clone().any(|p| p.attributes.keys().any(|a| matches!(a, Checked::Valid(gltf::Semantic::TexCoords(1..)))))
     {
         let mut json: json::Root = json::deserialize::from_slice(bytes).map_err(|_| "invalid glTF accessors")?;
         json.extensions_required.retain(|name| name != SHEEN && name != TEXTURE_TRANSFORM);
@@ -299,7 +306,7 @@ fn check_source(
     let mut source_primitives = doc.as_ref().into_iter().flat_map(|doc| doc.meshes()).flat_map(|m| m.primitives());
     let mut notices = BTreeSet::new();
     let mut baked = model.meshes.iter_mut().flatten().enumerate();
-    for primitive in inputs {
+    for primitive in primitives {
         let source_primitive = source_primitives.next();
         if primitive.mode != Checked::Valid(json::mesh::Mode::Triangles) {
             continue;
@@ -341,9 +348,14 @@ fn check_source(
         let mut sheen_uvs = Vec::new();
         let maps = [(color_texture, &mut material.sheen_color_uv), (roughness_texture, &mut material.sheen_roughness_uv)];
         for (slot, (map, uv)) in maps.into_iter().enumerate() {
-            if let Some(info) = map {
+            if let (Some(info), Some(inputs)) = (map, inputs.as_mut()) {
                 let (transform, notice) = info.mapping(sheen_required, transform_required, has_uv0, |set| {
-                    crate::model::sheen::alternate_uv(&mut sheen_uvs, &generated.vertices, slot, set, source_primitive.as_ref(), bin)
+                    use crate::model::sheen::{alternate_accessor, alternate_uv};
+                    let Some(p) = source_primitive.as_ref() else { return Ok(false) };
+                    let Some(accessor) = alternate_accessor(p, set) else { return Ok(false) };
+                    inputs.prepare(&accessor, &model.dependencies)?;
+                    let buffers = &*inputs;
+                    alternate_uv(&mut sheen_uvs, &generated.vertices, slot, set, p, |b| buffers.buffer(b, bin))
                 })?;
                 *uv = transform;
                 if let Some(notice) = notice {
@@ -425,6 +437,9 @@ fn check_source(
         && model.meshes.iter().flatten().flat_map(|p| &p.lod).any(|(_, id)| streams.contains_key(id))
     {
         return Err("cached detail mesh aliases alternate UVs".into());
+    }
+    if let Some(inputs) = inputs {
+        inputs.finish(&model.dependencies)?;
     }
     Ok(notices)
 }
@@ -527,7 +542,7 @@ fn valid(prepared: &PreparedModel) -> bool {
 }
 
 pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Result<Vec<u8>, String> {
-    let (mut prepared, mut streams) = PreparedModelWithStreams::from_bytes(path.to_path_buf(), None, source)?.into_parts();
+    let (mut prepared, streams) = PreparedModelWithStreams::from_bytes(path.to_path_buf(), None, source)?.into_parts();
     if let Some((name, _)) = prepared.model.dependencies.iter().find(|(_, hash)| **hash == UNREAD_DEPENDENCY) {
         return Err(format!("cannot cache model '{}': failed to read external dependency '{name}'", path.display()));
     }
@@ -535,8 +550,7 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
         return Err("model has invalid geometry or animation data".into());
     }
     if supported(path) {
-        streams.clear();
-        spark_types::panics::caught(|| check_source(source, &mut prepared, false, Some(&mut streams)))
+        spark_types::panics::caught(|| check_source(source, &mut prepared, false, None, None))
             .map_err(|_| "malformed glTF material data")?
             .map_err(|error| format!("cannot cache model '{}': {error}", path.display()))?;
     }
@@ -831,7 +845,7 @@ mod tests {
         let optional = source(&doc);
         let mut cache = compile(path, &optional, None).unwrap();
         let mut cooked = decode(path, None, &optional, &cache).unwrap();
-        let notices = check_source(&optional, &mut cooked, false, None).unwrap();
+        let notices = check_source(&optional, &mut cooked, false, None, Some(Dependencies::new(path, &mut |_| None))).unwrap();
         assert!(notices.iter().any(|s| s.contains(TEXTURE_TRANSFORM) && s.contains("TEXCOORD_0")));
 
         // Matching source hashes must not allow the warm path to evade a required UV feature.
@@ -847,7 +861,7 @@ mod tests {
         let optional = source(&doc);
         let cache = compile(path, &optional, None).unwrap();
         let mut cooked = decode(path, None, &optional, &cache).unwrap();
-        let notices = check_source(&optional, &mut cooked, false, None).unwrap();
+        let notices = check_source(&optional, &mut cooked, false, None, Some(Dependencies::new(path, &mut |_| None))).unwrap();
         assert!(notices.iter().any(|s| s.contains("TEXCOORD_2")));
     }
 

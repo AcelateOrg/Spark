@@ -85,7 +85,7 @@ pub struct PreparedModelWithStreams {
 }
 
 impl PreparedModelWithStreams {
-    /// Decode from source, retaining per-map alternate UVs for eligible GLB primitives.
+    /// Decode from source, retaining per-map alternate UVs for eligible glTF primitives.
     pub fn from_bytes(path: PathBuf, stamp: Option<SystemTime>, bytes: &[u8]) -> Result<Self, String> {
         Self::read(path, stamp, bytes, &|| false, true)
     }
