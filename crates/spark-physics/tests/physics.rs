@@ -167,6 +167,51 @@ fn queries_see_layers_sensors_and_everything_on_the_way() {
 }
 
 #[test]
+fn multibody_falls_back_when_the_child_is_no_longer_dynamic() {
+    let mut world = setup();
+    let a = ball_at(&mut world, Vec3::new(0.0, 5.0, 0.0), Body::dynamic());
+    let b = ball_at(&mut world, Vec3::new(0.0, 7.0, 0.0), Body::dynamic());
+    let mut joint = Joint::at(&world, a, b, JointKind::Ball, Vec3::Y * 6.0, Vec3::Y).unwrap();
+    joint.multibody = true;
+    let id = world.physics_mut().add_joint(joint);
+    for kind in [BodyKind::Dynamic, BodyKind::Static, BodyKind::Kinematic, BodyKind::Dynamic] {
+        world.scene[b].body.as_mut().unwrap().kind = kind;
+        run(&mut world, 0.1);
+        assert!(world.physics().joint(id).is_some());
+        let distance = world.scene.world_position(a).distance(world.scene.world_position(b));
+        assert!((distance - 2.0).abs() < 0.05, "{kind:?}: {distance}");
+    }
+}
+
+#[test]
+fn long_loaded_chain_winches_and_releases_its_bodies_far_from_the_origin() {
+    use spark_core::rope::{self, RopeEnd, RopeOptions};
+    let mut world = setup();
+    let hook = Vec3::new(4096.0, 18.0, -8192.0);
+    let load = ball_at(&mut world, hook - Vec3::Y * 10.5, Body { mass: Some(50.0), ..Body::dynamic() });
+    let options = RopeOptions { segments: 40, density: 0.5, ..RopeOptions::default() };
+    let id = rope::spawn(&mut world, RopeEnd::Point(hook), RopeEnd::Object(load), &options).unwrap();
+    run(&mut world, 0.1);
+    assert!((world.scene.world_position(load).y - 7.5).abs() < 0.06);
+    rope::set_length(&mut world, id, 8.0).unwrap();
+    run(&mut world, 0.1);
+    assert!((world.scene.world_position(load).y - 9.5).abs() < 0.06);
+    let chain = world.physics().rope(id).unwrap();
+    assert!(chain.tension.is_finite() && chain.tension > 400.0);
+    let segments = chain.segments().to_vec();
+    for &segment in &segments {
+        let body = world.scene[segment].body.as_ref().unwrap();
+        assert!(matches!(body.shape, Shape::Capsule { height, .. } if (height - 0.2).abs() < 1e-5));
+        assert!((world.physics().body_mass(segment).unwrap() - 0.1).abs() < 1e-4);
+    }
+    assert!(rope::remove(&mut world, id));
+    run(&mut world, 1.0 / 60.0);
+    assert!(world.physics().joints().next().is_none());
+    assert!(segments.iter().all(|&id| !world.scene.contains(id) && world.physics().body_mass(id).is_none()));
+    assert!(world.scene[load].body.as_ref().unwrap().velocity.y < 0.0);
+}
+
+#[test]
 fn joints_hold_limit_and_drive() {
     let mut world = setup();
     let free = || Body { gravity_scale: 0.0, ..Body::dynamic() };

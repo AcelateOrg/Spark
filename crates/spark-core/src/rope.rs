@@ -131,6 +131,8 @@ pub struct Rope {
     mesh: crate::assets::MeshId,
     /// Rest length of one segment.
     spacing: f32,
+    /// Mass per metre, preserved when a winch changes the segment length.
+    density: f32,
     /// Point anchors this rope created; destroyed with it.
     anchors: Vec<ObjectId>,
     /// Velocity per simulated body after the previous step, for [`Rope::tension`].
@@ -314,50 +316,35 @@ fn rest_path(a: Vec3, b: Vec3, length: f32, segments: usize, gravity: Vec3) -> P
     let delta = b - a;
     let distance = delta.length();
     let direction = if distance > MIN_DIRECTION { delta / distance } else { Vec3::Y };
-    // A rope longer than the gap hangs: the midpoint drops until both legs use the whole length.
-    let half = length * 0.5;
-    let sag = if length > distance + MIN_DIRECTION { (half * half - (distance * 0.5) * (distance * 0.5)).max(0.0).sqrt() } else { 0.0 };
-    let midpoint = if sag > 0.0 {
+    // Even ropes meet at the bottom of a V. With an odd link count the middle link
+    // spans the bottom horizontally: sampling a V would shorten that link and misalign
+    // its capsule with both joints.
+    let anchors: Vec<_> = if length > distance + MIN_DIRECTION && n >= 2 {
+        let half_links = n / 2;
+        let half = spacing * half_links as f32;
+        let bottom = if n % 2 == 1 { spacing } else { 0.0 };
+        let run = 0.5 * (distance - bottom);
+        let sag = ((half - run) * (half + run)).max(0.0).sqrt();
         let down = gravity.normalize_or(Vec3::NEG_Y);
         let perpendicular = down - direction * down.dot(direction);
-        // Two anchors one above the other have no "down" across the gap: sag sideways instead.
         let side = if perpendicular.length_squared() > MIN_DIRECTION * MIN_DIRECTION {
             perpendicular.normalize()
         } else {
-            let lateral = direction.cross(Vec3::Z);
-            if lateral.length_squared() > MIN_DIRECTION * MIN_DIRECTION { lateral.normalize() } else { Vec3::X }
+            // Vertical gap: use a repeatable sideways direction.
+            direction.cross(Vec3::Z).normalize_or(Vec3::X)
         };
-        Some((a + b) * 0.5 + side * sag)
+        let left = a + direction * run + side * sag;
+        let right = left + direction * bottom;
+        (0..=n)
+            .map(|k| {
+                if k <= half_links { a.lerp(left, k as f32 / half_links as f32) } else { b.lerp(right, (n - k) as f32 / half_links as f32) }
+            })
+            .collect()
     } else {
-        None
+        (0..=n).map(|k| a + direction * (k as f32 * spacing)).collect()
     };
-    let point = |t: f32| -> Vec3 {
-        match midpoint {
-            Some(mid) if half > MIN_DIRECTION => {
-                if t <= half {
-                    a + (mid - a) * (t / half)
-                } else {
-                    mid + (b - mid) * ((t - half) / half)
-                }
-            }
-            _ => a + direction * t,
-        }
-    };
-    let leg = |t: f32| -> Vec3 {
-        match midpoint {
-            Some(mid) if half > MIN_DIRECTION => {
-                if t <= half {
-                    (mid - a).normalize_or(direction)
-                } else {
-                    (b - mid).normalize_or(direction)
-                }
-            }
-            _ => direction,
-        }
-    };
-    let anchors = (0..=n).map(|k| point(k as f32 * spacing)).collect();
-    let centers = (0..n).map(|i| point((i as f32 + 0.5) * spacing)).collect();
-    let directions = (0..n).map(|i| leg((i as f32 + 0.5) * spacing)).collect();
+    let centers = anchors.windows(2).map(|edge| edge[0].lerp(edge[1], 0.5)).collect();
+    let directions = anchors.windows(2).map(|edge| (edge[1] - edge[0]).normalize_or(direction)).collect();
     Path { anchors, centers, directions }
 }
 
@@ -458,6 +445,9 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
     if !length.is_finite() || length < MIN_LENGTH {
         return Err("rope: the ends are too close for a rope".into());
     }
+    // Reject a full layer table before shortening a rope can move either object.
+    let layer = if options.layer.trim().is_empty() { DEFAULT_LAYER } else { options.layer.as_str() };
+    world.physics_mut().claim_layer(layer).map_err(|e| format!("rope: {e}"))?;
     // A rope shorter than the gap is taut: its load end has to move in now, or the last joint would start with a
     // gap of `distance - length` and close it with one huge impulse (the chain flies off). This is the same move a
     // winch makes, so a later `length` write starts from the true tie point.
@@ -477,8 +467,6 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
             length = distance;
         }
     }
-    let layer = if options.layer.trim().is_empty() { DEFAULT_LAYER } else { options.layer.as_str() };
-    world.physics_mut().claim_layer(layer).map_err(|e| format!("rope: {e}"))?;
     // Overlapping capsule caps at every joint must not push the chain apart.
     if layer != "default" {
         world.physics_mut().set_layers_collide(layer, layer, false);
@@ -539,8 +527,20 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
         joints.push(world.physics_mut().add_joint(joint));
     }
 
-    let rope =
-        Rope { length, tension: 0.0, a: a_object, b: Some(b_object), segments, joints, root, mesh, spacing, anchors, previous: Vec::new() };
+    let rope = Rope {
+        length,
+        tension: 0.0,
+        a: a_object,
+        b: Some(b_object),
+        segments,
+        joints,
+        root,
+        mesh,
+        spacing,
+        density: options.density,
+        anchors,
+        previous: Vec::new(),
+    };
     Ok(world.physics_mut().add_rope(rope))
 }
 
@@ -625,30 +625,30 @@ fn update_tension(world: &World, rope: &mut Rope, dt: f32, gravity: Vec3) {
     if dt <= 0.0 {
         return;
     }
-    // Slack rope carries no load: without this the weight of every segment (and of a load resting on the ground)
-    // reads as tension, because gravity is still cancelled by the floor or by a joint that just holds the chain up.
+    // A slack rope no longer carries the load; the floor may be supporting that weight.
     let slack = tie_distance(world, rope).is_some_and(|span| span < rope.length * (1.0 - SLACK_FRACTION));
     let mut force = Vec3::ZERO;
-    let mut next = Vec::with_capacity(rope.segments.len() + 1);
-    let mut bodies = rope.segments.clone();
-    if let Some(b) = rope.b {
-        bodies.push(b);
-    }
-    for id in bodies {
+    // The previous samples have the same topology until a cut, detachment or winch clears them.
+    // Index instead of searching the whole chain for each segment. Slack cancels only the load:
+    // the rope still carries its own links.
+    for (index, id) in rope.segments.iter().copied().chain(rope.b).enumerate() {
         let Some(body) = world.scene.get(id).and_then(|o| o.body.as_ref()) else { continue };
         if body.kind != BodyKind::Dynamic {
             continue;
         }
         let speed = body.velocity;
-        if let Some(&(_, previous)) = rope.previous.iter().find(|(p, _)| *p == id) {
-            let mass = body.mass.unwrap_or(0.0);
-            let acceleration = (speed - previous) / dt;
-            force += (acceleration - gravity * body.gravity_scale) * mass;
+        if let Some(sample) = rope.previous.get_mut(index) {
+            if sample.0 == id && !(slack && rope.b == Some(id)) {
+                let mass = body.mass.or_else(|| world.physics().body_mass(id)).unwrap_or(0.0);
+                let acceleration = (speed - sample.1) / dt;
+                force += (acceleration - gravity * body.gravity_scale) * mass;
+            }
+            *sample = (id, speed);
+        } else {
+            rope.previous.push((id, speed));
         }
-        next.push((id, speed));
     }
-    rope.previous = next;
-    let tension = if slack { 0.0 } else { force.length() };
+    let tension = force.length();
     rope.tension = if tension.is_finite() { tension.min(MAX_TENSION) } else { 0.0 };
 }
 
@@ -751,6 +751,7 @@ pub fn set_length(world: &mut World, id: u64, length: f32) -> Result<(), String>
         world.scene.translate_world(b, target - b_point);
         b_point = target;
     }
+    let spacing = length / rope.segments.len() as f32;
     let path = rest_path(a_point, b_point, length, rope.segments.len(), world.physics().gravity);
     let mut chain = Vec::with_capacity(rope.segments.len() + 2);
     chain.push(rope.a);
@@ -761,6 +762,10 @@ pub fn set_length(world: &mut World, id: u64, length: f32) -> Result<(), String>
             object.transform.position = path.centers[i];
             object.transform.rotation = Quat::from_rotation_arc(Vec3::Y, path.directions[i].normalize_or(Vec3::Y));
             if let Some(body) = object.body.as_mut() {
+                if let Shape::Capsule { radius, height } = &mut body.shape {
+                    *height = spacing.max(2.0 * *radius);
+                }
+                body.mass = Some((rope.density * spacing).max(MIN_SEGMENT_MASS));
                 body.velocity = Vec3::ZERO;
                 body.angular_velocity = Vec3::ZERO;
             }
@@ -776,7 +781,7 @@ pub fn set_length(world: &mut World, id: u64, length: f32) -> Result<(), String>
         }
     }
     rope.length = length;
-    rope.spacing = length / rope.segments.len().max(1) as f32;
+    rope.spacing = spacing;
     rope.previous.clear();
     world.physics_mut().ropes.insert(id, rope);
     Ok(())
@@ -926,6 +931,15 @@ mod tests {
         assert!(path.centers.iter().any(|p| p.y < -0.5), "the middle hangs down");
         assert!((path.anchors[0]).length() < 1e-5);
         assert!((path.anchors[12] - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn odd_slack_ropes_fit_each_capsule_between_its_ties() {
+        let path = rest_path(Vec3::ZERO, Vec3::X * 4.0, 7.0, 7, Vec3::NEG_Y);
+        for (i, edge) in path.anchors.windows(2).enumerate() {
+            assert!(edge[0].distance(path.centers[i] - path.directions[i] * 0.5) < 1e-5);
+            assert!(edge[1].distance(path.centers[i] + path.directions[i] * 0.5) < 1e-5);
+        }
     }
 
     #[test]

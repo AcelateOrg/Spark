@@ -463,7 +463,12 @@ impl RapierBackend {
             }
             // An articulation needs the second body to be the root of its own chain: true for a fresh rope segment,
             // false for a body that already hangs off another chain (or a load that does). Then keep an impulse joint.
-            let handle = if j.multibody {
+            // Rapier accepts a non-dynamic child on insertion but asserts in forward kinematics.
+            // A joint can outlive a change of body kind. Choose again using the live bodies on every rebuild.
+            // Coupled distance axes (rope/spring) must also stay in the impulse solver.
+            let articulated =
+                j.multibody && self.world.bodies[b].is_dynamic() && !matches!(j.kind, JointKind::Rope { .. } | JointKind::Spring { .. });
+            let handle = if articulated {
                 match self.world.insert_multibody_joint(a, b, generic) {
                     Some(handle) => {
                         // One articulation is one rigid assembly: its links must not push each other. Ropes rely on
@@ -500,6 +505,9 @@ impl RapierBackend {
     /// Drops every rapier joint that ends at one of the sorted `objects`, leaf first. Rapier tears an articulation down itself
     /// when a body in it goes, walking the chain; removing the joints here keeps that walk short and ordered.
     fn drop_joints_of(&mut self, objects: &[ObjectId]) {
+        if objects.is_empty() || self.joints.is_empty() {
+            return;
+        }
         let ids: Vec<u64> = self
             .joints
             .iter()
@@ -710,10 +718,14 @@ impl RapierBackend {
                 sensor: body.sensor,
                 groups: (bit, filters[bit.trailing_zeros() as usize]),
             };
-            let recreate = self.entries.get(&id).is_none_or(|e| e.kind != body.kind);
-            if recreate {
-                self.drop_joints_of(&[id]);
-                self.remove(id);
+            // A fresh body has no backend joints. Inserting a streamed batch must not scan
+            // every joint in the scene once per new body.
+            let previous_kind = self.entries.get(&id).map(|e| e.kind);
+            if previous_kind != Some(body.kind) {
+                if previous_kind.is_some() {
+                    self.drop_joints_of(&[id]);
+                    self.remove(id);
+                }
                 self.create(world, id, o, body, pos, rot, key);
             } else {
                 let e = self.entries.get_mut(&id).expect("exists");
