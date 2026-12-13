@@ -56,6 +56,8 @@ pub struct Layer {
     pub rate: f32,
     /// Fading out to be removed (`stop_layer` with a fade): gone when the weight reaches 0.
     pub removing: bool,
+    /// Script layers survive state changes; machine-owned overlays end with the state.
+    pub from_state: bool,
     /// Blend order: lower first, then by name. A later layer blends over an earlier one.
     pub order: i32,
     pub additive: bool,
@@ -164,6 +166,8 @@ pub struct Instance {
     pub nodes: Vec<ObjectId>,
     pub tracks: Vec<Track>,
     pub layers: BTreeMap<String, Layer>,
+    /// Resolved once at attachment, never re-expand bone masks during normal playback.
+    pub state_layers: Option<Vec<BTreeMap<String, Layer>>>,
     pub restore_nodes: BTreeSet<usize>,
     pub parts: Vec<SkinnedPart>,
     pub morph_weights: BTreeMap<usize, Vec<f32>>,
@@ -309,6 +313,7 @@ impl Instance {
             nodes: Vec::new(),
             tracks: Vec::new(),
             layers: BTreeMap::new(),
+            state_layers: None,
             restore_nodes: BTreeSet::new(),
             parts: Vec::new(),
             morph_weights: BTreeMap::new(),
@@ -397,8 +402,8 @@ impl Instance {
     }
 
     /// Takes the state machine one step and sets what plays.
-    pub fn run_machine(&mut self, model: &ModelData, dt: f32) {
-        let Some(mut m) = self.machine.take() else { return };
+    pub fn run_machine(&mut self, model: &ModelData, dt: f32) -> Option<usize> {
+        let mut m = self.machine.take()?;
         let weights = m.weights(m.current);
         let of_state = |t: &&Track| t.target > 0.0 && weights.iter().any(|w| w.0 == t.clip);
         let progress = self.tracks.iter().filter(of_state).map(|t| t.played).fold(0.0, f32::max);
@@ -451,5 +456,6 @@ impl Instance {
             });
         }
         self.machine = Some(m);
+        step.map(|(state, _)| state)
     }
 }

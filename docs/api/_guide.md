@@ -950,6 +950,11 @@ events = [
   state by a parameter; `y = "strafe"` with a `y` in every sample gives it two axes, the same points `blend2d` takes.
   A `clip` and a `blend_space` in one state is an error; the machine is checked when the level loads, and an unknown
   clip or state names what the model has.
+- Each state can carry `layers = [{ name = "arm", clip = "reach", mask = ["hand.R"], weight = 0.5, order = 2 }]`.
+  A layer starts on state entry, not on every frame, and ends on exit. Layers accept `speed`, `looping`, `fade`
+  (seconds to fade in), `additive`, `mask` (bone subtrees, empty means the whole rig), `weight` and `order`.
+  Play a script layer with the same name to override it until stopped. Use at most 32 names per state, 256 layers
+  per machine. Scenes and snapshots keep these definitions, not the current playback time.
 - The markers of the component fire exactly like the ones of `obj:animation_events`, so one
   `on("animation_event", function(name, clip, time, payload) ... end)` listener sees both, payload included;
   `obj:animation_state()` reports the state the authored machine runs. `obj:animate` replaces it for that object.

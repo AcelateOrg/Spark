@@ -285,6 +285,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
         }
     })?;
     let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
+    leave_animator(inst, model);
     inst.machine = None;
     inst.matching = None;
     let fade = p.fade.max(0.0);
@@ -336,17 +337,14 @@ fn retire_layer(inst: &mut Instance, model: &ModelData, layer: Layer) {
     inst.skinned_once = false;
 }
 
-/// Starts or replaces a named layer without changing the base animation or state machine.
-pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: LayerParams) -> Result<(), String> {
+/// Resolve an overlay without mutating the instance. Invalid authored states must fail atomically.
+fn prepare_layer(model: &ModelData, name: &str, clip: &str, p: LayerParams, from: f32, from_state: bool) -> Result<Layer, String> {
     if name.is_empty() || !p.speed.is_finite() || !p.weight.is_finite() || !(0.0..=1.0).contains(&p.weight) {
         return Err("animation layer needs a name, finite speed and weight in 0..1".into());
     }
     if !p.fade.is_finite() || p.fade < 0.0 {
         return Err("animation layer fade must be a finite number of seconds, 0 or more".into());
     }
-    attach(world, root);
-    let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
-    let model = world.assets.model(inst.model).ok_or("model was unloaded")?;
     let index = model.clip(clip).ok_or_else(|| format!("unknown animation '{clip}'"))?;
     let nodes = if let Some(mask) = p.mask {
         if mask.is_empty() {
@@ -368,33 +366,65 @@ pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: 
         None
     };
     let start = if p.speed < 0.0 { model.clips[index].duration } else { 0.0 };
-    let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
-    // A replaced layer hands its current weight on, so replacing with a fade does not pop.
-    let mut from = 0.0;
-    if let Some(old) = inst.layers.remove(name) {
-        from = old.weight;
+    let weight = if p.fade > 0.0 { from } else { p.weight };
+    Ok(Layer {
+        clip: index,
+        time: start,
+        speed: p.speed,
+        looping: p.looping,
+        weight,
+        target: p.weight,
+        rate: fade_rate(weight, p.weight, p.fade),
+        removing: false,
+        from_state,
+        order: p.order,
+        additive: p.additive,
+        nodes,
+        played: 0.0,
+    })
+}
+
+/// Starts or replaces a named layer without changing the base animation or state machine.
+pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: LayerParams) -> Result<(), String> {
+    attach(world, root);
+    let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    let model = world.assets.model(inst.model).ok_or("model was unloaded")?;
+    let from = inst.layers.get(name).map_or(0.0, |layer| layer.weight);
+    let layer = prepare_layer(model, name, clip, p, from, false)?;
+    if let Some(old) = inst.layers.insert(name.into(), layer) {
         retire_layer(inst, model, old);
     }
-    let weight = if p.fade > 0.0 { from } else { p.weight };
-    inst.layers.insert(
-        name.into(),
-        Layer {
-            clip: index,
-            time: start,
-            speed: p.speed,
-            looping: p.looping,
-            weight,
-            target: p.weight,
-            rate: fade_rate(weight, p.weight, p.fade),
-            removing: false,
-            order: p.order,
-            additive: p.additive,
-            nodes,
-            played: 0.0,
-        },
-    );
     inst.skinned_once = false;
     Ok(())
+}
+
+fn clear_state_layers(inst: &mut Instance, model: &ModelData) {
+    let names: Vec<_> = inst.layers.iter().filter(|(_, l)| l.from_state).map(|(n, _)| n.clone()).collect();
+    for name in names {
+        if let Some(layer) = inst.layers.remove(&name) {
+            retire_layer(inst, model, layer);
+        }
+    }
+}
+
+fn leave_animator(inst: &mut Instance, model: &ModelData) {
+    if inst.state_layers.take().is_some() {
+        clear_state_layers(inst, model);
+    }
+}
+
+fn enter_state(inst: &mut Instance, model: &ModelData, index: usize) {
+    if inst.state_layers.is_none() {
+        return;
+    }
+    clear_state_layers(inst, model);
+    if let Some(layers) = inst.state_layers.as_ref().and_then(|states| states.get(index)) {
+        for (name, layer) in layers {
+            // An explicit script override owns its name until stopped.
+            inst.layers.entry(name.clone()).or_insert_with(|| layer.clone());
+        }
+    }
+    inst.skinned_once = false;
 }
 
 /// Moves a layer's weight to `weight` (0..1) over `fade` seconds. False when the object has no such layer.
@@ -431,6 +461,9 @@ pub fn stop_layer(world: &mut World, root: ObjectId, name: &str, fade: f32) -> b
 pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
     attach(world, root);
     if let Some(inst) = world.animator.instances.get_mut(&root) {
+        if let Some(model) = world.assets.model(inst.model) {
+            leave_animator(inst, model);
+        }
         inst.machine = None;
         inst.matching = None;
         for t in &mut inst.tracks {
@@ -584,10 +617,23 @@ pub fn update(world: &mut World, dt: f32) {
         let object_rotation = world.scene.world_matrix(root).to_scale_rotation_translation().1;
         let Some(inst) = world.animator.instances.get_mut(&root) else { continue };
         let Some(model) = world.assets.model(inst.model) else { continue };
+        if inst.authored.is_some() && world.scene[root].animator.is_none() {
+            inst.authored = None;
+            if inst.state_layers.is_some() {
+                leave_animator(inst, model);
+                inst.machine = None;
+                for track in inst.tracks.drain(..) {
+                    inst.restore_nodes.extend(model.clips[track.clip].channels.iter().map(|ch| ch.node));
+                }
+                inst.skinned_once = false;
+            }
+        }
         let speed = inst.speed;
         inst.run_motion(model, dt, object_rotation);
-        if inst.matching.is_none() {
-            inst.run_machine(model, dt);
+        if inst.matching.is_none()
+            && let Some(index) = inst.run_machine(model, dt)
+        {
+            enter_state(inst, model, index);
         }
         // Before this step: does any clip still move the pose? A one-shot that ended at full weight does not, so it is
         // not posed and skinned again every frame (the step that reaches its end still poses it).
@@ -1386,6 +1432,9 @@ pub fn set_machine(
     }) {
         return Err("a blend needs at least one clip".into());
     }
+    if let Some(model) = world.assets.model(inst.model) {
+        leave_animator(inst, model);
+    }
     inst.machine = Some(Machine::new(states, transitions, triggers, initial));
     inst.matching = None;
     inst.tracks.clear();
@@ -1419,7 +1468,28 @@ pub fn apply_animator(world: &mut World, root: ObjectId) -> Result<(), String> {
         }
         markers.entry(*clip).or_default().push(ClipMarker { time: m.time, name: m.name.clone(), payload: m.payload.clone() });
     }
+    let mut overlays = Vec::with_capacity(authored.states.len());
+    for state in &authored.states {
+        let mut layers = BTreeMap::new();
+        for layer in &state.layers {
+            let params = LayerParams {
+                speed: layer.speed,
+                looping: layer.looping,
+                weight: layer.weight,
+                additive: layer.additive,
+                mask: (!layer.mask.is_empty()).then(|| layer.mask.clone()),
+                fade: layer.fade,
+                order: layer.order,
+            };
+            let prepared = prepare_layer(model, &layer.name, &layer.clip, params, 0.0, true)
+                .map_err(|why| format!("animator state '{}' layer '{}': {why}", state.name, layer.name))?;
+            layers.insert(layer.name.clone(), prepared);
+        }
+        overlays.push(layers);
+    }
     let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
+    inst.state_layers = Some(overlays);
+    enter_state(inst, model, built.initial);
     inst.machine = Some(Machine::new(built.states, built.transitions, built.triggers, built.initial));
     inst.matching = None;
     inst.markers = markers;
@@ -1435,11 +1505,12 @@ pub fn apply_animator(world: &mut World, root: ObjectId) -> Result<(), String> {
 pub fn sync(world: &mut World) {
     let roots: Vec<ObjectId> = world.scene.runtime_objects().filter(|(_, o)| o.animator.is_some()).map(|(id, _)| id).collect();
     for root in roots {
-        let Some(authored) = world.scene.get(root).and_then(|o| o.animator.clone()) else { continue };
-        let stale = world.animator.instances.get(&root).is_none_or(|i| i.authored.as_ref() != Some(&authored));
+        let Some(authored) = world.scene.get(root).and_then(|o| o.animator.as_ref()) else { continue };
+        let stale = world.animator.instances.get(&root).is_none_or(|i| i.authored.as_ref() != Some(authored));
         if !stale {
             continue;
         }
+        let authored = authored.clone();
         let result = apply_animator(world, root);
         // Remember the component that was tried: a machine that does not play (a clip the model lost) warns once, and a
         // tree that is not a model at all stays quiet until it becomes one.
@@ -1596,6 +1667,9 @@ pub fn set_motion_matching(world: &mut World, root: ObjectId, spec: Option<Motio
         Arc::new(MotionDatabase::build(model, &spec)?)
     };
     let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
+    if let Some(model) = world.assets.model(inst.model) {
+        leave_animator(inst, model);
+    }
     inst.machine = None;
     inst.matching = Some(MotionState { database, target: MotionTarget::default(), timer: search, search, blend, searched: false });
     inst.skinned_once = false;
@@ -1669,6 +1743,48 @@ mod tests {
         assert_eq!(positions(body), positions(whole));
         let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
         assert!(!doll.bodies.contains(&foot));
+    }
+
+    #[test]
+    fn authored_overlays_follow_state_changes_without_stealing_script_layers() {
+        use crate::anim_graph::{AnimMachine, MachineState, MachineTransition, StateLayer};
+        let (mut world, model) = rig_world();
+        let root = spawn_model(&mut world, model, None).unwrap();
+        let hand = bone(&mut world, root, "hand.R").unwrap();
+        let hand = world.animator.instances[&root].nodes[hand];
+        let rest = world.scene[hand].transform.position;
+        world.scene[root].animator = Some(AnimMachine {
+            initial: "ready".into(),
+            states: vec![
+                MachineState {
+                    name: "ready".into(),
+                    clip: Some("idle".into()),
+                    layers: vec![StateLayer {
+                        name: "arm".into(),
+                        clip: "reach".into(),
+                        mask: vec!["hand.R".into()],
+                        weight: 0.5,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                MachineState { name: "moving".into(), clip: Some("walk".into()), ..Default::default() },
+            ],
+            transitions: vec![MachineTransition { to: "moving".into(), when: vec!["go > 0".into()], ..Default::default() }],
+            ..Default::default()
+        });
+        play_layer(&mut world, root, "extra", "walk", LayerParams { mask: Some(vec!["foot.L".into()]), ..Default::default() }).unwrap();
+        update(&mut world, 0.25);
+        assert!(world.scene[hand].transform.position.abs_diff_eq(rest - Vec3::Z * 0.125, 1e-5));
+        set_param(&mut world, root, "go", 1.0).unwrap();
+        update(&mut world, 0.125);
+        assert_eq!(world.scene[hand].transform.position, rest);
+        assert!(world.animator.instances[&root].layers.contains_key("extra"));
+        assert!(!world.animator.instances[&root].layers.contains_key("arm"));
+        world.scene[root].animator = None;
+        update(&mut world, 0.125);
+        assert!(world.animator.instances[&root].machine.is_none());
+        assert!(world.animator.instances[&root].layers.contains_key("extra"));
     }
 
     #[test]

@@ -87,6 +87,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn animation_overlays_round_trip_from_the_scene_through_the_model() {
+        use spark_core::anim_graph::{AnimMachine, MachineState, StateLayer};
+        use spark_core::{World, animation, doc};
+        let mut world = World::new();
+        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ragdoll-demo/assets");
+        let model = world.assets.load_model("rig.glb").unwrap();
+        let hero = animation::spawn_model(&mut world, model, None).unwrap();
+        world.scene[hero].name = "Hero".into();
+        let layer = StateLayer {
+            name: "arm".into(),
+            clip: "reach".into(),
+            mask: vec!["hand.R".into()],
+            additive: true,
+            weight: 0.5,
+            order: 4,
+            ..Default::default()
+        };
+        let machine = AnimMachine {
+            initial: "idle".into(),
+            states: vec![MachineState { name: "idle".into(), clip: Some("idle".into()), layers: vec![layer], ..Default::default() }],
+            ..Default::default()
+        };
+        world.scene[hero].animator = Some(machine.clone());
+        let serialized = to_string(&doc::capture(&mut world)).unwrap();
+        let mut restored = World::new();
+        restored.assets.root = world.assets.root.clone();
+        doc::instantiate(&parse(&serialized).unwrap().file, &mut restored).unwrap();
+        let hero = restored.scene.find("Hero").unwrap();
+        assert_eq!(restored.scene[hero].animator.as_ref(), Some(&machine));
+        let hand = restored.scene.find("hand.R").unwrap();
+        let before = restored.scene[hand].transform.position;
+        animation::update(&mut restored, 0.25);
+        assert!((restored.scene[hand].transform.position.z - before.z + 0.125).abs() < 1e-5);
+    }
+
+    #[test]
     fn roundtrip_all_seven_newly_reflected_components_in_scene_and_prefab() {
         use spark_core::World;
         use spark_core::command::Command;

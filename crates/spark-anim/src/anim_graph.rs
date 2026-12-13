@@ -238,6 +238,38 @@ pub struct BlendSpace {
     pub samples: Vec<BlendSample>,
 }
 
+/// One named overlay active for the lifetime of a state. Missing masks affect the whole rig.
+#[derive(Clone, Debug, PartialEq, Reflect, serde::Serialize, serde::Deserialize)]
+pub struct StateLayer {
+    pub name: String,
+    pub clip: String,
+    pub mask: Vec<String>,
+    pub additive: bool,
+    pub looping: bool,
+    #[reflect(range = 0.0..=1.0, step = 0.05)]
+    pub weight: f32,
+    pub speed: f32,
+    #[reflect(range = 0.0..=f64::MAX, step = 0.05, unit = "s")]
+    pub fade: f32,
+    pub order: i32,
+}
+
+impl Default for StateLayer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            clip: String::new(),
+            mask: Vec::new(),
+            additive: false,
+            looping: true,
+            weight: 1.0,
+            speed: 1.0,
+            fade: 0.0,
+            order: 0,
+        }
+    }
+}
+
 /// One state of the machine: a clip, or a blend space.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct MachineState {
@@ -252,11 +284,13 @@ pub struct MachineState {
     pub speed: f32,
     /// Repeats; a one-shot state ends and holds its last frame.
     pub looping: bool,
+    /// Overlays started on entering this state and removed on exit.
+    pub layers: Vec<StateLayer>,
 }
 
 impl Default for MachineState {
     fn default() -> Self {
-        Self { name: String::new(), clip: None, blend_space: None, speed: 1.0, looping: true }
+        Self { name: String::new(), clip: None, blend_space: None, speed: 1.0, looping: true, layers: Vec::new() }
     }
 }
 
@@ -363,7 +397,27 @@ impl AnimMachine {
                 return Err(bad(what, format!("{count} is more than the {max} a machine can have")));
             }
         }
+        let mut layer_count = 0;
         for (i, s) in self.states.iter().enumerate() {
+            layer_count += s.layers.len();
+            if s.layers.len() > 32 || layer_count > 256 {
+                return Err(bad(&format!("states[{i}].layers"), "at most 32 layers per state and 256 per machine".into()));
+            }
+            for (j, layer) in s.layers.iter().enumerate() {
+                let at = format!("states[{i}].layers[{j}]");
+                if layer.name.is_empty() || s.layers[..j].iter().any(|other| other.name == layer.name) {
+                    return Err(bad(&format!("{at}.name"), "a layer needs a unique name in its state".into()));
+                }
+                if layer.clip.is_empty() {
+                    return Err(bad(&format!("{at}.clip"), "a layer needs a clip".into()));
+                }
+                if !(0.0..=1.0).contains(&layer.weight) || !layer.speed.is_finite() || !(layer.fade >= 0.0 && layer.fade.is_finite()) {
+                    return Err(bad(&at, "expected a weight in 0..1, finite speed and nonnegative finite fade".into()));
+                }
+                if layer.mask.len() > 256 || layer.mask.iter().any(String::is_empty) {
+                    return Err(bad(&format!("{at}.mask"), "expected at most 256 nonempty bone names".into()));
+                }
+            }
             if s.name.is_empty() {
                 return Err(bad(&format!("states[{i}].name"), "a state needs a name".into()));
             }
@@ -458,7 +512,12 @@ impl AnimMachine {
     pub fn clip_names(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for s in &self.states {
-            for clip in s.clip.iter().chain(s.blend_space.iter().flat_map(|b| b.samples.iter().map(|x| &x.clip))) {
+            for clip in s
+                .clip
+                .iter()
+                .chain(s.blend_space.iter().flat_map(|b| b.samples.iter().map(|x| &x.clip)))
+                .chain(s.layers.iter().map(|l| &l.clip))
+            {
                 if !clip.is_empty() && !out.contains(&clip.as_str()) {
                     out.push(clip);
                 }
@@ -505,6 +564,9 @@ impl AnimMachine {
                 (Some(_), Some(_)) => return Err(bad(&at, "plays a clip and a blend space; set one of them".into())),
                 (None, None) => return Err(bad(&at, "plays nothing: set `clip` or `blend_space`".into())),
             };
+            for (j, layer) in s.layers.iter().enumerate() {
+                resolve(&layer.clip, &format!("{at}.layers[{j}].clip"))?;
+            }
             states.push(State { name: s.name.clone(), motion, speed: s.speed, looping: s.looping });
         }
         if states.is_empty() {
