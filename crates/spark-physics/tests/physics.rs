@@ -78,6 +78,23 @@ fn teleport_velocity_impulse_and_destroy() {
 }
 
 #[test]
+fn collider_edits_use_the_new_mass_for_queries_and_same_step_impulses() {
+    let mut world = setup();
+    let id = ball_at(&mut world, Vec3::Y * 4.0, Body { mass: Some(2.0), gravity_scale: 0.0, ..Body::dynamic() });
+    spark_core::physics::sync(&mut world).unwrap();
+    world.scene[id].body.as_mut().unwrap().mass = Some(4.0);
+    spark_core::physics::sync(&mut world).unwrap();
+    assert!((world.physics().body_mass(id).unwrap() - 4.0).abs() < 1e-4);
+
+    // Even a material change rebuilds the collider. The impulse must act on just its current mass.
+    let body = world.scene[id].body.as_mut().unwrap();
+    body.friction = 0.25;
+    body.impulse = Vec3::X * 8.0;
+    spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+    assert!((world.scene[id].body.as_ref().unwrap().velocity.x - 2.0).abs() < 1e-4);
+}
+
+#[test]
 fn sensor_reports_overlap() {
     let mut world = setup();
     let cube = world.add_mesh(MeshData::cube(1.0));

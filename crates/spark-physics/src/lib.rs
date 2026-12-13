@@ -761,11 +761,13 @@ impl RapierBackend {
                         let c = &mut colliders[e.collider];
                         c.set_position_wrt_parent(next.position);
                         c.set_position(*bodies[e.body].position() * next.position);
-                        bodies[e.body].recompute_mass_properties_from_colliders(colliders);
                     } else {
                         self.world.remove_collider(e.collider);
                         e.collider = self.world.insert_collider(next, Some(e.body));
                     }
+                    // Rapier adds the new collider's mass immediately but defers subtracting the
+                    // old one until the pipeline runs. Queries, impulses and vehicles run first.
+                    self.world.bodies[e.body].recompute_mass_properties_from_colliders(&self.world.colliders);
                     e.key = key;
                     e.parts.clone_from(&body.colliders);
                     // A changed collider (another layer, another shape) must be noticed by what lies on it.
