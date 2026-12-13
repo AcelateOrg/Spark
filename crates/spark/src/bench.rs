@@ -113,6 +113,8 @@ impl Bench {
             "cluster_overflow": stats.cluster_overflow,
             "clusters": stats.clusters,
             "triangles": stats.triangles,
+            "scene_residency": residency_json(stats.residency),
+            "meshlet_lod": meshlet_json(stats.meshlets),
             "canvas_draw_calls": stats.canvas_draw_calls,
             "canvas_quads": stats.canvas_quads,
             "update_ms": measure(&self.update[skip..]),
@@ -128,6 +130,38 @@ impl Bench {
             "gpu": gpu.to_string(),
         })
     }
+}
+
+/// Terrain selection counters. GPU counts are asynchronous, just like gpu_visible on the scene.
+pub fn meshlet_json(stats: spark_render::MeshletStats) -> Value {
+    json!({
+        "chunks": stats.chunks,
+        "candidates": stats.candidates,
+        "budget_fallbacks": stats.budget_fallbacks,
+        "reference_triangles": stats.reference_triangles,
+        "gpu_visible": stats.gpu_visible,
+        "gpu_coarse": stats.gpu_coarse,
+        "gpu_triangles": stats.gpu_triangles,
+        "buffer_bytes": stats.buffer_bytes,
+        "tile_upload_bytes": stats.tile_upload_bytes,
+    })
+}
+
+/// Actual host writes to the resident scene buffers in the last frame. GPU-internal clears,
+/// compaction and copies do not cross the upload bus, so they are not counted as uploads.
+pub fn residency_json(stats: spark_render::SceneResidency) -> Value {
+    json!({
+        "objects": stats.objects,
+        "draw_indices": stats.draw_indices,
+        "object_buffer_bytes": stats.object_buffer_bytes,
+        "index_buffer_bytes": stats.index_buffer_bytes,
+        "cull_buffer_bytes": stats.cull_buffer_bytes,
+        "indirect_buffer_bytes": stats.indirect_buffer_bytes,
+        "object_upload_bytes": stats.object_upload_bytes,
+        "index_upload_bytes": stats.index_upload_bytes,
+        "cull_upload_bytes": stats.cull_upload_bytes,
+        "indirect_upload_bytes": stats.indirect_upload_bytes,
+    })
 }
 
 /// The `stream` member of a bench/report: what `world.stream` did during the run. All zeros for a game that never

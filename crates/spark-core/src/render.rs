@@ -138,6 +138,9 @@ pub struct RenderSettings {
     pub postfx: PostProcessing,
     /// Multisample anti-aliasing of the 3D scene: 1 (off), 2, 4 or 8 (falls back to what the GPU supports).
     pub msaa: u32,
+    /// Allow a terrain chunk to mix independently culled levels of detail. Off by default so
+    /// existing projects keep the exact authored whole-chunk selection.
+    pub meshlet_lod: bool,
     /// Sun shadows (shadow map around the camera).
     pub shadows: bool,
     /// How far from the camera shadows are drawn, meters.
@@ -175,6 +178,8 @@ pub struct RenderSettings {
     pub gi_volumes: GiVolumes,
     /// Optional CPU-baked initial irradiance. A box without a matching source is traced normally.
     pub gi_bake: Option<crate::gi_bake::GiBake>,
+    /// Optional per-room background caches. Configured slots take precedence over `gi_bake`.
+    pub gi_stream: Option<crate::gi_bake::GiStream>,
     /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
     /// each other, which the shadow map is too coarse for. Traced through the previous frame's depth.
     pub contact_shadows: f32,
@@ -259,6 +264,7 @@ impl Default for RenderSettings {
             post: Vec::new(),
             postfx: PostProcessing::default(),
             msaa: 4,
+            meshlet_lod: false,
             shadows: true,
             shadow_distance: 40.0,
             shadow_size: 2048,
@@ -275,6 +281,7 @@ impl Default for RenderSettings {
             gi_probes: None,
             gi_volumes: GiVolumes::default(),
             gi_bake: None,
+            gi_stream: None,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
             fog_falloff: 0.0,

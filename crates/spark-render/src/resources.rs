@@ -11,6 +11,8 @@ pub(crate) struct GpuMesh {
     pub(crate) vertices: wgpu::Buffer,
     pub(crate) indices: wgpu::Buffer,
     pub(crate) index_count: u32,
+    /// Built only for compatible terrain; invalidated on in-place mesh edits.
+    pub(crate) grid: Option<Box<crate::meshlet_lod::Grid>>,
     pub(crate) vertex_count: usize,
     /// Whether an authored vertex can cut a hole in a caster. Updated on same-size edits too.
     pub(crate) has_alpha: bool,
@@ -197,16 +199,17 @@ pub(crate) struct Batch3 {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
-    /// Instance record index of the batch's first object (`first_instance`).
+    /// Visible-list index of the batch's first draw (`first_instance`); not an object slot.
     pub(crate) first: u32,
     pub(crate) count: u32,
     /// Which five-word block of the frame's indirect arguments this batch draws from.
     pub(crate) arg: u32,
+    pub(crate) meshlet: Option<crate::meshlet_lod::Draw>,
 }
 
 /// Adds one instance of `key` to `batches`, starting a new batch when the run breaks (`break_run`: a cascade or a
 /// light boundary), when the draw identity changes, or when the batch reached the instance limit of one draw.
-/// Returns `true` when a batch was started; the caller appends the record to the instance buffer itself.
+/// Returns `true` when a batch was started; the caller builds the list of resident slots.
 pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, first: u32, capacity: u32, break_run: bool) -> bool {
     if !break_run
         && let Some(last) = batches.last_mut()
@@ -221,47 +224,6 @@ pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, first: u32
 
 /// Bytes of one instance record: group 1 is bound as a flat `array<Object>`, so the binding limit is a record count.
 pub(crate) const INSTANCE_RECORD_BYTES: u64 = size_of::<ObjectUniform>() as u64;
-
-/// CPU mirror of the object storage buffer, reused across frames. Draw order (including the shadow
-/// copies) is authoritative: a moved, reordered or re-skinned instance is compared in its new slot.
-/// Bound the upload to one queue write even when many non-adjacent slots change.
-pub(crate) struct InstanceWrites<'a> {
-    mirror: &'a mut Vec<u8>,
-    dirty: std::ops::Range<usize>,
-}
-
-impl<'a> InstanceWrites<'a> {
-    pub(crate) fn new(mirror: &'a mut Vec<u8>, needed: usize) -> Self {
-        mirror.truncate(needed);
-        mirror.reserve(needed - mirror.len());
-        Self { mirror, dirty: 0..0 }
-    }
-
-    /// Called in ascending slot order, once per record. Compare bytes, not floats or object IDs:
-    /// a material edit on a stationary object must reach the GPU too.
-    #[inline]
-    pub(crate) fn stage(&mut self, slot: usize, record: &[u8]) {
-        let start = slot * record.len();
-        let end = start + record.len();
-        if start == self.mirror.len() {
-            self.mirror.extend_from_slice(record);
-        } else {
-            let previous = &mut self.mirror[start..end];
-            if previous == record {
-                return;
-            }
-            previous.copy_from_slice(record);
-        }
-        if self.dirty.is_empty() {
-            self.dirty.start = start;
-        }
-        self.dirty.end = end;
-    }
-
-    pub(crate) fn finish(self, replaced: bool) -> std::ops::Range<usize> {
-        if replaced { 0..self.mirror.len() } else { self.dirty }
-    }
-}
 
 /// Bytes of the visible-index list (one u32 per instance record) for an object buffer of `record_bytes` bytes. The
 /// vertex and shadow shaders read this list to map `instance_index` to the record the color or shadow pass draws.
@@ -298,13 +260,27 @@ pub(crate) fn grown_capacity(current: usize, needed: usize, max: usize) -> Optio
     Some(if needed <= max { grown.min(max) } else { max })
 }
 
+/// Object storage, draw references and indirect arguments are separate bindings. Bounding the last
+/// one at one argument per reference is conservative even when every draw has a different material.
+pub(crate) fn check_scene_budget(objects: usize, indices: usize, binding: u64, gpu: bool) -> Result<(), String> {
+    let objects = u32::try_from(objects).map_err(|_| format!("{INSTANCE_BUDGET_CODE}: more than u32::MAX drawable objects"))?;
+    check_instance_budget(objects, binding)?;
+    let stride = if gpu { INDIRECT_ARGS_BYTES } else { size_of::<u32>() as u64 };
+    if indices as u64 > (binding / stride).min(u64::from(u32::MAX)) {
+        return Err(format!(
+            "{INSTANCE_BUDGET_CODE}: {indices} draw references need up to {stride} bytes each but the GPU binds at most {binding} bytes. Reduce visible objects or shadow casters."
+        ));
+    }
+    Ok(())
+}
+
 /// Whether `records` instance records fit one storage binding of `max_binding_bytes` bytes.
 pub(crate) fn instances_fit(records: u32, max_binding_bytes: u64) -> bool {
     u64::from(records).checked_mul(INSTANCE_RECORD_BYTES).is_some_and(|bytes| bytes <= max_binding_bytes)
 }
 
-/// Refuses a frame whose instance records (color, sun cascade and light-cube passes share one buffer) do not fit the
-/// binding that holds the whole buffer: binding it would be a validation error that draws nothing reliable.
+/// All passes share one record per drawable object. Binding a larger array than the device supports
+/// would be a validation error that draws nothing reliable. The renderer never uploads a partial frame.
 pub(crate) fn check_instance_budget(records: u32, max_binding_bytes: u64) -> Result<(), String> {
     if instances_fit(records, max_binding_bytes) {
         return Ok(());
@@ -349,6 +325,7 @@ impl Batch3 {
             first,
             count: 1,
             arg: 0,
+            meshlet: None,
         }
     }
 
@@ -460,36 +437,6 @@ mod tests {
         batches
     }
 
-    #[test]
-    fn resident_instances_survive_edits_reordering_shrink_and_reallocation() {
-        const SIZE: usize = size_of::<ObjectUniform>();
-        let mut mirror = Vec::new();
-        let mut device = Vec::new();
-        let mut frame = |values: &[u8], replaced| {
-            let needed = values.len() * SIZE;
-            let mut writes = InstanceWrites::new(&mut mirror, needed);
-            for (slot, &value) in values.iter().enumerate() {
-                writes.stage(slot, &[value; SIZE]);
-            }
-            let range = writes.finish(replaced);
-            if replaced {
-                device.clear();
-            }
-            device.resize(needed, 0);
-            device[range.clone()].copy_from_slice(&mirror[range.clone()]);
-            assert_eq!(device, values.iter().flat_map(|&v| [v; SIZE]).collect::<Vec<_>>());
-            range
-        };
-        assert_eq!(frame(&[1, 2, 3, 4], false), 0..4 * SIZE);
-        assert!(frame(&[1, 2, 3, 4], false).is_empty());
-        assert_eq!(frame(&[1, 5, 3, 4], false), SIZE..2 * SIZE);
-        assert_eq!(frame(&[1, 4, 3, 5], false), SIZE..4 * SIZE);
-        assert!(frame(&[1, 4], false).is_empty());
-        assert_eq!(frame(&[1, 4, 3], false), 2 * SIZE..3 * SIZE);
-        assert_eq!(frame(&[1, 4, 3], true), 0..3 * SIZE);
-        assert!(frame(&[], false).is_empty());
-    }
-
     /// 5000 copies of one mesh are one draw with 5000 instances, not 79 windows of 64.
     #[test]
     fn one_mesh_many_objects_batches_once() {
@@ -538,6 +485,16 @@ mod tests {
                 assert!(got >= needed, "{got} bytes leaves the {needed}-byte frame short");
             }
         }
+    }
+
+    #[test]
+    fn shadow_references_do_not_consume_another_object_binding() {
+        let binding = 3 * INSTANCE_RECORD_BYTES;
+        let passes = 1 + MAX_CASCADES + MAX_SHADOWED;
+        assert!(check_scene_budget(3, 3 * passes, binding, true).is_ok());
+        assert!(check_scene_budget(4, 4, binding, false).is_err());
+        assert!(check_scene_budget(3, (binding / INDIRECT_ARGS_BYTES + 1) as usize, binding, true).is_err());
+        assert!(check_scene_budget(3, (binding / 4 + 1) as usize, binding, false).is_err());
     }
 
     /// The record boundary is exact: a binding of exactly three records draws three and refuses the fourth, with the

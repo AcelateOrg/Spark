@@ -2024,6 +2024,8 @@ declare graphics: {
     upscale: "linear" | "nearest",
     filter: "linear" | "nearest",
     msaa: number,
+    -- GPU culling and mixed detail within terrain chunks (default false; falls back to whole chunks).
+    meshlet_lod: boolean,
     shadows: boolean,
     shadow_distance: number,
     shadow_size: number,
@@ -2049,6 +2051,10 @@ declare graphics: {
     gi_volumes: { GiVolumeSettings }?,
     -- Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
     gi_bake: string?,
+    -- One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears.
+    gi_stream: { string }?,
+    -- Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable.
+    gi_stream_status: { string }?,
     -- screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
     contact_shadows: number,
     -- maximum contact ray length in meters (default 0.4); local rays stop at the light

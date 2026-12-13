@@ -212,8 +212,7 @@ impl Renderer {
                 },
             ],
         );
-        // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`, and the
-        // visible-index list that maps an instance index to its record (identity on the CPU path, compacted on the GPU).
+        // Group 1: stable object slots and the draw-order list mapping instance_index to a slot.
         let object_layout = bind_group_layout(
             &device,
             "spark objects",
@@ -371,13 +370,16 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(spark_core::shader::skybox_source().into()),
         });
 
-        // Per-object instance records, indexed by `first_instance` in a storage buffer (packed at their own size).
+        // Per-object records live independently of the visible list addressed by first_instance.
         // The initial buffer starts at 64 KiB, but never larger than one whole-buffer binding can address (the bind
         // group below binds the entire buffer) and never smaller than one record.
         let instance_binding_limit = storage_limit(&granted_limits);
         let binding_records = crate::resources::instance_capacity(instance_binding_limit) as usize;
         let object_capacity = (64 * 1024).min(binding_records * size_of::<ObjectUniform>()).max(size_of::<ObjectUniform>());
-        let (object_buffer, object_visible_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
+        let object_buffer = object_storage(&device, "spark objects", object_capacity);
+        let object_visible_buffer =
+            object_storage(&device, "spark visible instances", crate::resources::visible_list_bytes(object_capacity));
+        let object_bind_group = object_bind_group(&device, &object_layout, &object_buffer, &object_visible_buffer);
         let gpu_cull = crate::gpu_cull::GpuCull::new(&device, gpu_profile);
 
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -701,7 +703,6 @@ impl Renderer {
             object_buffer,
             object_visible_buffer,
             object_bind_group,
-            object_capacity,
             instance_binding_limit,
             frame_layout,
             adapter_formats,
@@ -776,6 +777,7 @@ impl Renderer {
             occlusion: crate::occlusion::Occlusion::default(),
             exposure: crate::exposure::Exposure::probe(adapter),
             gpu_cull,
+            meshlets: Default::default(),
             meshes: Vec::new(),
             wire_edges: HashMap::new(),
             mesh_uids: Vec::new(),
@@ -796,8 +798,10 @@ impl Renderer {
             batches: Vec::new(),
             shadow_batches: Vec::new(),
             cascade_batches: Vec::new(),
-            scratch: Vec::new(),
-            visible_scratch: Vec::new(),
+            object_slots: Default::default(),
+            object_mirror: Vec::new(),
+            index_mirror: Vec::new(),
+            compacted_bytes: 0,
             world_matrices: Vec::new(),
             world_visible: Vec::new(),
             device_lost,

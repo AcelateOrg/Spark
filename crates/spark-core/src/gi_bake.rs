@@ -5,7 +5,14 @@
 //! cell count and 40-byte cells. A trailing SHA-256 covers the entire preceding stream. It detects
 //! accidental damage; it is not a signature. Validate every cell even after a checksum match.
 
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
 use crate::{render::GiVolumes, sha256::Sha256, vfs};
 
@@ -18,6 +25,72 @@ const MAX_BYTES: usize = HEADER_BYTES + GiVolumes::MAX_VOLUMES * BOX_HEADER + Gi
 pub const CELL_BYTES: usize = 40;
 pub type SceneKey = [u8; 32];
 pub type Cell = [u8; CELL_BYTES];
+
+/// Per authored room, not atlas position. Only the renderer publishes these observations; the
+/// loader never mutates a snapshot after a level or script has replaced it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GiStreamStatus {
+    Idle,
+    Queued,
+    Loading,
+    Ready,
+    Missing,
+    Invalid,
+    Stale,
+    Unavailable,
+}
+
+#[derive(Debug)]
+struct StreamPlan {
+    root: PathBuf,
+    paths: Vec<String>,
+    status: [AtomicU8; GiVolumes::MAX_VOLUMES],
+}
+
+/// One assignment is one generation, even for the same paths (explicit retry / reload).
+/// Render settings clones share the generation and its read-only progress, not the probe data.
+#[derive(Clone, Debug)]
+pub struct GiStream(Arc<StreamPlan>);
+
+impl PartialEq for GiStream {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl GiStream {
+    /// Validate names only. In particular do not stat the game folder, decompress a pack or
+    /// open a file from a script setter.
+    pub fn new(root: &Path, paths: &[String]) -> Result<Self, String> {
+        if !(1..=GiVolumes::MAX_VOLUMES).contains(&paths.len()) {
+            return Err("expected one to four GI cache paths".into());
+        }
+        let paths = paths.iter().map(|name| GiBake::asset_name(name)).collect::<Result<_, _>>()?;
+        Ok(Self(Arc::new(StreamPlan { root: root.to_owned(), paths, status: Default::default() })))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.0.root
+    }
+
+    pub fn paths(&self) -> &[String] {
+        &self.0.paths
+    }
+
+    pub fn statuses(&self) -> impl ExactSizeIterator<Item = &'static str> + '_ {
+        const LABEL: [&str; 8] = ["idle", "queued", "loading", "ready", "missing", "invalid", "stale", "unavailable"];
+        self.0.status[..self.0.paths.len()].iter().map(|s| LABEL[s.load(Ordering::Relaxed) as usize])
+    }
+
+    /// The labels carry no other data or synchronization responsibility.
+    #[doc(hidden)]
+    pub fn publish(&self, statuses: [GiStreamStatus; GiVolumes::MAX_VOLUMES]) {
+        for (slot, state) in self.0.status.iter().zip(statuses) {
+            slot.store(state as u8, Ordering::Relaxed);
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Region {

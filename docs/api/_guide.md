@@ -1176,6 +1176,12 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   not free: measured at 1280x720 (GTX 1660 SUPER) a shading-bound frame costs 3.62 ms of GPU time at 1.0 and 2.25 ms at
   0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
+- `graphics.meshlet_lod = true` (default false): on GPUs with indirect culling, the terrain color pass can mix
+  detail levels within one chunk. It culls 8×8-cell tiles, stitches coarse edges to finer neighbours and keeps
+  one draw per chunk. Partial grids, custom shaders, captures, shadows and devices without compute culling keep
+  the ordinary whole-chunk mesh. The extra index stream is capped at 32 MiB; excess chunks also use the ordinary
+  path. Compare `meshlet_lod` in `spark bench --json`: `gpu_coarse` is part of `gpu_visible`; the two and
+  `gpu_triangles` are asynchronous and can lag the CPU reference by a frame. Use a stationary view to compare.
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
   ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
@@ -1234,6 +1240,25 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   reload the game to read a changed file. This is a bounded warm start, not background disk streaming.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
+- `graphics.gi_stream` loads fixed rooms in the background on desktop. For example, with two boxes in
+  `graphics.gi_volumes`, run `spark bake-gi . --room 1 --out assets/hall.sparkgi` and
+  `spark bake-gi . --room 2 --out assets/study.sparkgi`. In `start()` set
+  `graphics.gi_stream = { "assets/hall.sparkgi", "assets/study.sparkgi" }`. Room numbers start at 1 in the
+  authored list, even for a muted box. A single fixed `gi_probes` grid is room 1. Existing multi-room v1
+  caches also work: specify their path in each applicable slot. A configured slot takes precedence over
+  `gi_bake`; other slots keep their usual behaviour. Use `nil` or `{}` to clear the list.
+  Up to four paths are accepted. Invalid names and holes raise an error without changing the old list.
+  The setter never opens a file. One reader per renderer checks the file and unpacks matching probes
+  while the regular live budget continues. Disabled or automatic grids do not request data. Removing
+  a box, replacing its grid or changing its local scene or sunlight prevents obsolete data from landing.
+  Changing a room does not continuously reread its file. After a bake or a failed read, reassign the
+  list (even the same paths) to retry.
+- `graphics.gi_stream_status` is a read-only snapshot in the same order, or `nil` if streaming is off.
+  `idle` means no active fixed grid has been rendered for that slot; `queued` waits for queue space,
+  `loading` awaits a result, and `ready` means the matching room has been applied. `missing`, `invalid`
+  (unreadable or damaged), `stale` (scene mismatch or later edit) and `unavailable` (no worker)
+  use live lighting. Reads return copies. Do not drive gameplay from these labels: file timing is
+  asynchronous and GPU-free commands such as `spark check` do not start a renderer.
 - `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.
   PBR surfaces trace the sun and up to two local lights per pixel. Diffuse surfaces trace up to two local lights. 1 is a full
   shadow where the ray hits, 0.5 a half-dark one. Most visible with a long `shadow_distance` or small objects; where the
@@ -2484,7 +2509,7 @@ What static checking does **not** cover:
 
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--types]
-spark bake-gi path/to/game --out assets/rooms.sparkgi [--frames N] [--json] # GPU-free; 0 frames means start() only
+spark bake-gi path/to/game --out assets/rooms.sparkgi [--room 1..4] [--frames N] [--json] # GPU-free; 0 frames means start() only
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every

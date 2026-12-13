@@ -228,6 +228,7 @@ const RENDER_KEYS: &[&str] = &[
     "render_scale",
     "upscale",
     "msaa",
+    "meshlet_lod",
     "shadows",
     "shadow_distance",
     "shadow_cascades",
@@ -240,6 +241,8 @@ const RENDER_KEYS: &[&str] = &[
     "gi_probes",
     "gi_volumes",
     "gi_bake",
+    "gi_stream",
+    "gi_stream_status",
     "contact_shadows",
     "contact_shadow_length",
     "fog_falloff",
@@ -277,6 +280,9 @@ impl UserData for LuaRender {
                 Value::String(s) => s.to_string_lossy(),
                 other => other.type_name().to_string(),
             };
+            if name == "gi_stream_status" {
+                return Err(rt("graphics.gi_stream_status is read-only"));
+            }
             Err(rt(format!("graphics: unknown field '{name}' (allowed: {})", RENDER_KEYS.join(", "))))
         });
     }
@@ -329,6 +335,13 @@ impl UserData for LuaRender {
             };
             with(lua, |w| {
                 w.render.msaa = n;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("meshlet_lod", |lua, _| with(lua, |w| Ok(w.render.meshlet_lod)));
+        f.add_field_method_set("meshlet_lod", |lua, _, value: bool| {
+            with(lua, |w| {
+                w.render.meshlet_lod = value;
                 Ok(())
             })
         });
@@ -445,6 +458,30 @@ impl UserData for LuaRender {
                 w.render.gi_bake = bake;
                 Ok(())
             })
+        });
+        f.add_field_method_get("gi_stream", |lua, _| {
+            with(lua, |w| {
+                w.render.gi_stream.as_ref().map(|plan| lua.create_sequence_from(plan.paths().iter().map(String::as_str))).transpose()
+            })
+        });
+        f.add_field_method_set("gi_stream", |lua, _, value: Value| {
+            let mut paths = Vec::new();
+            if let Some(list) = gi_list(value, "gi_stream", "paths")? {
+                for i in 1..=list.raw_len() {
+                    paths.push(to_str(&list.raw_get::<Value>(i)?, &format!("graphics.gi_stream[{i}]"))?);
+                }
+            }
+            with(lua, |w| {
+                w.render.gi_stream = if paths.is_empty() {
+                    None
+                } else {
+                    Some(spark_core::gi_bake::GiStream::new(&w.assets.root, &paths).map_err(|e| rt(format!("graphics.gi_stream: {e}")))?)
+                };
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_stream_status", |lua, _| {
+            with(lua, |w| w.render.gi_stream.as_ref().map(|plan| lua.create_sequence_from(plan.statuses())).transpose())
         });
         f.add_field_method_get("contact_shadows", |lua, _| with(lua, |w| Ok(w.render.contact_shadows)));
         f.add_field_method_set("contact_shadows", |lua, _, Num(v): Num| {
@@ -791,21 +828,27 @@ impl FxSettings for GiProbes {
 }
 
 /// A hole, nonnumeric key or oversized layout must not quietly discard later rooms.
-fn gi_volumes(value: Value) -> LuaResult<GiVolumes> {
+fn gi_list(value: Value, field: &str, kind: &str) -> LuaResult<Option<Table>> {
     let list = match value {
-        Value::Nil => return Ok(GiVolumes::default()),
+        Value::Nil => return Ok(None),
         Value::Table(t) => t,
-        _ => return Err(rt("graphics.gi_volumes: expected an array of volume tables or nil")),
+        _ => return Err(rt(format!("graphics.{field}: expected an array of {kind} or nil"))),
     };
     let len = list.raw_len();
     if len > GiVolumes::MAX_VOLUMES {
-        return Err(rt(format!("graphics.gi_volumes: expected at most {} volumes", GiVolumes::MAX_VOLUMES)));
+        return Err(rt(format!("graphics.{field}: expected at most {} {kind}", GiVolumes::MAX_VOLUMES)));
     }
     for pair in list.pairs::<Value, Value>() {
         if !matches!(pair?.0, Value::Integer(k) if k >= 1 && k as usize <= len) {
-            return Err(rt("graphics.gi_volumes: expected a dense array starting at 1"));
+            return Err(rt(format!("graphics.{field}: expected a dense array starting at 1")));
         }
     }
+    Ok(Some(list))
+}
+
+fn gi_volumes(value: Value) -> LuaResult<GiVolumes> {
+    let Some(list) = gi_list(value, "gi_volumes", "volume tables")? else { return Ok(GiVolumes::default()) };
+    let len = list.raw_len();
     let mut boxes = Vec::with_capacity(len);
     for i in 1..=len {
         let what = format!("graphics.gi_volumes[{i}]");
@@ -908,6 +951,23 @@ mod tests {
             graphics.gi_volumes = { room }
             graphics.gi_volumes = nil
             assert(graphics.gi_probes.auto and graphics.gi_probes.spacing == 3)
+            local path = "assets/left.sparkgi"
+            graphics.gi_stream = { path, "right.sparkgi" }
+            local paths, statuses = graphics.gi_stream, graphics.gi_stream_status
+            assert(statuses[1] == "idle" and statuses[2] == "idle")
+            paths[1], statuses[1] = "changed", "ready"
+            assert(graphics.gi_stream[1] == path and graphics.gi_stream_status[1] == "idle")
+            for _, bad in {path, { false }, { [2] = path }, {path, [3] = path}, { path, extra = path },
+                { path, path, path, path, path }, { path, "../other.sparkgi" }, { "game.luau" }} do
+                assert(not pcall(function() graphics.gi_stream = bad end))
+                assert(graphics.gi_stream[2] == "right.sparkgi")
+            end
+            assert(not pcall(function() graphics.gi_stream_status = {} end))
+            graphics.gi_stream = {}
+            assert(graphics.gi_stream == nil and graphics.gi_stream_status == nil)
+            graphics.gi_stream = { path }
+            graphics.gi_stream = nil
+            assert(graphics.gi_stream == nil and graphics.gi_stream_status == nil)
         "#,
         )
         .exec()

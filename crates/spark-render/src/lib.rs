@@ -45,6 +45,7 @@ mod ibl;
 mod init;
 mod lighting;
 mod limits;
+mod meshlet_lod;
 mod mips;
 mod motion;
 mod occlusion;
@@ -52,6 +53,7 @@ mod pass_graph;
 mod post;
 mod probes;
 mod renderer;
+mod residency;
 mod resources;
 mod scene;
 mod scene_target;
@@ -63,11 +65,11 @@ mod stats;
 mod transmission;
 mod uniforms;
 
-pub use gi_probes::bake_gi;
+pub use gi_probes::{bake_gi, bake_gi_room};
 pub use limits::GpuProfile;
 pub use pass_graph::{ViewGpuSample, ViewProfiler};
 pub use renderer::Renderer;
-pub use stats::{FrameStats, GpuInfo, ProbeRefresh};
+pub use stats::{FrameStats, GpuInfo, MeshletStats, ProbeRefresh, SceneResidency};
 pub use wgpu;
 
 #[cfg(test)]

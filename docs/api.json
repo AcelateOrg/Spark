@@ -8871,6 +8871,13 @@
         },
         {
           "Field": {
+            "name": "meshlet_lod",
+            "ty": "boolean",
+            "doc": "GPU culling and mixed detail within terrain chunks (default false; falls back to whole chunks)."
+          }
+        },
+        {
+          "Field": {
             "name": "shadows",
             "ty": "boolean",
             "doc": ""
@@ -8979,6 +8986,20 @@
             "name": "gi_bake",
             "ty": "string?",
             "doc": "Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing."
+          }
+        },
+        {
+          "Field": {
+            "name": "gi_stream",
+            "ty": "{ string }?",
+            "doc": "One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears."
+          }
+        },
+        {
+          "Field": {
+            "name": "gi_stream_status",
+            "ty": "{ string }?",
+            "doc": "Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable."
           }
         },
         {

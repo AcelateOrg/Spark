@@ -77,7 +77,7 @@ const USAGE: &str = "Usage:
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark new --list-templates              print the available names, one per line
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
-  spark bake-gi path/to/game --out assets/name.sparkgi [--frames N] [--json]
+  spark bake-gi path/to/game --out assets/name.sparkgi [--room 1..4] [--frames N] [--json]
                            trace fixed GI volumes on the CPU after start() (default 0 frames); output relative to the game
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]

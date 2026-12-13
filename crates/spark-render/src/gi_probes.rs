@@ -17,7 +17,9 @@
 //! share the same atlas and tracing budget; the shader blends them only where their bounds overlap.
 //! No GPU ray tracing or readback is involved.
 
-use spark_core::gi_bake::{Cell, GiBake, SceneKey};
+mod stream;
+
+use spark_core::gi_bake::{Cell, GiBake, GiStreamStatus, SceneKey};
 use spark_core::render::{GiVolumes, RenderSettings};
 use spark_core::{Mat4, Scene, Vec3, World, sha256::Sha256};
 
@@ -505,13 +507,14 @@ struct Resident {
     /// Consider a cache once on admission or replacement. Never hash an animated scene
     /// cryptographically on each frame: subsequent edits use the ordinary live refresh budget.
     checked_bake: Option<[u8; 32]>,
+    request: Option<stream::Request>,
 }
 
 impl Resident {
     fn new(grid: Grid, objects: &[VoxelObject], sunlight: (Vec3, [f32; 3])) -> Self {
         let volume = Volume::for_grid(grid, objects);
         let scene_key = objects_hash(objects, &volume.voxels);
-        Self { volume, next: 0, remaining: grid.total(), scene_key, sunlight, checked_bake: None }
+        Self { volume, next: 0, remaining: grid.total(), scene_key, sunlight, checked_bake: None, request: None }
     }
 
     fn seed(&mut self, bake: Option<&GiBake>, objects: &[VoxelObject]) -> bool {
@@ -539,6 +542,10 @@ impl Resident {
             self.volume.rebuild(objects);
         }
         if key != self.scene_key || self.sunlight != sunlight {
+            // Cancel before polling, even when the previous generation has already replied.
+            if let Some(request) = &mut self.request {
+                request.invalidate();
+            }
             // Keep the cursor moving, even when the sun moves every frame.
             self.remaining = self.volume.grid.total();
             self.scene_key = key;
@@ -563,6 +570,7 @@ pub(crate) struct GiProbes {
     boxes: wgpu::Buffer,
     bytes: Vec<u8>,
     residents: [Option<Resident>; BOXES],
+    stream: stream::Worker,
     records: [BoxRecord; BOXES],
     /// Zero for the legacy, unbounded grid as well as when off.
     pub(crate) box_count: u32,
@@ -600,6 +608,7 @@ impl GiProbes {
             boxes,
             bytes: vec![0; GiVolumes::CAPACITY * TEXELS_PER_PROBE * 8],
             residents: Default::default(),
+            stream: Default::default(),
             records: Default::default(),
             box_count: 0,
             cursor: 0,
@@ -630,6 +639,7 @@ impl GiProbes {
     }
 
     pub(crate) fn off(&mut self) {
+        self.stream.bind(None, &mut self.residents);
         if self.records[0].min_strength[3] == 0.0 {
             return;
         }
@@ -654,13 +664,16 @@ impl GiProbes {
     ) {
         let local = !settings.gi_volumes.as_slice().is_empty();
         let requested = if local { settings.gi_volumes.as_slice() } else { settings.gi_probes.as_slice() };
+        self.stream.bind(settings.gi_stream.as_ref(), &mut self.residents);
+        let mut statuses = [GiStreamStatus::Idle; BOXES];
+        let mut uploads: [Option<stream::Upload>; BOXES] = Default::default();
         let mut old = std::mem::take(&mut self.residents);
         let mut records = [BoxRecord::default(); BOXES];
         let mut total = 0;
         let mut count = 0;
         let mut repack = false;
         let sunlight = (sun_dir, sun_color);
-        for b in requested {
+        for (slot, b) in requested.iter().enumerate() {
             let strength = if b.strength.is_finite() { b.strength.clamp(0.0, 1.0) } else { 1.0 };
             if strength <= 0.0 {
                 continue;
@@ -695,7 +708,17 @@ impl GiProbes {
                 }
                 resident
             };
-            repack |= resident.seed(settings.gi_bake.as_ref().filter(|_| !b.auto), objects);
+            // Paths follow authored slots, including muted rooms. The packed atlas is dense, so
+            // its count cannot be used to select the file. Never stream a camera-following grid.
+            if !b.auto
+                && let Some((status, upload)) = self.stream.poll(slot, &mut resident, objects)
+            {
+                statuses[slot] = status;
+                uploads[count] = upload;
+            } else {
+                resident.request = None;
+                repack |= resident.seed(settings.gi_bake.as_ref().filter(|_| !b.auto), objects);
+            }
             self.residents[count] = Some(resident);
             records[count] = record;
             total += grid.total();
@@ -710,13 +733,20 @@ impl GiProbes {
         }
         self.records = records;
         self.box_count = if local { count as u32 } else { 0 };
-        if repack {
-            self.bytes[..page_bytes(total)].fill(0);
-            for (record, resident) in self.records.iter().zip(&self.residents) {
+        let changed = repack || uploads.iter().any(Option::is_some);
+        if changed {
+            if repack {
+                self.bytes[..page_bytes(total)].fill(0);
+            }
+            for ((record, resident), upload) in self.records.iter().zip(&self.residents).zip(uploads) {
                 let Some(resident) = resident else { break };
                 let offset = record.max_offset[3] as usize;
-                for (i, probe) in resident.volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
-                    write_probe(&mut self.bytes, offset + i, probe);
+                if let Some(upload) = upload {
+                    upload.apply(&mut self.bytes, offset);
+                } else if repack {
+                    for (i, probe) in resident.volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
+                        write_probe(&mut self.bytes, offset + i, probe);
+                    }
                 }
             }
         }
@@ -735,8 +765,11 @@ impl GiProbes {
         if traced > 0 {
             self.last_frame = Some(frame);
         }
-        if repack || traced > 0 {
+        if changed || traced > 0 {
             write_texture(queue, &self.texture, &self.bytes[..page_bytes(total)]);
+        }
+        if let Some(plan) = &settings.gi_stream {
+            plan.publish(statuses);
         }
     }
 }
@@ -793,6 +826,16 @@ fn bake_key(volume: &Volume, objects: &[VoxelObject], (direction, color): (Vec3,
 /// Trace the authored fixed volumes completely on the CPU. Ignores any previously loaded cache.
 /// An automatic camera-following grid has no stable position to export.
 pub fn bake_gi(world: &World, name: &str) -> Result<GiBake, String> {
+    bake_rooms(world, name, None)
+}
+
+/// Trace just the one-based authored slot, irrespective of its current blend strength.
+/// The result is a normal v1 cache usable by both the streaming and synchronous paths.
+pub fn bake_gi_room(world: &World, name: &str, room: usize) -> Result<GiBake, String> {
+    bake_rooms(world, name, Some(room))
+}
+
+fn bake_rooms(world: &World, name: &str, room: Option<usize>) -> Result<GiBake, String> {
     let settings = &world.render;
     let boxes = if settings.gi_volumes.as_slice().is_empty() { settings.gi_probes.as_slice() } else { settings.gi_volumes.as_slice() };
     if boxes.is_empty() || boxes.iter().any(|b| b.auto) {
@@ -800,6 +843,14 @@ pub fn bake_gi(world: &World, name: &str) -> Result<GiBake, String> {
     }
     // Validate Rust-authored legacy bounds as strictly as new multi-box layouts.
     GiVolumes::new(boxes.to_vec())?;
+    let boxes = if let Some(room) = room {
+        if !(1..=boxes.len()).contains(&room) {
+            return Err(format!("GI room {room} is out of range; the scene has {} fixed volumes", boxes.len()));
+        }
+        &boxes[room - 1..room]
+    } else {
+        boxes
+    };
     let mut mats = Vec::new();
     let mut vis = Vec::new();
     world.scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
@@ -880,12 +931,16 @@ fn unpack_probe(cell: &Cell) -> Probe {
     }
 }
 
-fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) {
+fn texel_offset(index: usize, plane: usize) -> usize {
     let page = index / PAGE_CELLS;
     let xy = index % PAGE_CELLS;
+    ((page * TEXELS_PER_PROBE + plane) * PAGE_CELLS + xy) * 8
+}
+
+fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) {
     let cell = pack_probe(probe);
     for (k, texel) in cell.as_chunks::<8>().0.iter().enumerate() {
-        let at = ((page * TEXELS_PER_PROBE + k) * PAGE_CELLS + xy) * 8;
+        let at = texel_offset(index, k);
         bytes[at..at + 8].copy_from_slice(texel);
     }
 }
@@ -1077,6 +1132,60 @@ mod tests {
         world.time.frame += 1;
         assert_eq!(renderer.screenshot(&world).unwrap().pixels, lit.pixels);
         assert_eq!(renderer.gi_probes.last_frame, None);
+        let remaining =
+            |renderer: &crate::Renderer| std::array::from_fn::<_, 2, _>(|i| renderer.gi_probes.residents[i].as_ref().unwrap().remaining);
+
+        // The streamed rooms must be able to finish the same frame the live path could only
+        // half complete. Wait on a test-only FIFO fence, never on disk speed or a frame delay.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use spark_core::gi_bake::GiStream;
+            use std::{
+                fs,
+                time::{SystemTime, UNIX_EPOCH},
+            };
+            let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let root = std::env::temp_dir().join(format!("spark-gi-{}-{id}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let paths = ["left.sparkgi".to_string(), "right.sparkgi".to_string()];
+            for (slot, path) in paths.iter().enumerate() {
+                let bake = bake_gi_room(&world, path, slot + 1).unwrap();
+                fs::write(root.join(path), bake.bytes()).unwrap();
+            }
+            let statuses = |plan: &GiStream| plan.statuses().collect::<Vec<_>>();
+            let plan = GiStream::new(&root, &paths).unwrap();
+            world.render.gi_stream = Some(plan.clone());
+            renderer.gi_probes.level_changed();
+            world.time.frame += 1;
+            renderer.draw_timed(&world).unwrap();
+            assert_eq!(statuses(&plan), ["loading", "loading"]);
+            assert_eq!(remaining(&renderer), [32, 32], "pending rooms still share exactly one live budget");
+            renderer.gi_probes.stream.drain_for_test();
+            assert_eq!(renderer.screenshot(&world).unwrap().pixels, lit.pixels);
+            assert_eq!(statuses(&plan), ["ready", "ready"]);
+            assert_eq!(remaining(&renderer), [0, 0]);
+
+            // Same-path explicit reload with one missing file and one broken file: no panic,
+            // no tight retry loop, and no secret fallback to the still-configured gi_bake.
+            fs::remove_file(root.join(&paths[0])).unwrap();
+            fs::write(root.join(&paths[1]), b"broken").unwrap();
+            let retry = GiStream::new(&root, &paths).unwrap();
+            world.render.gi_stream = Some(retry.clone());
+            renderer.gi_probes.level_changed();
+            world.time.frame += 1;
+            renderer.draw_timed(&world).unwrap();
+            assert_eq!(statuses(&plan), ["idle", "idle"]);
+            renderer.gi_probes.stream.drain_for_test();
+            renderer.draw_timed(&world).unwrap();
+            assert_eq!(statuses(&retry), ["missing", "invalid"]);
+            assert_eq!(remaining(&renderer), [32, 32]);
+            world.time.frame += 1;
+            assert_eq!(renderer.screenshot(&world).unwrap().pixels, lit.pixels);
+            assert_eq!(statuses(&retry), ["missing", "invalid"]);
+            world.render.gi_stream = None;
+            fs::remove_file(root.join(&paths[1])).unwrap();
+            fs::remove_dir(root).unwrap();
+        }
 
         // Changing one emitter before loading must not display its stale red light, or
         // invalidate the blue room: all 64 live traces go to the changed room.
@@ -1087,8 +1196,6 @@ mod tests {
         let green = mixed.pixel(16, 32);
         assert!(green[1] > green[0] && green[1] > green[2], "stale red room: {green:?}");
         assert_eq!(mixed.pixel(48, 32), blue);
-        let remaining =
-            |renderer: &crate::Renderer| std::array::from_fn::<_, 2, _>(|i| renderer.gi_probes.residents[i].as_ref().unwrap().remaining);
         assert_eq!(remaining(&renderer), [0, 0]);
         assert_eq!(renderer.gi_probes.last_frame, Some(world.time.frame));
 

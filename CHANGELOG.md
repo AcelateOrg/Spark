@@ -16,6 +16,8 @@ before raising `spark = "..."` in `game.toml`.
 - `spark bake-gi . --out assets/rooms.sparkgi` precomputes fixed diffuse probe grids on the CPU.
   Point `graphics.gi_bake` at the cache to start matching rooms at full coverage. Missing or changed
   rooms trace live; corrupt caches are reported instead of silently loaded.
+- Stream individual fixed rooms in the background with `spark bake-gi . --room N` and
+  `graphics.gi_stream`. Use `graphics.gi_stream_status` to see which rooms are ready or still tracing.
 - `Particles:burst_gpu(n)` moves a single additive, equal-lifetime shower to the vertex shader.
   The same call falls back to the CPU for unsupported or overlapping bursts. Try Space in
   `examples/showcase/particle-bursts` to compare two seeded fountains.
@@ -42,8 +44,10 @@ before raising `spark = "..."` in `game.toml`.
 - `graphics.debug_view` and `spark screenshot --debug-view` accept `wireframe` for triangle edges and
   `overdraw` for mesh coverage before depth rejection. Coverage is not a GPU time measurement.
   The optional moon now illuminates silhouettes after sunset. Try N in `examples/showcase/day-cycle`.
-- Unchanged 3D instance records stay in the GPU buffer. Material, pose and ordering edits update the
-  affected span; a replacement buffer still receives every visible record.
+- Opt in to GPU culling and level selection on supported terrain with `graphics.meshlet_lod = true`.
+  The default terrain renderer is unchanged. Check `bench.meshlet_lod` for fallback and triangle counts.
+- A resident 3D record can now serve several passes, including shadows. Reordering draws can change
+  their index list without re-uploading object uniforms.
 - Wheels and aerodynamic loads use the chassis's physical centre of mass. Detached cloth retains
   its final pose, and the engine reuses retired mesh slots only after the last reference is gone.
 - Physics tracks occupied body slots in order. Removing a subtree compacts prefab membership in

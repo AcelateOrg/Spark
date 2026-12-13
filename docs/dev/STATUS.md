@@ -112,12 +112,16 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   component replacement or a world restore. Authored probes follow
   their scene nodes. Each capture uses a separate list of up to 16 local lights, including off-camera point and
   spot lights. The capture has no shadows; the main view keeps its own clusters and shadow budget.
+  Multiple passes share resident object records; `scene_residency` reports final-frame CPU uploads separately
+  from buffer capacities. Terrain meshlets are opt-in (`graphics.meshlet_lod`); the default path and imported
+  meshes do not use them.
   The CLI reports refresh latency separately from the frame budget; the editor Profiler shows a
   bounded live sample, not the result of a release benchmark. Its optional GPU timer records completed
   render-graph timestamp pairs without a wait, including a separate TAA velocity series. The GPU sum
   excludes the editor UI and probe captures. Cascaded sun shadows,
   PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
-  previous frame (`graphics.ssr`, `graphics.ssgi`), moving diffuse probe grids, contact shadows, height fog, a sky that
+  previous frame (`graphics.ssr`, `graphics.ssgi`), moving diffuse probe grids, asynchronous fixed-room
+  streaming with live fallback (`graphics.gi_stream`), contact shadows, height fog, a sky that
   follows the sun with optional clouds, stars and moon, shadowed sun and local light shafts, PCSS soft shadows,
   `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits, local light complexity,
   indexed wireframe and mesh overdraw before depth rejection)

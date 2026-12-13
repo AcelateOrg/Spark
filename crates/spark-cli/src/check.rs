@@ -989,6 +989,25 @@ mod tests {
         assert_eq!(loaded.bytes(), bytes);
         assert_eq!(export(), 0);
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "a repeat bake must be deterministic");
+        let single = |room: &str| {
+            crate::bake_gi::run(vec![
+                dir.display().to_string(),
+                "--out".into(),
+                "assets/right.sparkgi".into(),
+                "--room".into(),
+                room.into(),
+                "--json".into(),
+            ])
+        };
+        assert_eq!(single("2"), 0);
+        let right = engine::gi_bake::GiBake::load(&dir, "assets/right.sparkgi").unwrap().unwrap();
+        assert_eq!((right.volume_count(), right.probe_count()), (1, 125));
+        // A selected room is the identical v1 record, not another cache format.
+        assert_eq!(&right.bytes()[12..right.bytes().len() - 32], &bytes[12 + 36 + 125 * 40..bytes.len() - 32]);
+        for room in ["0", "3", "5", "-1", "1.5"] {
+            assert_ne!(single(room), 0);
+            assert_eq!(std::fs::read(dir.join("assets/right.sparkgi")).unwrap(), right.bytes());
+        }
         std::fs::write(dir.join("main.luau"), "function start() graphics.gi_probes = {auto=true} end").unwrap();
         assert_ne!(export(), 0);
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "do not replace a cache when the scene cannot be baked");

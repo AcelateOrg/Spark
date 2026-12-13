@@ -50,11 +50,47 @@ pub struct ProbeRefresh {
     pub async_frames: u64,
 }
 
+/// Object storage and address lists in one frame. These are buffer capacities and actual queue
+/// host writes, not GPU heap measurements. They exclude geometry, depth, camera data and lighting.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SceneResidency {
+    /// Drawable objects, each with a single slot shared across color, probe and shadow passes.
+    pub objects: u32,
+    /// References to those slots (before GPU visibility compaction), including shadows.
+    pub draw_indices: u32,
+    pub object_buffer_bytes: u64,
+    pub index_buffer_bytes: u64,
+    pub cull_buffer_bytes: u64,
+    /// Both the persistent draw template and the GPU's writable copy.
+    pub indirect_buffer_bytes: u64,
+    pub object_upload_bytes: u64,
+    pub index_upload_bytes: u64,
+    pub cull_upload_bytes: u64,
+    pub indirect_upload_bytes: u64,
+}
+
+/// Compute-selected terrain tiles. The gpu_* counters share the asynchronous visibility readback
+/// (typically one frame old); reference_triangles is the ordinary current whole-chunk selection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshletStats {
+    pub chunks: u32,
+    pub candidates: u32,
+    pub budget_fallbacks: u32,
+    pub reference_triangles: u64,
+    pub gpu_visible: u32,
+    pub gpu_coarse: u32,
+    pub gpu_triangles: u32,
+    pub buffer_bytes: u64,
+    pub tile_upload_bytes: u64,
+}
+
 /// Numbers about the last rendered frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
     pub draw_calls: u32,
     pub probe_refresh: ProbeRefresh,
+    pub residency: SceneResidency,
+    pub meshlets: MeshletStats,
     /// Objects skipped because they were outside the camera view (culling phase 1). Objects the previous frame's
     /// depth proved hidden are counted in `occluded` instead, never here.
     pub culled: u32,
@@ -89,7 +125,8 @@ pub struct FrameStats {
     /// Largest number of lights one cluster listed: the per-fragment upper bound the color pass can walk. It never
     /// exceeds `MAX_CLUSTER_LIGHTS`.
     pub cluster_max: u32,
-    /// Triangles the 3D color pass submitted. The 2D canvas is not part of this count: see `canvas_quads`.
+    /// CPU reference triangle count, before GPU meshlet selection. See `meshlets` for actual
+    /// compute-selected terrain counts. The 2D canvas is separate (`canvas_quads`).
     pub triangles: u64,
     /// 2D canvas batches drawn this frame, both the "scene" and "ui" layers: one draw per run of vertices that share a
     /// texture and filter. `draw_calls`, `instances` and `triangles` describe the 3D pass only, so a game that draws

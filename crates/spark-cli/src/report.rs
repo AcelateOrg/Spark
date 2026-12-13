@@ -395,6 +395,8 @@ fn render_value(stats: FrameStats) -> Value {
         "cluster_lights": stats.cluster_lights,
         "cluster_max": stats.cluster_max,
         "triangles": stats.triangles,
+        "scene_residency": engine::bench::residency_json(stats.residency),
+        "meshlet_lod": engine::bench::meshlet_json(stats.meshlets),
         "canvas_draw_calls": stats.canvas_draw_calls,
         "canvas_quads": stats.canvas_quads,
         "post_passes": stats.post_passes,

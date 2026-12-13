@@ -130,7 +130,7 @@ What static checking does **not** cover:
 
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--types]
-spark bake-gi path/to/game --out assets/rooms.sparkgi [--frames N] [--json] # GPU-free; 0 frames means start() only
+spark bake-gi path/to/game --out assets/rooms.sparkgi [--room 1..4] [--frames N] [--json] # GPU-free; 0 frames means start() only
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every

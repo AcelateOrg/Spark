@@ -13,6 +13,7 @@ use crate::gpu_util::*;
 use crate::lighting::*;
 use crate::pass_graph::{FrameGraph, ScenePassKind, ScenePasses};
 use crate::renderer::*;
+use crate::residency::InstanceWrites;
 use crate::resources::*;
 use crate::stats::*;
 use crate::uniforms::*;
@@ -129,6 +130,8 @@ impl Renderer {
         let cut = self.last_camera.is_some_and(|(p, f)| p.distance(cam.position) > CAMERA_CUT_DISTANCE || f.dot(forward) < CAMERA_CUT_COS);
         if level != self.seen_level {
             self.seen_level = level;
+            self.object_slots = Default::default();
+            self.object_mirror.clear();
             self.light_slots = [None; MAX_SHADOWED];
             self.forget_history();
             // The depth in hand was rendered for another level's camera: nothing is culled until one is recorded.
@@ -434,7 +437,7 @@ impl Renderer {
         };
         // GPU culling keeps every drawable object in the color order and lets the compute pass reject it, so the
         // stats above stay the CPU's decision while `gpu_*` report what the GPU actually did.
-        let gpu = self.gpu_cull.is_effective() && !geometry;
+        let gpu = self.gpu_cull.is_effective() && !geometry && self.gpu_cull.dispatchable(scene.len());
         let fallback = self.asset_shader(rs.shader, ShaderKind::Surface).unwrap_or(ShaderRef::Default);
         for (id, obj) in scene.iter() {
             if obj.mesh.is_none() {
@@ -603,7 +606,7 @@ impl Renderer {
                 (ta, tb) => ta.cmp(&tb),
             }
         });
-        // A probe sees all six directions. The GPU path already has every object in the identity list before the
+        // A probe sees all six directions. The GPU path already has every object in its draw list before the
         // cull dispatch. On the CPU path append only the missing opaque records, kept out of the main camera draws.
         let color_count = order.len();
         if capturing && !gpu {
@@ -640,13 +643,11 @@ impl Renderer {
             light_ends.push(order.len());
         }
 
-        // Every record of the frame (color, sun cascades and light cubes) goes into one storage buffer bound as one
-        // binding, so the whole frame must fit that binding: refuse it here, before any record is written, instead of
-        // binding more bytes than the device allows and drawing nothing reliable.
+        // A drawable has a single resident record. Each pass addressing it needs just one u32, not
+        // another copy of the object. Reject an oversized frame before changing either GPU buffer.
         let frame_records = order.len();
         let binding = self.instance_binding_limit;
-        let instance_limit = instance_buffer_limit(binding);
-        if let Err(err) = check_instance_budget(frame_records as u32, binding) {
+        if let Err(err) = check_scene_budget(cands.len(), frame_records, binding, gpu) {
             // The caller discards the encoder, including any skinning writes. Never reuse an unsubmitted
             // pose or the rejected frame's camera and motion buffers on a retry.
             self.skinning = None;
@@ -656,10 +657,32 @@ impl Renderer {
             return Err(err);
         }
 
-        // The GPU only reads object records. Keep their previous bytes in scratch across frames;
-        // culling compacts the separate visible-index list, which still needs its identity seed.
-        let needed = frame_records * size_of::<ObjectUniform>();
-        let mut writes = InstanceWrites::new(&mut self.scratch, needed);
+        self.object_slots.sync(cands.iter().map(|c| c.id));
+        let needed = self.object_slots.high_water() * size_of::<ObjectUniform>();
+        let index_bytes = frame_records * size_of::<u32>();
+        let objects = grown_capacity(self.object_buffer.size() as usize, needed, instance_buffer_limit(binding));
+        let indices = grown_capacity(self.object_visible_buffer.size() as usize, index_bytes, binding as usize);
+        if let Some(bytes) = objects {
+            self.object_buffer = object_storage(&self.device, "spark objects", bytes);
+            self.object_mirror.clear();
+        }
+        if let Some(bytes) = indices {
+            self.object_visible_buffer = object_storage(&self.device, "spark visible instances", bytes);
+            self.index_mirror.clear();
+        }
+        if objects.is_some() || indices.is_some() {
+            self.object_bind_group = object_bind_group(&self.device, &self.object_layout, &self.object_buffer, &self.object_visible_buffer);
+        }
+        let mut writes = InstanceWrites::new(&mut self.object_mirror, needed);
+        for (i, c) in cands.iter().enumerate() {
+            writes.stage(self.object_slots.slot(i as u32) as usize, bytemuck::bytes_of(&c.uniform));
+        }
+        stats.residency.objects = cands.len() as u32;
+        stats.residency.draw_indices = frame_records as u32;
+        stats.residency.object_buffer_bytes = self.object_buffer.size();
+        stats.residency.index_buffer_bytes = self.object_visible_buffer.size();
+        stats.residency.object_upload_bytes = writes.upload(|at, bytes| self.queue.write_buffer(&self.object_buffer, at as u64, bytes));
+
         let mut batches = std::mem::take(&mut self.batches);
         let mut shadow_batches = std::mem::take(&mut self.shadow_batches);
         let mut light_batches = std::mem::take(&mut self.light_batches);
@@ -676,8 +699,7 @@ impl Renderer {
         cascade_batches.clear();
         cascade_batches.resize(cascades.len(), (0, 0));
         let mut sun_owner = 0;
-        // Every slot writes exactly one instance record, so the record index (`first_instance`) of the
-        // next batch is the slot number itself.
+        // first_instance addresses the draw list. A slot in that list is not an object address.
         for (slot, &ci) in order.iter().enumerate() {
             let c = &cands[ci as usize];
             let shadow_part = slot >= scene_count;
@@ -718,27 +740,12 @@ impl Renderer {
             } else if light_part && let Some(last) = light_faces.last_mut() {
                 *last |= faces;
             }
-            writes.stage(slot, bytemuck::bytes_of(&c.uniform));
         }
         let color_batches =
             if color_count == scene_count { batches.len() } else { batches.partition_point(|b| (b.first as usize) < color_count) };
         stats.draw_calls = color_batches as u32;
         self.candidates = cands;
         self.order = order;
-
-        // The instance buffer holds exactly this frame's records: the whole buffer is bound, no window behind it.
-        let growth = grown_capacity(self.object_capacity, needed, instance_limit);
-        let dirty = writes.finish(growth.is_some());
-        if let Some(bytes) = growth {
-            self.object_capacity = bytes;
-            let (buffer, visible, bind_group) = object_buffer(&self.device, &self.object_layout, self.object_capacity);
-            self.object_buffer = buffer;
-            self.object_visible_buffer = visible;
-            self.object_bind_group = bind_group;
-        }
-        if !dirty.is_empty() {
-            self.queue.write_buffer(&self.object_buffer, dirty.start as u64, &self.scratch[dirty]);
-        }
 
         // The batches the pass executors read: they live in `self` (the color pass takes its own back out, see
         // `encode_scene_color`).
@@ -749,70 +756,68 @@ impl Renderer {
         self.light_batch_owner = light_owner;
         self.light_batch_faces = light_faces;
 
-        // GPU culling: one record per color-pass slot, one indirect arg block per batch, and the identity visible list
-        // the pass compacts. It is encoded here, before the probe captures and the declared passes run, so every pass
-        // that reads the list or the arguments sees this frame's decision: a capture draws with direct draws but its
-        // shaders still map `instance_index` through the identity list written below.
-        self.visible_scratch.clear();
-        self.visible_scratch.extend(0..frame_records as u32);
-        if !self.visible_scratch.is_empty() {
-            self.queue.write_buffer(&self.object_visible_buffer, 0, bytemuck::cast_slice(&self.visible_scratch));
-        }
-
-        let mut batch_count = 0u32;
-        for b in self.batches.iter_mut() {
-            b.arg = batch_count;
-            batch_count += 1;
-        }
-        for b in self.shadow_batches.iter_mut() {
-            b.arg = batch_count;
-            batch_count += 1;
-        }
-        for b in self.light_batches.iter_mut() {
-            b.arg = batch_count;
-            batch_count += 1;
-        }
-        // Color batches start at 0 instances (the cull pass fills the count); the shadow and light batches are already
-        // culled by the CPU, so their count is final and they only need the visible-list indirection.
-        let mut args = Vec::with_capacity(batch_count as usize * INDIRECT_ARGS_WORDS);
-        for b in self.batches.iter() {
-            let index_count = self.meshes[b.mesh].as_ref().map_or(0, |m| m.index_count);
-            args.extend_from_slice(&indirect_args(index_count, 0, b.first));
-        }
-        for b in self.shadow_batches.iter().chain(self.light_batches.iter()) {
-            let index_count = self.meshes[b.mesh].as_ref().map_or(0, |m| m.index_count);
-            args.extend_from_slice(&indirect_args(index_count, b.count, b.first));
-        }
-        if gpu {
-            let mut records = Vec::with_capacity(scene_count);
-            for (batch, b) in self.batches.iter().enumerate() {
-                for slot in b.first..b.first + b.count {
-                    let c = &self.candidates[self.order[slot as usize] as usize];
+        self.plan_meshlets(world, gpu && scene_count != 0, &mut stats.meshlets);
+        if gpu && scene_count != 0 {
+            let color_len = self.batches.len();
+            let batch_count = color_len + self.shadow_batches.len() + self.light_batches.len();
+            let mut args = Vec::with_capacity(batch_count * INDIRECT_ARGS_WORDS);
+            // The compute pass fills the color counts. Shadow and light batches are already culled.
+            for (arg, b) in self.batches.iter_mut().chain(&mut self.shadow_batches).chain(&mut self.light_batches).enumerate() {
+                b.arg = arg as u32;
+                let index_count = self.meshes[b.mesh].as_ref().map_or(0, |m| m.index_count);
+                let count = if arg < color_len { 0 } else { b.count };
+                let mut draw = indirect_args(index_count, count, b.first);
+                if let Some(tile) = b.meshlet {
+                    draw[0] = 0; // the tile pass appends its visible indices after object culling
+                    draw[2] = tile.first_index;
+                }
+                args.extend_from_slice(&draw);
+            }
+            let (order, candidates, slots) = (&self.order, &self.candidates, &self.object_slots);
+            let records = self.batches.iter().enumerate().flat_map(|(batch, b)| {
+                (b.first..b.first + b.count).map(move |index| {
+                    let ci = order[index as usize];
+                    let c = &candidates[ci as usize];
                     let opaque = c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0;
-                    records.push(GpuCullRecord {
+                    GpuCullRecord {
                         min: c.bounds.min.extend(0.0).to_array(),
                         max: c.bounds.max.extend(0.0).to_array(),
-                        info: [batch as u32, u32::from(opaque), slot, b.first],
-                    });
-                }
-            }
-            if records.is_empty() {
-                self.gpu_cull.clear_frame();
-            } else {
-                self.gpu_cull.prepare(
-                    &self.device,
-                    &self.queue,
-                    encoder,
-                    &self.object_buffer,
-                    &self.object_visible_buffer,
-                    view_proj,
-                    self.occlusion.pyramid(),
-                    &records,
-                    &args,
-                    batch_count,
-                );
-            }
+                        info: [batch as u32, u32::from(opaque), slots.slot(ci), b.first],
+                    }
+                })
+            });
+            (stats.residency.cull_upload_bytes, stats.residency.indirect_upload_bytes) = self.gpu_cull.prepare(
+                &self.device,
+                &self.queue,
+                encoder,
+                &self.object_buffer,
+                &self.object_visible_buffer,
+                view_proj,
+                self.occlusion.pyramid(),
+                scene_count,
+                records,
+                &args,
+            );
+            self.dispatch_meshlets(encoder, view_proj, cam.position, batch_count as u32, &mut stats.meshlets);
+            self.gpu_cull.finish(encoder, batch_count as u32);
+        } else {
+            self.gpu_cull.clear_frame();
         }
+        (stats.residency.cull_buffer_bytes, stats.residency.indirect_buffer_bytes) = self.gpu_cull.capacities();
+
+        // Each indirect draw reads exactly the prefix written by the compute pass, so a normal GPU
+        // frame need not seed it. Probe captures submit direct draws *before* that dispatch and need
+        // every original address. The previous dispatch may also have overwritten today's shadow tail.
+        let compact = self.gpu_cull.active();
+        let skip = if compact && !capturing { scene_count } else { 0 };
+        let mut indices = InstanceWrites::new(&mut self.index_mirror, index_bytes);
+        indices.invalidate_prefix(self.compacted_bytes);
+        for (i, &ci) in self.order.iter().enumerate().skip(skip) {
+            indices.stage(i, bytemuck::bytes_of(&self.object_slots.slot(ci)));
+        }
+        stats.residency.index_upload_bytes =
+            indices.upload(|at, bytes| self.queue.write_buffer(&self.object_visible_buffer, at as u64, bytes));
+        self.compacted_bytes = if compact { scene_count * size_of::<u32>() } else { 0 };
 
         // The frame's material bind groups and its probe captures are part of preparing the frame, not of drawing it:
         // both read the batches above, and the capture passes need the same bind groups the color pass will bind.
@@ -1006,6 +1011,16 @@ impl Renderer {
                     };
                     pass.set_bind_group(2, group, &[]);
                     last_texture = Some(textures);
+                }
+                if self.gpu_cull.active()
+                    && let Some(tile) = b.meshlet
+                {
+                    let Some((vertices, indices)) = self.meshlet_buffers(tile) else { continue };
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
+                    last_mesh = usize::MAX;
+                    continue;
                 }
                 let (indices, count) = if diagnostic == VARIANT_WIREFRAME {
                     let Some(edges) = self.wire_edges.get(&b.mesh) else { continue };

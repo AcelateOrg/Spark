@@ -83,35 +83,29 @@ pub(crate) fn uniform_buffer(device: &wgpu::Device, label: &str, size: u64) -> w
     })
 }
 
-pub(crate) fn object_buffer(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    capacity: usize,
-) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
-    // Storage records picked by `first_instance`; the whole buffer is one binding (no dynamic uniform window).
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("spark objects"),
+pub(crate) fn object_storage(device: &wgpu::Device, label: &'static str, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
         size: capacity as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    // The visible list is one u32 per record: identity on the CPU path, a compacted list after GPU culling. It is
-    // bound next to the records so the vertex and shadow shaders can map `instance_index` to an object.
-    let visible = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("spark visible instances"),
-        size: crate::resources::visible_list_bytes(capacity) as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    })
+}
+
+pub(crate) fn object_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    objects: &wgpu::Buffer,
+    visible: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark objects"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 0, resource: objects.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: visible.as_entire_binding() },
         ],
-    });
-    (buffer, visible, bind_group)
+    })
 }
 
 #[allow(clippy::too_many_arguments)] // too many arguments mirror the GPU API: each is a distinct wgpu resource; bundling them into a one-use struct would only move the list

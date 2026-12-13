@@ -105,6 +105,7 @@ impl Renderer {
                             h.motion.before_write(&self.device, key, &mut gpu.vertices, frame);
                         }
                         gpu.version = version;
+                        gpu.grid = None;
                         gpu.has_alpha = data.vertices.iter().any(|v| v.color[3] < 1.0);
                         self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
                         self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));
@@ -660,6 +661,7 @@ fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         }),
         index_count: data.indices.len() as u32,
+        grid: None,
         vertex_count: data.vertices.len(),
         has_alpha: data.vertices.iter().any(|v| v.color[3] < 1.0),
         version,
