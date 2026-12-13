@@ -955,7 +955,7 @@ impl Game for ScriptGame {
             if objects {
                 object_scripts::sync(lua)?;
             }
-            let events = convert::with(lua, |w| Ok(w.animator.take_events()))?;
+            let events = convert::with(lua, |w| Ok(w.animator_mut().take_events()))?;
             for event in events {
                 if !convert::with(lua, |w| Ok(w.scene.contains(event.object)))? {
                     continue;

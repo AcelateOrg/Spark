@@ -1226,9 +1226,7 @@ pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
     if replaced.is_empty() {
         return;
     }
-    for oid in replaced {
-        world.destroy_object(oid);
-    }
+    world.destroy_objects(&replaced);
     world.scene.sync_camera_from_node();
     if let Some(old) = retiring {
         unload_old_level(world, old);
@@ -1242,6 +1240,7 @@ fn release_node_ids(world: &mut World, roots: &[ObjectId]) -> Vec<(ObjectId, Nod
     while let Some(oid) = stack.pop() {
         let Some(o) = world.scene.get_mut(oid) else { continue };
         if let Some(id) = o.node_id.take() {
+            world.nodes.unbind(oid, Some(&id));
             released.push((oid, id));
         }
         stack.extend(o.children.iter().copied());

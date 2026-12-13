@@ -197,7 +197,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     if opts.audio
         && let Some(backend) = engine::audio::KiraBackend::new()
     {
-        world.audio.set_backend(Box::new(backend));
+        world.audio_mut().set_backend(Box::new(backend));
     }
     renderer.configure_skinning(&mut world);
     world.canvas.set_output_size(w, h);
@@ -244,7 +244,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     let profile = world.profile.report();
     // The mixer as the game left it. Read here, with the profile and the render counters, because the world (and the
     // audio backend that owns the output device) is dropped when this function returns.
-    let audio = audio_value(&world.audio, opts.audio);
+    let audio = audio_value(world.audio(), opts.audio);
     let mut bench_json = bench.json(&gpu, stats, (w, h), objects);
     if let Value::Object(members) = &mut bench_json {
         members.insert("resources".into(), resources(&world, gpu_bytes));

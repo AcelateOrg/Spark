@@ -878,7 +878,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
     let (spatial, planar) = with(lua, |w| {
         let a = if w.physics().has_backend() { w.physics_mut().take_events() } else { Vec::new() };
-        let b = if w.physics2d.has_backend() { std::mem::take(&mut w.physics2d.events) } else { Vec::new() };
+        let b = if w.physics2d().has_backend() { w.physics2d_mut().take_events() } else { Vec::new() };
         Ok((a, b))
     })?;
     if spatial.is_empty() && planar.is_empty() {

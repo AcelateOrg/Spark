@@ -98,12 +98,12 @@ fn bake_surface(lua: &Lua, opts: Table, mesh: bool) -> LuaResult<usize> {
         if mesh {
             let mesh = crate::untimed(|| nav::bake_mesh(w, &s, &areas, &links)).map_err(rt)?;
             let n = mesh.polygons().len();
-            w.nav.set_mesh(mesh);
+            w.nav_mut().set_mesh(mesh);
             Ok(n)
         } else {
             let grid = crate::untimed(|| nav::bake(w, &s)).map_err(rt)?;
             let n = grid.len();
-            w.nav.set_grid(grid);
+            w.nav_mut().set_grid(grid);
             Ok(n)
         }
     })
@@ -132,7 +132,7 @@ fn obstacle(lua: &Lua, obj: Value, opts: Option<Table>) -> LuaResult<bool> {
             carve: carve.unwrap_or(authored.is_some_and(|o| o.carve)),
             radius: radius.unwrap_or(authored.map_or(0.0, |o| o.radius)),
         };
-        w.nav.obstacle(id, spec);
+        w.nav_mut().obstacle(id, spec);
         Ok(true)
     })
 }
@@ -158,7 +158,7 @@ fn runtime_link(lua: &Lua, from: Value, to: Value, opts: Option<Table>) -> LuaRe
     }
     let (id, callback) = with(lua, |w| {
         let link = NavLink { from: to_point(w, &from, "nav.link: from")?, to: to_point(w, &to, "nav.link: to")?, bidirectional, cost };
-        let id = w.nav.add_link(link).map_err(rt)?;
+        let id = w.nav_mut().add_link(link).map_err(rt)?;
         Ok((id, callback))
     })?;
     if let Some(f) = callback {
@@ -170,7 +170,7 @@ fn runtime_link(lua: &Lua, from: Value, to: Value, opts: Option<Table>) -> LuaRe
 
 /// Delivers the link traversals of the last navigation step: `on_traverse(object, link)`.
 pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
-    let events = with(lua, |w| Ok(w.nav.take_traversals()))?;
+    let events = with(lua, |w| Ok(w.nav_mut().take_traversals()))?;
     if events.is_empty() {
         return Ok(());
     }
@@ -199,7 +199,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let count = count.unwrap_or(1024).min(4096);
             with(lua, |w| {
                 let mut out = Vec::new();
-                if let Some(m) = w.nav.mesh() {
+                if let Some(m) = w.nav().mesh() {
                     for &p in m.polygons().iter().skip(first).take(count) {
                         let info = lua.create_table()?;
                         info.set("vertices", lua.create_sequence_from(p.vertices().map(vv))?)?;
@@ -216,7 +216,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (from, to, surface): (Value, Value, Option<String>)| {
             with(lua, |w| {
                 let (a, b) = (to_point(w, &from, "nav.path: from")?, to_point(w, &to, "nav.path: to")?);
-                Ok(w.nav.path(a, b, mode(surface.as_deref(), w.nav.mode())?).map(|p| p.into_iter().map(vv).collect::<Vec<_>>()))
+                Ok(w.nav().path(a, b, mode(surface.as_deref(), w.nav().mode())?).map(|p| p.into_iter().map(vv).collect::<Vec<_>>()))
             })
         })?,
     )?;
@@ -225,7 +225,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (p, ONum(reach), surface): (Value, ONum, Option<String>)| {
             with(lua, |w| {
                 let p = to_point(w, &p, "nav.nearest")?;
-                Ok(w.nav.nearest(p, reach.unwrap_or(5.0).clamp(0.0, 100.0), mode(surface.as_deref(), w.nav.mode())?).map(vv))
+                Ok(w.nav().nearest(p, reach.unwrap_or(5.0).clamp(0.0, 100.0), mode(surface.as_deref(), w.nav().mode())?).map(vv))
             })
         })?,
     )?;
@@ -262,7 +262,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 let turn = turn.unwrap_or(authored.is_none_or(|a| a.turn));
                 let priority = priority.unwrap_or(authored.map_or(0.5, |a| a.priority));
                 let to = to_point(w, &to, "nav.go: target")?;
-                let mode = mode(surface.as_deref(), w.nav.mode())?;
+                let mode = mode(surface.as_deref(), w.nav().mode())?;
                 Ok(nav::go_on(w, id, to, speed, radius, stop, turn, mode, priority))
             })
         })?,
@@ -271,28 +271,28 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "route",
         lua.create_function(|lua, obj: Value| {
             let id = object(&obj, "nav.route")?;
-            with(lua, |w| Ok(w.nav.agent(id).map(|a| a.ahead().iter().copied().map(vv).collect::<Vec<_>>())))
+            with(lua, |w| Ok(w.nav().agent(id).map(|a| a.ahead().iter().copied().map(vv).collect::<Vec<_>>())))
         })?,
     )?;
     t.set(
         "stop",
         lua.create_function(|lua, obj: Value| {
             let id = object(&obj, "nav.stop")?;
-            with(lua, |w| Ok(w.nav.stop(id)))
+            with(lua, |w| Ok(w.nav_mut().stop(id)))
         })?,
     )?;
     t.set(
         "arrived",
         lua.create_function(|lua, obj: Value| {
             let id = object(&obj, "nav.arrived")?;
-            with(lua, |w| Ok(w.nav.agent(id).is_some_and(|a| a.arrived())))
+            with(lua, |w| Ok(w.nav().agent(id).is_some_and(|a| a.arrived())))
         })?,
     )?;
     t.set(
         "walking",
         lua.create_function(|lua, obj: Value| {
             let id = object(&obj, "nav.walking")?;
-            with(lua, |w| Ok(w.nav.agent(id).is_some_and(|a| a.walking())))
+            with(lua, |w| Ok(w.nav().agent(id).is_some_and(|a| a.walking())))
         })?,
     )?;
     t.set("obstacle", lua.create_function(|lua, (obj, opts): (Value, Option<Table>)| obstacle(lua, obj, opts))?)?;
@@ -300,14 +300,14 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "unobstacle",
         lua.create_function(|lua, obj: Value| {
             let id = object(&obj, "nav.unobstacle")?;
-            with(lua, |w| Ok(w.nav.remove_obstacle(id)))
+            with(lua, |w| Ok(w.nav_mut().remove_obstacle(id)))
         })?,
     )?;
     t.set("link", lua.create_function(|lua, (from, to, opts): (Value, Value, Option<Table>)| runtime_link(lua, from, to, opts))?)?;
     t.set(
         "unlink",
         lua.create_function(|lua, id: u32| {
-            let removed = with(lua, |w| Ok(w.nav.remove_link(id)))?;
+            let removed = with(lua, |w| Ok(w.nav_mut().remove_link(id)))?;
             if removed {
                 let callbacks: Table = lua.named_registry_value(LINK_CALLBACKS)?;
                 callbacks.raw_set(id, Value::Nil)?;
@@ -324,7 +324,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             if !(0.01..=1000.0).contains(&cost) {
                 return Err(rt(format!("nav.area: cost must be 0.01 .. 1000, got {cost}")));
             }
-            with(lua, |w| Ok(w.nav.price(&name, cost)))
+            with(lua, |w| Ok(w.nav_mut().price(&name, cost)))
         })?,
     )?;
     t.set(
@@ -333,7 +333,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             with(lua, |w| {
                 let a = to_point(w, &min, "nav.mark: min")?;
                 let b = to_point(w, &max, "nav.mark: max")?;
-                Ok(w.nav.mark(&name, a, b))
+                Ok(w.nav_mut().mark(&name, a, b))
             })
         })?,
     )?;
@@ -401,13 +401,13 @@ name = "Plain"
         let walker = world.scene.find("Walker").unwrap();
         let door = world.scene.find("Door").unwrap();
         let plain = world.scene.find("Plain").unwrap();
-        let a = world.nav.agent(walker).unwrap();
+        let a = world.nav().agent(walker).unwrap();
         assert_eq!((a.speed, a.radius, a.stop, a.turn, a.priority), (6.25, 0.75, 0.5, true, 0.875));
-        let o = world.nav.obstacle_of(door).unwrap();
+        let o = world.nav().obstacle_of(door).unwrap();
         assert_eq!((o.radius, o.carve), (1.25, true));
-        let a = world.nav.agent(plain).unwrap();
+        let a = world.nav().agent(plain).unwrap();
         assert_eq!((a.speed, a.radius, a.stop, a.turn, a.priority), (3.0, 0.4, 0.1, true, 0.5));
-        let o = world.nav.obstacle_of(plain).unwrap();
+        let o = world.nav().obstacle_of(plain).unwrap();
         assert_eq!((o.radius, o.carve), (0.0, false));
 
         game.run(&mut world, |lua| {
@@ -420,16 +420,16 @@ name = "Plain"
             .exec()
         });
         assert!(game.error().is_none(), "{:?}", game.error());
-        let a = world.nav.agent(walker).unwrap();
+        let a = world.nav().agent(walker).unwrap();
         assert_eq!((a.speed, a.radius, a.stop, a.turn, a.priority), (6.25, 0.0, 0.0, false, 0.0));
-        let o = world.nav.obstacle_of(door).unwrap();
+        let o = world.nav().obstacle_of(door).unwrap();
         assert_eq!((o.radius, o.carve), (0.0, false));
         assert!(world.scene[door].nav_obstacle.as_ref().unwrap().carve);
         assert_eq!(world.scene[walker].nav_agent.as_ref().unwrap().radius, 0.75);
 
-        assert!(world.nav.stop(plain));
-        assert!(world.nav.remove_obstacle(plain));
-        assert!(world.nav.remove_obstacle(door));
+        assert!(world.nav_mut().stop(plain));
+        assert!(world.nav_mut().remove_obstacle(plain));
+        assert!(world.nav_mut().remove_obstacle(door));
         spark_core::nav::update(&mut world, 0.1);
         assert!((world.scene.world_position(walker).x - 0.625).abs() < 1e-4);
         assert_eq!(world.scene[walker].transform.rotation, spark_core::Quat::IDENTITY);

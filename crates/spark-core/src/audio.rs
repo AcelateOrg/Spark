@@ -521,6 +521,9 @@ pub struct Audio {
     master_volume: f32,
     master_set: bool,
     spatial: Vec<Spatial>,
+    /// Indices in spatial by owner. Rebuilt only when finished sounds compact the array.
+    /// Subtree removal can freeze the right voices without scanning every unrelated sound.
+    attached: std::collections::HashMap<ObjectId, Vec<usize>>,
     buses: Vec<BusState>,
     reverb_zones: Vec<ReverbZone>,
     next_reverb_zone: u32,
@@ -770,6 +773,9 @@ impl Audio {
             SoundSource::Point(p) => p,
             SoundSource::Object(_) => Vec3::ZERO,
         };
+        if let SoundSource::Object(owner) = source {
+            self.attached.entry(owner).or_default().push(self.spatial.len());
+        }
         self.spatial.push(Spatial {
             id,
             source,
@@ -936,21 +942,35 @@ impl Audio {
 
     /// Moves a 3D sound (no effect on normal sounds).
     pub fn set_source(&mut self, id: SoundId, source: SoundSource) {
-        if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
-            s.source = source;
+        let Some((index, sound)) = self.spatial.iter_mut().enumerate().find(|(_, sound)| sound.id == id) else { return };
+        if sound.source == source {
+            return;
         }
+        if let SoundSource::Object(old) = sound.source
+            && let Some(indices) = self.attached.get_mut(&old)
+        {
+            indices.retain(|&i| i != index);
+            if indices.is_empty() {
+                self.attached.remove(&old);
+            }
+        }
+        if let SoundSource::Object(owner) = source {
+            self.attached.entry(owner).or_default().push(index);
+        }
+        sound.source = source;
     }
 
     pub(crate) fn has_attached_sources(&self) -> bool {
-        self.spatial.iter().any(|s| matches!(s.source, SoundSource::Object(_)))
+        !self.attached.is_empty()
     }
 
     pub(crate) fn detach_object(&mut self, id: ObjectId, position: Vec3) {
-        for sound in &mut self.spatial {
-            if sound.source == SoundSource::Object(id) {
-                sound.source = SoundSource::Point(position);
-                sound.last_pos = position;
-            }
+        let Some(indices) = self.attached.remove(&id) else { return };
+        for index in indices {
+            let sound = &mut self.spatial[index];
+            debug_assert_eq!(sound.source, SoundSource::Object(id));
+            sound.source = SoundSource::Point(position);
+            sound.last_pos = position;
         }
     }
 
@@ -974,7 +994,16 @@ impl Audio {
         let up = scene.camera.up();
         let forward = scene.camera.forward();
         let mut spatial = std::mem::take(&mut self.spatial);
+        let previous_count = spatial.len();
         spatial.retain(|s| s.fresh || self.is_playing(s.id));
+        if spatial.len() != previous_count && !self.attached.is_empty() {
+            self.attached.clear();
+            for (index, sound) in spatial.iter().enumerate() {
+                if let SoundSource::Object(owner) = sound.source {
+                    self.attached.entry(owner).or_default().push(index);
+                }
+            }
+        }
         for s in &mut spatial {
             let previous = s.last_pos;
             if let SoundSource::Object(o) = s.source {
@@ -1164,6 +1193,7 @@ impl Audio {
     pub fn stop_all(&mut self, fade: f32) {
         self.playlists.clear();
         self.spatial.clear();
+        self.attached.clear();
         self.commands.push(AudioCommand::StopAll { fade });
     }
 
@@ -1471,6 +1501,33 @@ mod tests {
         w.scene[child].transform.position = Vec3::Z;
         w.destroy_object(parent);
         assert_eq!(w.audio.spatial[0].source, SoundSource::Point(Vec3::new(5.0, 0.0, 1.0)));
+    }
+
+    #[test]
+    fn reattached_voices_follow_their_new_owner_after_compaction() {
+        let mut w = World::new();
+        w.audio_mut().set_backend(Box::new(Audible));
+        let first = w.spawn_empty();
+        let second = w.spawn_empty();
+        w.scene[first].transform.position = Vec3::X;
+        w.scene[second].transform.position = Vec3::Y;
+        let play = |world: &mut World, owner| world.audio.play_at("a.wav", PlayParams::default(), SoundSource::Object(owner), 10.0);
+        let expired = play(&mut w, first);
+        let moved = play(&mut w, first);
+        let other = play(&mut w, second);
+        w.audio.update_spatial(&w.scene, 0.0);
+        w.audio.stop(expired, 0.0);
+        w.audio.set_source(moved, SoundSource::Object(second));
+        w.audio.update_spatial(&w.scene, 0.0);
+        assert_eq!(w.audio.spatial.len(), 2);
+        w.destroy_object(first);
+        assert!(w.audio.spatial.iter().all(|s| s.source == SoundSource::Object(second)));
+        w.destroy_object(second);
+        for id in [moved, other] {
+            let voice = w.audio.spatial.iter().find(|s| s.id == id).unwrap();
+            assert_eq!(voice.source, SoundSource::Point(Vec3::Y));
+        }
+        assert!(!w.audio.has_attached_sources());
     }
 
     #[test]

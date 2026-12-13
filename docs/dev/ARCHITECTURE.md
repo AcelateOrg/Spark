@@ -175,7 +175,7 @@ review the diff, then run without the blessing flag.
    inspector components. Particles and animator data also serialize. Availability and visibility still differ across scene files, Luau and inspection.
 2. **Hand-written `spark.d.luau`** instead of types derived from the bindings.
 3. **API tables are plain Luau tables**: a wrong function name is `attempt to call a nil value`, unlike objects and globals.
-4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning. The frame's phases are declared and tested now ([ADR 0014](adr/0014-world-phases.md)); the ADR lists every side table with its cleanup rule and the slices that privatize them one subsystem at a time.
+4. **World encapsulation is incremental.** Both physics solvers, navigation and particle state use accessors. [ADR 0014](adr/0014-world-phases.md) describes the shared retirement journal, immediate side-table cleanup and sparse interpolation. Audio and animation still expose their fields to legacy clients; new Rust callers should use the accessor pairs.
 5. **Asset representation is split between stable registry IDs and runtime handles.** Import caching and asynchronous preparation exist, but unloading, compressed target formats and GUID-addressed runtime loading are not complete.
 6. **Import reports have limited detail.** The glTF and FBX importers in `spark-import` need consistent diagnostics for partial conversion and asset dependencies.
 7. **Render passes still require coordinated edits.** The scene and post graphs declare pass order. Their implementations live in

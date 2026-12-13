@@ -572,6 +572,8 @@ struct Slot {
     object: Option<Object>,
     /// This physical slot is already in Scene::runtime_candidates, possibly pending revalidation.
     listed_for_runtime: bool,
+    /// Included in the fixed-step interpolation list until checked after the next edit.
+    listed_for_interp: bool,
     /// Only allocated on a mutable borrow of a probe node. Not serialized, like the runtime candidate flag.
     probe_edits: Option<Box<ProbeEdits>>,
 }
@@ -579,6 +581,17 @@ struct Slot {
 impl Slot {
     fn has_runtime_component(&self) -> bool {
         self.object.as_ref().is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some())
+    }
+
+    fn track_interp(&mut self, index: u32, candidates: &mut Vec<u32>) {
+        if !self.listed_for_interp {
+            self.listed_for_interp = true;
+            candidates.push(index);
+        }
+    }
+
+    fn has_interp_candidate(&self) -> bool {
+        self.object.as_ref().is_some_and(|o| o.body.is_some() || o.body2d.is_some() || o.interp.is_some())
     }
 
     fn track_runtime(&mut self, index: u32, candidates: &mut Vec<u32>) {
@@ -601,6 +614,13 @@ pub struct Scene {
     /// Derived, never part of a snapshot. Slot reuse is resolved against the current generation.
     runtime_candidates: Vec<u32>,
     runtime_revision: u64,
+    /// Physical slots with moving bodies or unclassified mutable edits. Interpolation used
+    /// to walk every static decoration twice per fixed step, even in a scene with no movers.
+    interp_candidates: Vec<u32>,
+    /// Reused by nested subtree removals and retained for the duration of a game frame.
+    /// Full handles (including generation); derived state, never serialized.
+    retired: Vec<ObjectId>,
+    recording_retirements: bool,
     free: Vec<u32>,
     count: usize,
     pub camera: Camera,
@@ -648,6 +668,9 @@ impl Scene {
             slots: Vec::new(),
             runtime_candidates: Vec::new(),
             runtime_revision: 0,
+            interp_candidates: Vec::new(),
+            retired: Vec::new(),
+            recording_retirements: false,
             free: Vec::new(),
             count: 0,
             camera: Camera::default(),
@@ -935,12 +958,21 @@ impl Scene {
             slot.object = Some(object);
             ObjectId::from_raw(index, slot.generation)
         } else {
-            self.slots.push(Slot { generation, object: Some(object), listed_for_runtime: false, probe_edits: None });
+            self.slots.push(Slot {
+                generation,
+                object: Some(object),
+                listed_for_runtime: false,
+                listed_for_interp: false,
+                probe_edits: None,
+            });
             ObjectId::from_raw(self.slots.len() as u32 - 1, generation)
         };
         let slot = &mut self.slots[id.index() as usize];
         if slot.has_runtime_component() {
             slot.track_runtime(id.index(), &mut self.runtime_candidates);
+        }
+        if slot.has_interp_candidate() {
+            slot.track_interp(id.index(), &mut self.interp_candidates);
         }
         if let Some(p) = parent {
             self[p].children.push(id);
@@ -954,48 +986,98 @@ impl Scene {
         id
     }
 
-    /// Removes an object and all its children, returning every destroyed [`ObjectId`] in the subtree.
+    /// Remove a subtree of a standalone scene. In a game always use [`crate::World::destroy_object`]
+    /// so subsystem state and resources belonging to these handles are retired too.
     pub fn destroy_collect(&mut self, id: ObjectId) -> Vec<ObjectId> {
-        self.destroy_collect_with(id, (), |_, _, ()| ())
+        let batch = self.destroy_subtrees(&[id], |_, _| (), |_, _, ()| ());
+        let ids = self.retired[batch.clone()].to_vec();
+        self.finish_retirements(batch.start);
+        ids
     }
 
-    /// The callback sees each removed object once and passes its result to that object's children.
-    /// This keeps ancestor state available after slots have been released, without a second tree walk.
-    pub(crate) fn destroy_collect_with<T: Copy>(
+    pub(crate) fn begin_retirements(&mut self) {
+        self.retired.clear();
+        self.recording_retirements = true;
+    }
+
+    pub(crate) fn end_retirements(&mut self) {
+        self.recording_retirements = false;
+    }
+
+    pub(crate) fn retired(&self) -> &[ObjectId] {
+        &self.retired
+    }
+
+    /// Standalone edits (e.g. undo) have no next frame to clear this buffer. Only drop the
+    /// caller's suffix: an outer removal may still need the handles before this batch.
+    pub(crate) fn finish_retirements(&mut self, start: usize) {
+        if !self.recording_retirements {
+            self.retired.truncate(start);
+        }
+    }
+
+    /// The visitor gets the object exactly once and passes its result to that object's children.
+    /// Iterate in the old single-root order to keep slot reuse and event order deterministic.
+    pub(crate) fn destroy_subtrees<T: Copy>(
         &mut self,
-        id: ObjectId,
-        seed: T,
+        roots: &[ObjectId],
+        seed: impl Fn(&Scene, Option<ObjectId>) -> T,
         mut visit: impl FnMut(ObjectId, &Object, T) -> T,
-    ) -> Vec<ObjectId> {
+    ) -> std::ops::Range<usize> {
+        let start = self.retired.len();
+        let mut stack = Vec::new();
+        let mut parents = Vec::new();
+        let mut scripts = 0;
+        let mut cameras = false;
+        for &root in roots {
+            let Some(parent) = self.get(root).map(Object::parent) else { continue };
+            if let Some(p) = parent {
+                parents.push(p);
+            }
+            stack.push((root, seed(self, parent)));
+            while let Some((id, parent_state)) = stack.pop() {
+                let slot = &mut self.slots[id.index() as usize];
+                if slot.generation != id.generation() {
+                    continue;
+                }
+                let Some(object) = slot.object.take() else { continue };
+                slot.probe_edits = None;
+                scripts += u64::from(object.script.is_some());
+                cameras |= object.camera.is_some();
+                let state = visit(id, &object, parent_state);
+                stack.extend(object.children.into_iter().map(|child| (child, state)));
+                self.free.push(id.index());
+                self.count -= 1;
+                self.retired.push(id);
+            }
+        }
+        let end = self.retired.len();
+        if start == end {
+            return start..end;
+        }
         self.revision = next_revision();
-        let Some(parent) = self.get(id).map(|o| o.parent) else { return Vec::new() };
-        if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
-            p.children.retain(|c| *c != id);
+        // Hundreds of siblings can be replaced at once. Compact each surviving parent and
+        // each ordered index once instead of retaining once for every removed descendant.
+        parents.sort_unstable();
+        parents.dedup();
+        for p in parents {
+            let Some(parent) = self.get_mut(p) else { continue };
+            let mut children = std::mem::take(&mut parent.children);
+            children.retain(|&child| self.contains(child));
+            self[p].children = children;
         }
-        // Iterative: deep hierarchies cannot overflow the stack. O(size of the subtree).
-        let mut removed = Vec::new();
-        let mut stack = vec![(id, seed)];
-        while let Some((cur, parent_state)) = stack.pop() {
-            let slot = &mut self.slots[cur.index() as usize];
-            if slot.generation != cur.generation() {
-                continue;
-            }
-            let Some(o) = slot.object.take() else { continue };
-            slot.probe_edits = None;
-            let scripted = o.script.is_some();
-            if o.camera.is_some() {
-                self.camera_nodes.retain(|c| *c != cur);
-            }
-            let state = visit(cur, &o, parent_state);
-            stack.extend(o.children.into_iter().map(|child| (child, state)));
-            self.free.push(cur.index());
-            self.count -= 1;
-            if scripted {
-                self.unregister_script(cur);
-            }
-            removed.push(cur);
+        let slots = &self.slots;
+        let live =
+            |id: &ObjectId| slots.get(id.index() as usize).is_some_and(|slot| slot.generation == id.generation() && slot.object.is_some());
+        if cameras {
+            self.camera_nodes.retain(live);
         }
-        removed
+        if scripts != 0 {
+            self.scripted.retain(|(_, id)| live(id));
+            self.script_epoch += scripts;
+        }
+        self.script_props_changed.retain(live);
+        start..end
     }
 
     /// Removes an object and all its children. Returns false if it did not exist.
@@ -1010,11 +1092,15 @@ impl Scene {
     pub fn clear_objects(&mut self) {
         self.revision = next_revision();
         self.free.clear();
+        self.retired.clear();
+        self.script_props_changed.clear();
         self.runtime_candidates.clear();
+        self.interp_candidates.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
             slot.probe_edits = None;
             slot.listed_for_runtime = false;
+            slot.listed_for_interp = false;
             self.free.push(i as u32);
         }
         self.free.reverse();
@@ -1055,6 +1141,7 @@ impl Scene {
         // Callers (including IndexMut) can replace components through the returned reference.
         // Mark once, even if a simulation step touches this object many times.
         slot.track_runtime(id.index(), &mut self.runtime_candidates);
+        slot.track_interp(id.index(), &mut self.interp_candidates);
         if before.is_some() || slot.probe_edits.is_some() {
             slot.probe_edits.get_or_insert_default().begin(before, self.revision);
         }
@@ -1117,8 +1204,12 @@ impl Scene {
 
     /// Called before every fixed step: remembers the pose of every moving body.
     pub fn begin_interp_step(&mut self) {
-        for slot in &mut self.slots {
-            let Some(o) = slot.object.as_mut() else { continue };
+        self.interp_candidates.retain(|&index| {
+            let slot = &mut self.slots[index as usize];
+            let Some(o) = slot.object.as_mut() else {
+                slot.listed_for_interp = false;
+                return false;
+            };
             let kind = o.body.as_ref().map(|b| b.kind).or_else(|| o.body2d.as_ref().map(|b| b.kind));
             let moving = kind.is_some_and(|kind| kind != crate::physics::BodyKind::Static);
             o.interp = moving.then_some(Interp {
@@ -1127,13 +1218,15 @@ impl Scene {
                 position: o.transform.position,
                 rotation: o.transform.rotation,
             });
-        }
+            slot.listed_for_interp = moving;
+            moving
+        });
     }
 
     /// Called after every fixed step (physics included): stores the new pose of moving bodies.
     pub fn end_interp_step(&mut self) {
-        for slot in &mut self.slots {
-            let Some(o) = slot.object.as_mut() else { continue };
+        for &index in &self.interp_candidates {
+            let Some(o) = self.slots[index as usize].object.as_mut() else { continue };
             if let Some(i) = &mut o.interp {
                 i.position = o.transform.position;
                 i.rotation = o.transform.rotation;
@@ -1490,14 +1583,19 @@ impl Scene {
         self.slots = state
             .slots
             .into_iter()
-            .map(|(generation, object)| Slot { generation, object, listed_for_runtime: false, probe_edits: None })
+            .map(|(generation, object)| Slot { generation, object, listed_for_runtime: false, listed_for_interp: false, probe_edits: None })
             .collect();
         self.runtime_candidates.clear();
+        self.interp_candidates.clear();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if slot.has_runtime_component() {
                 slot.track_runtime(index as u32, &mut self.runtime_candidates);
             }
+            if slot.has_interp_candidate() {
+                slot.track_interp(index as u32, &mut self.interp_candidates);
+            }
         }
+        self.retired.clear();
         self.free = state.free;
         self.count = count;
         self.scripted = state.scripted;
@@ -1682,6 +1780,40 @@ mod tests {
         assert_eq!(by("")["in_view"], serde_json::Value::Null, "no bounds, no answer");
         assert_eq!(by("ahead")["tags"], serde_json::json!(["target"]));
         assert_eq!(by("behind")["script"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn interpolation_tracks_body_edits_reuse_and_snapshot_restore() {
+        let mut scene = Scene::new();
+        for _ in 0..128 {
+            scene.add(Object::empty());
+        }
+        let mover = scene.add(Object::empty());
+        scene[mover].body2d = Some(Default::default());
+        let snapshot = scene.take_slots();
+        scene.begin_interp_step();
+        assert_eq!(scene.interp_candidates, [mover.index()]);
+        scene[mover].transform.position.x = 2.0;
+        scene.end_interp_step();
+        assert_eq!(scene[mover].render_local_matrix(0.5).w_axis.x, 1.0);
+        scene[mover].body2d = None;
+        scene.begin_interp_step();
+        assert!(scene.interp_candidates.is_empty());
+        assert_eq!(scene[mover].render_local_matrix(0.5).w_axis.x, 2.0);
+        scene[mover].body = Some(Body::dynamic());
+        scene.begin_interp_step();
+        assert!(scene.destroy(mover));
+        let next = scene.add(Object::empty());
+        assert_eq!(next.index(), mover.index());
+        scene.end_interp_step();
+        scene.begin_interp_step();
+        assert!(scene.interp_candidates.is_empty());
+        scene.put_slots(snapshot);
+        scene.begin_interp_step();
+        assert_eq!(scene.interp_candidates, [mover.index()]);
+        scene[mover].transform.position.x = 6.0;
+        scene.end_interp_step();
+        assert_eq!(scene[mover].render_local_matrix(0.5).w_axis.x, 3.0);
     }
 
     #[test]

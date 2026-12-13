@@ -146,7 +146,7 @@ impl Layers {
                 names
                     .iter()
                     .enumerate()
-                    .filter(|(_, b)| world.physics2d.layers_collide(a, b))
+                    .filter(|(_, b)| world.physics2d().layers_collide(a, b))
                     .fold(Group::NONE, |mask, (i, _)| mask | Group::from_bits_retain(1 << i))
             })
             .collect();
@@ -290,14 +290,14 @@ impl RapierBackend2d {
 
     fn sync_joints(&mut self, world: &mut World) {
         let dead: Vec<_> = world
-            .physics2d
+            .physics2d()
             .joints()
             .filter_map(|(id, j)| (!self.entries.contains_key(&j.a) || !self.entries.contains_key(&j.b)).then_some(id))
             .collect();
         for id in dead {
-            world.physics2d.remove_joint(id);
+            world.physics2d_mut().remove_joint(id);
         }
-        let joints: BTreeMap<_, _> = world.physics2d.joints().collect();
+        let joints: BTreeMap<_, _> = world.physics2d().joints().collect();
         self.joints.retain(|id, (handle, old)| {
             if joints.get(id).is_some_and(|next| *next == old) && self.world.impulse_joints.get(*handle).is_some() {
                 true
@@ -348,13 +348,13 @@ impl RapierBackend2d {
         let frame = world.time.frame;
         for (&(a, b), &sensor) in &self.contacts {
             if now.get(&(a, b)) != Some(&sensor) && world.scene.contains(a) && world.scene.contains(b) {
-                world.physics2d.record(frame, Collision { a, b, started: false, sensor, speed: 0.0 });
+                world.physics2d_mut().record(frame, Collision { a, b, started: false, sensor, speed: 0.0 });
             }
         }
         for (&(a, b), &sensor) in &now {
             if self.contacts.get(&(a, b)) != Some(&sensor) {
                 let speed = self.entries[&a].before.distance(self.entries[&b].before);
-                world.physics2d.record(frame, Collision { a, b, started: true, sensor, speed });
+                world.physics2d_mut().record(frame, Collision { a, b, started: true, sensor, speed });
             }
         }
         self.contacts = now;
@@ -363,7 +363,7 @@ impl RapierBackend2d {
 
 impl PhysicsBackend2d for RapierBackend2d {
     fn step(&mut self, world: &mut World, dt: f32) {
-        self.world.gravity = rv(world.physics2d.gravity);
+        self.world.gravity = rv(world.physics2d().gravity);
         self.world.integration_parameters.dt = dt;
         if let Err(e) = self.sync_bodies(world, true) {
             self.error = Some(e);
@@ -566,5 +566,33 @@ fn joint_data(j: &Joint2d) -> GenericJoint {
             .contacts_enabled(j.collide)
             .build()
             .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planar_queries_see_teleports_and_same_slot_replacements_without_a_step() {
+        let mut world = World::new();
+        world.physics2d_mut().set_backend(Box::new(RapierBackend2d::new()));
+        let body = world.spawn_empty();
+        world.scene[body].body2d = Some(Body2d::new(BodyKind::Static));
+        let query = |world: &mut World| {
+            physics2d::sync(world).unwrap();
+            world.physics2d().raycast(Vec2::new(-2.0, 0.0), Vec2::X, 4.0, &QueryOptions::default()).map(|hit| hit.object)
+        };
+        assert_eq!(query(&mut world), Some(body));
+        assert_eq!(query(&mut world), Some(body));
+        world.scene[body].transform.position.y = 5.0;
+        assert_eq!(query(&mut world), None);
+        world.destroy_object(body);
+        let next = world.spawn_empty();
+        assert_eq!(body.index(), next.index());
+        world.scene[next].body2d = Some(Body2d::new(BodyKind::Static));
+        assert_eq!(query(&mut world), Some(next));
+        world.physics2d_mut().clear();
+        assert_eq!(query(&mut world), Some(next));
     }
 }

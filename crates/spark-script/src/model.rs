@@ -619,7 +619,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         with(lua, |w| animation::set_param(w, this.0, &name, 1.0).map_err(|e| rt(format!("trigger: {e}"))))
     });
     m.add_method("animation_state", |lua, this, ()| {
-        with(lua, |w| Ok(w.animator.instance(this.0).and_then(|i| i.machine()).map(|m| m.states[m.current].name.clone())))
+        with(lua, |w| Ok(w.animator().instance(this.0).and_then(|i| i.machine()).map(|m| m.states[m.current].name.clone())))
     });
     m.add_method("root_motion", |lua, this, (node, apply): (Option<String>, Option<bool>)| {
         with(lua, |w| {
@@ -670,7 +670,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::attach(w, this.0);
-            let names = w.animator.instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
+            let names = w.animator().instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
             Ok(names.unwrap_or_default())
         })
     });

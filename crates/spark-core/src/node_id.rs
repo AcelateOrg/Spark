@@ -120,8 +120,14 @@ impl Default for NodeIndex {
 }
 
 impl NodeIndex {
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.map.retain(|_, &mut oid| oid != id);
+    /// A staged replacement may already have rebound the same name to a new generation.
+    /// Only erase this object's own binding, without visiting every node in the scene.
+    pub(crate) fn unbind(&mut self, owner: ObjectId, node: Option<&NodeId>) {
+        if let Some(node) = node
+            && self.map.get(node) == Some(&owner)
+        {
+            self.map.remove(node);
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -189,6 +195,7 @@ impl World {
         if let Some(o) = self.scene.get_mut(oid) {
             // A direct destroy can leave a dormant prefab record. Binding a new object is not undo.
             self.prefabs.forget(&id);
+            self.nodes.unbind(oid, o.node_id());
             o.node_id = Some(id.clone());
             self.nodes.map.insert(id, oid);
         }

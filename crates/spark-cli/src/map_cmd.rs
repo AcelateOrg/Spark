@@ -492,9 +492,9 @@ fn map_game(path: &Path, frames: u32, summary_only: bool) -> Result<MapReport, S
     }
     objects.sort_by(|a, b| role_rank(a.role()).cmp(&role_rank(b.role())).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
 
-    let mut buses: Vec<String> = world.audio.bus_names().into_iter().map(str::to_string).collect();
+    let mut buses: Vec<String> = world.audio().bus_names().into_iter().map(str::to_string).collect();
     buses.sort();
-    let audio = AudioInfo { enabled: world.audio.has_backend(), buses };
+    let audio = AudioInfo { enabled: world.audio().has_backend(), buses };
     // scene.restore replaces the level with an in-memory snapshot, not a file named "<scene.restore>".
     let mut loaded_scenes = world.level().files.clone();
     let restored = loaded_scenes.iter().any(|p| p == "<scene.restore>");

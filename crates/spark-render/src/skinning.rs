@@ -231,7 +231,7 @@ impl Renderer {
     /// dispatches every draw whose pose changed. A draw whose pose did not change keeps the deformed
     /// vertices from the frame before, so a held pose costs nothing.
     pub(crate) fn skin_models(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, before_probes: bool) {
-        if !world.gpu_skinning || !self.supports_gpu_skinning() {
+        if !world.gpu_skinning() || !self.supports_gpu_skinning() {
             if let Some(skinning) = self.skinning.as_mut() {
                 skinning.draws.clear();
             }
@@ -249,7 +249,7 @@ impl Renderer {
         // 1. Pack one palette per draw and upload the inputs of every mesh that skins.
         let mut plan = PalettePlan::new();
         let mut draws: Vec<(ObjectId, MeshId, usize)> = Vec::new();
-        for job in world.animator.gpu_jobs() {
+        for job in world.animator().gpu_jobs() {
             let Some(prim) = world.assets.model(job.model).and_then(|m| m.meshes.get(job.mesh_index)).and_then(|m| m.get(job.primitive))
             else {
                 continue;
@@ -501,7 +501,7 @@ mod tests {
         animation::spawn_model(&mut world, model, None).unwrap();
         animation::update(&mut world, 1.0 / 60.0);
         let id = world.scene.find("Painted").unwrap();
-        assert!(world.animator.gpu_job(id).is_some());
+        assert!(world.animator().gpu_job(id).is_some());
         let texture = world.assets.add_texture(ImageData::new(1, 1, vec![255, 188, 128, 255]));
         world.scene[id].material.texture = Some(texture);
         world.scene.background = Color::BLACK;
@@ -519,7 +519,7 @@ mod tests {
         assert!(right[0].abs_diff(159) <= 3 && right[1].abs_diff(138) <= 3 && right[2].abs_diff(66) <= 3, "{right:?}");
         assert_eq!(&masked.pixel(20, 32)[..3], &[0, 0, 0]);
         animation::configure_gpu_skinning(&mut world, false, 0, 0);
-        assert!(world.animator.gpu_job(id).is_none());
+        assert!(world.animator().gpu_job(id).is_none());
         let cpu = renderer.screenshot(&world).unwrap();
         for x in [20, 44] {
             assert_eq!(cpu.pixel(x, 32), masked.pixel(x, 32), "CPU and GPU poses disagree");

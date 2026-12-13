@@ -10,7 +10,7 @@
 //!
 //! ```ignore
 //! if let Some(audio) = spark_audio::KiraBackend::new() {
-//!     world.audio.set_backend(Box::new(audio));
+//!     world.audio_mut().set_backend(Box::new(audio));
 //! }
 //! ```
 #![forbid(unsafe_code)]
@@ -1047,21 +1047,21 @@ mod tests {
         }
 
         let mut world = spark_core::World::new();
-        let music = world.audio.bus("music");
-        world.audio.set_master_volume(0.0);
-        world.audio.set_bus_volume(music, 0.25, 0.0);
+        let music = world.audio_mut().bus("music");
+        world.audio_mut().set_master_volume(0.0);
+        world.audio_mut().set_bus_volume(music, 0.25, 0.0);
         let params = PlayParams { bus: Some(music), ..Default::default() };
-        let held = world.audio.playlist(vec!["one".into(), "two".into()], params, 0.0, false).unwrap();
+        let held = world.audio_mut().playlist(vec!["one".into(), "two".into()], params, 0.0, false).unwrap();
         flush(&mut world);
 
         let (send, ready) = mpsc::sync_channel::<Box<dyn AudioBackend>>(1);
         let (stop, _quit) = mpsc::channel();
         let pending = PendingOutput { ready, _stop: stop };
-        assert!(!pending.try_install(&mut world.audio));
+        assert!(!pending.try_install(world.audio_mut()));
         let (backend, control) = silent("speaker");
         let seen = Arc::new(Mutex::new(Vec::new()));
         assert!(send.try_send(Box::new(Recorder(backend, seen.clone()))).is_ok());
-        assert!(pending.try_install(&mut world.audio));
+        assert!(pending.try_install(world.audio_mut()));
         flush(&mut world);
         let check_first = |track: &str| {
             let commands = seen.lock().unwrap();
@@ -1077,19 +1077,19 @@ mod tests {
         };
         check_first("one");
 
-        assert!(world.audio.pause_playlist(held, true, 0.0));
+        assert!(world.audio_mut().pause_playlist(held, true, 0.0));
         control.lose();
         flush(&mut world);
         control.restore("headset");
-        let _new = world.audio.playlist(vec!["new".into()], params, 0.0, false).unwrap();
+        let _new = world.audio_mut().playlist(vec!["new".into()], params, 0.0, false).unwrap();
         flush(&mut world);
         check_first("new");
         flush(&mut world);
         check_first("new");
-        assert_eq!(world.audio.playlist_paused(held), Some(true));
-        assert!(world.audio.pause_playlist(held, false, 0.0));
+        assert_eq!(world.audio().playlist_paused(held), Some(true));
+        assert!(world.audio_mut().pause_playlist(held, false, 0.0));
         flush(&mut world);
-        assert_eq!(world.audio.playlist_status(held), Some((0, true)));
+        assert_eq!(world.audio().playlist_status(held), Some((0, true)));
         assert!(seen.lock().unwrap().iter().any(|c| matches!(c, AudioCommand::Play { path, .. } if path.as_path() == Path::new("one"))));
         assert_eq!(control.opens(), 2);
     }

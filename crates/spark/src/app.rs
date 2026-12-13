@@ -516,7 +516,7 @@ fn new_world(args: &RunArgs) -> World {
     if wants_audio(args)
         && let Some(audio) = spark_audio::KiraBackend::new()
     {
-        world.audio.set_backend(Box::new(audio));
+        world.audio_mut().set_backend(Box::new(audio));
     }
     world
 }
@@ -758,7 +758,7 @@ pub fn with_sim_state(scene: String, world: &World) -> String {
             );
         }
         text.push_str("],\"animator\":");
-        match world.animator.instance(id) {
+        match world.animator().instance(id) {
             None => text.push_str("null"),
             Some(instance) => {
                 let state = instance.machine().and_then(|m| m.states.get(m.current));
@@ -829,8 +829,8 @@ fn shutdown<G: Game>(
     render_final: bool,
 ) -> Result<(), String> {
     // Sound first: a game must not keep playing while its outputs are written.
-    world.audio.stop_all(0.0);
-    world.audio.flush();
+    world.audio_mut().stop_all(0.0);
+    world.audio_mut().flush();
     let mut errors = Vec::new();
     if let Some(r) = renderer.as_mut()
         && let Err(e) = finish(world, r, args, render_final)
@@ -1216,7 +1216,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let now = Instant::now();
     let mut world = new_world(&app.args);
     world.window.fullscreen = (app.fullscreen || app.args.fullscreen) && !app.args.windowed;
-    let pending_audio = if wants_audio(&app.args) && !world.audio.has_backend() {
+    let pending_audio = if wants_audio(&app.args) && !world.audio().has_backend() {
         spark_audio::PendingOutput::watch_default().inspect_err(|e| log::warn!("cannot watch for an audio device: {e}")).ok()
     } else {
         None
@@ -1471,7 +1471,7 @@ impl<G: Game> Runner<G> {
         let real = (now - self.last).as_secs_f32();
         self.last = now;
         let run = self.begin_window_frame(self.window_minimized());
-        if self.pending_audio.as_ref().is_some_and(|pending| pending.try_install(&mut self.world.audio)) {
+        if self.pending_audio.as_ref().is_some_and(|pending| pending.try_install(self.world.audio_mut())) {
             self.pending_audio = None;
         }
         self.world.debug.record_frame(real);

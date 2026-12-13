@@ -54,7 +54,7 @@ const JOINT_DAMPING_RATIO: f32 = 1.0;
 /// Installs both independent solvers in a fresh game world.
 pub fn install(world: &mut World) {
     world.physics_mut().set_backend(Box::new(RapierBackend::new()));
-    world.physics2d.set_backend(Box::new(RapierBackend2d::new()));
+    world.physics2d_mut().set_backend(Box::new(RapierBackend2d::new()));
 }
 
 fn rv(v: Vec3) -> rp::Vector {

@@ -78,7 +78,7 @@ pub struct World {
     /// Crate-private since ADR 0014 slice 2: outside `spark-core` the only path is [`World::physics`] and
     /// [`World::physics_mut`].
     pub(crate) physics: Physics,
-    pub physics2d: Physics2d,
+    pub(crate) physics2d: Physics2d,
     pub audio: Audio,
     /// Immediate-mode 2D drawing, cleared every frame.
     pub canvas: Canvas,
@@ -87,10 +87,10 @@ pub struct World {
     /// Spawned glTF models and their animations (see [`crate::animation`]).
     pub animator: Animator,
     /// Renderer supports compute skinning. Headless simulations keep the CPU path.
-    pub gpu_skinning: bool,
+    pub(crate) gpu_skinning: bool,
     /// Largest compute storage binding accepted by the active renderer, in bytes.
-    pub gpu_skinning_max_bytes: u64,
-    pub gpu_skinning_max_workgroups: u32,
+    pub(crate) gpu_skinning_max_bytes: u64,
+    pub(crate) gpu_skinning_max_workgroups: u32,
     /// Particle emitters (see [`crate::particles`]).
     pub(crate) particles: crate::particles::Particles,
     /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
@@ -116,7 +116,7 @@ pub struct World {
     /// The atmosphere sky that follows the sun, if `sky { atmosphere = true }` made one (see [`crate::atmosphere`]).
     pub live_sky: Option<crate::atmosphere::LiveSky>,
     /// Walkable grid and walking objects (see [`crate::nav`]).
-    pub nav: crate::nav::Nav,
+    pub(crate) nav: crate::nav::Nav,
     /// Playing video clips and their textures (see [`crate::video`]).
     pub video: crate::video::Videos,
     /// Fullscreen / title requests for the window (ignored in headless runs).
@@ -166,6 +166,53 @@ impl World {
         &mut self.physics
     }
 
+    /// Planar solver state. Query through this view; edits invalidate the cached backend sync.
+    pub fn physics2d(&self) -> &Physics2d {
+        &self.physics2d
+    }
+
+    /// Edit gravity, collision filters, joints or the planar backend.
+    pub fn physics2d_mut(&mut self) -> &mut Physics2d {
+        self.physics2d.invalidate_sync();
+        &mut self.physics2d
+    }
+
+    /// Baked navigation surfaces, routes and the live agents.
+    pub fn nav(&self) -> &crate::nav::Nav {
+        &self.nav
+    }
+
+    /// Register obstacles, change surfaces or drain link traversals.
+    pub fn nav_mut(&mut self) -> &mut crate::nav::Nav {
+        &mut self.nav
+    }
+
+    /// Runtime model instances, events and skinning jobs, not the authored components.
+    pub fn animator(&self) -> &Animator {
+        &self.animator
+    }
+
+    /// Edit the animation runtime or drain markers for the script host.
+    pub fn animator_mut(&mut self) -> &mut Animator {
+        &mut self.animator
+    }
+
+    /// Whether the active renderer has enabled compute skinning. The renderer sets all limits
+    /// together through [`crate::animation::configure_gpu_skinning`].
+    pub fn gpu_skinning(&self) -> bool {
+        self.gpu_skinning
+    }
+
+    /// Mixer state and queued commands.
+    pub fn audio(&self) -> &Audio {
+        &self.audio
+    }
+
+    /// Install a backend or queue changes to the mixer.
+    pub fn audio_mut(&mut self) -> &mut Audio {
+        &mut self.audio
+    }
+
     /// Running emitters, including fading effects whose scene object has gone.
     pub fn particles(&self) -> &crate::particles::Particles {
         &self.particles
@@ -187,36 +234,50 @@ impl World {
         self.scene.add(object)
     }
 
-    /// Destroys an object and its entire subtree, immediately purging orphaned entries from all
-    /// `ObjectId`-keyed subsystem side-tables (animation, destruction, nav, particles, ragdolls,
-    /// 2D skeletons, trails, authored terrain). Returns `false` if the object did not exist.
+    /// Handles removed during the current or last completed frame, in retirement order.
+    /// The journal is cleared at the next frame, on reset or on snapshot restore. Standalone
+    /// edits outside a frame clean up immediately without accumulating an unbounded history.
+    pub fn destroyed_this_frame(&self) -> &[ObjectId] {
+        self.scene.retired()
+    }
+
+    /// Destroys an object and its entire subtree, purging subsystem state before returning.
+    /// Returns false if the object is already gone.
     pub fn destroy_object(&mut self, id: ObjectId) -> bool {
-        let attached_audio = self.audio.has_attached_sources();
-        let removed = if self.particles.is_empty() && !attached_audio {
-            self.scene.destroy_collect(id)
+        self.destroy_objects(&[id])
+    }
+
+    /// Remove several subtrees in one operation. Repeated, overlapping and stale handles are
+    /// harmless; returns true if at least one object was removed. Use this for staged replacement.
+    pub fn destroy_objects(&mut self, roots: &[ObjectId]) -> bool {
+        let nodes = &mut self.nodes;
+        let batch = if self.particles.is_empty() && !self.audio.has_attached_sources() {
+            self.scene.destroy_subtrees(roots, |_, _| (), |id, object, ()| nodes.unbind(id, object.node_id()))
         } else {
-            // Keep the final pose even if a script moved and destroyed a parent in a single frame.
-            // No scans of unrelated emitters, no world_matrix lookup after an ancestor has gone.
-            let parent = self.scene.get(id).and_then(Object::parent);
-            let base = parent.map_or(glam::Mat4::IDENTITY, |p| self.scene.world_matrix(p));
-            self.scene.destroy_collect_with(id, base, |oid, object, inherited| {
-                let pose = inherited * object.local_matrix();
-                self.particles.remove_object(oid, pose);
-                if attached_audio {
+            // Capture the final pose even when a script moved and destroyed a parent this frame.
+            self.scene.destroy_subtrees(
+                roots,
+                |scene, parent| parent.map_or(glam::Mat4::IDENTITY, |p| scene.world_matrix(p)),
+                |oid, object, inherited| {
+                    let pose = inherited * object.local_matrix();
+                    nodes.unbind(oid, object.node_id());
+                    self.particles.remove_object(oid, pose);
                     self.audio.detach_object(oid, pose.w_axis.truncate());
-                }
-                pose
-            })
+                    pose
+                },
+            )
         };
-        if removed.is_empty() {
+        if batch.is_empty() {
             return false;
         }
-        // The entire subtree is gone. Retire both sets of joint handles before returning to
-        // script, scanning each set once rather than once per descendant.
+        // Both sets of joint handles become invalid before another script can inspect them.
         self.physics.prune_joints(&self.scene);
         self.physics2d.prune_joints(&self.scene);
-        for oid in removed {
-            self.nodes.remove_object(oid);
+        let start = batch.start;
+        for index in batch {
+            // A trail ribbon may itself retire another root. It appends a different range;
+            // do not hold a borrow or dispatch its cleanup a second time.
+            let oid = self.scene.retired()[index];
             self.animator.remove_object(oid);
             self.destruction.remove_object(oid);
             self.nav.remove_object(oid);
@@ -226,6 +287,7 @@ impl World {
             crate::trail::drop_runtime(self, oid);
             self.drop_terrain_component(oid);
         }
+        self.scene.finish_retirements(start);
         true
     }
 
@@ -613,6 +675,57 @@ mod tests {
         assert!(sent.iter().rev().any(|c| matches!(c, C::BusVolume { volume, .. } if *volume == 1.0)), "the backend is told");
         assert!(sent.iter().any(|c| matches!(c, C::MasterVolume { volume } if *volume == 1.0)));
         assert!(w.canvas.fonts.fallbacks().is_empty());
+    }
+
+    #[test]
+    fn frame_retirement_keeps_reused_slots_and_rebound_names_alive() {
+        use crate::game::{Game, run_frame};
+        use crate::physics2d::{Body2d, Joint2d};
+        use crate::{CameraNode, JointKind, ScriptComponent, Vec2};
+
+        struct Replace(bool);
+        impl Game for Replace {
+            fn update(&mut self, w: &mut World, _: f32) {
+                if self.0 {
+                    assert!(w.destroyed_this_frame().is_empty());
+                    return;
+                }
+                self.0 = true;
+                let [parent, child, sibling, survivor] = std::array::from_fn(|_| w.spawn_empty());
+                w.scene.set_parent(child, Some(parent)).unwrap();
+                for id in [child, sibling, survivor] {
+                    w.scene[id].body2d = Some(Body2d::default());
+                    w.scene.set_script(id, Some(ScriptComponent { path: "door.luau".into(), props: Vec::new() }));
+                    w.scene.set_camera_node(id, Some(CameraNode::default()));
+                    w.scene.mark_script_props_changed(id);
+                }
+                let joint = Joint2d::at(w, child, survivor, JointKind::Fixed, Vec2::ZERO, Vec2::X).unwrap();
+                let joint_id = w.physics2d_mut().add_joint(joint);
+                let name = w.node_id(child).unwrap();
+                w.bind_node(survivor, name.clone());
+                assert!(w.destroy_objects(&[parent, child, parent, sibling]));
+                assert!(!w.destroy_object(child));
+                let fresh = w.spawn_empty();
+                assert_eq!(fresh.index(), sibling.index());
+                assert_ne!(fresh, sibling);
+                assert!(w.scene.contains(fresh));
+                assert_eq!(w.find_node(&name), Some(survivor));
+                assert!(w.physics2d().joint(joint_id).is_none());
+                assert_eq!(w.scene.camera_nodes(), [survivor]);
+                assert_eq!(w.scene.scripted().iter().map(|(_, id)| *id).collect::<Vec<_>>(), [survivor]);
+                assert_eq!(w.scene.take_script_props_changed(), [survivor]);
+                assert_eq!(w.destroyed_this_frame(), [parent, child, sibling]);
+            }
+        }
+
+        let (mut game, mut w) = (Replace(false), World::new());
+        run_frame(&mut game, &mut w, 0.0);
+        assert_eq!(w.destroyed_this_frame().len(), 3);
+        let temporary = w.spawn_empty();
+        assert!(w.destroy_object(temporary));
+        assert_eq!(w.destroyed_this_frame().len(), 3, "off-frame edits must not accumulate");
+        run_frame(&mut game, &mut w, 0.0);
+        assert!(w.destroyed_this_frame().is_empty());
     }
 
     #[test]

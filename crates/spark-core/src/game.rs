@@ -91,6 +91,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     world.phases.enter(FramePhase::Cleanup);
     let ended = world.time.frame.saturating_sub(1);
+    world.scene.begin_retirements();
     world.physics.end_frame_events(ended);
     world.physics2d.events.clear();
     world.profile.record(Phase::Physics, t);
@@ -188,6 +189,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Audio);
     t = world.profile.mark();
     crate::audio::flush(world);
+    world.scene.end_retirements();
     world.profile.record(Phase::Audio, t);
     debug_assert_eq!(world.phases.order(), frame_schedule(steps).as_slice(), "the frame entered the declared phase order");
     world.profile.end_frame(frame_start);
