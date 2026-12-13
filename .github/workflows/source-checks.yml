@@ -27,6 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # A pull_request checkout is the merge commit. Its first parent is the exact target revision.
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -45,4 +47,14 @@ jobs:
       - name: Compile and lint the locked workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Runtime CPU tests (no desktop claim)
-        run: cargo test --locked -p spark-core -p spark-project -p spark-script --lib
+        run: cargo test --locked -p spark-core -p spark-project -p spark-script -p spark-api --lib
+      - name: Check Luau declarations against the pull request base
+        if: runner.os == 'Linux'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          baseline="$RUNNER_TEMP/spark-base.d.luau"
+          git show "${BASE_SHA}:docs/spark.d.luau" > "$baseline"
+          if ! cmp -s "$baseline" docs/spark.d.luau; then
+            cargo run --locked -p spark-cli --bin spark -- api compat "$baseline"
+          fi

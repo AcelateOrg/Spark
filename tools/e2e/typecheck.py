@@ -35,6 +35,13 @@ local spec: ParticleSpec = { rate = "fast" }
 local c: Color = 5
 local s = "space"
 if false and input.pressed(s) then end
+local function unsafeReads(obj: Object, lamp: LightRef)
+    local mass: number = obj.mass
+    local layer: string = obj.layer
+    local scale: number = obj.gravity_scale
+    local angle: number = lamp.angle
+    local softness: number = lamp.softness
+end
 function update(dt) end
 """
     (game / "main.luau").write_text(broken, encoding="utf-8")
@@ -48,10 +55,15 @@ function update(dt) end
     require(types["requested"] is True and types["ran"] is True and types["tool"] == "luau-lsp",
             f"the report does not say which analysis ran: {types}")
     require(types["version"], f"the analyzer version is missing: {types}")
-    messages = " ".join(error["message"] for error in bad["errors"])
-    require("Expected this to be" in messages, f"the wrong key was not reported: {messages}")
-    require("Color" in messages, f"the typed value was not reported: {messages}")
-    require("number" in messages, f"the wrong particle option was not reported: {messages}")
+    # Match each diagnostic to its expression: a number error elsewhere is not evidence that
+    # the analyzer caught the bad particle option, or that it knows a body field can be nil.
+    for expr, detail in [("local key:", "Expected this to be"), ("local spec:", "ParticleSpec"),
+                         ("local c:", "Color"), ("input.pressed", "string"),
+                         ("obj.mass", "number?"), ("obj.layer", "string?"), ("obj.gravity_scale", "number?"),
+                         ("lamp.angle", "number?"), ("lamp.softness", "number?")]:
+        line = next(i for i, text in enumerate(broken.splitlines(), 1) if expr in text)
+        require(any(e["code"] == "SPK-1101" and e["line"] == line and detail in e["message"] for e in bad["errors"]),
+                f"expected {detail} diagnostic for {expr}: {bad}")
 
     clean = """--!strict
 local key: Key = "space"
@@ -60,11 +72,27 @@ local spec: ParticleSpec = { rate = 1, ["local"] = true }
 local _ = spec
 local c: Color = Color.rgb(1, 0, 0)
 local _ = c
+function start()
+    local obj = spawn(Mesh.cube())
+    assert(obj.mass == nil and obj.layer == nil and obj.gravity_scale == nil)
+    obj:add_body()
+    assert(obj.mass == nil and obj.layer == "default" and obj.gravity_scale == 1)
+    obj.mass = 2
+    local mass: number = assert(obj.mass)
+    local layer: string = assert(obj.layer)
+    local scale: number = assert(obj.gravity_scale)
+    assert(mass * scale == 2 and layer == "default")
+    local point = assert(light().light)
+    assert(point.angle == nil and point.softness == nil)
+    local spot = assert(light({type = "spot", angle = 60}).light)
+    assert(math.abs(assert(spot.angle) - 60) < 0.001 and spot.softness ~= nil)
+end
 function update(dt) end
 """
     (game / "main.luau").write_text(clean, encoding="utf-8")
-    good = json.loads(run(spark, "check", game, "--types", "--frames", "0", "--json", code=0).stdout)
-    require(good["ok"] is True and good["types"]["ran"] is True, f"the clean game was not accepted: {good}")
+    good = json.loads(run(spark, "check", game, "--types", "--frames", "1", "--json", code=0).stdout)
+    require(good["ok"] is True and good["types"]["ran"] is True and good["frames"] == 1,
+            f"the typed game did not run: {good}")
 
     # A missing analyzer is an error, never a silent green check.
     empty = work / "no-analyzer"

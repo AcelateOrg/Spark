@@ -2333,6 +2333,13 @@ object fields and key names, and underlines wrong names and arguments while you 
   `SpawnProps`, `BodySpec`, `ParticleSpec`, ... (`local enemies: { Object } = {}`, `local key: Key = "space"`).
   Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
 - Add `--!strict` at the top of a file for full type checking of that file.
+- Before updating a game's definitions, run the **new** CLI from the game folder:
+  `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change that needs review.
+  Then run `spark docs .` and `spark check . --types` to check the actual game against the new definitions.
+- A field typed `number?` can return `nil`. For example, `obj.mass` is absent both without a body and with automatic
+  mass. Guard the read (`local m = obj.mass; if m ~= nil then print(m) end`). Use
+  `local m: number = assert(obj.mass)` only if the game requires an explicit mass. A point light has neither
+  `angle` nor `softness`; these are spot-light properties.
 
 What static checking does **not** cover:
 

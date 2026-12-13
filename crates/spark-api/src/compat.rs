@@ -118,10 +118,13 @@ fn variadic(p: &Param) -> bool {
     p.name == "..." || p.ty.starts_with("...")
 }
 
+fn primitive(ty: &str) -> bool {
+    matches!(ty, "number" | "boolean" | "string" | "vector" | "buffer" | "thread")
+}
+
 fn different_primitives(a: &str, b: &str) -> bool {
     let a = a.trim_end_matches('?');
     let b = b.trim_end_matches('?');
-    let primitive = |ty: &str| matches!(ty, "number" | "boolean" | "string" | "vector" | "buffer" | "thread");
     a != b && primitive(a) && primitive(b)
 }
 
@@ -186,6 +189,9 @@ fn classify(old: Decl<'_>, new: Decl<'_>) -> Verdict {
         (Call(a), Call(b)) => signature(a, b),
         (Class, Class) | (Table, Table) | (Record, Record) => Same,
         (Value(a), Value(b)) | (Key(a), Key(b)) | (Alias(a), Alias(b)) | (Private(a), Private(b)) if a == b => Same,
+        // Unlike an optional argument, a nullable read breaks existing strict assignments.
+        // Keep aliases and callbacks under review: their types may already include nil.
+        (Value(a), Value(b)) | (Key(a), Key(b)) if primitive(a) && widened(a, b) => Breaking("read may now return nil"),
         (Value(a), Value(b)) | (Key(a), Key(b)) | (Alias(a), Alias(b)) if different_primitives(a, b) => Breaking("incompatible type"),
         (_, Private(_)) if !matches!(old, Private(_)) => Breaking("type no longer exported"),
         (Private(_), _) | (Value(_), Value(_)) | (Key(_), Key(_)) | (Alias(_) | Record, Alias(_) | Record) => Review("type changed"),
@@ -235,6 +241,19 @@ pub fn compare(baseline: &str, candidate: &str) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     use super::compare;
+
+    #[test]
+    fn optional_reads_break_strict_callers_but_optional_arguments_do_not() {
+        let old = "declare extern type Object with\n mass: number\n layer: string\nend\n\
+                   export type Settings = { enabled: boolean }\n\
+                   declare function move(distance: number): ()";
+        let new = old.replace(": number", ": number?").replace(": string", ": string?").replace(": boolean", ": boolean?");
+        let report = compare(old, &new).unwrap();
+        let broken: Vec<_> = report.breaking.iter().map(|change| change.name.as_str()).collect();
+        assert_eq!(broken, ["type Object.layer", "type Object.mass", "type Settings.enabled"]);
+        assert_eq!(report.added[0].name, "move");
+        assert!(report.review.is_empty() && !report.ok());
+    }
 
     #[test]
     fn additions_do_not_hide_breaks_or_unclassified_changes() {
