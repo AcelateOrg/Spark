@@ -46,8 +46,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
   haze, 1 strong god rays. Shafts only appear where geometry shadows the sun inside the fog (columns, trees, windows);
   an open scene gets an even glow, and above about 0.5 it washes out. Turn on `graphics.taa` to smooth the march.
-  Point and spot lights scatter in the same fog: halos round street lamps and the cone of a searchlight, against the
-  ground and the sky (the 64 nearest lights, no light shadows in the air).
+  The 64 nearest point and spot lights also scatter in the fog, against both geometry and the sky. Each lights
+  only the part of the view ray inside its range. A lamp with an assigned shadow cube casts shadows in the fog;
+  other lamps still scatter light but cannot darken the air behind an obstacle.
 - `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.4). Reflects what was
   on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
   default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.
@@ -57,13 +58,15 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
   `graphics.ssr`). Only what is on screen bounces; pair it with `graphics.taa` for a steady image.
 - `graphics.gi_probes` (`nil` / `false` = off, `true` = defaults, or a table): diffuse irradiance probes, the bounce light
-  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces 64 probes per
-  frame round robin (a fixed budget, so a large volume refreshes over several frames rather than stalling one), then PBR
-  surfaces trilinearly sample the result. A red wall keeps tinting the floor after the camera turns away from it. The
+  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces up to 64 probes
+  per frame. Once the grid reflects the current scene and sunlight, tracing and uploads stop until something changes.
+  PBR surfaces sample the result: a red wall keeps tinting the floor after the camera turns away from it. The
   table: `min` / `max` (volume corners in meters), `spacing` (meters between probes, 0.25..16, default 2), `strength`
   (0..1, how much of the bounce is added to the sky's indirect light, default 1) and `auto` (default false: use
-  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). A value outside those
-  ranges is an error, as is a `min` that is not below `max` on every axis. Each probe also stores
+  `min` / `max`; true ignores them and follows the camera in steps of `spacing`). The automatic grid spans up to
+  32 m, with at most 32 probes per axis. When it moves, overlapping probes retain their values while the newly
+  exposed region fills in first. A value outside those ranges is an error, as is a `min` that is not below
+  `max` on every axis. Each probe also stores
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
@@ -196,14 +199,14 @@ graphics.vignette: VignetteSettings?
 ```
 
 - `render_scale`: temporal upscale ratio 0.5..1: TAA reconstructs a smaller 3D image at window resolution (same knob as scale)
-- `volumetric_light`: sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
+- `volumetric_light`: Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa). Sun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube.
 - `ssr`: screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
 - `ssr_distance`: how far (meters) a reflection ray marches (default 30)
 - `ssgi`: screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
 - `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
 - `contact_shadows`: screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
-- `contact_shadow_length`: how far (meters) a contact shadow ray looks towards the sun (default 0.4)
+- `contact_shadow_length`: maximum contact ray length in meters (default 0.4); local rays stop at the light
 - `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
 - `fog_height`: the height (meters) below which the fog has its full strength (default 0)
 - `debug_view`: shows one lighting input: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "light_complexity" light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
@@ -215,12 +218,13 @@ graphics.vignette: VignetteSettings?
 ### `SkySpec` (type)
 
 ```luau
-type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?, }
+type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?, clouds: number?, stars: number?, moon: boolean?, }
 ```
 
 atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
-(time of day); follow_sun = false keeps the first bake.
+(time of day); follow_sun = false keeps the first bake. Setting clouds, stars or moon selects this atmosphere,
+even at 0 or false. Omit these keys for an image cubemap.
 
 - `top`: `ColorLike?` - Gradient color straight up.
 - `bottom`: `ColorLike?` - Gradient color straight down; the horizon is half `top`, half `bottom`.
@@ -232,6 +236,9 @@ atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from 
 - `exposure`: `number?`
 - `sun_disk`: `boolean?`
 - `follow_sun`: `boolean?`
+- `clouds`: `number?` - Cloud coverage, clamped to 0..1. Default 0.
+- `stars`: `number?` - Star brightness after sunset, clamped to 0..1. Default 0.
+- `moon`: `boolean?` - Draw the moon opposite the sun at night. Default false.
 
 ### `BloomSettings` (type)
 
@@ -263,8 +270,8 @@ type GiProbesSettings = { min: (vector | { number })?, max: (vector | { number }
 
 Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
 `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
-between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce, `auto` follows the camera with a
-32 m cube instead of `min` / `max` (default false).
+between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),
+a grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes.
 
 ### `MotionBlurSettings` (type)
 

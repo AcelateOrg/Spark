@@ -48,6 +48,11 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   copies an animation to a loaded model. Unmapped node names must match, and each animated node needs a unique match.
   Translation, rotation and scale are transferred relative to each model's bind pose. `scale` multiplies translation
   offsets. The new clip belongs to the loaded model and is available to its instances until that model is reloaded.
+- `target_model:retarget_humanoid(source_model, "walk", "hero_walk", { Pelvis = "hips" })` is the opt-in humanoid
+  variant. An optional source-to-target map wins over exact names and then common aliases such as `mixamorig:LeftArm`
+  and `upper_arm.L`. It transfers joint turns through the two parent bind frames and scales translation offsets by
+  corresponding bone lengths (median ratio for roots). The rigs need a common facing direction and corresponding
+  animated bones. Supply explicit names for ambiguous matches. This does not invent missing joints or foot contacts.
 - `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
   finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
@@ -92,6 +97,10 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   Samples are mixed by inverse squared distance; an exact sample plays that clip alone. Clips remain synchronized.
 - `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
   `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
+- After enabling root motion, `hero:motion_warp(point, 0.35)` corrects the clip's horizontal displacement so the
+  root meets a world-space point in 0.35 game seconds. It keeps the original vertical animation and continues the clip
+  after the window. With `root_motion(node, false)` apply `root_motion_delta()` yourself each frame; a blocked controller
+  contributes its actual position to the next correction. Pausing the animation freezes the window. Pass `nil` to cancel.
 - IK and foot placement (`obj:ik`, `obj:foot_ik`): see the "IK and foot placement" section.
 
 ## Particles
@@ -213,9 +222,11 @@ model.animations: { string }
 model.size: vector
 model:duration(clip: string) -> number
 model:retarget(source: Model, clip: string, name: string, opts: { map: { [string]: string }?, scale: number? }?)
+model:retarget_humanoid(source: Model, clip: string, name: string, map: { [string]: string }?)
 model:free()
 ```
 
+- `retarget_humanoid`: transfer across bind frames and different proportions, optionally overriding source-to-target bone names
 - `free`: drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
 
 ### `Particles` (class)

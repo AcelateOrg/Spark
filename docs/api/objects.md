@@ -217,7 +217,9 @@ object:trigger(name: string)
 object:animation_state() -> string?
 object:root_motion(node: string?, apply: boolean?)
 object:root_motion_delta() -> vector
+object:motion_warp(target: vector?, seconds: number?)
 object:ik(name: string, spec: IkSpec?)
+object:full_body_ik(spec: FullBodyIkSpec?)
 object:foot_ik(spec: FootIkSpec?)
 object:motion_matching(spec: MotionMatchingSpec?)
 object:motion_target(velocity: vector, facing: vector?)
@@ -289,6 +291,8 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `stop_skeleton2d`: Stops the animation and holds the rest pose; the skeleton stays attached.
 - `detach_skeleton2d`: Removes the skeleton from the object; true when it had one.
 - `bone`: One bone by name (same fields as `obj.bones[name]`), or nil.
+- `motion_warp`: guide horizontal root motion to a world-space target over a positive duration; nil cancels
+- `full_body_ik`: solve several world-space goals on one skeleton after limb IK; nil releases them
 - `foot_ik`: plants the feet on uneven ground every frame after the clips; nil removes it
 - `motion_matching`: builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
 - `motion_target`: desired world-space velocity (m/s) and the direction to face at the end of the trajectory (nil keeps it)

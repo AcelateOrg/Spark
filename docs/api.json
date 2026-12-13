@@ -1613,6 +1613,60 @@
       ]
     },
     {
+      "name": "BodyIkTarget",
+      "def": "{ bone: string, target: vector | Object, weight: number? }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "bone",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "target",
+          "ty": "vector | Object",
+          "doc": ""
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "FullBodyIkSpec",
+      "def": "{ root: string, targets: { BodyIkTarget }, max_shift: number?, limit: number?, iterations: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "root",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "targets",
+          "ty": "{ BodyIkTarget }",
+          "doc": ""
+        },
+        {
+          "name": "max_shift",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "limit",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "iterations",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "MotionMatchingSpec",
       "def": "{ clips: { string }, features: { string }, trajectory: { number }, root: string?, sample: number?, search: number?, blend: number?, }",
       "doc": "",
@@ -2426,8 +2480,8 @@
     },
     {
       "name": "SkySpec",
-      "def": "{ top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?, }",
-      "doc": "atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze\n(1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns\n(time of day); follow_sun = false keeps the first bake.",
+      "def": "{ top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?, clouds: number?, stars: number?, moon: boolean?, }",
+      "doc": "atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze\n(1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns\n(time of day); follow_sun = false keeps the first bake. Setting clouds, stars or moon selects this atmosphere,\neven at 0 or false. Omit these keys for an image cubemap.",
       "fields": [
         {
           "name": "top",
@@ -2478,6 +2532,21 @@
           "name": "follow_sun",
           "ty": "boolean?",
           "doc": ""
+        },
+        {
+          "name": "clouds",
+          "ty": "number?",
+          "doc": "Cloud coverage, clamped to 0..1. Default 0."
+        },
+        {
+          "name": "stars",
+          "ty": "number?",
+          "doc": "Star brightness after sunset, clamped to 0..1. Default 0."
+        },
+        {
+          "name": "moon",
+          "ty": "boolean?",
+          "doc": "Draw the moon opposite the sun at night. Default false."
         }
       ]
     },
@@ -2499,7 +2568,7 @@
     {
       "name": "GiProbesSettings",
       "def": "{ min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?, } | boolean",
-      "doc": "Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,\n`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance\nbetween probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce, `auto` follows the camera with a\n32 m cube instead of `min` / `max` (default false)."
+      "doc": "Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,\n`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance\nbetween probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),\na grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes."
     },
     {
       "name": "MotionBlurSettings",
@@ -4137,6 +4206,34 @@
           ],
           "ret": "()",
           "doc": ""
+        },
+        {
+          "name": "retarget_humanoid",
+          "generics": "",
+          "params": [
+            {
+              "name": "source",
+              "ty": "Model",
+              "optional": false
+            },
+            {
+              "name": "clip",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "map",
+              "ty": "{ [string]: string }?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "transfer across bind frames and different proportions, optionally overriding source-to-target bone names"
         },
         {
           "name": "free",
@@ -6329,6 +6426,24 @@
           "doc": ""
         },
         {
+          "name": "motion_warp",
+          "generics": "",
+          "params": [
+            {
+              "name": "target",
+              "ty": "vector?",
+              "optional": true
+            },
+            {
+              "name": "seconds",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "guide horizontal root motion to a world-space target over a positive duration; nil cancels"
+        },
+        {
           "name": "ik",
           "generics": "",
           "params": [
@@ -6345,6 +6460,19 @@
           ],
           "ret": "()",
           "doc": ""
+        },
+        {
+          "name": "full_body_ik",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "FullBodyIkSpec?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "solve several world-space goals on one skeleton after limb IK; nil releases them"
         },
         {
           "name": "foot_ik",
@@ -6897,6 +7025,34 @@
           ],
           "ret": "boolean",
           "doc": "Pins or unpins one grid particle; false when (col, row) is outside the grid."
+        },
+        {
+          "name": "pin_to",
+          "generics": "",
+          "params": [
+            {
+              "name": "col",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "target",
+              "ty": "Object",
+              "optional": false
+            },
+            {
+              "name": "offset",
+              "ty": "vector?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Bind a grid particle to a bone or object, with an optional target-local offset. False outside the grid."
         },
         {
           "name": "reset",
@@ -8559,7 +8715,7 @@
           "Field": {
             "name": "volumetric_light",
             "ty": "number",
-            "doc": "sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)"
+            "doc": "Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa).\nSun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube."
           }
         },
         {
@@ -8608,7 +8764,7 @@
           "Field": {
             "name": "contact_shadow_length",
             "ty": "number",
-            "doc": "how far (meters) a contact shadow ray looks towards the sun (default 0.4)"
+            "doc": "maximum contact ray length in meters (default 0.4); local rays stop at the light"
           }
         },
         {

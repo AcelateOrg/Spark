@@ -85,6 +85,27 @@ object fields and key names, and underlines wrong names and arguments while you 
   `SpawnProps`, `BodySpec`, `ParticleSpec`, ... (`local enemies: { Object } = {}`, `local key: Key = "space"`).
   Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
 - Add `--!strict` at the top of a file for full type checking of that file.
+- Before updating a game's definitions, run the **new** CLI from the game folder:
+  `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change that needs review.
+  Then run `spark docs .` and `spark check . --types` to check the actual game against the new definitions.
+- A field typed `number?` can return `nil`. For example, `obj.mass` is absent both without a body and with automatic
+  mass. Guard the read (`local m = obj.mass; if m ~= nil then print(m) end`). Use
+  `local m: number = assert(obj.mass)` only if the game requires an explicit mass. A point light has neither
+  `angle` nor `softness`; these are spot-light properties.
+
+When migrating strict scripts from early 1.0 previews:
+
+- If Luau reports a **missing optional field** on an explicitly typed options table, update its annotation to
+  match the current signature. For `obj:play_layer` add `fade: number?, order: number?`; for `nav.go` add
+  `max_speed: number?, avoidance_priority: number?`. Each `obj:animation_events` marker now includes
+  `payload: ({ [string]: number | string | boolean | vector })?`. You need not supply values for these fields.
+- For a conditional body, use `if enabled then obj:add_body() end`, or set `SpawnProps.body` to `true` when
+  enabled and leave the key out otherwise. Use `obj:remove_body()` for an existing body.
+- `SpawnProps.data` accepts several input shapes. Keep a typed array in its own local if you need to reuse it;
+  read `obj.data` through `x`, `y`, `z`, `w`. Use `LightOptions` inside `SpawnProps.light`, with position,
+  rotation, parent and name on the object, rather than passing a standalone `LightSpec`.
+- `UiViewNode.style` also accepts a style name. Check `type(style) == "table"` before accessing its fields.
+  `save.delete(key)` now returns whether the key existed; calls that ignore the result still work.
 
 What static checking does **not** cover:
 
@@ -124,7 +145,9 @@ report can be replayed. A zero-frame check (`--frames 0`) proves startup only: `
 `profile: "startup"` with a note.
 
 `--types` also runs luau-lsp with `docs/spark.d.luau` and reports its type errors the same way: unknown globals,
-misspelled fields, wrong argument types, a `string` passed where a `Key` is expected. Its report names what ran:
+misspelled fields, wrong argument types, a `string` passed where a `Key` is expected. For a type mismatch,
+`expected` and `actual` describe the outer types; `message` keeps the nested causes, including missing fields.
+The report names what ran:
 
 ```json
 {"types":{"requested":true,"ran":true,"tool":"luau-lsp","version":"1.70.1","files":5}}

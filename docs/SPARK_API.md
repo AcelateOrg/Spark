@@ -10,7 +10,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Getting started](api/getting-started.md) - Create, run, check and build a game; conventions; script callbacks; a complete example.
 - [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
 - [Objects](api/objects.md) - Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
-- [IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+- [IK and foot placement](api/ik.md) - Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
 - [Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
 - [Camera and camera rigs](api/camera-rigs.md) - The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 - [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
@@ -156,7 +156,7 @@ Loading glTF models, clips, cross-fades, bones, IK and animation state.
 
 ## IK and foot placement
 
-`obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.
+`obj:ik` aims a bone; `obj:full_body_ik` solves multiple goals; `obj:foot_ik` plants feet.
 
 [Read IK and foot placement](api/ik.md#ik-and-foot-placement).
 

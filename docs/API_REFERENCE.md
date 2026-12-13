@@ -53,9 +53,11 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## IK and foot placement
 
-[IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+[IK and foot placement](api/ik.md) - Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
 
 - `IkSpec` (type)
+- `BodyIkTarget` (type)
+- `FullBodyIkSpec` (type)
 - `FootIkSpec` (type) - Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
 - `FootChain` (type)
 

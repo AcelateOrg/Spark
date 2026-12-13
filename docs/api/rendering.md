@@ -73,6 +73,11 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
   faces in +X, -X, +Y, -Y, +Z, -Z order (cached by path), drawn over the gradient with `blend` (0..1);
   `lighting` = image-based lighting strength: 0 keeps `ambient()`, above 0 the sky lights objects from every
   direction (blue from above, ground color from below) and PBR metals reflect it (rougher = blurrier)
+- `sky({ clouds = 0.5, stars = 1, moon = true, lighting = 1 })` adds clouds whose lighting follows the sun,
+  stars that fade in after sunset and a moon opposite the sun. Cloud shapes and star positions stay fixed as the
+  sun moves. `clouds` (coverage) and `stars` (brightness) are clamped to 0..1 and default to 0; `moon` defaults to
+  false. Setting any of these options, even to 0 or false, selects the procedural sky. Omit all three when using
+  an image `cubemap`. With `lighting` enabled, the same sky appears in PBR reflections and lights the scene.
 - Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; 8 of them can cast shadows):
   - `light()` creates a point light with default settings. To place and tune it, use e.g.
     `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
