@@ -215,6 +215,7 @@ pub const PAGES: &[Page] = &[
             "type:AutoExposureSettings",
             "type:SsaoSettings",
             "type:GiProbesSettings",
+            "type:GiVolumeSettings",
             "type:MotionBlurSettings",
             "type:DofSettings",
             "type:ColorGradingSettings",

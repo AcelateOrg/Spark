@@ -22,7 +22,7 @@ pub(crate) struct FrameUniform {
     pub(crate) ambient: [f32; 4],
     pub(crate) fog_color: [f32; 4],
     pub(crate) fog: [f32; 4],
-    /// x = number of entries in the `lights` storage buffer (group 0, binding 6), y = decals, z = reflection probes.
+    /// x = light count (binding 6), y = decals, z = reflection probes, w = local GI volumes (binding 20).
     pub(crate) light_count: [u32; 4],
     pub(crate) shadow_view_proj: [[f32; 4]; 4],
     /// enabled, 1 / map size, normal offset, shadow distance

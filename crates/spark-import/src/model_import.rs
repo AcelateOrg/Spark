@@ -185,7 +185,7 @@ fn decode_with(
     Some(model)
 }
 
-/// Check triangle attributes and material images without loading buffers or decoding textures.
+/// Check triangle attributes, material factors and images without loading buffers or decoding textures.
 /// Checking *all* declared images would break lazy imports, e.g. a material not used by any triangle.
 fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result<(), String> {
     use gltf::json::{self, validation::Checked};
@@ -222,6 +222,23 @@ fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result
         let m = refs.materials.get(id.value()).ok_or("invalid material index")?;
         let pbr = &m.pbr_metallic_roughness;
         let specular = m.extensions.as_ref().and_then(|e| e.pbr_specular_glossiness.as_ref());
+        // Old caches have the same source hash but may hide the coat in the classic shader or
+        // bake in sharp glass (0.05) instead of the glTF roughness. Reimport only affected models.
+        if let Some(ext) = &m.extensions {
+            if let Some(coat) = ext.others.get("KHR_materials_clearcoat") {
+                let (amount, roughness) = crate::model::clearcoat_factors(coat);
+                if amount > 0.0 && (!material.pbr || material.clearcoat != amount || material.clearcoat_roughness != roughness) {
+                    return Err("stale clear coat material".into());
+                }
+            }
+            if let Some(glass) = &ext.transmission {
+                let amount = glass.transmission_factor.0.clamp(0.0, 1.0);
+                let roughness = specular.map_or(pbr.roughness_factor.0, |sg| 1.0 - sg.glossiness_factor.0).clamp(0.0, 1.0);
+                if amount > 0.0 && (!material.pbr || material.transmission != amount || material.roughness != roughness) {
+                    return Err("stale transmissive material".into());
+                }
+            }
+        }
         // The interactive loader may warn and substitute an untextured material. A cache
         // must never turn that fallback into a successful import of the original asset.
         let slots = [
@@ -552,6 +569,27 @@ mod tests {
             prepared.meshes[0].0.vertices[1].color[3] = channel;
             assert!(decode(path, None, PAINT, &encode(&prepared, PAINT, false).unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn imported_finishes_preserve_base_roughness_and_reject_stale_bakes() {
+        let path = Path::new("finishes.glb");
+        let source = include_bytes!("../../../examples/showcase/material-import/assets/finishes.glb");
+        let cache = compile(path, source, None).unwrap();
+        let mut prepared = decode(path, None, source, &cache).unwrap();
+        let coat = &prepared.model.meshes[0][0].material;
+        assert!(coat.pbr);
+        assert_eq!((coat.clearcoat, coat.clearcoat_roughness, coat.roughness), (1.0, 0.1, 0.56));
+        let glass = &prepared.model.meshes[1][0].material;
+        assert!(glass.pbr);
+        assert_eq!((glass.transmission, glass.roughness), (0.92, 0.6));
+
+        // Recreate each previous importer defect independently with a correct source hash.
+        prepared.model.meshes[0][0].material.pbr = false;
+        assert!(!is_current(path, source, &encode(&prepared, source, false).unwrap(), false));
+        prepared.model.meshes[0][0].material.pbr = true;
+        prepared.model.meshes[1][0].material.roughness = 0.05;
+        assert!(!is_current(path, source, &encode(&prepared, source, false).unwrap(), false));
     }
 
     #[test]

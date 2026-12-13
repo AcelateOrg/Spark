@@ -69,6 +69,54 @@ impl Default for GiProbes {
     }
 }
 
+/// Fixed boxes for diffuse GI. Validate the entire layout before replacing a live set: all boxes
+/// share the same probe capacity, even if an author temporarily mutes one with zero strength.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GiVolumes(Vec<GiProbes>);
+
+impl GiVolumes {
+    /// Simultaneously resident boxes, also the shader's uniform array length.
+    pub const MAX_VOLUMES: usize = 4;
+    /// Maximum number of probe centres along any axis.
+    pub const MAX_AXIS: usize = 32;
+    /// Probe storage shared between all boxes (the capacity of the original single grid).
+    pub const CAPACITY: usize = Self::MAX_AXIS.pow(3);
+
+    /// Each volume has finite, ordered corners and uses the single-grid spacing and strength ranges.
+    /// Reject overfull layouts rather than silently truncating the last room or clipping one axis.
+    pub fn new(boxes: Vec<GiProbes>) -> Result<Self, String> {
+        if boxes.len() > Self::MAX_VOLUMES {
+            return Err(format!("expected at most {} volumes", Self::MAX_VOLUMES));
+        }
+        let mut total = 0;
+        for (index, b) in boxes.iter().enumerate() {
+            let at = index + 1;
+            if b.auto || !b.min.is_finite() || !b.max.is_finite() || !b.min.cmplt(b.max).all() {
+                return Err(format!("volume {at}: use fixed bounds with min below max on every axis"));
+            }
+            if !(0.25..=16.0).contains(&b.spacing) || !(0.0..=1.0).contains(&b.strength) {
+                return Err(format!("volume {at}: spacing must be 0.25..16 and strength 0..1"));
+            }
+            // Use the same scalar division as the renderer even on SIMD targets: a one-cell
+            // rounding difference at a multiple of spacing could overrun the shared atlas.
+            let steps = (b.max - b.min).to_array().map(|extent| extent / b.spacing);
+            if steps.iter().any(|&n| n >= Self::MAX_AXIS as f32) {
+                return Err(format!("volume {at}: at most {} probes per axis; increase spacing", Self::MAX_AXIS));
+            }
+            total += steps.map(|n| n.floor() as usize + 1).iter().product::<usize>();
+            if total > Self::CAPACITY {
+                return Err(format!("volume {at}: combined layout exceeds {} probes; increase spacing", Self::CAPACITY));
+            }
+        }
+        Ok(Self(boxes))
+    }
+
+    /// In authoring order. Empty means the renderer uses `RenderSettings::gi_probes` instead.
+    pub fn as_slice(&self) -> &[GiProbes] {
+        &self.0
+    }
+}
+
 /// How the frame is produced. Frame = 3D scene at the internal resolution -> 2D "scene" layer ->
 /// post passes in order (or a plain upscale when there are none) -> 2D "ui" layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +171,8 @@ pub struct RenderSettings {
     pub ssgi_distance: f32,
     /// Diffuse irradiance probes off screen (`None` = off). See [`GiProbes`].
     pub gi_probes: Option<GiProbes>,
+    /// Bounded local volumes. A nonempty layout replaces the single grid without changing its settings.
+    pub gi_volumes: GiVolumes,
     /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
     /// each other, which the shadow map is too coarse for. Traced through the previous frame's depth.
     pub contact_shadows: f32,
@@ -221,6 +271,7 @@ impl Default for RenderSettings {
             ssgi: 0.0,
             ssgi_distance: 3.0,
             gi_probes: None,
+            gi_volumes: GiVolumes::default(),
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
             fog_falloff: 0.0,

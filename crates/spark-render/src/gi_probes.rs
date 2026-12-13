@@ -1,7 +1,7 @@
 //! Diffuse irradiance probes (`graphics.gi_probes`): light bounced by nearby geometry, including geometry the camera
 //! cannot see.
 //!
-//! The volume is a 3D grid of probes. Static geometry is rasterized into a coarse voxel grid from the objects' world
+//! Each volume is a 3D grid of probes. Opaque geometry is rasterized into a coarse voxel grid from the objects' world
 //! bounds and materials; each probe traces a fixed set of directions (a Fibonacci sphere, so the result does not depend
 //! on frame rate or wall clock) through that grid and stores the incoming bounce as L1 spherical harmonics. The
 //! irradiance / PI of a surface is `c0 + c1*n.x + c2*n.y + c3*n.z`, which a PBR surface multiplies by its albedo.
@@ -13,8 +13,11 @@
 //! Cost is bounded by [`PROBE_BUDGET`]: at most that many probes are traced per frame, from the grid centre outwards,
 //! so the probes a camera in the middle samples light up first and a volume of 2197 probes refreshes in about 35 frames.
 //! Unchanged volumes stop tracing and uploading when converged. A snapped camera move retains overlapping
-//! samples in world space while the newly exposed part streams in. No GPU ray tracing or readback is involved.
+//! samples in world space while the newly exposed part streams in. Fixed local boxes (`graphics.gi_volumes`)
+//! share the same atlas and tracing budget; the shader blends them only where their bounds overlap.
+//! No GPU ray tracing or readback is involved.
 
+use spark_core::render::{GiVolumes, RenderSettings};
 use spark_core::{Mat4, Vec3};
 
 use crate::ibl::f32_to_half;
@@ -176,11 +179,15 @@ impl Voxels {
         voxels
     }
 
-    fn add(&mut self, object: &VoxelObject) {
+    fn intersects(&self, object: &VoxelObject) -> bool {
         // Only clamp boxes that actually intersect this volume. Otherwise a distant building becomes
         // a phantom wall (and potentially an emitter) on the nearest border of the voxel grid.
         let max = self.min + Vec3::from_array(self.dims.map(|n| n as f32)) * self.cell;
-        if !object.min.is_finite() || !object.max.is_finite() || object.max.cmplt(self.min).any() || object.min.cmpge(max).any() {
+        object.min.is_finite() && object.max.is_finite() && object.max.cmpge(self.min).all() && object.min.cmplt(max).all()
+    }
+
+    fn add(&mut self, object: &VoxelObject) {
+        if !self.intersects(object) {
             return;
         }
         let cell_of = |p: Vec3, i: usize| {
@@ -474,25 +481,73 @@ const TEXTURE_AXIS: usize = MAX_PROBE_AXIS;
 /// How the CPU texture is laid out for `queue.write_texture`: width 32 * 8 bytes = 256, the copy alignment.
 const _: () = assert!(TEXTURE_AXIS * 8 == 256, "the probe texture copy must be 256-byte row aligned");
 
-/// The GPU probe texture and the CPU volume behind it.
+/// Fixed box locations for the fragment shader. The main frame block is already 4096 bytes;
+/// this small uniform uses no additional sampled texture or storage-buffer slot.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct BoxRecord {
+    min_strength: [f32; 4],
+    counts_spacing: [f32; 4],
+    max_offset: [f32; 4],
+}
+
+const BOXES: usize = GiVolumes::MAX_VOLUMES;
+pub(crate) const BOX_BYTES: u64 = std::mem::size_of::<[BoxRecord; BOXES]>() as u64;
+pub(crate) use crate::limits::GI_BOXES_BINDING;
+
+struct Resident {
+    volume: Volume,
+    /// Next probe to trace and remaining work before this box can sleep.
+    next: usize,
+    remaining: usize,
+    scene_key: u64,
+    sunlight: (Vec3, [f32; 3]),
+}
+
+impl Resident {
+    fn new(grid: Grid, objects: &[VoxelObject], sunlight: (Vec3, [f32; 3])) -> Self {
+        let volume = Volume::for_grid(grid, objects);
+        let scene_key = objects_hash(objects, &volume.voxels);
+        Self { volume, next: 0, remaining: grid.total(), scene_key, sunlight }
+    }
+
+    fn refresh(&mut self, objects: &[VoxelObject], sunlight: (Vec3, [f32; 3])) {
+        // Only geometry touching this voxel grid can wake its probes. A moving actor in another
+        // room must not put every box back on the tracing queue.
+        let key = objects_hash(objects, &self.volume.voxels);
+        if key != self.scene_key {
+            self.volume.rebuild(objects);
+        }
+        if key != self.scene_key || self.sunlight != sunlight {
+            // Keep the cursor moving, even when the sun moves every frame.
+            self.remaining = self.volume.grid.total();
+            self.scene_key = key;
+            self.sunlight = sunlight;
+        }
+    }
+
+    fn trace(&mut self, bytes: &mut [u8], offset: usize) {
+        let index = self.volume.order[self.next];
+        self.next = (self.next + 1) % self.volume.grid.total();
+        self.volume.compute(index, self.sunlight.0, self.sunlight.1);
+        write_probe(bytes, offset + index, &self.volume.probes[index]);
+        self.remaining -= 1;
+    }
+}
+
+/// One fixed-size GPU atlas for both the legacy grid and the local volumes. Offsets are linear
+/// probe indices, not texture coordinates, so even small or narrow rooms share the same pages.
 pub(crate) struct GiProbes {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// Half-float bytes of the packed texture (five texels per probe).
+    boxes: wgpu::Buffer,
     bytes: Vec<u8>,
-    volume: Option<Volume>,
-    /// Next probe to trace, round robin.
-    next: usize,
-    /// Number of probes left before the current geometry and sunlight are fully represented.
-    remaining: usize,
-    sunlight: Option<(Vec3, [f32; 3])>,
-    /// Hash of the geometry and materials the voxels were built from (probes survive a scene-only change).
-    scene_key: Option<u64>,
-    /// Honest state for the frame block: false = the grid is off.
-    enabled: bool,
-    /// How much of the gathered bounce is added (the settings' strength, 0 while off).
-    strength: f32,
-    /// Frame of the last trace: a screenshot of the same frame must not advance the round robin.
+    residents: [Option<Resident>; BOXES],
+    records: [BoxRecord; BOXES],
+    /// Zero for the legacy, unbounded grid as well as when off.
+    pub(crate) box_count: u32,
+    /// Fair across boxes, including when a small box finishes in the middle of a frame.
+    cursor: usize,
     last_frame: Option<u64>,
 }
 
@@ -513,133 +568,155 @@ impl GiProbes {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let cells = TEXTURE_AXIS * TEXTURE_AXIS * TEXTURE_AXIS * TEXELS_PER_PROBE;
+        let boxes = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("spark diffuse GI volumes"),
+            size: BOX_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             texture,
             view,
-            bytes: vec![0; cells * 8],
-            volume: None,
-            next: 0,
-            remaining: 0,
-            sunlight: None,
-            scene_key: None,
-            enabled: false,
-            strength: 0.0,
+            boxes,
+            bytes: vec![0; GiVolumes::CAPACITY * TEXELS_PER_PROBE * 8],
+            residents: Default::default(),
+            records: Default::default(),
+            box_count: 0,
+            cursor: 0,
             last_frame: None,
         }
     }
 
-    pub(crate) fn view(&self) -> &wgpu::TextureView {
-        &self.view
+    pub(crate) fn bindings(&self) -> (&wgpu::TextureView, &wgpu::Buffer) {
+        (&self.view, &self.boxes)
     }
 
-    /// The frame block: xyz = grid minimum, w = strength; xyz = probe counts, w = spacing.
+    /// The public single-grid fields stay zero in local mode, including during reflection capture.
     pub(crate) fn frame_params(&self) -> ([f32; 4], [f32; 4]) {
-        match &self.volume {
-            Some(volume) if self.enabled => {
-                let grid = volume.grid;
-                (
-                    [grid.min.x, grid.min.y, grid.min.z, self.strength],
-                    [grid.dims[0] as f32, grid.dims[1] as f32, grid.dims[2] as f32, grid.spacing],
-                )
-            }
-            _ => ([0.0; 4], [0.0; 4]),
+        if self.box_count != 0 {
+            return ([0.0; 4], [0.0; 4]);
         }
+        (self.records[0].min_strength, self.records[0].counts_spacing)
     }
 
-    /// A level may reuse the same grid and frame counter, but never the previous level's light.
-    /// Invalidate even while the effect is off: the next sync clears the texture before sampling.
     pub(crate) fn level_changed(&mut self) {
         self.off();
-        self.volume = None;
+        self.last_frame = None;
     }
 
     #[cfg(test)]
     pub(crate) fn sample(&self, position: Vec3, normal: Vec3) -> [f32; 4] {
-        self.volume.as_ref().expect("GI volume").sample(position, normal)
+        self.residents[0].as_ref().expect("GI volume").volume.sample(position, normal)
     }
 
-    /// Stops sampling the grid (the texture keeps its last values, the shader ignores it).
     pub(crate) fn off(&mut self) {
-        self.enabled = false;
-        self.strength = 0.0;
-        self.last_frame = None;
+        if self.records[0].min_strength[3] == 0.0 {
+            return;
+        }
+        self.records = Default::default();
+        self.residents = Default::default();
+        self.box_count = 0;
+        self.cursor = 0;
     }
 
-    /// Updates the volume for this frame: rebuilds the voxels when the scene or the grid changed, then traces the
-    /// per-frame probe budget. `objects` are the world-space bounds/materials of the visible scene.
-    #[allow(clippy::too_many_arguments)] // the scene facts are distinct inputs and the caller already has them
+    /// Reconcile by grid, not slot. Reordering the rooms or removing an earlier one re-packs
+    /// already gathered samples rather than re-tracing them or showing the old occupant's light.
+    #[allow(clippy::too_many_arguments)] // scene facts already available at the caller
     pub(crate) fn sync(
         &mut self,
         queue: &wgpu::Queue,
-        settings: Option<spark_core::render::GiProbes>,
+        settings: &RenderSettings,
         frame: u64,
         camera: Vec3,
         objects: &[VoxelObject],
         sun_dir: Vec3,
         sun_color: [f32; 3],
     ) {
-        let Some(settings) = settings else {
+        let local = !settings.gi_volumes.as_slice().is_empty();
+        let requested = if local { settings.gi_volumes.as_slice() } else { settings.gi_probes.as_slice() };
+        let mut old = std::mem::take(&mut self.residents);
+        let mut records = [BoxRecord::default(); BOXES];
+        let mut total = 0;
+        let mut count = 0;
+        let mut repack = false;
+        let sunlight = (sun_dir, sun_color);
+        for b in requested {
+            let strength = if b.strength.is_finite() { b.strength.clamp(0.0, 1.0) } else { 1.0 };
+            if strength <= 0.0 {
+                continue;
+            }
+            let spacing = if b.spacing.is_finite() { b.spacing.clamp(MIN_SPACING, MAX_SPACING) } else { DEFAULT_SPACING };
+            let grid = if b.auto {
+                Grid::following(camera, spacing)
+            } else {
+                let lo = if b.min.is_finite() { b.min } else { Vec3::splat(-AUTO_EXTENT) };
+                let hi = if b.max.is_finite() { b.max } else { Vec3::splat(AUTO_EXTENT) };
+                Grid::new(lo, hi, spacing)
+            };
+            let record = BoxRecord {
+                min_strength: grid.min.extend(strength).to_array(),
+                counts_spacing: [grid.dims[0] as f32, grid.dims[1] as f32, grid.dims[2] as f32, grid.spacing],
+                max_offset: (if local { b.max } else { grid.max() }).extend(total as f32).to_array(),
+            };
+            let existing = old.iter().position(|v| v.as_ref().is_some_and(|r| r.volume.grid == grid));
+            let resident = if let Some(slot) = existing {
+                repack |= slot != count || self.records[slot].max_offset[3] != total as f32;
+                let mut resident = old[slot].take().expect("matched resident grid");
+                resident.refresh(objects, sunlight);
+                resident
+            } else {
+                repack = true;
+                let mut resident = Resident::new(grid, objects, sunlight);
+                if b.auto
+                    && self.box_count == 0
+                    && let Some(previous) = &old[0]
+                {
+                    resident.volume.inherit(&previous.volume);
+                }
+                resident
+            };
+            self.residents[count] = Some(resident);
+            records[count] = record;
+            total += grid.total();
+            count += 1;
+        }
+        if count == 0 {
             self.off();
             return;
-        };
-        let strength = if settings.strength.is_finite() { settings.strength.clamp(0.0, 1.0) } else { 1.0 };
-        if strength <= 0.0 {
-            self.off();
-            return;
         }
-        self.strength = strength;
-        let spacing = if settings.spacing.is_finite() { settings.spacing.clamp(MIN_SPACING, MAX_SPACING) } else { DEFAULT_SPACING };
-        let grid = if settings.auto {
-            Grid::following(camera, spacing)
-        } else {
-            // A non-finite bound (from a script) must not reach the shader or the loop counters.
-            let lo = if settings.min.is_finite() { settings.min } else { Vec3::splat(-AUTO_EXTENT) };
-            let hi = if settings.max.is_finite() { settings.max } else { Vec3::splat(AUTO_EXTENT) };
-            Grid::new(lo, hi, spacing)
-        };
-        let scene_key = objects_hash(objects);
-        let rebuilt = self.volume.as_ref().is_none_or(|v| v.grid != grid);
-        if rebuilt {
-            let mut volume = Volume::for_grid(grid, objects);
-            if settings.auto
-                && let Some(old) = &self.volume
-            {
-                volume.inherit(old);
+        if local && (self.box_count != count as u32 || self.records != records) {
+            queue.write_buffer(&self.boxes, 0, bytemuck::cast_slice(&records));
+        }
+        self.records = records;
+        self.box_count = if local { count as u32 } else { 0 };
+        if repack {
+            self.bytes[..page_bytes(total)].fill(0);
+            for (record, resident) in self.records.iter().zip(&self.residents) {
+                let Some(resident) = resident else { break };
+                let offset = record.max_offset[3] as usize;
+                for (i, probe) in resident.volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
+                    write_probe(&mut self.bytes, offset + i, probe);
+                }
             }
-            self.next = 0;
-            self.bytes.fill(0);
-            for (index, probe) in volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
-                write_probe(&mut self.bytes, &grid, index, probe);
+        }
+        // Exactly one shared frame budget, even if a screenshot or second view draws again.
+        let mut traced = 0;
+        if self.last_frame != Some(frame) {
+            while traced < PROBE_BUDGET {
+                let slot =
+                    (0..count).map(|i| (self.cursor + i) % count).find(|&i| self.residents[i].as_ref().is_some_and(|r| r.remaining > 0));
+                let Some(slot) = slot else { break };
+                self.residents[slot].as_mut().expect("active resident").trace(&mut self.bytes, records[slot].max_offset[3] as usize);
+                self.cursor = (slot + 1) % count;
+                traced += 1;
             }
-            self.volume = Some(volume);
-        } else if self.scene_key != Some(scene_key)
-            && let Some(volume) = self.volume.as_mut()
-        {
-            // Geometry moved: the voxels are new, the probes in hand stay and refresh round robin (no pop to black).
-            volume.rebuild(objects);
         }
-        let Some(volume) = self.volume.as_mut() else { return };
-        if rebuilt || self.scene_key != Some(scene_key) || self.sunlight != Some((sun_dir, sun_color)) {
-            // A continually moving sun or object must not restart at probe zero and starve the corners.
-            self.remaining = grid.total();
-            self.scene_key = Some(scene_key);
-            self.sunlight = Some((sun_dir, sun_color));
-        }
-        // A screenshot draws the same frame again: the round robin must not advance there.
-        if self.remaining > 0 && (rebuilt || self.last_frame != Some(frame)) {
+        if traced > 0 {
             self.last_frame = Some(frame);
-            let count = self.remaining.min(PROBE_BUDGET);
-            for _ in 0..count {
-                let index = volume.order[self.next];
-                self.next = (self.next + 1) % grid.total();
-                volume.compute(index, sun_dir, sun_color);
-                write_probe(&mut self.bytes, &volume.grid, index, &volume.probes[index]);
-            }
-            self.remaining -= count;
-            write_texture(queue, &self.texture, &self.bytes);
         }
-        self.enabled = true;
+        if repack || traced > 0 {
+            write_texture(queue, &self.texture, &self.bytes[..page_bytes(total)]);
+        }
     }
 }
 
@@ -649,7 +726,7 @@ fn voxels_around(grid: &Grid, objects: &[VoxelObject]) -> Voxels {
     Voxels::build(grid.min - pad, grid.max() + pad, objects)
 }
 
-fn objects_hash(objects: &[VoxelObject]) -> u64 {
+fn objects_hash(objects: &[VoxelObject], voxels: &Voxels) -> u64 {
     // FNV-1a over the bounds and the materials the voxels are built from.
     fn mix(h: &mut u64, bits: u64) {
         *h ^= bits;
@@ -659,8 +736,7 @@ fn objects_hash(objects: &[VoxelObject]) -> u64 {
         mix(h, u64::from(v.to_bits()));
     }
     let mut h = 0x8422_2325_cbf2_9ce4u64;
-    mix(&mut h, objects.len() as u64);
-    for o in objects {
+    for o in objects.iter().filter(|o| voxels.intersects(o)) {
         for v in [o.min.x, o.min.y, o.min.z, o.max.x, o.max.y, o.max.z] {
             f(&mut h, v);
         }
@@ -671,8 +747,15 @@ fn objects_hash(objects: &[VoxelObject]) -> u64 {
     h
 }
 
-fn write_probe(bytes: &mut [u8], grid: &Grid, index: usize, probe: &Probe) {
-    let (x, y, z) = grid.xyz(index);
+const PAGE_CELLS: usize = TEXTURE_AXIS * TEXTURE_AXIS;
+
+fn page_bytes(total: usize) -> usize {
+    total.div_ceil(PAGE_CELLS) * PAGE_CELLS * TEXELS_PER_PROBE * 8
+}
+
+fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) {
+    let page = index / PAGE_CELLS;
+    let xy = index % PAGE_CELLS;
     let texels = [
         [probe.c[0][0], probe.c[0][1], probe.c[0][2], probe.mean[0]],
         [probe.c[1][0], probe.c[1][1], probe.c[1][2], probe.mean[1]],
@@ -681,7 +764,7 @@ fn write_probe(bytes: &mut [u8], grid: &Grid, index: usize, probe: &Probe) {
         [probe.mean[4], probe.mean[5], if probe.valid { 1.0 } else { 0.0 }, 0.0],
     ];
     for (k, texel) in texels.iter().enumerate() {
-        let at = ((z * TEXELS_PER_PROBE + k) * TEXTURE_AXIS * TEXTURE_AXIS + y * TEXTURE_AXIS + x) * 8;
+        let at = ((page * TEXELS_PER_PROBE + k) * PAGE_CELLS + xy) * 8;
         for (ch, value) in texel.iter().enumerate() {
             let half = f32_to_half(*value);
             bytes[at + ch * 2..at + ch * 2 + 2].copy_from_slice(&half.to_le_bytes());
@@ -700,7 +783,7 @@ fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, bytes: &[u8]) {
             bytes_per_row: Some((TEXTURE_AXIS * 8) as u32),
             rows_per_image: Some(TEXTURE_AXIS as u32),
         },
-        texture.size(),
+        wgpu::Extent3d { depth_or_array_layers: (bytes.len() / (PAGE_CELLS * 8)) as u32, ..texture.size() },
     );
 }
 
@@ -721,7 +804,7 @@ pub(crate) fn world_bounds(model: &Mat4, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
     (lo, hi)
 }
 
-// The L1 probe texel layout must match `probe_tap` in `sky.wgsl`: five texels per probe, z-major.
+// The L1 texel layout matches `probe_tap` in `sky.wgsl`: one 32 × 32 page occupies five z planes.
 
 #[cfg(test)]
 mod tests {
@@ -771,25 +854,99 @@ mod tests {
     fn a_static_grid_sleeps_until_the_sun_or_geometry_changes() {
         let _guard = crate::test_support::gpu_guard();
         let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
-        let settings = Some(spark_core::render::GiProbes { spacing: 8.0, ..Default::default() });
+        let settings =
+            RenderSettings { gi_probes: Some(spark_core::render::GiProbes { spacing: 8.0, ..Default::default() }), ..Default::default() };
         let grid = &mut renderer.gi_probes;
         let frame = |grid: &mut GiProbes, tick, objects: &[VoxelObject], sun| {
-            grid.sync(&renderer.queue, settings, tick, Vec3::ZERO, objects, Vec3::NEG_Y, sun);
+            grid.sync(&renderer.queue, &settings, tick, Vec3::ZERO, objects, Vec3::NEG_Y, sun);
         };
         frame(grid, 1, &[], white());
         frame(grid, 1, &[], white());
-        assert_eq!(grid.remaining, 125 - PROBE_BUDGET, "a second view must not spend the same frame's budget twice");
+        let remaining = |grid: &GiProbes| grid.residents[0].as_ref().unwrap().remaining;
+        assert_eq!(remaining(grid), 125 - PROBE_BUDGET, "a second view must not spend the same frame's budget twice");
         frame(grid, 2, &[], white());
-        assert_eq!(grid.remaining, 0);
+        assert_eq!(remaining(grid), 0);
         frame(grid, 3, &[], white());
         assert_eq!(grid.last_frame, Some(2), "an unchanged scene should incur no trace/upload");
         frame(grid, 4, &[], red());
-        assert_eq!(grid.remaining, 125 - PROBE_BUDGET);
+        assert_eq!(remaining(grid), 125 - PROBE_BUDGET);
         let wall = VoxelObject { min: Vec3::new(-2.0, -4.0, -4.0), max: Vec3::new(-1.0, 4.0, 4.0), albedo: red(), emissive: red() };
         frame(grid, 5, &[wall], red());
-        assert_eq!(grid.remaining, 125 - PROBE_BUDGET);
+        assert_eq!(remaining(grid), 125 - PROBE_BUDGET);
         frame(grid, 6, &[wall], red());
         assert!(grid.sample(Vec3::ZERO, Vec3::NEG_X)[0] > 0.01);
+
+        // All four rooms get an equal share. Once they settle, only a change in a room's
+        // own padded voxel bounds can wake it. A distant actor must not churn the other three.
+        let boxes = (0..4)
+            .map(|i| {
+                let min = Vec3::X * (i as f32 * 16.0) - Vec3::splat(2.0);
+                spark_core::render::GiProbes { min, max: min + Vec3::splat(4.0), spacing: 1.0, ..Default::default() }
+            })
+            .collect();
+        let rooms = RenderSettings { gi_volumes: GiVolumes::new(boxes).unwrap(), ..settings };
+        let neighbours = |grid: &GiProbes| grid.residents.each_ref().map(|r| r.as_ref().unwrap().remaining);
+        for tick in 7..=14 {
+            grid.sync(&renderer.queue, &rooms, tick, Vec3::ZERO, &[], Vec3::NEG_Y, red());
+            if tick == 7 {
+                assert_eq!(neighbours(grid), [125 - PROBE_BUDGET / 4; 4]);
+            }
+        }
+        assert_eq!(neighbours(grid), [0; 4]);
+        grid.sync(&renderer.queue, &rooms, 15, Vec3::ZERO, &[wall], Vec3::NEG_Y, red());
+        assert_eq!(neighbours(grid), [125 - PROBE_BUDGET, 0, 0, 0]);
+    }
+
+    #[test]
+    fn two_gi_rooms_stay_local_across_overlap_reordering_and_removal() {
+        use spark_core::{
+            Material, MeshData, World,
+            render::{DebugView, GiProbes as BoxSettings},
+        };
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(64, 64) else { return };
+        let mut world = World::new();
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.debug_view = DebugView::Probes;
+        world.scene.camera.position = Vec3::ZERO;
+        world.scene.camera.look_at(Vec3::NEG_Z);
+        world.scene.camera.fov = 90.0;
+        world.scene.sun.intensity = 0.0;
+        world.scene.ambient = Color::BLACK;
+        let receiver = world.add_mesh(MeshData::quad(12.0, 6.0));
+        let screen = world.spawn(receiver, Material::pbr(Color::WHITE, 0.0, 1.0));
+        world.scene[screen].transform.position.z = -5.0;
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        for (x, color) in [(-4.0, Color::rgb(1.0, 0.0, 0.0)), (4.0, Color::rgb(0.0, 0.0, 1.0))] {
+            let lamp = world.spawn(cube, Material::unlit(color));
+            world.scene[lamp].transform.position = Vec3::new(x, 0.0, -2.0);
+            world.scene[lamp].transform.scale = Vec3::new(3.0, 4.0, 0.2);
+        }
+        let room =
+            |x| BoxSettings { min: Vec3::new(x, -1.5, -5.5), max: Vec3::new(x + 3.0, 1.5, -2.5), spacing: 1.0, ..Default::default() };
+        let (left, right) = (room(-4.5), room(1.5));
+        world.render.gi_volumes = GiVolumes::new(vec![left, right]).unwrap();
+        renderer.draw_timed(&world).unwrap();
+        world.time.frame += 1;
+        let lit = renderer.screenshot(&world).unwrap();
+        let (red, blue) = (lit.pixel(16, 32), lit.pixel(48, 32));
+        assert!(red[0] > red[2] && blue[2] > blue[0], "separate off-screen emitters: {red:?} and {blue:?}");
+        assert_eq!(lit.pixel(32, 32), [0, 0, 0, 255], "GI must not spill into the gap");
+        world.render.gi_volumes = GiVolumes::new(vec![right, left]).unwrap();
+        assert_eq!(renderer.screenshot(&world).unwrap().pixels, lit.pixels, "same-frame repack must retain settled light");
+
+        world.render.debug_view = DebugView::Off;
+        let one = renderer.screenshot(&world).unwrap().pixel(16, 32);
+        world.render.gi_volumes = GiVolumes::new(vec![right, left, left]).unwrap();
+        world.time.frame += 1;
+        let two = renderer.screenshot(&world).unwrap().pixel(16, 32);
+        assert!(one[0] > 0 && one[0].abs_diff(two[0]) <= 1, "overlap must not double lighting: {one:?} / {two:?}");
+        world.render.gi_volumes = GiVolumes::new(vec![right]).unwrap();
+        world.render.debug_view = DebugView::Probes;
+        let removed = renderer.screenshot(&world).unwrap();
+        assert_eq!(removed.pixel(16, 32), [0, 0, 0, 255]);
+        assert_eq!(removed.pixel(48, 32), blue);
     }
 
     /// A white floor under a red emissive wall on its -X side: a point next to the wall reads red bounce even though the

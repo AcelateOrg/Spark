@@ -187,6 +187,7 @@ impl Renderer {
                 // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
                 texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
                 // Diffuse irradiance probe volume (`gi_probes.rs`), read with `textureLoad` in `sky.wgsl`.
+                uniform_entry(crate::gi_probes::GI_BOXES_BINDING, false, crate::gi_probes::BOX_BYTES, fs),
                 wgpu::BindGroupLayoutEntry {
                     binding: crate::gi_probes::PROBES_BINDING,
                     visibility: fs,
@@ -337,7 +338,7 @@ impl Renderer {
             (&probes.buffer, &probes.view),
             ssgi.view(),
             transmission.view(),
-            gi_probes.view(),
+            gi_probes.bindings(),
         );
         let probe_frame_bind_group = frame_bind_group(
             &device,
@@ -358,7 +359,7 @@ impl Renderer {
             (&probes.buffer, &probes.view),
             ssgi.view(),
             transmission.view(),
-            gi_probes.view(),
+            gi_probes.bindings(),
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),

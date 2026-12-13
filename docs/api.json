@@ -2598,6 +2598,33 @@
       "doc": "Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,\n`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance\nbetween probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),\na grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes."
     },
     {
+      "name": "GiVolumeSettings",
+      "def": "{ min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?, }",
+      "doc": "One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.",
+      "fields": [
+        {
+          "name": "min",
+          "ty": "(vector | { number })",
+          "doc": ""
+        },
+        {
+          "name": "max",
+          "ty": "(vector | { number })",
+          "doc": ""
+        },
+        {
+          "name": "spacing",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "MotionBlurSettings",
       "def": "{ strength: number?, samples: number? } | boolean",
       "doc": ""
@@ -8925,6 +8952,13 @@
             "name": "gi_probes",
             "ty": "GiProbesSettings?",
             "doc": "light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings"
+          }
+        },
+        {
+          "Field": {
+            "name": "gi_volumes",
+            "ty": "{ GiVolumeSettings }?",
+            "doc": "Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add."
           }
         },
         {

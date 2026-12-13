@@ -134,6 +134,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `AutoExposureSettings` (type) - Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
 - `SsaoSettings` (type)
 - `GiProbesSettings` (type) - Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
+- `GiVolumeSettings` (type) - One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
 - `MotionBlurSettings` (type)
 - `DofSettings` (type)
 - `ColorGradingSettings` (type)

@@ -1,0 +1,12 @@
+local lacquer = test.find("Lacquer")
+local glass = test.find("Glass")
+local coat = assert(lacquer.material)
+local frost = assert(glass.material)
+test.step("Imported coat PBR: " .. tostring(coat.pbr) .. ", glass roughness: " .. tostring(frost.roughness))
+test.expect(coat.pbr and coat.clearcoat == 1 and math.abs(coat.clearcoat_roughness - 0.1) < 0.001, "active lacquer")
+test.expect(frost.pbr and math.abs(frost.roughness - 0.60) < 0.001, "frosted base roughness")
+test.expect(math.abs(frost.transmission - 0.92) < 0.001 and math.abs(frost.ior - 1.47) < 0.001
+    and math.abs(frost.thickness - 0.12) < 0.001, "glass volume")
+test.tap("space")
+test.eq(assert(lacquer.material).clearcoat_roughness, coat.clearcoat_roughness)
+test.eq(assert(glass.material).roughness, frost.roughness)

@@ -184,40 +184,39 @@ impl Renderer {
         let light_count = lights.len();
         // Diffuse probes: the bounce light of the whole scene, including geometry past the screen edge. Only opaque
         // meshes are solid to a probe ray; a transparent one lets light through and is left out.
-        match rs.gi_probes {
-            Some(settings) => {
-                let mut objects = Vec::new();
-                for (id, obj) in scene.iter() {
-                    let i = id.index() as usize;
-                    if obj.mesh.is_none() || !vis[i] || obj.material.is_transparent() {
-                        continue;
-                    }
-                    let bounds = obj.local_bounds();
-                    if bounds.is_empty() {
-                        continue;
-                    }
-                    let (min, max) = world_bounds(&mats[i], bounds.min, bounds.max);
-                    let color = obj.material.color.to_linear();
-                    // An unlit surface shows its color as is, so to a probe it is a light source, not a reflector.
-                    let emissive = if obj.material.unlit { color } else { obj.material.emissive.to_linear() };
-                    objects.push(VoxelObject {
-                        min,
-                        max,
-                        albedo: [color[0], color[1], color[2]],
-                        emissive: [emissive[0], emissive[1], emissive[2]],
-                    });
+        if rs.gi_probes.is_some() || !rs.gi_volumes.as_slice().is_empty() {
+            let mut objects = Vec::new();
+            for (id, obj) in scene.iter() {
+                let i = id.index() as usize;
+                if obj.mesh.is_none() || !vis[i] || obj.material.is_transparent() {
+                    continue;
                 }
-                self.gi_probes.sync(
-                    &self.queue,
-                    Some(settings),
-                    world.time.frame,
-                    cam.position,
-                    &objects,
-                    scene.sun.direction.normalize_or(Vec3::NEG_Y),
-                    [sun[0] * si, sun[1] * si, sun[2] * si],
-                );
+                let bounds = obj.local_bounds();
+                if bounds.is_empty() {
+                    continue;
+                }
+                let (min, max) = world_bounds(&mats[i], bounds.min, bounds.max);
+                let color = obj.material.color.to_linear();
+                // An unlit surface shows its color as is, so to a probe it is a light source, not a reflector.
+                let emissive = if obj.material.unlit { color } else { obj.material.emissive.to_linear() };
+                objects.push(VoxelObject {
+                    min,
+                    max,
+                    albedo: [color[0], color[1], color[2]],
+                    emissive: [emissive[0], emissive[1], emissive[2]],
+                });
             }
-            None => self.gi_probes.off(),
+            self.gi_probes.sync(
+                &self.queue,
+                rs,
+                world.time.frame,
+                cam.position,
+                &objects,
+                scene.sun.direction.normalize_or(Vec3::NEG_Y),
+                [sun[0] * si, sun[1] * si, sun[2] * si],
+            );
+        } else {
+            self.gi_probes.off();
         }
         self.decals.sync(&self.queue, world);
         // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
@@ -303,7 +302,7 @@ impl Renderer {
                 (&self.probes.buffer, &self.probes.view),
                 self.ssgi.view(),
                 self.transmission.view(),
-                self.gi_probes.view(),
+                self.gi_probes.bindings(),
             );
             // A capture has its own camera and light list, including lamps behind the main camera.
             self.probe_frame_bind_group = frame_bind_group(
@@ -325,7 +324,7 @@ impl Renderer {
                 (&self.probes.buffer, &self.probes.view),
                 self.ssgi.view(),
                 self.transmission.view(),
-                self.gi_probes.view(),
+                self.gi_probes.bindings(),
             );
             self.frame_group_key = key;
         }
@@ -368,7 +367,7 @@ impl Renderer {
             ambient: scene.ambient.to_linear(),
             fog_color,
             fog,
-            light_count: [light_count as u32, self.decals.count, 0, 0],
+            light_count: [light_count as u32, self.decals.count, 0, self.gi_probes.box_count],
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             // With the shift of this frame: the difference to `view_proj` is the motion alone.

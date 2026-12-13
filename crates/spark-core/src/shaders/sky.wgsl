@@ -291,6 +291,15 @@ fn ssgi_gather(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 // is the directional depth cube.
 @group(0) @binding(17) var spark_probes: texture_3d<f32>;
 
+// Mirrors BoxRecord in gi_probes.rs. Shared atlas capacity: 32³ cells, five 32×32
+// planes for each page of 1024 cells. A box can start at any cell, not just a page boundary.
+struct SparkGiBox {
+    min_strength: vec4<f32>,
+    counts_spacing: vec4<f32>,
+    max_offset: vec4<f32>,
+}
+@group(0) @binding(20) var<uniform> spark_gi_boxes: array<SparkGiBox, 4>;
+
 const PROBE_TEXELS: i32 = 5;
 // Width of a direction's depth moment relative to its mean, for the visibility falloff (mirrors `gi_probes.rs`).
 const PROBE_DEPTH_SPREAD: f32 = 0.25;
@@ -302,8 +311,9 @@ struct ProbeTap {
     valid: f32,
 }
 
-// One probe's irradiance and six directional depth means at `coord` for normal `n`.
-fn probe_tap(coord: vec3<i32>, n: vec3<f32>) -> ProbeTap {
+// One probe's irradiance and six directional depth means at a packed index for normal `n`.
+fn probe_tap(index: i32, n: vec3<f32>) -> ProbeTap {
+    let coord = vec3<i32>(index % 32, (index / 32) % 32, index / 1024);
     let z = coord.z * PROBE_TEXELS;
     let t0 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z), 0);
     let t1 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 1), 0);
@@ -343,15 +353,15 @@ fn probe_visibility(mean: f32, dist: f32) -> f32 {
 
 // Diffuse light bounced by nearby geometry (off screen included), trilinearly from the probe grid: rgb = irradiance /
 // PI, a = share of the eight probes that are valid and visible (0 = the grid is off or has not gathered here yet).
-fn probe_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
-    let strength = frame.probes.w;
+fn spark_sample_gi_grid(world_pos: vec3<f32>, n: vec3<f32>, origin: vec4<f32>, info: vec4<f32>, offset: i32) -> vec4<f32> {
+    let strength = origin.w;
     if (strength <= 0.0) {
         return vec4<f32>(0.0);
     }
-    let counts = frame.probes_info.xyz;
-    let spacing = frame.probes_info.w;
+    let counts = info.xyz;
+    let spacing = info.w;
     let last = max(counts - vec3<f32>(1.0), vec3<f32>(0.0));
-    let p = clamp((world_pos - frame.probes.xyz) / spacing, vec3<f32>(0.0), last);
+    let p = clamp((world_pos - origin.xyz) / spacing, vec3<f32>(0.0), last);
     let base = vec3<i32>(floor(p));
     let next = vec3<i32>(min(vec3<f32>(base) + vec3<f32>(1.0), last));
     let f = p - vec3<f32>(base);
@@ -364,8 +374,9 @@ fn probe_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         let coord = vec3<i32>(select(base.x, next.x, use_x), select(base.y, next.y, use_y), select(base.z, next.z, use_z));
         let corner = select(vec3<f32>(1.0) - f, f, vec3<bool>(use_x, use_y, use_z));
         let trilinear = corner.x * corner.y * corner.z;
-        let tap = probe_tap(coord, n);
-        let probe_pos = frame.probes.xyz + vec3<f32>(coord) * spacing;
+        let index = offset + (coord.z * i32(counts.y) + coord.y) * i32(counts.x) + coord.x;
+        let tap = probe_tap(index, n);
+        let probe_pos = origin.xyz + vec3<f32>(coord) * spacing;
         let to_surface = world_pos - probe_pos;
         let vis = probe_visibility(tap.means[probe_direction(to_surface)], length(to_surface));
         let w = trilinear * vis * tap.valid;
@@ -376,6 +387,37 @@ fn probe_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     return vec4<f32>(sum / weight, clamp(weight, 0.0, 1.0) * strength);
+}
+
+fn probe_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let count = frame.light_count.w;
+    if (count == 0u) {
+        return spark_sample_gi_grid(world_pos, n, frame.probes, frame.probes_info, 0);
+    }
+    // Closed boundaries keep a floor at min.y lit. Within overlaps, use the distance to
+    // the nearest face in probe spacings and normalize; a duplicated room is not twice as bright.
+    var radiance = vec3<f32>(0.0);
+    var visibility = 0.0;
+    var total = 0.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let region = spark_gi_boxes[i];
+        let edge = min(world_pos - region.min_strength.xyz, region.max_offset.xyz - world_pos);
+        let inside = min(edge.x, min(edge.y, edge.z));
+        if (inside < 0.0) {
+            continue;
+        }
+        let tap = spark_sample_gi_grid(world_pos, n, region.min_strength, region.counts_spacing, i32(region.max_offset.w));
+        if (tap.a > 0.0) {
+            let share = clamp(inside / region.counts_spacing.w, 0.001, 1.0);
+            radiance = radiance + tap.rgb * (share * tap.a);
+            visibility = visibility + share * tap.a;
+            total = total + share;
+        }
+    }
+    if (visibility <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(radiance / visibility, visibility / total);
 }
 
 // ─── Contact shadows (the SSR history's depth) ───

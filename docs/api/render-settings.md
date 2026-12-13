@@ -68,6 +68,17 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   exposed region fills in first. A value outside those ranges is an error, as is a `min` that is not below
   `max` on every axis. Each probe also stores
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
+- `graphics.gi_volumes` is an array of up to four local GI boxes. Each needs fixed `min` and `max` corners;
+  `spacing` and `strength` use the same defaults and ranges as `gi_probes`. No `auto`. A nonempty array overrides
+  the single grid without changing it. Assign `nil` or `{}` to restore it. Read back a copy; assign the whole list
+  to edit it. A bad box or an over-budget list leaves the old layout intact.
+  The boxes share 32,768 probes and a round-robin budget of 64 updates per frame. Count
+  `floor((max - min) / spacing) + 1` per axis (at most 32), multiply the three counts for each box, then sum.
+  Outside all boxes the diffuse probe contribution is zero. In overlaps, samples nearer the interior of a box
+  carry more weight; coincident boxes do not double the light. Geometry changes wake only the boxes whose
+  padded voxel bounds they touch. These are live probes, not a saved lightmap.
+  In `examples/showcase/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
+  light: red and green with a dark strip between them. Press **M** again to return to the single grid.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
 - `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.
@@ -184,6 +195,7 @@ graphics.ssr_distance: number
 graphics.ssgi: number
 graphics.ssgi_distance: number
 graphics.gi_probes: GiProbesSettings?
+graphics.gi_volumes: { GiVolumeSettings }?
 graphics.contact_shadows: number
 graphics.contact_shadow_length: number
 graphics.fog_falloff: number
@@ -215,6 +227,7 @@ graphics.vignette: VignetteSettings?
 - `ssgi`: screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
 - `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
+- `gi_volumes`: Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
 - `contact_shadows`: screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
 - `contact_shadow_length`: maximum contact ray length in meters (default 0.4); local rays stop at the light
 - `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
@@ -282,6 +295,19 @@ Diffuse irradiance probes: the bounce light of nearby geometry, including what i
 `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
 between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),
 a grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes.
+
+### `GiVolumeSettings` (type)
+
+```luau
+type GiVolumeSettings = { min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?, }
+```
+
+One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
+
+- `min`: `(vector | { number })`
+- `max`: `(vector | { number })`
+- `spacing`: `number?`
+- `strength`: `number?`
 
 ### `MotionBlurSettings` (type)
 

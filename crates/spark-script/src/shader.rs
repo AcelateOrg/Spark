@@ -238,6 +238,7 @@ const RENDER_KEYS: &[&str] = &[
     "ssgi",
     "ssgi_distance",
     "gi_probes",
+    "gi_volumes",
     "contact_shadows",
     "contact_shadow_length",
     "fog_falloff",
@@ -404,6 +405,29 @@ impl UserData for LuaRender {
             }
             with(lua, |w| {
                 w.render.gi_probes = settings;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_volumes", |lua, _| {
+            with(lua, |w| {
+                let boxes = w.render.gi_volumes.as_slice();
+                if boxes.is_empty() {
+                    return Ok(Value::Nil);
+                }
+                let list = lua.create_table_with_capacity(boxes.len(), 0)?;
+                for (i, b) in boxes.iter().enumerate() {
+                    let t = lua.create_table()?;
+                    b.write(lua, &t)?;
+                    t.raw_set("auto", Value::Nil)?;
+                    list.raw_set(i + 1, t)?;
+                }
+                Ok(Value::Table(list))
+            })
+        });
+        f.add_field_method_set("gi_volumes", |lua, _, value: Value| {
+            let layout = gi_volumes(value)?;
+            with(lua, |w| {
+                w.render.gi_volumes = layout;
                 Ok(())
             })
         });
@@ -697,7 +721,7 @@ macro_rules! fx_settings {
 }
 
 use spark_core::render::{
-    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, MotionBlur, Ssao, Vignette,
+    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, GiVolumes, MotionBlur, Ssao, Vignette,
 };
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
 fx_settings!(AutoExposure, "auto_exposure", {
@@ -751,6 +775,41 @@ impl FxSettings for GiProbes {
     }
 }
 
+/// A hole, nonnumeric key or oversized layout must not quietly discard later rooms.
+fn gi_volumes(value: Value) -> LuaResult<GiVolumes> {
+    let list = match value {
+        Value::Nil => return Ok(GiVolumes::default()),
+        Value::Table(t) => t,
+        _ => return Err(rt("graphics.gi_volumes: expected an array of volume tables or nil")),
+    };
+    let len = list.raw_len();
+    if len > GiVolumes::MAX_VOLUMES {
+        return Err(rt(format!("graphics.gi_volumes: expected at most {} volumes", GiVolumes::MAX_VOLUMES)));
+    }
+    for pair in list.pairs::<Value, Value>() {
+        if !matches!(pair?.0, Value::Integer(k) if k >= 1 && k as usize <= len) {
+            return Err(rt("graphics.gi_volumes: expected a dense array starting at 1"));
+        }
+    }
+    let mut boxes = Vec::with_capacity(len);
+    for i in 1..=len {
+        let what = format!("graphics.gi_volumes[{i}]");
+        let Value::Table(t) = list.raw_get::<Value>(i)? else {
+            return Err(rt(format!("{what}: expected a volume table")));
+        };
+        check_table_keys(&t, &what, &["min", "max", "spacing", "strength"])?;
+        let mut settings = GiProbes::default();
+        for key in ["min", "max", "spacing", "strength"] {
+            let field = t.raw_get::<Value>(key)?;
+            if !field.is_nil() || matches!(key, "min" | "max") {
+                settings.read(key, &field, &format!("{what}.{key}"))?;
+            }
+        }
+        boxes.push(settings);
+    }
+    GiVolumes::new(boxes).map_err(|e| rt(format!("graphics.gi_volumes: {e}")))
+}
+
 /// `nil` / `false` -> off, `true` -> defaults, table -> defaults overridden by its keys.
 fn fx_from_lua<T: FxSettings>(v: &Value) -> LuaResult<Option<T>> {
     let t = match v {
@@ -798,4 +857,45 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("Shader", shader)?;
     g.set("graphics", lua.create_userdata(LuaRender)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_gi_assignments_are_bounded_atomic_and_leave_the_single_grid_intact() {
+        let lua = Lua::new();
+        lua.set_app_data(Shared(Default::default()));
+        install(&lua, &lua.globals()).unwrap();
+        lua.load(
+            r#"
+            graphics.gi_probes = { auto = true, spacing = 3 }
+            local room = { min = {0,0,0}, max = {31,31,31}, spacing = 1 }
+            graphics.gi_volumes = { room }
+            local copy = graphics.gi_volumes
+            assert(copy[1].strength == 1 and copy[1].max.x == 31)
+            copy[1].strength = 0.25
+            assert(graphics.gi_volumes[1].strength == 1)
+            graphics.gi_volumes = copy
+            for _, bad in {
+                { room, room }, { room, room, room, room, room }, { [2] = room }, { room, other = true },
+                { true }, { { min = {0,0,0} } }, { { min = {0,0,0}, max = {0,1,1} } },
+                { { min = {0,0,0}, max = {32,1,1}, spacing = 1 } },
+                { { min = {0,0,0}, max = {1,1,1}, auto = true } },
+                { { min = {0,0,0}, max = {1,1,1}, spacing = 0/0 } },
+            } do
+                assert(not pcall(function() graphics.gi_volumes = bad end))
+                assert(graphics.gi_volumes[1].strength == 0.25)
+            end
+            graphics.gi_volumes = {}
+            assert(graphics.gi_volumes == nil)
+            graphics.gi_volumes = { room }
+            graphics.gi_volumes = nil
+            assert(graphics.gi_probes.auto and graphics.gi_probes.spacing == 3)
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
 }

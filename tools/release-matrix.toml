@@ -40,8 +40,8 @@ sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
 [checks]
 # Coverage floors, not discovery lists. New games, scenarios and templates
 # run automatically; deleting coverage must be a reviewed matrix change.
-examples_min = 46
-scenarios_min = 15
+examples_min = 47
+scenarios_min = 16
 templates_min = 12
 check_frames = 90
 golden_frames = 40
@@ -55,8 +55,8 @@ golden_max_bad = 0.001
 pack_frames = 5
 pack_golden = "e2e/golden/packed-scene.png"
 # Required renderer GPU tests: assets (3), mipmaps (2), skinning and vertex colour (2),
-# reflection probes (5), motion (5), lighting (2), diffuse GI probes (1), geometry diagnostics (1).
-gpu_render_tests_min = 21
+# reflection probes (5), motion (5), lighting (2), diffuse GI probes (2), geometry diagnostics (1).
+gpu_render_tests_min = 22
 
 [[budgets.target]]
 package = "spark-physics"

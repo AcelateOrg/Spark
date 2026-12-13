@@ -2000,6 +2000,10 @@ export type SsaoSettings = { radius: number?, samples: number?, strength: number
 export type GiProbesSettings = {
     min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?,
 } | boolean
+-- One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
+export type GiVolumeSettings = {
+    min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?,
+}
 export type MotionBlurSettings = { strength: number?, samples: number? } | boolean
 export type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
 export type ColorGradingSettings = {
@@ -2039,6 +2043,8 @@ declare graphics: {
     ssgi_distance: number,
     -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
     gi_probes: GiProbesSettings?,
+    -- Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
+    gi_volumes: { GiVolumeSettings }?,
     -- screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
     contact_shadows: number,
     -- maximum contact ray length in meters (default 0.4); local rays stop at the light

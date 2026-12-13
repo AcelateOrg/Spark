@@ -698,7 +698,7 @@ impl ModelData {
                         gltf::material::AlphaMode::Blend => spark_types::material::BlendMode::Alpha,
                         _ => spark_types::material::BlendMode::Opaque,
                     },
-                    // Kept for `obj.pbr = true`; models keep the classic look by default.
+                    // Plain models keep the classic look by default; PBR layers opt in below.
                     metallic: pbr.metallic_factor().clamp(0.0, 1.0),
                     roughness: pbr.roughness_factor().clamp(0.0, 1.0),
                     emissive: {
@@ -778,12 +778,14 @@ impl ModelData {
                         }
                     }
                 }
+                // Spark's scalar sheen is tinted by the base color. It cannot represent glTF's independent RGB.
+                unsupported("glTF sheen (KHR_materials_sheen)", m.extensions().is_some_and(|e| e.contains_key("KHR_materials_sheen")));
                 // KHR_materials_clearcoat (Blender's "Coat"): the layer's strength and roughness. Its textures are not
                 // read: the factors give the look of car paint and varnish, which is what exporters mostly write.
                 if let Some(coat) = m.extensions().and_then(|e| e.get("KHR_materials_clearcoat")) {
-                    let factor = |key: &str, default: f32| coat.get(key).and_then(|v| v.as_f64()).map_or(default, |v| v as f32);
-                    material.clearcoat = factor("clearcoatFactor", 0.0).clamp(0.0, 1.0);
-                    material.clearcoat_roughness = factor("clearcoatRoughnessFactor", 0.0).clamp(0.0, 1.0);
+                    (material.clearcoat, material.clearcoat_roughness) = clearcoat_factors(coat);
+                    // The classic diffuse path has no coat lobe. A zero coat must not change the base material.
+                    material.pbr |= material.clearcoat > 0.0;
                     unsupported(
                         "a clear coat texture (KHR_materials_clearcoat)",
                         ["clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture"].iter().any(|k| coat.get(*k).is_some()),
@@ -815,6 +817,9 @@ impl ModelData {
                             tint = Color::rgb(channel(c[0]), channel(c[1]), channel(c[2]));
                             unsupported("a thickness texture (KHR_materials_volume)", volume.thickness_texture().is_some());
                         }
+                        // This is already a glTF PBR base (roughnessFactor defaults to 1). Do not apply
+                        // with_transmission's sharp-glass preset for plain, non-PBR Spark materials.
+                        material.pbr = true;
                         material = material.with_transmission(amount, ior, thickness, tint);
                         unsupported("a transmission texture (KHR_materials_transmission)", transmission.transmission_texture().is_some());
                     }
@@ -1006,6 +1011,12 @@ impl ModelData {
         model.dependencies = dependencies;
         Ok(model)
     }
+}
+
+/// Shared by the source loader and cache validator. Both factors default to zero in glTF.
+pub(crate) fn clearcoat_factors(coat: &gltf::json::Value) -> (f32, f32) {
+    let factor = |key: &str| coat.get(key).and_then(|v| v.as_f64()).map_or(0.0, |v| (v as f32).clamp(0.0, 1.0));
+    (factor("clearcoatFactor"), factor("clearcoatRoughnessFactor"))
 }
 
 /// The images an ORM map is made of: metallic-roughness, and occlusion with the bits of its strength.

@@ -801,12 +801,18 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
 - Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)). Export from Blender: File > Export > glTF 2.0,
   "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
 - Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
-  metallic / roughness factors + texture and occlusion (packed into one ORM map; used once you set `pbr = true` on its
-  objects), alpha mask with its cutoff, `KHR_materials_unlit`,
+  metallic / roughness factors + texture and occlusion (packed into one ORM map; used when `pbr = true`),
+  alpha mask with its cutoff, `KHR_materials_unlit`,
   skins (up to 4 bones per vertex, CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
   weights (step, linear, cubic). Vertex colors (`COLOR_0`, linear RGB or RGBA) multiply the base color factor and texture;
   RGB defaults to full alpha, and a missing color to white. Masked and blended materials use the interpolated alpha.
   Not (yet): a second UV set (a warning names what was ignored), cameras / lights in the file.
+- Plain models keep classic shading until you set `obj.pbr = true`. A nonzero `KHR_materials_clearcoat` or
+  `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
+  base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
+  `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
+  An imported `KHR_materials_sheen` is reported as unsupported, not converted to Spark's base-tinted scalar sheen.
+  In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
@@ -1196,6 +1202,17 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   exposed region fills in first. A value outside those ranges is an error, as is a `min` that is not below
   `max` on every axis. Each probe also stores
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
+- `graphics.gi_volumes` is an array of up to four local GI boxes. Each needs fixed `min` and `max` corners;
+  `spacing` and `strength` use the same defaults and ranges as `gi_probes`. No `auto`. A nonempty array overrides
+  the single grid without changing it. Assign `nil` or `{}` to restore it. Read back a copy; assign the whole list
+  to edit it. A bad box or an over-budget list leaves the old layout intact.
+  The boxes share 32,768 probes and a round-robin budget of 64 updates per frame. Count
+  `floor((max - min) / spacing) + 1` per axis (at most 32), multiply the three counts for each box, then sum.
+  Outside all boxes the diffuse probe contribution is zero. In overlaps, samples nearer the interior of a box
+  carry more weight; coincident boxes do not double the light. Geometry changes wake only the boxes whose
+  padded voxel bounds they touch. These are live probes, not a saved lightmap.
+  In `examples/showcase/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
+  light: red and green with a dark strip between them. Press **M** again to return to the single grid.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
 - `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.

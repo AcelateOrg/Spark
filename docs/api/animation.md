@@ -20,12 +20,18 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
 - Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)). Export from Blender: File > Export > glTF 2.0,
   "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
 - Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
-  metallic / roughness factors + texture and occlusion (packed into one ORM map; used once you set `pbr = true` on its
-  objects), alpha mask with its cutoff, `KHR_materials_unlit`,
+  metallic / roughness factors + texture and occlusion (packed into one ORM map; used when `pbr = true`),
+  alpha mask with its cutoff, `KHR_materials_unlit`,
   skins (up to 4 bones per vertex, CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
   weights (step, linear, cubic). Vertex colors (`COLOR_0`, linear RGB or RGBA) multiply the base color factor and texture;
   RGB defaults to full alpha, and a missing color to white. Masked and blended materials use the interpolated alpha.
   Not (yet): a second UV set (a warning names what was ignored), cameras / lights in the file.
+- Plain models keep classic shading until you set `obj.pbr = true`. A nonzero `KHR_materials_clearcoat` or
+  `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
+  base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
+  `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
+  An imported `KHR_materials_sheen` is reported as unsupported, not converted to Spark's base-tinted scalar sheen.
+  In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.

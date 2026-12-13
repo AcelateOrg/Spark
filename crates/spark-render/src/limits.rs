@@ -245,8 +245,9 @@ pub(crate) const CLUSTER_BUFFER_SIZE: u64 = CLUSTER_BUFFER_WORDS as u64 * 4;
 
 // --- GI probe volume (gi_probes.rs) ---
 pub(crate) const PROBE_BUDGET: usize = 64;
-pub(crate) const MAX_PROBE_AXIS: usize = 32;
+pub(crate) const MAX_PROBE_AXIS: usize = spark_core::render::GiVolumes::MAX_AXIS;
 pub(crate) const PROBES_BINDING: u32 = 17;
+pub(crate) const GI_BOXES_BINDING: u32 = 20;
 
 // --- Image-based lighting (ibl.rs) ---
 pub(crate) const IBL_DIFFUSE_SIZE: u32 = 8;
