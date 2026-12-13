@@ -13,6 +13,7 @@ mod cloth;
 pub mod guid;
 mod hot_reload;
 
+pub(crate) use cloth::ClothCheckpoint;
 pub use cloth::ClothMeshLease;
 pub use guid::*;
 

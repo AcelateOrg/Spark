@@ -165,7 +165,7 @@ impl std::fmt::Display for SnapshotError {
 impl std::error::Error for SnapshotError {}
 
 /// One captured state of a [`World`]: a frame, the engine build that wrote it and the payload itself.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Snapshot {
     frame: u64,
     engine_version: String,
@@ -174,6 +174,18 @@ pub struct Snapshot {
     // Capture is infallible for API compatibility. A broken or over-budget terrain must not
     // silently become a terrain-free checkpoint, replace a file or evict a valid ring entry.
     terrains: Result<terrain::TerrainTable, SnapshotError>,
+    // Local lifetimes, not simulation state. Neither wire data nor equality includes these leases.
+    cloth: crate::assets::ClothCheckpoint,
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.frame == other.frame
+            && self.engine_version == other.engine_version
+            && self.objects == other.objects
+            && self.payload == other.payload
+            && self.terrains == other.terrains
+    }
 }
 
 impl Snapshot {
@@ -237,7 +249,9 @@ impl Snapshot {
 
     /// The raw wire form with an explicit error when the world cannot be captured.
     pub fn try_to_bytes(&self) -> Result<Vec<u8>, SnapshotError> {
-        self.encode(usize::MAX)
+        let bytes = self.encode(usize::MAX)?;
+        self.cloth.mark_exported();
+        Ok(bytes)
     }
 
     fn encode(&self, limit: usize) -> Result<Vec<u8>, SnapshotError> {
@@ -343,7 +357,14 @@ impl Snapshot {
             terrains.plan(&payload)?;
         }
         let objects = payload.scene.slots.iter().filter(|slot| slot.object.is_some()).count();
-        Ok(Snapshot { frame: payload.time.frame, engine_version: payload.engine_version.clone(), objects, payload, terrains: Ok(terrains) })
+        Ok(Snapshot {
+            frame: payload.time.frame,
+            engine_version: payload.engine_version.clone(),
+            objects,
+            payload,
+            terrains: Ok(terrains),
+            cloth: Default::default(),
+        })
     }
 
     /// Atomically replaces `path` with a loadable snapshot and returns the number of bytes written.
@@ -354,6 +375,7 @@ impl Snapshot {
         Self::from_bytes(&bytes)?;
         crate::file_tx::write_atomic(path, &bytes)
             .map_err(|error| SnapshotError::corrupt(format!("cannot write '{}': {error}", path.display())))?;
+        self.cloth.mark_exported();
         Ok(bytes.len())
     }
 
@@ -474,10 +496,11 @@ impl SnapshotRing {
 impl World {
     /// The state of this world now, ready to be saved or put back with [`World::restore`].
     pub fn snapshot(&self) -> Snapshot {
-        let payload = capture(self);
+        let mut cloth = crate::assets::ClothCheckpoint::default();
+        let payload = capture(self, &mut cloth);
         let objects = payload.scene.slots.iter().filter(|slot| slot.object.is_some()).count();
         let terrains = terrain::TerrainTable::capture(self, payload.scene.slots.len());
-        Snapshot { frame: self.time.frame, engine_version: env!("CARGO_PKG_VERSION").to_string(), objects, payload, terrains }
+        Snapshot { frame: self.time.frame, engine_version: env!("CARGO_PKG_VERSION").to_string(), objects, payload, terrains, cloth }
     }
 
     /// Puts a snapshot back: the scene (objects at their old slots and generations, node ids, scripts, camera and
@@ -1105,7 +1128,7 @@ struct WidgetStyleSnap {
 // Capture
 // ---------------------------------------------------------------------------------------------------------------
 
-fn capture(world: &World) -> Payload {
+fn capture(world: &World, cloth: &mut crate::assets::ClothCheckpoint) -> Payload {
     let slots = world.scene.take_slots();
     let mut out_slots = Vec::with_capacity(slots.slots.len());
     let mut out_free = slots.free.clone();
@@ -1113,7 +1136,7 @@ fn capture(world: &World) -> Payload {
         let captured = match object {
             // The engine's own particle meshes are transient: they are rebuilt from the emitter components.
             Some(object) if !object.transient => {
-                world.assets.checkpoint_cloth_meshes(object);
+                cloth.retain(&world.assets, object);
                 Some(Box::new(object_snap(object)))
             }
             Some(_) => {
@@ -1976,6 +1999,7 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan, terrai
         camera_nodes: plan.camera_nodes,
         root_seq: plan.root_seq,
     });
+    world.path_followers.retain_live(&world.scene);
     if let Some(old) = old_scene {
         world.rebind_terrain_helpers(&old);
     }

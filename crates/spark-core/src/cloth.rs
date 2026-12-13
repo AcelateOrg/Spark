@@ -890,7 +890,10 @@ mod tests {
         let owner = world.spawn_empty();
         attach(&mut world, owner, Cloth::new(1.0, 1.0, 4, 4)).unwrap();
         let saved = world.scene[owner].mesh.unwrap();
-        let checkpoint = world.snapshot().to_bytes();
+        let captured = world.snapshot();
+        let checkpoint = captured.to_bytes();
+        assert_eq!(captured, crate::snapshot::Snapshot::from_bytes(&checkpoint).unwrap());
+        drop(captured);
         world.destroy_object(owner);
         sync_pins(&mut world);
         let other = world.add_mesh(MeshData::cube(1.0));
@@ -898,6 +901,41 @@ mod tests {
         world.restore(&crate::snapshot::Snapshot::from_bytes(&checkpoint).unwrap()).unwrap();
         assert_eq!(world.scene[owner].mesh, Some(saved));
         assert_eq!(world.assets.mesh(saved).unwrap().vertices.len(), 16);
+    }
+
+    #[test]
+    fn rewind_ring_releases_evicted_cloth_meshes_except_for_live_snapshot_copies() {
+        let mut world = World::new();
+        let mut ring = crate::SnapshotRing::new(1);
+        let flag = world.spawn_empty();
+        attach(&mut world, flag, Cloth::new(1.0, 1.0, 8, 8)).unwrap();
+        let mesh = world.scene[flag].mesh.unwrap();
+        let uid = world.assets.mesh_uid(mesh);
+        let one_flag = world.assets.mesh_bytes();
+        assert!(ring.capture(&world) > 0);
+        let rewind = ring.latest().unwrap().clone();
+        world.destroy_object(flag);
+
+        for _ in 0..8 {
+            let next = world.spawn_empty();
+            attach(&mut world, next, Cloth::new(1.0, 1.0, 8, 8)).unwrap();
+            assert!(ring.capture(&world) > 0);
+            world.destroy_object(next);
+            sync_pins(&mut world);
+            assert_eq!(world.assets.mesh_bytes(), 2 * one_flag, "only the ring head and the independent copy remain");
+            assert!(world.assets.mesh_count() <= 3, "evicted mesh slots should be reused");
+        }
+        drop(ring);
+        sync_pins(&mut world);
+        assert_eq!(world.assets.mesh_bytes(), one_flag);
+        world.restore(&rewind).unwrap();
+        drop(rewind);
+        sync_pins(&mut world);
+        assert_eq!(world.scene[flag].mesh, Some(mesh));
+        assert_eq!(world.assets.mesh_uid(mesh), uid, "the restored object takes over the reference");
+        world.destroy_object(flag);
+        sync_pins(&mut world);
+        assert_eq!(world.assets.mesh_bytes(), 0);
     }
 
     #[test]

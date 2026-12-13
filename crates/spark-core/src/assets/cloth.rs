@@ -1,7 +1,7 @@
 //! A cloth creates a mutable mesh. Detaching keeps its last pose, and the same mesh can
 //! also be in another object's LOD list or a script variable long after its owner is gone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,7 +14,33 @@ use crate::scene::{Object, ObjectId, Scene};
 pub struct ClothMeshLease {
     owner: ObjectId,
     last_alias: Option<ObjectId>,
-    checkpointed: AtomicBool,
+    exported: AtomicBool,
+}
+
+/// A rewind entry owns only the meshes its payload references. Clones keep the same slots
+/// alive; dropping or evicting the last entry releases its references automatically.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClothCheckpoint(BTreeMap<MeshId, Arc<ClothMeshLease>>);
+
+impl ClothCheckpoint {
+    pub(crate) fn retain(&mut self, assets: &Assets, object: &Object) {
+        if assets.cloth_meshes.is_empty() {
+            return;
+        }
+        for id in object.mesh.into_iter().chain(object.lod.iter().map(|&(_, id)| id)) {
+            if let Some(entry) = assets.cloth_meshes.get(&id) {
+                self.0.entry(id).or_insert_with(|| Arc::clone(entry));
+            }
+        }
+    }
+
+    /// A file or raw byte buffer outlives the handle we can track. Only a successful
+    /// export needs to reserve these numeric slots until the asset store is reset.
+    pub(crate) fn mark_exported(&self) {
+        for entry in self.0.values() {
+            entry.exported.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn draws(object: &Object, mesh: MeshId) -> bool {
@@ -24,7 +50,7 @@ fn draws(object: &Object, mesh: MeshId) -> bool {
 impl Assets {
     pub(crate) fn add_cloth_mesh(&mut self, owner: ObjectId, data: MeshData) -> MeshId {
         let id = self.add_mesh(data);
-        self.cloth_meshes.insert(id, Arc::new(ClothMeshLease { owner, last_alias: None, checkpointed: AtomicBool::new(false) }));
+        self.cloth_meshes.insert(id, Arc::new(ClothMeshLease { owner, last_alias: None, exported: AtomicBool::new(false) }));
         id
     }
 
@@ -38,25 +64,12 @@ impl Assets {
         self.cloth_meshes.get(&id).cloned()
     }
 
-    pub(crate) fn checkpoint_cloth_meshes(&self, object: &Object) {
-        if self.cloth_meshes.is_empty() {
-            return;
-        }
-        // A serialized snapshot can outlive its in-memory copy. It stores raw mesh indices,
-        // not bytes, so reserve the slots it references until the asset store is reset.
-        for id in object.mesh.into_iter().chain(object.lod.iter().map(|&(_, id)| id)) {
-            if let Some(entry) = self.cloth_meshes.get(&id) {
-                entry.checkpointed.store(true, Ordering::Relaxed);
-            }
-        }
-    }
-
     pub(crate) fn reclaim_cloth_meshes(&mut self, scene: &Scene) {
         // Test the owner first. No additional scene walk for a steady cloth or after detach.
         let mut retired = BTreeSet::new();
         for (&mesh, token) in &mut self.cloth_meshes {
             if let Some(entry) = Arc::get_mut(token)
-                && !*entry.checkpointed.get_mut()
+                && !*entry.exported.get_mut()
                 && !scene.get(entry.owner).is_some_and(|o| draws(o, mesh))
                 && !entry.last_alias.and_then(|id| scene.get(id)).is_some_and(|o| draws(o, mesh))
             {

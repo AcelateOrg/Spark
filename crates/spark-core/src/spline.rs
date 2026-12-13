@@ -15,7 +15,7 @@ use glam::{Quat, Vec2, Vec3};
 use spark_reflect::{Reflect, ReflectEnum};
 
 use crate::mesh::{MeshData, Vertex};
-use crate::scene::ObjectId;
+use crate::scene::{ObjectId, Scene};
 use crate::world::World;
 
 /// Fewer than two points is not a curve.
@@ -452,8 +452,10 @@ impl PathFollowers {
         self.list.len() != before
     }
 
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.list.retain(|(_, f)| f.object != id);
+    /// Followers are runtime handles, not snapshot state. Keep the order and progress of
+    /// survivors, including completed paths, but never let a reused slot inherit a follower.
+    pub(crate) fn retain_live(&mut self, scene: &Scene) {
+        self.list.retain(|(_, f)| scene.contains(f.object));
     }
 
     pub fn clear(&mut self) {
@@ -479,20 +481,18 @@ pub(crate) fn update_followers(world: &mut World, dt: f32) {
     if world.path_followers.is_empty() || !dt.is_finite() || dt <= 0.0 {
         return;
     }
-    let mut followers = std::mem::take(&mut world.path_followers);
-    let mut dead = Vec::new();
-    for (id, follow) in &mut followers.list {
+    let scene = &mut world.scene;
+    world.path_followers.list.retain_mut(|(_, follow)| {
+        // A raw scene edit can bypass World retirement. Check the owner before skipping
+        // a completed path: its handle and copy of the spline must not live forever.
+        let Some(object) = scene.get(follow.object) else { return false };
         if follow.finished {
-            continue;
-        }
-        if !world.scene.contains(follow.object) {
-            dead.push(*id);
-            continue;
+            return true;
         }
         let total = follow.spline.length();
         if !total.is_finite() || total <= MIN_LENGTH {
             follow.finished = true;
-            continue;
+            return true;
         }
         let speed = if follow.speed.is_finite() { follow.speed.max(0.0) } else { 0.0 };
         follow.distance += speed * dt;
@@ -507,9 +507,8 @@ pub(crate) fn update_followers(world: &mut World, dt: f32) {
         let (position, tangent) = follow.spline.at_distance_with_tangent(follow.distance);
         if !position.is_finite() {
             follow.finished = true;
-            continue;
+            return true;
         }
-        let Some(object) = world.scene.get(follow.object) else { continue };
         let parent = object.parent();
         let rotation = if follow.orient && tangent.length_squared() > MIN_TANGENT * MIN_TANGENT {
             Quat::from_rotation_arc(Vec3::NEG_Z, tangent.normalize())
@@ -518,21 +517,18 @@ pub(crate) fn update_followers(world: &mut World, dt: f32) {
         };
         let (local_position, local_rotation) = match parent {
             Some(parent) => {
-                let world_from_parent = world.scene.world_matrix(parent);
+                let world_from_parent = scene.world_matrix(parent);
                 let (_, parent_rotation, _) = world_from_parent.to_scale_rotation_translation();
                 (world_from_parent.inverse().transform_point3(position), parent_rotation.inverse() * rotation)
             }
             None => (position, rotation),
         };
-        if let Some(object) = world.scene.get_mut(follow.object) {
+        if let Some(object) = scene.get_mut(follow.object) {
             object.transform.position = if local_position.is_finite() { local_position } else { position };
             object.transform.rotation = local_rotation;
         }
-    }
-    for id in dead {
-        followers.remove(id);
-    }
-    world.path_followers = followers;
+        true
+    });
 }
 
 #[cfg(test)]
@@ -541,6 +537,47 @@ mod tests {
 
     fn open(points: &[Vec3]) -> Spline {
         Spline::new(points.to_vec(), false, SplineKind::Catmull)
+    }
+
+    #[test]
+    fn rewind_drops_finished_and_running_future_paths_without_moving_the_restored_slot() {
+        let mut world = World::new();
+        let survivor = world.spawn_empty();
+        let original = world.spawn_empty();
+        world.scene[original].transform.position = Vec3::Y;
+        let checkpoint = world.snapshot();
+        assert!(world.destroy_object(original));
+        let future = world.spawn_empty();
+        assert_eq!(future.index(), original.index());
+        assert_ne!(future, original);
+
+        let path = |object, speed| PathFollow {
+            object,
+            spline: open(&[Vec3::ZERO, Vec3::X]),
+            speed,
+            looped: false,
+            orient: false,
+            distance: 0.0,
+            finished: false,
+        };
+        let finished = world.path_followers.add(path(future, 2.0));
+        let live = world.path_followers.add(path(survivor, 0.25));
+        let running = world.path_followers.add(path(future, 0.25));
+        update_followers(&mut world, 1.0);
+        assert!(world.path_followers.get(finished).unwrap().finished);
+        assert!(!world.path_followers.get(running).unwrap().finished);
+
+        world.restore(&checkpoint).unwrap();
+        // Even a paused game can inspect these handles before the next fixed step.
+        assert!(world.path_followers.get(finished).is_none());
+        assert!(world.path_followers.get(running).is_none());
+        assert_eq!(world.path_followers.get(live).unwrap().distance, 0.25);
+        update_followers(&mut world, 4.0);
+        assert_eq!(world.scene[original].transform.position, Vec3::Y);
+        assert!(world.path_followers.get(live).unwrap().finished);
+        world.scene.clear_objects();
+        update_followers(&mut world, 0.016);
+        assert!(world.path_followers.is_empty());
     }
 
     #[test]

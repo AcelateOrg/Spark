@@ -304,6 +304,7 @@ impl World {
             return false;
         }
         self.prefabs.compact(affected_prefabs);
+        self.path_followers.retain_live(&self.scene);
         // Both sets of joint handles become invalid before another script can inspect them.
         self.physics.prune_joints(&self.scene);
         self.physics2d.prune_joints(&self.scene);
@@ -315,7 +316,6 @@ impl World {
             self.animator.remove_object(oid);
             self.destruction.remove_object(oid);
             self.nav.remove_object(oid);
-            self.path_followers.remove_object(oid);
             self.physics.remove_object(oid);
             self.skeletons2d.remove_object(oid);
             crate::trail::drop_runtime(self, oid);
