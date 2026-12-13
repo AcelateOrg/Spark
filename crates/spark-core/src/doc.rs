@@ -26,7 +26,7 @@
 //!
 //! Nothing here parses or prints text and there is no serde: that is `spark-scene`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use spark_reflect::{FieldFlags, FieldType, Reflect, ReflectEnum, ReflectError, TypeInfo, Unit, Value, did_you_mean};
@@ -188,14 +188,29 @@ impl PrefabTable {
         Some(instance)
     }
 
-    pub(crate) fn forget(&mut self, id: &NodeId) {
-        let Some(root) = self.owners.remove(id) else { return };
+    /// Release ownership immediately. A surviving root needs a single compaction after the
+    /// whole operation, even when hundreds of members of the same instance disappear.
+    pub(crate) fn unlink(&mut self, id: &NodeId) -> Option<NodeId> {
+        let root = self.owners.remove(id)?;
         if root == *id {
             self.remove(id);
-        } else if let Some(instance) = self.map.get_mut(&root) {
-            instance.members.retain(|(_, member)| member != id);
-            instance.replaced_components.remove(id);
+            return None;
         }
+        self.map.get_mut(&root)?.replaced_components.remove(id);
+        Some(root)
+    }
+
+    pub(crate) fn compact(&mut self, roots: BTreeSet<NodeId>) {
+        for root in roots {
+            if let Some(instance) = self.map.get_mut(&root) {
+                instance.members.retain(|(_, id)| self.owners.get(id) == Some(&root));
+            }
+        }
+    }
+
+    pub(crate) fn forget_many<'a>(&mut self, ids: impl IntoIterator<Item = &'a NodeId>) {
+        let roots = ids.into_iter().filter_map(|id| self.unlink(id)).collect();
+        self.compact(roots);
     }
 
     /// Snapshot affected instances once per deletion, before any part of the subtree disappears.
@@ -208,15 +223,18 @@ impl PrefabTable {
 impl World {
     /// Remembers an instance made from `path` (see [`instantiate`]); `members[0]` is the root.
     pub fn register_prefab_instance(&mut self, root: NodeId, instance: PrefabInstance) {
-        if self.prefabs.map.len() > 32 {
+        // Runtime removal eagerly unlinks roots. Reserve the defensive sweep for raw arena
+        // edits; scanning all earlier instances on every ordinary insertion was quadratic.
+        let count = self.prefabs.map.len();
+        if count > 32 && count > self.scene.len().saturating_mul(2) {
             let dead: Vec<NodeId> = self.prefabs.map.keys().filter(|k| self.find_node(k).is_none()).cloned().collect();
             for k in dead {
                 self.prefabs.remove(&k);
             }
         }
         self.prefabs.remove(&root);
+        self.prefabs.forget_many(instance.members.iter().map(|(_, id)| id));
         for (_, id) in &instance.members {
-            self.prefabs.forget(id);
             self.prefabs.owners.insert(id.clone(), root.clone());
         }
         self.prefabs.map.insert(root, instance);
@@ -1139,11 +1157,9 @@ fn build_staged(
             return Err(InstantiateError::Spawn(e));
         }
     };
-    // Commit the replacement before registering new instances. Also retire stale memberships of
-    // directly destroyed objects whose IDs have been reused by an additive load.
-    for id in released.iter().map(|(_, id)| id).chain(&applied.changed) {
-        prefabs.forget(id);
-    }
+    // Only successful replacements retire previous memberships, including stale names
+    // reused by an additive load. Keep the saved table untouched until the batch commits.
+    prefabs.forget_many(released.iter().map(|(_, id)| id).chain(&applied.changed));
     world.prefabs = prefabs;
     // The document loaded: its layer names now belong to the world, where they stay after its bodies die.
     world.physics.claim_layers(&names3d);
@@ -1404,6 +1420,41 @@ mod tests {
         assert_eq!(w.find_node(&reused), Some(fresh));
         assert!(w.destroy_object(root));
         assert!(w.prefabs.map.is_empty() && w.prefabs.owners.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_prefab_branch_preserves_order_and_restores_overrides_on_rollback_and_undo() {
+        let mut w = World::new();
+        let nodes = ["root", "first", "branch", "left", "right", "last"].map(nid);
+        let objects = nodes.each_ref().map(|node| {
+            let id = w.spawn_empty();
+            w.bind_node(id, node.clone());
+            id
+        });
+        for (child, parent) in [(1, 0), (2, 0), (3, 2), (4, 2), (5, 0)] {
+            w.scene.set_parent(objects[child], Some(objects[parent])).unwrap();
+        }
+        let instance = PrefabInstance {
+            path: "panel.prefab".into(),
+            members: nodes.iter().map(|id| (id.clone(), id.clone())).collect(),
+            replaced_components: nodes.iter().map(|id| (id.clone(), vec!["transform".into()])).collect(),
+        };
+        w.register_prefab_instance(nodes[0].clone(), instance.clone());
+        let before = capture(&mut w);
+        let delete = Command::Delete { node: nodes[2].clone() };
+        let invalid = Command::Delete { node: nid("missing") };
+        assert!(w.apply(&Command::Batch(vec![delete.clone(), invalid])).is_err());
+        assert_eq!(w.prefab_instance(&nodes[0]), Some(&instance));
+        assert_eq!(capture(&mut w), before);
+
+        let applied = w.apply(&delete).unwrap();
+        let live = w.prefab_instance(&nodes[0]).unwrap();
+        assert_eq!(live.members.iter().map(|(_, id)| id).collect::<Vec<_>>(), [&nodes[0], &nodes[1], &nodes[5]]);
+        assert_eq!(live.replaced_components.len(), 3);
+        assert!(nodes[2..5].iter().all(|id| !w.prefabs.owners.contains_key(id) && !live.replaced_components.contains_key(id)));
+        w.apply(&applied.inverse).unwrap();
+        assert_eq!(w.prefab_instance(&nodes[0]), Some(&instance));
+        assert_eq!(capture(&mut w), before);
     }
 
     #[test]

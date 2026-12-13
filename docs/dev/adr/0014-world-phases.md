@@ -20,9 +20,16 @@ their historical file offsets, cleanup scans and field visibility:
   but do not accumulate a log. This is derived state, not part of saves, hashes or the wire format.
 - The subtree walk carries the final transform for fading particles and positional sound. Audio indexes voices by
   owner and reindexes on compaction. Node removal checks both the name and generation, so a staged rebind survives.
+  Prefab ownership is released on that same match. Each affected instance compacts its ordered members once
+  per batch; command undo captures membership before removal and staged loads touch it only on commit. A
+  defensive sweep for raw arena edits runs only when the root table is disproportionately large.
   Script and camera indices, parent child lists and joints are compacted once per batch. Animation, navigation,
   destruction, followers, ragdolls, skeletons, ribbons and authored terrain dispatch by the same retired IDs.
-  Collision histories stay events; backend reconciliation still checks body component edits on live nodes.
+  Collision histories stay events. Both backends and layer lookups read `Scene::body_objects()` in physical
+  slot order. Its derived bit index includes fixed bodies, helpers and mutable edits. Every read resolves the
+  current generation and checks actual components, even before a tick. The interpolation pass drops plain
+  decorations from the index. Destroy clears the bit; snapshot restore rebuilds it. This replaces discovery
+  scans, not backend reconciliation: body components can change without a retirement event.
 - At frame start the script host retains owner records in place and compacts each affected listener list once.
   It checks full handles against the live scene because out-of-frame edits and restores need not have entries
   in this frame's journal. Immediate dispatch still checks liveness just before invoking a timer or listener.

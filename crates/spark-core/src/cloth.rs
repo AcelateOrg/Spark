@@ -603,15 +603,31 @@ pub fn pin_to(world: &mut World, owner: ObjectId, col: u32, row: u32, target: Ob
     Ok(true)
 }
 
+/// Replace the object's cloth, creating its rest-pose mesh immediately. The old mesh can
+/// still be displayed by another object, so it is retired together with the other cloths.
+pub fn attach(world: &mut World, id: ObjectId, mut cloth: Cloth) -> Result<(), String> {
+    if !world.scene.contains(id) {
+        return Err("cloth.attach: object was destroyed".into());
+    }
+    cloth.reset(&world.scene.world_matrix(id));
+    install_mesh(world, id, &mut cloth);
+    world.scene[id].cloth = Some(cloth);
+    Ok(())
+}
+
+fn install_mesh(world: &mut World, id: ObjectId, cloth: &mut Cloth) -> MeshId {
+    let mesh = world.assets.add_cloth_mesh(id, cloth.build_mesh());
+    cloth.mesh = Some(mesh);
+    world.set_mesh(id, mesh);
+    mesh
+}
+
 /// Write the deformed grid in the owner's local space once the pose for this step is known.
 fn publish(world: &mut World, id: ObjectId, cloth: &mut Cloth, object: &Mat4) {
-    let mesh = if let Some(mesh) = cloth.mesh {
-        mesh
-    } else {
-        let mesh = world.assets.add_mesh(cloth.build_mesh());
-        cloth.mesh = Some(mesh);
-        world.set_mesh(id, mesh);
-        mesh
+    // A duplicated component must never overwrite its source object's simulation mesh.
+    let mesh = match cloth.mesh {
+        Some(mesh) if world.assets.owns_cloth_mesh(id, mesh) => mesh,
+        _ => install_mesh(world, id, cloth),
     };
     let vertices = cloth.mesh_vertices(&object.inverse());
     world.assets.update_mesh_vertices(mesh, vertices);
@@ -662,6 +678,8 @@ pub(crate) fn sync_pins(world: &mut World) {
         keep
     });
     world.physics.posed_cloths = owners;
+    // This also runs on frames without a fixed step, after object and mesh replacements.
+    world.assets.reclaim_cloth_meshes(&world.scene);
 }
 
 fn resolve_spheres(colliders: &[ClothCollider], scene: &Scene) -> Vec<ClothSphere> {
@@ -834,6 +852,52 @@ mod tests {
 
     fn grid_position(columns: u32, index: u32) -> (u32, u32) {
         (index % columns, index / columns)
+    }
+
+    #[test]
+    fn cloth_mesh_reuse_keeps_detached_shared_and_checkpointed_geometry() {
+        let mut world = World::new();
+        let flag = world.spawn_empty();
+        let mut baseline = 0;
+        for i in 0..24 {
+            attach(&mut world, flag, Cloth::new(1.0, 1.0, 8, 8)).unwrap();
+            sync_pins(&mut world);
+            if i == 0 {
+                baseline = world.assets.mesh_bytes();
+            }
+            assert_eq!(world.assets.mesh_bytes(), baseline);
+            assert!(world.assets.mesh_count() <= 2, "replaced cloth meshes must reuse retired slots");
+        }
+        let mesh = world.scene[flag].mesh.unwrap();
+        let uid = world.assets.mesh_uid(mesh);
+        assert!(!world.assets.free_mesh(mesh), "an active simulation needs its mesh");
+        world.scene[flag].cloth = None;
+        sync_pins(&mut world);
+        assert_eq!(world.assets.mesh_uid(mesh), uid, "detach keeps the last pose");
+
+        let shared = world.spawn(mesh, crate::Material::default());
+        world.destroy_object(flag);
+        sync_pins(&mut world);
+        assert_eq!(world.assets.mesh_uid(mesh), uid, "another object still draws it");
+        world.scene[shared].mesh = None;
+        world.scene[shared].lod.push((5.0, mesh));
+        sync_pins(&mut world);
+        assert_eq!(world.assets.mesh_uid(mesh), uid, "an LOD still draws it");
+        world.destroy_object(shared);
+        sync_pins(&mut world);
+        assert_eq!(world.assets.mesh_bytes(), 0, "last user retired");
+
+        let owner = world.spawn_empty();
+        attach(&mut world, owner, Cloth::new(1.0, 1.0, 4, 4)).unwrap();
+        let saved = world.scene[owner].mesh.unwrap();
+        let checkpoint = world.snapshot().to_bytes();
+        world.destroy_object(owner);
+        sync_pins(&mut world);
+        let other = world.add_mesh(MeshData::cube(1.0));
+        assert_ne!(other, saved);
+        world.restore(&crate::snapshot::Snapshot::from_bytes(&checkpoint).unwrap()).unwrap();
+        assert_eq!(world.scene[owner].mesh, Some(saved));
+        assert_eq!(world.assets.mesh(saved).unwrap().vertices.len(), 16);
     }
 
     #[test]

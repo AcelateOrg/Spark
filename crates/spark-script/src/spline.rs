@@ -273,7 +273,7 @@ pub(crate) fn extrude(lua: &Lua, (spline, profile): (UserDataRef<LuaSpline>, Vec
     if mesh.vertices.is_empty() {
         return Err(rt("Mesh.extrude: the spline needs at least 2 points"));
     }
-    with(lua, |w| Ok(crate::types::LuaMesh(w.assets.add_mesh(mesh))))
+    with(lua, |w| Ok(crate::types::LuaMesh::new(w.assets.add_mesh(mesh))))
 }
 
 // Keep the accepted keys next to the parser so the docs cannot drift silently.

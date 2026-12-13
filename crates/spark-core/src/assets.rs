@@ -9,9 +9,11 @@ use crate::model::{ModelData, ModelId};
 use crate::shader::{ShaderData, ShaderId};
 use crate::texture_import::{self, TextureMips};
 
+mod cloth;
 pub mod guid;
 mod hot_reload;
 
+pub use cloth::ClothMeshLease;
 pub use guid::*;
 
 pub use spark_types::{CUBE_FACES, CubemapId, ImageData, MAX_IMAGE_SIDE, MeshId, TextureId};
@@ -114,6 +116,8 @@ struct StoredMips {
 #[derive(Debug, Default)]
 pub struct Assets {
     meshes: Vec<(MeshData, Aabb)>,
+    /// Only meshes created by cloth simulation. Custom meshes are always managed by their caller.
+    cloth_meshes: std::collections::BTreeMap<MeshId, std::sync::Arc<ClothMeshLease>>,
     /// Freed mesh slot indices available for reuse by [`Assets::add_mesh`].
     free_meshes: FreeSlots,
     /// Bumped when a mesh is edited in place (renderer re-uploads it).
@@ -335,29 +339,33 @@ impl Assets {
     }
 
     /// Drops the data of a mesh made by code and returns its slot for reuse. False for meshes
-    /// that others may share (from files, primitives).
+    /// that others may share (from files, primitives, cloth).
     pub fn free_mesh(&mut self, id: MeshId) -> bool {
-        if self.mesh_source(id) != &MeshSource::RuntimeOnly || self.mesh(id).is_none() || self.free_meshes.contains(&id.0) {
+        self.mesh_source(id) == &MeshSource::RuntimeOnly && self.drop_mesh(id)
+    }
+
+    fn drop_mesh(&mut self, id: MeshId) -> bool {
+        // A live simulation, another model or a retained script handle can still own this slot.
+        // Only the cloth collector removes its registration before dropping the mesh.
+        if self.mesh(id).is_none() || self.cloth_meshes.contains_key(&id) || self.free_meshes.contains(&id.0) {
             return false;
         }
-        self.drop_mesh(id);
+        self.recycle_live_mesh(id);
         true
     }
 
-    fn drop_mesh(&mut self, id: MeshId) {
+    /// The caller has established the slot is live. A whole retiring set need not scan
+    /// the growing free list again for each member.
+    fn recycle_live_mesh(&mut self, id: MeshId) {
         let i = id.0 as usize;
-        if i < self.meshes.len() {
-            self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
-            // Nobody finds the empty mesh by its recipe.
-            self.mesh_sources[i] = MeshSource::RuntimeOnly;
-            self.sources_changed();
-            self.mesh_versions[i] += 1;
-            self.mesh_uids[i] = self.uid();
-            self.mesh_edits += 1;
-            if !self.free_meshes.contains(&id.0) {
-                self.free_meshes.push(id.0);
-            }
-        }
+        self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
+        // Nobody finds the empty mesh by its recipe.
+        self.mesh_sources[i] = MeshSource::RuntimeOnly;
+        self.sources_changed();
+        self.mesh_versions[i] += 1;
+        self.mesh_uids[i] = self.uid();
+        self.mesh_edits += 1;
+        self.free_meshes.push(id.0);
     }
 
     /// Drops the pixels of a texture and returns its slot to the free-list for reuse.
@@ -596,6 +604,7 @@ impl Assets {
         // Releasing reused slots in reverse allocation order restores both free lists, including
         // their outer marks. Normal eviction also clears the file, mip, stamp and reference caches.
         for slot in self.free_meshes.reused_since(mark.free_meshes).to_vec() {
+            self.cloth_meshes.remove(&MeshId(slot));
             self.drop_mesh(MeshId(slot));
         }
         let reused = self.free_textures.reused_since(mark.free_textures).to_vec();
@@ -640,6 +649,7 @@ impl Assets {
         }
         let (m, t) = (mark.meshes, mark.textures);
         if self.meshes.len() > m {
+            self.cloth_meshes.retain(|id, _| (id.0 as usize) < m);
             self.meshes.truncate(m);
             self.mesh_versions.truncate(m);
             self.mesh_uids.truncate(m);
@@ -1201,6 +1211,7 @@ impl Assets {
 
     /// Removes everything. Old ids become invalid.
     pub fn clear(&mut self) {
+        self.cloth_meshes.clear();
         self.meshes.clear();
         self.free_meshes.clear();
         self.mesh_versions.clear();

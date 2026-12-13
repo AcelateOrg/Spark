@@ -262,6 +262,51 @@ fn compliant_cables_stretch_under_load_and_recover_with_similar_strain_at_two_re
 }
 
 #[test]
+fn offset_chassis_wheels_and_downforce_follow_the_mass_centre() {
+    use spark_core::vehicle::{Drivetrain, Vehicle, VehicleTuning, Wheel};
+    let mut world = setup();
+    world.physics_mut().gravity = Vec3::ZERO;
+    let offset = Vec3::X * 0.5;
+    let chassis = || Body {
+        mass: Some(1200.0),
+        colliders: vec![spark_core::ColliderPart {
+            position: offset,
+            shape: Shape::Box { size: Vec3::new(1.8, 0.4, 3.0) },
+            ..Default::default()
+        }],
+        ..Body::dynamic()
+    };
+    let car = || Vehicle::new(vec![Wheel { position: offset, ..Wheel::default() }], VehicleTuning::default());
+
+    // Both wheel models: a contact directly below the yaw axis has no tangential speed.
+    let grounded = [world.spawn_empty(), world.spawn_empty()];
+    for (i, id) in grounded.into_iter().enumerate() {
+        let object = &mut world.scene[id];
+        object.transform.position = Vec3::new(i as f32 * 4.0, 0.55, 0.0);
+        object.body = Some(Body { angular_velocity: Vec3::Y * 2.0, ..chassis() });
+        object.vehicle = Some(if i == 0 { car() } else { car().with_drivetrain(Drivetrain::default()) });
+    }
+
+    // In the air only 800 N of aero load should act on the body, without a roll moment.
+    let airborne = world.spawn_empty();
+    world.scene[airborne].transform.position = Vec3::Y * 10.0;
+    world.scene[airborne].body = Some(Body { velocity: Vec3::NEG_Z * 20.0, ..chassis() });
+    world.scene[airborne].vehicle = Some(car().with_drivetrain(Drivetrain { downforce: 2.0, ..Drivetrain::default() }));
+    spark_core::physics::sync(&mut world).unwrap();
+    let dt = 1.0 / 60.0;
+    spark_core::physics::step(&mut world, dt).unwrap();
+
+    for (i, id) in grounded.into_iter().enumerate() {
+        let wheel = world.scene[id].vehicle.as_ref().unwrap().state[0];
+        assert!(wheel.contact && (wheel.point.x - (i as f32 * 4.0 + offset.x)).abs() < 1e-4, "{wheel:?}");
+        assert!(wheel.angular_velocity.abs() < 1e-4 && wheel.slip_ratio.abs() < 1e-4, "{wheel:?}");
+    }
+    let body = world.scene[airborne].body.as_ref().unwrap();
+    assert!((body.velocity.y + 800.0 * dt / 1200.0).abs() < 1e-5);
+    assert!(body.angular_velocity.length() < 1e-5, "aero rolled the chassis: {:?}", body.angular_velocity);
+}
+
+#[test]
 fn drivetrain_brakes_only_the_selected_wheels_until_the_handbrake_is_set() {
     use spark_core::vehicle::{Drivetrain, Vehicle, VehicleTuning, Wheel};
     let mut world = setup();

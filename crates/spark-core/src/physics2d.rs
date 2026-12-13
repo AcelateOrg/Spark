@@ -518,7 +518,7 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 pub fn layers(world: &World) -> BTreeSet<String> {
     let mut names: BTreeSet<_> = world.physics2d.layers().iter().cloned().collect();
     names.insert("default".into());
-    names.extend(world.scene.iter().filter_map(|(_, o)| o.body2d.as_ref().map(|b| layer_name(&b.layer).to_string())));
+    names.extend(world.scene.body_objects().filter_map(|(_, o)| o.body2d.as_ref().map(|b| layer_name(&b.layer).to_string())));
     for (a, b) in &world.physics2d.ignored_layers {
         names.extend([a.clone(), b.clone()]);
     }

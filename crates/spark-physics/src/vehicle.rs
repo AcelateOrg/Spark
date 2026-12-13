@@ -66,6 +66,27 @@ struct Contact {
     hit: bool,
 }
 
+/// Snapshot before the first wheel impulse. Wheel mounts are authored relative to the
+/// pivot, but Rapier's linear velocity is measured at the centre of mass, not the pivot.
+struct Chassis {
+    pivot: Vec3,
+    rotation: Quat,
+    centre: Vec3,
+    linear: Vec3,
+    angular: Vec3,
+    mass: f32,
+}
+
+impl Chassis {
+    fn mount(&self, local: Vec3) -> Vec3 {
+        self.pivot + self.rotation * local
+    }
+
+    fn velocity_at(&self, point: Vec3) -> Vec3 {
+        self.linear + self.angular.cross(point - self.centre)
+    }
+}
+
 /// Advances one vehicle by `dt` seconds: casts every wheel ray, applies its forces and writes the wheel state back.
 pub(crate) fn drive(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &mut Vehicle, dt: f32) {
     if !(dt.is_finite() && dt > 0.0) {
@@ -75,34 +96,27 @@ pub(crate) fn drive(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle
     if !rigid.is_dynamic() {
         return;
     }
-    let position = sv(rigid.translation());
-    let rotation = sq(*rigid.rotation());
-    let linear = sv(rigid.linvel());
-    let angular = sv(rigid.angvel());
-    let mass = rigid.mass();
+    let chassis = Chassis {
+        pivot: sv(rigid.translation()),
+        rotation: sq(*rigid.rotation()),
+        centre: sv(rigid.center_of_mass()),
+        linear: sv(rigid.linvel()),
+        angular: sv(rigid.angvel()),
+        mass: rigid.mass(),
+    };
 
     if let Some(drivetrain) = vehicle.drivetrain.take() {
-        drive_drivetrain(world, body, vehicle, &drivetrain, dt, position, rotation, linear, angular, mass);
+        drive_drivetrain(world, body, vehicle, &drivetrain, dt, &chassis);
         vehicle.drivetrain = Some(drivetrain);
     } else {
-        drive_simple(world, body, vehicle, dt, position, rotation, linear, angular, mass);
+        drive_simple(world, body, vehicle, dt, &chassis);
     }
 }
 
 /// The original force model: engine force along the wheel, braking and one-step lateral friction. No drivetrain table
 /// means exactly this, so old cars keep their handling.
-#[allow(clippy::too_many_arguments)]
-fn drive_simple(
-    world: &mut rp::PhysicsWorld,
-    body: RigidBodyHandle,
-    vehicle: &mut Vehicle,
-    dt: f32,
-    position: Vec3,
-    rotation: Quat,
-    linear: Vec3,
-    angular: Vec3,
-    mass: f32,
-) {
+fn drive_simple(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &mut Vehicle, dt: f32, chassis: &Chassis) {
+    let rotation = chassis.rotation;
     let throttle = vehicle.input.throttle.clamp(-1.0, 1.0);
     let steer_input = vehicle.input.steer.clamp(-1.0, 1.0);
     let handbrake = vehicle.input.handbrake;
@@ -118,7 +132,7 @@ fn drive_simple(
     vehicle.rpm = 0.0;
     vehicle.gear = 0;
     for (index, wheel) in vehicle.wheels.iter().enumerate() {
-        let mount = position + rotation * wheel.position;
+        let mount = chassis.mount(wheel.position);
         let rest = wheel.suspension_rest.max(0.0);
         let radius = wheel.radius.max(0.0);
         let reach = rest + radius;
@@ -142,8 +156,7 @@ fn drive_simple(
         let point = mount + (rotation * Vec3::NEG_Y) * hit.time_of_impact;
         let suspension_length = (hit.time_of_impact - radius).max(0.0);
         let compression = if rest > EPS { ((rest - suspension_length) / rest).clamp(0.0, 1.0) } else { 0.0 };
-        let offset = point - position;
-        let velocity_at_wheel = linear + angular.cross(offset);
+        let velocity_at_wheel = chassis.velocity_at(point);
 
         // Spring pushes out of the ground; the damper removes the vertical speed that would make it bounce.
         let spring = wheel.stiffness.max(0.0) * (rest - suspension_length);
@@ -168,7 +181,7 @@ fn drive_simple(
         let max_lateral = vehicle.tuning.grip.max(0.0) * load;
         if lateral != Vec3::ZERO && max_lateral > 0.0 {
             let slip = velocity_at_wheel.dot(lateral);
-            let wanted = (-slip * mass / dt).clamp(-max_lateral, max_lateral);
+            let wanted = (-slip * chassis.mass / dt).clamp(-max_lateral, max_lateral);
             force += lateral * wanted;
         }
 
@@ -188,19 +201,15 @@ fn drive_simple(
 }
 
 /// The drivetrain model: engine torque curve, gearbox, differential, Pacejka tyres and wheel inertia.
-#[allow(clippy::too_many_arguments)]
 fn drive_drivetrain(
     world: &mut rp::PhysicsWorld,
     body: RigidBodyHandle,
     vehicle: &mut Vehicle,
     drivetrain: &Drivetrain,
     dt: f32,
-    position: Vec3,
-    rotation: Quat,
-    linear: Vec3,
-    angular: Vec3,
-    mass: f32,
+    chassis: &Chassis,
 ) {
+    let rotation = chassis.rotation;
     let handbrake = vehicle.input.handbrake;
     // A handbrake is a full brake and ignores the throttle, so holding it can never drive through the rear lock.
     let throttle = if handbrake { 0.0 } else { vehicle.input.throttle.clamp(-1.0, 1.0) };
@@ -208,7 +217,7 @@ fn drive_drivetrain(
     let brake_input = if handbrake { 1.0 } else { vehicle.input.brake.clamp(0.0, 1.0) };
     let steer_angle = steer_input * vehicle.tuning.max_steer.max(0.0);
     let base_forward = rotation * Vec3::NEG_Z;
-    let forward_speed = linear.dot(base_forward);
+    let forward_speed = chassis.linear.dot(base_forward);
     let wheel_count = vehicle.wheels.len();
     if wheel_count == 0 {
         return;
@@ -221,7 +230,7 @@ fn drive_drivetrain(
     let mut contacts = Vec::with_capacity(wheel_count);
     for index in 0..wheel_count {
         let wheel = vehicle.wheels[index];
-        let mount = position + rotation * wheel.position;
+        let mount = chassis.mount(wheel.position);
         let rest = wheel.suspension_rest.max(0.0);
         let radius = wheel.radius.max(0.0);
         let reach = rest + radius;
@@ -250,8 +259,7 @@ fn drive_drivetrain(
                 let point = mount + (rotation * Vec3::NEG_Y) * hit.time_of_impact;
                 let suspension_length = (hit.time_of_impact - radius).max(0.0);
                 let compression = if rest > EPS { ((rest - suspension_length) / rest).clamp(0.0, 1.0) } else { 0.0 };
-                let offset = point - position;
-                let velocity_at_wheel = linear + angular.cross(offset);
+                let velocity_at_wheel = chassis.velocity_at(point);
                 let spring = wheel.stiffness.max(0.0) * (rest - suspension_length);
                 let damper = wheel.damping.max(0.0) * velocity_at_wheel.dot(normal);
                 let load = (spring - damper).max(0.0);
@@ -313,7 +321,7 @@ fn drive_drivetrain(
     let drive_torque = split_torque(vehicle, drivetrain, total_torque);
 
     // 5. Per wheel: the brake first, then tyre force from the resulting slip, then drive and tyre reaction.
-    let nominal_load = mass * STANDARD_GRAVITY / wheel_count as f32;
+    let nominal_load = chassis.mass * STANDARD_GRAVITY / wheel_count as f32;
     let inertia = drivetrain.wheel_inertia.max(EPS);
     let braked = if handbrake { wheel_count.max(1) as f32 } else { vehicle.wheels.iter().filter(|w| w.brake).count().max(1) as f32 };
     let brake_force = vehicle.tuning.brake_force / braked;
@@ -401,11 +409,12 @@ fn drive_drivetrain(
     // 6. Aero downforce at the centre of mass, proportional to the square of the forward speed.
     if drivetrain.downforce > 0.0 {
         let speed = forward_speed.abs();
-        let force = -rotation * Vec3::Y * (drivetrain.downforce * speed * speed);
+        // Negate the local axis, not the quaternion: q and -q describe the same rotation.
+        let force = rotation * Vec3::NEG_Y * (drivetrain.downforce * speed * speed);
         if force.length_squared() > 0.0
             && let Some(rigid) = world.bodies.get_mut(body)
         {
-            rigid.apply_impulse_at_point(rv(force * dt), rv(position), true);
+            rigid.apply_impulse(rv(force * dt), true);
         }
     }
 

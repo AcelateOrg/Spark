@@ -1112,7 +1112,10 @@ fn capture(world: &World) -> Payload {
     for (index, (generation, object)) in slots.slots.iter().enumerate() {
         let captured = match object {
             // The engine's own particle meshes are transient: they are rebuilt from the emitter components.
-            Some(object) if !object.transient => Some(Box::new(object_snap(object))),
+            Some(object) if !object.transient => {
+                world.assets.checkpoint_cloth_meshes(object);
+                Some(Box::new(object_snap(object)))
+            }
             Some(_) => {
                 out_free.push(index as u32);
                 None

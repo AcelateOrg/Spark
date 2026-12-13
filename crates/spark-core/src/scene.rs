@@ -566,6 +566,44 @@ impl Default for Sky {
     }
 }
 
+/// One bit per physical slot, including fixed bodies and edits not classified yet.
+/// Backends read in slot order even when edits arrive out of order or a slot is reused.
+/// An immutable query always validates the live component, not just this hint.
+#[derive(Clone, Debug, Default)]
+struct BodySlots {
+    words: Vec<u64>,
+}
+
+impl BodySlots {
+    fn include(&mut self, index: u32) {
+        let word = (index / u64::BITS) as usize;
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1 << (index % u64::BITS);
+    }
+
+    fn remove(&mut self, index: u32) {
+        if let Some(word) = self.words.get_mut((index / u64::BITS) as usize) {
+            *word &= !(1 << (index % u64::BITS));
+        }
+    }
+
+    fn indices(&self) -> impl Iterator<Item = u32> {
+        self.words.iter().enumerate().flat_map(|(i, &word)| {
+            let mut remaining = word;
+            std::iter::from_fn(move || {
+                if remaining == 0 {
+                    return None;
+                }
+                let index = i as u32 * u64::BITS + remaining.trailing_zeros();
+                remaining &= remaining - 1;
+                Some(index)
+            })
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Slot {
     generation: u32,
@@ -583,7 +621,10 @@ impl Slot {
         self.object.as_ref().is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some())
     }
 
-    fn track_interp(&mut self, index: u32, candidates: &mut Vec<u32>) {
+    fn track_body_edit(&mut self, index: u32, candidates: &mut Vec<u32>, bodies: &mut BodySlots) {
+        // A retired slot may still have an interpolation list entry. Mark the new generation
+        // independently, before deciding whether the interpolation list needs another entry.
+        bodies.include(index);
         if !self.listed_for_interp {
             self.listed_for_interp = true;
             candidates.push(index);
@@ -617,6 +658,7 @@ pub struct Scene {
     /// Physical slots with moving bodies or unclassified mutable edits. Interpolation used
     /// to walk every static decoration twice per fixed step, even in a scene with no movers.
     interp_candidates: Vec<u32>,
+    body_slots: BodySlots,
     /// Reused by nested subtree removals and retained for the duration of a game frame.
     /// Full handles (including generation); derived state, never serialized.
     retired: Vec<ObjectId>,
@@ -668,6 +710,7 @@ impl Scene {
             runtime_candidates: Vec::new(),
             runtime_revision: 0,
             interp_candidates: Vec::new(),
+            body_slots: BodySlots::default(),
             retired: Vec::new(),
             free: Vec::new(),
             count: 0,
@@ -970,7 +1013,7 @@ impl Scene {
             slot.track_runtime(id.index(), &mut self.runtime_candidates);
         }
         if slot.has_interp_candidate() {
-            slot.track_interp(id.index(), &mut self.interp_candidates);
+            slot.track_body_edit(id.index(), &mut self.interp_candidates, &mut self.body_slots);
         }
         if let Some(p) = parent {
             self[p].children.push(id);
@@ -1029,6 +1072,7 @@ impl Scene {
                     continue;
                 }
                 let Some(object) = slot.object.take() else { continue };
+                self.body_slots.remove(id.index());
                 slot.probe_edits = None;
                 scripts += u64::from(object.script.is_some());
                 cameras |= object.camera.is_some();
@@ -1090,6 +1134,7 @@ impl Scene {
         self.script_props_changed.clear();
         self.runtime_candidates.clear();
         self.interp_candidates.clear();
+        self.body_slots.words.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
             slot.probe_edits = None;
@@ -1132,10 +1177,11 @@ impl Scene {
         self.revision = next_revision();
         let before = self.probe_before_draw(id);
         let slot = self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation())?;
+        slot.object.as_ref()?;
         // Callers (including IndexMut) can replace components through the returned reference.
         // Mark once, even if a simulation step touches this object many times.
         slot.track_runtime(id.index(), &mut self.runtime_candidates);
-        slot.track_interp(id.index(), &mut self.interp_candidates);
+        slot.track_body_edit(id.index(), &mut self.interp_candidates, &mut self.body_slots);
         if before.is_some() || slot.probe_edits.is_some() {
             slot.probe_edits.get_or_insert_default().begin(before, self.revision);
         }
@@ -1181,6 +1227,16 @@ impl Scene {
         self.slots.iter().enumerate().filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw(i as u32, s.generation), o)))
     }
 
+    /// Objects carrying a 3D or 2D body, in [`Scene::iter`] order, including helper bodies.
+    /// Reads direct edits immediately, even between fixed steps or when physics is paused.
+    pub fn body_objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        self.body_slots.indices().filter_map(|index| {
+            let slot = &self.slots[index as usize];
+            let object = slot.object.as_ref()?;
+            (object.body.is_some() || object.body2d.is_some()).then_some((ObjectId::from_raw(index, slot.generation), object))
+        })
+    }
+
     /// The objects of the game: [`Scene::iter`] without the engine's own helpers ([`Object::is_transient`]). Use
     /// it for anything a game or a tool lists, finds or picks.
     pub fn objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
@@ -1205,6 +1261,11 @@ impl Scene {
                 return false;
             };
             let kind = o.body.as_ref().map(|b| b.kind).or_else(|| o.body2d.as_ref().map(|b| b.kind));
+            // Reuse the edit classification already needed for interpolation. Static bodies
+            // stay queryable after leaving the interpolation list; plain decorations do not.
+            if kind.is_none() {
+                self.body_slots.remove(index);
+            }
             let moving = kind.is_some_and(|kind| kind != crate::physics::BodyKind::Static);
             o.interp = moving.then_some(Interp {
                 prev_position: o.transform.position,
@@ -1581,12 +1642,13 @@ impl Scene {
             .collect();
         self.runtime_candidates.clear();
         self.interp_candidates.clear();
+        self.body_slots.words.clear();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if slot.has_runtime_component() {
                 slot.track_runtime(index as u32, &mut self.runtime_candidates);
             }
             if slot.has_interp_candidate() {
-                slot.track_interp(index as u32, &mut self.interp_candidates);
+                slot.track_body_edit(index as u32, &mut self.interp_candidates, &mut self.body_slots);
             }
         }
         self.retired.clear();
@@ -1774,6 +1836,41 @@ mod tests {
         assert_eq!(by("")["in_view"], serde_json::Value::Null, "no bounds, no answer");
         assert_eq!(by("ahead")["tags"], serde_json::json!(["target"]));
         assert_eq!(by("behind")["script"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn body_index_keeps_slot_order_across_direct_edits_reuse_and_rewind() {
+        let mut scene = Scene::new();
+        let ids: Vec<_> = (0..130).map(|_| scene.add(Object::empty())).collect();
+        for &id in ids.iter().rev() {
+            scene[id].visible = false;
+        }
+        scene[ids[128]].body2d = Some(Body2d::default());
+        scene[ids[64]].body = Some(Body::dynamic());
+        scene[ids[63]].body = Some(Body::fixed());
+        scene[ids[0]].body2d = Some(Body2d::new(crate::physics::BodyKind::Static));
+        let bodies = |s: &Scene| s.body_objects().map(|(id, _)| id).collect::<Vec<_>>();
+        let original = [ids[0], ids[63], ids[64], ids[128]];
+        assert_eq!(bodies(&scene), original);
+        scene.begin_interp_step();
+        assert_eq!(scene.body_slots.indices().collect::<Vec<_>>(), [0, 63, 64, 128]);
+        assert_eq!(bodies(&scene), original);
+        let saved = scene.take_slots();
+
+        // No step between these operations: both solvers may be queried immediately.
+        scene[ids[63]].body = None;
+        *scene.get_mut(ids[128]).unwrap() = Object::empty();
+        assert!(scene.destroy(ids[64]));
+        let mut replacement = Object::empty();
+        replacement.body2d = Some(Body2d::default());
+        let next = scene.add(replacement);
+        assert_eq!(next.index(), ids[64].index());
+        assert_ne!(next, ids[64]);
+        assert_eq!(bodies(&scene), [ids[0], next]);
+        scene.clear_objects();
+        assert!(bodies(&scene).is_empty());
+        scene.put_slots(saved);
+        assert_eq!(bodies(&scene), original);
     }
 
     #[test]

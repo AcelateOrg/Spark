@@ -1612,7 +1612,7 @@ declare extern type Cloth with
     function pin_to(self, col: number, row: number, target: Object, offset: vector?): boolean
     -- Puts the cloth back at its rest pose in the object's current space.
     function reset(self): ()
-    -- Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error.
+    -- Removes the cloth; the mesh keeps its last pose. Saved mesh handles stay valid, but this cloth handle goes stale.
     function detach(self): ()
 end
 

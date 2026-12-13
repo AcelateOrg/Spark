@@ -188,7 +188,7 @@ impl RapierBackend2d {
         };
         // The 3D body wins if a Rust caller directly installs both components. Authoring and Luau reject this.
         let bodies: Vec<_> = scene
-            .iter()
+            .body_objects()
             .filter_map(|(id, o)| {
                 let b = o.body2d.as_ref()?;
                 if o.body.is_some() || b.validate_shapes().is_err() {
@@ -197,14 +197,19 @@ impl RapierBackend2d {
                 Some((id, b, valid_pose(id)?))
             })
             .collect();
-        self.entries.retain(|id, entry| {
-            if bodies.binary_search_by_key(id, |(id, _, _)| *id).is_ok() {
-                true
-            } else {
-                self.world.remove_body(entry.body);
-                false
-            }
-        });
+        {
+            // BTreeMap::retain visits entries in key order. Only bodies that passed the
+            // shape, ownership and finite-pose checks above may keep a backend handle.
+            let mut alive = crate::live_body_cursor(bodies.iter().map(|(id, _, _)| *id));
+            self.entries.retain(|id, entry| {
+                if alive(id) {
+                    true
+                } else {
+                    self.world.remove_body(entry.body);
+                    false
+                }
+            });
+        }
         self.layers = Layers::read(world)?;
         if bodies.is_empty() {
             return Ok(());
@@ -574,6 +579,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn syncing_gaps_and_reused_slots_preserves_surviving_solver_handles() {
+        let mut world = World::new();
+        let [added, left, old, right, invalid] = std::array::from_fn(|_| world.spawn_empty());
+        for id in [left, old, right, invalid] {
+            world.scene[id].body2d = Some(Body2d::default());
+        }
+        let mut backend = RapierBackend2d::new();
+        backend.sync_bodies(&world, false).unwrap();
+        let handles = [left, right].map(|id| backend.entries[&id].body);
+
+        world.scene[added].body2d = Some(Body2d::default());
+        assert!(world.destroy_object(old));
+        let fresh = world.spawn_empty();
+        assert_eq!(fresh.index(), old.index());
+        world.scene[fresh].body2d = Some(Body2d::default());
+        world.scene[invalid].transform.position.x = f32::NAN;
+        backend.sync_bodies(&world, false).unwrap();
+        assert_eq!(backend.entries.keys().copied().collect::<Vec<_>>(), [added, left, fresh, right]);
+        assert_eq!([left, right].map(|id| backend.entries[&id].body), handles);
+    }
+
+    #[test]
     fn planar_queries_see_teleports_and_same_slot_replacements_without_a_step() {
         let mut world = World::new();
         world.physics2d_mut().set_backend(Box::new(RapierBackend2d::new()));
@@ -592,6 +619,14 @@ mod tests {
         assert_eq!(body.index(), next.index());
         world.scene[next].body2d = Some(Body2d::new(BodyKind::Static));
         assert_eq!(query(&mut world), Some(next));
+        // A live object's components can change without a destruction event or a fixed step.
+        world.scene[next].body = Some(spark_core::Body::fixed());
+        assert_eq!(query(&mut world), None);
+        world.scene[next].body = None;
+        assert_eq!(query(&mut world), Some(next));
+        world.scene[next].body2d = None;
+        assert_eq!(query(&mut world), None);
+        world.scene[next].body2d = Some(Body2d::new(BodyKind::Static));
         world.physics2d_mut().clear();
         assert_eq!(query(&mut world), Some(next));
     }

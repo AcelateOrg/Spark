@@ -679,9 +679,8 @@ impl World {
             restore.insert(0, spawn);
             Command::Batch(restore)
         };
-        for id in &changed {
-            self.prefabs.forget(id);
-        }
+        // World unlinks members and compacts each affected prefab once. Capture the
+        // inverse above first so rollback restores overrides and membership order.
         self.destroy_object(oid);
         Ok(applied(inverse, changed))
     }

@@ -5,8 +5,8 @@
 //!
 //! Ids are **lazy**: an object made by a script has none until something needs one (a command, a dump, a save),
 //! see [`World::node_id`]. Once assigned it stays with the object for the session. The lookup table
-//! (`NodeId -> ObjectId`) lives in [`World`]; entries of destroyed objects are not removed eagerly, every lookup
-//! validates against the scene.
+//! (`NodeId -> ObjectId`) lives in [`World`]. Destruction releases exactly the matching generation; lookups
+//! also validate against the scene after direct arena edits.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -195,8 +195,8 @@ impl World {
             self.nodes.map.retain(|k, v| scene.get(*v).and_then(|o| o.node_id.as_ref()) == Some(k));
         }
         if let Some(o) = self.scene.get_mut(oid) {
-            // A direct destroy can leave a dormant prefab record. Binding a new object is not undo.
-            self.prefabs.forget(&id);
+            // Raw arena edits can leave a dormant prefab record. Binding a new object is not undo.
+            self.prefabs.forget_many([&id]);
             self.nodes.unbind(oid, o.node_id());
             o.node_id = Some(id.clone());
             self.nodes.map.insert(id, oid);

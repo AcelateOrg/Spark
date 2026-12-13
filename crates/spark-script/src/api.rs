@@ -78,7 +78,7 @@ type CustomMeshArgs = (Vec<Value>, Vec<u32>, Option<Vec<f32>>, Option<Vec<Value>
 
 fn cached_mesh(lua: &Lua, key: String, source: MeshSource) -> LuaResult<LuaMesh> {
     if let Some(id) = lua.app_data_ref::<MeshCache>().and_then(|c| c.0.borrow().get(&key).copied()) {
-        return Ok(LuaMesh(id));
+        return Ok(LuaMesh::new(id));
     }
     let id = with(lua, |w| w.assets.add_mesh_from(&source).map_err(rt))?;
     if let Some(c) = lua.app_data_ref::<MeshCache>()
@@ -86,7 +86,7 @@ fn cached_mesh(lua: &Lua, key: String, source: MeshSource) -> LuaResult<LuaMesh>
     {
         map.insert(key, id);
     }
-    Ok(LuaMesh(id))
+    Ok(LuaMesh::new(id))
 }
 
 /// Optional `{ tile = meters, cell = meters }` for box / plane / quad.
@@ -499,7 +499,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
                 return Err(rt(format!("Mesh.triangles: expected 3, 6, 9... points, got {}", points.len())));
             }
             let pts = points.iter().map(|p| to_vec3(p, "Mesh.triangles")).collect::<LuaResult<Vec<_>>>()?;
-            with(lua, |w| w.assets.add_mesh_from(&MeshSource::Triangles { points: pts }).map(LuaMesh).map_err(rt))
+            with(lua, |w| w.assets.add_mesh_from(&MeshSource::Triangles { points: pts }).map(LuaMesh::new).map_err(rt))
         })?,
     )?;
     mesh.set(
@@ -547,7 +547,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
                     Vertex::new(pos[i], nrm[i], uv)
                 })
                 .collect();
-            with(lua, |w| Ok(LuaMesh(w.add_mesh(MeshData::new(verts, idx)))))
+            with(lua, |w| Ok(LuaMesh::new(w.add_mesh(MeshData::new(verts, idx)))))
         })?,
     )?;
     mesh.set("extrude", lua.create_function(crate::spline::extrude)?)?;

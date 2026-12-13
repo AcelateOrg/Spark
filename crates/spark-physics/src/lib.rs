@@ -57,6 +57,21 @@ pub fn install(world: &mut World) {
     world.physics2d_mut().set_backend(Box::new(RapierBackend2d::new()));
 }
 
+/// One forward merge of the backend's ordered keys and the solver's validated scene bodies.
+/// Both streams have unique keys in ObjectId order (slot, then generation, not to_bits).
+/// Each key is consumed at most once; a replacement in the same slot is a different body.
+fn live_body_cursor(ids: impl Iterator<Item = ObjectId>) -> impl FnMut(&ObjectId) -> bool {
+    let mut ids = ids.peekable();
+    move |id| {
+        while let Some(next) = ids.next_if(|candidate| candidate <= id) {
+            if next == *id {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn rv(v: Vec3) -> rp::Vector {
     rp::Vector::new(v.x, v.y, v.z)
 }
@@ -667,11 +682,11 @@ impl RapierBackend {
 
     /// Brings rapier in line with the scene (creates / removes / updates bodies; applies impulses when a step follows).
     fn sync_bodies(&mut self, world: &mut World, step: bool) -> Result<(), String> {
-        let ids: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.body.is_some()).map(|(id, _)| id).collect();
+        let ids: Vec<ObjectId> = world.scene.body_objects().filter(|(_, o)| o.body.is_some()).map(|(id, _)| id).collect();
         // Both lists are in object order.
         if self.entries.len() != ids.len() || self.entries.keys().zip(&ids).any(|(a, b)| a != b) {
-            let alive: BTreeSet<ObjectId> = ids.iter().copied().collect();
-            let dead: Vec<ObjectId> = self.entries.keys().filter(|id| !alive.contains(id)).copied().collect();
+            let mut alive = live_body_cursor(ids.iter().copied());
+            let dead: Vec<ObjectId> = self.entries.keys().filter(|id| !alive(id)).copied().collect();
             // A joint to a dead body goes first: removing the body would make rapier dismantle the articulation.
             self.drop_joints_of(&dead);
             for id in dead {

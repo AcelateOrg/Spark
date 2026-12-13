@@ -196,12 +196,9 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
     let id = object(&obj, "cloth.attach")?;
     let spec = parse(&opts, "cloth.attach")?;
     with(lua, |w| {
-        let matrix = {
-            if !w.scene.contains(id) {
-                return Err(dead());
-            }
-            w.scene.world_matrix(id)
-        };
+        if !w.scene.contains(id) {
+            return Err(dead());
+        }
         let mut colliders = Vec::with_capacity(spec.colliders.len());
         for (i, collider) in spec.colliders.iter().enumerate() {
             let at = format!("cloth.attach.colliders[{}]", i + 1);
@@ -242,13 +239,7 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
                 }
             }
         }
-        cloth.reset(&matrix);
-        let mesh = w.assets.add_mesh(cloth.build_mesh());
-        cloth.mesh = Some(mesh);
-        w.set_mesh(id, mesh);
-        let o = w.scene.get_mut(id).ok_or_else(dead)?;
-        // The renderer draws any cloth from both sides; the surface shader lights each side from its own normal.
-        o.cloth = Some(cloth);
+        spark_core::cloth::attach(w, id, cloth).map_err(rt)?;
         Ok(LuaCloth { id })
     })
 }
@@ -368,6 +359,58 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloth_mesh_userdata_outlives_the_owner_then_releases_after_lua_gc() -> LuaResult<()> {
+        struct Empty;
+        impl spark_core::Game for Empty {}
+        let lua = Lua::new();
+        lua.set_app_data(Shared(std::rc::Rc::new(std::cell::RefCell::new(World::new()))));
+        lua.set_app_data::<crate::runtime::SharedRuntime>(Default::default());
+        crate::api::install(&lua)?;
+        let frame = || {
+            lua.gc_collect()?;
+            with(&lua, |world| {
+                // No fixed step: a game can replace a paused inventory preview too.
+                spark_core::run_frame(&mut Empty, world, 0.0);
+                Ok(world.assets.mesh_bytes())
+            })
+        };
+        let baseline = frame()?;
+        lua.load(
+            r#"
+            local flag = group()
+            cloth.attach(flag, {columns = 4, rows = 4})
+            saved = flag.mesh
+            assert(not pcall(function() saved:free() end))
+            cloth.attach(flag, {columns = 3, rows = 3})
+            flag.lod = {{5, flag.mesh}}
+            far = flag.lod[1][2]
+            assert(flag:destroy())
+            "#,
+        )
+        .exec()?;
+        let held = frame()?;
+        assert!(held > baseline);
+        lua.load(
+            r#"
+            copy = spawn(saved)
+            copy.lod = {{5, far}}
+            saved, far = nil, nil
+            "#,
+        )
+        .exec()?;
+        assert_eq!(frame()?, held);
+        with(&lua, |world| {
+            let (_, copy) = world.scene.objects().next().unwrap();
+            assert_eq!(world.assets.mesh(copy.mesh.unwrap()).unwrap().vertices.len(), 16);
+            assert_eq!(world.assets.mesh(copy.lod[0].1).unwrap().vertices.len(), 9);
+            Ok(())
+        })?;
+        lua.load("assert(copy:destroy()); copy = nil").exec()?;
+        assert_eq!(frame()?, baseline);
+        Ok(())
+    }
 
     #[test]
     fn the_spec_keys_are_the_documented_set() {

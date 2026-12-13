@@ -51,6 +51,8 @@ local cloth_handle = cloth.attach(flag, {
   desktop CPU. Keep one big cloth at 48 x 48 or less for 60 fps; 128 x 128 (the maximum) runs near 16 fps.
 - `cloth.attach` on an object that already has a cloth replaces it, and older handles of that object then point at the
   new cloth. `particles` is a copy: write positions with `pin` / `reset`, not by assigning into the list.
+- The engine reclaims replaced cloth meshes automatically. A detached object keeps displaying its last pose.
+  A saved `obj.mesh` handle, another object or an LOD keeps that geometry alive. Do not call `mesh:free()` on it.
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 
@@ -91,7 +93,7 @@ cloth:detach()
 - `pin`: Pins or unpins one grid particle; false when (col, row) is outside the grid.
 - `pin_to`: Bind a grid particle to a bone or object, with an optional target-local offset. False outside the grid.
 - `reset`: Puts the cloth back at its rest pose in the object's current space.
-- `detach`: Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error.
+- `detach`: Removes the cloth; the mesh keeps its last pose. Saved mesh handles stay valid, but this cloth handle goes stale.
 
 ### `ClothSpec` (type)
 

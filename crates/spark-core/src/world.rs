@@ -269,13 +269,15 @@ impl World {
     }
 
     fn destroy_batch(&mut self, roots: &mut &[ObjectId]) -> bool {
-        // A direct runtime destroy has no Delete command to retire prefab membership.
-        // Never retire a replacement that already owns the same document name.
+        // Commands, direct runtime destruction and nested helpers use one path. A staged
+        // replacement may already own the same name; only unlink the retiring generation.
+        let mut affected_prefabs = std::collections::BTreeSet::new();
         let mut retire_node = |id, object: &Object| {
             if let Some(node) = object.node_id()
                 && self.nodes.unbind(id, Some(node))
+                && let Some(root) = self.prefabs.unlink(node)
             {
-                self.prefabs.forget(node);
+                affected_prefabs.insert(root);
             }
         };
         // A ribbon is its own root. Authored terrain may own a detached helper, too.
@@ -301,6 +303,7 @@ impl World {
         if batch.is_empty() {
             return false;
         }
+        self.prefabs.compact(affected_prefabs);
         // Both sets of joint handles become invalid before another script can inspect them.
         self.physics.prune_joints(&self.scene);
         self.physics2d.prune_joints(&self.scene);

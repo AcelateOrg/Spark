@@ -1310,7 +1310,7 @@ pub const MAX_LAYERS: usize = 32;
 pub fn collision_layers(world: &crate::World) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = world.physics.layers().iter().cloned().collect();
     out.insert("default".to_string());
-    for (_, o) in world.scene.iter() {
+    for (_, o) in world.scene.body_objects() {
         if let Some(b) = &o.body {
             out.insert(layer_name(&b.layer).to_string());
         }
@@ -1324,6 +1324,9 @@ pub fn collision_layers(world: &crate::World) -> BTreeSet<String> {
 
 /// A query may only name layers that exist: a misspelled one would find nothing, silently.
 pub fn check_query_layers(world: &crate::World, names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
     let known = collision_layers(world);
     for n in names {
         if !known.contains(layer_name(n)) {

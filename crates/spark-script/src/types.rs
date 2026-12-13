@@ -86,12 +86,12 @@ fn to_tags(v: &Value) -> LuaResult<Vec<String>> {
     Ok(out)
 }
 
-fn lod_table(lua: &Lua, lod: &[(f32, MeshId)]) -> LuaResult<Table> {
+fn lod_table(lua: &Lua, lod: Vec<(f32, LuaMesh)>) -> LuaResult<Table> {
     let t = lua.create_table()?;
     for (d, m) in lod {
         let pair = lua.create_table()?;
-        pair.push(*d)?;
-        pair.push(LuaMesh(*m))?;
+        pair.push(d)?;
+        pair.push(m)?;
         t.push(pair)?;
     }
     Ok(t)
@@ -343,8 +343,8 @@ impl UserData for Obj {
             })
         });
         f.add_field_method_get("lod", |lua, this| {
-            let lod = read(lua, this.0, |_, o| o.lod.clone())?;
-            lod_table(lua, &lod)
+            let lod = read(lua, this.0, |w, o| o.lod.iter().map(|&(d, m)| (d, LuaMesh::retained(w, m))).collect())?;
+            lod_table(lua, lod)
         });
         f.add_field_method_set("lod", |lua, this, v: Value| {
             let lod = to_lod(&v, "lod")?;
@@ -359,7 +359,7 @@ impl UserData for Obj {
             let m = to_material(&v, "material")?;
             write(lua, this.0, |o| o.material = m)
         });
-        f.add_field_method_get("mesh", |lua, this| read(lua, this.0, |_, o| o.mesh.map(LuaMesh)));
+        f.add_field_method_get("mesh", |lua, this| read(lua, this.0, |w, o| o.mesh.map(|id| LuaMesh::retained(w, id))));
         f.add_field_method_set("mesh", |lua, this, v: Value| {
             let id = this.0;
             match v {
@@ -513,14 +513,26 @@ fn key_name(key: &Value) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct LuaMesh(pub MeshId);
+#[derive(Clone)]
+pub struct LuaMesh(pub MeshId, Option<std::sync::Arc<spark_core::assets::ClothMeshLease>>);
+
+impl LuaMesh {
+    /// A primitive, file or custom mesh. The caller, not the cloth collector, owns it.
+    pub fn new(id: MeshId) -> Self {
+        Self(id, None)
+    }
+
+    /// Scene meshes can come from a cloth whose owner will be destroyed before Lua drops the handle.
+    fn retained(world: &World, id: MeshId) -> Self {
+        Self(id, world.assets.retain_cloth_mesh(id))
+    }
+}
 
 impl UserData for LuaMesh {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("free", |lua, this, ()| {
             with(lua, |w| {
-                if w.assets.free_mesh(this.0) {
+                if this.1.is_none() && w.assets.free_mesh(this.0) {
                     return Ok(());
                 }
                 Err(rt("mesh:free: only meshes made with Mesh.custom can be freed (the others are shared)"))
