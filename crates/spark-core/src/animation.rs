@@ -323,6 +323,19 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
     Ok(())
 }
 
+/// Only restore bones actually touched by the old layer, never unrelated transforms outside its mask.
+fn retire_layer(inst: &mut Instance, model: &ModelData, layer: Layer) {
+    inst.restore_nodes.extend(
+        model.clips[layer.clip]
+            .channels
+            .iter()
+            .map(|ch| ch.node)
+            .filter(|node| layer.nodes.as_ref().is_none_or(|mask| mask.contains(node))),
+    );
+    // The last layer can be the only thing keeping a static model active. Pose it once more.
+    inst.skinned_once = false;
+}
+
 /// Starts or replaces a named layer without changing the base animation or state machine.
 pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: LayerParams) -> Result<(), String> {
     if name.is_empty() || !p.speed.is_finite() || !p.weight.is_finite() || !(0.0..=1.0).contains(&p.weight) {
@@ -360,7 +373,7 @@ pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: 
     let mut from = 0.0;
     if let Some(old) = inst.layers.remove(name) {
         from = old.weight;
-        inst.restore_nodes.extend(model.clips[old.clip].channels.iter().map(|channel| channel.node));
+        retire_layer(inst, model, old);
     }
     let weight = if p.fade > 0.0 { from } else { p.weight };
     inst.layers.insert(
@@ -408,7 +421,7 @@ pub fn stop_layer(world: &mut World, root: ObjectId, name: &str, fade: f32) -> b
     }
     let Some(layer) = inst.layers.remove(name) else { return false };
     if let Some(model) = world.assets.model(inst.model) {
-        inst.restore_nodes.extend(model.clips[layer.clip].channels.iter().map(|channel| channel.node));
+        retire_layer(inst, model, layer);
     }
     inst.skinned_once = false;
     true
@@ -618,7 +631,7 @@ pub fn update(world: &mut World, dt: f32) {
         let gone: Vec<String> = inst.layers.iter().filter(|(_, l)| l.removing && l.weight <= 0.0).map(|(n, _)| n.clone()).collect();
         for name in gone {
             if let Some(layer) = inst.layers.remove(&name) {
-                inst.restore_nodes.extend(model.clips[layer.clip].channels.iter().map(|channel| channel.node));
+                retire_layer(inst, model, layer);
             }
         }
         let mut motion = Vec3::ZERO;
@@ -810,9 +823,10 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
             pose.entry(node).or_insert((n.translation, n.rotation, n.scale));
         }
     }
-    let mut ordered: Vec<(&String, &Layer)> = inst.layers.iter().collect();
-    ordered.sort_by_key(|(name, layer)| (layer.order, (*name).clone()));
-    for (_, layer) in ordered {
+    // Stable sort preserves BTreeMap name order for ties, for both transforms and morph weights.
+    let mut ordered: Vec<&Layer> = inst.layers.values().collect();
+    ordered.sort_by_key(|layer| layer.order);
+    for layer in &ordered {
         for channel in &model.clips[layer.clip].channels {
             if layer.nodes.as_ref().is_some_and(|nodes| !nodes.contains(&channel.node)) {
                 continue;
@@ -872,7 +886,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
             morph_weights.insert(node, blended);
         }
     }
-    for layer in inst.layers.values() {
+    for layer in ordered {
         for channel in &model.clips[layer.clip].morph_channels {
             if layer.nodes.as_ref().is_some_and(|nodes| !nodes.contains(&channel.node)) {
                 continue;
@@ -1655,6 +1669,50 @@ mod tests {
         assert_eq!(positions(body), positions(whole));
         let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
         assert!(!doll.bodies.contains(&foot));
+    }
+
+    #[test]
+    fn fading_the_last_masked_layer_restores_only_the_animated_bones() {
+        let (mut world, model) = rig_world();
+        let root = spawn_model(&mut world, model, None).unwrap();
+        let foot = bone(&mut world, root, "foot.L").unwrap();
+        let spine = bone(&mut world, root, "spine").unwrap();
+        let inst = &world.animator.instances[&root];
+        let (foot, spine) = (inst.nodes[foot], inst.nodes[spine]);
+        let rest = world.scene[foot].transform.rotation;
+        let scripted = Vec3::new(0.0, 0.96, 0.0);
+        world.scene[spine].transform.position = scripted;
+        play_layer(&mut world, root, "step", "walk", LayerParams { mask: Some(vec!["foot.L".into()]), ..Default::default() }).unwrap();
+        update(&mut world, 0.25);
+        assert_ne!(world.scene[foot].transform.rotation, rest);
+        assert!(stop_layer(&mut world, root, "step", 0.125));
+        update(&mut world, 0.125);
+        assert_eq!(world.scene[foot].transform.rotation, rest);
+        assert_eq!(world.scene[spine].transform.position, scripted);
+    }
+
+    #[test]
+    fn layer_order_also_controls_blended_morph_targets() {
+        let (mut world, model) = rig_world();
+        let mut rig = world.assets.model(model).unwrap().clone();
+        let node = rig.nodes.iter().position(|n| n.name == "body").unwrap();
+        rig.meshes[0][0].morph_targets.push(Default::default());
+        for (name, value) in [("walk", 0.25), ("reach", 0.75)] {
+            let index = rig.clip(name).unwrap();
+            rig.clips[index].morph_channels.push(crate::model::MorphChannel {
+                node,
+                interpolation: crate::model::Interpolation::Linear,
+                times: vec![0.0],
+                values: vec![value],
+                count: 1,
+            });
+        }
+        let model = world.assets.add_model(rig);
+        let root = spawn_model(&mut world, model, None).unwrap();
+        play_layer(&mut world, root, "a", "reach", LayerParams { order: 2, ..Default::default() }).unwrap();
+        play_layer(&mut world, root, "z", "walk", LayerParams { order: 1, ..Default::default() }).unwrap();
+        update(&mut world, 0.125);
+        assert_eq!(morph_weights(&mut world, root, "body").unwrap(), [0.75]);
     }
 
     #[test]
