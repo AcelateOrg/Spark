@@ -722,6 +722,7 @@ impl Renderer {
             probe_frame_bind_group,
             mip_gen,
             skinning: None,
+            particle_compute: None,
             cubemaps: Vec::new(),
             frame_group_key: (None, None, None, 0, 0, 0),
             light_shadow_dummy,

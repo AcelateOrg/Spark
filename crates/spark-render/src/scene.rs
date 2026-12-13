@@ -831,6 +831,10 @@ impl Renderer {
         // Only now is the frame uniform final: a capture runs with its own copy of it.
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
 
+        // After all fallible scene checks: a rejected encoder must never consume a simulation tick.
+        // Particle draws are transparent, so the opaque-only probe captures above do not need them.
+        self.compute_particles(encoder, world);
+
         // The frame's passes as data, in the order they run (the post stages are appended to this same list by
         // `draw_post`). These facts mirror exactly the passes decided above.
         self.begin_frame_graph();

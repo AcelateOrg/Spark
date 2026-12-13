@@ -123,6 +123,7 @@ pub struct Renderer {
     /// Draws the mip chains of uploaded textures (see `mips.rs`).
     pub(crate) mip_gen: crate::mips::MipGen,
     pub(crate) skinning: Option<crate::skinning::Skinning>,
+    pub(crate) particle_compute: Option<crate::particle_compute::ParticleCompute>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     /// Occluder segments as `vec4` (ax, ay, bx, by), read by the canvas shadow compute shader.

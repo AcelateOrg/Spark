@@ -1,9 +1,12 @@
 //! Particle emitters: smoke, sparks, rain. An emitter is the `particles` component of an object: it is written in a
 //! scene file (or made by `obj:particles({ ... })`), saved with the scene, edited through the registry and the command
 //! layer, and simulated on the CPU by default. [`burst_gpu`] opts into a vertex-simulated
-//! ballistic burst. Both paths draw one mesh of camera-facing quads.
+//! ballistic burst. [`set_compute`] selects persistent compute simulation, including continuous
+//! emission and overlapping bursts. All three paths draw one mesh of camera-facing quads.
 
 mod ballistic;
+mod compute;
+pub use compute::{ComputeFrame, ComputeParticle, set_compute};
 
 use std::collections::BTreeMap;
 
@@ -342,6 +345,8 @@ pub struct Emitter {
     alive: Vec<Particle>,
     /// An opt-in batch leaves the birth records untouched while the shader advances them.
     batch: Option<Box<ballistic::Batch>>,
+    request_compute: bool,
+    compute: Option<Box<ComputeFrame>>,
     /// Part of a particle that is due.
     due: f32,
     age: f32,
@@ -354,7 +359,7 @@ pub struct Emitter {
 
 impl Emitter {
     pub fn count(&self) -> usize {
-        self.alive.len()
+        self.alive.len() + self.compute.as_ref().map_or(0, |frame| frame.count())
     }
 
     fn random(&mut self) -> f32 {
@@ -381,7 +386,7 @@ impl Emitter {
     }
 
     fn birth(&mut self, place: &glam::Affine3A, at: Vec3) {
-        if self.alive.len() >= self.spec.max.min(MAX_PARTICLES as u32) as usize {
+        if self.count() >= self.spec.max.min(MAX_PARTICLES as u32) as usize {
             return;
         }
         let offset = match self.spec.shape {
@@ -428,7 +433,7 @@ pub struct Particles {
 impl Particles {
     pub(crate) fn remove_object(&mut self, id: ObjectId, pose: glam::Mat4) {
         if let Some(e) = self.emitters.get_mut(&id) {
-            if e.alive.is_empty() && e.drawn.is_none() {
+            if e.count() == 0 && e.drawn.is_none() {
                 self.emitters.remove(&id);
             } else {
                 e.emitting = false;
@@ -457,7 +462,7 @@ impl Particles {
     pub fn tail_textures<'a>(&'a self, scene: &'a Scene) -> impl Iterator<Item = (ObjectId, TextureId)> + 'a {
         self.emitters.iter().filter_map(|(&owner, emitter)| {
             let texture = emitter.spec.texture?;
-            (!emitter.alive.is_empty() && scene.get(owner).is_none_or(|o| o.emitter.is_none())).then_some((owner, texture))
+            (emitter.count() != 0 && scene.get(owner).is_none_or(|o| o.emitter.is_none())).then_some((owner, texture))
         })
     }
 
@@ -482,7 +487,19 @@ pub fn attach(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
 fn start(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
     drop_runtime(world, owner);
     let rng = seed_rng(spec.seed);
-    let emitter = Emitter { spec, emitting: true, alive: Vec::new(), batch: None, due: 0.0, age: 0.0, last: None, rng, drawn: None };
+    let emitter = Emitter {
+        spec,
+        emitting: true,
+        alive: Vec::new(),
+        batch: None,
+        request_compute: false,
+        compute: None,
+        due: 0.0,
+        age: 0.0,
+        last: None,
+        rng,
+        drawn: None,
+    };
     world.particles.emitters.insert(owner, emitter);
 }
 
@@ -527,7 +544,7 @@ pub fn sync(world: &mut World) {
         .map(|(id, _)| (*id, world.scene.get(*id).is_some()))
         .collect();
     for (id, alive_object) in stopped {
-        let empty = world.particles.emitters.get(&id).is_some_and(|e| e.alive.is_empty());
+        let empty = world.particles.emitters.get(&id).is_some_and(|e| e.count() == 0);
         if let Some(e) = world.particles.emitters.get_mut(&id) {
             e.emitting = false;
         }
@@ -574,15 +591,15 @@ pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
 }
 
 /// Emit once, using a static birth mesh when one ballistic cohort can be drawn without sorting.
-/// Returns None for a missing emitter; Some(false) is an ordinary CPU burst (or no births).
+/// Returns None for a missing emitter; Some(false) keeps the current emitter mode (or no births).
 /// Some(true) means a GPU batch is prepared, not that a headless run actually rendered it.
 pub fn burst_gpu(world: &mut World, owner: ObjectId, count: usize) -> Option<bool> {
-    let empty = world.particles.get(owner)?.alive.is_empty();
+    let empty = world.particles.get(owner)?.count() == 0;
     if !burst(world, owner, count) {
         return None;
     }
     let e = world.particles.get(owner)?;
-    if !empty || e.alive.is_empty() || world.scene[owner].emitter != Some(e.spec) || !ballistic::Batch::supported(e) {
+    if e.request_compute || !empty || e.alive.is_empty() || world.scene[owner].emitter != Some(e.spec) || !ballistic::Batch::supported(e) {
         return Some(false);
     }
     let shader = match world.particles.burst_shader {
@@ -625,7 +642,13 @@ pub fn update(world: &mut World, dt: f32) {
         if !attached || e.spec.duration.is_some_and(|d| e.age > d) {
             e.emitting = false;
         }
-        if !e.advance_batch(dt) {
+        if e.request_compute && matches!(e.spec.blend, BlendMode::Additive | BlendMode::Alpha) {
+            e.resume_cpu();
+            e.compute.get_or_insert_default().begin(e.spec, &place, dt, &mut e.alive);
+        } else {
+            e.restore_particles();
+        }
+        if e.compute.is_none() && !e.advance_batch(dt) {
             let (gravity, keep) = (e.spec.gravity, (-e.spec.drag * dt).exp());
             for p in &mut e.alive {
                 p.age += dt;
@@ -648,7 +671,10 @@ pub fn update(world: &mut World, dt: f32) {
         if exists {
             e.last = Some(place);
         }
-        if !attached && e.alive.is_empty() {
+        if let Some(frame) = &mut e.compute {
+            frame.finish(&mut e.alive);
+        }
+        if !attached && e.count() == 0 {
             drop_runtime(world, owner);
             continue;
         }
@@ -656,21 +682,51 @@ pub fn update(world: &mut World, dt: f32) {
     }
 }
 
-fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool) {
-    let (cam_right, cam_up) = (world.scene.camera.right(), world.scene.camera.rotation * Vec3::Y);
-    let cam_pos = world.scene.camera.position;
-    let Some(e) = world.particles.emitters.get_mut(&owner) else { return };
-    let local = e.spec.local;
-    let at = |p: &Particle| if local { place.transform_point3(p.pos) } else { p.pos };
-    if e.spec.blend != BlendMode::Additive {
-        e.alive.sort_by(|a, b| at(b).distance_squared(cam_pos).total_cmp(&at(a).distance_squared(cam_pos)));
+fn billboards(particles: &mut [Particle], spec: &ParticleSpec, place: &glam::Affine3A, camera: &crate::Camera, vertices: &mut Vec<Vertex>) {
+    let (cam_right, cam_up) = (camera.right(), camera.rotation * Vec3::Y);
+    let cam_pos = camera.position;
+    let at = |p: &Particle| if spec.local { place.transform_point3(p.pos) } else { p.pos };
+    if spec.blend != BlendMode::Additive {
+        particles.sort_by(|a, b| at(b).distance_squared(cam_pos).total_cmp(&at(a).distance_squared(cam_pos)));
     }
-    let [cols, rows] = e.spec.grid.map(|n| n.max(1));
-    let quads = e.alive.len();
+    let [cols, rows] = spec.grid.map(|n| n.max(1));
+    for p in particles {
+        let k = p.age / p.life;
+        let half = (spec.size[0] + (spec.size[1] - spec.size[0]) * k).max(0.0) * 0.5;
+        let c = spec.color[0].lerp(spec.color[1], k);
+        let rgb = c.to_linear();
+        let alpha = (c.a.clamp(0.0, 1.0) * 255.0).round() * 2.0;
+        let (sin, cos) = p.angle.sin_cos();
+        let (x, y) = ((cam_right * cos + cam_up * sin) * half, (cam_up * cos - cam_right * sin) * half);
+        let center = at(p);
+        let cell = ((k * (cols * rows) as f32) as u32).min(cols * rows - 1);
+        let size = Vec2::new(1.0 / cols as f32, 1.0 / rows as f32);
+        let uv = Vec2::new((cell % cols) as f32, (cell / cols) as f32) * size;
+        for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
+            vertices.push(Vertex {
+                position: (center + x * dx + y * dy).to_array(),
+                normal: [rgb[0], rgb[1], rgb[2]],
+                uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
+                ..Default::default()
+            });
+        }
+    }
+}
+
+fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool) {
+    let Some(e) = world.particles.emitters.get_mut(&owner) else { return };
+    let quads = e.count();
     // The vertex count only grows (in steps), so that the mesh keeps its buffers.
     // The object may be gone with its scene; the mesh is still there.
     let mesh_id = e.drawn.map(|d| d.1);
     let object = e.drawn.map(|d| d.0).filter(|id| world.scene.contains(*id));
+    if e.compute.is_some() && quads == 0 {
+        if let Some(id) = object {
+            world.scene[id].visible = false;
+            world.scene[id].local_bounds = crate::mesh::Aabb::EMPTY;
+        }
+        return;
+    }
     if let Some(id) = object {
         if let Some(batch) = &e.batch
             && batch.uploaded
@@ -688,32 +744,21 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         }
     }
     let have = mesh_id.and_then(|m| world.assets.mesh(m)).map_or(0, |m| m.vertices.len() / 4);
-    let room = if quads <= have { have } else { quads.next_power_of_two().max(32) };
-    let mut vertices = Vec::with_capacity(room * 4);
+    // A compute slot remains at the same offset until death. Reserve the emitter's bounded
+    // capacity once; a later cap reduction stops new births without discarding live slots.
+    let computing = e.compute.is_some();
+    let room = if let Some(frame) = &e.compute {
+        have.max((e.spec.max as usize).min(MAX_PARTICLES)).max(frame.slots as usize)
+    } else if quads <= have {
+        have
+    } else {
+        quads.next_power_of_two().max(32)
+    };
+    let mut vertices = if computing { Vec::new() } else { Vec::with_capacity(room * 4) };
     if let Some(batch) = &e.batch {
         batch.vertices(&e.alive, &mut vertices);
-    } else {
-        for p in &e.alive {
-            let k = p.age / p.life;
-            let half = (e.spec.size[0] + (e.spec.size[1] - e.spec.size[0]) * k).max(0.0) * 0.5;
-            let c = e.spec.color[0].lerp(e.spec.color[1], k);
-            let rgb = c.to_linear();
-            let alpha = (c.a.clamp(0.0, 1.0) * 255.0).round() * 2.0;
-            let (sin, cos) = p.angle.sin_cos();
-            let (x, y) = ((cam_right * cos + cam_up * sin) * half, (cam_up * cos - cam_right * sin) * half);
-            let center = at(p);
-            let cell = ((k * (cols * rows) as f32) as u32).min(cols * rows - 1);
-            let size = Vec2::new(1.0 / cols as f32, 1.0 / rows as f32);
-            let uv = Vec2::new((cell % cols) as f32, (cell / cols) as f32) * size;
-            for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-                vertices.push(Vertex {
-                    position: (center + x * dx + y * dy).to_array(),
-                    normal: [rgb[0], rgb[1], rgb[2]],
-                    uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
-                    ..Default::default()
-                });
-            }
-        }
+    } else if !computing {
+        billboards(&mut e.alive, &e.spec, place, &world.scene.camera, &mut vertices);
     }
     let spot = vertices.last().map_or([0.0; 3], |v| v.position);
     let grown = room != have;
@@ -733,10 +778,14 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     let reuse = if grown { world.particles.spare.iter().position(|s| s.1 >= room) } else { None };
     let reused = reuse.map(|i| world.particles.spare.swap_remove(i));
     let room = reused.map_or(room, |r| r.1);
-    vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
+    if !computing || grown {
+        vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
+    }
     let mesh = match reused.map(|r| r.0).or(mesh_id.filter(|_| !grown)) {
         Some(m) => {
-            world.assets.update_mesh_vertices(m, vertices);
+            if !computing || grown {
+                world.assets.update_mesh_vertices(m, vertices);
+            }
             m
         }
         None => {
@@ -781,6 +830,10 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     }
     if let Some(e) = world.particles.emitters.get_mut(&owner) {
         e.drawn = Some((id, mesh));
+        if let Some(frame) = &e.compute {
+            frame.present(&mut world.scene[id], shown);
+            return;
+        }
         if let Some(batch) = &mut e.batch {
             batch.uploaded = true;
             batch.present(&mut world.scene[id], shown);
@@ -812,6 +865,93 @@ mod tests {
     #[test]
     fn the_shader_compiles() {
         crate::shader::ShaderData::compile("particles", SHADER).unwrap();
+    }
+
+    #[test]
+    fn compute_cohorts_follow_cpu_when_reusing_slots_and_recovering() {
+        let spec = ParticleSpec {
+            rate: 113.0,
+            life: [0.035, 0.26],
+            speed: [1.0, 5.0],
+            drag: 0.8,
+            gravity: Vec3::NEG_Y * 9.81,
+            spin: [-2.0, 3.0],
+            spread: 2.7,
+            shape: EmitShape::Box { size: Vec3::ONE },
+            blend: BlendMode::Additive,
+            seed: 95,
+            max: 37,
+            ..Default::default()
+        };
+        let (mut w, id) = world(spec);
+        let (mut cpu, reference) = world(spec);
+        let mut saved_mesh = None;
+        for i in 0..16 {
+            // Transfer a live emitter, then overlap bursts with oldest-slot expiry and rate births.
+            if i == 2 || i == 15 {
+                assert!(set_compute(&mut w, id, i == 2));
+            }
+            if [0, 2, 4, 9, 14].contains(&i) {
+                assert!(burst(&mut w, id, 23) && burst(&mut cpu, reference, 23));
+                assert_eq!(w.particles.get(id).unwrap().count(), cpu.particles.get(reference).unwrap().count());
+            }
+            for (scene, owner) in [(&mut w.scene, id), (&mut cpu.scene, reference)] {
+                scene[owner].transform.position.x = i as f32 * 0.17;
+                let spec = scene[owner].emitter.as_mut().unwrap();
+                if i == 6 {
+                    spec.drag = 0.15;
+                    spec.local = true;
+                    spec.blend = BlendMode::Alpha;
+                }
+                if i == 9 {
+                    spec.max = 11;
+                }
+                if i == 13 {
+                    spec.max = 37;
+                }
+            }
+            let dt = [0.01, 0.033, 0.084, 0.0, 0.058][i % 5];
+            update(&mut w, dt);
+            update(&mut cpu, dt);
+            let mut active = w.particles.get(id).unwrap().clone();
+            let mut check = cpu.particles.get(reference).unwrap().clone();
+            assert_eq!(active.count(), check.count());
+            assert_eq!(active.rng, check.rng);
+            if (2..15).contains(&i) {
+                let (drawn, mesh) = active.drawn.unwrap();
+                let version = (mesh, w.assets.mesh_version(mesh));
+                assert_eq!(*saved_mesh.get_or_insert(version), version, "no CPU streaming after opt-in");
+                let packet = active.compute.as_ref().unwrap();
+                assert!(active.alive.is_empty() && packet.slots <= 37);
+                assert_eq!(packet.snapshot().count(), check.count());
+                let bounds = w.scene[drawn].local_bounds();
+                let actual = cpu.scene[check.drawn.unwrap().0].local_bounds();
+                assert!(bounds.min.cmple(actual.min).all() && bounds.max.cmpge(actual.max).all());
+                if i >= 6 {
+                    let vertices = packet.cpu_vertices(&w.scene.camera, 37);
+                    let mesh = cpu.assets.mesh(check.drawn.unwrap().1).unwrap();
+                    for (a, b) in vertices.iter().zip(&mesh.vertices).take(4 * check.count()) {
+                        assert!(Vec3::from(a.position).distance(b.position.into()) < 2e-5);
+                    }
+                }
+            }
+            active.restore_particles();
+            for e in [&mut active, &mut check] {
+                e.alive.sort_by(|a, b| a.life.total_cmp(&b.life));
+            }
+            for (a, b) in active.alive.iter().zip(&check.alive) {
+                assert_eq!((a.age, a.life), (b.age, b.life));
+                assert!(a.pos.distance(b.pos) < 2e-5 && a.vel.distance(b.vel) < 2e-5 && (a.angle - b.angle).abs() < 2e-5);
+            }
+        }
+        assert!(set_compute(&mut w, id, true));
+        update(&mut w, 0.0);
+        w.destroy_object(id);
+        assert!(!set_compute(&mut w, id, false));
+        update(&mut w, 0.01);
+        assert_eq!(w.particles.compute_draws().count(), 1);
+        update(&mut w, 0.3);
+        assert!(w.particles.is_empty());
     }
 
     #[test]

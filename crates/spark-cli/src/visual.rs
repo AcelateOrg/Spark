@@ -1003,6 +1003,7 @@ fn bench_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
             );
         }
         println!("update = scripts, physics, animation; record = preparing the frame; gpu = submit to completion (wall time)");
+        crate::report::print_allocator(&r["resources"]);
         let probes = &r["probe_refresh"];
         if probes["submitted"].as_u64().unwrap_or_default() > 0 {
             println!(

@@ -46,6 +46,13 @@ impl Renderer {
         (meshes, textures)
     }
 
+    /// One end-of-run snapshot: live allocations and reserved blocks in this device's wgpu allocator.
+    /// This can include host-visible memory. It is not physical VRAM usage, an OS budget or a peak.
+    /// Generating the report walks live allocations, so keep it outside the measured frame loop.
+    pub fn allocator_memory_bytes(&self) -> Option<(u64, u64)> {
+        self.device.generate_allocator_report().map(|report| (report.total_allocated_bytes, report.total_reserved_bytes))
+    }
+
     /// Uploads meshes/textures added to `assets` since the last frame.
     pub(crate) fn sync_assets(&mut self, assets: &Assets, frame: u64) {
         // After a reload the ids are new, but what was loaded from unchanged files is the same data: its GPU copy stays.

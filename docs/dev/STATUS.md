@@ -69,7 +69,11 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   MCP `scene_apply` edit its `particles.*` paths, and the runtime starts a saved emitter before any script runs.
   CPU by default. `Particles:burst_gpu` can evaluate a single world-space, additive shower with one
   lifetime in the vertex shader. An overlapping burst or emitter edit continues on the CPU from the
-  current positions and ages. Continuous emitters use the CPU.
+  current positions and ages. `Particles:set_compute(true)` instead runs persistent additive or alpha
+  streams (local/world, bursts and rate, drag, gravity, variable lives) in compute, writing the mesh
+  directly. Births, lifetime accounting, recovery and alpha depth sorting remain on the CPU. The renderer
+  falls back to CPU billboards on insufficient hardware. Bench and report expose the additional allocation
+  as `resources.gpu_particle_buffer_bytes`, separate from meshes and textures.
 - **Cut-scenes.** A scripted `timeline` can coordinate camera shots, animation clips, sound and events.
   The `examples/cutscene` sequence pauses and resumes its own tracks without stopping an entire audio bus.
 - **Animation machines.** A state machine is the object's `animator` component: authored in a scene file as
@@ -114,7 +118,7 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   spot lights. The capture has no shadows; the main view keeps its own clusters and shadow budget.
   Multiple passes share resident object records; `scene_residency` reports final-frame CPU uploads separately
   from buffer capacities. Terrain meshlets are opt-in (`graphics.meshlet_lod`); the default path and imported
-  meshes do not use them.
+  meshes do not use them. The last allocator snapshot in `spark report` is not a measurement of peak VRAM.
   The CLI reports refresh latency separately from the frame budget; the editor Profiler shows a
   bounded live sample, not the result of a release benchmark. Its optional GPU timer records completed
   render-graph timestamp pairs without a wait, including a separate TAA velocity series. The GPU sum

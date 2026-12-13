@@ -1,7 +1,10 @@
 -- Twin fountains: launch the same seeded showers on the vertex shader or CPU.
--- Press Space to switch where the next showers run. One birth upload per GPU shower.
+-- C overlaps the showers with continuous emission. Space compares CPU and GPU
+-- on the same live stream, or selects where the next single shower runs.
 local jets = {}
 local useGpu = true
+local flowing = false
+local nextPulse = 0
 
 local function fountain(name, x, direction, tint, fade, seed)
     local base = vec3(x, 0.35, 0)
@@ -10,7 +13,7 @@ local function fountain(name, x, direction, tint, fade, seed)
     local p = nozzle:particles({
         rate = 0, life = 1.65, blend = "additive", speed = { 6, 9.5 },
         direction = direction, spread = 0.33, shape = 0.12, gravity = vec3(0, -9.81, 0),
-        color = { tint, fade }, size = { 0.095, 0.018 }, max = 4096, seed = seed,
+        color = { tint, fade }, size = { 0.095, 0.018 }, max = 6144, seed = seed,
     })
     table.insert(jets, { particles = p, gpu = false })
 end
@@ -27,9 +30,24 @@ function start()
 end
 
 function update()
-    if input.pressed("space") then useGpu = not useGpu end
+    local changeMode = input.pressed("c")
+    local switchDevice = input.pressed("space")
+    if switchDevice then useGpu = not useGpu end
+    if changeMode then
+        flowing = not flowing
+        nextPulse = time.elapsed
+    end
+    local pulse = flowing and time.elapsed >= nextPulse
+    if pulse then nextPulse = time.elapsed + 0.5 end
     for _, jet in jets do
-        if jet.particles.count == 0 then
+        if changeMode or (flowing and switchDevice) then
+            jet.particles.rate = if flowing then 2200 else 0
+            jet.particles:set_compute(flowing and useGpu)
+            jet.gpu = false
+        end
+        if flowing then
+            if pulse then jet.particles:burst(560) end
+        elseif jet.particles.count == 0 then
             if useGpu then
                 jet.gpu = jet.particles:burst_gpu(4096)
             else
@@ -45,6 +63,7 @@ end
 
 function render()
     local mode = if jets[1].gpu and jets[2].gpu then "GPU vertices" else "CPU"
-    draw.text(string.format("%s   %d sparks   Space: switch next burst", mode, jets[1].particles.count + jets[2].particles.count),
+    if flowing then mode = if jets[1].particles.compute then "Compute" else "CPU stream" end
+    draw.text(string.format("%s   %d sparks   Space: CPU/GPU   C: stream/burst", mode, jets[1].particles.count + jets[2].particles.count),
         18, 18, { size = 17, color = "#d6e5ff", shadow = true })
 end

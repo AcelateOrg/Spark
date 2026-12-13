@@ -21,6 +21,8 @@ before raising `spark = "..."` in `game.toml`.
 - `Particles:burst_gpu(n)` moves a single additive, equal-lifetime shower to the vertex shader.
   The same call falls back to the CPU for unsupported or overlapping bursts. Try Space in
   `examples/showcase/particle-bursts` to compare two seeded fountains.
+- `Particles:set_compute(true)` simulates continuous emitters and overlapping bursts on the GPU.
+  Press C in the same example for a stream, then Space to switch to the CPU without restarting it.
 - Direct sunlight and local lights now contribute to fabric sheen even without clear coat.
 - Author up to four local diffuse GI boxes with `graphics.gi_volumes`. They share one atlas and update
   budget. Try **M** and **P** in `examples/showcase/gi-probes` to see light stay inside each room.
@@ -47,7 +49,8 @@ before raising `spark = "..."` in `game.toml`.
 - Opt in to GPU culling and level selection on supported terrain with `graphics.meshlet_lod = true`.
   The default terrain renderer is unchanged. Check `bench.meshlet_lod` for fallback and triangle counts.
 - A resident 3D record can now serve several passes, including shadows. Reordering draws can change
-  their index list without re-uploading object uniforms.
+  their index list without re-uploading object uniforms. `spark bench` and `spark report` separate the
+  final frame's buffer uploads from the wgpu allocator's end-of-run snapshot, when supported.
 - Wheels and aerodynamic loads use the chassis's physical centre of mass. Detached cloth retains
   its final pose, and the engine reuses retired mesh slots only after the last reference is gone.
 - Physics tracks occupied body slots in order. Removing a subtree compacts prefab membership in

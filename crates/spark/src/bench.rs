@@ -78,7 +78,7 @@ pub struct Bench {
 }
 
 impl Bench {
-    /// One frame: game update, render recording and GPU time.
+    /// One frame: game update, render recording and CPU wall time from submission through completion.
     pub fn add(&mut self, update: Duration, record: Duration, gpu: Duration) {
         for (list, d) in [(&mut self.update, update), (&mut self.record, record), (&mut self.gpu, gpu)] {
             list.push(finite(d.as_secs_f64() * 1000.0));
@@ -128,8 +128,29 @@ impl Bench {
             "frames_over_60hz_budget": total.iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
             "steady_frames_over_60hz_budget": total[skip..].iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
             "gpu": gpu.to_string(),
+            "adapter": {"name": gpu.name, "backend": gpu.backend, "device_type": gpu.device_type, "driver": gpu.driver},
+            "timing_mode": "offscreen_cpu_submit_wait",
         })
     }
+}
+
+/// Keep `spark bench` and `spark report` on the same live device snapshot. The allocator includes
+/// resources counted below: these measurements overlap and must never be added together.
+pub fn resources_json(world: &spark_core::World, renderer: &spark_render::Renderer) -> Value {
+    let (mesh_bytes, texture_bytes) = renderer.asset_memory_bytes();
+    let allocator =
+        renderer.allocator_memory_bytes().map(|(allocated, reserved)| json!({"allocated_bytes": allocated, "reserved_bytes": reserved}));
+    json!({
+        "mesh_bytes": world.assets.mesh_bytes(),
+        "texture_bytes": world.assets.texture_bytes(),
+        "gpu_mesh_bytes": mesh_bytes,
+        "gpu_texture_bytes": texture_bytes,
+        "gpu_particle_buffer_bytes": renderer.particle_memory_bytes(),
+        "wgpu_allocator": allocator,
+        "assets": world.assets.memory_by_path().into_iter()
+            .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// Terrain selection counters. GPU counts are asynchronous, just like gpu_visible on the scene.
@@ -249,6 +270,8 @@ mod tests {
         assert_eq!((json["warmup_frames"].as_u64(), json["steady_frames_over_60hz_budget"].as_u64()), (Some(5), Some(0)));
         assert_eq!(json["frames_over_60hz_budget"], 5);
         assert_eq!(json["frame_ms"]["p99"], 6.0);
+        assert_eq!(json["timing_mode"], "offscreen_cpu_submit_wait");
+        assert_eq!(json["adapter"], json!({"name":"a\"b","backend":"x","device_type":"y","driver":"z"}));
         assert_eq!(json["probe_refresh"]["samples"], 0);
         assert!(json["probe_refresh"]["latency_ms"].is_null());
         assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));

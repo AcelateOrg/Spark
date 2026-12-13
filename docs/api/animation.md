@@ -164,12 +164,22 @@ seed = 7                                         # the same document makes the s
 - `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
   the component). When the object is destroyed its particles finish. Local particles keep the last world transform,
   including their parents. You can read `p.count` as the effect fades, but not start new bursts or change its rate.
-- Normal bursts and continuous emitters simulate on the CPU. For many sparks at once, use
+- The default is CPU simulation. Use `p:set_compute(true)` to run a persistent 3D stream: the GPU advances
+  live particles and writes their billboards. Use `p:burst(n)` as often as needed, including while `p.rate` is
+  positive. Life ranges, drag, gravity, local space, spin and atlas cells work as usual. Alpha keeps a CPU
+  depth sort (one slot index per particle); additive avoids it. The CPU still generates seeded births,
+  counts survivors and keeps the data needed to recover missed frames without a GPU readback.
+  `p:set_compute(false)` resumes CPU simulation without restarting the effect. The choice is runtime-only;
+  `p.compute` reports the request, not device support. A device below the compute or buffer limits uses CPU
+  billboards. Choose a realistic `max`: the mesh is reserved once, up to 20,000 particles. In
+  `examples/showcase/particle-bursts`, press **C** for the stream and **Space** to compare CPU and compute.
+- For a single one-shot effect without persistent simulation, use
   `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`
   and call `p:burst_gpu(8192)` **once**. It emits even when it returns false: do not also call `burst`.
   True means a vertex-shader batch was prepared, not that a headless run displayed a frame.
   The emitter must be empty with zero rate and drag, one lifetime, additive blending and world-space motion.
-  Otherwise the same call uses the CPU (false), as it does when no particles are born or the shader is unavailable.
+  Otherwise the same call keeps the current mode (false). It also returns false when no particles are born
+  or the shader is unavailable. With compute enabled, use the ordinary `burst` method.
   The usual seed, cap, gravity, spin and atlas apply. Birth records upload once, then the GPU evaluates each
   billboard from elapsed game time and the batch's accumulated gravity. An edit or overlapping burst continues
   on the CPU from the current poses. Counts and lifetimes do not require a GPU readback.
@@ -268,7 +278,9 @@ model:free()
 particles.emitting: boolean
 particles.rate: number
 particles.count: number
+particles.compute: boolean
 particles:burst(count: number)
+particles:set_compute(enabled: boolean)
 particles:burst_gpu(count: number) -> boolean
 particles:remove() -> boolean
 ```
@@ -276,8 +288,10 @@ particles:remove() -> boolean
 - `emitting`: Paused or running; the saved emitter starts running.
 - `rate`: Writes the `particles.rate` field of the component, so the scene keeps the new rate.
 - `count`: Particles alive right now, including the ones fading after their owner was destroyed.
+- `compute`: True when persistent simulation was requested. Does not require a GPU in a headless game.
 - `burst`: Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
-- `burst_gpu`: Emits once. True selects a vertex-simulated burst; false means CPU fallback or no births.
+- `set_compute`: Switch modes on the next particle update. Preserves live particles, pending bursts and the random stream.
+- `burst_gpu`: Emits once. True selects a vertex-simulated burst; false keeps the current mode or means no births.
 - `remove`: Removes the component (and its particles); false when the object has none.
 
 ### `Tween` (class)

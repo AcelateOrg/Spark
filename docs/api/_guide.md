@@ -1038,12 +1038,22 @@ seed = 7                                         # the same document makes the s
 - `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
   the component). When the object is destroyed its particles finish. Local particles keep the last world transform,
   including their parents. You can read `p.count` as the effect fades, but not start new bursts or change its rate.
-- Normal bursts and continuous emitters simulate on the CPU. For many sparks at once, use
+- The default is CPU simulation. Use `p:set_compute(true)` to run a persistent 3D stream: the GPU advances
+  live particles and writes their billboards. Use `p:burst(n)` as often as needed, including while `p.rate` is
+  positive. Life ranges, drag, gravity, local space, spin and atlas cells work as usual. Alpha keeps a CPU
+  depth sort (one slot index per particle); additive avoids it. The CPU still generates seeded births,
+  counts survivors and keeps the data needed to recover missed frames without a GPU readback.
+  `p:set_compute(false)` resumes CPU simulation without restarting the effect. The choice is runtime-only;
+  `p.compute` reports the request, not device support. A device below the compute or buffer limits uses CPU
+  billboards. Choose a realistic `max`: the mesh is reserved once, up to 20,000 particles. In
+  `examples/showcase/particle-bursts`, press **C** for the stream and **Space** to compare CPU and compute.
+- For a single one-shot effect without persistent simulation, use
   `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`
   and call `p:burst_gpu(8192)` **once**. It emits even when it returns false: do not also call `burst`.
   True means a vertex-shader batch was prepared, not that a headless run displayed a frame.
   The emitter must be empty with zero rate and drag, one lifetime, additive blending and world-space motion.
-  Otherwise the same call uses the CPU (false), as it does when no particles are born or the shader is unavailable.
+  Otherwise the same call keeps the current mode (false). It also returns false when no particles are born
+  or the shader is unavailable. With compute enabled, use the ordinary `burst` method.
   The usual seed, cap, gravity, spin and atlas apply. Birth records upload once, then the GPU evaluates each
   billboard from elapsed game time and the batch's accumulated gravity. An edit or overlapping burst continues
   on the CPU from the current poses. Counts and lifetimes do not require a GPU readback.
@@ -2584,6 +2594,12 @@ last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shad
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
 `gpu_ms` is wall time from submission to completion, not a hardware timestamp. `warmup_frames` gives the excluded count;
 `steady_frames_over_60hz_budget` excludes those frames, while `frames_over_60hz_budget` includes them.
+`bench.timing_mode` is `offscreen_cpu_submit_wait`, not presented FPS. `bench.adapter` separates the device name,
+backend, type and driver so a fallback device cannot be mistaken for another run's hardware.
+`bench.resources.wgpu_allocator` is a single snapshot after the last frame: live `allocated_bytes` and block
+`reserved_bytes`, or `null` if unsupported. Neither is peak VRAM. They may include host-visible memory and overlap
+the mesh, texture, particle and `bench.scene_residency` buffer counts. Do not sum those fields. The four
+`*_upload_bytes` fields of `scene_residency` count CPU writes on the last draw, not GPU-internal copies.
 `bench.probe_refresh` counts submitted, completed, stale, failed and blocking captures and reports whether one is still
 pending. Only successful asynchronous refreshes started after warmup contribute to `latency_ms` and `latency_frames`
 (capture start to publication). The latest 1024 completions are retained. Check `samples` and `truncated`;

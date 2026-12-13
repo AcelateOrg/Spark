@@ -13,3 +13,11 @@ test.frames(10)
 test.expect(batch.count == 5, "earlier particles keep their ages on fallback")
 test.frames(6)
 test.expect(batch.count == 0, "the newer particles finish independently")
+
+test.tap("c")
+test.frames(3)
+test.expect(amber.compute and ice.compute, "both fountains request persistent simulation")
+test.expect(amber.count > 4096 and amber.count <= 6144, "rate and pulse overlap the existing shower")
+local live = amber.count
+test.tap("space")
+test.expect(not amber.compute and amber.count >= live, "the stream survives a switch to CPU")

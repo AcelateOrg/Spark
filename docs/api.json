@@ -5502,6 +5502,11 @@
           "name": "count",
           "ty": "number",
           "doc": "Particles alive right now, including the ones fading after their owner was destroyed."
+        },
+        {
+          "name": "compute",
+          "ty": "boolean",
+          "doc": "True when persistent simulation was requested. Does not require a GPU in a headless game."
         }
       ],
       "methods": [
@@ -5519,6 +5524,19 @@
           "doc": "Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone."
         },
         {
+          "name": "set_compute",
+          "generics": "",
+          "params": [
+            {
+              "name": "enabled",
+              "ty": "boolean",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Switch modes on the next particle update. Preserves live particles, pending bursts and the random stream."
+        },
+        {
           "name": "burst_gpu",
           "generics": "",
           "params": [
@@ -5529,7 +5547,7 @@
             }
           ],
           "ret": "boolean",
-          "doc": "Emits once. True selects a vertex-simulated burst; false means CPU fallback or no births."
+          "doc": "Emits once. True selects a vertex-simulated burst; false keeps the current mode or means no births."
         },
         {
           "name": "remove",

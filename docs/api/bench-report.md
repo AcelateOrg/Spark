@@ -20,6 +20,12 @@ last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shad
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
 `gpu_ms` is wall time from submission to completion, not a hardware timestamp. `warmup_frames` gives the excluded count;
 `steady_frames_over_60hz_budget` excludes those frames, while `frames_over_60hz_budget` includes them.
+`bench.timing_mode` is `offscreen_cpu_submit_wait`, not presented FPS. `bench.adapter` separates the device name,
+backend, type and driver so a fallback device cannot be mistaken for another run's hardware.
+`bench.resources.wgpu_allocator` is a single snapshot after the last frame: live `allocated_bytes` and block
+`reserved_bytes`, or `null` if unsupported. Neither is peak VRAM. They may include host-visible memory and overlap
+the mesh, texture, particle and `bench.scene_residency` buffer counts. Do not sum those fields. The four
+`*_upload_bytes` fields of `scene_residency` count CPU writes on the last draw, not GPU-internal copies.
 `bench.probe_refresh` counts submitted, completed, stale, failed and blocking captures and reports whether one is still
 pending. Only successful asynchronous refreshes started after warmup contribute to `latency_ms` and `latency_frames`
 (capture start to publication). The latest 1024 completions are retained. Check `samples` and `truncated`;

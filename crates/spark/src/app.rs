@@ -1156,17 +1156,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
             report["probe_refresh"]["incomplete"] = true.into();
             log::warn!("{warning}");
         }
-        let (gpu_mesh_bytes, gpu_texture_bytes) = r.asset_memory_bytes();
-        let resources = serde_json::json!({
-            "mesh_bytes": world.assets.mesh_bytes(),
-            "texture_bytes": world.assets.texture_bytes(),
-            "gpu_mesh_bytes": gpu_mesh_bytes,
-            "gpu_texture_bytes": gpu_texture_bytes,
-            "assets": world.assets.memory_by_path().into_iter()
-                .map(|(path, bytes)| serde_json::json!({"path": path, "bytes": bytes}))
-                .collect::<Vec<_>>(),
-        });
-        report["resources"] = resources;
+        report["resources"] = crate::bench::resources_json(&world, r);
         report["stream"] = crate::bench::stream_json(&world.stream);
         report.to_string()
     });

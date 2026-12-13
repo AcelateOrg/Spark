@@ -49,6 +49,7 @@ mod meshlet_lod;
 mod mips;
 mod motion;
 mod occlusion;
+mod particle_compute;
 mod pass_graph;
 mod post;
 mod probes;

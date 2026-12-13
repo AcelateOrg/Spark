@@ -1098,7 +1098,11 @@ declare extern type Particles with
     count: number
     -- Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
     function burst(self, count: number): ()
-    -- Emits once. True selects a vertex-simulated burst; false means CPU fallback or no births.
+    -- True when persistent simulation was requested. Does not require a GPU in a headless game.
+    compute: boolean
+    -- Switch modes on the next particle update. Preserves live particles, pending bursts and the random stream.
+    function set_compute(self, enabled: boolean): ()
+    -- Emits once. True selects a vertex-simulated burst; false keeps the current mode or means no births.
     function burst_gpu(self, count: number): boolean
     -- Removes the component (and its particles); false when the object has none.
     function remove(self): boolean

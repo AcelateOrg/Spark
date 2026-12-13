@@ -51,7 +51,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | R-MATERIAL | Clear coat, sheen, transmission and subsurface are implemented. Left: parity tests for glTF material extensions and representative production assets |
 | R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
 | R-GPU | Stable GPU object records, shared pass indices, resident cull bounds and indirect templates expose host writes via `scene_residency`. Opt-in `graphics.meshlet_lod` culls and stitches terrain tiles. Left: arbitrary imported meshes, scene streaming budgets and broader hardware profiling |
-| R-PARTICLES | `Particles:burst_gpu` evaluates one additive shower in the vertex shader. Continuous emission, overlapping bursts and local-space simulation still use the CPU |
+| R-PARTICLES | `Particles:set_compute` advances persistent local/world streams with variable lifetimes, overlapping bursts, gravity and drag. Seeded births, recovery and alpha ordering stay on CPU. `burst_gpu` remains the single-shower path |
 | R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `examples/showcase/day-cycle` |
 
 ## 3. Animation and physics

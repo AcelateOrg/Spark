@@ -25,6 +25,7 @@
 //!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
 //!              "warmup_frames", "frames_over_60hz_budget", "steady_frames_over_60hz_budget", "gpu",
+//!              "adapter", "timing_mode", "scene_residency", "meshlet_lod",
 //!              "probe_refresh": {"submitted", "completed", "stale", "failed", "blocking_completed", "pending",
 //!                                "samples", "sample_limit", "truncated", "latency_ms", "latency_frames"},
 //!              "resources": {...}, "stream": {...}},
@@ -240,14 +241,13 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     let objects = world.scene.len();
     let stats = renderer.last_stats();
     let gpu = renderer.info().clone();
-    let gpu_bytes = renderer.asset_memory_bytes();
     let profile = world.profile.report();
     // The mixer as the game left it. Read here, with the profile and the render counters, because the world (and the
     // audio backend that owns the output device) is dropped when this function returns.
     let audio = audio_value(world.audio(), opts.audio);
     let mut bench_json = bench.json(&gpu, stats, (w, h), objects);
     if let Value::Object(members) = &mut bench_json {
-        members.insert("resources".into(), resources(&world, gpu_bytes));
+        members.insert("resources".into(), engine::bench::resources_json(&world, &renderer));
         members.insert("stream".into(), engine::bench::stream_json(&world.stream));
     }
     // The same dump the app writes: inspect_json alone has no sim member, and the drift test compares every
@@ -320,19 +320,6 @@ fn viewport(size: &str) -> Result<(u32, u32), String> {
         (Some(w), Some(h)) => Ok((w, h)),
         _ => Err(format!("--size: expected WIDTHxHEIGHT above 0, e.g. 1280x720, got '{size}'")),
     }
-}
-
-/// The `resources` member of the bench object: what the run loaded, in RAM and on the GPU.
-fn resources(world: &World, gpu: (u64, u64)) -> Value {
-    json!({
-        "mesh_bytes": world.assets.mesh_bytes(),
-        "texture_bytes": world.assets.texture_bytes(),
-        "gpu_mesh_bytes": gpu.0,
-        "gpu_texture_bytes": gpu.1,
-        "assets": world.assets.memory_by_path().into_iter()
-            .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
-            .collect::<Vec<_>>(),
-    })
 }
 
 /// What `spark inspect --json` prints under "scene", plus the member `with_render_stats` adds in `app.rs`: how many
@@ -477,6 +464,17 @@ fn bound_device(name: &str) -> String {
     }
 }
 
+/// Same final snapshot for both human reports. A missing backend reading is not a zero.
+pub(crate) fn print_allocator(resources: &Value) {
+    let allocator = &resources["wgpu_allocator"];
+    if let (Some(used), Some(reserved)) = (allocator["allocated_bytes"].as_u64(), allocator["reserved_bytes"].as_u64()) {
+        let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+        println!("  wgpu allocator at end: {:.2} MiB in use, {:.2} MiB reserved (not VRAM)", mib(used), mib(reserved));
+    } else {
+        println!("  wgpu allocator at end: unavailable");
+    }
+}
+
 /// The human summary: one line, the slowest systems, the render counters, the resources, the objects and the GPU.
 fn print_human(report: &Report) {
     let doc = &report.json;
@@ -525,13 +523,17 @@ fn print_human(report: &Report) {
     let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
     let assets = load["assets"].as_array().map_or(0, Vec::len);
     println!(
-        "  resources: {:.2} MB of meshes, {:.2} MB of textures (GPU {:.2} MB / {:.2} MB), {} assets",
+        "  resources: {:.2} MiB of meshes, {:.2} MiB of textures (GPU {:.2} MiB / {:.2} MiB), {} assets",
         mb(load["mesh_bytes"].as_u64().unwrap_or(0)),
         mb(load["texture_bytes"].as_u64().unwrap_or(0)),
         mb(load["gpu_mesh_bytes"].as_u64().unwrap_or(0)),
         mb(load["gpu_texture_bytes"].as_u64().unwrap_or(0)),
         assets
     );
+    if let Some(bytes) = load["gpu_particle_buffer_bytes"].as_u64().filter(|n| *n > 0) {
+        println!("  particle compute buffers: {:.2} MiB", mb(bytes));
+    }
+    print_allocator(load);
     println!("  objects: {objects} after {frames} frames");
     println!("  gpu: {}", doc["bench"]["gpu"].as_str().unwrap_or("unknown"));
     println!("  audio: {}", audio_line(&doc["audio"]));
@@ -824,6 +826,16 @@ mod tests {
         assert_eq!(json["run"]["seed"], 7);
         assert_eq!(json["profile"]["frames"], 5, "the profiler measured the same frames");
         assert_eq!(json["bench"]["total_frames"], 5, "the bench measured the same frames");
+        assert_eq!(json["bench"]["timing_mode"], "offscreen_cpu_submit_wait");
+        assert!(json["bench"]["adapter"]["backend"].is_string());
+        assert_eq!(json["bench"]["meshlet_lod"], json["render"]["meshlet_lod"]);
+        assert_eq!(json["bench"]["scene_residency"], json["render"]["scene_residency"]);
+        let allocator = json["bench"]["resources"].get("wgpu_allocator").expect("explicit null on unsupported backends");
+        if !allocator.is_null() {
+            let used = allocator["allocated_bytes"].as_u64().unwrap();
+            let reserved = allocator["reserved_bytes"].as_u64().unwrap();
+            assert!(used <= reserved);
+        }
         assert_eq!(json["engine"]["name"], "spark");
         assert_eq!(json["engine"]["version"], engine::VERSION);
         assert!(json["error"].is_null(), "a healthy game has no error");

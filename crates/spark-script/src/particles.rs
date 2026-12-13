@@ -88,6 +88,7 @@ struct LuaParticles(ObjectId);
 impl UserData for LuaParticles {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("count", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).map_or(0, |e| e.count()))));
+        f.add_field_method_get("compute", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).is_some_and(|e| e.compute()))));
         f.add_field_method_get("emitting", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).is_some_and(|e| e.emitting))));
         f.add_field_method_set("emitting", |lua, this, on: bool| {
             with(lua, |w| if w.set_particle_emitting(this.0, on) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
@@ -106,6 +107,9 @@ impl UserData for LuaParticles {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("set_compute", |lua, this, enabled: bool| {
+            with(lua, |w| if particles::set_compute(w, this.0, enabled) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
+        });
         m.add_method("burst", |lua, this, n: usize| {
             with(lua, |w| if particles::burst(w, this.0, n) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
         });
