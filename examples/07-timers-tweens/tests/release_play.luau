@@ -1,0 +1,5 @@
+local box = test.find("Box")
+test.frames(76)
+test.expect(math.abs(box.x - 3) < 0.05, "tween reaches the right endpoint")
+test.frames(96)
+test.expect(math.abs(box.x + 3) < 0.05, "elastic return settles before the next cycle")

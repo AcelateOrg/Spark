@@ -71,8 +71,8 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 ## Install
 
 Spark is currently distributed from [source](#build-from-source). To make a Windows preview archive, run the
-[desktop gate](docs/dev/RELEASING.md) and take `spark-windows-x64.zip` and its checksum from `target/release-gate/`
-after the gate passes. Verify the archive with PowerShell.
+[desktop gate](docs/dev/RELEASING.md) and take `spark-windows-x64.zip` and its checksum from `target/release-gate/public/`
+after the `--public --snapshot` gate passes. Verify the archive with PowerShell.
 
 ```powershell
 Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256

@@ -245,9 +245,17 @@ pub fn update(world: &mut World, dt: f32) {
         return;
     }
     let mut agents = std::mem::take(&mut world.nav.agents);
-    agents.retain(|id, _| world.scene.contains(*id));
-    let places: Vec<(ObjectId, Vec3, f32)> = agents.iter().map(|(id, a)| (*id, feet(world, *id), a.radius)).collect();
-    let velocities: Vec<Vec3> = agents.values().map(|a| a.velocity).collect();
+    // Snapshot the pre-step state in ID order while pruning stale handles.
+    let mut places = Vec::with_capacity(agents.len());
+    let mut velocities = Vec::with_capacity(agents.len());
+    agents.retain(|id, agent| {
+        if !world.scene.contains(*id) {
+            return false;
+        }
+        places.push((*id, feet(world, *id), agent.radius));
+        velocities.push(agent.velocity);
+        true
+    });
     let near = Near::new(&places);
     let obstacles: Vec<(Vec3, f32)> = world
         .nav

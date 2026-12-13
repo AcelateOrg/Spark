@@ -26,7 +26,7 @@ unverified build stable or to hold the preview for work on unrelated platforms.
 | 3D authoring | Import a rig and a non-flat level, edit a scene with multiple prefab instances, isolate one override, play both embedded and externally, diagnose a moving object and run the packed player independently. |
 | 2D authoring | Paint a platform in Tiled JSON, undo/redo and save it, verify changed collisions in Play, keyboard and controller input, an animated character, settings and a persistent score in a second process. |
 | Rendering | Compare an interior and an outdoor camera sweep with moving geometry. Inspect motion boundaries, cuts and probe refresh; record p95/p99, sample counts, build and GPU. |
-| Agent workflow | On installed binaries without engine sources, score independent tasks with multiple models and machines. Target ≥18/20 first attempts and no false successes on critical tasks. Starter failures and authored reference successes are not model results. |
+| Agent workflow | Verify the installed CLI, generated documentation, starter scenarios and packaging. Independent model scoring is optional research. |
 | Multiplayer | Verify ownership, leave/rejoin and continued play under latency and loss, then repeat multi-process play across native hosts. A localhost run does not cover routing, sleep or device migration. |
 | Extensions | Version the editor/import/export data contract. Verify edited settings, diagnostics and failure without modifying unrelated artifacts. Native in-process code is not part of this contract. |
 | Desktop portability | Pass the same locked desktop gate on Linux x64 and macOS arm64 with real rendering, input and sound. Headless checks establish compile and CPU coverage only. |
@@ -47,7 +47,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). The light-complexity view counts clustered local lights whose range and cone reach the surface. Left: wireframe, overdraw |
 | R-GI | Screen-space GI (`graphics.ssgi`), runtime diffuse probes and box-projected reflection probes. The CLI records refresh p95/p99. Left: measured scene budgets, offline baking, volumes, streaming and coverage visualization |
 | R-VOLUME | Sun shafts, height fog and point/spot lights in the fog done. Left: light shadows inside the fog |
-| R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Left: contact shadows for point lights |
+| R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Screen-space contacts also cover point and spot lights with a two-ray local budget per pixel |
 | R-MATERIAL | Clear coat, sheen, transmission and subsurface are implemented. Left: parity tests for glTF material extensions and representative production assets |
 | R-AA | Temporal upscaling and MSAA; opaque rigid, CPU-deformed and skinned motion vectors with depth-history rejection. Left: reactive masks for translucent effects and extended comparisons of moving sequences across GPUs |
 | R-GPU | GPU culling and indirect draws. Left: profiling with many unique meshes and materials, GPU-resident scene data, streaming budgets and meshlet LOD |

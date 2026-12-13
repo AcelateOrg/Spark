@@ -1148,8 +1148,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
-- `graphics.contact_shadows` (0..1, default 0 = off): the strength of small sun shadows where objects touch the ground
-  and each other, which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). 1 is a full
+- `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.
+  PBR surfaces trace the sun and up to two local lights per pixel. Diffuse surfaces trace up to two local lights. 1 is a full
   shadow where the ray hits, 0.5 a half-dark one. Most visible with a long `shadow_distance` or small objects; where the
   shadow map is already sharp it adds little. Traced on screen through the previous frame's depth;
   `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks; raise it for objects larger than that.

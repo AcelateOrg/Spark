@@ -497,13 +497,13 @@ impl RapierBackend {
         }
     }
 
-    /// Drops every rapier joint that ends at one of `objects`, leaf first. Rapier tears an articulation down itself
+    /// Drops every rapier joint that ends at one of the sorted `objects`, leaf first. Rapier tears an articulation down itself
     /// when a body in it goes, walking the chain; removing the joints here keeps that walk short and ordered.
     fn drop_joints_of(&mut self, objects: &[ObjectId]) {
         let ids: Vec<u64> = self
             .joints
             .iter()
-            .filter(|(_, made)| objects.contains(&made.made.a) || objects.contains(&made.made.b))
+            .filter(|(_, made)| objects.binary_search(&made.made.a).is_ok() || objects.binary_search(&made.made.b).is_ok())
             .map(|(id, _)| *id)
             .collect();
         for id in ids.into_iter().rev() {

@@ -1998,7 +1998,7 @@ declare graphics: {
     ssgi_distance: number,
     -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
     gi_probes: GiProbesSettings?,
-    -- small sun shadows where objects touch, traced on screen (0 = off, 1 = full)
+    -- screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
     contact_shadows: number,
     -- how far (meters) a contact shadow ray looks towards the sun (default 0.4)
     contact_shadow_length: number,

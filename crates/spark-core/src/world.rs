@@ -191,7 +191,8 @@ impl World {
     /// `ObjectId`-keyed subsystem side-tables (animation, destruction, nav, particles, ragdolls,
     /// 2D skeletons, trails, authored terrain). Returns `false` if the object did not exist.
     pub fn destroy_object(&mut self, id: ObjectId) -> bool {
-        let removed = if self.particles.is_empty() {
+        let attached_audio = self.audio.has_attached_sources();
+        let removed = if self.particles.is_empty() && !attached_audio {
             self.scene.destroy_collect(id)
         } else {
             // Keep the final pose even if a script moved and destroyed a parent in a single frame.
@@ -201,6 +202,9 @@ impl World {
             self.scene.destroy_collect_with(id, base, |oid, object, inherited| {
                 let pose = inherited * object.local_matrix();
                 self.particles.remove_object(oid, pose);
+                if attached_audio {
+                    self.audio.detach_object(oid, pose.w_axis.truncate());
+                }
                 pose
             })
         };

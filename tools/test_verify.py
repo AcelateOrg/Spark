@@ -242,6 +242,12 @@ class VerifyTests(unittest.TestCase):
             self.assertEqual(verify.example_projects(root), ["showcase/new-demo"])
             self.assertEqual(verify.scenarios(project), [scenario])
 
+    def test_child_inherits_empty_git_settings_after_environment_restore(self):
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "spark.test", "GIT_CONFIG_VALUE_0": ""}):
+            with patch.dict(os.environ, {"SPARK_TEST": "1"}):
+                pass
+            self.assertEqual(verify.run("git", "config", "--get", "spark.test", capture=True), "")
+
     def test_checksums_end_with_lf_so_sha256sum_accepts_them(self):
         """The publish job verifies these on Linux; a CRLF line leaves a trailing \\r in the name."""
         with tempfile.TemporaryDirectory() as tmp:

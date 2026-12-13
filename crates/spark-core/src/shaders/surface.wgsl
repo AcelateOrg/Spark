@@ -254,6 +254,17 @@ fn cluster_light_range(world_pos: vec3<f32>) -> vec2<u32> {
     return vec2<u32>(clusters[at], clusters[at + 1u]);
 }
 
+// Bound depth history reads in dense clusters and stop each ray at the lamp.
+fn local_visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, dist: f32, rays: ptr<function, u32>) -> f32 {
+    let visibility = light_shadow(i, p, n);
+    let reach = min(frame.gi.w, dist);
+    if (frame.gi.z <= 0.0 || reach <= 0.0 || dot(n, l) <= 0.0 || visibility <= 0.0 || *rays >= 2u) {
+        return visibility;
+    }
+    *rays = *rays + 1u;
+    return visibility * contact_shadow(p, n, l, reach, true);
+}
+
 // Light arriving at a point: ambient + sun (with shadows) + point / spot lights (linear rgb).
 fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let n = normalize(normal);
@@ -264,6 +275,7 @@ fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     }
     // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
     let cluster = cluster_light_range(world_pos);
+    var contact_rays = 0u;
     for (var k = 0u; k < cluster.y; k = k + 1u) {
         let i = clusters[cluster.x + k];
         let li = lights[i];
@@ -285,7 +297,8 @@ fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         if (att * lambert <= 0.0) {
             continue;
         }
-        light = light + li.color.rgb * att * lambert * light_shadow(i, world_pos, n);
+        let visibility = local_visibility(i, world_pos, n, ldir, dist, &contact_rays);
+        light = light + li.color.rgb * att * lambert * visibility;
     }
     return light;
 }
@@ -459,7 +472,7 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     // A scattering surface also needs the light coming from behind it, so past the terminator it still pays for the
     // shadow lookup; every other back-facing surface skips it.
     if (dot(n, sun_l) > 0.0 || object.subsurface.x > 0.0) {
-        let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n) * contact_shadow(world_pos, n, sun_l);
+        let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n) * contact_shadow(world_pos, n, sun_l, frame.gi.w, false);
         rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r);
         rgb = rgb + subsurface_transmission(n, v, sun_l, radiance, base);
         if (dot(n, sun_l) > 0.0) {
@@ -468,6 +481,7 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     }
     // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
     let cluster = cluster_light_range(world_pos);
+    var contact_rays = 0u;
     for (var k = 0u; k < cluster.y; k = k + 1u) {
         let i = clusters[cluster.x + k];
         let li = lights[i];
@@ -489,7 +503,8 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         if (att <= 0.0 || (!lit && object.subsurface.x <= 0.0)) {
             continue;
         }
-        let radiance = li.color.rgb * att * light_shadow(i, world_pos, n);
+        let visibility = local_visibility(i, world_pos, n, ldir, dist, &contact_rays);
+        let radiance = li.color.rgb * att * visibility;
         rgb = rgb + pbr_direct(n, v, ldir, radiance, base, m, r);
         rgb = rgb + subsurface_transmission(n, v, ldir, radiance, base);
         if (lit) {

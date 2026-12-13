@@ -941,6 +941,19 @@ impl Audio {
         }
     }
 
+    pub(crate) fn has_attached_sources(&self) -> bool {
+        self.spatial.iter().any(|s| matches!(s.source, SoundSource::Object(_)))
+    }
+
+    pub(crate) fn detach_object(&mut self, id: ObjectId, position: Vec3) {
+        for sound in &mut self.spatial {
+            if sound.source == SoundSource::Object(id) {
+                sound.source = SoundSource::Point(position);
+                sound.last_pos = position;
+            }
+        }
+    }
+
     pub fn is_spatial(&self, id: SoundId) -> bool {
         self.spatial.iter().any(|s| s.id == id)
     }
@@ -1445,6 +1458,19 @@ mod tests {
         let free = gain(5.0, false);
         assert!((gain(5.0, true) - free * BEHIND_WALL).abs() < 1e-4);
         assert_eq!(gain(-5.0, true), gain(-5.0, false));
+    }
+
+    #[test]
+    fn sound_keeps_final_subtree_pose_before_the_first_mix() {
+        let mut w = World::new();
+        let parent = w.spawn_empty();
+        let child = w.spawn_empty();
+        w.scene.set_parent(child, Some(parent)).unwrap();
+        w.audio.play_at("a.wav", PlayParams::default(), SoundSource::Object(child), 10.0);
+        w.scene[parent].transform.position = Vec3::X * 5.0;
+        w.scene[child].transform.position = Vec3::Z;
+        w.destroy_object(parent);
+        assert_eq!(w.audio.spatial[0].source, SoundSource::Point(Vec3::new(5.0, 0.0, 1.0)));
     }
 
     #[test]

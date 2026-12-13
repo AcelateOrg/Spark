@@ -551,14 +551,13 @@ pub fn update(world: &mut World, dt: f32) {
     if world.animator.instances.is_empty() {
         return;
     }
-    // Forget destroyed instances (keep their mesh copies for reuse).
-    let dead: Vec<ObjectId> = world.animator.instances.keys().copied().filter(|&r| !world.scene.contains(r)).collect();
-    for r in dead {
-        world.animator.remove_object(r);
-    }
     let roots: Vec<ObjectId> = world.animator.instances.keys().copied().collect();
     let mut fired = Vec::new();
     for root in roots {
+        if !world.scene.contains(root) {
+            world.animator.remove_object(root);
+            continue;
+        }
         // Motion matching gives the desired path in world space; the database works in the model's frame.
         let object_rotation = world.scene.world_matrix(root).to_scale_rotation_translation().1;
         let Some(inst) = world.animator.instances.get_mut(&root) else { continue };
@@ -722,18 +721,24 @@ fn collect_markers(
 }
 
 fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f32) {
-    let Some(inst) = world.animator.instances.get(&root) else { return };
+    let Some(inst) = world.animator.instances.get_mut(&root) else { return };
     let Some(model) = world.assets.model(inst.model) else { return };
 
-    // The scene still holds the previous pose: keep it, so a ragdoll spawned before the next update can start with
-    // the velocity the animation was carrying (see `bone_velocities`).
-    let previous = (dt > 0.0).then(|| {
-        inst.nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &id)| world.scene.get(id).map(|o| (i, (o.transform.position, o.transform.rotation, o.transform.scale))))
-            .collect::<BTreeMap<_, _>>()
-    });
+    // Reuse the pose cache across frames. Preserve missing bones as gaps so a
+    // later ragdoll never inherits velocity from a discarded node.
+    if dt > 0.0 {
+        let pose = |id| world.scene.get(id).map(|o| (o.transform.position, o.transform.rotation, o.transform.scale));
+        let dense = inst.previous_pose.len() == inst.nodes.len()
+            && inst.previous_pose.iter_mut().zip(&inst.nodes).enumerate().all(|(index, ((&key, value), &id))| {
+                let Some(next) = pose(id) else { return false };
+                *value = next;
+                key == index
+            });
+        if !dense {
+            inst.previous_pose = inst.nodes.iter().enumerate().filter_map(|(i, &id)| Some((i, pose(id)?))).collect();
+        }
+        inst.pose_dt = dt;
+    }
 
     // 1. Pose: blend tracks over the bind pose for every animated node.
     let mut tracks: Vec<(usize, f32, f32)> = inst.tracks.iter().map(|t| (t.clip, t.time, t.weight)).collect();
@@ -885,12 +890,6 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
     apply_foot_ik(world, root, dt);
     for k in &ik {
         apply_ik(world, &nodes, k);
-    }
-    if let Some(previous) = previous
-        && let Some(inst) = world.animator.instances.get_mut(&root)
-    {
-        inst.previous_pose = previous;
-        inst.pose_dt = dt;
     }
 
     // 2. Skinning on the CPU or prepare a validated GPU skinning job.

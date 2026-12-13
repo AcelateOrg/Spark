@@ -162,9 +162,9 @@ A Windows x64 authoring check on 2026-12-12 ran
 10,000-node creation and hierarchy traversal took 16.24 s on `d15611c` and 3.14 s with the creation-name and
 runtime-component indexes (one run of each optimized test binary). This is not a frame-time benchmark.
 
-A standalone desktop gate requires both the catalog of gameplay scenarios and the evaluator inputs. This
-source snapshot lacks those private fixtures. The [extended check](RELEASING.md#private-fixture-run-not-a-self-contained-release)
-pins their bytes and reports `self_contained: false` separately. The [public preview](RELEASING.md#public-preview)
+The standalone desktop gate runs the tracked gameplay scenarios. The optional evaluator and extra
+scenarios belong to the [extended check](RELEASING.md#private-fixture-run-not-a-self-contained-release),
+which pins their bytes and reports `self_contained: false` separately. The [public preview](RELEASING.md#public-preview)
 builds the tracked sources without those private inputs. Its report explicitly excludes the private checks
 and cannot replace the standalone gate. Neither mode is a release pass.
 

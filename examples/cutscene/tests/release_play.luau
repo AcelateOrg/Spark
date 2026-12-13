@@ -1,0 +1,8 @@
+local door = test.find("door")
+test.frames(30)
+test.eq(door.y, 2)
+test.expect(camera.position.z < 10, "camera leads the animation")
+test.frames(90)
+test.expect(door.y > 2 and door.y < 6, "the door is moving")
+test.wait_until(function() return test.sees_exact("The door is open") end, 2, "timeline completes")
+test.expect(math.abs(door.y - 6) < 0.05, "the opening is clear")

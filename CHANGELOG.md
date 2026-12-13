@@ -6,6 +6,14 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+- Desktop verification uses 15 tracked gameplay scenarios. Private evaluator inputs are optional.
+- Contact shadows now also trace up to two local lights per pixel, stopping at the lamp.
+- Positional sounds keep the final transform of a removed subtree before the next audio mix.
+- The rope demo ties its winch directly to the boom to avoid an unstable contact at the pivot.
+- Strict Luau projects should check for nil when reading mass, gravity_scale and layer on objects
+  without bodies, or angle and softness on lights without those properties. Object.data reads
+  expose named x, y, z and w fields. Use true to create a default body and obj.body = nil to remove it.
+
 ### CLI
 
 - `spark api compat approved/spark.d.luau --json` compares an explicitly selected declaration
@@ -262,7 +270,7 @@ read the entries below for your old version and the new one, fix the code, then 
   file into the VFS before starting. Needs a source checkout, an Emscripten SDK (`SPARK_EMSDK`/`EMSDK`) and
   wasm-bindgen 0.2.129 (`SPARK_WASM_BINDGEN`); missing pieces fail with `SPK-1406`/`SPK-1407`/`SPK-1408`. WebGPU is
   required; `net.*`, `jobs.fetch`, `storage.*`, threads, hot reload, gamepads and GPU device recovery are unavailable.
-  A test target, not a release channel; the desktop gate stays desktop-only ([ADR 0015](docs/dev/adr/0015-experimental-web-target.md)).
+  A test target, not a release channel; the desktop gate stays desktop-only ([ADR 0016](docs/dev/adr/0016-experimental-web-target.md)).
 - `spark lint path/to/game [--json]`: a warning-only static scan for traps that compile and start but do nothing - an
   action name passed to a key function (`SPK-1105`), a handle used after `destroy()` (`SPK-1106`), `game.toml` without
   `spark =` (`SPK-1107`), SSGI or volumetric light without TAA (`SPK-1108`), a decal without depth (`SPK-1109`), an

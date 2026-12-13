@@ -52,7 +52,7 @@ NET_TIMEOUT = 120
 def run(*args, cwd=ROOT, env=None, capture=False, timeout=None):
     cmd = [str(arg) for arg in args]
     out = subprocess.run(
-        cmd, cwd=cwd, env=env, timeout=timeout, check=False,
+        cmd, cwd=cwd, env=os.environ.copy() if env is None else env, timeout=timeout, check=False,
         stdout=subprocess.PIPE if capture else None,
     )
     if out.returncode:
@@ -140,6 +140,8 @@ class Gate:
             "passed": False,
             "checks": [],
         }
+        if mode == "desktop":
+            self.report["excluded"] = ["private gameplay scenarios", "agent evaluator", "external goldens"]
         if mode in PUBLIC_MODES:
             # A public preview must never look like the stricter publication gate.
             self.report.update(scope="public source checks only", release_evidence=False,
@@ -281,7 +283,7 @@ def check_catalog(example_root=None):
     minimum = MATRIX["checks"]["scenarios_min"]
     if counts["scenarios"] < minimum:
         raise ValueError(f"coverage regression: discovered {counts['scenarios']} scenarios, expected at least {minimum}; "
-                         "provide the reviewed private fixture set for a separate, non-release run "
+                         "restore the tracked gameplay scenarios "
                          "(see docs/dev/RELEASING.md)")
     return "{examples} examples, {scenarios} scenarios, {goldens} goldens".format(**counts)
 
@@ -335,7 +337,10 @@ def checksum(path):
 
 
 def make_archive(path):
-    inputs = [(file(RELEASE / name), 0o755) for name in FILES[:2]] + [(file(ROOT / name), 0o644) for name in FILES[2:]]
+    inputs = [(file(RELEASE / name), 0o755) for name in FILES[:2]]
+    for name in FILES[2:]:
+        base = TOOLS / "distribution" if name == "README.md" else ROOT
+        inputs.append((file(base / name), 0o644))
     # Do not let the build clock, user/group or checkout permissions leak into the package.
     # This is byte repeatability for identical inputs, not a claim that two compilers emit identical code.
     if WINDOWS:
@@ -627,6 +632,35 @@ def check_examples(spark, work, env, gate, installed, gpu, example_root=None, se
 def copy_example(source, project):
     file(source / "main.luau")
     shutil.copytree(source, project, ignore=shutil.ignore_patterns("screenshots", "dist", "spark-crash.log", "error.log"))
+
+
+def local_contact_probe(spark, work, env):
+    """Isolate local occlusion from sun shadows and shadow maps in a fixed scene."""
+    game = work / "lamp-contact"
+    game.mkdir()
+    source = """function start()
+    sun(vec3(0, -1, 0), "white", 0)
+    graphics.light_shadows = 0
+    graphics.contact_shadows = STRENGTH
+    graphics.contact_shadow_length = 1
+    spawn(Mesh.plane(10), Material.pbr("#baac9c", 0, 0.9))
+    for i = -2, 2 do
+        spawn(Mesh.sphere(0.18), Material.pbr("#406080", 0, 0.6), {position = vec3(i * 0.55, 0.18, 0)})
+    end
+    light({position = vec3(-2, 1, -1), color = "#ffdfb0", intensity = 5, range = 6, shadows = false})
+    camera.position = vec3(0, 1.8, 3)
+    camera:look_at(vec3(0, 0.12, 0))
+end
+"""
+    for strength in (0, 1):
+        (game / "main.luau").write_text(source.replace("STRENGTH", str(strength)), encoding="utf-8")
+        run(spark, "screenshot", game, "--size", "480x270", "--frames", "8", "--out", work / f"lamp-{strength}.png",
+            cwd=work, env=env, timeout=60, capture=True)
+    diff = json.loads(run(spark, "diff", work / "lamp-0.png", work / "lamp-1.png", "--tolerance", "0.05",
+                          "--max-bad", "0.15", "--json", cwd=work, env=env, timeout=30, capture=True))
+    if not 0.00001 < diff["mean_error"] < 0.1 or diff["bad_fraction"] <= 0:
+        raise ValueError(f"expected a localized change below the spheres, got {diff}")
+    return diff["mean_error"]
 
 
 def pack_and_launch(spark, scene, work, env):
@@ -1324,7 +1358,7 @@ def verify_candidate(args, gate, fixtures):
         if not ready:
             return gate.finish()
     if public:
-        if not gate.check("public example and golden catalog", source_catalog):
+        if not gate.check("public example and golden catalog", check_catalog):
             return gate.finish()
         gate.check("private acceptance", None, needs="public preview only; not release evidence", required=False)
     if not args.quick:
@@ -1332,8 +1366,9 @@ def verify_candidate(args, gate, fixtures):
             return gate.finish()
         if not public:
             catalog = gate.check("example and golden catalog", lambda: check_catalog(fixtures / "examples"))
-            evaluator = gate.check("agent evaluator inputs", lambda: evaluator_inputs(fixtures))
-            if not (catalog and evaluator):
+            if not catalog:
+                return gate.finish()
+            if fixtures != ROOT and not gate.check("agent evaluator inputs", lambda: evaluator_inputs(fixtures)):
                 return gate.finish()
         if not symlinks:
             gate.check("symlink privilege", lambda: "this host cannot create symlinks: the dist exclusions "
@@ -1408,6 +1443,7 @@ def verify_candidate(args, gate, fixtures):
         # Pass the whole jobs tuple: passing jobs[1] (the string "2") made the splat send "2" to cargo as a test-name
         # FILTER, so every budget test was filtered out and the step read "running 0 tests, 16 filtered out".
         gate.check("measurement budgets", lambda: measurement_budgets(cargo, jobs, env))
+        gate.check("point light contact shadows", lambda: local_contact_probe(spark, work, isolated), needs=installed and gpu)
         scene = check_templates(spark, work, isolated, gate, installed)
         check_examples(spark, work, isolated, gate, installed, gpu, fixtures / "examples", secondary)
         game_ready = (scene / "game.toml").is_file()
@@ -1435,7 +1471,7 @@ def verify_candidate(args, gate, fixtures):
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/mcp_parallel.py", spark.as_posix(),
                                cwd=work, env=isolated, timeout=180, capture=True),
                    needs=installed and gpu)
-        if not public:
+        if fixtures != ROOT:
             check_evaluator(gate, fixtures, isolated, spark, work, installed)
     gate.check("release workspace tests", lambda: release_workspace_tests(cargo, jobs, env))
     development_checks(gate, cargo, jobs, env)

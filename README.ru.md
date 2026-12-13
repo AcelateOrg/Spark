@@ -72,7 +72,7 @@ SPARK не пытается тягаться с Unity, Unreal Engine или Godo
 ## Установка
 
 Сейчас Spark распространяется [в исходниках](#сборка-из-исходников). Чтобы собрать архив для Windows, запусти
-[desktop-гейт](docs/dev/RELEASING.md). После успешного прогона в `target/release-gate/` появятся
+[desktop-гейт](docs/dev/RELEASING.md). После успешного прогона `--public --snapshot` в `target/release-gate/public/` появятся
 `spark-windows-x64.zip` и его контрольная сумма. Проверь архив в PowerShell.
 
 ```powershell

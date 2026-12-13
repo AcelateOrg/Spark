@@ -382,20 +382,27 @@ const SPARK_CONTACT_STEPS: u32 = 10u;
 // Thicker than this (m) behind a stored surface, the ray has passed behind the object instead of into it.
 const SPARK_CONTACT_THICKNESS: f32 = 0.15;
 
-// How much of the sun reaches `world_pos` past nearby geometry on screen: 1 = lit, 1 - strength = in a contact shadow.
-fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+// How much direct light reaches `world_pos` past nearby geometry on screen: 1 = lit, 1 - strength = in a contact shadow.
+fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, ray_length: f32, local_lamp: bool) -> f32 {
     let strength = frame.gi.z;
     if (strength <= 0.0) {
         return 1.0;
     }
     let size = vec2<f32>(textureDimensions(spark_ssr_depth));
-    let ray_length = frame.gi.w;
     let step = ray_length / f32(SPARK_CONTACT_STEPS);
     let p = world_pos + n * (0.01 + 0.001 * distance(world_pos, frame.camera_pos.xyz));
     let jitter = spark_hash_world(world_pos, u32(frame.time.w) ^ 0x9e3779b9u);
     var t = step * (0.5 + jitter);
-    for (var i = 0u; i < SPARK_CONTACT_STEPS; i = i + 1u) {
-        let clip = spark_history_clip(p + to_sun * t);
+    let samples = select(SPARK_CONTACT_STEPS, 16u, local_lamp);
+    var occlusion = 0.0;
+    for (var i = 0u; i < samples; i = i + 1u) {
+        // A lamp has a finite endpoint. Use stable, closely spaced samples at the
+        // receiver so the foot of a short shadow does not sparkle between frames.
+        if (local_lamp) {
+            let u = (f32(i) + 0.5) / f32(samples);
+            t = ray_length * u * (0.5 + 0.5 * u);
+        }
+        let clip = spark_history_clip(p + direction * t);
         if (clip.w <= 1e-4) {
             break;
         }
@@ -409,13 +416,21 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 
         if (scene_raw > 0.0 && ndc.z < scene_raw) {
             let gap = spark_ssr_linear(ndc.z) - spark_ssr_linear(scene_raw);
             if (gap < SPARK_CONTACT_THICKNESS) {
+                if (local_lamp) {
+                    let fade = 1.0 - smoothstep(0.0, ray_length, t);
+                    // Integrate a soft depth interval. A single binary hit projects
+                    // a separate dark silhouette at each discrete sample distance.
+                    let weight = smoothstep(0.0, 0.035, gap) * (1.0 - smoothstep(0.06, SPARK_CONTACT_THICKNESS, gap));
+                    occlusion += (1.0 - occlusion) * weight * fade * 0.38;
+                    continue;
+                }
                 // Fade out towards the end of the ray so the shadow has no hard cut-off.
                 return 1.0 - strength * (1.0 - f32(i) / f32(SPARK_CONTACT_STEPS));
             }
         }
         t = t + step;
     }
-    return 1.0;
+    return 1.0 - strength * occlusion;
 }
 
 // ─── Lamps in the fog ───

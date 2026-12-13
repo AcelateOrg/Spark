@@ -12,9 +12,11 @@ function start()
 
     -- The crane: a static tower and boom, and a winch rope from the boom tip to a heavy crate.
     spawn(Mesh.box(1.2, 7, 1.2), "#6b6f73", { position = vec3(-6, 3.5, 0), body = "static" })
-    spawn(Mesh.box(6.5, 0.4, 0.4), "#6b6f73", { position = vec3(-2.75, 7, 0), body = "static" })
+    local boom = spawn(Mesh.box(6.5, 0.4, 0.4), "#6b6f73", { position = vec3(-2.75, 7, 0), body = "static" })
     local crate = spawn(Mesh.cube(), "#a06a3a", { name = "crane crate", position = vec3(-0.2, 2, 0), body = { mass = 40 } })
-    crane = physics.rope(vec3(-0.2, 6.8, 0), crate, { segments = 18, radius = 0.035, length = 4.3 })
+    -- Tie directly to the boom. A separate fixed pivot leaves the first capsule
+    -- colliding with the beam at the very point the joint constrains.
+    crane = physics.rope(boom, crate, { anchor_a = vec3(2.55, -0.2, 0), segments = 18, radius = 0.035, length = 4.3 })
 
     -- The rope bridge: two posts and a cable a little longer than the gap, so it sags.
     spawn(Mesh.box(1, 4, 1), "#6b6f73", { position = vec3(3.5, 2, 7), body = "static" })

@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev
       - name: Check tracked catalog
-        run: python -B -c "from tools.verify import source_catalog; print(source_catalog())"
+        run: python -B -c "from tools.verify import check_catalog; print(check_catalog())"
       - name: Verify the gate contracts
         run: python -B tools/test_verify.py
       - name: Format

@@ -1,0 +1,10 @@
+local load = test.find("crane crate")
+test.frames(30)
+test.expect(math.abs(load.y - 2) < 0.2, "the suspended crate stays at its rest height")
+test.hold("w", 0.6)
+local y = load.y
+test.expect(y > 2.5 and y < 3.5, "winching lifts the load by about a metre")
+test.tap("space")
+test.wait_text("cut.")
+test.frames(55)
+test.expect(load.y < y - 0.5 and load.y > 0, "the freed crate falls onto the floor")

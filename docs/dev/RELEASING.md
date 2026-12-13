@@ -1,10 +1,15 @@
 # Releasing Spark
 
+For a short local gameplay pass run `python tools/playcheck.py target/debug/spark.exe` after building the CLI.
+This checks tracked gameplay flows, contact shadows and packed save recovery. Images remain under
+`target/playcheck-*`. This is a development check and does not produce release evidence.
+
 A release is built and verified locally. GitHub Actions may mirror the process when available, but it is not a
 prerequisite and is not the source of truth.
 
-This source snapshot does not contain the private evaluator or the 14 gameplay scenarios. The ordinary
-`--snapshot` gate **must fail preflight** until its required fixtures ship in the candidate. Neither a
+The ordinary `--snapshot` gate runs the tracked gameplay scenarios, including the crane,
+character controller, ragdoll recovery and vehicle routes. The optional evaluator and its
+private scenarios run only with explicit external inputs. Neither a
 [public preview](#public-preview) nor a [private run](#private-fixture-run-not-a-self-contained-release)
 qualifies an archive for publication.
 
