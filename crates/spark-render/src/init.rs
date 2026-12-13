@@ -89,6 +89,10 @@ impl Renderer {
         let frame_size = size_of::<FrameUniform>() as u64;
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
+        // On a device granting exactly three storage buffers, both stages see objects and
+        // lights. The third slot holds the draw list in the vertex stage and the cluster
+        // grid in the fragment stage. Keep the broader custom-shader layout on other GPUs.
+        let tight_storage = granted_limits.max_storage_buffers_per_shader_stage == STORAGE_BUFFERS;
 
         let depth_entry = |binding: u32, multisampled: bool, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
             binding,
@@ -166,7 +170,7 @@ impl Renderer {
                     count: None,
                 },
                 texture_entry(9, fs),
-                cluster_entry(vf),
+                cluster_entry(if tight_storage { fs } else { vf }),
                 // Screen-space reflection history: last frame's color and depth (see `ssr.rs`).
                 texture_entry(crate::ssr::SSR_COLOR_BINDING, fs),
                 depth_entry(crate::ssr::SSR_DEPTH_BINDING, false, fs),
@@ -229,7 +233,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: vf,
+                    visibility: if tight_storage { wgpu::ShaderStages::VERTEX } else { vf },
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -938,8 +942,8 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
 /// fails if the literal and the registry ever disagree.
 pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 
-/// Storage buffers the 3D pass binds per shader stage: the instance records of every drawn object (group 1), this
-/// frame's lights (group 0, binding 6) and the clustered light grid (group 0, binding 10, see [`crate::clusters`]).
+/// Minimum storage bindings per stage: object records and lights in both stages, plus draw indices in
+/// the vertex stage or the clustered light grid in the fragment stage (see [`crate::clusters`]).
 pub(crate) const STORAGE_BUFFERS: u32 = 3;
 /// Sampled textures the lit surface shader binds in its fragment stage: 13 frame textures in group 0 (sky cube, sun
 /// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy, the GI probes and the
@@ -958,9 +962,8 @@ fn storage_limit(limits: &wgpu::Limits) -> u64 {
     limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
 }
 
-/// The storage-buffer requirement of the 3D pass, exactly: three storage buffers per shader stage (the instance
-/// records of every drawn object in group 1, this frame's lights in group 0 binding 6 and the cluster grid in group 0
-/// binding 10) and a binding size of at least the largest of them, the cluster block.
+/// The scene needs three storage bindings per stage and a binding size large enough for the cluster block.
+/// Its draw list is consumed by the vertex shader, so no fourth fragment-stage binding is required.
 ///
 /// Spark 1.0 targets desktop GPUs and has no web / WebGL2 target, so a device below this (the WebGL2 baseline grants
 /// 0 storage buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a

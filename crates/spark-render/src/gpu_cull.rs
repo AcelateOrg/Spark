@@ -45,10 +45,8 @@ pub(crate) struct GpuCull {
     enabled: bool,
     /// What the device can actually do: desktop profile, indirect draws with a first-instance offset, and enough
     /// compute / storage limits for the cull bind group. A device without them uses the CPU path.
-    available: bool,
+    layout: Option<wgpu::BindGroupLayout>,
     max_groups: u32,
-    layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
     pipeline: Option<wgpu::ComputePipeline>,
     params: wgpu::Buffer,
     records: wgpu::Buffer,
@@ -105,31 +103,22 @@ impl GpuCull {
             },
             count: None,
         };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("spark gpu cull"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: std::num::NonZeroU64::new(size_of::<GpuCullParams>() as u64),
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, false),
-                storage(3, false),
-                storage(4, false),
-                storage(5, true),
-                storage(6, true),
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("spark gpu cull"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
+        // A shared device can run the three-buffer scene pass without granting six compute
+        // bindings. wgpu validates layouts at creation, even when no dispatch will use them.
+        let layout = available.then(|| {
+            crate::gpu_util::bind_group_layout(
+                device,
+                "spark gpu cull",
+                &[
+                    crate::gpu_util::uniform_entry(0, false, size_of::<GpuCullParams>() as u64, wgpu::ShaderStages::COMPUTE),
+                    storage(1, true),
+                    storage(2, false),
+                    storage(3, false),
+                    storage(4, false),
+                    storage(5, true),
+                    storage(6, true),
+                ],
+            )
         });
         let storage_buffer = |label: &str, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -141,10 +130,8 @@ impl GpuCull {
         };
         Self {
             enabled: true,
-            available,
-            max_groups: limits.max_compute_workgroups_per_dimension,
             layout,
-            pipeline_layout,
+            max_groups: limits.max_compute_workgroups_per_dimension,
             pipeline: None,
             params: crate::gpu_util::uniform_buffer(device, "spark gpu cull params", size_of::<GpuCullParams>() as u64),
             records: storage_buffer("spark gpu cull records", wgpu::BufferUsages::STORAGE),
@@ -178,7 +165,7 @@ impl GpuCull {
 
     /// The switch and the device together: both must allow the pass.
     pub(crate) fn is_effective(&self) -> bool {
-        self.enabled && self.available
+        self.enabled && self.layout.is_some()
     }
 
     pub(crate) fn set_enabled(&mut self, on: bool) {
@@ -292,19 +279,24 @@ impl GpuCull {
         args: &[u32],
     ) -> (u64, u64) {
         self.active = false;
-        if !self.is_effective() || record_count == 0 {
+        let Some(layout) = self.layout.as_ref().filter(|_| self.enabled && record_count != 0) else {
             self.last_culled = record_count as u32;
             self.last_visible = 0;
             return (0, 0);
-        }
+        };
         if self.pipeline.is_none() {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("spark gpu cull"),
+                bind_group_layouts: &[Some(layout)],
+                immediate_size: 0,
+            });
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("spark gpu cull"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gpu_cull.wgsl").into()),
             });
             self.pipeline = Some(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("spark gpu cull"),
-                layout: Some(&self.pipeline_layout),
+                layout: Some(&pipeline_layout),
                 module: &module,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
@@ -367,7 +359,7 @@ impl GpuCull {
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("spark gpu cull"),
-            layout: &self.layout,
+            layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: self.records.as_entire_binding() },

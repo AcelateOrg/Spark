@@ -127,6 +127,46 @@ mod tests {
     use super::*;
     use crate::uniforms::ObjectUniform;
 
+    /// The editor can share a device that supports the scene but not the six-buffer cull pass.
+    /// Validation must stay clean both when the renderer is created and when it draws a frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shared_device_at_the_storage_floor_draws_without_gpu_culling() {
+        use spark_core::{Color, Material, MeshData, Vec3, World};
+
+        let _guard = crate::test_support::gpu_guard();
+        let instance = wgpu::Instance::new(crate::init::with_backend_env(wgpu::InstanceDescriptor::new_without_display_handle_from_env()));
+        let adapter = match crate::init::request_adapter(&instance, None) {
+            Ok(adapter) => adapter,
+            Err(error) => return crate::test_support::unavailable(&error),
+        };
+        let request = crate::limits::select(&crate::limits::AdapterCaps::of(&adapter));
+        let mut limits = request.limits;
+        limits.max_storage_buffers_per_shader_stage = limits.max_storage_buffers_per_shader_stage.min(crate::init::STORAGE_BUFFERS);
+        if let Err(error) = crate::init::check_storage(&limits) {
+            return crate::test_support::unavailable(&error);
+        }
+        let desc = wgpu::DeviceDescriptor { required_limits: limits, required_features: request.features, ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+        let validation = crate::gpu_util::validation_scope(&device);
+        let mut renderer = crate::Renderer::from_device(instance, &adapter, device, queue, 64, 64).unwrap();
+        assert!(!renderer.gpu_culling());
+        let mut world = World::default();
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 5.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        world.render.meshlet_lod = true;
+        world.render.msaa = 1;
+        let mesh = world.add_mesh(MeshData::cube(1.0));
+        world.spawn(mesh, Material::unlit(Color::RED));
+        let image = renderer.screenshot(&world);
+        if let Some(error) = crate::gpu_util::scope_error(validation) {
+            panic!("invalid CPU fallback: {error}");
+        }
+        let [red, green, blue, _] = image.unwrap().pixel(32, 32);
+        assert!(red > green && red > blue, "expected the red cube in the middle");
+        assert_eq!(renderer.last_stats().residency.cull_upload_bytes, 0);
+    }
+
     #[test]
     fn object_slots_feed_sorted_colors_shadows_and_gpu_compaction() {
         use spark_core::{Color, Material, MeshData, Vec3, World};

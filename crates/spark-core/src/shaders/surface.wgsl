@@ -15,11 +15,10 @@ struct Object {
     terrain: vec4<f32>,         // layer count (0 = not terrain), max height, has splat, has normal atlas
 };
 
-// Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
-// A storage array indexed by `instance_index` (the record index of the draw's first instance plus i).
+// One resident record per drawable object. `object` is the record used by this invocation.
 @group(1) @binding(0) var<storage, read> spark_objects: array<Object>;
-// Instance indices the frame draws, one slot per instance record: identity on the CPU path and a compacted list per
-// batch after the GPU cull pass. `instance_index` indexes this list, and its value indexes `spark_objects`.
+// CPU draw order or GPU-compacted slots per batch. Resolve the slot once per vertex and pass
+// it flat to the fragment shader; the latter does not need a fourth storage binding.
 @group(1) @binding(1) var<storage, read> spark_visible: array<u32>;
 var<private> object: Object;
 // Sun shadow map (see `sun_shadow`).
@@ -1069,11 +1068,12 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
 
 @vertex
 fn spark_vs(v: VertexInput, @builtin(instance_index) spark_ii: u32) -> Fragment {
-    object = spark_objects[spark_visible[spark_ii]];
+    let slot = spark_visible[spark_ii];
+    object = spark_objects[slot];
     var f = SPARK_VERTEX(v);
     // Also cover older vertex shaders that build a Fragment without calling default_vertex.
     f.vertex_color = v.color;
-    f.spark_instance = spark_ii;
+    f.spark_instance = slot;
     return f;
 }
 
@@ -1088,7 +1088,7 @@ fn spark_facing(f: Fragment, front: bool) -> Fragment {
 
 @fragment
 fn spark_fs(f: Fragment, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    object = spark_objects[spark_visible[f.spark_instance]];
+    object = spark_objects[f.spark_instance];
     return SPARK_FRAGMENT(spark_facing(f, front));
 }
 
@@ -1100,7 +1100,7 @@ fn spark_wire_fs(f: Fragment) -> @location(0) vec4<f32> {
 
 @fragment
 fn spark_overdraw_fs(f: Fragment) -> @location(0) vec4<f32> {
-    object = spark_objects[spark_visible[f.spark_instance]];
+    object = spark_objects[f.spark_instance];
     let alpha = surface_color(f.uv).a * f.vertex_color.a;
     if (object.terrain.x < 0.5 && alpha < object.emissive.a) {
         discard;
@@ -1146,7 +1146,7 @@ struct SparkStableOut {
 
 @fragment
 fn spark_fs_stable(f: Fragment, @builtin(front_facing) front: bool) -> SparkStableOut {
-    object = spark_objects[spark_visible[f.spark_instance]];
+    object = spark_objects[f.spark_instance];
     var o: SparkStableOut;
     o.depth = spark_plane_depth(f);
     o.color = SPARK_FRAGMENT(spark_facing(f, front));
