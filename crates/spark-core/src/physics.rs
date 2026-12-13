@@ -971,6 +971,8 @@ pub struct Physics {
     /// Ropes by handle: chains of capsule bodies drawn as one tube (`crate::rope`).
     pub(crate) ropes: BTreeMap<u64, crate::rope::Rope>,
     pub(crate) next_rope: u64,
+    /// Only cloths following live nodes need to publish again after the animation pose.
+    pub(crate) posed_cloths: BTreeSet<ObjectId>,
     /// Water volumes by handle. Made by code, like joints.
     waters: BTreeMap<u64, Water>,
     next_water: u64,
@@ -998,6 +1000,7 @@ impl Default for Physics {
             ragdolls: BTreeMap::new(),
             ropes: BTreeMap::new(),
             next_rope: 0,
+            posed_cloths: BTreeSet::new(),
             waters: BTreeMap::new(),
             next_water: 0,
             water_time: 0.0,
@@ -1026,6 +1029,7 @@ impl Physics {
 
     pub(crate) fn remove_object(&mut self, id: ObjectId) {
         self.ragdolls.remove(&id);
+        self.posed_cloths.remove(&id);
     }
     /// Moves the collisions of the frame that just ended into [`Physics::recent`] and clears `events` (frame runner).
     pub(crate) fn end_frame_events(&mut self, frame: u64) {
@@ -1287,6 +1291,7 @@ impl Physics {
         self.layers = vec!["default".into()];
         self.ragdolls.clear();
         self.ropes.clear();
+        self.posed_cloths.clear();
         self.waters.clear();
         self.next_water = 0;
         self.water_time = 0.0;

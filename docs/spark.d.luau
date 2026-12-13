@@ -1598,6 +1598,8 @@ declare extern type Cloth with
     particles: { vector }
     -- Pins or unpins one grid particle; false when (col, row) is outside the grid.
     function pin(self, col: number, row: number, on: boolean?): boolean
+    -- Bind a grid particle to a bone or object, with an optional target-local offset. False outside the grid.
+    function pin_to(self, col: number, row: number, target: Object, offset: vector?): boolean
     -- Puts the cloth back at its rest pose in the object's current space.
     function reset(self): ()
     -- Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error.

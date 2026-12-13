@@ -316,6 +316,15 @@ impl UserData for LuaCloth {
                 Ok(cloth.set_pin(col, row, on.unwrap_or(true)))
             })
         });
+        // A target may be a bone object returned by model:find(name). The offset is local to it.
+        m.add_method("pin_to", |lua, this, (col, row, target, offset): (i64, i64, Value, Option<Value>)| {
+            let (Ok(col), Ok(row)) = (u32::try_from(col), u32::try_from(row)) else {
+                return Ok(false);
+            };
+            let target = object(&target, "cloth:pin_to target")?;
+            let offset = offset.map(|v| to_vec3(&v, "cloth:pin_to offset")).transpose()?.unwrap_or(Vec3::ZERO);
+            with(lua, |w| spark_core::cloth::pin_to(w, this.id, col, row, target, offset).map_err(rt))
+        });
         // `cloth:reset()`: back to the rest pose in the object's current space.
         m.add_method("reset", |lua, this, ()| {
             with(lua, |w| {

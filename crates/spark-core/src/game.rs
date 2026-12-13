@@ -153,6 +153,8 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Animation);
     t = world.profile.mark();
     crate::animation::update(world, dt);
+    // Skinning and IK have written the final bone transforms, including frames with no fixed step.
+    crate::cloth::sync_pins(world);
     crate::video::update(world, dt);
     crate::skeleton2d::update(world, dt);
     world.profile.record(Phase::Animation, t);
