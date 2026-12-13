@@ -1,0 +1,98 @@
+"""Prevent unsupported counters and mismatched workloads from passing budgets."""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import gpu_budget as budget
+
+
+class BudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.opts = SimpleNamespace(backend="vulkan", scene="showcase/day-cycle", input=None,
+                                    frames=120, size="320x180", match=None, max_p95_ms=None, max_p99_ms=None,
+                                    max_allocated_mib=None, max_dedicated_mib=None, max_shared_mib=None, max_probe_p95_ms=None, max_gi_cpu_p95_ms=None, sweep=False)
+        self.doc = {
+            "command": "report", "ok": True, "exit_code": 0,
+            "engine": {"name": "spark", "profile": "release", "version": "1.0.0"},
+            "run": {"seed": 0, "input": None, "viewport": [320, 180], "runs": 1, "requested_frames": 120, "frames": 120},
+            "render": {"internal_size": [320, 180]},
+            "bench": {
+                "probe_refresh": {"failed": 0, "samples": 0}, "stream": {"errors": 0}, "meshlet_lod": {},
+                "total_frames": 120, "warmup_frames": 12, "frames": 108, "width": 320, "height": 180,
+                "timing_mode": budget.TIMING,
+                "adapter": {"name": "card", "driver": "30", "device_type": "DiscreteGpu", "backend": "Vulkan"},
+                "frame_ms": {"p50": 6, "p95": 7, "p99": 9, "max": 10}, "steady_frames_over_60hz_budget": 0,
+                "resources": {"wgpu_allocator": None, "gpu_particle_buffer_bytes": 0},
+                "scene_residency": {}, "triangles": 6, "draw_calls": 1, "instances": 1,
+            },
+        }
+        with patch.object(budget.verify, "WINDOWS", False):
+            self.memory = budget.WindowsMemory()
+
+    def capture(self):
+        return budget.result(self.doc, self.opts, self.memory, "fixture", "binary")
+
+    def test_native_ceiling_does_not_follow_the_wrong_driver_or_software_device(self):
+        capture = self.capture()
+        self.assertEqual(capture["status"], "recorded")
+        self.opts.match = capture["match"]
+        self.opts.max_p95_ms, self.opts.max_p99_ms = 7, 9
+        self.assertEqual(self.capture()["status"], "passed")
+        self.opts.max_p99_ms = 8
+        self.assertIn("p99_ms exceeded 8", self.capture()["failures"])
+        self.opts.max_p99_ms = 9
+        self.doc["bench"]["adapter"]["driver"] = "31"
+        self.assertIn("hardware or workload key mismatch", self.capture()["failures"])
+        self.doc["bench"]["adapter"]["device_type"] = "Cpu"
+        self.opts.match = self.capture()["match"]
+        self.assertEqual(self.capture()["status"], "failed")
+
+    def test_optional_readings_are_not_zero_and_devices_are_not_summed(self):
+        self.opts.match = self.capture()["match"]
+        self.opts.max_allocated_mib, self.opts.max_dedicated_mib = 50, 80
+        self.assertEqual(self.capture()["failures"], ["allocated_mib unavailable", "dedicated_mib unavailable"])
+        self.doc["bench"]["resources"]["wgpu_allocator"] = {"allocated_bytes": 20 * budget.MIB, "reserved_bytes": 100 * budget.MIB}
+        key = "luid_0x00000000_0x0000002a_phys_0"
+        self.assertEqual(budget.adapter_rows([(f"pid_11_{key}", 0, 100), (f"pid_1_{key}", 1, 50),
+                                              (f"pid_1_{key}", 2, 0)], 1), {key: 50})
+        self.memory.peaks[key] = {"samples": 2, "dedicated": 70 * budget.MIB, "shared": 100 * budget.MIB}
+        self.assertEqual(self.capture()["status"], "passed")
+        self.opts.max_shared_mib = 90
+        self.assertEqual(self.capture()["failures"], ["shared_mib exceeded 90"])
+        self.opts.max_shared_mib = None
+        self.memory.peaks["other"] = self.memory.peaks[key].copy()
+        self.assertEqual(self.capture()["failures"], ["dedicated_mib unavailable"])
+
+    def test_cheaper_internal_size_or_missing_probe_publications_cannot_pass_a_sweep(self):
+        self.opts.scene, self.opts.sweep = "showcase/reflection-probes", True
+        self.assertEqual(self.capture()["status"], "failed")
+        self.doc["bench"]["probe_refresh"].update(samples=4, latency_ms={"p95": 36})
+        self.opts.match = self.capture()["match"]
+        self.opts.max_p95_ms = 8
+        self.assertEqual(self.capture()["status"], "passed")
+        self.doc["render"]["internal_size"] = [160, 90]
+        self.assertIn("hardware or workload key mismatch", self.capture()["failures"])
+
+    def test_diffuse_gi_budget_includes_startup_peak_and_rejects_missing_steady_samples(self):
+        self.doc["bench"]["gi_budget"] = {
+            "samples": 0, "cpu_ms": None, "trace_budget": 64, "request_budget": 2, "stream_budget": 4096,
+            "atlas_bytes": 1_310_720, "max_traced": 64, "max_stream_attempts": 2, "max_streamed": 4097,
+            "max_atlas_upload_bytes": 40_960,
+        }
+        self.assertIn("diffuse GI max_streamed outside stream_budget", self.capture()["failures"])
+        self.doc["bench"]["gi_budget"]["max_streamed"] = 4096
+        self.opts.match = self.capture()["match"]
+        self.opts.max_gi_cpu_p95_ms = 1
+        self.assertEqual(self.capture()["failures"], ["gi_cpu_p95_ms unavailable"])
+        self.opts.scene = "showcase/gi-probes"
+        self.assertIn("diffuse GI did not run on every steady frame", self.capture()["failures"])
+
+    def test_backend_fallback_short_run_and_invalid_timings_are_rejected(self):
+        for field, altered in (("adapter", {"backend": "Dx12"}), ("frames", 107),
+                               ("frame_ms", {"p50": 5, "p95": 11, "p99": 9, "max": 12})):
+            with self.subTest(field), patch.dict(self.doc["bench"], {field: altered}), self.assertRaises(ValueError):
+                self.capture()
+
+
+if __name__ == "__main__":
+    unittest.main()

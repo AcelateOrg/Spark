@@ -1646,6 +1646,11 @@ impl<G: Game> Runner<G> {
         if !self.shutdown.claim(reason.clone()) {
             return;
         }
+        // A minimized or occluded window can meet --frames without drawing. Expose both
+        // counters so an automated capture can reject skipped presentations.
+        if self.app.args.frames.is_some() {
+            log::info!("window run done: {} logic, {} drawn, {} splash", self.frames.logic, self.frames.drawn, self.frames.splash);
+        }
         let cleanup =
             shutdown(self.game.take(), &mut self.world, &mut self.renderer, &self.app.args, self.devtools.as_mut(), &reason, false);
         self.result = cleanup;

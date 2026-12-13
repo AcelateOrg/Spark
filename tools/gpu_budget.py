@@ -1,0 +1,305 @@
+"""Pin a Spark desktop scene and its adapter before enforcing offscreen budgets.
+
+Unlike a launch benchmark, this starts exactly one 'spark report' process. On
+Windows only that PID contributes to the sampled GPU Process Memory counters.
+"""
+import argparse
+import contextlib
+import ctypes
+import hashlib
+import json
+import math
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+import verify
+
+MIB = 1024 * 1024
+TIMING = "offscreen_cpu_submit_wait"
+
+
+class CounterValue(ctypes.Structure):
+    _fields_ = [("status", wintypes.DWORD), ("number", ctypes.c_int64)]
+
+
+class CounterItem(ctypes.Structure):
+    _fields_ = [("name", wintypes.LPWSTR), ("value", CounterValue)]
+
+
+def adapter_rows(items, pid):
+    """Do not sum devices, other processes, duplicate instances or invalid values."""
+    pattern = re.compile(rf"pid_{pid}_(luid_0x[0-9a-f]+_0x[0-9a-f]+_phys_\d+)", re.I)
+    readings = {}
+    for name, status, value in items:
+        match = pattern.fullmatch(name or "")
+        if match and status in (0, 1) and value >= 0:
+            key = match[1].lower()
+            if key in readings:
+                raise ValueError("ambiguous GPU counter instances")
+            readings[key] = value
+    return readings
+
+
+class WindowsMemory:
+    """Sampled OS process usage. Not an allocator report or device-wide VRAM."""
+    def __init__(self):
+        self.handle = wintypes.HANDLE()
+        self.counters = {}
+        self.peaks = {}
+        self.error = None
+        if not verify.WINDOWS:
+            return
+        try:
+            self.api = ctypes.windll.pdh
+            self.check(self.api.PdhOpenQueryW(None, 0, ctypes.byref(self.handle)))
+            for key in ("Dedicated", "Shared"):
+                counter = wintypes.HANDLE()
+                path = rf"\GPU Process Memory(*)\{key} Usage"
+                self.check(self.api.PdhAddEnglishCounterW(self.handle, path, 0, ctypes.byref(counter)))
+                self.counters[key.lower()] = counter
+        except (AttributeError, OSError, ValueError) as error:
+            self.error = str(error)
+
+    @staticmethod
+    def check(code):
+        if code:
+            raise ValueError(f"PDH status: 0x{code & 0xFFFFFFFF:08X}")
+
+    def close(self):
+        if self.handle:
+            self.api.PdhCloseQuery(self.handle)
+
+    def read(self, counter, pid):
+        size, count = wintypes.DWORD(), wintypes.DWORD()
+        read = self.api.PdhGetFormattedCounterArrayW
+        args = (counter, 0x400, ctypes.byref(size), ctypes.byref(count))  # PDH_FMT_LARGE
+        code = read(*args, None)
+        if code & 0xFFFFFFFF == 0x800007D5:  # no instances yet
+            return {}
+        if code & 0xFFFFFFFF != 0x800007D2:  # PDH_MORE_DATA
+            self.check(code)
+        if not size.value:
+            return {}
+        buffer = ctypes.create_string_buffer(size.value)
+        self.check(read(*args, buffer))
+        items = ctypes.cast(buffer, ctypes.POINTER(CounterItem))[:count.value]
+        return adapter_rows(((i.name, i.value.status, i.value.number) for i in items), pid)
+
+    def sample(self, pid):
+        if self.error or not self.counters:
+            return
+        try:
+            status = self.api.PdhCollectQueryData(self.handle)
+            if status & 0xFFFFFFFF == 0x800007D5:
+                return
+            self.check(status)
+            dedicated = self.read(self.counters["dedicated"], pid)
+            shared = self.read(self.counters["shared"], pid)
+            for key in dedicated.keys() & shared.keys():
+                peak = self.peaks.setdefault(key, {"samples": 0, "dedicated": 0, "shared": 0})
+                peak["samples"] += 1
+                peak["dedicated"] = max(peak["dedicated"], dedicated[key])
+                peak["shared"] = max(peak["shared"], shared[key])
+        except (AttributeError, OSError, ValueError) as error:
+            self.error = str(error)
+
+    def peak(self, key):
+        if self.error or len(self.peaks) != 1:
+            return None
+        peak = next(iter(self.peaks.values()))
+        if peak["samples"] < 2 or not (peak["dedicated"] or peak["shared"]):
+            return None
+        return peak[key]
+
+
+def add_sweep(project, scene):
+    """Modify only the temporary scene; all changes are included in its workload hash."""
+    main = project / "main.luau"
+    source = main.read_text(encoding="utf-8")
+    if scene == "showcase/reflection-probes":
+        marker = 'update = "once"'
+        if source.count(marker) != 1:
+            raise ValueError("the room no longer has the expected reflection probe")
+        source = source.replace(marker, 'update = "always", resolution = 32')
+    elif scene != "showcase/day-cycle":
+        raise ValueError("--sweep expects showcase/reflection-probes or showcase/day-cycle")
+    script = Path(__file__).with_name("motion_sweep.luau").read_text(encoding="utf-8")
+    main.write_text(source + "\n" + script, encoding="utf-8", newline="\n")
+
+
+def run(binary, project, options):
+    env = verify.artifact_env(project.parent)
+    env["WGPU_BACKEND"] = options.backend
+    cmd = [binary, "report", ".", "--json", "--seed", "0", "--frames", str(options.frames), "--size", options.size]
+    if options.input:
+        cmd.extend(["--input", options.input])
+    with tempfile.TemporaryFile() as output, contextlib.closing(WindowsMemory()) as memory:
+        with subprocess.Popen(cmd, cwd=project, env=env, stdout=output, stdin=subprocess.DEVNULL) as proc:
+            deadline = time.monotonic() + 120
+            try:
+                while proc.poll() is None:
+                    if time.monotonic() >= deadline:
+                        raise ValueError("spark report exceeded 120 s")
+                    memory.sample(proc.pid)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=0.1)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            if proc.returncode:
+                output.seek(0)
+                error = None
+                with contextlib.suppress(ValueError, AttributeError):
+                    error = json.load(output).get("error")
+                raise ValueError(f"spark report exited with {proc.returncode}: {error or 'no diagnostic'}")
+        output.seek(0)
+        return json.load(output), memory
+
+
+def checked_report(doc, options):
+    bench, run_info = doc["bench"], doc["run"]
+    frames = options.frames
+    viewport = [int(n) for n in options.size.split("x")]
+    warmup = max(5, frames // 10)
+    if (doc["command"] != "report" or doc["ok"] is not True or doc["exit_code"] != 0
+            or doc["engine"]["name"] != "spark" or run_info["runs"] != 1 or run_info["seed"] != 0
+            or run_info["input"] != options.input or run_info["viewport"] != viewport
+            or not run_info["frames"] == run_info["requested_frames"] == bench["total_frames"] == frames
+            or bench["warmup_frames"] != warmup or bench["frames"] != frames - warmup
+            or [bench["width"], bench["height"]] != viewport or bench["timing_mode"] != TIMING
+            or bench["adapter"]["backend"].lower() != options.backend):
+        raise ValueError("wrong renderer, timing mode or workload")
+    times = [bench["frame_ms"][key] for key in ("p50", "p95", "p99", "max")]
+    if not all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in times) or times != sorted(times) or not times[0]:
+        raise ValueError("invalid or empty frame timing distribution")
+    allocator = bench["resources"]["wgpu_allocator"]
+    if allocator is not None:
+        used, reserved = allocator["allocated_bytes"], allocator["reserved_bytes"]
+        if type(used) is not int or type(reserved) is not int or not 0 <= used <= reserved:
+            raise ValueError("invalid allocator byte counts")
+    missed = bench["steady_frames_over_60hz_budget"]
+    internal = doc["render"]["internal_size"]
+    if (type(missed) is not int or not 0 <= missed <= bench["frames"] or not isinstance(internal, list)
+            or len(internal) != 2 or not all(type(v) is int and v > 0 for v in internal)):
+        raise ValueError("invalid missed frame count or internal resolution")
+    return bench
+
+
+def result(doc, options, memory, fixture, binary):
+    bench = checked_report(doc, options)
+    adapter = bench["adapter"]
+    identity = {
+        "os": platform.system(), "arch": platform.machine(), "adapter": adapter, "scene": options.scene,
+        "scene_sha256": fixture, "run": doc["run"], "profile": doc["engine"]["profile"], "timing_mode": TIMING,
+        "internal_size": doc["render"]["internal_size"], "sweep": options.sweep,
+    }
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    allocator = bench["resources"]["wgpu_allocator"]
+    refresh = bench["probe_refresh"]
+    gi = bench.get("gi_budget")
+    latency = refresh["latency_ms"]["p95"] if refresh["samples"] else None
+    gi_time = gi["cpu_ms"]["p95"] if gi and gi["samples"] else None
+    for measured in (latency, gi_time):
+        if measured is not None and (type(measured) not in (int, float) or not math.isfinite(measured) or measured < 0):
+            raise ValueError("invalid probe measurement")
+    dedicated, shared = memory.peak("dedicated"), memory.peak("shared")
+    metrics = {"p95_ms": bench["frame_ms"]["p95"], "p99_ms": bench["frame_ms"]["p99"],
+               "probe_p95_ms": latency, "gi_cpu_p95_ms": gi_time,
+               "allocated_mib": allocator["allocated_bytes"] / MIB if allocator else None,
+               "dedicated_mib": dedicated / MIB if dedicated is not None else None,
+               "shared_mib": shared / MIB if shared is not None else None}
+    limits = {name: v for name in metrics if (v := getattr(options, "max_" + name)) is not None}
+    failures = []
+    if options.scene == "showcase/gi-probes" and (not gi or gi["samples"] != bench["frames"]):
+        failures.append("diffuse GI did not run on every steady frame")
+    if gi:
+        for peak, cap in (("max_traced", "trace_budget"), ("max_stream_attempts", "request_budget"),
+                          ("max_streamed", "stream_budget"), ("max_atlas_upload_bytes", "atlas_bytes")):
+            if type(gi[peak]) is not int or type(gi[cap]) is not int or not 0 <= gi[peak] <= gi[cap]:
+                failures.append(f"diffuse GI {peak} outside {cap}")
+    if refresh["failed"] or bench["stream"]["errors"]:
+        failures.append("a probe capture or world stream failed")
+    if options.sweep and options.scene == "showcase/reflection-probes" and not refresh["samples"]:
+        failures.append("no steady-state async probe publication")
+    if limits:
+        if options.match != key:
+            failures.append("hardware or workload key mismatch")
+        if identity["profile"] != "release" or adapter["device_type"] not in ("IntegratedGpu", "DiscreteGpu"):
+            failures.append("hardware limits require a release build on a native GPU")
+        if not adapter["name"] or not adapter["driver"]:
+            failures.append("hardware limits require adapter and driver identities")
+        for name, limit in limits.items():
+            if metrics[name] is None:
+                failures.append(f"{name} unavailable")
+            elif metrics[name] > limit:
+                failures.append(f"{name} exceeded {limit}")
+    return {
+        "status": "failed" if failures else "passed" if limits else "recorded", "failures": failures,
+        "match": key, "identity": identity, "spark_sha256": binary, "version": doc["engine"]["version"],
+        "limits": limits, "metrics": metrics, "frame_ms": bench["frame_ms"], "steady_frames": bench["frames"],
+        "warmup_frames": bench["warmup_frames"], "over_60hz_steady": bench["steady_frames_over_60hz_budget"],
+        "probe_refresh": refresh, "gi_budget": gi,
+        "last_frame": {key: bench[key] for key in ("draw_calls", "triangles", "instances", "scene_residency", "meshlet_lod")},
+        "wgpu_allocator_at_end": allocator, "particle_buffer_bytes": bench["resources"]["gpu_particle_buffer_bytes"],
+        "windows_pid_sampled_peak_bytes": memory.peaks or None, "windows_counter_error": memory.error,
+    }
+
+
+def positive(text):
+    number = float(text)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("expected a finite positive ceiling")
+    return number
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("spark", type=Path)
+    parser.add_argument("--scene", default="showcase/gi-probes")
+    parser.add_argument("--sweep", action="store_true", help="move the camera in reflection-probes or day-cycle")
+    parser.add_argument("--input", help="relative replay file within the example")
+    parser.add_argument("--backend", choices=("vulkan", "dx12"), default="vulkan")
+    parser.add_argument("--size", default="960x540")
+    parser.add_argument("--frames", type=int, default=180)
+    parser.add_argument("--match", help="copy the key from a reviewed capture of this workload and device")
+    for option in ("p95-ms", "p99-ms", "probe-p95-ms", "gi-cpu-p95-ms", "allocated-mib", "dedicated-mib", "shared-mib"):
+        parser.add_argument("--max-" + option, type=positive)
+    options = parser.parse_args()
+    if any(v is not None for n, v in vars(options).items() if n.startswith("max_")) != bool(options.match):
+        parser.error("limits and --match must be supplied together")
+    if (not 120 <= options.frames <= 1200 or not re.fullmatch(r"[1-9]\d{1,3}x[1-9]\d{1,3}", options.size)
+            or not all(64 <= n <= cap for n, cap in zip(map(int, options.size.split("x")), (3840, 2160)))):
+        parser.error("use 120..1200 frames and 64x64..3840x2160")
+    examples = verify.ROOT / "examples"
+    if options.scene not in verify.example_projects(examples):
+        parser.error("expected a project below examples/")
+    binary = options.spark.resolve(strict=True)
+    checksum = verify.checksum(binary)
+    with tempfile.TemporaryDirectory(prefix="spark-gpu-") as tmp:
+        project = Path(tmp) / "game"
+        verify.copy_example(examples / options.scene, project)
+        if options.sweep:
+            add_sweep(project, options.scene)
+        files = {f.relative_to(project).as_posix(): verify.checksum(f) for f in project.rglob("*") if f.is_file()}
+        if options.input is not None and options.input not in files:
+            parser.error("--input must name an existing file in the selected fixture")
+        fixture = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+        doc, memory = run(binary, project, options)
+        if verify.checksum(binary) != checksum:
+            raise ValueError("the Spark executable changed during the run")
+        output = result(doc, options, memory, fixture, checksum)
+    print(json.dumps(output, indent=2, allow_nan=False))
+    return int(bool(output["failures"]))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        sys.exit(f"gpu_budget: {exc}")

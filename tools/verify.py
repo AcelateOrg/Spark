@@ -1114,6 +1114,7 @@ def can_create_symlinks():
 
 def development_checks(gate, cargo, jobs, env):
     gate.check("gate regressions", lambda: run(sys.executable, "-B", TOOLS / "test_verify.py", env=env, timeout=30))
+    gate.check("budget validation", lambda: run(sys.executable, "-B", TOOLS / "test_gpu_budget.py", env=env, timeout=30))
     gate.check("format", lambda: run(*cargo, "fmt", "--all", "--check", env=env, timeout=LINT_TIMEOUT))
     gate.check("Clippy", lambda: run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", *jobs,
                                      "--", "-D", "warnings", env=env, timeout=LINT_TIMEOUT))

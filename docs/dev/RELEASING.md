@@ -245,6 +245,60 @@ the comparison errors and baseline digest for each image. The primary example ro
 `dx12/` rows are Direct3D 12. Extra private goldens stay separate from the public 29 on both APIs.
 Other installed-player checks remain on Vulkan. Two APIs on one GPU are not two hardware targets.
 
+### Frame and memory budgets
+
+Use the installed **release** CLI, a quiet machine and the same driver. Save each JSON result along with the
+executable's `spark --version --json`. Capture each target separately; two APIs on the same board are not two GPUs.
+
+```sh
+python tools/gpu_budget.py /path/to/spark --scene showcase/reflection-probes --sweep --frames 360 --size 960x540
+python tools/gpu_budget.py /path/to/spark --scene showcase/day-cycle --sweep --frames 360 --size 960x540
+```
+
+Each command runs one `spark report` against a temporary copy. `--sweep` adds TAA, a moving foreground cube and
+a lateral camera move that cuts to the other side every 90 ticks. The gallery refreshes a 32-pixel probe
+continuously. Without `--sweep` any example works as-is; `--input` takes a replay path relative to it.
+The report records the full executable hash, scene hash, adapter, driver, output and internal sizes, warmup,
+p50/p95/p99, missed 60 Hz budgets and probe publication latency. These are offscreen CPU timings through
+submission and completion, **not** presented FPS. Review motion boundaries separately; a timing run does not
+prove image quality.
+
+Choose ceilings before testing a candidate. Repeat the command with the **previous** capture's `--match KEY`
+and one or more limits: `--max-p95-ms`, `--max-p99-ms`, `--max-probe-p95-ms`, `--max-gi-cpu-p95-ms`,
+`--max-allocated-mib`,
+`--max-dedicated-mib`, `--max-shared-mib`. For example, append `--match KEY --max-p95-ms 16.67` for a 60 Hz
+p95 target, not a universal promise. Use `--backend dx12` on Windows for a separate capture. Missing metrics,
+a different workload or driver, a debug build or a software adapter cannot pass a hardware budget.
+A capture without limits is only `recorded`. Reflection publication latency is distinct from CPU time preparing
+diffuse GI on active draws. Where available, the latter's trace, request, application and atlas upload peaks
+are checked separately, including startup; a run without steady samples cannot meet a time limit.
+
+The allocator snapshot is taken at the last frame and is **not** peak VRAM. Windows dedicated/shared figures
+are separate, sampled OS counters for the report PID, including startup, approximately every 100 ms. They can
+miss spikes. A counter error, multiple devices or fewer than two paired samples makes the limits unavailable;
+increase the run length if necessary. Do not sum these peaks or add them to the wgpu snapshot.
+
+### Matched scene-node workload
+
+```sh
+python tools/compare_actors.py /path/to/spark /path/to/godot
+```
+
+This optional local comparison runs Spark, Godot 4, Godot 4, Spark in separate processes. Each edits 576
+individual cubes sharing one mesh and material. Both scripts perform the same coordinate arithmetic; a
+separate reference checks the final transforms. Each run keeps 180 samples after 30 warmup updates. The default
+times **only the script loop**; it excludes startup, rendering and work deferred until after the callback.
+Spark still needs a Vulkan adapter for initialization. Godot uses its dummy display. The preflight separately
+checks that Spark submitted all 6,912 triangles at 960×540. A Godot editor binary is not an exported player;
+compare like builds and keep the reported versions, hashes and per-run distributions.
+
+On a hardware Vulkan desktop at 100% scaling, add `--windowed` for 960×540 callback intervals with VSync
+requested off. Keep the windows visible. Both use a 60° vertical FOV, an unlit white grid, no shadows and
+no AA. The capture checks the reported Vulkan adapter name, Godot Forward+, physical viewport and drawn
+frames. On systems with identical adapters verify device selection separately. Window intervals include other
+engine work and scheduling; they are neither hardware timestamps nor a guarantee of screen refresh. Neither
+mode ranks entire engines or replaces native release acceptance.
+
 ### Linux and macOS graphics
 
 Full snapshots, including public previews, select Vulkan on Linux x64 and Metal on macOS ARM64 for
