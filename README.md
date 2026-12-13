@@ -124,11 +124,12 @@ system.
 The desktop gate builds and verifies one archive per platform ([tools/release-matrix.toml](tools/release-matrix.toml)).
 To check an unmodified export of your commit, run `python tools/verify.py --public --quick`. Replace `--quick`
 with `--snapshot` for the installed [public desktop preview](docs/dev/RELEASING.md#public-preview).
-The Windows manual workflow adds `--windows-graphics`: Vulkan and DX12 compare against the same approved images.
+On Windows, add `--windows-graphics` to compare Vulkan and DX12 against the same approved images.
 Full Linux and macOS snapshots require hardware Vulkan and Metal respectively; a software or virtual adapter
 can help debug rendering but does not establish native desktop support.
-The pull-request workflow covers compilation, linting and CPU tests on hosted Windows, Linux and macOS runners.
-Neither workflow substitutes for release acceptance. Windows is the desktop preview target;
+Run checks locally. A [clean VM or second desktop](docs/dev/RELEASING.md#second-desktop-test-the-actual-archive-without-a-checkout)
+can check the packaged files. A VM without hardware graphics cannot certify desktop support.
+Windows is the desktop preview target;
 Linux and macOS stay "not verified" until their own desktop and device checks pass. The open platform item is
 XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external blocker is in
 [docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), and what the gate proved is in

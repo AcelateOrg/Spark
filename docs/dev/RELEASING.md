@@ -18,8 +18,7 @@ timings report 90 measured frames after 10 warm-up frames, not a universal frame
 and images in the printed `target/playcheck-*` directory. These checks are **not release evidence**:
 they cannot confirm a second clean machine, physical devices, signing or the full native gate.
 
-A release is built and verified locally. GitHub Actions may mirror the process when available, but it is not a
-prerequisite and is not the source of truth.
+A release is built and verified locally. A push or pull request does not start verification.
 
 The ordinary `--snapshot` gate runs the tracked gameplay scenarios, including the crane,
 character controller, ragdoll recovery and vehicle routes. The optional evaluator and its
@@ -145,21 +144,15 @@ thresholds on those checks still apply. The private gameplay suite, agent evalua
 images are out of scope, not passes. Reports in `target/release-gate/public/` say `release_evidence: false`
 and never replace the normal or extended reports.
 
-The manual Windows preview workflow uses this public desktop profile on a Windows x64 runner labeled
-`spark-desktop`. It keeps the report and, on success, the verified ZIP and matching install-check kit
-with their SHA-256 files. Pull requests use separate hosted CPU checks, not the interactive desktop
-runner. A hosted build cannot stand in for native graphics, input or audio acceptance.
+Run `python -B tools/verify.py --public --quick --jobs 2` locally for source checks.
+For a Windows x64 preview with both native graphics APIs, use
+`python -B tools/verify.py --snapshot --public --windows-graphics --jobs 2` instead.
+Keep the report, verified ZIP, matching install-check kit and their SHA-256 files together.
 
-The [Windows installation smoke](../../.github/workflows/windows-install.yml) is a separate manual
-check on a fresh hosted x64 VM. It can be dispatched for `codex/dev` or `main` once the workflow
-exists on the default branch and GitHub Actions is available. The job builds the CLI and GUI editor
-together without LTO or optimization. It checks the ZIP, installs and reinstalls through its own
-`install.ps1`, rejects three invalid updates and runs the installed cutscene with Rust tools off PATH.
-Its digest identifies only the disposable CI archive, **not** a downloadable or independently tested
-release ZIP. The [macOS arm64 CLI workflow](../../.github/workflows/macos-native.yml) plays two scenarios
-on selected `codex/dev` pushes. It compares a Metal frame only when an adapter is available.
-A skipped frame or an unassigned runner is not a GPU pass. Neither job publishes files or replaces
-the desktop workflow.
+To check that exact archive on a clean Windows VM, transfer only the verified files, not a build
+directory. Follow [the second-desktop procedure](#second-desktop-test-the-actual-archive-without-a-checkout).
+Retain the receipt even when the VM has no hardware adapter: individual installer checks are useful,
+but a failed or skipped GPU check is not a desktop pass. Do not lower the gate's requirements for a VM.
 
 ## 1. Prepare
 
@@ -207,7 +200,7 @@ python3 tools/verify.py --snapshot --jobs 2
 ### Windows graphics matrix
 
 Add `--windows-graphics` to a Windows snapshot command to require a real Vulkan adapter and a
-real Direct3D 12 adapter. The manual Windows workflow uses this option. It builds and installs once,
+real Direct3D 12 adapter. The command builds and installs once,
 then compares each approved image twice using the same frame count, size and matrix tolerances.
 The installed CLI reports the actual adapter, device type and backend in `spark doctor --json`.
 A fallback API, software adapter or missing comparison fails the run. The report lists both adapters,

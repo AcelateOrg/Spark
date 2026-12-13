@@ -125,8 +125,10 @@ spark editor              # открыть Spark Editor
 Для быстрой проверки исходников из последнего коммита запусти `python tools/verify.py --public --quick`.
 Чтобы собрать и проверить [предварительный архив](docs/dev/RELEASING.md#public-preview), замени `--quick`
 на `--snapshot`. Ручная проверка в Windows добавляет `--windows-graphics`: Vulkan и DX12 сравниваются с одними
-и теми же эталонами. Для pull request настроены сборка, статический анализ и CPU-тесты на Windows, Linux и macOS.
-Эти проверки не заменяют приёмку на реальных устройствах. Windows остаётся целью предварительного выпуска;
+и теми же эталонами. Проверки запускаются локально. Для установки в
+[чистой виртуальной машине или на втором ПК](docs/dev/RELEASING.md#second-desktop-test-the-actual-archive-without-a-checkout)
+нужны архив и соответствующий ему комплект проверки. Виртуальная машина без аппаратной графики не заменяет
+приёмку на реальных устройствах. Windows остаётся целью предварительного выпуска;
 Linux и macOS пока не прошли полную проверку на своих платформах.
 Открытый пункт по платформам — XPLAT-01 в [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); внешний блокер — в
 [docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), а что именно доказал гейт — в

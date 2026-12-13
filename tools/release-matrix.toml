@@ -1,4 +1,4 @@
-# Required on every platform that runs the desktop gate. CI consumes the same matrix.
+# Shared by the local desktop gate and the portable installation check.
 [platform.windows-x64]
 os = "Windows"
 arch = "x86_64"

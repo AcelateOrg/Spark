@@ -27,8 +27,9 @@ before raising `spark = "..."` in `game.toml`.
 - `spark check main.luau --types` accepts a bare entry file and preserves analyzer locations inside
   folders with `.luau` in their name.
 - A delayed audio output can connect while the game window is minimized. Full Linux and macOS
-  snapshots require native Vulkan and Metal adapters respectively. The hosted macOS CLI smoke
-  records graphics availability separately; it is not release acceptance.
+  snapshots require native Vulkan and Metal adapters respectively.
+- Run [source and installation checks](docs/dev/RELEASING.md#public-preview) locally or on a separate
+  machine. The repository no longer runs GitHub workflows.
 - `Cutscene.camera`, `Cutscene.animation`, `Cutscene.audio` and `Cutscene.event` coordinate cues on one
   timeline. `Sound:pause()` and `Sound:resume()` affect a single voice. Try `examples/cutscene`.
 - `graphics.debug_view` and `spark screenshot --debug-view` accept `wireframe` for triangle edges and
@@ -82,7 +83,7 @@ before raising `spark = "..."` in `game.toml`.
   baseline with the installed API. Removed declarations and changes requiring manual review
   return a nonzero exit code. This is a signature comparison, not a game compatibility guarantee.
   Public fields changing from a primitive to its nullable form now count as breaking for strict
-  readers. Pull requests compare changed declarations against their target branch.
+  readers. Compare changed declarations against the target branch before merging.
 
 - New games keep agent notes, the starter scenario and any generated level guide on disk but
   out of the player. Remove an entry from `exclude` in `game.toml` to ship it. Existing manifests,
