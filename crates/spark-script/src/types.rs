@@ -450,7 +450,7 @@ impl UserData for Obj {
         });
         m.add_method("children", |lua, this, ()| {
             must_exist(lua, this.0)?;
-            with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>()))
+            with(lua, |w| Ok(w.scene.children(this.0).into_iter().filter(|&id| !w.scene[id].is_transient()).map(Obj).collect::<Vec<_>>()))
         });
         m.add_method("world_position", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_position(this.0))));
         // Axes are world axes, like `world_position` and `bounds`: a script must not mix a world point with a local

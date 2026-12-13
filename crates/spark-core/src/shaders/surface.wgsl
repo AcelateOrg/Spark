@@ -56,6 +56,7 @@ struct VertexInput {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
+    @location(4) color: vec4<f32>,        // linear, straight RGBA (white without COLOR_0)
 };
 
 // Vertex shader output = fragment shader input.
@@ -67,6 +68,7 @@ struct Fragment {
     @location(3) custom: vec4<f32>,       // free for your shader (0 by default)
     @location(4) @interpolate(flat) spark_instance: u32,  // engine-managed, leave as is
     @location(5) tangent: vec4<f32>,
+    @location(6) vertex_color: vec4<f32>, // interpolated COLOR_0
 };
 
 fn default_vertex(v: VertexInput) -> Fragment {
@@ -927,7 +929,9 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
         base_in = vec4<f32>(shade.color, 1.0);
         n = shade.normal;
     } else {
-        base_in = surface_color(f.uv);
+        // Zero cutoff is opaque. Masked and blended materials use the full interpolated alpha.
+        let tint = vec4<f32>(f.vertex_color.rgb, select(1.0, f.vertex_color.a, object.emissive.a > 0.0));
+        base_in = surface_color(f.uv) * tint;
         n = surface_normal(f.world_pos, f.normal, f.uv);
         let map = sample_normal_map(f.uv);
         let geometric = normalize(f.normal);
@@ -993,6 +997,8 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
 fn spark_vs(v: VertexInput, @builtin(instance_index) spark_ii: u32) -> Fragment {
     object = spark_objects[spark_visible[spark_ii]];
     var f = SPARK_VERTEX(v);
+    // Also cover older vertex shaders that build a Fragment without calling default_vertex.
+    f.vertex_color = v.color;
     f.spark_instance = spark_ii;
     return f;
 }

@@ -35,12 +35,12 @@
 - [Game AI](docs/api/ai.md): Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
 - [Ropes and articulated joints](docs/api/ropes-articulations.md): `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
 - [Water and buoyancy](docs/api/water.md): Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
-- [Terrain](docs/api/terrain.md): `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+- [Terrain](docs/api/terrain.md): Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](docs/api/vehicles.md): Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](docs/api/cloth.md): Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [Trails, lines and splines](docs/api/trails.md): Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](docs/api/physics-2d.md): The XY solver: Y-down gravity, bodies, joints and queries.
-- [2D drawing and pictures](docs/api/drawing.md): 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
+- [2D drawing and pictures](docs/api/drawing.md): 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 - [UI widgets](docs/api/ui.md): Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
 - [UI layout](docs/api/ui-layout.md): Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
 - [Input, time and sound](docs/api/input-audio.md): Keyboard, mouse, gamepad and IME input; time; sound and buses.

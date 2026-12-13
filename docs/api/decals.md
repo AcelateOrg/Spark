@@ -57,6 +57,7 @@ decal:remove() -> boolean
 ```
 
 - `alive`: false once removed, cleared, or pushed out by newer decals
+- `position`: World-space centre. Set a vector to move the projection; reads nil after removal.
 - `color`: write only: multiplied with the image
 - `remove`: removes it; false when it was already gone
 

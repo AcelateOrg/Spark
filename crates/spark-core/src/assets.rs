@@ -195,7 +195,7 @@ impl Assets {
         Self::default()
     }
 
-    fn check_budget(&self, path: &Path, bytes: u64) -> Result<(), String> {
+    pub(crate) fn check_budget(&self, path: &Path, bytes: u64) -> Result<(), String> {
         if let Some(limit) = self.asset_memory_limit
             && bytes > limit
         {

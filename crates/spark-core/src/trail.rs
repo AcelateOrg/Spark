@@ -5,7 +5,7 @@
 //! `line.create(points)`; its points can be replaced with `line:set_points(points)`.
 //!
 //! Both are drawn the way particle emitters are: one transient object with a fixed-capacity mesh, a custom unlit
-//! shader and vertex color/alpha in `normal` and `uv.x` (the mesh format has no per-vertex color). The capacity is
+//! shader and vertex color/alpha in `normal` and `uv.x`. The capacity is
 //! fixed so that [`crate::assets::Assets::update_mesh_vertices`] keeps the same vertex count for the whole life of the
 //! ribbon.
 
@@ -488,7 +488,7 @@ fn push_ribbon_pair(vertices: &mut [Vertex], index: usize, left: Vec3, right: Ve
         position: position.to_array(),
         normal: [rgb[0], rgb[1], rgb[2]],
         uv: [uv[0] + alpha, uv[1]],
-        tangent: [0.0; 4],
+        ..Default::default()
     };
     vertices[index * 2] = at(left, left_uv);
     vertices[index * 2 + 1] = at(right, right_uv);

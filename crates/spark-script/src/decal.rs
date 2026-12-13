@@ -65,6 +65,15 @@ impl UserData for LuaDecal {
         f.add_field_method_get("position", |lua, this| {
             with(lua, |w| Ok(w.decals.get(this.0).map(|d| Value::Vector(vv(d.position))).unwrap_or(Value::Nil)))
         });
+        f.add_field_method_set("position", |lua, this, value: Value| {
+            let position = to_vec3(&value, "decal.position")?;
+            with(lua, |w| {
+                if let Some(decal) = w.decals.get_mut(this.0) {
+                    decal.position = position;
+                }
+                Ok(())
+            })
+        });
         f.add_field_method_set("color", |lua, this, v: Value| {
             let c = to_color(&v, "decal.color")?;
             with(lua, |w| {

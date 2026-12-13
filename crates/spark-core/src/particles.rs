@@ -18,7 +18,7 @@ use crate::world::World;
 /// Most particles of one emitter.
 pub const MAX_PARTICLES: usize = 20_000;
 
-/// Vertex color and alpha travel in the normal and the integer part of `uv.x` (the mesh format has no color).
+/// Vertex color and alpha travel in the normal and the integer part of `uv.x`.
 const SHADER: &str = "fn vertex(v: VertexInput) -> Fragment {
     var w = v;
     let a = floor(v.uv.x * 0.5);
@@ -112,7 +112,7 @@ pub struct ParticleSpec {
     pub size: [f32; 2],
     /// Color at birth and at death.
     pub color: [Color; 2],
-    /// Turns per second at random in this range, in radians: `[min, max]`.
+    /// Angular speed in radians per second, sampled from `[min, max]`.
     pub spin: [f32; 2],
     /// How the particles blend with what is behind them.
     pub blend: BlendMode,
@@ -216,7 +216,7 @@ struct SpecMeta {
     size: [f32; 2],
     /// Color at birth and at death.
     color: Fade,
-    /// Turns per second at random in this range, in radians: `[min, max]`.
+    /// Angular speed in radians per second, sampled from `[min, max]`.
     spin: [f32; 2],
     /// How the particles blend with what is behind them.
     blend: BlendMode,
@@ -652,7 +652,7 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
                 position: (center + x * dx + y * dy).to_array(),
                 normal: [rgb[0], rgb[1], rgb[2]],
                 uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
-                tangent: [0.0; 4],
+                ..Default::default()
             });
         }
     }

@@ -331,6 +331,7 @@ impl Renderer {
         shadows: bool,
         shadow_batches: &[Batch3],
         cascade_batches: &[(usize, usize)],
+        nearest: bool,
     ) {
         // Sun shadow passes, one per cascade.
         for (cascade, &(start, end)) in cascade_batches.iter().enumerate() {
@@ -347,15 +348,34 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.light_shadow_pipeline);
             pass.set_bind_group(0, &self.shadow_bind_group, &[(cascade as u64 * self.light_shadow_stride) as u32]);
-            for b in &shadow_batches[start..end] {
-                pass.set_bind_group(1, &self.object_bind_group, &[]);
-                let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
-                pass.set_vertex_buffer(0, self.batch_vertices(b));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                self.draw_batch(&mut pass, b, mesh.index_count);
+            self.draw_shadow_batches(&mut pass, shadow_batches[start..end].iter(), nearest);
+        }
+    }
+
+    /// Both sun cascades and local-light faces consume the same sorted caster keys. Bind
+    /// only the extra base map a cutout needs, including the white fallback for vertex alpha.
+    fn draw_shadow_batches<'a>(&self, pass: &mut wgpu::RenderPass<'_>, batches: impl Iterator<Item = &'a Batch3>, nearest: bool) {
+        let mut last_mask = None;
+        let mut last_texture = None;
+        pass.set_bind_group(1, &self.object_bind_group, &[]);
+        for b in batches {
+            let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
+            let mask = b.variant == SHADOW_MASK;
+            if last_mask != Some(mask) {
+                pass.set_pipeline(if mask { &self.masked_shadow_pipeline } else { &self.light_shadow_pipeline });
+                last_mask = Some(mask);
+                last_texture = None;
             }
+            if mask && last_texture != Some(b.texture) {
+                let texture = b.texture.map(|id| &self.textures[id]).unwrap_or(&self.white);
+                let group = if nearest { &texture.nearest } else { &texture.linear };
+                pass.set_bind_group(2, group, &[]);
+                last_texture = Some(b.texture);
+            }
+            pass.set_vertex_buffer(0, self.batch_vertices(b));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            self.draw_batch(pass, b, mesh.index_count);
         }
     }
 
@@ -376,6 +396,7 @@ impl Renderer {
         light_batches: &[Batch3],
         light_owner: &[usize],
         light_faces: &[u8],
+        nearest: bool,
     ) {
         if let Some(map) = self.light_shadow.as_ref() {
             for (k, &(slot, _, _)) in light_render.iter().enumerate() {
@@ -393,18 +414,13 @@ impl Renderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    pass.set_pipeline(&self.light_shadow_pipeline);
                     pass.set_bind_group(0, &self.light_shadow_bind_group, &[(layer as u64 * self.light_shadow_stride) as u32]);
                     let bit = 1u8 << face;
-                    for (b, _) in
-                        light_batches.iter().zip(light_owner.iter().zip(light_faces)).filter(|(_, (o, f))| **o == k && **f & bit != 0)
-                    {
-                        pass.set_bind_group(1, &self.object_bind_group, &[]);
-                        let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
-                        pass.set_vertex_buffer(0, self.batch_vertices(b));
-                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        self.draw_batch(&mut pass, b, mesh.index_count);
-                    }
+                    let casters = light_batches
+                        .iter()
+                        .zip(light_owner.iter().zip(light_faces))
+                        .filter_map(|(batch, (&owner, &faces))| (owner == k && faces & bit != 0).then_some(batch));
+                    self.draw_shadow_batches(&mut pass, casters, nearest);
                 }
             }
         }
@@ -440,6 +456,68 @@ mod tests {
             mats.push(Mat4::from_translation(Vec3::new(i as f32 + 1.0, 0.0, 0.0)));
         }
         (scene, mats)
+    }
+
+    /// The caster is outside the camera but between the receiver and the selected light.
+    /// The controls prove that the shadow pass ran: the centre darkens only with solid coverage.
+    #[test]
+    fn alpha_cutouts_reach_offscreen_sun_and_cube_shadow_maps() {
+        use spark_core::{ImageData, Material, MeshData, World};
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(64, 64) else { return };
+        let mut world = World::default();
+        world.scene.ambient = Color::BLACK;
+        world.scene.background = Color::BLACK;
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 5.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        world.scene.camera.ortho = Some(1.0);
+        world.render.shadows = true;
+        world.render.shadow_distance = 12.0;
+        world.render.shadow_size = 512;
+        world.render.shadow_cascades = 1;
+        world.render.light_shadows = 1;
+        world.render.light_shadow_size = 256;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        let receiver = world.spawn(cube, Material::default());
+        world.scene[receiver].transform.scale = Vec3::new(3.0, 3.0, 0.1);
+        world.scene[receiver].transform.position.z = -0.05;
+        world.scene[receiver].material.cast_shadow = false;
+        let delta = Vec3::new(-1.5, 0.0, 2.0);
+        let caster = world.spawn(cube, Material::default());
+        world.scene[caster].transform.position = delta;
+        let clear = world.assets.add_texture(ImageData::new(1, 1, vec![255, 255, 255, 0]));
+        let mut transparent = MeshData::cube(1.0);
+        for v in &mut transparent.vertices {
+            v.color[3] = 0.0;
+        }
+        let painted = world.add_mesh(transparent);
+        let lamp = world.spawn_empty();
+        world.scene[lamp].transform.position = delta * 2.0;
+        world.scene.sun.direction = (-delta).normalize();
+        let sample = |renderer: &mut Renderer, world: &World| renderer.screenshot(world).unwrap().pixel(32, 32)[0];
+        for point in [false, true] {
+            world.scene.sun.intensity = if point { 0.0 } else { 1.0 };
+            world.scene[lamp].light = point.then(|| Light { shadows: true, ..Light::point(Color::WHITE, 1.0, 20.0) });
+            world.scene[caster].mesh = Some(cube);
+            world.scene[caster].material = Material::default();
+            let solid = sample(&mut renderer, &world);
+            world.scene[caster].material.cast_shadow = false;
+            let lit = sample(&mut renderer, &world);
+            assert!(lit > solid.saturating_add(32), "missing reference shadow point={point} {lit} vs {solid}");
+            world.scene[caster].material.cast_shadow = true;
+            world.scene[caster].material.texture = Some(clear);
+            let cut = sample(&mut renderer, &world);
+            assert!(cut.abs_diff(lit) <= 3, "texture cutout point={point} {cut} vs {lit}");
+            world.scene[caster].material.texture = None;
+            world.scene[caster].mesh = Some(painted);
+            let vertex = sample(&mut renderer, &world);
+            assert!(vertex.abs_diff(lit) <= 3, "vertex cutout point={point} {vertex} vs {lit}");
+            world.scene[caster].material.alpha_cutoff = 0.0;
+            assert!(sample(&mut renderer, &world).abs_diff(solid) <= 3, "zero cutoff must remain solid");
+        }
     }
 
     #[test]

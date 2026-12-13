@@ -28,12 +28,12 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
 - [Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
 - [Water and buoyancy](api/water.md) - Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
-- [Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+- [Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
-- [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
+- [2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 - [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
 - [UI layout](api/ui-layout.md) - Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
 - [Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
@@ -120,7 +120,7 @@ The `camera` global and scene objects with a camera component stay in step.
 
 ## Decals
 
-`decals.add` presses an image onto the opaque surfaces inside a box.
+`decals.add` presses an image onto the opaque surfaces inside a box. Move a live projection with `mark.position = hit.point` instead of allocating a new decal every frame.
 
 [Read Decals](api/decals.md#decals).
 
@@ -234,7 +234,7 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 
 ## Terrain
 
-`terrain.create` builds a height grid with chunked LOD, layered materials and a heightfield collider.
+Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, layered ground.
 
 [Read Terrain](api/terrain.md#terrain).
 
@@ -294,7 +294,7 @@ Playing, looping, fading and spatialising wav/ogg/mp3/flac through buses.
 
 ## 2D drawing (draw, screen, Font)
 
-Immediate-mode pixels: sprites, shapes, text, tiles and the virtual screen.
+Sprites, text, tiles and the virtual screen. Find Tiled markers with `map:objects` and `map:object`.
 
 [Read 2D drawing and pictures](api/drawing.md#2d-drawing-draw-screen-font).
 

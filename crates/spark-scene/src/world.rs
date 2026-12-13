@@ -223,6 +223,132 @@ mod tests {
     }
 
     #[test]
+    fn scene_heightmap_is_a_single_undoable_terrain_not_serialized_chunks() {
+        use spark_core::{ImageData, Vec3};
+        use spark_reflect::Value;
+
+        // A non-square image with deliberately non-grey pixels: test the red channel, both
+        // axes and resolution independently of the 16-cell chunk budget.
+        let dir = std::env::temp_dir().join(format!("spark-scene-terrain-{}", std::process::id()));
+        let pixels = (0..2u8).flat_map(|z| (0..33u8).flat_map(move |x| [7 * x + 31 * z, 255, 17, 255])).collect();
+        ImageData::new(33, 2, pixels).save_png(&dir.join("ridge.png")).unwrap();
+        let mut world = World::new();
+        world.assets.root = dir.clone();
+        let file = crate::parse(
+            r#"[scene]
+format_version = 2
+[[node]]
+id = "ridge"
+[node.transform]
+position = [3, 4, -2]
+[node.terrain]
+width = 32
+depth = 16
+chunk_size = 16
+height_scale = 255
+heightmap = "ridge.png"
+[[node]]
+id = "tree"
+parent = "ridge"
+"#,
+        )
+        .unwrap()
+        .file;
+        let owner = load_scene(&mut world, &file, &mut no_source, true).unwrap().roots[0];
+        let node = world.node_id(owner).unwrap();
+        let tid = world.terrain_for_object(owner).unwrap();
+        let terrain = world.terrains.get(tid).unwrap();
+        assert_eq!(terrain.resolution(), 33);
+        assert_eq!(terrain.height(-16.0, -8.0), 0.0);
+        assert!((terrain.height(16.0, -8.0) - 224.0).abs() < 1e-4);
+        assert!((terrain.height(-16.0, 8.0) - 31.0).abs() < 1e-4);
+        let collider = terrain.collider_object().unwrap();
+        assert_eq!(world.scene[collider].parent(), Some(owner));
+        assert!(world.scene[collider].body.is_some());
+        let chunks: Vec<_> = terrain.chunk_objects().collect();
+        assert_eq!(chunks.len(), 4);
+        let mesh = world.assets.mesh(world.scene[chunks[0]].mesh.unwrap()).unwrap();
+        let corner = world.scene.world_matrix(chunks[0]).transform_point3(Vec3::from_array(mesh.vertices[0].position));
+        assert_eq!(corner, Vec3::new(-13.0, 4.0, -10.0));
+        assert_eq!(world.capture(owner).children.len(), 1);
+        let saved = save_scene(&mut world, &mut no_source).unwrap();
+        assert_eq!(crate::parse(&saved.text).unwrap().file.nodes.len(), 2);
+
+        let mut history = History::default();
+        let set = |path: &str, value| Command::SetProperty { node: node.clone(), path: path.into(), value };
+        let invalid =
+            Command::Batch(vec![set("terrain.width", Value::Float(90.0)), set("terrain.heightmap", Value::Str("absent.png".into()))]);
+        assert!(history.apply(&mut world, invalid).unwrap_err().to_string().contains("terrain.heightmap"));
+        assert_eq!(world.terrain_for_object(owner), Some(tid));
+        assert_eq!(saved, save_scene(&mut world, &mut no_source).unwrap());
+
+        let peak = |w: &World| {
+            let terrain = w.terrain_for_object(w.find_node(&node).unwrap()).unwrap();
+            w.terrains.get(terrain).unwrap().height(16.0, 8.0)
+        };
+        history.apply(&mut world, set("terrain.height_scale", Value::Float(0.0))).unwrap();
+        assert_eq!(peak(&world), 0.0);
+        history.undo(&mut world).unwrap();
+        assert_eq!(peak(&world), 255.0);
+        history.redo(&mut world).unwrap();
+        assert_eq!(peak(&world), 0.0);
+        history.undo(&mut world).unwrap();
+        history.apply(&mut world, Command::RemoveComponent { node: node.clone(), component: "terrain".into() }).unwrap();
+        assert!(world.terrains.is_empty());
+        assert_eq!(world.scene.iter().count(), 2);
+        history.undo(&mut world).unwrap();
+        let slots = (world.assets.mesh_count(), world.assets.texture_count());
+        history.apply(&mut world, Command::Delete { node: node.clone() }).unwrap();
+        for _ in 0..3 {
+            assert!(world.terrains.is_empty());
+            assert_eq!(world.scene.iter().count(), 0);
+            assert_eq!(world.assets.mesh_bytes(), 0);
+            assert_eq!(history.undo(&mut world).unwrap().len(), 2);
+            assert_eq!(world.terrains.len(), 1);
+            assert_eq!(peak(&world), 255.0);
+            assert_eq!(world.scene.iter().count(), 7);
+            assert_eq!(saved, save_scene(&mut world, &mut no_source).unwrap());
+            assert_eq!((world.assets.mesh_count(), world.assets.texture_count()), slots);
+            history.redo(&mut world).unwrap();
+        }
+        std::fs::remove_file(dir.join("ridge.png")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_scene_terrain_never_publishes_or_recycles_staged_asset_slots() {
+        use spark_core::{Color, ImageData, MeshData};
+        let mut world = World::new();
+        let file = crate::parse("[scene]\nformat_version = 2\n[[node]]\nid='flat'\n[node.terrain]\n").unwrap().file;
+        let mut broken = file.clone();
+        broken.nodes.extend(
+            crate::parse("[scene]\nformat_version = 2\n[[node]]\nid='bad'\n[node.terrain]\nheightmap='../outside.png'\n")
+                .unwrap()
+                .file
+                .nodes,
+        );
+        let mark = world.assets.mark();
+        assert!(load_scene(&mut world, &broken, &mut no_source, true).is_err());
+        assert_eq!(world.assets.mark(), mark);
+        assert!(world.terrains.is_empty());
+        let shared_mesh = world.add_mesh(MeshData::cube(1.0));
+        let shared_tex = world.assets.add_texture(ImageData::solid(Color::RED));
+        let owner = load_scene(&mut world, &file, &mut no_source, true).unwrap().roots[0];
+        let terrain = world.terrains.get(world.terrain_for_object(owner).unwrap()).unwrap();
+        assert!(terrain.heights().iter().all(|&h| h == 0.0));
+        let chunk = terrain.chunk_objects().next().unwrap();
+        let mesh = world.scene[chunk].mesh.unwrap();
+        let atlas = terrain.albedo_atlas();
+        let survivor = world.spawn(mesh, world.scene[chunk].material);
+        let uids = (world.assets.mesh_uid(mesh), world.assets.texture_uid(atlas));
+        assert!(world.destroy_object(owner));
+        assert!(world.scene.contains(survivor));
+        assert_eq!((world.assets.mesh_uid(mesh), world.assets.texture_uid(atlas)), uids);
+        assert!(!world.assets.mesh(shared_mesh).unwrap().vertices.is_empty());
+        assert_eq!(world.assets.texture(shared_tex), Some(&ImageData::solid(Color::RED)));
+    }
+
+    #[test]
     fn duplicate_gltf_names_keep_distinct_meshes_and_animation_after_reload() {
         use spark_core::{animation, model_import};
 

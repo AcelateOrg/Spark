@@ -235,7 +235,7 @@ struct ColliderKey {
     /// Terrain id and sculpt version: a changed height grid rebuilds the heightfield.
     terrain: Option<(u32, u64)>,
     scale: Vec3,
-    /// Scene linear transform relative to the body's rigid rotation, for compound shapes only.
+    /// Scene linear transform relative to the rigid rotation, for compound shapes and parented terrain.
     basis: Option<Mat3>,
     mass: Option<f32>,
     friction: f32,
@@ -327,6 +327,9 @@ pub struct RapierBackend {
     joints: BTreeMap<u64, MadeJoint>,
     /// The heights of each terrain at its last build, so a sculpt can lift the bodies the old surface held.
     terrain_heights: BTreeMap<u32, Vec<f32>>,
+    /// Authored object -> internal heightfield body. Queries see/ignore the owner,
+    /// even if that object has a separate ordinary body of its own.
+    terrain_colliders: BTreeMap<ObjectId, ObjectId>,
     /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend::take_error`].
     error: Option<String>,
 }
@@ -371,6 +374,7 @@ impl RapierBackend {
             layers: vec!["default".into()],
             joints: BTreeMap::new(),
             terrain_heights: BTreeMap::new(),
+            terrain_colliders: BTreeMap::new(),
             error: None,
         }
     }
@@ -411,6 +415,9 @@ impl RapierBackend {
         }
         if let Some(e) = opts.ignore.and_then(|id| self.entries.get(&id)) {
             filter = filter.exclude_rigid_body(e.body);
+        }
+        if let Some(e) = opts.ignore.and_then(|id| self.terrain_colliders.get(&id)).and_then(|body| self.entries.get(body)) {
+            filter = filter.exclude_collider(e.collider);
         }
         if !opts.layers.is_empty() {
             let bit = |name: &String| self.layers.iter().position(|l| l == layer_name(name)).map_or(0, |i| 1u32 << i);
@@ -480,6 +487,12 @@ impl RapierBackend {
 
     fn remove(&mut self, id: ObjectId) {
         if let Some(e) = self.entries.remove(&id) {
+            if let Some((terrain, _)) = e.key.terrain {
+                self.terrain_heights.remove(&terrain);
+                if let Some(owner) = self.object_of(e.collider) {
+                    self.terrain_colliders.remove(&owner);
+                }
+            }
             self.world.remove_body(e.body);
         }
     }
@@ -547,6 +560,9 @@ impl RapierBackend {
             && let Some(terrain) = world.terrains.get(tid)
         {
             self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
+            if let Some(owner) = o.parent().filter(|&p| world.terrain_for_object(p) == Some(tid)) {
+                self.terrain_colliders.insert(owner, id);
+            }
         }
     }
 
@@ -565,6 +581,12 @@ impl RapierBackend {
             return;
         }
         let size = terrain.size();
+        let Some(collider) = terrain.collider_object() else { return };
+        let frame = scene.world_matrix(collider);
+        if frame.determinant() == 0.0 {
+            return;
+        }
+        let inverse = frame.inverse();
         // The script may have moved a body or its parent since the last step. Snapshot the scene
         // positions before touching any transform; a dynamic child must not inherit the same lift twice.
         let mut targets = Vec::new();
@@ -575,11 +597,12 @@ impl RapierBackend {
             }
             let mut target = scene.world_position(id);
             let mut lift = false;
-            if target.x.abs() <= size.x * 0.5 && target.z.abs() <= size.y * 0.5 {
-                let before = terrain_height_at(old, size.x, size.y, terrain.resolution(), target.x, target.z);
-                let after = terrain.height(target.x, target.z);
-                if after > before + EPS && target.y >= before - 0.05 && target.y < after {
-                    target.y += after - before;
+            let local = inverse.transform_point3(target);
+            if local.x.abs() <= size.x * 0.5 && local.z.abs() <= size.y * 0.5 {
+                let before = terrain_height_at(old, size.x, size.y, terrain.resolution(), local.x, local.z);
+                let after = terrain.height(local.x, local.z);
+                if after > before + EPS && local.y >= before - 0.05 && local.y < after {
+                    target += frame.transform_vector3(Vec3::Y * (after - before));
                     lift = true;
                     raised = true;
                     lifted.insert(id);
@@ -648,8 +671,14 @@ impl RapierBackend {
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
-            let (scale, rot, pos, basis) = if !body.colliders.is_empty() {
+            let (scale, rot, pos, basis) = if !body.colliders.is_empty() || (o.terrain().is_some() && o.parent().is_some()) {
                 let (rot, pos, basis) = compound_frame(&world.scene, id, local);
+                if o.terrain().is_some() && (!basis.is_finite() || basis.determinant() == 0.0) {
+                    return Err(format!(
+                        "terrain on '{}': heightfield requires finite, non-zero world scale",
+                        world.scene[o.parent().unwrap_or(id)].name
+                    ));
+                }
                 (Vec3::ONE, rot, pos, Some(basis))
             } else {
                 let (scale, rot, pos) = match self.entries.get(&id) {
@@ -859,6 +888,38 @@ impl RapierBackend {
         self.world.colliders.get(collider).map(|c| ObjectId::from_bits(c.user_data as u64))
     }
 
+    /// On a vertical ray Parry tests one heightfield cell. Normalising a world coordinate to
+    /// that cell in f32 can round it *past* the edge and pick the adjacent triangle pair. Keep
+    /// the original ray and the same filtered BVH candidates, including nearer ordinary bodies.
+    fn vertical_hits(&self, ray: Ray, max: f32, opts: &QueryOptions, mut visit: impl FnMut(RayHit)) {
+        if max.is_nan() || max < 0.0 {
+            return;
+        }
+        let mut end = ray.origin;
+        end.y = (ray.origin.y + ray.dir.y * max).clamp(f32::MIN, f32::MAX);
+        let bounds = rapier3d::parry::bounding_volume::Aabb::new(ray.origin.min(end), ray.origin.max(end));
+        let queries = self.world.query_pipeline_with_filter(self.filter(opts));
+        for (_, co) in queries.intersect_aabb_conservative(bounds) {
+            let shape = co.shape();
+            let position = co.position();
+            let (distance, normal) = if let Some(hit) = shape.cast_ray_and_get_normal(position, &ray, max, true) {
+                (hit.time_of_impact, hit.normal)
+            } else if let Some(field) = shape.as_heightfield()
+                && let Some((distance, normal)) = terrain_edge_hit(field, ray.inverse_transform_by(position), max)
+            {
+                (distance, position.rotation * normal)
+            } else {
+                continue;
+            };
+            visit(RayHit {
+                object: ObjectId::from_bits(co.user_data as u64),
+                point: sv(ray.point_at(distance)),
+                normal: sv(normal),
+                distance,
+            });
+        }
+    }
+
     fn speed_between(&self, a: ColliderHandle, b: ColliderHandle) -> f32 {
         let vel = |h: ColliderHandle| {
             self.world
@@ -1040,7 +1101,7 @@ impl PhysicsBackend for RapierBackend {
                 CollisionEvent::Stopped(a, b, _) => (a, b, false),
             };
             let (Some(a), Some(b)) = (self.object_of(h1), self.object_of(h2)) else { continue };
-            if !world.scene.contains(a) || !world.scene.contains(b) {
+            if a == b || !world.scene.contains(a) || !world.scene.contains(b) {
                 continue;
             }
             let speed = match (self.entries.get(&a), self.entries.get(&b)) {
@@ -1071,19 +1132,7 @@ impl PhysicsBackend for RapierBackend {
     }
 
     fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: Option<ObjectId>) -> Option<RayHit> {
-        let dir = dir.normalize_or_zero();
-        if dir == Vec3::ZERO {
-            return None;
-        }
-        let skip = ignore.and_then(|id| self.entries.get(&id)).map(|e| e.body);
-        let mut filter = QueryFilter::default().exclude_sensors();
-        if let Some(b) = skip {
-            filter = filter.exclude_rigid_body(b);
-        }
-        let ray = Ray::new(rv(origin), rv(dir));
-        let (h, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, filter)?;
-        let object = self.object_of(h)?;
-        Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
+        self.raycast_with(origin, dir, max_distance, &QueryOptions { ignore, ..QueryOptions::default() })
     }
 
     fn raycast_with(&self, origin: Vec3, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Option<RayHit> {
@@ -1091,7 +1140,17 @@ impl PhysicsBackend for RapierBackend {
         if dir == Vec3::ZERO {
             return None;
         }
-        let (h, hit) = self.world.cast_ray_and_get_normal(&Ray::new(rv(origin), rv(dir)), max_distance, true, self.filter(opts))?;
+        let ray = Ray::new(rv(origin), rv(dir));
+        if !self.terrain_heights.is_empty() && dir.x == 0.0 && dir.z == 0.0 {
+            let mut first: Option<RayHit> = None;
+            self.vertical_hits(ray, max_distance, opts, |hit| {
+                if first.as_ref().is_none_or(|old| (hit.distance, hit.object) < (old.distance, old.object)) {
+                    first = Some(hit);
+                }
+            });
+            return first;
+        }
+        let (h, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, self.filter(opts))?;
         let object = self.object_of(h)?;
         Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
     }
@@ -1101,14 +1160,20 @@ impl PhysicsBackend for RapierBackend {
         if dir == Vec3::ZERO {
             return Vec::new();
         }
-        let mut hits: Vec<RayHit> = self
-            .world
-            .intersect_ray(Ray::new(rv(origin), rv(dir)), max_distance, true, self.filter(opts))
-            .filter_map(|(h, _, hit)| {
-                let object = self.object_of(h)?;
-                Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
-            })
-            .collect();
+        let ray = Ray::new(rv(origin), rv(dir));
+        let mut hits: Vec<RayHit> = if !self.terrain_heights.is_empty() && dir.x == 0.0 && dir.z == 0.0 {
+            let mut hits = Vec::new();
+            self.vertical_hits(ray, max_distance, opts, |hit| hits.push(hit));
+            hits
+        } else {
+            self.world
+                .intersect_ray(ray, max_distance, true, self.filter(opts))
+                .filter_map(|(h, _, hit)| {
+                    let object = self.object_of(h)?;
+                    Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
+                })
+                .collect()
+        };
         hits.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.object.cmp(&b.object)));
         hits
     }
@@ -1145,6 +1210,7 @@ impl PhysicsBackend for RapierBackend {
         self.error = None;
         self.entries.clear();
         self.terrain_heights.clear();
+        self.terrain_colliders.clear();
     }
 
     fn move_character(&self, id: ObjectId, position: Vec3, rotation: Quat, desired: Vec3, dt: f32) -> Option<CharacterMove> {
@@ -1292,16 +1358,10 @@ fn rapier_joint(j: &Joint) -> GenericJoint {
 fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis: Option<Mat3>) -> ColliderBuilder {
     let s = scale.abs();
     let radial = s.x.max(s.z);
-    if basis.is_none()
+    if body.colliders.is_empty()
         && let Some(terrain) = o.terrain().and_then(|id| world.terrains.get(id))
     {
-        // Parry stores heights as `[row = z][column = x]`; Spark's grid is row-major z then x. The
-        // heightfield is centred on its object and spans the full size; heights are already metres.
-        let resolution = terrain.resolution();
-        let heights =
-            rapier3d::parry::utils::Array2::from_fn(resolution, resolution, |row, column| terrain.heights()[row * resolution + column]);
-        let extent = Vec3::new(terrain.size().x * s.x, s.y, terrain.size().y * s.z);
-        return ColliderBuilder::heightfield(heights, rv(extent));
+        return terrain_geometry(terrain, basis.unwrap_or_else(|| Mat3::from_diagonal(s)));
     }
     if let Some(basis) = basis {
         compound::collider(basis, &body.colliders)
@@ -1319,8 +1379,54 @@ fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis:
     }
 }
 
+/// Rapier's native heightfield has a positive diagonal scale. A rotation under a
+/// non-uniformly scaled parent can shear the grid; a mirror can flip a single axis.
+/// In those cases bake the actual LOD-0 surface into the rigid frame, never the skirts.
+fn terrain_geometry(terrain: &spark_core::Terrain, basis: Mat3) -> ColliderBuilder {
+    let n = terrain.resolution();
+    let size = terrain.size();
+    let scale = Vec3::new(basis.x_axis.x, basis.y_axis.y, basis.z_axis.z);
+    let aligned = (basis - Mat3::from_diagonal(scale)).to_cols_array().into_iter().all(|v| v.abs() < scale.min_element() * 1e-5);
+    if aligned {
+        let heights = rapier3d::parry::utils::Array2::from_fn(n, n, |row, col| terrain.heights()[row * n + col]);
+        let extent = rv(Vec3::new(size.x * scale.x, scale.y, size.y * scale.z));
+        // Script-created terrain has a separate collider and retains its original collision surface.
+        if terrain.object() != terrain.collider_object() {
+            return ColliderBuilder::heightfield(heights, extent);
+        }
+        // LOD 0 and the affine fallback split p00 -> p11. Parry defaults to the other
+        // diagonal, which cuts through the visible surface on a non-planar cell.
+        use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus};
+        let mut field = HeightField::new(heights, extent);
+        field.cells_statuses_mut().data_mut().fill(HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+        return ColliderBuilder::new(SharedShape::new(field));
+    }
+    let step = size / (n - 1) as f32;
+    let mut points = Vec::with_capacity(n * n);
+    let mut triangles = Vec::with_capacity(2 * (n - 1) * (n - 1));
+    let reflected = basis.determinant() < 0.0;
+    for z in 0..n {
+        for x in 0..n {
+            let i = z * n + x;
+            let p = Vec3::new(x as f32 * step.x - size.x * 0.5, terrain.heights()[i], z as f32 * step.y - size.y * 0.5);
+            points.push(rv(basis * p));
+            if x + 1 < n && z + 1 < n {
+                let a = i as u32;
+                let b = a + n as u32;
+                if reflected {
+                    triangles.extend([[a, a + 1, b + 1], [a, b + 1, b]]);
+                } else {
+                    triangles.extend([[a, b + 1, a + 1], [a, b, b + 1]]);
+                }
+            }
+        }
+    }
+    ColliderBuilder::trimesh(points, triangles).expect("a validated terrain has at least one complete cell")
+}
+
 /// Adds contact and material properties to the collider's geometry.
 fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> ColliderBuilder {
+    let reported = o.parent().filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain()).unwrap_or(id);
     let builder = collider_geometry(world, o, body, key.scale, key.basis)
         .friction(body.friction)
         .restitution(body.bounciness)
@@ -1332,7 +1438,7 @@ fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &Col
         ))
         .active_events(ActiveEvents::COLLISION_EVENTS)
         .active_collision_types(ActiveCollisionTypes::all())
-        .user_data(id.to_bits() as u128);
+        .user_data(reported.to_bits() as u128);
     match body.mass {
         Some(m) => builder.mass(m.max(1e-4)),
         None => builder.density(1.0),
@@ -1392,6 +1498,46 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> Coll
     builder.translation(rv(center))
 }
 
+/// Only reached on a *miss* inside a heightfield's broadphase box. Test the cells on
+/// both sides of each possible seam, with the original f32 vertices widened before
+/// subtracting. No origin epsilon, bilinear smoothing or manufactured hits off the edge.
+/// Using the collider's triangles respects the actual split on both .scene and Luau grids.
+fn terrain_edge_hit(field: &rapier3d::parry::shape::HeightField, ray: Ray, max: f32) -> Option<(f32, rp::Vector)> {
+    if ray.dir.x != 0.0 || ray.dir.z != 0.0 || ray.dir.y == 0.0 {
+        return None;
+    }
+    let p = ray.origin;
+    let (row, col) = field.closest_cell_at_point(p);
+    for r in row.saturating_sub(1)..=(row + 1).min(field.nrows() - 1) {
+        for c in col.saturating_sub(1)..=(col + 1).min(field.ncols() - 1) {
+            let (left, right) = field.triangles_at(r, c);
+            for t in [left, right].into_iter().flatten() {
+                let a = sv(t.a).as_dvec3();
+                let b = sv(t.b).as_dvec3();
+                let c = sv(t.c).as_dvec3();
+                let ab = b - a;
+                let ac = c - a;
+                let q = sv(p).as_dvec3() - a;
+                let normal = ab.cross(ac);
+                if normal.y == 0.0 {
+                    continue;
+                }
+                let u = q.cross(ac).y / normal.y;
+                let v = ab.cross(q).y / normal.y;
+                if u < 0.0 || v < 0.0 || u + v > 1.0 {
+                    continue;
+                }
+                let distance = ((ab.y * u + ac.y * v - q.y) / f64::from(ray.dir.y)) as f32;
+                if (0.0..=max).contains(&distance) && distance.is_finite() {
+                    let n = normal.normalize().as_vec3();
+                    return Some((distance, rv(if n.y * ray.dir.y > 0.0 { -n } else { n })));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Bilinear height of a terrain grid (row-major, z then x) at a world XZ point, clamped to the border.
 fn terrain_height_at(heights: &[f32], size_x: f32, size_z: f32, resolution: usize, x: f32, z: f32) -> f32 {
     let last = (resolution - 1) as f32;
@@ -1411,6 +1557,89 @@ fn terrain_height_at(heights: &[f32], size_x: f32, size_z: f32, resolution: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terrain_rays_on_either_side_of_a_cell_seam_hit_once_without_a_position_bias() {
+        let mut world = World::new();
+        let owner = world.spawn_empty();
+        let node = world.node_id(owner).unwrap();
+        world.apply(&spark_core::Command::AddComponent { node, component: "terrain".into(), value: None }).unwrap();
+        let mut physics = RapierBackend::new();
+        physics.sync(&mut world);
+        assert_eq!(physics.take_error(), None);
+        // The movement of a game actor can produce a value one representable float short of a boundary.
+        for x in [(-2.0_f32).next_down(), -2.0, (-2.0_f32).next_up()] {
+            for z in [2.0_f32.next_down(), 2.0, 2.0_f32.next_up()] {
+                let origin = Vec3::new(x, 8.0, z);
+                let hit = physics.raycast(origin, -Vec3::Y, 10.0, None).unwrap();
+                assert_eq!(hit.object, owner);
+                assert_eq!(hit.point, Vec3::new(x, 0.0, z));
+                assert!(hit.normal.y > 0.999);
+                let hits = physics.raycast_all(origin, -Vec3::Y, 10.0, &QueryOptions::default());
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].point, hit.point);
+                assert!(physics.raycast(origin, -Vec3::Y, 7.99, None).is_none());
+                assert!(physics.raycast(origin, -Vec3::Y, 10.0, Some(owner)).is_none());
+                let up = physics.raycast(-origin, Vec3::Y, 10.0, None).unwrap();
+                assert_eq!(up.object, owner);
+                assert!(up.normal.y < -0.999);
+            }
+        }
+        let terrain = world.terrains.get(world.terrain_for_object(owner).unwrap()).unwrap();
+        let edge = terrain.size().x * 0.5;
+        let outside = Vec3::new(edge.next_up(), 4.0, 0.0);
+        assert!(physics.raycast(outside, -Vec3::Y, 8.0, None).is_none());
+    }
+
+    #[test]
+    fn authored_heightfield_tracks_parent_pose_shear_mirror_and_removal() {
+        use spark_core::Command;
+
+        let mut world = World::new();
+        let frame = world.spawn_empty();
+        let owner = world.spawn_empty();
+        world.scene.set_parent(owner, Some(frame)).unwrap();
+        world.scene[owner].transform.position = Vec3::new(3.0, 2.0, 1.0);
+        let node = world.node_id(owner).unwrap();
+        world.apply(&Command::AddComponent { node: node.clone(), component: "terrain".into(), value: None }).unwrap();
+        // Raise just p00 in the 2 m cell at the origin. At x=0.75, z=0.5 the rendered
+        // triangle is 2.5 m high; the opposite diagonal would be 1.5 m high.
+        let id = world.terrain_for_object(owner).unwrap();
+        world.set_terrain_height(id, 0.0, 0.0, 0.5, 4.0).unwrap();
+        let mut backend = RapierBackend::new();
+        for (i, scale) in [Vec3::splat(1.5), Vec3::new(2.0, 0.75, 1.0), Vec3::new(-1.0, 2.0, 3.0)].into_iter().enumerate() {
+            world.scene[frame].transform.position = Vec3::new(i as f32 * 250.0, 5.0, -9.0);
+            world.scene[frame].transform.rotation = Quat::from_rotation_y(0.35);
+            world.scene[frame].transform.scale = scale;
+            world.scene[owner].transform.rotation = Quat::from_rotation_z(0.45);
+            backend.sync(&mut world);
+            assert_eq!(backend.take_error(), None);
+            let matrix = world.scene.world_matrix(owner);
+            let target = matrix.transform_point3(Vec3::new(0.75, 2.5, 0.5));
+            let up = matrix.transform_vector3(Vec3::Y).normalize();
+            let from = target + up * 8.0;
+            let hit = backend.raycast(from, -up, 12.0, None).unwrap();
+            assert_eq!(hit.object, owner);
+            assert!(hit.point.distance(target) < 1e-3, "pose {i}: {:?} vs {target:?}", hit.point);
+            assert!(backend.raycast(from, -up, 12.0, Some(owner)).is_none());
+            assert_eq!(backend.body_count(), 1);
+        }
+        world.scene[frame].transform.scale = Vec3::ZERO;
+        backend.sync(&mut world);
+        assert!(backend.take_error().unwrap().contains("non-zero world scale"));
+        world.scene[frame].transform.scale = Vec3::ONE;
+        let undo = world.apply(&Command::RemoveComponent { node, component: "terrain".into() }).unwrap().inverse;
+        backend.sync(&mut world);
+        assert!(backend.terrain_heights.is_empty() && backend.terrain_colliders.is_empty());
+        assert_eq!(backend.body_count(), 0);
+        world.apply(&undo).unwrap();
+        backend.sync(&mut world);
+        assert_eq!(backend.body_count(), 1);
+        assert!(world.destroy_object(frame));
+        backend.sync(&mut world);
+        assert!(backend.terrain_heights.is_empty() && world.terrains.is_empty());
+        assert_eq!(backend.body_count(), 0);
+    }
 
     #[test]
     fn a_body_lands_on_the_terrain_heightfield() {

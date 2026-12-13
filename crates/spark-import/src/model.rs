@@ -481,14 +481,37 @@ impl ModelData {
                     None => smooth_normals(&positions, &indices),
                 };
                 let tangents: Vec<[f32; 4]> = r.read_tangents().map(|values| values.collect()).unwrap_or_default();
-                let vertices = (0..positions.len())
+                let mut vertices: Vec<Vertex> = (0..positions.len())
                     .map(|i| Vertex {
                         position: positions[i],
                         normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
                         uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
                         tangent: tangents.get(i).copied().unwrap_or_default(),
+                        ..Default::default()
                     })
                     .collect();
+                if let Some(accessor) = p.get(&gltf::Semantic::Colors(0)) {
+                    use gltf::accessor::{DataType, Dimensions};
+                    let valid_type = matches!(
+                        (accessor.data_type(), accessor.normalized()),
+                        (DataType::U8 | DataType::U16, true) | (DataType::F32, false)
+                    );
+                    if !valid_type || !matches!(accessor.dimensions(), Dimensions::Vec3 | Dimensions::Vec4) {
+                        return Err(err("COLOR_0 requires VEC3 or VEC4 with float or normalized unsigned byte/short channels".into()));
+                    }
+                    // The glTF reader normalizes integers and supplies alpha = 1 for RGB. Keep
+                    // these values linear; unlike Material.color, vertices are uploaded directly.
+                    let colors = r.read_colors(0).ok_or_else(|| err("cannot read COLOR_0".into()))?.into_rgba_f32();
+                    if colors.len() != vertices.len() {
+                        return Err(err(format!("COLOR_0 has {} colors for {} vertices", colors.len(), vertices.len())));
+                    }
+                    for (v, color) in vertices.iter_mut().zip(colors) {
+                        if !color.iter().all(|c| (0.0..=1.0).contains(c)) {
+                            return Err(err("COLOR_0 channels must be finite and in 0..1".into()));
+                        }
+                        v.color = color;
+                    }
+                }
                 let skin = match (r.read_joints(0), r.read_weights(0)) {
                     (Some(j), Some(w)) => {
                         let joints: Vec<[u16; 4]> = j.into_u16().collect();
@@ -534,7 +557,6 @@ impl ModelData {
                         log::warn!("{}: {what} is not supported and was ignored", model.name);
                     }
                 };
-                unsupported("COLOR_0 (vertex colors)", r.read_colors(0).is_some());
                 unsupported(
                     "a second UV set (TEXCOORD_1)",
                     [

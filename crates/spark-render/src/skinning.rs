@@ -6,11 +6,12 @@
 //! the whole frame is skinned by one compute pass.
 use crate::renderer::Renderer;
 use crate::resources::Batch3;
-use spark_core::{Mat4, MeshId, ObjectId, World};
+use spark_core::{Mat4, MeshId, ObjectId, Vertex, World};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use wgpu::util::DeviceExt;
 
 const SHADER: &str = r#"
+override vertex_words: u32;
 struct Influence { joints: vec4<u32>, weights: vec4<f32> };
 @group(0) @binding(0) var<storage, read> source: array<f32>;
 @group(0) @binding(1) var<storage, read> influences: array<Influence>;
@@ -25,7 +26,7 @@ fn unit_or(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&influences) { return; }
-    let k = i * 12u;
+    let k = i * vertex_words;
     let inf = influences[i];
     var m = mat4x4<f32>();
     for (var j = 0u; j < 4u; j++) {
@@ -45,6 +46,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     output[k+3u]=n.x; output[k+4u]=n.y; output[k+5u]=n.z;
     output[k+6u]=source[k+6u]; output[k+7u]=source[k+7u];
     output[k+8u]=t.x; output[k+9u]=t.y; output[k+10u]=t.z; output[k+11u]=source[k+11u];
+    // The linear vertex color is not transformed by the joint palette.
+    for (var word = 12u; word < vertex_words; word++) { output[k+word] = source[k+word]; }
 }
 "#;
 
@@ -54,8 +57,10 @@ const JOINT_BYTES: u64 = 64;
 const PALETTE_ALIGN_JOINTS: u32 = 4;
 /// Vertices one workgroup deforms: the shader's `@workgroup_size`.
 const SKIN_WORKGROUP: u32 = 64;
-/// Bytes of one vertex of a deformed copy (position, normal, uv, tangent).
-const VERTEX_BYTES: u64 = 48;
+/// One layout for the rest mesh, the storage buffer and the draw's vertex buffer.
+const VERTEX_BYTES: u64 = size_of::<Vertex>() as u64;
+const VERTEX_WORDS: usize = size_of::<Vertex>() / size_of::<f32>();
+const _: () = assert!(std::mem::offset_of!(Vertex, color) == 12 * size_of::<f32>());
 /// First value of a pose hash (FNV-1a).
 const HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -186,7 +191,10 @@ impl Skinning {
             layout: None,
             module: &module,
             entry_point: Some("main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("vertex_words", VERTEX_WORDS as f64)],
+                ..Default::default()
+            },
             cache: None,
         });
         Self { pipeline, meshes: HashMap::new(), draws: HashMap::new(), palette: None, uploaded: 0, generation: 0 }
@@ -456,6 +464,76 @@ mod tests {
         assert_ne!(first.state(), moved.state(), "a moved bone must upload");
     }
 
+    #[test]
+    fn skinned_gltf_vertex_colors_reach_the_screen_before_mask_and_blend() {
+        use spark_core::{Color, ImageData, animation, material::BlendMode, model_import};
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(64, 64) else { return };
+        if !renderer.supports_gpu_skinning() {
+            crate::test_support::unavailable("the adapter does not support GPU skinning");
+            return;
+        }
+
+        // Re-import a one-bone model with a red and alpha gradient. Its one-unit
+        // width maps to the whole frame; the two sample points lie inside the triangle.
+        let mut world = World::default();
+        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
+        let path = world.assets.resolve("painted-mesh.gltf").unwrap();
+        // Interleaved float3 position, normalised RGBA8, four joint IDs and four weights.
+        let source: &[u8] = br#"{
+            "asset":{"version":"2.0"},
+            "extensionsUsed":["KHR_materials_unlit"],
+            "buffers":[{"byteLength":72,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAID/AAAAAAD/AAAAAACAPwAAAAAAAAAA/4D//wAAAAD/AAAAAAAAPwAAgD8AAAAAgID/gAAAAAD/AAAA"}],
+            "bufferViews":[{"buffer":0,"byteLength":72,"byteStride":24,"target":34962}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0],"byteOffset":0},{"bufferView":0,"componentType":5121,"normalized":true,"count":3,"type":"VEC4","byteOffset":12},{"bufferView":0,"componentType":5121,"count":3,"type":"VEC4","byteOffset":16},{"bufferView":0,"componentType":5121,"normalized":true,"count":3,"type":"VEC4","byteOffset":20}],
+            "materials":[{"extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{"baseColorFactor":[0.5,1,0.25,1]},"alphaMode":"MASK","alphaCutoff":0.5}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1,"JOINTS_0":2,"WEIGHTS_0":3},"material":0}]}],
+            "skins":[{"joints":[1]}],
+            "nodes":[{"name":"Painted","mesh":0,"skin":0},{"name":"Joint"}],
+            "scene":0,
+            "scenes":[{"nodes":[0,1]}]
+        }"#;
+        let cache = model_import::compile(&path, source, None).unwrap();
+        let staged = model_import::decode(&path, spark_core::vfs::modified(&path), source, &cache).unwrap();
+        let model = world.assets.insert_prepared_model("painted-mesh.gltf", staged).unwrap();
+        renderer.configure_skinning(&mut world);
+        animation::spawn_model(&mut world, model, None).unwrap();
+        animation::update(&mut world, 1.0 / 60.0);
+        let id = world.scene.find("Painted").unwrap();
+        assert!(world.animator.gpu_job(id).is_some());
+        let texture = world.assets.add_texture(ImageData::new(1, 1, vec![255, 188, 128, 255]));
+        world.scene[id].material.texture = Some(texture);
+        world.scene.background = Color::BLACK;
+        world.scene.camera.position = Vec3::new(0.5, 0.5, 2.0);
+        world.scene.camera.look_at(Vec3::new(0.5, 0.5, 0.0));
+        world.scene.camera.ortho = Some(1.0);
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+
+        // Right: linear (0.696, 0.502, 1) * (0.5, 1, 0.25) * sRGB(255, 188, 128).
+        // Left: interpolated alpha < 0.5, so MASK must leave the background visible.
+        let masked = renderer.screenshot(&world).unwrap();
+        let right = masked.pixel(44, 32);
+        assert!(right[0].abs_diff(159) <= 3 && right[1].abs_diff(138) <= 3 && right[2].abs_diff(66) <= 3, "{right:?}");
+        assert_eq!(&masked.pixel(20, 32)[..3], &[0, 0, 0]);
+        animation::configure_gpu_skinning(&mut world, false, 0, 0);
+        assert!(world.animator.gpu_job(id).is_none());
+        let cpu = renderer.screenshot(&world).unwrap();
+        for x in [20, 44] {
+            assert_eq!(cpu.pixel(x, 32), masked.pixel(x, 32), "CPU and GPU poses disagree");
+        }
+
+        world.scene[id].material.alpha_cutoff = 0.0;
+        let opaque = renderer.screenshot(&world).unwrap();
+        assert!(opaque.pixel(20, 32)[1].abs_diff(138) <= 3);
+        world.scene[id].material.blend = BlendMode::Alpha;
+        let blended = renderer.screenshot(&world).unwrap();
+        let (left, right) = (blended.pixel(20, 32)[1], blended.pixel(44, 32)[1]);
+        assert!(left.abs_diff(80) <= 3 && right.abs_diff(116) <= 3, "green: {left} / {right}");
+    }
+
     /// The shader deforms a vertex through a slice of the palette buffer.
     #[test]
     fn compute_moves_a_skinned_vertex() {
@@ -471,16 +549,25 @@ mod tests {
         let skin = Skinning::new(device);
         let create =
             |data: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage });
-        let vertex = [0.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let first = Vertex { tangent: [1.0, 0.0, 0.0, 1.0], color: [0.1, 0.5, 0.9, 0.4], ..Vertex::new(Vec3::ZERO, Vec3::Y, [0.0; 2]) };
+        let second = Vertex::new(Vec3::X, Vec3::Y, [0.25, 0.5]);
+        let vertices = [first, second];
+        let bytes = std::mem::size_of_val(&vertices) as u64;
         let influence = [0u32, 0, 0, 0, 1.0f32.to_bits(), 0, 0, 0];
         let bone = spark_core::Mat4::from_translation(spark_core::Vec3::new(2.0, 3.0, 4.0));
-        let source = create(bytemuck::cast_slice(&vertex), wgpu::BufferUsages::STORAGE);
-        let weights = create(bytemuck::cast_slice(&influence), wgpu::BufferUsages::STORAGE);
+        let source = create(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::STORAGE);
+        let weights = create(bytemuck::cast_slice(&[influence; 2]), wgpu::BufferUsages::STORAGE);
         let bones = create(bytemuck::bytes_of(&bone), wgpu::BufferUsages::STORAGE);
-        let out = create(bytemuck::cast_slice(&vertex), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        // Do not seed the output with its input: an omitted copy must fail.
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 48,
+            size: bytes,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -501,13 +588,14 @@ mod tests {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, 48);
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
         renderer.queue.submit([encoder.finish()]);
         let slice = read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let data = slice.get_mapped_range().unwrap();
-        let values: &[f32] = bytemuck::cast_slice(&data);
-        assert_eq!(&values[0..3], &[2.0, 3.0, 4.0]);
+        let values: &[Vertex] = bytemuck::cast_slice(&data);
+        assert_eq!(values[0], Vertex { position: [2.0, 3.0, 4.0], ..first });
+        assert_eq!(values[1], Vertex { position: [3.0, 3.0, 4.0], ..second });
     }
 }

@@ -143,7 +143,10 @@ pub const PAGES: &[Page] = &[
         id: "decals",
         title: "Decals",
         summary: "Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.",
-        sections: &[section("Decals", "`decals.add` presses an image onto the opaque surfaces inside a box.")],
+        sections: &[section(
+            "Decals",
+            "`decals.add` presses an image onto the opaque surfaces inside a box. Move a live projection with `mark.position = hit.point` instead of allocating a new decal every frame.",
+        )],
         items: &["table:decals", "class:Decal", "type:DecalSpec"],
     },
     Page {
@@ -355,11 +358,8 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "terrain",
         title: "Terrain",
-        summary: "`terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.",
-        sections: &[section(
-            "Terrain",
-            "`terrain.create` builds a height grid with chunked LOD, layered materials and a heightfield collider.",
-        )],
+        summary: "Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.",
+        sections: &[section("Terrain", "Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, layered ground.")],
         items: &["table:terrain", "class:Terrain", "type:TerrainSpec", "type:TerrainLayer", "type:TerrainHeight"],
     },
     Page {
@@ -426,9 +426,12 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "drawing",
         title: "2D drawing and pictures",
-        summary: "2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.",
+        summary: "2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.",
         sections: &[
-            section("2D drawing (draw, screen, Font)", "Immediate-mode pixels: sprites, shapes, text, tiles and the virtual screen."),
+            section(
+                "2D drawing (draw, screen, Font)",
+                "Sprites, text, tiles and the virtual screen. Find Tiled markers with `map:objects` and `map:object`.",
+            ),
             section("Pictures and inspection", "`spark screenshot` and `spark inspect`: render a frame and read the game state."),
         ],
         items: &[
@@ -438,6 +441,8 @@ pub const PAGES: &[Page] = &[
             "table:particles2d",
             "table:Skeleton2d",
             "class:Tilemap",
+            "type:TileObject",
+            "type:TileObjectOptions",
             "class:Emitter2d",
             "class:Skeleton2d",
             "type:TextOptions",

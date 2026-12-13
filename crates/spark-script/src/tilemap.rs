@@ -1,5 +1,7 @@
 //! `Tilemap`: 2D levels of tiles, drawn with `draw.tilemap` or baked to a static XY body.
 
+mod objects;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
@@ -7,6 +9,7 @@ use serde_json::Value as Json;
 use spark_core::canvas::CanvasTexture;
 use spark_core::{Body2d, BodyKind, ColliderPart2d, Color, Shape2d, TextureId, Vec2, vfs};
 
+use self::objects::ObjectLayer;
 use crate::convert::*;
 
 /// Most tiles of a map.
@@ -31,6 +34,7 @@ struct Tiles {
     /// Tiles per row of the texture (0 = as many as fit).
     set_columns: usize,
     layers: Vec<(String, Vec<u32>)>,
+    object_layers: Vec<ObjectLayer>,
     solid: HashSet<u32>,
     sets: Vec<TileSet>,
     layer_meta: Vec<LayerMeta>,
@@ -117,7 +121,7 @@ fn tiled_layers<'a>(
             return Err(format!("layer '{name}': group offset or parallax is too large"));
         }
         match layer.get("type").and_then(Json::as_str) {
-            Some("tilelayer") => out.push((layer, name, meta)),
+            Some("tilelayer" | "objectgroup") => out.push((layer, name, meta)),
             Some("group") => {
                 let children = layer.get("layers").and_then(Json::as_array).ok_or_else(|| format!("group '{name}' has no layers"))?;
                 tiled_layers(children, meta, &name, tile, depth + 1, out)?;
@@ -416,8 +420,15 @@ impl Tiles {
             return Err("the size of the map is not usable".into());
         }
         // What is not supported is refused with what to do, never drawn wrong.
-        let sources = json.get("tilesets").and_then(Json::as_array).filter(|s| !s.is_empty()).ok_or("the map has no tile set")?;
-        let first = u32::try_from(num(&sources[0], "firstgid")?).map_err(|_| "firstgid is too large")?;
+        // An object-only level needs no placeholder image. Check below that
+        // there are no actual tile IDs when no tileset is present.
+        let sources = match json.get("tilesets") {
+            Some(Json::Array(sources)) => sources.as_slice(),
+            None => &[],
+            Some(_) => return Err("expected a Tiled tilesets array".into()),
+        };
+        let first = sources.first().map(|set| num(set, "firstgid")).transpose()?.unwrap_or(1);
+        let first = u32::try_from(first).map_err(|_| "firstgid is too large")?;
         if first == 0 || first > TILE_ID_MASK {
             return Err("firstgid must be a positive Tiled tile id".into());
         }
@@ -472,6 +483,7 @@ impl Tiles {
             });
         }
         let mut layers = Vec::new();
+        let mut object_layers = Vec::new();
         let mut layer_meta = Vec::new();
         let mut sparse = Vec::new();
         let mut bounds: Option<(i64, i64, i64, i64)> = None;
@@ -486,6 +498,22 @@ impl Tiles {
             &mut flattened,
         )?;
         for (l, name, meta) in flattened {
+            if l.get("type").and_then(Json::as_str) == Some("objectgroup") {
+                object_layers.push(ObjectLayer::read(l, name, meta));
+                continue;
+            }
+            if sources.is_empty() {
+                // A new Tiled map may retain an all-zero starter grid next to
+                // its object layers. Never expose a mutable grid with no texture.
+                if !infinite
+                    && l.get("data")
+                        .and_then(Json::as_array)
+                        .is_some_and(|cells| cells.len() == columns * rows && cells.iter().all(|gid| gid.as_u64() == Some(0)))
+                {
+                    continue;
+                }
+                return Err(format!("layer '{name}': the map has no tile set"));
+            }
             let convert = |v: &Json| -> Result<u32, String> {
                 let raw = u32::try_from(v.as_u64().ok_or_else(|| format!("layer '{name}': tile id must be an unsigned integer"))?)
                     .map_err(|_| format!("layer '{name}': tile id is too large"))?;
@@ -546,11 +574,30 @@ impl Tiles {
             layer_meta.push(meta);
             sparse.push(None);
         }
+        if sources.is_empty() && object_layers.is_empty() {
+            return Err("the map has no tile set".into());
+        }
         if let Some((x, y, end_x, end_y)) = bounds {
             columns = usize::try_from(end_x.saturating_sub(x)).map_err(|_| "map width too large")?;
             rows = usize::try_from(end_y.saturating_sub(y)).map_err(|_| "map height too large")?;
         }
-        Ok((Self { columns, rows, tile, set_columns: 0, layers, solid, sets, layer_meta, sparse, render_order, parallax_origin }, images))
+        Ok((
+            Self {
+                columns,
+                rows,
+                tile,
+                set_columns: 0,
+                layers,
+                object_layers,
+                solid,
+                sets,
+                layer_meta,
+                sparse,
+                render_order,
+                parallax_origin,
+            },
+            images,
+        ))
     }
 }
 
@@ -584,9 +631,16 @@ impl UserData for LuaTilemap {
         f.add_field_method_get("width", |_, t| Ok(t.tiles.columns as f32 * t.tiles.tile.x));
         f.add_field_method_get("height", |_, t| Ok(t.tiles.rows as f32 * t.tiles.tile.y));
         f.add_field_method_get("layers", |_, t| Ok(t.tiles.layers.iter().map(|l| l.0.clone()).collect::<Vec<_>>()));
+        f.add_field_method_get("object_layers", |_, t| Ok(t.tiles.object_layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("objects", |lua, t, (layer, opts): (Value, Option<Table>)| {
+            ObjectLayer::resolve(&t.tiles, &layer, "tilemap:objects")?.list(lua, opts)
+        });
+        m.add_method("object", |lua, t, (layer, key, opts): (Value, Value, Option<Table>)| {
+            ObjectLayer::resolve(&t.tiles, &layer, "tilemap:object")?.find(lua, &key, opts)
+        });
         m.add_method("get", |_, t, (c, r, layer): (i64, i64, Option<String>)| {
             let l = layer_index(&t.tiles, layer, "tilemap:get")?;
             Ok(match (c.checked_sub(1), r.checked_sub(1)) {
@@ -1178,5 +1232,147 @@ mod tests {
         assert_eq!(map.get(0, -2, -1), 1);
         assert_eq!(map.layer_meta[0].offset.x, 3.0);
         assert_eq!(map.layer_meta[0].opacity, 0.5);
+    }
+
+    #[test]
+    fn named_tiled_objects_drive_a_runner_from_spawn_to_finish() {
+        use spark_core::{Game, ImageData, World, run_frame};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!(
+            "spark-tiled-route-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        ImageData::new(16, 16, vec![255; 16 * 16 * 4]).save_png(&dir.join("tiles.png")).unwrap();
+        let level = r#"{
+            "orientation": "orthogonal", "width": 8, "height": 4, "tilewidth": 16, "tileheight": 16,
+            "tilesets": [{"firstgid": 1, "columns": 1, "tilecount": 1, "image": "tiles.png"}],
+            "layers": [
+                {"type": "group", "name": "Port", "x": 1, "offsetx": -6, "offsety": 3, "layers": [
+                    {"type": "objectgroup", "name": "Route", "y": 1, "offsetx": 2, "offsety": -5, "objects": [
+                        {"id": 7, "name": "Start", "type": "Spawn", "x": 4.5, "y": 20, "point": true, "properties": [
+                            {"name": "goal", "type": "object", "value": 8},
+                            {"name": "label", "type": "file", "value": "missing.txt"},
+                            {"name": "tuning", "type": "class", "propertytype": "Runner", "value": {"speed": 90, "trail": false}},
+                            {"name": "custom", "type": "class", "value": {"$vec": [1, 2, 3]}}
+                        ]},
+                        {"id": 8, "name": "Finish", "type": "Legacy", "class": "Dock", "x": 46, "y": 14, "width": 16, "height": 12},
+                        {"id": 9, "name": "Turned", "x": 46, "y": 14, "width": 16, "height": 12, "rotation": 45},
+                        {"id": 10, "x": 1, "y": 3, "width": 5, "height": 4, "ellipse": true},
+                        {"id": 11, "x": 1, "y": 3, "width": 5, "height": 4, "gid": 1},
+                        {"id": 12, "x": 1, "y": 3, "width": 5, "height": 4, "polygon": []},
+                        {"id": 13, "x": 1, "y": 3, "width": 5, "height": 4, "template": "missing.tx"},
+                        {"id": 14, "x": 1, "y": 3, "width": 5, "height": 4, "text": {"text": "Hi"}},
+                        {"id": 15, "point": true, "x": "bad", "y": 0}
+                    ]},
+                    {"type": "tilelayer", "name": "Route", "width": 8, "height": 4, "data": [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},
+                    {"type": "group", "name": "Archive", "visible": false, "layers": [
+                        {"type": "objectgroup", "name": "Old", "objects": [{"name": "Hidden", "point": true, "x": -15, "y": -9}]}
+                    ]},
+                    {"type": "objectgroup", "name": "Coins", "objects": [
+                        {"id": 17, "name": "Coin", "point": true, "x": 2, "y": 1},
+                        {"id": 18, "name": "Coin", "point": true, "x": 3, "y": 1, "visible": false}
+                    ]}
+                ]},
+                {"type": "objectgroup", "name": "Deep", "objects": [
+                    {"point": true, "x": 2, "y": 3, "properties": [{"name": "deep", "value": [[[[[[[[[[[[[[[[[42]]]]]]]]]]]]]]]]]}]}
+                ]},
+                {"type": "objectgroup", "name": "Same", "objects": []},
+                {"type": "objectgroup", "name": "Same", "objects": []}
+            ]
+        }"#;
+        fs::write(dir.join("port.tmj"), level).unwrap();
+        let mut blank = serde_json::json!({
+            "width": 2, "height": 1, "tilewidth": 16, "tileheight": 16, "tilesets": [],
+            "layers": [{"type": "tilelayer", "data": [0, 0]},
+                       {"type": "objectgroup", "name": "Pins", "objects": [{"id": 3, "point": true, "x": 4, "y": 5}]}]
+        });
+        fs::write(dir.join("blank.tmj"), blank.to_string()).unwrap();
+        blank["layers"][0]["data"][0] = Json::from(1);
+        assert!(Tiles::from_tiled(&blank).is_err(), "occupied terrain still needs a tileset");
+        let entry = dir.join("main.luau");
+        fs::write(
+            &entry,
+            r#"
+local map, player, finish, speed
+local function rejects(part, call)
+    local ok, err = pcall(call)
+    assert(not ok and string.find(tostring(err), part, 1, true), part .. ": " .. tostring(err))
+end
+function start()
+    local empty = Tilemap.load("blank.tmj")
+    assert(#empty.layers == 0 and empty:object("Pins", 3).x == 4)
+    rejects("no tile layers", function() empty:set(1, 1, 1) end)
+    map = Tilemap.load("port.tmj")
+    local path = "Port/Route"
+    assert(#map.layers == 1 and map.layers[1] == path and map:get(1, 1) == 1)
+    assert(#map.object_layers == 6 and map.object_layers[1] == path and map.object_layers[2] == "Port/Archive/Old")
+    local entries = map:objects(path)
+    assert(#entries == 2 and entries[1].id == 7 and entries[2].id == 8)
+    assert(entries[1].name == "Start" and entries[1].type == "Spawn" and entries[1].shape == "point")
+    assert(entries[1].visible and entries[1].layer == path and entries[1].x == 16.5 and entries[1].y == 34)
+    assert(entries[1].width == 0 and entries[1].height == 0 and entries[1].properties.goal == 8)
+    assert(entries[1].properties.label == "missing.txt" and entries[1].properties.custom["$vec"][3] == 3)
+    assert(entries[1].properties.tuning.trail == false)
+    entries[1].x = -1
+    entries[1].properties.tuning.speed = 0
+    local hidden = map:object("Port/Archive/Old", "Hidden")
+    assert(hidden.id == nil and not hidden.visible and hidden.x == -5 and hidden.y == -6)
+    assert(not map:object("Port/Coins", 18).visible)
+    assert(map:object(path, "Turned") == nil and map:object(path, "Missing") == nil)
+    rejects("ambiguous object", function() map:object("Port/Coins", "Coin") end)
+    rejects("ambiguous object layer", function() map:objects("Same") end)
+    rejects("map.object_layers", function() map:object("Route", "Finish") end)
+    rejects("positive integer", function() map:object(path, 7.5) end)
+    rejects("property nesting", function() map:objects("Deep") end)
+    rejects("unknown key", function() map:objects(path, {scle = 2}) end)
+    rejects("origin", function() map:objects(path, {origin = {x = 1}}) end)
+    rejects("scale", function() map:object(path, 7, {scale = 0}) end)
+    rejects("finite", function() map:object(path, 7, {scale = 0/0}) end)
+    rejects("origin and scale", function() map:object(path, 8, {scale = 3e38}) end)
+
+    -- Both group and layer offsets are applied in map pixels before scaling.
+    local placement = {origin = {-7.25, 9.5}, scale = 2.5}
+    local startPoint = map:object(path, "Start", placement)
+    finish = map:object(path, startPoint.properties.goal, placement)
+    assert(finish.type == "Dock" and finish.shape == "rectangle")
+    assert(finish.x == 137.75 and finish.y == 79.5 and finish.width == 40 and finish.height == 30)
+    assert(map:objects(path, {origin = vec3(-7.25, 9.5), scale = 2.5})[2].x == finish.x)
+    assert(map:object(path, 7, {origin = {x = -7.25, y = 9.5}, scale = 2.5}).x == 34)
+    assert(startPoint.x == 34 and startPoint.y == 94.5 and startPoint.properties.tuning.speed == 90)
+    speed = startPoint.properties.tuning.speed
+    player = group({name = "Runner", position = vec3(startPoint.x, startPoint.y, 0)})
+end
+function update(dt)
+    player.x += speed * dt
+    if player.x >= finish.x and player.x < finish.x + finish.width and player.y >= finish.y and player.y < finish.y + finish.height then
+        quit()
+    end
+end
+function render()
+    draw.tilemap(map, -7.25, 9.5, {scale = 2.5})
+    draw.rect(finish.x, finish.y, finish.width, finish.height, "green")
+    draw.circle(player.x, player.y, 3, "white")
+end
+"#,
+        )
+        .unwrap();
+        let mut game = crate::ScriptGame::new(entry).hot_reload(false);
+        let mut world = World::new();
+        game.start(&mut world);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        assert_eq!(world.scene.objects().count(), 1, "object layers do not auto-spawn");
+        for _ in 0..90 {
+            run_frame(&mut game, &mut world, 1.0 / 60.0);
+            if world.quit_requested() || game.error().is_some() {
+                break;
+            }
+        }
+        assert!(game.error().is_none(), "{:?}", game.error());
+        assert!(world.quit_requested(), "the runner did not reach the scaled Finish rectangle");
+        drop(game);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

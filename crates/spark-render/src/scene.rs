@@ -513,7 +513,13 @@ impl Renderer {
             let skin = (world.animator.gpu_job(id).is_some_and(|job| job.mesh.0 as usize == mesh)
                 && self.skinning.as_ref().is_some_and(|skinning| skinning.draw(id).is_some()))
             .then_some(id);
+            let texture = m.texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+            let masked_shadow = (caster != 0 || light_caster)
+                && terrain.is_none()
+                && cutoff > 0.0
+                && (gpu_mesh.has_alpha || m.color.a < cutoff || texture.is_some_and(|t| self.textures[t].has_alpha));
             cands.push(Candidate {
+                masked_shadow,
                 id,
                 batch: 0,
                 uniform: ObjectUniform {
@@ -543,7 +549,7 @@ impl Renderer {
                 variant,
                 mesh,
                 skin,
-                texture: m.texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len()),
+                texture,
                 normal_map,
                 orm_map,
                 emissive_map,
@@ -610,7 +616,7 @@ impl Renderer {
         for i in 0..cascades.len() {
             let start = order.len();
             order.extend((0..cands.len() as u32).filter(|&c| cands[c as usize].caster & (1 << i) != 0));
-            order[start..].sort_by_key(|&c| cands[c as usize].mesh);
+            order[start..].sort_by_key(|&c| cands[c as usize].shadow_order());
             cascade_ends.push(order.len());
         }
         let sun_end = order.len();
@@ -624,7 +630,7 @@ impl Renderer {
                 let c = &cands[i as usize];
                 c.light_caster && Some(c.id) != owner && c.center.distance_squared(p) < (r + c.radius) * (r + c.radius)
             }));
-            order[start..].sort_by_key(|&i| cands[i as usize].mesh);
+            order[start..].sort_by_key(|&i| cands[i as usize].shadow_order());
             light_ends.push(order.len());
         }
 
@@ -685,11 +691,11 @@ impl Renderer {
             } else {
                 &mut batches
             };
-            // The first caster of a cascade or of a light starts a batch of its own; the depth pass needs no material.
+            // The first caster of a cascade or of a light starts a batch of its own; only cutouts need a base map.
             let break_run = slot == color_count
                 || (sun_part && cascade_batches[sun_owner].1 == 0)
                 || (light_part && light_owner.last() != Some(&owner));
-            let key = if shadow_part { BatchKey::shadow(c.mesh, c.skin) } else { c.key() };
+            let key = if shadow_part { c.shadow_key() } else { c.key() };
             let faces = if light_part { cube_face_mask(c.center - light_render[owner].1, c.radius) } else { 0 };
             if push_instance(list, key, slot as u32, capacity, break_run) {
                 if light_part {
@@ -802,7 +808,8 @@ impl Renderer {
 
         // The frame's material bind groups and its probe captures are part of preparing the frame, not of drawing it:
         // both read the batches above, and the capture passes need the same bind groups the color pass will bind.
-        self.ensure_batch_materials(world, rs.filter == TextureFilter::Nearest);
+        let nearest = rs.filter == TextureFilter::Nearest;
+        self.ensure_batch_materials(world, nearest);
         self.capture_due_probes(world, &frame, due_probes, wait_for_probes);
         stats.probe_refresh = self.probes.refresh();
         self.batches.truncate(color_batches);
@@ -840,10 +847,15 @@ impl Renderer {
         for (index, name, kind) in self.graph.scene_passes() {
             self.graph_pass_begin(encoder, index);
             match kind {
-                ScenePassKind::SunShadow => self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches),
-                ScenePassKind::LightShadow => {
-                    self.draw_light_shadows(encoder, &light_render, &self.light_batches, &self.light_batch_owner, &self.light_batch_faces)
-                }
+                ScenePassKind::SunShadow => self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches, nearest),
+                ScenePassKind::LightShadow => self.draw_light_shadows(
+                    encoder,
+                    &light_render,
+                    &self.light_batches,
+                    &self.light_batch_owner,
+                    &self.light_batch_faces,
+                    nearest,
+                ),
                 ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, transmission_on),
                 ScenePassKind::Transmission => self.encode_transmission(encoder),
                 ScenePassKind::SceneTransparent => self.encode_scene_color(encoder, world, ScenePhase::Transparent, true),

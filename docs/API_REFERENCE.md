@@ -239,7 +239,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## Terrain
 
-[Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+[Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 
 - `terrain` (table) - CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.
 - `Terrain` (class) - A terrain returned by `terrain.create`. Positions are world XZ metres.
@@ -299,7 +299,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## 2D drawing and pictures
 
-[2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
+[2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 
 - `draw` (table)
 - `Tilemap` (table)
@@ -307,6 +307,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `particles2d` (table) - A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
 - `Skeleton2d` (table) - A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations
 - `Tilemap` (class)
+- `TileObject` (type) - A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
+- `TileObjectOptions` (type)
 - `Emitter2d` (class) - A running 2D emitter.
 - `Skeleton2d` (class)
 - `TextOptions` (type)

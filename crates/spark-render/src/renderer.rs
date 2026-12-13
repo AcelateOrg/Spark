@@ -86,6 +86,7 @@ pub struct Renderer {
     pub(crate) light_shadow_stride: u64,
     pub(crate) light_shadow_bind_group: wgpu::BindGroup,
     pub(crate) light_shadow_pipeline: wgpu::RenderPipeline,
+    pub(crate) masked_shadow_pipeline: wgpu::RenderPipeline,
     pub(crate) light_batches: Vec<Batch3>,
     /// Which rendered light (index into this frame's render list) each of `light_batches` belongs to.
     pub(crate) light_batch_owner: Vec<usize>,

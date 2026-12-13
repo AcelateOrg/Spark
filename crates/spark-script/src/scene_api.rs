@@ -226,6 +226,174 @@ mod tests {
     use spark_core::{Game, World};
 
     #[test]
+    fn scene_terrain_restores_once_and_does_not_own_a_luau_terrain() {
+        let dir = std::env::temp_dir().join(format!("spark-script-scene-terrain-{}", std::process::id()));
+        // A heightmap is byte data. The named RED swatch is 0.9 red, not sample 255.
+        spark_core::ImageData::new(1, 1, vec![255, 0, 0, 255]).save_png(&dir.join("hill.png")).unwrap();
+        std::fs::write(dir.join("hill.scene"), "[scene]\nformat_version=2\n[[node]]\nid='hill'\n[node.terrain]\nheightmap='hill.png'\n")
+            .unwrap();
+        std::fs::write(
+            dir.join("main.luau"),
+            r#"
+            function start()
+                local owner = scene.load("hill.scene")[1]
+                assert(#owner:children() == 0)
+                local text = scene.snapshot()
+                hill = scene.restore(text)[1]
+                assert(not owner:exists() and #hill:children() == 0 and scene.snapshot() == text)
+            end
+        "#,
+        )
+        .unwrap();
+        let mut game = crate::ScriptGame::new(dir.join("main.luau"));
+        let mut world = World::new();
+        game.start(&mut world);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        assert_eq!(world.terrains.len(), 1);
+        assert_eq!(world.terrains.iter().next().unwrap().1.height(0.0, 0.0), 16.0);
+        game.run(&mut world, |lua| {
+            lua.load(
+                r#"
+            local other = terrain.create({
+                height = "hill.png", resolution = 2, max_height = 8,
+                layers = {{texture = Texture.solid("green")}}
+            })
+            assert(hill:destroy())
+            assert(other:height(0, 0) == 8)
+        "#,
+            )
+            .exec()
+        });
+        assert!(game.error().is_none(), "{:?}", game.error());
+        assert_eq!(world.terrains.len(), 1);
+        assert_eq!(world.terrains.iter().next().unwrap().1.max_height(), 8.0);
+        for file in ["main.luau", "hill.scene", "hill.png"] {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn simulation_checkpoint_restores_scene_terrain_before_the_first_luau_raycast() {
+        use spark_core::{ImageData, NodeId, Snapshot, SnapshotRing, Vec3};
+
+        let dir = std::env::temp_dir().join(format!("spark-script-checkpoint-terrain-{}", std::process::id()));
+        let path = dir.join("ridge.spk");
+        let map = dir.join("ridge.png");
+        ImageData::new(33, 2, [5, 0, 0, 255].repeat(66)).save_png(&map).unwrap();
+        std::fs::write(
+            dir.join("ridge.scene"),
+            r#"[scene]
+format_version = 2
+[[node]]
+id = "frame"
+[node.transform]
+position = [100, 4, -2]
+[[node]]
+id = "ridge"
+parent = "frame"
+[node.terrain]
+width = 32
+depth = 32
+height_scale = 255
+chunk_size = 16
+heightmap = "ridge.png"
+[[node]]
+id = "tree"
+parent = "ridge"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.luau"),
+            r#"
+            function start()
+                local frame = scene.load("ridge.scene")[1]
+                ridge = frame:children()[1]
+                tree = ridge:children()[1]
+                runtime = terrain.create({
+                    resolution = 3, size = vec3(4, 0, 4), max_height = 8,
+                    layers = {{texture = Texture.solid("green")}}
+                })
+            end
+            function verify()
+                -- This must be the first physics query, with no intervening frame or step.
+                local from, down = vec3(100.25, 30, -1.875), vec3(0, -1, 0)
+                local hit = assert(raycast(from, down, 40))
+                assert(hit.object == ridge and math.abs(hit.point.y - 12) < 0.001)
+                assert(not raycast(from, down, 40, {ignore = ridge}))
+                local visible = assert(pick(from, down, 40))
+                assert(visible.object == ridge and math.abs(visible.point.y - 12) < 0.001)
+                assert(#ridge:children() == 1 and ridge:children()[1] == tree)
+                -- The live script terrain was edited AFTER capture: it must neither rewind
+                -- nor keep a handle with missing helpers.
+                assert(runtime:height(0, 0) == 3)
+                local other = assert(raycast(vec3(0, 10, 0), down, 20))
+                assert(math.abs(other.point.y - 3) < 0.001)
+            end
+            "#,
+        )
+        .unwrap();
+        let mut world = World::new();
+        spark_physics::install(&mut world);
+        let mut game = crate::ScriptGame::new(dir.join("main.luau"));
+        game.start(&mut world);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        let node = NodeId::new("ridge").unwrap();
+        let owner = world.find_node(&node).unwrap();
+        let id = world.terrain_for_object(owner).unwrap();
+        // One raised vertex: the rendered diagonal gives 3 m at the ray, plus 5 m from
+        // the non-square source and 4 m inherited from the authored parent.
+        world.set_terrain_height(id, 0.0, 0.0, 0.5, 4.0).unwrap();
+        let mut ring = SnapshotRing::new(1);
+        let bytes = ring.capture(&world);
+        assert!(bytes > 0);
+        assert_eq!(ring.latest().unwrap().save(&path).unwrap(), bytes);
+        let slots = (world.assets.mesh_count(), world.assets.texture_count());
+        let before = world.terrains.get(id).unwrap().collider_object().unwrap();
+        game.run(&mut world, |lua| lua.load("runtime:set_height(0, 0, 0.5, 3)").exec());
+        assert!(game.error().is_none(), "{:?}", game.error());
+        world.set_terrain_height(id, 0.0, 0.0, 0.5, -4.0).unwrap();
+        spark_core::physics::sync(&mut world).unwrap();
+        ImageData::new(1, 1, vec![255; 4]).save_png(&map).unwrap();
+        let checkpoint = Snapshot::load(&path).unwrap();
+        assert_eq!(&checkpoint, ring.latest().unwrap());
+        world.restore(&checkpoint).unwrap();
+        assert!(!world.scene.contains(before));
+        game.run(&mut world, |lua| lua.load("verify()").exec());
+        assert!(game.error().is_none(), "{:?}", game.error());
+
+        std::fs::remove_file(&map).unwrap();
+        for _ in 0..2 {
+            assert!(world.destroy_object(owner));
+            let future = world.spawn_empty();
+            ring.restore(&mut world, 0).unwrap();
+            assert!(!world.scene.contains(future));
+            assert_eq!(world.find_node(&node), Some(owner));
+            assert_eq!(world.scene[owner].terrain_spec.as_ref().unwrap().heightmap, "ridge.png");
+            assert_eq!(world.terrains.len(), 2);
+            assert_eq!(world.terrains.get(world.terrain_for_object(owner).unwrap()).unwrap().chunk_objects().count(), 4);
+            assert_eq!((world.assets.mesh_count(), world.assets.texture_count()), slots);
+            game.run(&mut world, |lua| lua.load("verify()").exec());
+            assert!(game.error().is_none(), "{:?}", game.error());
+        }
+
+        // A fresh receiver needs neither the image nor the original World or Luau state.
+        let mut fresh = World::new();
+        spark_physics::install(&mut fresh);
+        fresh.restore(&checkpoint).unwrap();
+        assert_eq!(fresh.terrains.len(), 1);
+        spark_core::physics::sync(&mut fresh).unwrap();
+        let hit = fresh.physics().raycast(Vec3::new(100.25, 30.0, -1.875), -Vec3::Y, 40.0, None).unwrap();
+        assert_eq!(hit.object, owner);
+        assert!((hit.point.y - 12.0).abs() < 1e-3);
+        for file in ["main.luau", "ridge.scene", "ridge.spk"] {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
     fn rejected_nested_prefab_versions_do_not_leak_into_scene_calls() {
         struct Folder(PathBuf);
         impl Drop for Folder {

@@ -1046,7 +1046,7 @@ fn gpu_skin_eligible(world: &World, primitive: &Primitive, mesh: &MeshData, join
     let valid_weights = skin.weights.iter().all(|weights| {
         weights.iter().all(|weight| weight.is_finite() && *weight >= 0.0) && (weights.iter().sum::<f32>() - 1.0).abs() < 1e-4
     });
-    let within_limits = (mesh.vertices.len() as u64) * 48 <= world.gpu_skinning_max_bytes
+    let within_limits = (mesh.vertices.len() as u64) * size_of::<Vertex>() as u64 <= world.gpu_skinning_max_bytes
         && (joints.len() as u64) * 64 <= world.gpu_skinning_max_bytes
         && (mesh.vertices.len() as u64).div_ceil(64) <= u64::from(world.gpu_skinning_max_workgroups);
     valid_weights && within_limits

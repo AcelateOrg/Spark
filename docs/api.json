@@ -1367,6 +1367,85 @@
       ]
     },
     {
+      "name": "TileObject",
+      "def": "{ id: number?, layer: string, name: string, type: string, shape: \"point\" | \"rectangle\", x: number, y: number, width: number, height: number, visible: boolean, properties: { [string]: any }, }",
+      "doc": "A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.",
+      "fields": [
+        {
+          "name": "id",
+          "ty": "number?",
+          "doc": "Positive Tiled object ID, or nil if the source has none."
+        },
+        {
+          "name": "layer",
+          "ty": "string",
+          "doc": "Full group/layer path."
+        },
+        {
+          "name": "name",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "type",
+          "ty": "string",
+          "doc": "Tiled class, falling back to the legacy type and then the empty string."
+        },
+        {
+          "name": "shape",
+          "ty": "\"point\" | \"rectangle\"",
+          "doc": ""
+        },
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": "Point position or rectangle's top-left corner in pixels, Y down."
+        },
+        {
+          "name": "y",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": "Scaled full extents; both zero for a point."
+        },
+        {
+          "name": "height",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "visible",
+          "ty": "boolean",
+          "doc": "Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable."
+        },
+        {
+          "name": "properties",
+          "ty": "{ [string]: any }",
+          "doc": "Custom JSON values by name. File paths and object IDs are data, not resolved references."
+        }
+      ]
+    },
+    {
+      "name": "TileObjectOptions",
+      "def": "{ origin: (vector | { number } | { x: number, y: number })?, scale: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "origin",
+          "ty": "(vector | { number } | { x: number, y: number })?",
+          "doc": "Map draw origin, after scaling. Default {0, 0}. A vector uses its x and y."
+        },
+        {
+          "name": "scale",
+          "ty": "number?",
+          "doc": "Same positive scale as draw.tilemap. Default 1."
+        }
+      ]
+    },
+    {
       "name": "TimelineCue",
       "def": "{ at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }",
       "doc": "",
@@ -1685,7 +1764,7 @@
         {
           "name": "spin",
           "ty": "(number | { number })?",
-          "doc": "Turns per second at random in this range (radians).\nDefault 0."
+          "doc": "Angular speed in radians per second. A pair gives a random range.\nDefault 0."
         },
         {
           "name": "blend",
@@ -4157,10 +4236,56 @@
         {
           "name": "layers",
           "ty": "{ string }",
-          "doc": ""
+          "doc": "Tile layers only. Object layers have their own index and never change map:get's default layer."
+        },
+        {
+          "name": "object_layers",
+          "ty": "{ string }",
+          "doc": "Full Tiled object-layer paths in source order. Empty on Tilemap.new."
         }
       ],
       "methods": [
+        {
+          "name": "objects",
+          "generics": "",
+          "params": [
+            {
+              "name": "layer",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileObjectOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "{ TileObject }",
+          "doc": "Points and axis-aligned rectangles in file order. Group and layer offsets are applied before scale and origin."
+        },
+        {
+          "name": "object",
+          "generics": "",
+          "params": [
+            {
+              "name": "layer",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "nameOrId",
+              "ty": "string | number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileObjectOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "TileObject?",
+          "doc": "Look up a unique name or numeric Tiled ID. Missing or unsupported objects return nil; ambiguous matches are errors."
+        },
         {
           "name": "get",
           "generics": "",
@@ -7136,7 +7261,7 @@
         {
           "name": "position",
           "ty": "vector?",
-          "doc": ""
+          "doc": "World-space centre. Set a vector to move the projection; reads nil after removal."
         },
         {
           "name": "color",
@@ -11167,7 +11292,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).\nA boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions."
+            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).\nA boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.\nRead points and rectangles with map:objects or map:object. An object-only level needs no tileset."
           }
         }
       ],
@@ -16601,7 +16726,7 @@
             "name": "spin",
             "kind": "vec2",
             "luau_type": "vector",
-            "doc": "Turns per second at random in this range, in radians: `[min, max]`.",
+            "doc": "Angular speed in radians per second, sampled from `[min, max]`.",
             "default": [
               0.0,
               0.0
@@ -17437,7 +17562,7 @@
             "name": "chunk_size",
             "kind": "int",
             "luau_type": "number",
-            "doc": "Chunk grid subdivision size.",
+            "doc": "Cells per side of a render chunk. The image determines sample resolution, not this budget.",
             "default": 32,
             "range": {
               "min": 16.0,
@@ -17452,7 +17577,7 @@
             "name": "heightmap",
             "kind": "string",
             "luau_type": "string",
-            "doc": "Project-relative heightmap image path (empty = flat terrain).",
+            "doc": "Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=513).",
             "default": "",
             "read_only": false,
             "hidden": false,

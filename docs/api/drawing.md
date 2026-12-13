@@ -1,6 +1,6 @@
 # 2D drawing and pictures
 
-> 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
+> 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -88,8 +88,43 @@ A complete 2D game with drawing, input and `physics2d` is [the 2D platformer rec
 Use `Tilemap.load("maps/level.tmj")` or pass its stable asset ID. Export an orthogonal Tiled JSON map with CSV layer
 data (arrays in JSON, no Base64 or compression). Use one atlas image per tileset. A `.tmj` can embed tilesets or point
 to external `.tsj` files. Each image or tileset path is relative to the file that names it, within the game folder.
-The asset registry follows those links when you rename or move a map, a tileset or its image. Tiled object and image
-layers do not become Spark objects or sprites.
+The asset registry follows those links when you rename or move a map, a tileset or its image. Image and object
+layers do not create sprites, scene objects or colliders automatically.
+
+**Place a player and a finish zone.** In Tiled, put a point named `Start` and an unrotated rectangle named
+`Finish` on the `Route` object layer inside the `Port` group. Use the same origin and scale as `draw.tilemap`:
+
+```lua
+local map = Tilemap.load("maps/port.tmj")
+local placement = { origin = {48, 72}, scale = 1.8 }
+local startPoint = assert(map:object("Port/Route", "Start", placement), "Missing Start")
+local finish = assert(map:object("Port/Route", "Finish", placement), "Missing Finish")
+assert(startPoint.shape == "point" and finish.shape == "rectangle")
+local player = { x = startPoint.x, y = startPoint.y }
+
+local function atFinish()
+    return player.x >= finish.x and player.x < finish.x + finish.width
+       and player.y >= finish.y and player.y < finish.y + finish.height
+end
+
+function render()
+    draw.tilemap(map, 48, 72, { scale = placement.scale })
+    draw.rect(finish.x, finish.y, finish.width, finish.height, "#28ab80")
+    draw.circle(player.x, player.y, 8, "#ff9d42")
+    if atFinish() then draw.text("Docked", 48, 24) end
+end
+```
+
+- `map.object_layers` lists full paths; `map.layers` still lists only tile layers. `map:objects("Port/Route")`
+  returns fresh snapshots in source order, including hidden entries (`visible = false`). `map:object(layer, nameOrId)`
+  also accepts a numeric Tiled ID. A missing object returns `nil`; an unknown layer or ambiguous match raises an error.
+- Coordinates are pixels, not one-based cells: `origin + (position + inherited offsets) * scale`. Default origin is
+  `{0, 0}`, default scale is 1. Rectangles start at the top left. Camera and parallax do not affect these queries.
+  Rotated shapes, ellipses, paths, text, templates and tile objects are skipped. A map containing only object layers
+  needs no tileset; a blank starter grid with no tileset is ignored.
+- `entry.type` uses the Tiled class or legacy type. `entry.properties` maps custom names to plain JSON values,
+  including nested class data. File paths stay strings and object references stay IDs. Queries allow up to 16 levels
+  of nested containers and 65,536 objects and property values combined.
 
 - `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 3, data = { 1, 1, 0 }, solid = { 1 } })` builds a grid in
   code. Use `layers = { { name = "ground", data = {...} }, { name = "walls", data = {...} } }` for ordered layers.
@@ -183,7 +218,7 @@ Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, s
 Tilemap.load(path: string) -> Tilemap
 ```
 
-- `load`: Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj). A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.
+- `load`: Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj). A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions. Read points and rectangles with map:objects or map:object. An object-only level needs no tileset.
 
 ### `screen` (table)
 
@@ -230,6 +265,9 @@ tilemap.rows: number
 tilemap.width: number
 tilemap.height: number
 tilemap.layers: { string }
+tilemap.object_layers: { string }
+tilemap:objects(layer: string, opts: TileObjectOptions?) -> { TileObject }
+tilemap:object(layer: string, nameOrId: string | number, opts: TileObjectOptions?) -> TileObject?
 tilemap:get(column: number, row: number, layer: string?) -> number
 tilemap:set(column: number, row: number, tile: number, layer: string?)
 tilemap:cell(x: number, y: number) -> (number, number)
@@ -240,9 +278,42 @@ tilemap:autotile(column: number, row: number, connected: { number }, variants: {
 tilemap:move(x: number, y: number, w: number, h: number, dx: number, dy: number) -> (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 ```
 
+- `layers`: Tile layers only. Object layers have their own index and never change map:get's default layer.
+- `object_layers`: Full Tiled object-layer paths in source order. Empty on Tilemap.new.
+- `objects`: Points and axis-aligned rectangles in file order. Group and layer offsets are applied before scale and origin.
+- `object`: Look up a unique name or numeric Tiled ID. Missing or unsupported objects return nil; ambiguous matches are errors.
 - `get`: One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
 - `collide2d`: Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles.
 - `autotile`: Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
+
+### `TileObject` (type)
+
+```luau
+type TileObject = { id: number?, layer: string, name: string, type: string, shape: "point" | "rectangle", x: number, y: number, width: number, height: number, visible: boolean, properties: { [string]: any }, }
+```
+
+A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
+
+- `id`: `number?` - Positive Tiled object ID, or nil if the source has none.
+- `layer`: `string` - Full group/layer path.
+- `name`: `string`
+- `type`: `string` - Tiled class, falling back to the legacy type and then the empty string.
+- `shape`: `"point" | "rectangle"`
+- `x`: `number` - Point position or rectangle's top-left corner in pixels, Y down.
+- `y`: `number`
+- `width`: `number` - Scaled full extents; both zero for a point.
+- `height`: `number`
+- `visible`: `boolean` - Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable.
+- `properties`: `{ [string]: any }` - Custom JSON values by name. File paths and object IDs are data, not resolved references.
+
+### `TileObjectOptions` (type)
+
+```luau
+type TileObjectOptions = { origin: (vector | { number } | { x: number, y: number })?, scale: number?, }
+```
+
+- `origin`: `(vector | { number } | { x: number, y: number })?` - Map draw origin, after scaling. Default {0, 0}. A vector uses its x and y.
+- `scale`: `number?` - Same positive scale as draw.tilemap. Default 1.
 
 ### `Emitter2d` (class)
 

@@ -189,7 +189,7 @@ impl World {
 
     /// Destroys an object and its entire subtree, immediately purging orphaned entries from all
     /// `ObjectId`-keyed subsystem side-tables (animation, destruction, nav, particles, ragdolls,
-    /// 2D skeletons, trails). Returns `false` if the object did not exist.
+    /// 2D skeletons, trails, authored terrain). Returns `false` if the object did not exist.
     pub fn destroy_object(&mut self, id: ObjectId) -> bool {
         let removed = if self.particles.is_empty() {
             self.scene.destroy_collect(id)
@@ -220,6 +220,7 @@ impl World {
             self.physics.remove_object(oid);
             self.skeletons2d.remove_object(oid);
             crate::trail::drop_runtime(self, oid);
+            self.drop_terrain_component(oid);
         }
         true
     }

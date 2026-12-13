@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
+`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
 `[node.animator]`, `[node.reflection_probe]`, `[node.nav_agent]`, `[node.nav_obstacle]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
@@ -232,6 +232,26 @@ kind = "catmull"          # "catmull" or "bezier"
 - `closed = true` joins the last point back to the first.
 - A script reads an authored spline with `Spline.of(obj)`, which applies the node's world transform and returns a
   copy in world space; the component drives nothing by itself.
+
+### Terrain
+
+```toml
+[[node]]
+id = "ridge"
+name = "Ridge"
+[node.terrain]
+width = 64
+depth = 48
+height_scale = 12.75
+chunk_size = 16
+heightmap = "assets/terrain/ridge.png"
+```
+
+The node is the center of the grid in local X and Z. Here the first sample (top left) lies at
+X=-32, Z=-24; the last is at X=32, Z=24. Red channel 0 gives local Y=0, 255 gives Y=12.75.
+The scene loader builds the visible ground and its static collision shape together. A ray hit
+returns the terrain node, not an internal chunk. Do not duplicate the ground with a body or
+a second `terrain.create` call. See [Terrain](api/terrain.md#terrain) for sizing and editing.
 
 ### Meshes
 

@@ -74,7 +74,13 @@ when written to the screen unless a tonemapper runs.
 ## Surface shaders
 
 ```wgsl
-struct VertexInput { position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32> }   // locations 0..2
+struct VertexInput {           // locations 0..4
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    tangent: vec4<f32>,
+    color: vec4<f32>,          // linear RGBA (glTF COLOR_0; white if absent)
+}
 struct Fragment {
     clip: vec4<f32>,       // @builtin(position)
     world_pos: vec3<f32>,
@@ -82,6 +88,8 @@ struct Fragment {
     uv: vec2<f32>,         // already multiplied by material tiling
     custom: vec4<f32>,     // free: pass anything from vertex to fragment
     spark_instance: u32,   // engine-managed (instanced drawing): leave it alone
+    tangent: vec4<f32>,
+    vertex_color: vec4<f32>, // engine-managed: interpolated VertexInput.color
 }
 object.model, object.normal_matrix, object.color (linear), object.data, object.info (tiling x, tiling y, unlit 0/1, pbr 0/1)
 object.pbr (metallic, roughness, has normal map 0/1, maps 1 = orm | 2 = emissive), object.emissive (linear rgb, a = alpha cutoff)
@@ -94,12 +102,12 @@ emissive_texture                           // material emissive map (white if no
 // `object` is the object being drawn. Objects with the same mesh / material state are drawn in one
 // instanced draw call; that is invisible to shaders (always use `default_vertex` or start from
 // `var f: Fragment;` / `var f = default_vertex(v);` and return `f`, the engine fills spark_instance).
-// Shadows are cast with the plain mesh shape (custom vertex displacement does not move the shadow).
+// Shadow maps use the plain mesh silhouette: no vertex displacement or texture/vertex alpha cutouts.
 // Materials with blend = "alpha" / "additive" are blended (return the alpha you want) and drawn after
 // opaque objects, back to front; they do not write depth and do not cast shadows.
 
 default_vertex(v) -> Fragment
-surface_color(uv) -> vec4<f32>             // object.color * base texture
+surface_color(uv) -> vec4<f32>             // object.color * base texture (without vertex color)
 lighting(world_pos, normal) -> vec3<f32>   // ambient + sun (with shadows) + lights (with theirs)
 surface_normal(world_pos, normal, uv) -> vec3<f32>  // normal with the material normal map applied (normalized)
 pbr_lighting(world_pos, normal, base_rgb, metallic, roughness) -> vec3<f32>  // PBR version of base * lighting()
@@ -118,7 +126,7 @@ Toon:
 struct Params { bands: f32 }
 
 fn fragment(f: Fragment) -> vec4<f32> {
-    let base = surface_color(f.uv);
+    let base = surface_color(f.uv) * f.vertex_color; // default_fragment already applies vertex color
     let light = lighting(f.world_pos, f.normal);
     let l = max(max(light.r, light.g), light.b);
     let stepped = ceil(l * max(params.bands, 1.0)) / max(params.bands, 1.0);

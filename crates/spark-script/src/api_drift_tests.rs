@@ -260,6 +260,7 @@ fn instance(class: &str) -> Option<&'static str> {
         "Color" => "Color.rgb(1, 0, 0)",
         "Mesh" => "Mesh.cube()",
         "Texture" => "Texture.solid(\"red\")",
+        "Tilemap" => "Tilemap.new({ texture = Texture.solid(\"white\"), tile = 1, columns = 1, data = {0} })",
         "Video" => "Video.load(\"assets/clip.spv\")",
         "Material" => "Material.pbr(\"red\", 0.1, 0.5)",
         "Model" => "Model.load(\"assets/rig.glb\")",

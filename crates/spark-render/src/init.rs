@@ -381,18 +381,19 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
         });
         // Depth-only pipeline shared by the sun map and the light cubes (they differ in the view binding).
-        let depth_only = |label: &str, layout: &wgpu::PipelineLayout| {
+        let depth_only = |label: &str, layout: &wgpu::PipelineLayout, masked: bool| {
+            let coverage = [VERTEX_ATTRIBUTES[0], VERTEX_ATTRIBUTES[2], VERTEX_ATTRIBUTES[4]];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shadow_shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(if masked { "vs_mask" } else { "vs_main" }),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: size_of::<Vertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &VERTEX_ATTRIBUTES[..1],
+                        attributes: if masked { &coverage } else { &VERTEX_ATTRIBUTES[..1] },
                     })],
                 },
                 primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
@@ -404,7 +405,12 @@ impl Renderer {
                     bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
                 }),
                 multisample: Default::default(),
-                fragment: None,
+                fragment: masked.then_some(wgpu::FragmentState {
+                    module: &shadow_shader,
+                    entry_point: Some("fs_mask"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
                 multiview_mask: None,
                 cache: None,
             })
@@ -447,7 +453,13 @@ impl Renderer {
             bind_group_layouts: &[Some(&light_shadow_layout), Some(&object_layout)],
             immediate_size: 0,
         });
-        let light_shadow_pipeline = depth_only("spark light shadow", &light_shadow_pipeline_layout);
+        let light_shadow_pipeline = depth_only("spark light shadow", &light_shadow_pipeline_layout, false);
+        let masked_shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("spark cutout shadow"),
+            bind_group_layouts: &[Some(&light_shadow_layout), Some(&object_layout), Some(&texture_layout)],
+            immediate_size: 0,
+        });
+        let masked_shadow_pipeline = depth_only("spark cutout shadow", &masked_shadow_layout, true);
         let depth_resolve_layout = bind_group_layout(&device, "spark depth resolve", &[depth_entry(0, true, fs)]);
         let depth_resolve_layout_p = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark depth resolve"),
@@ -715,6 +727,7 @@ impl Renderer {
             light_shadow_stride,
             light_shadow_bind_group,
             light_shadow_pipeline,
+            masked_shadow_pipeline,
             light_batches: Vec::new(),
             light_batch_owner: Vec::new(),
             light_batch_faces: Vec::new(),

@@ -104,6 +104,7 @@ impl Renderer {
                             h.motion.before_write(&self.device, key, &mut gpu.vertices, frame);
                         }
                         gpu.version = version;
+                        gpu.has_alpha = data.vertices.iter().any(|v| v.color[3] < 1.0);
                         self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
                         self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));
                     }
@@ -527,7 +528,10 @@ pub(crate) fn upload_texture(
             &image.pixels,
         ),
     };
-    bind_texture(device, layout, samplers, flat, texture)
+    let mut gpu = bind_texture(device, layout, samplers, flat, texture);
+    // One scan at upload, not per draw. Fully opaque RGBA8 stays opaque at every generated mip.
+    gpu.has_alpha = image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+    gpu
 }
 
 fn bind_texture(
@@ -552,6 +556,8 @@ fn bind_texture(
         })
     };
     GpuTexture {
+        // Explicit imported mips (including block-compressed alpha) need a true texture lookup.
+        has_alpha: true,
         nearest: bind_group(&samplers[0]),
         linear: bind_group(&samplers[1]),
         nearest_clamp: bind_group(&samplers[2]),
@@ -654,6 +660,7 @@ fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version
         }),
         index_count: data.indices.len() as u32,
         vertex_count: data.vertices.len(),
+        has_alpha: data.vertices.iter().any(|v| v.color[3] < 1.0),
         version,
     })
 }

@@ -3,20 +3,33 @@ use std::f32::consts::{PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
-/// GPU vertex: position, normal, uv.
+/// GPU vertex. Keep the layout in sync with the surface and skinning shaders.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable, serde::Serialize, serde::Deserialize)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
     /// Tangent and handedness. A zero handedness selects the derivative fallback.
     pub tangent: [f32; 4],
+    /// Linear RGBA multiplier of the base color. White is neutral, including on legacy meshes.
+    #[serde(default = "white")]
+    pub color: [f32; 4],
+}
+
+fn white() -> [f32; 4] {
+    [1.0; 4]
+}
+
+impl Default for Vertex {
+    fn default() -> Self {
+        Self::new(Vec3::ZERO, Vec3::ZERO, [0.0; 2])
+    }
 }
 
 impl Vertex {
     pub fn new(position: Vec3, normal: Vec3, uv: [f32; 2]) -> Self {
-        Self { position: position.to_array(), normal: normal.to_array(), uv, tangent: [0.0; 4] }
+        Self { position: position.to_array(), normal: normal.to_array(), uv, tangent: [0.0; 4], color: white() }
     }
 }
 

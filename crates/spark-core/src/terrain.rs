@@ -1,11 +1,16 @@
 //! CPU terrain: a height grid, chunked LOD meshes, layered materials and a rapier heightfield.
 //!
 //! A terrain is centred on the origin and spans `size.x` by `size.z` metres. `resolution` samples per
-//! side means `(resolution - 1)²` cells; the renderer draws it as chunks of [`CHUNK_CELLS`] cells with
+//! side means `(resolution - 1)²` cells; the renderer draws it in chunks (default [`CHUNK_CELLS`] cells) with
 //! three LOD levels and skirts, and the physics backend turns the same grid into a heightfield. The
 //! material layers are blended per pixel in the surface shader (splat weights or slope / height rules,
 //! triplanar on steep faces); the CPU packs one texture atlas per terrain instead of baking an image
 //! per chunk, so a sculpt only rebuilds meshes.
+
+mod component;
+pub use component::sample_heightmap;
+
+use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
 
@@ -13,7 +18,7 @@ use crate::assets::{Assets, ImageData, MeshId, TextureId};
 use crate::color::Color;
 use crate::material::Material;
 use crate::mesh::{MeshData, ShapeHint, Vertex};
-use crate::physics::{Body, BodyKind};
+use crate::physics::Body;
 use crate::scene::{Object, ObjectId};
 use crate::texture_import::{Format, TextureMips};
 use crate::world::World;
@@ -107,7 +112,7 @@ impl Chunk {
         Self { x0: 0, z0: 0, cells_x: 0, cells_z: 0, object: None, meshes: [MeshId(u32::MAX); CHUNK_LODS] }
     }
 
-    /// World-space centre of the chunk on the XZ plane.
+    /// Terrain-local centre of the chunk on the XZ plane.
     fn center(&self, size: Vec2, resolution: usize) -> Vec2 {
         let cell = cell_size(size, resolution);
         Vec2::new(
@@ -134,6 +139,7 @@ pub struct Terrain {
     normal_atlas: Option<TextureId>,
     /// Linear RGBA splat texture; `None` means the shader uses slope / height rules.
     splat_texture: Option<TextureId>,
+    chunk_cells: usize,
     chunks: Vec<Chunk>,
     root: Option<ObjectId>,
     collider: Option<ObjectId>,
@@ -153,6 +159,7 @@ impl Terrain {
             albedo_atlas,
             normal_atlas,
             splat_texture,
+            chunk_cells: CHUNK_CELLS,
             chunks: Vec::new(),
             root: None,
             collider: None,
@@ -218,18 +225,23 @@ impl Terrain {
         self.root
     }
 
+    /// Exactly the render chunks owned by this terrain, in row-major order.
+    pub fn chunk_objects(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.chunks.iter().filter_map(|c| c.object)
+    }
+
     /// The invisible static object whose body is the heightfield collider.
     pub fn collider_object(&self) -> Option<ObjectId> {
         self.collider
     }
 
-    /// Height in metres at a world XZ point. Outside the terrain the nearest edge sample is used.
+    /// Height at a terrain-local XZ point (world XZ for a script-created terrain). Outside the terrain the nearest edge sample is used.
     pub fn height(&self, x: f32, z: f32) -> f32 {
         let (gx, gz) = self.grid_position(x, z);
         self.height_grid(gx, gz)
     }
 
-    /// Smooth surface normal at a world XZ point (central differences, approx. one cell).
+    /// Smooth surface normal at a terrain-local XZ point (central differences, approx. one cell).
     pub fn normal(&self, x: f32, z: f32) -> Vec3 {
         let cell = cell_size(self.size, self.resolution);
         let e = cell.x.max(cell.y).max(0.001);
@@ -282,24 +294,30 @@ impl Terrain {
     }
 }
 
-/// Terrain collection of a [`World`]. Ids are stable until [`Terrains::clear`] (a restart).
+/// Script handles remain stable even when scene terrains are repeatedly replaced. A sparse map
+/// releases retired grids without reusing stale handles or leaving a growing Vec of dead slots.
 #[derive(Debug, Default)]
 pub struct Terrains {
-    entries: Vec<Option<Terrain>>,
+    entries: BTreeMap<TerrainId, Terrain>,
+    next_id: u32,
+    authored: BTreeMap<ObjectId, component::Mounted>,
+    pending: BTreeMap<ObjectId, Option<component::Grid>>,
 }
 
 impl Terrains {
     pub fn add(&mut self, terrain: Terrain) -> TerrainId {
-        self.entries.push(Some(terrain));
-        TerrainId(self.entries.len() as u32 - 1)
+        let id = TerrainId(self.next_id);
+        self.next_id = self.next_id.checked_add(1).expect("terrain handle space exhausted");
+        self.entries.insert(id, terrain);
+        id
     }
 
     pub fn get(&self, id: TerrainId) -> Option<&Terrain> {
-        self.entries.get(id.0 as usize).and_then(Option::as_ref)
+        self.entries.get(&id)
     }
 
     pub fn get_mut(&mut self, id: TerrainId) -> Option<&mut Terrain> {
-        self.entries.get_mut(id.0 as usize).and_then(Option::as_mut)
+        self.entries.get_mut(&id)
     }
 
     pub fn version(&self, id: TerrainId) -> Option<u64> {
@@ -307,20 +325,20 @@ impl Terrains {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.iter().filter(|t| t.is_some()).count()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.entries.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (TerrainId, &Terrain)> {
-        self.entries.iter().enumerate().filter_map(|(i, t)| t.as_ref().map(|t| (TerrainId(i as u32), t)))
+        self.entries.iter().map(|(&id, terrain)| (id, terrain))
     }
 
     /// Drops every terrain (a restart).
     pub fn clear(&mut self) {
-        self.entries.clear();
+        *self = Self::default();
     }
 }
 
@@ -403,27 +421,40 @@ impl World {
         });
         let splat_texture = spec.splat.as_ref().map(|splat| self.assets.add_texture(splat.clone()));
 
-        let id = self.terrains.add(Terrain::new(spec, albedo_atlas, normal_atlas, splat_texture));
-        let root = self.scene.add(Object { name: "Terrain".into(), transient: true, ..Object::empty() });
-        let collider = {
-            let mut object = Object { name: "Terrain collider".into(), transient: true, ..Object::empty() };
-            object.body = Some(Body::new(BodyKind::Static));
-            object.terrain = Some(id);
-            self.scene.add(object)
-        };
-        if let Some(terrain) = self.terrains.get_mut(id) {
-            terrain.root = Some(root);
-            terrain.collider = Some(collider);
-        }
-        self.plan_terrain_chunks(id);
-        let count = self.terrains.get(id).map_or(0, |t| t.chunks.len());
-        for i in 0..count {
-            self.refresh_terrain_chunk(id, i, true)?;
-        }
-        Ok(id)
+        Ok(self.install_terrain(Terrain::new(spec, albedo_atlas, normal_atlas, splat_texture), None))
     }
 
-    /// Sets the height at a world XZ point (and within `radius` metres of it) by `delta`, with a smooth
+    fn install_terrain(&mut self, terrain: Terrain, owner: Option<ObjectId>) -> TerrainId {
+        let id = self.terrains.add(terrain);
+        // A scene component gets one transient child: both heightfield and parent of the chunk
+        // meshes. This keeps the authored object's own mesh/body intact. Luau retains its two roots.
+        let collider = Object {
+            name: "Terrain collider".into(),
+            transient: true,
+            parent: owner,
+            body: Some(Body::fixed()),
+            terrain: Some(id),
+            ..Object::empty()
+        };
+        let (root, collider) = if owner.is_some() {
+            let root = self.scene.add(collider);
+            (root, root)
+        } else {
+            let root = self.scene.add(Object { name: "Terrain".into(), transient: true, ..Object::empty() });
+            (root, self.scene.add(collider))
+        };
+        let terrain = self.terrains.get_mut(id).expect("just inserted");
+        terrain.root = Some(root);
+        terrain.collider = Some(collider);
+        self.plan_terrain_chunks(id);
+        let count = self.terrains.get(id).expect("just inserted").chunks.len();
+        for i in 0..count {
+            self.refresh_terrain_chunk(id, i, true).expect("just planned");
+        }
+        id
+    }
+
+    /// Sets the height at a terrain-local XZ point (and within `radius` metres of it) by `delta`, with a smooth
     /// falloff. Rebuilds the meshes of every touched chunk and (via `Terrain::version`) the collider;
     /// the shared layer atlas and splat are untouched. Returns the number of chunks rebuilt.
     pub fn set_terrain_height(&mut self, id: TerrainId, x: f32, z: f32, radius: f32, delta: f32) -> Result<usize, String> {
@@ -465,14 +496,14 @@ impl World {
         }
         // The cell range maps to chunk ranges. The last (short) chunk is included by clamping.
         let (chunk_x0, chunk_z0, chunk_x1, chunk_z1) = {
-            let chunk_of = |g: usize, cells: usize| g.min(cells.saturating_sub(1)) / CHUNK_CELLS;
+            let chunk_of = |g: usize, cells: usize| g.min(cells.saturating_sub(1)) / terrain.chunk_cells;
             let cx0 = chunk_of(x_start, last);
             let cx1 = chunk_of(x_end, last);
             let cz0 = chunk_of(z_start, last);
             let cz1 = chunk_of(z_end, last);
             (cx0, cz0, cx1, cz1)
         };
-        let per_row = last.div_ceil(CHUNK_CELLS);
+        let per_row = last.div_ceil(terrain.chunk_cells);
         let mut rebuilt = 0;
         let mut indices = Vec::new();
         for cz in chunk_z0..=chunk_z1 {
@@ -501,14 +532,15 @@ impl World {
     fn plan_terrain_chunks(&mut self, id: TerrainId) {
         let Some(terrain) = self.terrains.get_mut(id) else { return };
         let cells = terrain.resolution - 1;
+        let chunk_cells = terrain.chunk_cells;
         terrain.chunks.clear();
-        for z0 in (0..cells).step_by(CHUNK_CELLS) {
-            for x0 in (0..cells).step_by(CHUNK_CELLS) {
+        for z0 in (0..cells).step_by(chunk_cells) {
+            for x0 in (0..cells).step_by(chunk_cells) {
                 let mut chunk = Chunk::empty();
                 chunk.x0 = x0;
                 chunk.z0 = z0;
-                chunk.cells_x = CHUNK_CELLS.min(cells - x0);
-                chunk.cells_z = CHUNK_CELLS.min(cells - z0);
+                chunk.cells_x = chunk_cells.min(cells - x0);
+                chunk.cells_z = chunk_cells.min(cells - z0);
                 terrain.chunks.push(chunk);
             }
         }
@@ -1093,10 +1125,10 @@ pub struct TerrainComponent {
     /// Maximum vertical elevation in metres.
     #[reflect(unit = "m", range = 0.0..=2000.0)]
     pub height_scale: f32,
-    /// Chunk grid subdivision size.
+    /// Cells per side of a render chunk. The image determines sample resolution, not this budget.
     #[reflect(range = 16..=512)]
     pub chunk_size: u32,
-    /// Project-relative heightmap image path (empty = flat terrain).
+    /// Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=513).
     pub heightmap: String,
 }
 

@@ -40,15 +40,25 @@
 //! - the prefab table and the node id generator's position. Node ids themselves are restored, and a fresh id still
 //!   cannot equal a live one (the generator checks).
 //!
+//! Authored terrain checkpoints store the component and the current sculpted grid, not the
+//! original image or transient handles. Restore regenerates the chunks and collider without
+//! touching the source file. Script-created terrains stay live in the receiving world; they
+//! aren't serialized and their scripts and grid edits don't rewind.
+//!
 //! # File layout
 //!
-//! 8 magic bytes (`SPKSNAP` and a NUL), the format [`VERSION`] as a little-endian `u32`, then the payload as bincode
-//! 2 with serde and the standard configuration. Decoding is size limited, so a corrupt file cannot make the reader
+//! 8 magic bytes (SPKSNAP and a NUL), the format as a little-endian u32, then the payload
+//! as bincode 2 with serde and the standard configuration. A scene without authored terrain
+//! retains its exact v1 layout. Version 2 appends a nonempty owner/grid table to the same
+//! payload, all decoded within one size limit, so a corrupt file cannot make the reader
 //! allocate wildly, and every failure is a coded [`SnapshotError`] (never a panic): a snapshot from another engine
 //! build is `SPK-1404`, an unreadable, truncated, oversized or corrupt one is `SPK-1405`. The codes live in one
 //! helper so they can be swapped for dedicated ones later.
 
+mod terrain;
+
 use std::collections::{HashSet, VecDeque};
+use std::io::Read;
 use std::path::Path;
 
 use glam::{Quat, Vec2, Vec3};
@@ -71,9 +81,9 @@ use crate::world::World;
 /// Schema name of a snapshot (the `spark.snapshot` family of formats).
 pub const SCHEMA: &str = "spark.snapshot";
 
-/// Format version [`Snapshot::to_bytes`] writes and the only one [`Snapshot::from_bytes`] reads. It changes when the
-/// payload layout changes; a snapshot of another version is refused with a coded error, never guessed at.
-pub const VERSION: u32 = 1;
+/// Latest format. Scenes without authored terrain still read and write v1 byte for byte.
+pub const VERSION: u32 = 2;
+const LEGACY_VERSION: u32 = 1;
 
 /// Snapshots a [`SnapshotRing::new`] of 0 keeps.
 pub const DEFAULT_RING_CAPACITY: usize = 8;
@@ -89,6 +99,10 @@ const HEADER_LEN: usize = MAGIC.len() + 4;
 
 /// Largest snapshot accepted or written: 8 MiB. A corrupt header that claims more is refused before any read.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// A v2 file can name many empty slots quite cheaply. Bound expansion into full-size scene
+/// objects before planning a restore. Legacy files keep their original acceptance rules.
+const MAX_V2_SLOTS: usize = 65_536;
 
 /// A restore advances the process-wide ObjectId allocator. Never let a file push it to the brink of
 /// exhaustion: leave at least this many fresh handles for this and other scenes in the process.
@@ -156,6 +170,9 @@ pub struct Snapshot {
     engine_version: String,
     objects: usize,
     payload: Payload,
+    // Capture is infallible for API compatibility. A broken or over-budget terrain must not
+    // silently become a terrain-free checkpoint, replace a file or evict a valid ring entry.
+    terrains: Result<terrain::TerrainTable, SnapshotError>,
 }
 
 impl Snapshot {
@@ -179,16 +196,32 @@ impl Snapshot {
         self.encoded_len().unwrap_or_default()
     }
 
+    fn write_payload(&self, writer: impl bincode::enc::write::Writer) -> Result<u32, SnapshotError> {
+        let terrains = self.terrains.as_ref().map_err(Clone::clone)?;
+        let config = bincode::config::standard();
+        if terrains.is_empty() {
+            bincode::serde::encode_into_writer(&self.payload, writer, config).map(|()| LEGACY_VERSION)
+        } else {
+            bincode::serde::encode_into_writer((&self.payload, terrains), writer, config).map(|()| VERSION)
+        }
+        .map_err(|e| SnapshotError::corrupt(format!("cannot encode snapshot: {e}")))
+    }
+
     fn encoded_len(&self) -> Result<usize, SnapshotError> {
         let mut size = bincode::enc::write::SizeWriter::default();
-        bincode::serde::encode_into_writer(&self.payload, &mut size, bincode::config::standard())
-            .map_err(|e| SnapshotError::corrupt(format!("cannot measure snapshot: {e}")))?;
+        self.write_payload(&mut size)?;
         Ok(HEADER_LEN + size.bytes_written)
     }
 
     /// The raw wire form, including snapshots too large for a file. Use [`Self::save`] for a loadable checkpoint.
+    /// Returns an empty buffer on encoding failure; try_to_bytes reports the reason.
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.encode(usize::MAX).unwrap_or_default()
+        self.try_to_bytes().unwrap_or_default()
+    }
+
+    /// The raw wire form with an explicit error when the world cannot be captured.
+    pub fn try_to_bytes(&self) -> Result<Vec<u8>, SnapshotError> {
+        self.encode(usize::MAX)
     }
 
     fn encode(&self, limit: usize) -> Result<Vec<u8>, SnapshotError> {
@@ -201,9 +234,8 @@ impl Snapshot {
         }
         let mut out = vec![0; len];
         out[..MAGIC.len()].copy_from_slice(&MAGIC);
-        out[MAGIC.len()..HEADER_LEN].copy_from_slice(&VERSION.to_le_bytes());
-        bincode::serde::encode_into_slice(&self.payload, &mut out[HEADER_LEN..], bincode::config::standard())
-            .map_err(|e| SnapshotError::corrupt(format!("cannot encode snapshot: {e}")))?;
+        let version = self.write_payload(bincode::enc::write::SliceWriter::new(&mut out[HEADER_LEN..]))?;
+        out[MAGIC.len()..HEADER_LEN].copy_from_slice(&version.to_le_bytes());
         Ok(out)
     }
 
@@ -227,14 +259,19 @@ impl Snapshot {
             return Err(SnapshotError::corrupt(format!("not a {SCHEMA} file: the magic bytes are not SPKSNAP")));
         }
         let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        if version != VERSION {
-            return Err(SnapshotError::other_build(format!(
-                "a snapshot from a different Spark build: format version {version}, this build writes {VERSION}; save a new snapshot"
-            )));
-        }
-        let decoded: Result<(Payload, usize), _> =
-            bincode::serde::decode_from_slice(&bytes[HEADER_LEN..], bincode::config::standard().with_limit::<MAX_BYTES>());
-        let (payload, read) = decoded.map_err(|error| match error {
+        let body = &bytes[HEADER_LEN..];
+        let config = bincode::config::standard().with_limit::<MAX_BYTES>();
+        let decoded = match version {
+            LEGACY_VERSION => bincode::serde::decode_from_slice::<Payload, _>(body, config)
+                .map(|(payload, read)| ((payload, terrain::TerrainTable::default()), read)),
+            VERSION => bincode::serde::borrow_decode_from_slice::<(Payload, terrain::TerrainTable), _>(body, config),
+            _ => {
+                return Err(SnapshotError::other_build(format!(
+                    "a snapshot from a different Spark build: format version {version}, this build supports {LEGACY_VERSION} and {VERSION}; save a new snapshot"
+                )));
+            }
+        };
+        let ((payload, terrains), read) = decoded.map_err(|error| match error {
             bincode::error::DecodeError::LimitExceeded => {
                 SnapshotError::corrupt(format!("decoded snapshot exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)))
             }
@@ -250,8 +287,12 @@ impl Snapshot {
                 payload.engine_version
             )));
         }
+        if !terrains.is_empty() {
+            // Validate references and the whole hierarchy before save can publish the file.
+            terrains.plan(&payload)?;
+        }
         let objects = payload.scene.slots.iter().filter(|slot| slot.object.is_some()).count();
-        Ok(Snapshot { frame: payload.time.frame, engine_version: payload.engine_version.clone(), objects, payload })
+        Ok(Snapshot { frame: payload.time.frame, engine_version: payload.engine_version.clone(), objects, payload, terrains: Ok(terrains) })
     }
 
     /// Atomically replaces `path` with a loadable snapshot and returns the number of bytes written.
@@ -281,7 +322,11 @@ impl Snapshot {
                 MAX_BYTES / (1024 * 1024)
             )));
         }
-        let bytes = std::fs::read(path).map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
+        // The file may grow between metadata and read. Bound the read itself as well.
+        let mut bytes = Vec::with_capacity(size as usize);
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
         Snapshot::from_bytes(&bytes)
     }
 }
@@ -324,10 +369,13 @@ impl SnapshotRing {
     }
 
     /// Captures the world, evicts the oldest snapshot first when the ring is full, and returns how many bytes the
-    /// new snapshot takes.
+    /// new snapshot takes. Zero means capture failed; no good entry is evicted.
     pub fn capture(&mut self, world: &World) -> usize {
         let snapshot = world.snapshot();
         let bytes = snapshot.bytes();
+        if bytes == 0 || (bytes > MAX_BYTES && snapshot.terrains.as_ref().is_ok_and(|t| !t.is_empty())) {
+            return 0;
+        }
         while self.snapshots.len() >= self.effective_capacity() {
             self.snapshots.pop_front();
         }
@@ -377,7 +425,8 @@ impl World {
     pub fn snapshot(&self) -> Snapshot {
         let payload = capture(self);
         let objects = payload.scene.slots.iter().filter(|slot| slot.object.is_some()).count();
-        Snapshot { frame: self.time.frame, engine_version: env!("CARGO_PKG_VERSION").to_string(), objects, payload }
+        let terrains = terrain::TerrainTable::capture(self, payload.scene.slots.len());
+        Snapshot { frame: self.time.frame, engine_version: env!("CARGO_PKG_VERSION").to_string(), objects, payload, terrains }
     }
 
     /// Puts a snapshot back: the scene (objects at their old slots and generations, node ids, scripts, camera and
@@ -388,8 +437,12 @@ impl World {
     /// empty (the objects made after the snapshot go away). A snapshot that cannot be decoded into a consistent
     /// scene is a coded error and changes nothing.
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<(), SnapshotError> {
-        let plan = plan_restore(&snapshot.payload)?;
-        apply_restore(self, &snapshot.payload, plan);
+        let terrains = snapshot.terrains.as_ref().map_err(Clone::clone)?;
+        let plan = terrains.plan(&snapshot.payload)?;
+        if !self.terrain_rewind_fits(terrains.len(), plan.root_seq) {
+            return Err(SnapshotError::corrupt("not enough handles for restored terrain helpers"));
+        }
+        apply_restore(self, &snapshot.payload, plan, terrains);
         Ok(())
     }
 
@@ -634,7 +687,8 @@ struct SceneSnap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SlotSnap {
     generation: u32,
-    object: Option<ObjectSnap>,
+    // A vacant slot can take only two bytes on disk. Keep it small in memory too.
+    object: Option<Box<ObjectSnap>>,
 }
 
 /// One object, component by component.
@@ -1004,7 +1058,7 @@ fn capture(world: &World) -> Payload {
     for (index, (generation, object)) in slots.slots.iter().enumerate() {
         let captured = match object {
             // The engine's own particle meshes are transient: they are rebuilt from the emitter components.
-            Some(object) if !object.transient => Some(object_snap(object)),
+            Some(object) if !object.transient => Some(Box::new(object_snap(object))),
             Some(_) => {
                 out_free.push(index as u32);
                 None
@@ -1644,10 +1698,21 @@ fn value_from_snap(snap: &ValueSnap) -> Result<Value, SnapshotError> {
     if snap.nodes.is_empty() {
         return Err(SnapshotError::corrupt("a script prop is empty"));
     }
-    value_at(snap, 0, 0)
+    // push_value stores a tree in pre-order. Never let a forged DAG repeatedly expand an
+    // earlier subtree during restore (v2 also preflights this step while loading).
+    let mut next = 0;
+    let value = value_at(snap, 0, 0, &mut next)?;
+    if next != snap.nodes.len() {
+        return Err(SnapshotError::corrupt("unreachable script prop nodes"));
+    }
+    Ok(value)
 }
 
-fn value_at(snap: &ValueSnap, index: u32, depth: usize) -> Result<Value, SnapshotError> {
+fn value_at(snap: &ValueSnap, index: u32, depth: usize, next: &mut usize) -> Result<Value, SnapshotError> {
+    if index as usize != *next || *next >= MAX_VALUE_NODES {
+        return Err(SnapshotError::corrupt("a script prop is not a bounded tree"));
+    }
+    *next += 1;
     if depth > MAX_VALUE_DEPTH {
         return Err(SnapshotError::corrupt("a script prop is nested deeper than a snapshot can read"));
     }
@@ -1668,16 +1733,16 @@ fn value_at(snap: &ValueSnap, index: u32, depth: usize) -> Result<Value, Snapsho
             variant: variant.clone(),
             fields: fields
                 .iter()
-                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1)?)))
+                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1, next)?)))
                 .collect::<Result<Vec<_>, SnapshotError>>()?,
         },
         ValueNode::List(items) => {
-            Value::List(items.iter().map(|item| value_at(snap, *item, depth + 1)).collect::<Result<Vec<_>, SnapshotError>>()?)
+            Value::List(items.iter().map(|item| value_at(snap, *item, depth + 1, next)).collect::<Result<Vec<_>, SnapshotError>>()?)
         }
         ValueNode::Map(pairs) => Value::Map(
             pairs
                 .iter()
-                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1)?)))
+                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1, next)?)))
                 .collect::<Result<Vec<_>, SnapshotError>>()?,
         ),
         ValueNode::NodeRef(node) => Value::NodeRef(node.clone()),
@@ -1835,13 +1900,14 @@ fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
     })
 }
 
-fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan) {
+fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan, terrains: &terrain::TerrainTable) {
     // The engine's own particle meshes belong to the old scene: they go before the slots are replaced, so
     // `particles::clear` cannot mistake a restored object for one of them.
     crate::particles::clear(world);
     // A validated rewind can restore identical object ids and level counters. Invalidate renderer
     // history only on success, without changing script handles, canonical state or the wire format.
     world.reflection_probes.invalidate_captures();
+    let old_scene = (!world.terrains.is_empty()).then(|| std::mem::take(&mut world.scene));
     world.scene.put_slots(crate::scene::SceneSlots {
         slots: plan.slots,
         free: plan.free,
@@ -1851,6 +1917,9 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan) {
         camera_nodes: plan.camera_nodes,
         root_seq: plan.root_seq,
     });
+    if let Some(old) = old_scene {
+        world.rebind_terrain_helpers(&old);
+    }
     let scene = &payload.scene;
     world.scene.camera = camera_from_snap(&scene.camera);
     world.scene.sun = Sun { direction: Vec3::from_array(scene.sun.direction), color: scene.sun.color, intensity: scene.sun.intensity };
@@ -1880,6 +1949,7 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan) {
     for (id, node) in plan.nodes {
         world.bind_node(id, node);
     }
+    terrains.mount(world);
     // The emitters start again from the components (and their seeds): the drawn transient meshes come back with
     // the next update.
     crate::particles::sync(world);
@@ -1895,6 +1965,80 @@ mod tests {
     use crate::game::{Game, run_frame_fixed};
 
     #[test]
+    fn invalid_terrain_preserves_the_world_file_and_ring_and_v1_can_rewind_over_a_live_terrain() {
+        let mut world = World::new();
+        let mut ring = SnapshotRing::new(1);
+        assert!(ring.capture(&world) > 0);
+        let path = std::env::temp_dir().join(format!("spark-snapshot-terrain-{}.spk", std::process::id()));
+        ring.latest().unwrap().save(&path).unwrap();
+        let owner = world.spawn_empty();
+        let node = world.node_id(owner).unwrap();
+        world.apply(&crate::Command::AddComponent { node, component: "terrain".into(), value: None }).unwrap();
+        let terrain = world.terrain_for_object(owner).unwrap();
+        let collider = world.terrains.get(terrain).unwrap().collider_object().unwrap();
+        let valid = world.snapshot();
+        assert_eq!(valid.to_bytes()[8..12], VERSION.to_le_bytes());
+        // A direct Rust edit bypassed the command path and no longer matches the mounted grid.
+        world.scene[owner].terrain_spec.as_mut().unwrap().width += 1.0;
+        let snapshot = world.snapshot();
+        assert_eq!(ring.capture(&world), 0);
+        assert!(snapshot.try_to_bytes().unwrap_err().message().contains("authored terrain"));
+        assert_eq!(snapshot.save(&path).unwrap_err().code(), CODE_CORRUPT);
+        assert_eq!(Snapshot::load(&path).unwrap(), *ring.latest().unwrap());
+        std::fs::remove_file(path).unwrap();
+        assert!(World::new().restore(&snapshot).is_err());
+        let mut bad = valid.clone();
+        bad.payload.scene.slots[owner.index() as usize].object.as_mut().unwrap().scale[1] = 0.0;
+        assert_eq!(world.restore(&bad).unwrap_err().code(), CODE_CORRUPT);
+        assert_eq!(world.terrain_for_object(owner), Some(terrain));
+        assert!(world.scene.contains(collider));
+        assert_eq!(world.snapshot(), snapshot);
+
+        ring.restore(&mut world, 0).unwrap();
+        assert!(world.terrains.is_empty() && world.scene.is_empty());
+        assert!(world.terrain_for_object(owner).is_none());
+        assert_eq!(world.assets.mesh_bytes(), 0);
+        world.restore(&valid).unwrap();
+        assert_ne!(world.terrain_for_object(owner), Some(terrain));
+        assert!(!world.scene.contains(collider));
+        assert_eq!(world.terrains.len(), 1);
+        assert_eq!(world.scene.objects().count(), 1);
+        assert_eq!(world.scene.iter().count(), 3);
+    }
+
+    #[test]
+    fn incoming_ordinary_slot_is_not_retired_as_an_old_terrain_helper() {
+        let mut world = World::new();
+        let owner = world.spawn_empty();
+        let node = world.node_id(owner).unwrap();
+        world.apply(&crate::Command::AddComponent { node, component: "terrain".into(), value: None }).unwrap();
+        let terrain = world.terrains.get(world.terrain_for_object(owner).unwrap()).unwrap();
+        let collider = terrain.collider_object().unwrap();
+        let chunk = terrain.chunk_objects().next().unwrap();
+        let mesh = world.scene[chunk].mesh.unwrap();
+        let texture = terrain.albedo_atlas();
+        let uids = (world.assets.mesh_uid(mesh), world.assets.texture_uid(texture));
+
+        // Imported snapshots have a different process generation allocator. A real object
+        // can occupy precisely the old helper's slot/generation, and borrow its mesh/atlas.
+        let mut source = World::new();
+        let _ = source.spawn_empty();
+        let object = source.spawn_empty();
+        assert_eq!(object.index(), collider.index());
+        source.scene[object].mesh = Some(mesh);
+        source.scene[object].material.texture = Some(texture);
+        let node = source.node_id(object).unwrap();
+        let mut incoming = source.snapshot();
+        incoming.payload.scene.slots[object.index() as usize].generation = collider.generation();
+        world.restore(&incoming).unwrap();
+        assert!(world.terrains.is_empty());
+        assert_eq!(world.find_node(&node), Some(collider));
+        assert!(!world.scene[collider].is_transient());
+        assert_eq!((world.assets.mesh_uid(mesh), world.assets.texture_uid(texture)), uids);
+        assert!(!world.assets.mesh(mesh).unwrap().vertices.is_empty());
+    }
+
+    #[test]
     fn snapshot_v1_wire_format_matches_bincode_2_0_1() {
         // Captured with the original codec from examples/01-hello, after three headless frames.
         // Read the payload directly so a later engine version can still check the codec.
@@ -1907,6 +2051,13 @@ mod tests {
         assert_eq!(payload.time.frame, 3);
         plan_restore(&payload).unwrap();
         assert_eq!(bincode::serde::encode_to_vec(&payload, bincode::config::standard()).unwrap(), body);
+        if payload.engine_version == env!("CARGO_PKG_VERSION") {
+            let snapshot = Snapshot::from_bytes(legacy).unwrap();
+            assert_eq!(snapshot.to_bytes(), legacy);
+            World::new().restore(&snapshot).unwrap();
+        }
+        let plain = World::new().snapshot().to_bytes();
+        assert_eq!(plain[8..12], LEGACY_VERSION.to_le_bytes());
     }
 
     #[test]
@@ -2239,7 +2390,7 @@ mod tests {
         other_format[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
         let error = Snapshot::from_bytes(&other_format).expect_err("another format version");
         assert_eq!(error.code(), "SPK-1404", "{error}");
-        assert!(error.message.contains("format version 2"), "{error}");
+        assert!(error.message.contains(&format!("format version {}", VERSION + 1)), "{error}");
 
         let mut other_build = world.snapshot();
         other_build.payload.engine_version = "0.0.1-other".into();

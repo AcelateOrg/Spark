@@ -412,6 +412,14 @@ impl ComponentState {
 impl World {
     /// Applies a command to the world. On error nothing has changed. See the module docs.
     pub fn apply(&mut self, cmd: &Command) -> Result<Applied, CommandError> {
+        let applied = self.apply_step(cmd);
+        // No transient terrain allocations until the outer batch has settled. Its
+        // inverses may have re-spawned previously deleted owners during rollback.
+        self.sync_terrain_components();
+        applied
+    }
+
+    fn apply_step(&mut self, cmd: &Command) -> Result<Applied, CommandError> {
         let applied = self.apply_inner(cmd);
         if applied.is_ok() {
             // A scene with a camera node renders from it (ADR 0005, section 5); no camera node = one empty-list check.
@@ -502,7 +510,7 @@ impl World {
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut resolved: Vec<Option<Command>> = Vec::with_capacity(cmds.len());
         for c in cmds {
-            match self.apply(c) {
+            match self.apply_step(c) {
                 Ok(a) => {
                     inverses.push(a.inverse);
                     for n in a.changed {
@@ -514,7 +522,7 @@ impl World {
                 }
                 Err(e) => {
                     for inv in inverses.iter().rev() {
-                        if let Err(e) = self.apply(inv) {
+                        if let Err(e) = self.apply_step(inv) {
                             debug_assert!(false, "an inverse command failed during a batch rollback: {e}");
                             log::error!("a failed batch could not be rolled back completely: {e}");
                         }
@@ -616,7 +624,6 @@ impl World {
         o.reflection_probe = n.reflection_probe;
         o.camera_rig = n.camera_rig;
         o.destructible = n.destructible.clone();
-        o.terrain_spec = n.terrain_spec.clone();
         o.nav_agent = n.nav_agent.clone();
         o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
@@ -633,6 +640,9 @@ impl World {
         root.get_or_insert(oid);
         if let Some(id) = n.id.clone() {
             self.bind_node(oid, id);
+        }
+        if let Some(spec) = &n.terrain_spec {
+            self.stage_terrain(oid, Some(spec.clone()))?;
         }
         for c in &n.children {
             self.build_node(c, Some(oid), root)?;
@@ -676,7 +686,16 @@ impl World {
         Ok(applied(inverse, changed))
     }
 
-    /// Captures an object and its descendants exactly, giving every one of them a node id.
+    // A terrain component regenerates its helper subtree on spawn. Never give these
+    // helpers persistent node ids, include them in undo, or count them toward MAX_DEPTH.
+    fn command_children(&self, parent: ObjectId) -> impl DoubleEndedIterator<Item = ObjectId> + '_ {
+        self.scene[parent].children.iter().copied().filter(move |&id| {
+            let child = &self.scene[id];
+            !(child.is_transient() && child.terrain().is_some())
+        })
+    }
+
+    /// Captures an object and its authored descendants, giving every one of them a node id.
     pub fn capture(&mut self, oid: ObjectId) -> NodeDoc {
         // Pre-order by explicit stack (deep hierarchies must not overflow the stack).
         let mut order: Vec<(ObjectId, usize)> = Vec::new(); // (object, index of the parent entry)
@@ -684,8 +703,8 @@ impl World {
         while let Some((o, p)) = stack.pop() {
             order.push((o, p));
             let me = order.len() - 1;
-            for c in self.scene[o].children.iter().rev() {
-                stack.push((*c, me));
+            for c in self.command_children(o).rev() {
+                stack.push((c, me));
             }
         }
         let mut docs: Vec<Option<NodeDoc>> = Vec::with_capacity(order.len());
@@ -761,7 +780,13 @@ impl World {
             let exact = head == "transform" || rest.is_empty();
             let old = if exact { None } else { reg.get_prop(&self.scene[oid], path).ok() };
             let old_script = self.script_path(oid);
-            reg.set_prop(&mut self.scene[oid], path, value.clone())?;
+            if let ComponentState::Terrain(prior) = &before {
+                let mut candidate = Object { terrain_spec: prior.clone(), ..Object::empty() };
+                reg.set_prop(&mut candidate, path, value.clone())?;
+                self.stage_terrain(oid, candidate.terrain_spec)?;
+            } else {
+                reg.set_prop(&mut self.scene[oid], path, value.clone())?;
+            }
             if head == "script" {
                 self.script_written(oid, old_script);
             }
@@ -880,6 +905,10 @@ impl World {
             };
             let source = MeshSource::from_value(v).map_err(|e| CommandError::Reflect(e.at("mesh")))?;
             self.apply_state(oid, ComponentState::Mesh(Some(MeshState { mesh: MeshDoc::from_source(source), lod: Vec::new() })))?;
+        } else if component == "terrain" {
+            let mut candidate = Object::empty();
+            (info.add)(&mut candidate, value).map_err(|e| CommandError::Reflect(e.at(component)))?;
+            self.stage_terrain(oid, candidate.terrain_spec)?;
         } else {
             let old_script = self.script_path(oid);
             (info.add)(&mut self.scene[oid], value).map_err(|e| CommandError::Reflect(e.at(component)))?;
@@ -907,7 +936,11 @@ impl World {
             return Err(CommandError::NoSuchComponent { node: node.clone(), component: component.to_string() });
         }
         let old_script = self.script_path(oid);
-        (info.remove)(&mut self.scene[oid]);
+        if component == "terrain" {
+            self.stage_terrain(oid, None)?;
+        } else {
+            (info.remove)(&mut self.scene[oid]);
+        }
         self.scene.reconcile_camera(oid);
         self.script_written(oid, old_script);
         Ok(applied(Command::Restore { node: node.clone(), state: before }, vec![node.clone()]))
@@ -998,7 +1031,7 @@ impl World {
             ComponentState::ReflectionProbe(p) => self.scene[oid].reflection_probe = p,
             ComponentState::CameraRig(r) => self.scene[oid].camera_rig = r,
             ComponentState::Destructible(d) => self.scene[oid].destructible = d,
-            ComponentState::Terrain(t) => self.scene[oid].terrain_spec = t,
+            ComponentState::Terrain(t) => self.stage_terrain(oid, t)?,
             ComponentState::NavAgent(a) => self.scene[oid].nav_agent = a,
             ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {
@@ -1105,9 +1138,7 @@ impl World {
         let mut stack = vec![(oid, 1)];
         while let Some((o, d)) = stack.pop() {
             max = max.max(d);
-            if let Some(o) = self.scene.get(o) {
-                stack.extend(o.children.iter().map(|c| (*c, d + 1)));
-            }
+            stack.extend(self.command_children(o).map(|child| (child, d + 1)));
         }
         max
     }
@@ -1115,7 +1146,7 @@ impl World {
     /// Position of an object among its siblings: the children of its parent, or the roots of the scene.
     fn sibling_index(&self, oid: ObjectId) -> Option<usize> {
         match self.scene.get(oid)?.parent {
-            Some(p) => self.scene[p].children.iter().position(|c| *c == oid),
+            Some(p) => self.command_children(p).position(|c| c == oid),
             None => self.scene.root_index(oid),
         }
     }
@@ -1125,8 +1156,14 @@ impl World {
         let kids = &mut self.scene[parent].children;
         if let Some(from) = kids.iter().position(|c| *c == child) {
             kids.remove(from);
-            let at = index.min(kids.len());
-            kids.insert(at, child);
+            let at = if self.scene[parent].terrain_spec.is_some() {
+                let next = self.command_children(parent).nth(index);
+                let kids = &self.scene[parent].children;
+                next.and_then(|id| kids.iter().position(|&child| child == id)).unwrap_or(kids.len())
+            } else {
+                index.min(self.scene[parent].children.len())
+            };
+            self.scene[parent].children.insert(at, child);
         }
     }
 }

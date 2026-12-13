@@ -718,12 +718,46 @@ end
 declare extern type Font with
 end
 
+-- A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
+export type TileObject = {
+    -- Positive Tiled object ID, or nil if the source has none.
+    id: number?,
+    -- Full group/layer path.
+    layer: string,
+    name: string,
+    -- Tiled class, falling back to the legacy type and then the empty string.
+    type: string,
+    shape: "point" | "rectangle",
+    -- Point position or rectangle's top-left corner in pixels, Y down.
+    x: number, y: number,
+    -- Scaled full extents; both zero for a point.
+    width: number, height: number,
+    -- Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable.
+    visible: boolean,
+    -- Custom JSON values by name. File paths and object IDs are data, not resolved references.
+    properties: { [string]: any },
+}
+
+export type TileObjectOptions = {
+    -- Map draw origin, after scaling. Default {0, 0}. A vector uses its x and y.
+    origin: (vector | { number } | { x: number, y: number })?,
+    -- Same positive scale as draw.tilemap. Default 1.
+    scale: number?,
+}
+
 declare extern type Tilemap with
     columns: number
     rows: number
     width: number
     height: number
+    -- Tile layers only. Object layers have their own index and never change map:get's default layer.
     layers: { string }
+    -- Full Tiled object-layer paths in source order. Empty on Tilemap.new.
+    object_layers: { string }
+    -- Points and axis-aligned rectangles in file order. Group and layer offsets are applied before scale and origin.
+    function objects(self, layer: string, opts: TileObjectOptions?): { TileObject }
+    -- Look up a unique name or numeric Tiled ID. Missing or unsupported objects return nil; ambiguous matches are errors.
+    function object(self, layer: string, nameOrId: string | number, opts: TileObjectOptions?): TileObject?
     -- One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
     function get(self, column: number, row: number, layer: string?): number
     function set(self, column: number, row: number, tile: number, layer: string?): ()
@@ -1001,7 +1035,7 @@ export type ParticleSpec = {
     -- color fades to transparent.
     -- Default white, fading to transparent.
     color: any?,
-    -- Turns per second at random in this range (radians).
+    -- Angular speed in radians per second. A pair gives a random range.
     -- Default 0.
     spin: (number | { number })?,
     -- Blending with the background.
@@ -2356,6 +2390,7 @@ declare Tilemap: {
     }) -> Tilemap,
     -- Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
     -- A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.
+    -- Read points and rectangles with map:objects or map:object. An object-only level needs no tileset.
     load: (path: string) -> Tilemap,
 }
 
@@ -2588,6 +2623,7 @@ declare decals: {
 declare extern type Decal with
     -- false once removed, cleared, or pushed out by newer decals
     alive: boolean
+    -- World-space centre. Set a vector to move the projection; reads nil after removal.
     position: vector?
     -- write only: multiplied with the image
     color: ColorLike

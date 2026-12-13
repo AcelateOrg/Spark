@@ -9,9 +9,10 @@ use crate::model::{Interpolation, Primitive, UNREAD_DEPENDENCY, check_tree, exte
 use crate::sink::PreparedModel;
 use spark_types::MeshId;
 use spark_types::clock::SystemTime;
-use spark_types::mesh::MeshData;
+use spark_types::mesh::{Aabb, MeshData, ShapeHint, Vertex};
 
-const MAGIC: &[u8; 8] = b"SPKMDL02";
+const MAGIC: &[u8; 8] = b"SPKMDL03";
+const LEGACY_MAGIC: &[u8; 8] = b"SPKMDL02";
 const MAX_DECODED: usize = 512 * 1024 * 1024;
 const HEADER: usize = 41;
 pub type Simplifier = fn(&MeshData, usize, f32) -> Vec<u32>;
@@ -112,6 +113,37 @@ pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8
     decode_with(path, stamp, source, cache, |file| spark_types::vfs::read(file).ok())
 }
 
+// Bincode stores struct fields in order without field names. Decode the old 12-float
+// record explicitly: serde defaults alone would steal four floats from the next vertex.
+// Expand to the final size while reading, not via a second copy of the whole vertex buffer.
+type VertexV2 = ([f32; 3], [f32; 3], [f32; 2], [f32; 4]);
+
+#[repr(transparent)]
+#[derive(serde::Deserialize)]
+#[serde(from = "VertexV2")]
+struct UpgradedVertex(Vertex);
+
+impl From<VertexV2> for UpgradedVertex {
+    fn from((position, normal, uv, tangent): VertexV2) -> Self {
+        Self(Vertex { position, normal, uv, tangent, ..Default::default() })
+    }
+}
+
+fn decode_v2(raw: &[u8]) -> Option<(PreparedModel, usize)> {
+    type MeshV2 = (Vec<UpgradedVertex>, Vec<u32>, ShapeHint);
+    type ModelV2 = (crate::ModelData, Vec<(MeshV2, Aabb)>, Vec<spark_types::ImageData>);
+    let ((model, meshes, textures), read): (ModelV2, usize) =
+        bincode::serde::decode_from_slice(raw, bincode::config::standard().with_limit::<MAX_DECODED>()).ok()?;
+    let meshes = meshes
+        .into_iter()
+        .map(|((vertices, indices, shape), bounds)| {
+            let vertices = vertices.into_iter().map(|v| v.0).collect();
+            (MeshData { vertices, indices, shape }, bounds)
+        })
+        .collect();
+    Some((PreparedModel { path: PathBuf::new(), stamp: None, model, meshes, textures }, read))
+}
+
 fn decode_with(
     path: &Path,
     stamp: Option<SystemTime>,
@@ -119,17 +151,26 @@ fn decode_with(
     cache: &[u8],
     mut dependency: impl FnMut(&Path) -> Option<Vec<u8>>,
 ) -> Option<PreparedModel> {
-    if !supported(path) || cache.len() < HEADER || &cache[..8] != MAGIC || cache[8..40] != fingerprint(source) || cache[40] > 1 {
+    let legacy = cache.starts_with(LEGACY_MAGIC);
+    if !supported(path)
+        || cache.len() < HEADER
+        || (!legacy && !cache.starts_with(MAGIC))
+        || cache[8..40] != fingerprint(source)
+        || cache[40] > 1
+    {
         return None;
     }
     let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&cache[HEADER..], MAX_DECODED).ok()?;
-    let (mut model, read): (PreparedModel, usize) =
-        bincode::serde::decode_from_slice(&raw, bincode::config::standard().with_limit::<MAX_DECODED>()).ok()?;
+    let (mut model, read) = if legacy {
+        decode_v2(&raw)?
+    } else {
+        bincode::serde::decode_from_slice(&raw, bincode::config::standard().with_limit::<MAX_DECODED>()).ok()?
+    };
     if read != raw.len() || !valid(&model) {
         return None;
     }
     // An older SPKMDL02 may have cached the runtime fallback, even with a matching image hash.
-    spark_types::panics::caught(|| check_image_dependencies(source, &model.model)).ok()?.ok()?;
+    spark_types::panics::caught(|| check_source(source, &model.model, legacy)).ok()?.ok()?;
     for (name, hash) in &model.model.dependencies {
         if *hash == UNREAD_DEPENDENCY || spark_types::vfs::game_relative(name).ok()?.as_str() != name {
             return None;
@@ -144,9 +185,9 @@ fn decode_with(
     Some(model)
 }
 
-/// Read the JSON fields linking triangle materials to images, without loading buffers or decoding textures.
+/// Check triangle attributes and material images without loading buffers or decoding textures.
 /// Checking *all* declared images would break lazy imports, e.g. a material not used by any triangle.
-fn check_image_dependencies(source: &[u8], model: &crate::ModelData) -> Result<(), String> {
+fn check_source(source: &[u8], model: &crate::ModelData, legacy: bool) -> Result<(), String> {
     use gltf::json::{self, validation::Checked};
 
     #[derive(Default, serde::Deserialize)]
@@ -170,6 +211,11 @@ fn check_image_dependencies(source: &[u8], model: &crate::ModelData) -> Result<(
     for primitive in refs.meshes.iter().flat_map(|mesh| &mesh.primitives) {
         if primitive.mode != Checked::Valid(json::mesh::Mode::Triangles) {
             continue;
+        }
+        // The old importer ignored COLOR_0 even when the source hash matched. Reload
+        // those primitives from the source instead of silently turning their colors white.
+        if legacy && primitive.attributes.contains_key(&Checked::Valid(gltf::Semantic::Colors(0))) {
+            return Err("SPKMDL02 cannot preserve COLOR_0".into());
         }
         let material = &baked.next().ok_or("missing triangle primitive")?.material;
         let Some(id) = primitive.material else { continue };
@@ -226,7 +272,10 @@ fn valid(prepared: &PreparedModel) -> bool {
     for (mesh, _) in &prepared.meshes {
         if !mesh.indices.len().is_multiple_of(3)
             || mesh.indices.iter().any(|&i| i as usize >= mesh.vertices.len())
-            || mesh.vertices.iter().any(|v| v.position.iter().chain(&v.normal).chain(&v.uv).chain(&v.tangent).any(|v| !v.is_finite()))
+            || mesh.vertices.iter().any(|v| {
+                v.position.iter().chain(&v.normal).chain(&v.uv).chain(&v.tangent).any(|c| !c.is_finite())
+                    || !v.color.iter().all(|c| (0.0..=1.0).contains(c))
+            })
         {
             return false;
         }
@@ -312,7 +361,7 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
         return Err("model has invalid geometry or animation data".into());
     }
     if supported(path) {
-        spark_types::panics::caught(|| check_image_dependencies(source, &prepared.model))
+        spark_types::panics::caught(|| check_source(source, &prepared.model, false))
             .map_err(|_| "malformed glTF material data")?
             .map_err(|error| format!("cannot cache model '{}': {error}", path.display()))?;
     }
@@ -452,6 +501,90 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
     }
 
+    /// Re-encode the migrated model, not just the input bytes: all original fields
+    /// must still reproduce the exact SPKMDL02 fixture.
+    fn payload_v2(model: &PreparedModel) -> Vec<u8> {
+        let meshes: Vec<_> = model
+            .meshes
+            .iter()
+            .map(|(mesh, bounds)| {
+                let vertices: Vec<VertexV2> = mesh.vertices.iter().map(|v| (v.position, v.normal, v.uv, v.tangent)).collect();
+                ((vertices, &mesh.indices, mesh.shape), bounds)
+            })
+            .collect();
+        bincode::serde::encode_to_vec((&model.model, meshes, &model.textures), bincode::config::standard()).unwrap()
+    }
+
+    // Three skinned vertices. Keep the colour plane separate to exercise replacement
+    // of just its encoding (float RGB, normalised 8- and 16-bit RGBA) below.
+    const PAINT: &[u8] = br#"{
+            "asset":{"version":"2.0"},
+            "buffers":[{"byteLength":60,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAPwAAgD8AAAAAAAAAAAAAAAAAAAAA/wAAAP8AAAD/AAAA"},{"byteLength":12,"uri":"data:application/octet-stream;base64,AID/AP+A//+AgP+A"}],
+            "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":1,"byteLength":12},{"buffer":0,"byteOffset":36,"byteLength":12},{"buffer":0,"byteOffset":48,"byteLength":12}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"},{"bufferView":2,"componentType":5121,"count":3,"type":"VEC4"},{"bufferView":3,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1,"JOINTS_0":2,"WEIGHTS_0":3}}]}],
+            "skins":[{"joints":[1]}],
+            "nodes":[{"mesh":0,"skin":0},{}],
+            "scene":0,
+            "scenes":[{"nodes":[0,1]}]
+        }"#;
+
+    #[test]
+    fn vertex_colors_survive_cache_and_lod_remapping_but_not_a_stale_v2() {
+        let path = Path::new("paint.gltf");
+        let bytes = compile(path, PAINT, None).unwrap();
+        assert_eq!(&bytes[..8], b"SPKMDL03");
+        let mut prepared = decode(path, None, PAINT, &bytes).unwrap();
+        let mesh = &prepared.meshes[0].0;
+        assert!(prepared.model.meshes[0][0].skin.is_some());
+        assert_eq!(mesh.vertices[0].color, [0.0, 128.0 / 255.0, 1.0, 0.0]);
+        assert_eq!(mesh.vertices[1].color, [1.0, 128.0 / 255.0, 1.0, 1.0]);
+        let lod = compact(mesh, vec![2, 0, 1]);
+        assert_eq!(lod.vertices[0].color, [128.0 / 255.0, 128.0 / 255.0, 1.0, 128.0 / 255.0]);
+        assert_eq!(lod.vertices[1].color, mesh.vertices[0].color);
+
+        // A genuine old body and a matching source hash, not merely a header swap.
+        let mut old = bytes[..HEADER].to_vec();
+        old[..8].copy_from_slice(LEGACY_MAGIC);
+        old.extend(miniz_oxide::deflate::compress_to_vec_zlib(&payload_v2(&prepared), 6));
+        assert!(!is_current(path, PAINT, &old, false));
+        for channel in [f32::NAN, 1.1, -0.01] {
+            prepared.meshes[0].0.vertices[1].color[3] = channel;
+            assert!(decode(path, None, PAINT, &encode(&prepared, PAINT, false).unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn vertex_color_formats_and_missing_or_invalid_channels() {
+        use gltf::json::{Value, deserialize::from_slice, serialize::to_vec};
+
+        let original: Value = from_slice(PAINT).unwrap();
+        let load = |doc: &Value| PreparedModel::from_bytes("paint.gltf".into(), None, &to_vec(doc).unwrap());
+        let mut doc = original.clone();
+        let attrs = &mut doc["meshes"][0]["primitives"][0]["attributes"];
+        attrs.as_object_mut().unwrap().remove("COLOR_0");
+        assert!(load(&doc).unwrap().meshes[0].0.vertices.iter().all(|v| v.color == [1.0; 4]));
+        assert!(MeshData::cube(1.0).vertices.iter().all(|v| v.color == [1.0; 4]));
+
+        // The triangle's positions are also legal linear float RGB values.
+        doc["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = 0.into();
+        assert_eq!(load(&doc).unwrap().meshes[0].0.vertices[2].color, [0.5, 1.0, 0.0, 1.0]);
+
+        let mut doc = original.clone();
+        doc["accessors"][1]["componentType"] = 5123.into();
+        doc["buffers"][1]["byteLength"] = 24.into();
+        doc["bufferViews"][1]["byteLength"] = 24.into();
+        doc["buffers"][1]["uri"] = "data:application/octet-stream;base64,NBIAgP//AQA0EgCA//8BADQSAID//wEA".into();
+        let rgba = load(&doc).unwrap().meshes[0].0.vertices[0].color;
+        assert_eq!(rgba, [4660.0, 32768.0, 65535.0, 1.0].map(|c| c / 65535.0));
+
+        for (key, value) in [("count", Value::from(2)), ("normalized", Value::from(false))] {
+            let mut bad = original.clone();
+            bad["accessors"][1][key] = value;
+            assert!(matches!(load(&bad), Err(error) if error.contains("COLOR_0")));
+        }
+    }
+
     #[test]
     fn reads_skinned_model_cache_from_bincode_2_0_1() {
         // SPKMDL02 emitted by the original importer from the checked-in rig, without LOD.
@@ -465,7 +598,11 @@ mod tests {
         assert_eq!(model.path, path);
         assert_eq!((info.nodes, info.clips, info.base_triangles, model.model.skins.len()), (6, 3, 48, 1));
         let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&cache[HEADER..], MAX_DECODED).unwrap();
-        assert_eq!(bincode::serde::encode_to_vec(&model, bincode::config::standard()).unwrap(), raw);
+        assert_eq!(payload_v2(&model), raw);
+        let (upgraded, read) = decode_v2(&raw).expect("old payload needs no source for white defaults");
+        assert_eq!(read, raw.len());
+        assert_eq!(model.meshes, upgraded.meshes);
+        assert!(model.meshes.iter().flat_map(|(mesh, _)| &mesh.vertices).all(|v| v.color == [1.0; 4]));
         let fresh = compile(path, source, None).unwrap();
         assert!(is_current(path, source, &fresh, false));
     }

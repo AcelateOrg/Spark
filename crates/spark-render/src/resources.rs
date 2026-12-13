@@ -12,6 +12,8 @@ pub(crate) struct GpuMesh {
     pub(crate) indices: wgpu::Buffer,
     pub(crate) index_count: u32,
     pub(crate) vertex_count: usize,
+    /// Whether an authored vertex can cut a hole in a caster. Updated on same-size edits too.
+    pub(crate) has_alpha: bool,
     /// `Assets::mesh_version` when uploaded.
     pub(crate) version: u64,
 }
@@ -23,6 +25,8 @@ pub(crate) struct GpuCube {
 }
 
 pub(crate) struct GpuTexture {
+    /// True for coverage below one or an imported chain whose mip levels may carry coverage.
+    pub(crate) has_alpha: bool,
     pub(crate) texture: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
     pub(crate) nearest: wgpu::BindGroup,
@@ -113,6 +117,7 @@ pub(crate) struct ShadowRequest {
 
 /// One object to draw this frame (before sorting / batching).
 pub(crate) struct Candidate {
+    pub(crate) masked_shadow: bool,
     pub(crate) id: spark_core::ObjectId,
     pub(crate) uniform: ObjectUniform,
     /// The batch ([`BatchKey`]) this object belongs to, assigned once per frame: the opaque order sorts on it.
@@ -156,10 +161,28 @@ pub(crate) struct BatchKey {
     pub(crate) emissive_map: Option<usize>,
 }
 
-impl BatchKey {
-    /// A shadow caster: the depth pass reads no material, so casters of one mesh and skin share a batch.
-    pub(crate) fn shadow(mesh: usize, skin: Option<spark_core::ObjectId>) -> Self {
-        Self { shader: ShaderRef::Default, variant: 0, mesh, skin, texture: None, normal_map: None, orm_map: None, emissive_map: None }
+/// Only depth batches use this bit. Surface variants have their own namespace.
+pub(crate) const SHADOW_MASK: u8 = 1;
+
+impl Candidate {
+    /// Keep solid casters together even if their surface textures differ. Cutouts sample
+    /// only the base texture; tint, tiling and cutoff are still per-instance uniforms.
+    pub(crate) fn shadow_order(&self) -> (bool, Option<usize>, usize) {
+        (self.masked_shadow, if self.masked_shadow { self.texture } else { None }, self.mesh)
+    }
+
+    pub(crate) fn shadow_key(&self) -> BatchKey {
+        let (masked, texture, mesh) = self.shadow_order();
+        BatchKey {
+            shader: ShaderRef::Default,
+            variant: if masked { SHADOW_MASK } else { 0 },
+            mesh,
+            skin: self.skin,
+            texture,
+            normal_map: None,
+            orm_map: None,
+            emissive_map: None,
+        }
     }
 }
 

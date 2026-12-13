@@ -101,19 +101,7 @@ fn heightmap(path: &str, resolution: usize, max_height: f32) -> LuaResult<Vec<f3
         ImageData::load(&full)
     })
     .map_err(|e| rt(format!("terrain.create.height: {e}")))?;
-    let mut heights = Vec::with_capacity(resolution * resolution);
-    for z in 0..resolution {
-        let t = z as f32 / (resolution - 1) as f32;
-        let iy = (t * (image.height.saturating_sub(1)) as f32).round() as u32;
-        for x in 0..resolution {
-            let s = x as f32 / (resolution - 1) as f32;
-            let ix = (s * (image.width.saturating_sub(1)) as f32).round() as u32;
-            let p = image.pixel(ix, iy);
-            // A heightmap is greyscale: the red channel, 0 = the lowest point and 255 = max_height.
-            heights.push(p[0] as f32 / 255.0 * max_height);
-        }
-    }
-    Ok(heights)
+    spark_core::terrain::sample_heightmap(&image, resolution, max_height).map_err(|e| rt(format!("terrain.create.height: {e}")))
 }
 
 fn parse_height(lua: &Lua, value: &Value, resolution: usize, size: Vec2, max_height: f32) -> LuaResult<Vec<f32>> {

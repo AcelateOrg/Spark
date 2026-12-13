@@ -20,11 +20,15 @@ impl ColliderDebug {
     pub fn lines(&mut self, world: &World, id: ObjectId, draw: impl FnMut([Vec3; 2])) {
         let Some(o) = world.scene.get(id) else { return };
         let Some(body) = &o.body else { return };
-        let (scale, rot, pos, basis) = if body.colliders.is_empty() {
+        let affine = !body.colliders.is_empty() || (o.terrain().is_some() && o.parent().is_some());
+        let (scale, rot, pos, basis) = if !affine {
             let (s, r, p) = world.scene.world_parts(id);
             (s, r, p, None)
         } else {
             let (rot, pos, basis) = compound_frame(&world.scene, id, o.parent().is_none().then_some(o.transform));
+            if o.terrain().is_some() && (!basis.is_finite() || basis.determinant() == 0.0) {
+                return;
+            }
             (Vec3::ONE, rot, pos, Some(basis))
         };
         let geometry = collider_geometry(world, o, body, scale, basis);
