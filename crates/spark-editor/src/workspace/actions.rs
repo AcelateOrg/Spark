@@ -455,7 +455,10 @@ impl Workspace {
                     return None;
                 };
                 match doc.make_prefab(&id, &path) {
-                    Ok(()) => toasts.success(tf("hierarchy.prefab_made", &[("path", &path)])),
+                    Ok(()) => {
+                        self.explorer.invalidate();
+                        toasts.success(tf("hierarchy.prefab_made", &[("path", &path)]));
+                    }
                     Err(e) => toasts.error(e),
                 }
             }

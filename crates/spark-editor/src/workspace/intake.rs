@@ -43,7 +43,7 @@ impl Batch {
 
     /// True closes the modal. A failed preflight keeps the list editable.
     pub(super) fn ui(&mut self, ui: &mut egui::Ui, docs: &Documents, blocker: Option<&str>, actions: &mut Vec<Action>) -> bool {
-        ui.heading(t("intake.title"));
+        use crate::theme::dialog::{self, Actions, Choice};
         let dest = self.dir.strip_prefix(&self.root).unwrap_or(&self.dir);
         let target = tf("dialog.in_folder", &[("path", &format!("/{}", dest.display()))]);
         ui.add(egui::Label::new(target).truncate()).on_hover_text(self.dir.display().to_string());
@@ -74,33 +74,34 @@ impl Batch {
             }
             self.error = result.error;
         }
-        let max_height = (ui.ctx().content_rect().height() - 150.0).max(85.0);
+        ui.add(egui::Label::new(tf("intake.limits", &[("count", &MAX_FILES), ("size", &LIMIT_MIB)])).wrap());
+        if let Some(error) = blocker.or(self.error.as_deref()) {
+            ui.add(egui::Label::new(egui::RichText::new(error).color(theme::ERROR)).truncate()).on_hover_text(error);
+        }
         let mut remove = None;
-        egui::ScrollArea::vertical().id_salt("import-instructions").max_height(max_height).show(ui, |ui| {
-            ui.label(tf("intake.limits", &[("count", &MAX_FILES), ("size", &LIMIT_MIB)]));
-            ui.small(t("intake.bundle"));
-            if let Some(error) = blocker.or(self.error.as_deref()) {
-                ui.colored_label(theme::ERROR, error);
-            }
-            ui.add_space(5.0);
-            egui::ScrollArea::vertical().id_salt("import-files").max_height(max_height * 0.45).show_rows(
-                ui,
-                24.0,
-                self.files.len(),
-                |ui, rows| {
+        let row_height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body));
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            egui::ScrollArea::vertical()
+                .id_salt("import-files")
+                .max_height((dialog::body_height(ui, 424.0) - 76.0).max(row_height))
+                .auto_shrink([false, true])
+                .show_rows(ui, row_height, self.files.len(), |ui, rows| {
                     for i in rows {
                         let file = &self.files[i];
-                        ui.horizontal(|ui| {
-                            if theme::icon_button_sized(ui, icon::CLOSE, false, t("intake.remove"), 20.0).clicked() {
-                                remove = Some(i);
-                            }
-                            let title = file.file_name().unwrap_or_default().to_string_lossy();
-                            ui.add(egui::Label::new(title.as_ref()).truncate()).on_hover_text(file.display().to_string());
+                        ui.push_id((i, file), |ui| {
+                            ui.horizontal(|ui| {
+                                if theme::icon_button_sized(ui, icon::CLOSE, false, t("intake.remove"), 24.0).clicked() {
+                                    remove = Some(i);
+                                }
+                                let title = file.file_name().unwrap_or_default().to_string_lossy();
+                                ui.add(egui::Label::new(title.as_ref()).truncate()).on_hover_text(file.display().to_string());
+                            });
                         });
                     }
-                },
-            );
+                });
         });
+        ui.add(egui::Label::new(egui::RichText::new(t("intake.bundle")).small().color(theme::TEXT_DIM)).wrap());
         if let Some(i) = remove {
             self.files.remove(i);
             self.error = None;
@@ -108,15 +109,9 @@ impl Batch {
                 return true;
             }
         }
-        ui.separator();
         let label = tf("intake.confirm", &[("count", &self.files.len())]);
-        let mut cancel = false;
-        let mut ok = false;
-        ui.horizontal(|ui| {
-            ok = ui.add_enabled(blocker.is_none(), theme::primary_button(label)).clicked();
-            cancel = ui.button(t("common.cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
-        });
-        if ok && !cancel && blocker.is_none() {
+        let choice = Actions::new(&label).enabled(blocker.is_none() && !self.files.is_empty()).show(ui);
+        if choice == Choice::Primary && blocker.is_none() {
             let root = self.root.clone();
             let dir = self.dir.clone();
             let files = self.files.clone();
@@ -134,7 +129,7 @@ impl Batch {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        cancel
+        choice == Choice::Cancel
     }
 }
 

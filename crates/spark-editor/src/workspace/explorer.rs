@@ -159,7 +159,11 @@ impl Search {
     }
 
     fn result<'a>(&self, nodes: &'a [Node], row: usize) -> &'a Node {
-        let (file, folders) = self.files[self.hits[row]].route.split_last().expect("every file has a slot");
+        Self::node_at(nodes, &self.files[self.hits[row]])
+    }
+
+    fn node_at<'a>(nodes: &'a [Node], entry: &Entry) -> &'a Node {
+        let (file, folders) = entry.route.split_last().expect("every file has a slot");
         let children = folders.iter().fold(nodes, |tree, &index| tree[index].children.as_slice());
         &children[*file]
     }
@@ -217,6 +221,7 @@ pub struct Explorer {
     needs_scan: bool,
     show_hidden: bool,
     pending_scan: Option<Receiver<Scan>>,
+    index_version: u64,
     scan_issue: Option<String>,
 }
 
@@ -243,6 +248,7 @@ impl Explorer {
             needs_scan: true,
             show_hidden: false,
             pending_scan: None,
+            index_version: 0,
             scan_issue: None,
         }
     }
@@ -312,6 +318,7 @@ impl Explorer {
                     if scan.search.update(&self.filter) && scan.search.query == self.search.query {
                         scan.search.scroll_top = false;
                     }
+                    self.index_version = self.index_version.wrapping_add(1);
                     self.nodes = scan.nodes;
                     self.search = scan.search;
                     self.scan_issue = scan.first_issue;
@@ -347,6 +354,28 @@ impl Explorer {
             Ok(_) => self.pending_scan = Some(receive),
             Err(error) => self.scan_issue = Some(error.to_string()),
         }
+    }
+
+    /// The palette can be opened while the Project drawer is folded. Poll the same
+    /// worker rather than walking the whole project again on the UI thread.
+    pub(super) fn palette_index(&mut self, ctx: &egui::Context) -> (u64, Option<&'static str>) {
+        self.scan(ctx);
+        let status = if self.pending_scan.is_some() {
+            Some(t("explorer.indexing"))
+        } else {
+            self.scan_issue.as_ref().map(|_| t("explorer.index_incomplete"))
+        };
+        (self.index_version, status)
+    }
+
+    pub(super) fn palette_files(&self) -> impl Iterator<Item = &Path> {
+        self.search.files.iter().filter_map(|entry| {
+            let node = Search::node_at(&self.nodes, entry);
+            if node.dir || node.dimmed || entry.folded.split('/').any(|name| name.starts_with('.') || name == "node_modules") {
+                return None;
+            }
+            node.path.strip_prefix(&self.root).ok()
+        })
     }
 
     /// Creation from the toolbar follows the visible folder, not a stale selection in an unrelated panel.
@@ -520,6 +549,7 @@ fn scan_dir(dir: &Path, show_hidden: bool, dimmed: bool, depth: usize, first_iss
         }
         let path = e.path();
         let is_dir = match e.file_type() {
+            Ok(kind) if kind.is_symlink() => continue,
             Ok(kind) => kind.is_dir(),
             Err(error) => {
                 first_issue.get_or_insert_with(|| format!("{}: {error}", path.display()));

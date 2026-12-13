@@ -40,32 +40,28 @@ impl Preferences {
     }
 
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Decision {
-        ui.heading(t("preferences.title"));
+        use crate::theme::dialog::{self, Actions, Choice};
         ui.label(RichText::new(t("preferences.scope")).small().color(theme::TEXT_DIM));
         let width = ui.available_width();
         theme::search_field(ui, &mut self.search, t("preferences.search"), width);
-        ui.add_space(4.0);
-        let height = (ui.ctx().content_rect().height() - 172.0).max(86.0);
+        let height = dialog::body_height(ui, 414.0);
         let query = self.search.trim().to_lowercase();
-        egui::ScrollArea::vertical().id_salt(("preferences", &query)).max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("preferences", &query)).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             self.fields(ui, &query);
-        });
-        ui.separator();
-        let mut decision = Decision::Editing;
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(theme::primary_button(t("preferences.apply"))).clicked() {
-                self.apply(settings);
-                decision = Decision::Applied;
-            }
-            if ui.button(t("common.cancel")).clicked() {
-                decision = Decision::Cancelled;
-            }
             if let Some(path) = Settings::file() {
+                ui.separator();
                 let storage = tf("settings.stored_in", &[("path", &path.display())]);
-                ui.add(egui::Label::new(RichText::new("editor.toml").small().color(theme::TEXT_DIM)).truncate()).on_hover_text(storage);
+                ui.add(egui::Label::new(RichText::new(&storage).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(storage);
             }
         });
-        decision
+        match Actions::new(t("preferences.apply")).show(ui) {
+            Choice::Primary => {
+                self.apply(settings);
+                Decision::Applied
+            }
+            Choice::Cancel => Decision::Cancelled,
+            _ => Decision::Editing,
+        }
     }
 
     fn fields(&mut self, ui: &mut egui::Ui, query: &str) {

@@ -153,7 +153,10 @@ a cell to select its set, tile and orientation. Keep `firstgid` ranges in increa
 ID gaps are preserved: if the first set starts at 7 and the next at 12, its first tile is 6 in Luau.
 Refreshing one image keeps the others in memory. An invalid replacement leaves the current map intact.
 
-The visual view accepts finite orthogonal JSON maps. Use one image per set (up to 4096×4096, 96 MiB of
+The visual view accepts finite orthogonal JSON maps. Nested groups keep their Tiled order, names
+(such as `Harbor/Water` in `map:get`), tint, visibility, opacity, locks and `spark.markers`. Edit the
+tile layers inside a group; its object and image layers remain untouched in the JSON. Groups with
+offsets still open as text. Use one image per set (up to 4096×4096, 96 MiB of
 decoded RGBA across distinct images), explicit columns and tile count, matching tile dimensions with no
 offset, optional margin and spacing, and aligned, uncompressed tile layers (up to 262,144 cells including hidden
 layers). The external .tsj must be at most 8 MiB. Image collections, nested sets and XML .tsx are not supported.

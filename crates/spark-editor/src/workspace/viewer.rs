@@ -208,7 +208,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
             Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
-            Tab::Hierarchy => plain(icon::SCENE, t("tab.hierarchy")),
+            Tab::Hierarchy => plain(icon::HIERARCHY, t("tab.hierarchy")),
             Tab::Inspector => plain(icon::INSPECTOR, t("tab.inspector")),
             Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
             Tab::AnimationPreview => plain(icon::ANIMATOR, t("tab.animation_preview")),
@@ -216,10 +216,10 @@ impl TabViewer for Viewer<'_> {
             Tab::Assistant => plain(icon::ASSISTANT, t("tab.assistant")),
             Tab::SceneView => match self.scene.as_ref() {
                 Some(d) if d.is_dirty() => {
-                    RichText::new(format!("{}  {} {}", icon::CUBE, d.file_name(), icon::DOT)).color(theme::WARN).into()
+                    RichText::new(format!("{}  {} {}", icon::SCENE, d.file_name(), icon::DOT)).color(theme::WARN).into()
                 }
-                Some(d) => plain(icon::CUBE, &d.file_name()),
-                None => plain(icon::CUBE, t("tab.scene_view")),
+                Some(d) => plain(icon::SCENE, &d.file_name()),
+                None => plain(icon::SCENE, t("tab.scene_view")),
             },
         }
     }

@@ -228,9 +228,7 @@ impl ProjectOptions {
     /// Returns true only for Cancel or a deliberate hand-off. Apply keeps the
     /// form alive until the workspace has checked locks and saved successfully.
     pub(super) fn ui(&mut self, ui: &mut egui::Ui, project: &Project, blocker: Option<&str>, actions: &mut Vec<Action>) -> bool {
-        ui.heading(t("project_options.title"));
-        ui.add(egui::Label::new(RichText::new(project.root.display().to_string()).small().color(theme::TEXT_DIM)).truncate())
-            .on_hover_text(project.root.display().to_string());
+        use crate::theme::dialog::{self, Actions, Choice};
         let width = ui.available_width();
         theme::search_field(ui, &mut self.search, t("preferences.search"), width);
         ui.horizontal_wrapped(|ui| {
@@ -284,11 +282,11 @@ impl ProjectOptions {
         );
         let mut close = false;
         let mut changed = self.form.as_ref().is_ok_and(WindowForm::changed);
-        let height = (ui.ctx().content_rect().height() - 214.0).max(78.0);
+        let height = (dialog::body_height(ui, 436.0) - 28.0).max(38.0);
         egui::ScrollArea::vertical()
             .id_salt(("project-form", self.section as usize, &query))
             .max_height(height)
-            .auto_shrink([false, true])
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 if !window && !package && !imports {
                     ui.label(t("preferences.no_match"));
@@ -347,18 +345,23 @@ impl ProjectOptions {
                     }
                 }
             });
-        ui.separator();
-        if let Some(message) = blocker.or(self.error.as_deref()) {
-            ui.add(egui::Label::new(RichText::new(message).color(theme::WARN)).truncate()).on_hover_text(message);
+        let status = blocker.or(self.error.as_deref());
+        let message = status.unwrap_or_else(|| if changed { t("project_options.changed") } else { "" });
+        let path = project.root.display().to_string();
+        let text = if message.is_empty() { path.as_str() } else { message };
+        let color = if status.is_some() {
+            theme::WARN
         } else if changed {
-            ui.label(RichText::new(t("project_options.changed")).small().color(theme::INFO));
+            theme::INFO
+        } else {
+            theme::TEXT_DIM
+        };
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate()).on_hover_text(text);
+        match Actions::new(t("project_options.apply")).enabled(!close && changed && blocker.is_none()).show(ui) {
+            Choice::Primary => actions.push(Action::ApplyProjectSettings),
+            Choice::Cancel => close = true,
+            _ => {}
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(changed && blocker.is_none(), theme::primary_button(t("project_options.apply"))).clicked() {
-                actions.push(Action::ApplyProjectSettings);
-            }
-            close |= ui.button(t("common.cancel")).clicked();
-        });
         close
     }
 }

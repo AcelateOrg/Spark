@@ -17,6 +17,81 @@ pub enum WorkArea {
     Asset,
 }
 
+/// Keep target positions identical across game-state changes. Only the captions are conditional:
+/// first Restart, then Step, Pause and finally Play collapse to symbols as the window shrinks.
+struct Transport {
+    slots: [f32; 4],
+}
+
+impl Transport {
+    fn fit(ui: &egui::Ui, width: f32) -> Self {
+        let mut slots = [
+            theme::command_width(ui, t("viewport.play")).max(theme::command_width(ui, t("viewport.stop"))),
+            theme::command_width(ui, t("game.pause")).max(theme::command_width(ui, t("game.resume"))),
+            theme::command_width(ui, t("game.step")).max(theme::command_width(ui, t("symbols.frame_one"))),
+            theme::command_width(ui, t("game.restart")),
+        ];
+        let mut needed = (Self { slots }).width();
+        for slot in slots.iter_mut().rev() {
+            if needed <= width {
+                break;
+            }
+            needed -= *slot - 22.0;
+            *slot = 22.0;
+        }
+        Self { slots }
+    }
+
+    fn width(&self) -> f32 {
+        // Four controls, three 2-point gaps and the group frame.
+        self.slots.iter().sum::<f32>() + 12.0
+    }
+
+    fn show(&self, ui: &mut egui::Ui, state: GameState, embedded: bool, actions: &mut Vec<Action>) {
+        let stopped = state == GameState::Stopped;
+        let paused = state == GameState::Paused;
+        let ready = matches!(state, GameState::Running | GameState::Paused);
+        let stop = if embedded { t("game.stop_embedded_hint") } else { t("game.stop_external_hint") };
+        let play = if stopped {
+            (icon::RUN, t("viewport.play"), format!("{} (F5)", t("game.run")), Action::TogglePlay)
+        } else {
+            (icon::STOP, t("viewport.stop"), format!("{stop} (Shift+F5)"), Action::Stop)
+        };
+        let pause = if paused { t("game.resume") } else { t("game.pause") };
+        let step = if stopped {
+            let key = ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
+            (icon::FIRST_FRAME, t("symbols.frame_one"), format!("{} ({key})", t("game.first_frame")), Action::FirstFrame)
+        } else {
+            (icon::STEP, t("game.step"), format!("{} (F7)", t("game.step")), Action::Step)
+        };
+        let commands = [
+            (play, state != GameState::Stopping, false),
+            ((if paused { icon::RUN } else { icon::PAUSE }, pause, format!("{pause} (F6)"), Action::TogglePause), ready, paused),
+            (step, stopped || ready, false),
+            (
+                (icon::RESTART, t("game.restart"), format!("{} (Ctrl+F5)", t("game.restart")), Action::Restart),
+                !stopped && state != GameState::Stopping,
+                false,
+            ),
+        ];
+        theme::group(ui, |ui| {
+            for (((glyph, label, mut hint, action), enabled, on), slot) in commands.into_iter().zip(self.slots) {
+                if !enabled {
+                    let why = if stopped { t("symbols.play_first") } else { game::state_label(state).1 };
+                    hint.push('\n');
+                    hint.push_str(why);
+                }
+                let caption = if slot > 22.0 { label } else { "" };
+                ui.add_enabled_ui(enabled, |ui| {
+                    if theme::command_slot(ui, glyph, caption, on, &hint, slot).clicked() {
+                        actions.push(action);
+                    }
+                });
+            }
+        });
+    }
+}
+
 impl Workspace {
     /// Play can be starting while the old preview is still visible. All transport controls must
     /// target that same session, including while a previous external process is stopping.
@@ -60,17 +135,9 @@ impl Workspace {
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
         let state = self.transport_state();
         let viewport_active = self.viewport.play_active();
-        let playing = state != GameState::Stopped;
-
-        // Reserve guaranteed non-overlapping rects: center stays centered when wide, shifts cleanly when narrow.
-        let wide = bar.width() >= 1080.0;
-        let center_w = if wide {
-            256.0
-        } else if bar.width() >= 760.0 {
-            172.0
-        } else {
-            118.0
-        };
+        // Preserve the menu and the project tools before opting into longer localized captions.
+        let transport = Transport::fit(ui, (bar.width() - 700.0).max(100.0));
+        let center_w = transport.width();
         let ideal_center_left = bar.center().x - center_w * 0.5;
         let min_left_w = 240.0_f32.min(bar.width() * 0.42);
         let center_left = ideal_center_left.max(bar.left() + min_left_w + 6.0);
@@ -104,16 +171,31 @@ impl Workspace {
             |ui| self.menu_bar(ui, actions),
         );
         let area = self.work_area();
-        if left_ui.available_width() >= 226.0 {
+        let modes = [
+            (
+                WorkArea::Scene,
+                icon::SCENE,
+                t("workspace.mode_scene"),
+                t("workbench.scene_return"),
+                "Alt+1",
+                Action::ShowTab(Tab::SceneView),
+            ),
+            (
+                WorkArea::Game,
+                icon::VIEWPORT,
+                t("workspace.mode_game"),
+                t("workbench.game_preview"),
+                "Alt+2",
+                Action::ShowTab(Tab::Viewport),
+            ),
+            (WorkArea::Script, icon::CODE, t("workbench.code"), t("workspace.mode_script_hint"), "Alt+3", Action::ShowScript),
+        ];
+        if left_ui.available_width() >= 88.0 {
             theme::divider(&mut left_ui);
-            for (mode, caption, hint, key, action) in [
-                (WorkArea::Scene, t("workspace.mode_scene"), t("workbench.scene_return"), "Alt+1", Action::ShowTab(Tab::SceneView)),
-                (WorkArea::Game, t("workspace.mode_game"), t("workbench.game_preview"), "Alt+2", Action::ShowTab(Tab::Viewport)),
-                (WorkArea::Script, t("workbench.code"), t("workspace.mode_script_hint"), "Alt+3", Action::ShowScript),
-            ] {
-                let active = mode == area;
-                let label = RichText::new(caption).color(if active { theme::ACCENT_HOVER } else { theme::TEXT_DIM });
-                if left_ui.selectable_label(active, label).on_hover_text(format!("{hint} ({key})")).clicked() {
+            let labels = modes.iter().map(|m| theme::command_width(&left_ui, m.2) + 3.0).sum::<f32>() <= left_ui.available_width();
+            for (mode, glyph, caption, hint, key, action) in modes {
+                let text = if labels { caption } else { "" };
+                if theme::command_button(&mut left_ui, glyph, text, mode == area, &format!("{hint} ({key})")).clicked() {
                     actions.push(action);
                 }
             }
@@ -155,55 +237,7 @@ impl Workspace {
             egui::UiBuilder::new().max_rect(center_rect).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
         center_ui.set_clip_rect(center_rect);
-        theme::group(&mut center_ui, |ui| {
-            let (glyph, color, hint, action) = if playing {
-                let hint = if viewport_active { t("game.stop_embedded_hint") } else { t("game.stop_external_hint") };
-                (icon::STOP, theme::ERROR, format!("{hint} (Shift+F5)"), Action::Stop)
-            } else {
-                (icon::RUN, theme::OK, format!("{} (F5)", t("game.run")), Action::TogglePlay)
-            };
-            let label = if center_w >= 170.0 {
-                let text = if playing { t("viewport.stop") } else { t("viewport.play") };
-                RichText::new(format!("{glyph}  {text}")).strong().color(color)
-            } else {
-                theme::filled(glyph, 14.0).color(color)
-            };
-            let button = egui::Button::new(label).frame(false).min_size(egui::vec2(26.0, 22.0));
-            if ui.add(button).on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                actions.push(action);
-            }
-            let paused = state == GameState::Paused;
-            ui.add_enabled_ui(matches!(state, GameState::Running | GameState::Paused), |ui| {
-                let hint = if paused { t("game.resume") } else { t("game.pause") };
-                let symbol = if paused { icon::RUN } else { icon::PAUSE };
-                let pause = if wide {
-                    ui.add(egui::Button::new(format!("{symbol}  {hint}")).frame(false).selected(paused))
-                        .on_hover_text(format!("{hint} (F6)"))
-                } else {
-                    theme::icon_button_sized(ui, symbol, paused, &format!("{hint} (F6)"), 22.0)
-                };
-                if pause.clicked() {
-                    actions.push(Action::TogglePause);
-                }
-            });
-            let first = state == GameState::Stopped;
-            ui.add_enabled_ui(first || matches!(state, GameState::Running | GameState::Paused), |ui| {
-                let (hint, action) = if first {
-                    let shortcut = ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
-                    (format!("{} ({shortcut})", t("game.first_frame")), Action::FirstFrame)
-                } else {
-                    (format!("{} (F7)", t("game.step")), Action::Step)
-                };
-                if theme::icon_button_sized(ui, icon::STEP, false, &hint, 22.0).clicked() {
-                    actions.push(action);
-                }
-            });
-            ui.add_enabled_ui(playing && state != GameState::Stopping, |ui| {
-                if theme::icon_button_sized(ui, icon::RELOAD, false, &format!("{} (Ctrl+F5)", t("game.restart")), 22.0).clicked() {
-                    actions.push(Action::Restart);
-                }
-            });
-        });
+        transport.show(&mut center_ui, state, viewport_active, actions);
 
         // Right zone: right-to-left with responsive progressive disclosure so items never overflow left.
         let mut right_ui =
@@ -236,12 +270,17 @@ impl Workspace {
                         theme::key_chip(ui, "Ctrl+K");
                         ui.add_space(6.0);
                         ui.label(RichText::new(t("palette.search")).size(12.0).color(theme::TEXT_DIM));
-                        ui.label(RichText::new(icon::SEARCH).size(12.0).color(theme::TEXT_FAINT));
+                        theme::symbol_label(ui, icon::SEARCH, 14.0, theme::TEXT_FAINT);
                     });
                 })
                 .response
                 .interact(egui::Sense::click())
+                .on_hover_text(format!("{} (Ctrl+K)", t("palette.title")))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            search.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), t("palette.title")));
+            if search.has_focus() {
+                theme::focus_ring(ui, search.rect);
+            }
             if search.clicked() {
                 actions.push(Action::OpenPalette(palette::Mode::Commands));
             }
@@ -250,19 +289,26 @@ impl Workspace {
         }
         if ui.available_width() > 72.0 {
             theme::divider(ui);
-            let writing = self.game.write_blocker().is_some();
-            ui.add_enabled_ui(!writing, |ui| {
-                if theme::icon_button_sized(ui, icon::BUILD, false, t("game.build_hint"), 22.0).clicked() {
+            let writing = self.game.write_blocker();
+            let checking = self.game.is_checking();
+            let busy = checking || writing.is_some();
+            let captions =
+                ui.available_width() >= theme::command_width(ui, t("game.build")) + theme::command_width(ui, t("game.check")) + 32.0;
+            ui.add_enabled_ui(writing.is_none(), |ui| {
+                let hint = writing.unwrap_or_else(|| t("game.build_hint"));
+                let caption = if captions { t("game.build") } else { "" };
+                if theme::command_button(ui, icon::BUILD, caption, false, hint).clicked() {
                     actions.push(Action::Build);
                 }
             });
-            let checking = self.game.is_checking();
             ui.add_enabled_ui(!checking, |ui| {
-                if theme::icon_button_sized(ui, icon::CHECK, false, &format!("{} (F8)", t("game.check_hint")), 22.0).clicked() {
+                let hint = if checking { t("game.checking") } else { t("game.check_hint") };
+                let caption = if captions { t("game.check") } else { "" };
+                if theme::command_button(ui, icon::CHECK, caption, false, &format!("{hint} (F8)")).clicked() {
                     actions.push(Action::Check);
                 }
             });
-            if checking || writing {
+            if busy && ui.available_width() >= 20.0 {
                 ui.spinner();
             }
         }
@@ -426,7 +472,7 @@ impl Workspace {
             for p in insert_presets() {
                 out.push(Entry::new(p.icon, p.color, t(p.label), p.group, Action::SceneCreate(p.node)).detail(t(p.hint)));
             }
-            for file in self.palette.files(&root).iter().filter(|f| f.extension().is_some_and(|x| x == "prefab")) {
+            for file in self.explorer.palette_files().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("prefab"))) {
                 let game_path = file.to_string_lossy().replace('\\', "/");
                 let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let entry = Entry::new(icon::PREFAB, theme::INFO, name, Group::Prefab, Action::ScenePrefab(game_path.clone()));
@@ -441,24 +487,25 @@ impl Workspace {
         let state = self.transport_state();
         let playing = state != GameState::Stopped;
         let command = |glyph: &'static str, label: &str, keys: String, action: Action| {
-            Entry::new(glyph, theme::TEXT_DIM, label, Group::Command, action).detail(keys)
+            Entry::new(glyph, theme::command_tint(glyph), label, Group::Command, action).detail(keys)
         };
         if playing {
             out.push(command(icon::STOP, t("game.stop"), "Shift+F5".into(), Action::Stop));
             if matches!(state, GameState::Running | GameState::Paused) {
                 let pause = if state == GameState::Paused { t("game.resume") } else { t("game.pause") };
-                out.push(command(icon::PAUSE, pause, "F6".into(), Action::TogglePause));
+                let glyph = if state == GameState::Paused { icon::RUN } else { icon::PAUSE };
+                out.push(command(glyph, pause, "F6".into(), Action::TogglePause));
                 out.push(command(icon::STEP, t("game.step"), "F7".into(), Action::Step));
                 if !self.viewport.play_active() {
                     out.push(command(icon::RELOAD, t("game.reload"), fmt(ctrl, Key::R), Action::Reload));
                 }
             }
             if state != GameState::Stopping {
-                out.push(command(icon::RELOAD, t("game.restart"), fmt(ctrl, Key::F5), Action::Restart));
+                out.push(command(icon::RESTART, t("game.restart"), fmt(ctrl, Key::F5), Action::Restart));
             }
         } else {
             out.push(command(icon::RUN, t("game.run"), "F5".into(), Action::TogglePlay));
-            out.push(command(icon::STEP, t("game.first_frame"), fmt(ctrl, Key::F7), Action::FirstFrame));
+            out.push(command(icon::FIRST_FRAME, t("game.first_frame"), fmt(ctrl, Key::F7), Action::FirstFrame));
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }
         out.push(command(icon::CHECK, t("game.check"), "F8".into(), Action::Check));
@@ -473,7 +520,7 @@ impl Workspace {
                 out.push(command(icon::REDO, t("scene.redo"), fmt(ctrl, Key::Y), Action::SceneRedo));
             }
             if self.can_add_component() {
-                out.push(command(icon::PLUS, t("inspector.add_component"), String::new(), Action::AddComponent));
+                out.push(command(icon::COMPONENT, t("inspector.add_component"), String::new(), Action::AddComponent));
             }
             if scene.primary().is_some() {
                 out.push(command(icon::COPY, t("hierarchy.duplicate"), fmt(ctrl, Key::D), Action::SceneDuplicate));
@@ -496,7 +543,7 @@ impl Workspace {
         out.push(command(icon::FILE_PLUS, t("menu.new_file"), String::new(), Action::NewFile(self.explorer.target_dir())));
         out.push(command(icon::FOLDER_PLUS, t("menu.new_folder"), String::new(), Action::NewFolder(self.explorer.target_dir())));
         out.push(command(
-            icon::FILE_PLUS,
+            icon::IMPORT,
             t("intake.menu"),
             String::new(),
             Action::ImportAssets { dir: self.explorer.target_dir(), files: Vec::new() },
@@ -505,7 +552,7 @@ impl Workspace {
         for (glyph, tab, key) in [
             (icon::SCENE, Tab::SceneView, "tab.scene_view"),
             (icon::VIEWPORT, Tab::Viewport, "tab.viewport"),
-            (icon::SCENE, Tab::Hierarchy, "tab.hierarchy"),
+            (icon::HIERARCHY, Tab::Hierarchy, "tab.hierarchy"),
             (icon::INSPECTOR, Tab::Inspector, "tab.inspector"),
             (icon::FOLDER, Tab::Explorer, "tab.explorer"),
             (icon::CONSOLE, Tab::Console, "tab.console"),
@@ -536,16 +583,70 @@ impl Workspace {
             for row in crate::scene::hierarchy::build_rows(doc, |_, _| true) {
                 let name = doc.name(&row.id);
                 let label = if name.is_empty() { row.id.to_string() } else { name };
-                let (glyph, color) = crate::scene::hierarchy::kind_icon(doc.node_kind(&row.id));
+                let (glyph, color) = crate::scene::hierarchy::kind_icon(doc, &row.id);
                 out.push(Entry::new(glyph, color, label, Group::Node, Action::SceneSelect(row.id.clone())).detail(row.id.to_string()));
             }
         }
-        for file in self.palette.files(&root) {
+        for file in self.explorer.palette_files() {
             let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let dir = file.parent().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
             let (glyph, color) = explorer::path_icon(file);
             out.push(Entry::new(glyph, color, name, Group::File, Action::OpenFile(root.join(file))).detail(dir));
         }
         out
+    }
+}
+
+/// A caption changing to an icon, or Pause changing to Resume, must never move a command
+/// under the pointer or leave a disabled command clickable. Exercise actual egui input.
+#[cfg(test)]
+#[test]
+fn transport_targets_survive_collapse_and_play_state() {
+    for (width, scale) in [(1920.0, 1.0), (1536.0, 1.0), (1280.0, 1.0), (1366.0 / 1.5, 1.5), (780.0, 1.0)] {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, scale);
+        let frame = |state, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 60.0))),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut targets = [egui::Pos2::ZERO; 4];
+            let mut out = ctx.run_ui(input, |ui| {
+                let transport = Transport::fit(ui, (width - 700.0).max(100.0));
+                let bar = egui::Rect::from_center_size(egui::pos2(width * 0.5, 30.0), egui::vec2(transport.width(), 28.0));
+                let mut strip = ui.new_child(
+                    egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                );
+                strip.set_clip_rect(bar);
+                transport.show(&mut strip, state, true, &mut actions);
+                let mut x = bar.left() + 3.0;
+                for (target, slot) in targets.iter_mut().zip(transport.slots) {
+                    *target = egui::pos2(x + slot * 0.5, 30.0);
+                    x += slot + 2.0;
+                }
+            });
+            out.textures_delta.clear();
+            (targets, actions)
+        };
+        let (targets, _) = frame(GameState::Stopped, vec![]);
+        let click = |state, index: usize| {
+            let pos = targets[index];
+            let button =
+                |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
+            assert_eq!(frame(state, vec![egui::Event::PointerMoved(pos)]).0, targets);
+            frame(state, vec![button(true)]);
+            frame(state, vec![button(false)]).1
+        };
+        assert!(matches!(click(GameState::Stopped, 0).as_slice(), [Action::TogglePlay]));
+        assert!(click(GameState::Stopped, 1).is_empty());
+        assert!(matches!(click(GameState::Stopped, 2).as_slice(), [Action::FirstFrame]));
+        assert!(click(GameState::Stopped, 3).is_empty());
+        assert!(matches!(click(GameState::Running, 1).as_slice(), [Action::TogglePause]));
+        assert!(matches!(click(GameState::Paused, 1).as_slice(), [Action::TogglePause]));
+        assert!(matches!(click(GameState::Paused, 2).as_slice(), [Action::Step]));
+        assert!(matches!(click(GameState::Running, 3).as_slice(), [Action::Restart]));
+        assert!(matches!(click(GameState::Running, 0).as_slice(), [Action::Stop]));
     }
 }

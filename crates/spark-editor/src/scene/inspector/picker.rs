@@ -1,10 +1,11 @@
 //! The registry decides what exists and the document decides what can be attached.
 //! Only the presentation belongs here. Never use a Rust type's documentation as a row of UI.
-use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText};
+use eframe::egui::{self, Align, Key, Modifiers, RichText};
 use engine::{MeshSource, NodeId};
 use spark_reflect::Value;
 
 use super::{SceneDocument, checked_script, project_files, registry, t, tf, theme};
+use crate::theme::dialog::{self, Actions, Choice, Sheet};
 use crate::theme::icon;
 
 pub(super) struct Description {
@@ -134,7 +135,6 @@ impl Picker {
     pub(super) fn show(&mut self, ui: &egui::Ui, doc: &mut SceneDocument, selection: &[NodeId]) -> Outcome {
         let id = ui.make_persistent_id("inspector-add-component");
         let ctx = ui.ctx();
-        let size = ctx.content_rect().size();
         let mut close = false;
         let mut choice = None;
         let mut back = false;
@@ -142,49 +142,38 @@ impl Picker {
             [one] => doc.display_name(one),
             _ => tf("inspector.selected", &[("count", &selection.len())]),
         };
-        let frame = egui::Frame::new()
-            .fill(theme::PANEL)
-            .stroke(egui::Stroke::new(1.0, theme::BORDER))
-            .corner_radius(egui::CornerRadius::same(10))
-            .inner_margin(12);
-        // Consume Escape here, before a focused single-line edit surrenders it to the scene.
-        let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        let modal = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
-            ui.set_width((size.x - 56.0).clamp(110.0, 480.0));
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
-                let title = if self.scripts.is_some() {
-                    back = theme::icon_button(ui, icon::ARROW_LEFT, false, t("inspect_ui.go_back")).clicked();
-                    t("inspect_ui.name_script")
-                } else {
-                    ui.label(RichText::new(icon::PLUS).color(theme::ACCENT));
-                    t("inspector.add_component")
-                };
-                let width = (ui.available_width() - 32.0).max(1.0);
-                ui.add_sized([width, 24.0], egui::Label::new(RichText::new(title).size(16.0).strong()).truncate());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = theme::icon_button_sized(ui, icon::CLOSE, false, t("inspect_ui.close"), 22.0).clicked();
-                });
-            });
-            ui.add(egui::Label::new(RichText::new(tf("inspect_ui.choose_for", &[("name", &target)])).color(theme::TEXT_DIM)).truncate())
-                .on_hover_text(&target);
+        let (glyph, title) =
+            if self.scripts.is_some() { (icon::SCRIPT, t("inspect_ui.name_script")) } else { (icon::PLUS, t("inspector.add_component")) };
+        let modal = Sheet::new(glyph, title, 496.0).context(tf("inspect_ui.choose_for", &[("name", &target)])).show(ctx, id, |ui| {
+            if self.scripts.is_some() {
+                back = ui.button(format!("{}  {}", icon::ARROW_LEFT, t("inspect_ui.go_back"))).clicked();
+            }
             if selection.len() > 1 {
                 ui.label(RichText::new(t("inspect_ui.add_missing")).small().color(theme::TEXT_DIM));
             }
             if let Some(error) = &self.error {
                 ui.add(egui::Label::new(RichText::new(error).color(theme::WARN)).truncate()).on_hover_text(error);
             }
-            let height = (size.y - 190.0 - if selection.len() > 1 { 36.0 } else { 0.0 } - if self.error.is_some() { 22.0 } else { 0.0 })
-                .clamp(42.0, 410.0);
             if self.scripts.is_some() {
-                if self.scripts_ui(ui, height) {
-                    choice = Some("script");
+                let enter = self.scripts_ui(ui);
+                let enabled = !self.path.trim().is_empty();
+                match Actions::new(t("inspector.add")).enabled(enabled).show(ui) {
+                    Choice::Primary => choice = Some("script"),
+                    Choice::Cancel => close = true,
+                    Choice::None if enabled && enter => choice = Some("script"),
+                    _ => {}
                 }
             } else {
-                choice = self.component_ui(ui, height);
+                let (picked, current) = self.component_ui(ui);
+                let label = if current == Some("script") { t("inspect_ui.name_script") } else { t("inspector.add") };
+                match Actions::new(label).enabled(current.is_some()).navigation().show(ui) {
+                    Choice::Primary => choice = current,
+                    Choice::Cancel => close = true,
+                    _ => choice = picked,
+                }
             }
         });
-        if close || escape || modal.should_close() {
+        if close || modal.is_none() {
             return Outcome::Cancelled;
         }
         if back {
@@ -210,7 +199,7 @@ impl Picker {
         Outcome::Waiting
     }
 
-    fn component_ui(&mut self, ui: &mut egui::Ui, height: f32) -> Option<&'static str> {
+    fn component_ui(&mut self, ui: &mut egui::Ui) -> (Option<&'static str>, Option<&'static str>) {
         let opening = self.focus;
         let before = self.query.clone();
         let search = theme::search_field(ui, &mut self.query, t("inspector.component_search"), ui.available_width());
@@ -225,12 +214,15 @@ impl Picker {
         }
         let query = self.query.trim().to_lowercase();
         let results: Vec<_> = self.options.iter().filter(|e| e.matches(&query)).collect();
+        let height = dialog::body_height(ui, 410.0);
         if results.is_empty() {
-            ui.label(
-                RichText::new(if self.options.is_empty() { t("inspect_ui.all_added") } else { t("inspect_ui.empty_search") })
-                    .color(theme::TEXT_DIM),
-            );
-            return None;
+            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                ui.label(
+                    RichText::new(if self.options.is_empty() { t("inspect_ui.all_added") } else { t("inspect_ui.empty_search") })
+                        .color(theme::TEXT_DIM),
+                );
+            });
+            return (None, None);
         }
         self.selected = self.selected.min(results.len() - 1);
         let mut choice = None;
@@ -249,15 +241,18 @@ impl Picker {
                 }
             });
         }
-        egui::ScrollArea::vertical().id_salt("components").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("components").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             let mut last_group = None;
-            for (index, entry) in results.into_iter().enumerate() {
+            for (index, entry) in results.iter().enumerate() {
                 if query.is_empty() && last_group != Some(entry.info.group) {
                     ui.label(RichText::new(entry.info.group).strong().small().color(theme::TEXT_DIM));
                     last_group = Some(entry.info.group);
                 }
                 let response = ui.push_id(entry.name, |ui| entry.show(ui, self.selected == index)).inner;
+                if response.has_focus() && !search.has_focus() {
+                    self.selected = index;
+                }
                 if response.clicked() {
                     choice = Some(entry.name);
                 }
@@ -266,54 +261,47 @@ impl Picker {
                 }
             }
         });
-        if ui.available_width() >= 265.0 {
-            ui.horizontal(|ui| {
-                theme::key_chip(ui, t("inspect_ui.arrow_keys"));
-                theme::key_chip(ui, "Enter");
-                ui.label(t("inspector.add"));
-                theme::key_chip(ui, "Esc");
-                ui.label(t("inspect_ui.cancel"));
-            });
-        }
-        choice
+        (choice, Some(results[self.selected].name))
     }
 
-    fn scripts_ui(&mut self, ui: &mut egui::Ui, height: f32) -> bool {
-        ui.label(RichText::new(t("inspect_ui.pick_script")).small().color(theme::TEXT_DIM));
-        let mut add = false;
-        ui.horizontal(|ui| {
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.path)
-                    .desired_width((ui.available_width() - 100.0).max(32.0))
-                    .hint_text(t("inspector.new_script_hint")),
-            );
-            if self.focus {
-                edit.request_focus();
-                self.focus = false;
-            }
-            if edit.changed() {
-                self.error = None;
-            }
-            add = ui.add_enabled(!self.path.trim().is_empty(), theme::primary_button(t("inspector.add"))).clicked()
-                || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
-        });
+    fn scripts_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let label = ui.label(RichText::new(t("inspect_ui.pick_script")).small().color(theme::TEXT_DIM));
+        let edit = ui
+            .add(egui::TextEdit::singleline(&mut self.path).desired_width(f32::INFINITY).hint_text(t("inspector.new_script_hint")))
+            .labelled_by(label.id);
+        let opening = std::mem::take(&mut self.focus);
+        if opening {
+            edit.request_focus();
+        }
+        if edit.changed() {
+            self.error = None;
+        }
+        let mut add = !opening && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let needle = self.path.trim().to_lowercase().replace('\\', "/");
-        egui::ScrollArea::vertical().id_salt("scripts").max_height((height - 34.0).max(36.0)).show(ui, |ui| {
-            let mut files = self.scripts.iter().flatten().filter(|f| f.to_lowercase().contains(&needle));
-            for file in files.by_ref().take(200) {
-                let button = egui::Button::selectable(false, format!("{}  {file}", icon::SCRIPT))
-                    .right_text("")
-                    .truncate()
-                    .min_size(egui::vec2(ui.available_width(), 26.0));
-                if ui.add(button).on_hover_text(file).clicked() {
-                    self.path.clone_from(file);
-                    add = true;
+        egui::ScrollArea::vertical().id_salt("scripts").max_height(dialog::body_height(ui, 340.0)).auto_shrink([false, false]).show(
+            ui,
+            |ui| {
+                let mut files = self.scripts.iter().flatten().filter(|f| f.to_lowercase().contains(&needle));
+                let mut shown = false;
+                for file in files.by_ref().take(200) {
+                    shown = true;
+                    let button = egui::Button::selectable(false, format!("{}  {file}", icon::SCRIPT))
+                        .right_text("")
+                        .truncate()
+                        .min_size(egui::vec2(ui.available_width(), 26.0));
+                    if ui.add(button).on_hover_text(file).clicked() {
+                        self.path.clone_from(file);
+                        add = true;
+                    }
                 }
-            }
-            if files.next().is_some() {
-                ui.weak(t("inspect_ui.too_many"));
-            }
-        });
+                if !shown {
+                    ui.weak(t("inspect_ui.empty_search"));
+                }
+                if files.next().is_some() {
+                    ui.weak(t("inspect_ui.too_many"));
+                }
+            },
+        );
         add
     }
 }

@@ -180,6 +180,11 @@ impl EditorApp {
         shot.frame += 1;
         ctx.request_repaint();
         if shot.frame == 3
+            && let Screen::Welcome(w) = &mut self.screen
+        {
+            w.prepare_shot(shot.state.trim(), &self.settings);
+        }
+        if shot.frame == 3
             && let Screen::Workspace(ws) = &mut self.screen
         {
             // `ask:` takes the rest of the state (it may contain commas).
@@ -269,40 +274,37 @@ impl EditorApp {
         if !self.confirm_quit {
             return;
         }
-        let mut choice = None;
-        egui::Modal::new(egui::Id::new("confirm-quit")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.heading(t("app.unsaved_title"));
-            ui.label(t("app.unsaved_body"));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.add(theme::primary_button(t("app.save_and_quit"))).clicked() {
-                    choice = Some(true);
-                }
-                if ui.button(t("app.quit_without_saving")).clicked() {
-                    choice = Some(false);
-                }
-                if ui.button(t("common.cancel")).clicked() {
-                    self.confirm_quit = false;
-                }
+        use crate::theme::dialog::{self, Actions, Choice, Sheet};
+        let decision =
+            Sheet::new(theme::icon::WARN, t("app.unsaved_title"), 512.0).warning().show(ctx, egui::Id::new("confirm-quit"), |ui| {
+                dialog::body(ui, 200.0, |ui| {
+                    ui.add(egui::Label::new(t("app.unsaved_body")).wrap());
+                });
+                Actions::new(t("app.save_and_quit")).discard(t("app.quit_without_saving")).show(ui)
             });
-        });
-        if let Some(save) = choice {
-            if let Screen::Workspace(ws) = &mut self.screen
-                && save
-                && !ws.save_all(&mut self.toasts)
-            {
-                return; // not written: the dialog stays, nothing is lost
+        let save = match decision {
+            Some(Choice::Primary) => true,
+            Some(Choice::Secondary) => false,
+            Some(Choice::None) => return,
+            _ => {
+                self.confirm_quit = false;
+                return;
             }
-            if let Screen::Workspace(ws) = &self.screen
-                && !save
-            {
-                ws.discard_drafts();
-            }
-            self.confirm_quit = false;
-            self.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        };
+        if let Screen::Workspace(ws) = &mut self.screen
+            && save
+            && !ws.save_all(&mut self.toasts)
+        {
+            return; // not written: the dialog stays, nothing is lost
         }
+        if let Screen::Workspace(ws) = &self.screen
+            && !save
+        {
+            ws.discard_drafts();
+        }
+        self.confirm_quit = false;
+        self.quit_confirmed = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 
@@ -340,6 +342,7 @@ impl eframe::App for EditorApp {
         }
         self.handle_close_request(&ctx);
         self.quit_dialog(&ctx);
+        theme::dialog::finish_frame(&ctx);
         self.update_title(&ctx);
         self.toasts.show(&ctx);
         self.smoke_frame(&ctx);

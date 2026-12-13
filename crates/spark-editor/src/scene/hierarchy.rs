@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align, Color32, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use engine::{NodeId, Vec3};
 use spark_reflect::Value;
 
@@ -25,14 +25,32 @@ const INDENT: f32 = 16.0;
 /// The width of the visibility toggle at the right edge of a row.
 const EYE: f32 = 24.0;
 
-/// The icon of a node kind and its color (also used by the command palette).
-pub fn kind_icon(kind: NodeKind) -> (&'static str, Color32) {
-    match kind {
-        NodeKind::Camera => (theme::icon::CAMERA, Color32::from_rgb(0x4a, 0xc8, 0xc8)),
-        NodeKind::Light => (theme::icon::POINT_LIGHT, theme::WARN),
-        NodeKind::Prefab => (theme::icon::PREFAB, theme::INFO),
-        NodeKind::Mesh => (theme::icon::CUBE, Color32::from_rgb(0xd8, 0x7a, 0xd0)),
-        NodeKind::Empty => (theme::icon::EMPTY, theme::TEXT_DIM),
+/// Use the recipe, not the name: a renamed sphere and an imported model keep their symbols.
+/// Borrow the source instead of cloning potentially large triangle lists for every painted row.
+pub fn kind_icon(doc: &SceneDocument, id: &NodeId) -> (&'static str, Color32) {
+    use engine::{LightKind, MeshSource};
+    use theme::icon;
+
+    let object = || doc.object(id).and_then(|oid| doc.world.scene.get(oid));
+    match doc.node_kind(id) {
+        NodeKind::Camera => (icon::CAMERA, theme::component_color("camera")),
+        NodeKind::Light => {
+            let spot = object().and_then(|node| node.light).is_some_and(|l| matches!(l.kind, LightKind::Spot { .. }));
+            (if spot { icon::SPOT_LIGHT } else { icon::POINT_LIGHT }, theme::WARN)
+        }
+        NodeKind::Prefab => (icon::PREFAB, theme::INFO),
+        NodeKind::Mesh => {
+            let glyph = match object().and_then(|node| node.mesh).map(|mesh| doc.world.assets.mesh_source(mesh)) {
+                Some(MeshSource::Sphere { .. }) => icon::SPHERE,
+                Some(MeshSource::Cylinder { .. }) => icon::CYLINDER,
+                Some(MeshSource::Plane { .. }) => icon::PLANE,
+                Some(MeshSource::Quad { .. }) => icon::QUAD,
+                Some(MeshSource::Asset { .. } | MeshSource::AssetLod { .. } | MeshSource::Triangles { .. }) => icon::MODEL,
+                _ => icon::CUBE,
+            };
+            (glyph, theme::component_color("mesh"))
+        }
+        NodeKind::Empty => (icon::EMPTY, theme::TEXT_DIM),
     }
 }
 
@@ -555,13 +573,13 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     let arrow_rect = Rect::from_min_size(pos2(x - 3.0, rect.top()), vec2(INDENT + 3.0, ROW));
     if row.has_children {
         let caret = if row.open { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT };
-        painter.text(pos2(x, y), Align2::LEFT_CENTER, caret, FontId::proportional(11.0), theme::TEXT_FAINT);
+        theme::symbol(&painter, pos2(x + 5.5, y), caret, 11.0, theme::TEXT_FAINT);
     }
     x += INDENT;
 
     let role = doc.prefab_role(id);
-    let (glyph, glyph_color) = kind_icon(doc.node_kind(id));
-    painter.text(pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(15.0), glyph_color);
+    let (glyph, glyph_color) = kind_icon(doc, id);
+    theme::symbol(&painter, pos2(x + 8.0, y), glyph, 16.0, glyph_color);
     x += 22.0;
 
     let eye_rect = Rect::from_min_max(pos2(rect.right() - EYE, rect.top()), rect.right_bottom());
@@ -594,6 +612,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             (Some(PrefabRole::Member(_)), _) => (name, theme::TEXT_DIM),
             (None, _) => (name, if visible { theme::TEXT } else { theme::TEXT_DIM }),
         };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, &text));
         let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(13.5), color);
         job.sections[0].format.italics = member;
         let galley = painter.layout_job(job);
@@ -618,25 +637,19 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         painter.with_clip_rect(name_rect).galley(pos, galley, color);
     }
     if is_failed {
-        painter.text(pos2(name_right - 2.0, y), Align2::RIGHT_CENTER, theme::icon::WARN, FontId::proportional(13.0), theme::ERROR);
+        theme::symbol(&painter, pos2(name_right - 8.5, y), theme::icon::WARN, 13.0, theme::ERROR);
     }
     // The eye shows only where it matters: on hidden nodes, and on the row under the pointer.
     if !visible || resp.hovered() {
         let glyph = if visible { theme::icon::EYE } else { theme::icon::EYE_SLASH };
         let hot = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| eye_rect.contains(p));
         let color = if hot { Color32::WHITE } else { theme::TEXT_DIM };
-        painter.text(eye_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
+        theme::symbol(&painter, eye_rect.center(), glyph, 15.0, color);
     }
 
     if script.is_some() {
         let hot = resp.hovered() && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| script_rect.contains(p)));
-        painter.text(
-            script_rect.center(),
-            Align2::CENTER_CENTER,
-            theme::icon::SCRIPT,
-            FontId::proportional(14.0),
-            if hot { theme::TEXT } else { theme::OK },
-        );
+        theme::symbol(&painter, script_rect.center(), theme::icon::SCRIPT, 15.0, if hot { theme::TEXT } else { theme::OK });
     }
     if ctx.focused && doc.primary() == Some(id) {
         theme::focus_ring(ui, rect);

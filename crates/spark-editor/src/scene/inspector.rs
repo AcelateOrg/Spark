@@ -735,6 +735,15 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
                 "transform.rotation" => format!("{label} · °"),
                 _ => theme::pretty(label),
             };
+            // horizontal() reserves the parent's interaction height *before* entering
+            // its closure. Keep all three Transform vectors in a short dock by
+            // tightening only the caption and its gap, not the draggable fields.
+            let field_height = ui.spacing().interact_size.y;
+            if path.starts_with("transform.") && ui.clip_rect().height() < 240.0 {
+                let line = ui.text_style_height(&egui::TextStyle::Small).ceil();
+                ui.spacing_mut().interact_size.y = line.max(14.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 14.0;
                 ui.label(RichText::new(caption).small().color(theme::TEXT_DIM)).on_hover_text(hint);
@@ -754,6 +763,7 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
                     });
                 }
             });
+            ui.spacing_mut().interact_size.y = field_height;
             simple_widget(ui, cx, ty, meta, path, value);
         });
         return;
@@ -1025,22 +1035,39 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
-/// The header line of a card: caret, icon, title. Returns the click on the caret / title.
+/// One hit target across the whole header. The removal menu owns its own reserved area.
 fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32, title: &str, doc: &str) -> egui::Response {
-    let caret = if open { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT };
-    let text = RichText::new(format!("{caret}  ")).size(11.0).color(theme::TEXT_FAINT);
-    let mut job = egui::text::LayoutJob::default();
-    text.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-    RichText::new(format!("{glyph}  ")).size(15.0).color(color).append_to(
-        &mut job,
-        ui.style(),
-        egui::FontSelection::Default,
-        Align::Center,
-    );
-    RichText::new(title).strong().color(theme::TEXT).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-    let response = ui.add(egui::Label::new(job).truncate().sense(egui::Sense::click()).selectable(false));
+    let (row, response) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), 20.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), title));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if doc.is_empty() { response } else { response.on_hover_text(doc) }
+    let paint = ui.painter_at(row);
+    if response.hovered() {
+        paint.rect_filled(row, theme::RADIUS, theme::RAISED);
+    }
+    let caret = if open { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT };
+    theme::symbol(&paint, row.left_center() + egui::vec2(7.0, 0.0), caret, 12.0, theme::TEXT_DIM);
+    let left = if row.width() >= 72.0 {
+        theme::symbol(&paint, row.left_center() + egui::vec2(25.0, 0.0), glyph, 16.0, color);
+        38.0
+    } else {
+        16.0
+    };
+    let mut job = egui::text::LayoutJob::default();
+    RichText::new(title).strong().color(theme::TEXT).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((row.width() - left - 3.0).max(1.0));
+    let label = paint.layout_job(job);
+    let clipped = label.elided;
+    paint.galley(row.left_center() + egui::vec2(left, -label.size().y * 0.5), label, theme::TEXT);
+    if response.has_focus() {
+        theme::focus_ring(ui, row);
+    }
+    if clipped {
+        response.on_hover_text(format!("{title}\n{doc}"))
+    } else if doc.is_empty() {
+        response
+    } else {
+        response.on_hover_text(doc)
+    }
 }
 
 impl InspectorPanel {
@@ -1548,7 +1575,7 @@ impl InspectorPanel {
         };
         let all_visible = selection.iter().all(visible);
         let some_visible = !all_visible && selection.iter().any(visible);
-        let (glyph, color) = super::hierarchy::kind_icon(doc.node_kind(id));
+        let (glyph, color) = super::hierarchy::kind_icon(doc, id);
         if selection.len() > 1 {
             ui.horizontal(|ui| {
                 let mut show = all_visible;
@@ -1570,7 +1597,7 @@ impl InspectorPanel {
         let tags = tags_text(&registry().get_prop(&doc.world.scene[oid], "tags").unwrap_or(Value::None));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new(glyph).size(18.0).color(color));
+            theme::symbol_label(ui, glyph, 18.0, color);
             let width = (ui.available_width() - 52.0).max(24.0);
             if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, width)
                 && let Err(error) = doc.rename(id, &new)
@@ -2144,19 +2171,30 @@ mod tests {
         let ctx = egui::Context::default();
         theme::apply(&ctx, 1.5);
         // Logical dock size in a 1366 × 768 window at 150% editor zoom. No system DPI change.
-        let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(258.0, 110.0));
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
-            child.set_clip_rect(dock);
-            panel.ui(&mut child, &mut doc, &mut events);
-        });
-        out.textures_delta.clear();
-        for label in [t("inspector.transform"), t("inspector.position"), "X", "Y", "Z"] {
-            let visible = out.shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(text)
-                    if text.galley.text().contains(label) && shape.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()))
+        for (size, rows) in [(egui::vec2(258.0, 110.0), 1), (egui::vec2(270.0, 196.0), 3)] {
+            let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
+                child.set_clip_rect(dock);
+                panel.ui(&mut child, &mut doc, &mut events);
             });
-            assert!(visible, "{label} is hidden in a short dock");
+            out.textures_delta.clear();
+            for label in [t("inspector.transform"), t("inspector.position"), "X", "Y", "Z"] {
+                let axis = matches!(label, "X" | "Y" | "Z");
+                let visible = out
+                    .shapes
+                    .iter()
+                    .filter(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else {
+                            return false;
+                        };
+                        let matches = if axis { text.galley.text() == label } else { text.galley.text().contains(label) };
+                        matches && shape.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect())
+                    })
+                    .count();
+                let needed = if axis { rows } else { 1 };
+                assert!(visible >= needed, "{label}: {visible} of {needed} visible in {size:?}");
+            }
         }
         assert!(events.is_empty());
     }

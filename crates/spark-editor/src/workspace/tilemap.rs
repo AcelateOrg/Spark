@@ -69,6 +69,8 @@ struct SourceLayer<'a> {
     properties: Option<Value>,
     #[serde(borrow)]
     data: Option<&'a RawValue>,
+    #[serde(borrow)]
+    layers: Option<Vec<SourceLayer<'a>>>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -95,6 +97,39 @@ struct TileOffset {
     x: f32,
     #[serde(default)]
     y: f32,
+}
+
+/// Group paths have the same depth-first order and slash-separated names as
+/// the Luau loader. The editor additionally inherits Tiled's lock bit.
+#[derive(Clone, Copy)]
+struct GroupStyle {
+    tint: Color32,
+    locked: bool,
+    markers: bool,
+}
+
+impl GroupStyle {
+    const ROOT: Self = Self { tint: Color32::WHITE, locked: false, markers: false };
+
+    fn child(self, layer: &SourceLayer<'_>) -> Option<Self> {
+        let local = Layer::tint(layer)?;
+        // Both tints are premultiplied. Multiplying each channel (including
+        // alpha) once also combines group visibility and opacity.
+        let mul = |a: u8, b: u8| ((u16::from(a) * u16::from(b) + 127) / 255) as u8;
+        let parent = self.tint;
+        let tint = Color32::from_rgba_premultiplied(
+            mul(parent.r(), local.r()),
+            mul(parent.g(), local.g()),
+            mul(parent.b(), local.b()),
+            mul(parent.a(), local.a()),
+        );
+        let markers =
+            self.markers
+                || layer.properties.as_ref().and_then(Value::as_array).is_some_and(|properties| {
+                    properties.iter().any(|p| p["name"] == "spark.markers" && p["value"].as_bool() == Some(true))
+                });
+        Some(Self { tint, locked: self.locked || layer.locked, markers })
+    }
 }
 
 struct Layer {
@@ -198,18 +233,30 @@ impl Board {
         let sets = map.tilesets.into_iter().map(|set| Atlas::read(set, path, root)).collect::<Result<Vec<_>, _>>()?;
         let atlases = Atlases::checked(sets, map.tilewidth, map.tileheight)?;
         let mut layers = Vec::new();
-        for layer in map.layers {
-            if layer.kind == "group" {
-                return Err(unsupported.into());
-            }
-            // Hidden layers still participate in runtime get(), collisions and layer ordering.
-            if layer.kind != "tilelayer" {
+        let mut pending = vec![(map.layers.into_iter(), String::new(), GroupStyle::ROOT)];
+        // A shared long prefix must not expand into gigabytes of copied paths.
+        let mut path_budget = 8usize << 20;
+        while let Some((children, prefix, parent)) = pending.last_mut() {
+            let Some(layer) = children.next() else {
+                pending.pop();
+                continue;
+            };
+            // Object and image layers stay byte-for-byte in the source.
+            if !matches!(layer.kind.as_str(), "group" | "tilelayer") {
                 continue;
             }
-            if (layer.width, layer.height) != (map.width, map.height)
-                || [layer.x, layer.y, layer.offsetx, layer.offsety].iter().any(|&v| v != 0.0)
-                || (layers.len() + 1) * count > CELL_LIMIT
-            {
+            if [layer.x, layer.y, layer.offsetx, layer.offsety].iter().any(|&v| v != 0.0) {
+                return Err(unsupported.into());
+            }
+            let style = parent.child(&layer).ok_or(unsupported)?;
+            let name = if prefix.is_empty() { layer.name } else { format!("{prefix}/{}", layer.name) };
+            path_budget = path_budget.checked_sub(name.len()).ok_or(unsupported)?;
+            if layer.kind == "group" {
+                pending.push((layer.layers.ok_or(unsupported)?.into_iter(), name, style));
+                continue;
+            }
+            // Hidden layers still participate in runtime get(), collisions and layer ordering.
+            if (layer.width, layer.height) != (map.width, map.height) || (layers.len() + 1) * count > CELL_LIMIT {
                 return Err(unsupported.into());
             }
             let data = layer.data.ok_or(unsupported)?.get();
@@ -233,18 +280,7 @@ impl Board {
             if cells.len() != count {
                 return Err(unsupported.into());
             }
-            let markers =
-                layer.properties.as_ref().and_then(Value::as_array).is_some_and(|properties| {
-                    properties.iter().any(|p| p["name"] == "spark.markers" && p["value"].as_bool() == Some(true))
-                });
-            layers.push(Layer {
-                tint: Layer::tint(&layer).ok_or(unsupported)?,
-                name: layer.name,
-                locked: layer.locked,
-                markers,
-                cells,
-                spans,
-            });
+            layers.push(Layer { tint: style.tint, name, locked: style.locked, markers: style.markers, cells, spans });
         }
         if layers.is_empty() {
             return Err(unsupported.into());
@@ -1330,6 +1366,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         drop(game);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn grouped_layers_keep_tiled_paths_and_inherited_state_through_edit_and_undo() {
+        let original = r##"{"orientation":"orthogonal","width":2,"height":1,"tilewidth":1,"tileheight":1,
+            "tilesets":[{"firstgid":1,"tilewidth":1,"tileheight":1,"columns":1,"tilecount":1,"image":"tiles.png"}],
+            "layers":[{"type":"group","name":"Порт","tintcolor":"#80ffffff","layers":[
+              {"type":"objectgroup","objects":[{"id":7,"x":1.00,"y":0}]},
+              {"type":"group","name":"Замок","locked":true,"layers":[
+                {"type":"tilelayer","name":"Вода","width":2,"height":1,"data":[0,1]}]},
+              {"type":"group","name":"Скрыто","visible":false,"layers":[
+                {"type":"tilelayer","name":"Вода","width":2,"height":1,"data":[1,1]}]},
+              {"type":"group","name":"Игра","opacity":0.5,"properties":[{"name":"spark.markers","value":true}],"layers":[
+                {"type":"tilelayer","name":"Вода","width":2,"height":1,"data":[2147483649,   0]}]}]}]}"##;
+        let root = Path::new(".");
+        let parse = |text: &str| Board::parse(text, Path::new("harbor.tmj"), root).unwrap();
+        let mut board = parse(original);
+        assert_eq!(board.layers.len(), 3);
+        assert!(board.layers[0].locked && board.layers[1].hidden());
+        assert!(!board.fill(0, (0, 0), 1) && !board.paint(1, (0, 0), (0, 0), 0));
+        assert_eq!(board.layers[2].tint.a(), 64);
+        assert!(board.layers[2].markers);
+        assert_eq!(board.lookup(2, 1, 0).as_deref(), Some(r#"map:get(2, 1, "Порт/Игра/Вода")"#));
+        assert!(board.paint(2, (1, 0), (1, 0), 1));
+        let mut saved = String::new();
+        board.write_text(&mut saved);
+        assert_eq!(saved, original.replace("2147483649,   0", "2147483649,   1"));
+        assert_eq!(parse(&saved).layers[2].cells, [2147483649, 1]);
+        board.history(false, &mut saved);
+        assert_eq!(saved, original);
+        board.history(true, &mut saved);
+        assert_eq!(parse(&saved).layers[2].cells, [2147483649, 1]);
     }
 
     #[test]

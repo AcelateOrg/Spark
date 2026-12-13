@@ -1,5 +1,5 @@
 //! The editor look: one dark theme ("Spark Night"), the Spark orange accent, Noto Sans (Latin + Cyrillic) for text
-//! and Phosphor for icons. Widgets that several panels share (icon buttons, toolbar groups, section cards, search
+//! and Spark's vector symbols. Widgets that several panels share (icon buttons, toolbar groups, section cards, search
 //! fields, key chips) live here too, so every panel looks the same.
 //! Keyboard focus is transient and blue. Selection belongs to the underlying
 //! document and stays orange when focus moves to another dock. Hover must
@@ -13,6 +13,10 @@ use eframe::egui::{
 };
 
 use crate::syntax::Token;
+
+pub(crate) mod dialog;
+mod symbols;
+pub use symbols::{symbol, symbol_label};
 
 // ------------------------------------------------------------------------------------------------------- palette
 
@@ -56,7 +60,8 @@ pub const AXES: [Color32; 4] = [
 /// Corner radius of buttons and inputs.
 pub const RADIUS: u8 = 4;
 
-/// Phosphor icons (regular weight). One place for every glyph the editor uses.
+/// Stable symbols shared by command entries, objects and tools. Custom-painted rows use
+/// Spark paths; the same identifiers in text-only widgets have an embedded Phosphor fallback.
 pub mod icon {
     use egui_phosphor::regular as p;
 
@@ -64,9 +69,12 @@ pub mod icon {
     pub const STOP: &str = p::STOP;
     pub const PAUSE: &str = p::PAUSE;
     pub const STEP: &str = p::SKIP_FORWARD;
+    pub const FIRST_FRAME: &str = p::FILM_STRIP;
     pub const RELOAD: &str = p::ARROWS_CLOCKWISE;
+    pub const RESTART: &str = p::ARROW_COUNTER_CLOCKWISE;
     pub const CHECK: &str = p::CHECK_CIRCLE;
-    pub const BUILD: &str = p::PACKAGE;
+    pub const BUILD: &str = p::HAMMER;
+    pub const IMPORT: &str = p::DOWNLOAD_SIMPLE;
     pub const FOLDER: &str = p::FOLDER;
     pub const FOLDER_OPEN: &str = p::FOLDER_OPEN;
     pub const FILE: &str = p::FILE;
@@ -74,15 +82,16 @@ pub mod icon {
     pub const SCRIPT: &str = p::FILE_CODE;
     pub const IMAGE: &str = p::IMAGE;
     pub const SOUND: &str = p::MUSIC_NOTES;
-    pub const MODEL: &str = p::CUBE;
-    pub const SHADER: &str = p::SPARKLE;
+    pub const MODEL: &str = p::CUBE_TRANSPARENT;
+    pub const SHADER: &str = p::LIGHTNING;
     pub const SETTINGS: &str = p::GEAR_SIX;
     pub const SEARCH: &str = p::MAGNIFYING_GLASS;
     pub const INFO: &str = p::INFO;
     pub const WARN: &str = p::WARNING;
     pub const ERROR: &str = p::X_CIRCLE;
     pub const BUG: &str = p::BUG;
-    pub const SCENE: &str = p::TREE_STRUCTURE;
+    pub const SCENE: &str = p::STACK;
+    pub const HIERARCHY: &str = p::TREE_STRUCTURE;
     pub const VIEWPORT: &str = p::GAME_CONTROLLER;
     pub const CONSOLE: &str = p::TERMINAL_WINDOW;
     pub const PROFILER: &str = p::CHART_BAR;
@@ -133,7 +142,7 @@ pub mod icon {
     pub const GRID: &str = p::GRID_FOUR;
     pub const MARKER: &str = p::MAP_PIN;
     pub const FRAME: &str = p::CORNERS_OUT;
-    pub const CAMERA_RESET: &str = p::VIDEO_CAMERA;
+    pub const CAMERA_RESET: &str = p::CAMERA_ROTATE;
     pub const SPIN: &str = p::ARROWS_COUNTER_CLOCKWISE;
     pub const LOOP: &str = p::REPEAT;
     pub const VOLUME: &str = p::SPEAKER_HIGH;
@@ -156,11 +165,20 @@ pub mod icon {
     pub const MESH: &str = p::CUBE;
     pub const MATERIAL: &str = p::PALETTE;
     pub const BODY: &str = p::ATOM;
-    pub const BODY_2D: &str = p::SQUARES_FOUR;
+    pub const BODY_2D: &str = p::VECTOR_TWO;
     pub const VEHICLE: &str = p::CAR;
     pub const CLOTH: &str = p::FLAG;
-    pub const PARTICLES: &str = p::SPARKLE;
+    pub const PARTICLES: &str = p::SHOOTING_STAR;
     pub const ANIMATOR: &str = p::PERSON_SIMPLE_RUN;
+    pub const CAMERA_RIG: &str = p::CAMERA;
+    pub const DECAL: &str = p::STICKER;
+    pub const PROBE: &str = p::SPHERE;
+    pub const TERRAIN: &str = p::MOUNTAINS;
+    pub const DESTRUCTIBLE: &str = p::WALL;
+    pub const TRAIL: &str = p::WIND;
+    pub const SPLINE: &str = p::BEZIER_CURVE;
+    pub const NAV_AGENT: &str = p::COMPASS;
+    pub const NAV_OBSTACLE: &str = p::BARRICADE;
     pub const COMPONENT: &str = p::PUZZLE_PIECE;
     pub const ENVIRONMENT: &str = p::CLOUD_SUN;
     pub const TAG: &str = p::TAG;
@@ -181,11 +199,15 @@ pub fn component_icon(name: &str) -> &'static str {
         "particles" => icon::PARTICLES,
         "animator" => icon::ANIMATOR,
         "script" => icon::SCRIPT,
-        "decal" | "reflection_probe" => icon::MATERIAL,
-        "camera_rig" => icon::CAMERA,
-        "destructible" => icon::BODY,
-        "terrain" => icon::MESH,
-        "nav_agent" | "nav_obstacle" => icon::COMPONENT,
+        "camera_rig" => icon::CAMERA_RIG,
+        "decal" => icon::DECAL,
+        "reflection_probe" => icon::PROBE,
+        "terrain" => icon::TERRAIN,
+        "destructible" => icon::DESTRUCTIBLE,
+        "trail" => icon::TRAIL,
+        "spline" => icon::SPLINE,
+        "nav_agent" => icon::NAV_AGENT,
+        "nav_obstacle" => icon::NAV_OBSTACLE,
         _ => icon::COMPONENT,
     }
 }
@@ -199,6 +221,7 @@ pub fn component_color(name: &str) -> Color32 {
         "light" => WARN,
         "camera" | "camera_rig" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
         "animator" | "script" => OK,
+        "trail" | "spline" => Color32::from_rgb(0x9b, 0x92, 0xf6),
         _ => TEXT_DIM,
     }
 }
@@ -255,21 +278,12 @@ fn fonts() -> FontDefinitions {
     }
     // Icons go right after the text font, so `"{icon} Label"` works in any widget.
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    egui_phosphor::add_font_bytes_as_family(&mut fonts, FILL, egui_phosphor::Variant::Fill.font_bytes());
     // Monospace keeps egui's Hack first; Noto fills in Cyrillic, Phosphor the icons.
     if let Some(m) = fonts.families.get_mut(&FontFamily::Monospace) {
         m.push("noto".into());
         m.push("phosphor".into());
     }
     fonts
-}
-
-/// The family of the filled icon variant (play button, toggles that are on).
-const FILL: &str = "phosphor-fill";
-
-/// A filled icon (same codepoints as [`icon`]).
-pub fn filled(glyph: &str, size: f32) -> RichText {
-    RichText::new(glyph).family(FontFamily::Name(FILL.into())).size(size)
 }
 
 fn visuals() -> Visuals {
@@ -346,61 +360,111 @@ pub fn primary_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a>
         .corner_radius(CornerRadius::same(RADIUS))
 }
 
-/// A flat, square icon button for toolbars: no frame until hovered, accent tint when `on`.
+/// Keep the same symbol, focus behaviour and accessible name across captions and compact modes.
 pub fn icon_button(ui: &mut Ui, glyph: &str, on: bool, hint: &str) -> Response {
     icon_button_sized(ui, glyph, on, hint, 26.0)
 }
 
 pub fn icon_button_sized(ui: &mut Ui, glyph: &str, on: bool, hint: &str, side: f32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
-    let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, hint));
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let fill = if on {
-            SELECT
-        } else if response.hovered() && enabled {
-            RAISED
-        } else {
-            Color32::TRANSPARENT
-        };
-        painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-        if on {
-            painter.rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-        }
-        let color = match (enabled, on, response.hovered()) {
-            (false, _, _) => TEXT_FAINT,
-            (_, true, _) => ACCENT_HOVER,
-            (_, _, true) => Color32::WHITE,
-            _ => TEXT_DIM,
-        };
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(side * 0.62), color);
-        show_keyboard_focus(ui, &response);
-    }
-    let response = if hint.is_empty() { response } else { response.on_hover_text(hint) };
-    response.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
+    control(ui, glyph, "", on, hint, vec2(side, side), command_tint(glyph))
 }
 
-/// A labelled toolbar button: icon above or beside a short caption (the ribbon's "Cube", "Light"...).
 pub fn tool_button(ui: &mut Ui, glyph: &str, label: &str, color: Color32, hint: &str) -> Response {
-    let font = FontId::proportional(12.5);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
-    let width = galley.size().x + 34.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    control(ui, glyph, label, false, hint, vec2(0.0, 28.0), color)
+}
+
+pub fn command_button(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str) -> Response {
+    command_slot(ui, glyph, label, on, hint, 0.0)
+}
+
+/// Stable hit targets for Play/Stop and Pause/Resume, including in longer translations.
+pub fn command_slot(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str, min_width: f32) -> Response {
+    control(ui, glyph, label, on, hint, vec2(min_width, 22.0), command_tint(glyph))
+}
+
+pub fn command_tint(glyph: &str) -> Color32 {
+    match glyph {
+        icon::RUN => OK,
+        icon::STOP => ERROR,
+        icon::PAUSE => WARN,
+        _ => TEXT_DIM,
+    }
+}
+
+fn caption_galley(ui: &Ui, label: &str) -> Option<Arc<egui::Galley>> {
+    (!label.is_empty()).then(|| ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), Color32::PLACEHOLDER))
+}
+
+/// Measure actual localized text before deciding whether a command can include its caption.
+pub fn command_width(ui: &Ui, label: &str) -> f32 {
+    22.0 + caption_galley(ui, label).map_or(0.0, |g| g.size().x + 6.0)
+}
+
+fn control(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str, slot: egui::Vec2, tint: Color32) -> Response {
+    let side = slot.y;
+    let caption = caption_galley(ui, label);
+    let width = side + caption.as_ref().map_or(0.0, |g| g.size().x + 6.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(slot.x), side), Sense::click());
+    let enabled = ui.is_enabled();
+    let name = if hint.is_empty() { label } else { hint };
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let hovered = response.hovered() && ui.is_enabled();
-        if hovered {
-            painter.rect_filled(rect, CornerRadius::same(RADIUS), RAISED);
+        let hovered = enabled && response.hovered();
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let danger = matches!(glyph, icon::TRASH | icon::STOP);
+        let selected = if danger { ERROR } else { ACCENT };
+        let radius = CornerRadius::same(RADIUS);
+        if on || pressed || hovered {
+            let fill = if pressed {
+                selected.gamma_multiply(0.28)
+            } else if on {
+                SELECT
+            } else if danger {
+                ERROR.gamma_multiply(0.16)
+            } else {
+                RAISED
+            };
+            painter.rect_filled(rect, radius, fill);
         }
-        let tint = if ui.is_enabled() { color } else { TEXT_FAINT };
-        painter.text(rect.left_center() + vec2(15.0, 0.0), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), tint);
-        let text = if ui.is_enabled() { if hovered { Color32::WHITE } else { TEXT } } else { TEXT_FAINT };
-        painter.galley(rect.left_center() + vec2(28.0, -galley.size().y * 0.5), galley, text);
+        if on {
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, selected.gamma_multiply(0.75)), egui::StrokeKind::Inside);
+        }
+        // Disabled painters are already dimmed by egui. Multiplying the opacity twice made
+        // controls that are waiting for Play nearly invisible at 100% on dark displays.
+        let ink = if !enabled {
+            TEXT
+        } else if danger && (hovered || on) {
+            ERROR
+        } else if on {
+            ACCENT_HOVER
+        } else if hovered && tint == TEXT_DIM {
+            Color32::WHITE
+        } else {
+            tint
+        };
+        let origin = rect.left_center() + vec2((rect.width() - width) * 0.5, 0.0);
+        symbol(painter, origin + vec2(side * 0.5, 0.0), glyph, (side - 6.0).clamp(10.0, 19.0), ink);
+        if let Some(caption) = caption {
+            let color = if on {
+                ink
+            } else if hovered {
+                Color32::WHITE
+            } else {
+                TEXT
+            };
+            painter.galley(origin + vec2(side, -caption.size().y * 0.5), caption, color);
+        }
         show_keyboard_focus(ui, &response);
     }
-    if hint.is_empty() { response } else { response.on_hover_text(hint) }
+    let response = if hint.is_empty() {
+        response
+    } else if enabled {
+        response.on_hover_text(hint)
+    } else {
+        response.on_disabled_hover_text(hint)
+    };
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
 /// Paint *after* a custom row. Never expand the hit box or move adjacent rows.
@@ -459,7 +523,7 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if width >= 100.0 {
-                    ui.label(RichText::new(icon::SEARCH).color(TEXT_FAINT));
+                    symbol_label(ui, icon::SEARCH, 14.0, TEXT_FAINT);
                 }
                 let clear = !text.is_empty() && width >= 64.0;
                 let edit_width = (ui.available_width() - if clear { 22.0 } else { 0.0 }).max(0.0);

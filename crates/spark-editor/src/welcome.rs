@@ -132,6 +132,14 @@ impl WelcomeScreen {
             .collect();
     }
 
+    /// Prepare a preview for the screenshot driver, without submitting the form.
+    pub(crate) fn prepare_shot(&mut self, step: &str, settings: &Settings) {
+        match step {
+            "new_project" => self.start(settings, Template::Scene),
+            "preferences" => self.preferences = Some(Box::new(Preferences::new(settings))),
+            _ => {}
+        }
+    }
     fn start(&mut self, settings: &Settings, template: Template) {
         self.new_project = Some(NewProject {
             name: unique_name(settings),
@@ -207,14 +215,15 @@ impl WelcomeScreen {
             action = Some(AppAction::OpenProject(dir));
         }
         if let Some(form) = self.preferences.as_mut() {
-            let modal = egui::Modal::new(egui::Id::new("hub-preferences")).show(ui.ctx(), |ui| {
-                ui.set_width((ui.ctx().content_rect().width() - 56.0).clamp(210.0, 620.0));
-                form.ui(ui, settings)
-            });
-            if modal.inner == Decision::Applied {
+            let modal = theme::dialog::Sheet::new(icon::SETTINGS, t("preferences.title"), 620.0).show(
+                ui.ctx(),
+                egui::Id::new("hub-preferences"),
+                |ui| form.ui(ui, settings),
+            );
+            if modal == Some(Decision::Applied) {
                 action = Some(AppAction::SettingsChanged);
             }
-            if modal.should_close() || modal.inner != Decision::Editing {
+            if modal != Some(Decision::Editing) {
                 self.preferences = None;
             }
         }
@@ -428,14 +437,10 @@ impl WelcomeScreen {
 
     fn new_project_dialog(&mut self, ctx: &egui::Context) -> Option<AppAction> {
         let np = self.new_project.as_mut()?;
-        let mut result = None;
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("new-project")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 56.0).clamp(210.0, 510.0));
-            ui.heading(t("welcome.new_project"));
-            ui.add_space(6.0);
-            let mut submit = false;
-            egui::ScrollArea::vertical().id_salt("new-fields").max_height((ctx.content_rect().height() - 138.0).max(85.0)).show(ui, |ui| {
+        use crate::theme::dialog::{self, Actions, Choice, Sheet};
+        let decision = Sheet::new(icon::FOLDER_PLUS, t("welcome.new_project"), 524.0).show(ctx, egui::Id::new("new-project"), |ui| {
+            let height = (dialog::body_height(ui, 408.0) - 30.0).max(38.0);
+            let submit = dialog::body(ui, height, |ui| {
                 ui.label(t("hub.template"));
                 egui::ComboBox::from_id_salt("template")
                     .width(ui.available_width())
@@ -448,17 +453,18 @@ impl WelcomeScreen {
                         }
                     });
                 ui.label(RichText::new(template_info(np.template).3).small().color(theme::TEXT_DIM));
-                ui.add_space(6.0);
-                ui.label(t("welcome.name"));
-                let name = ui.add(egui::TextEdit::singleline(&mut np.name).desired_width(f32::INFINITY));
+                ui.separator();
+                let name_label = ui.label(t("welcome.name"));
+                let name = ui.add(egui::TextEdit::singleline(&mut np.name).desired_width(f32::INFINITY)).labelled_by(name_label.id);
                 if std::mem::take(&mut np.focus) {
                     name.request_focus();
                 }
-                ui.label(t("welcome.location"));
+                let location_label = ui.label(t("welcome.location"));
                 let location = ui
                     .horizontal(|ui| {
                         let width = (ui.available_width() - 42.0).max(50.0);
-                        let response = ui.add(egui::TextEdit::singleline(&mut np.location).desired_width(width));
+                        let response =
+                            ui.add(egui::TextEdit::singleline(&mut np.location).desired_width(width)).labelled_by(location_label.id);
                         if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("common.browse")).clicked()
                             && let Some(dir) = rfd::FileDialog::new().set_directory(&np.location).pick_folder()
                         {
@@ -471,28 +477,32 @@ impl WelcomeScreen {
                 if location.changed() || name.changed() {
                     np.error = None;
                 }
-                let target = PathBuf::from(np.location.trim()).join(np.name.trim());
-                let preview = tf("welcome.will_create", &[("path", &target.display())]);
-                ui.add(egui::Label::new(RichText::new(&preview).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(preview);
-                if let Some(error) = &np.error {
-                    ui.colored_label(theme::ERROR, error);
-                }
-                submit = (name.lost_focus() || location.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                (name.lost_focus() || location.lost_focus())
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
             });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(theme::primary_button(t("welcome.create"))).clicked() || submit {
-                    match np.target() {
-                        Err(error) => np.error = Some(error),
-                        Ok(dir) => result = Some(AppAction::CreateProject { dir, title: np.name.trim().to_owned(), template: np.template }),
-                    }
-                }
-                close = ui.button(t("common.cancel")).clicked();
-            });
+            let target = PathBuf::from(np.location.trim()).join(np.name.trim());
+            let preview = tf("welcome.will_create", &[("path", &target.display())]);
+            let (text, color) = if let Some(error) = &np.error { (error, theme::ERROR) } else { (&preview, theme::TEXT_DIM) };
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate()).on_hover_text(text);
+            let enabled = !np.name.trim().is_empty() && !np.location.trim().is_empty();
+            match Actions::new(t("welcome.create")).enabled(enabled).show(ui) {
+                Choice::None if enabled && submit => Choice::Primary,
+                choice => choice,
+            }
         });
-        if modal.should_close() || close || result.is_some() {
-            self.new_project = None;
-        }
+        let result = match decision {
+            None | Some(Choice::Cancel) => None,
+            Some(Choice::Primary) => match np.target() {
+                Err(error) => {
+                    np.error = Some(error);
+                    return None;
+                }
+                Ok(dir) => Some(AppAction::CreateProject { dir, title: np.name.trim().to_owned(), template: np.template }),
+            },
+            _ => return None,
+        };
+        self.new_project = None;
         result
     }
 }

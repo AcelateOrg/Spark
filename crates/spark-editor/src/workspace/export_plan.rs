@@ -124,6 +124,7 @@ impl Preview {
 
     /// The job's output stays in this dialog, never in the game log.
     pub(super) fn ui(&mut self, ui: &mut egui::Ui, clock: &Instant, root: &Path, actions: &mut Vec<Action>) -> bool {
+        use crate::theme::dialog::{self, Actions, Choice};
         ui.label(t("export.disk"));
         if self.drafts {
             ui.colored_label(ui.visuals().warn_fg_color, format!("{} {}", icon::WARN, t("export.drafts")));
@@ -144,13 +145,10 @@ impl Preview {
                 ui.spinner();
                 ui.label(t("export.reading"));
             });
+            ui.separator();
             return ui.button(t("common.cancel")).clicked();
         };
 
-        let mut scroll = egui::ScrollArea::vertical()
-            .id_salt("export-results")
-            .auto_shrink([false, result.is_err()])
-            .max_height(ui.ctx().content_rect().height() * 0.44);
         let previous = self.section;
         if let Ok(report) = result {
             let plan = &report.export_plan;
@@ -165,10 +163,14 @@ impl Preview {
                 ui.selectable_value(&mut self.section, Section::Findings, tf("export.findings", &[("count", &report.findings)]));
             });
         }
+        ui.separator();
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("export-results")
+            .auto_shrink([false, result.is_err()])
+            .max_height(dialog::body_height(ui, 384.0));
         if fresh || previous != self.section {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
-        ui.separator();
         let before = actions.len();
         scroll.show(ui, |ui| match result {
             Ok(report) => report.list(ui, self.section, root, actions),
@@ -177,8 +179,7 @@ impl Preview {
                 text(ui, error);
             }
         });
-        ui.separator();
-        ui.button(t("dialog.done")).clicked() || actions.len() > before
+        Actions::new(t("dialog.done")).required().show(ui) == Choice::Primary || actions.len() > before
     }
 }
 

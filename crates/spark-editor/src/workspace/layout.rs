@@ -96,8 +96,14 @@ impl Workspace {
             self.dock_ui(ui, settings, &mut actions);
         });
         if self.palette.mode().is_some() {
-            let entries = self.palette_entries(&ctx);
-            if let Some(action) = self.palette.ui(&ctx, &entries) {
+            let (index, status) = self.explorer.palette_index(&ctx);
+            let revision = self.scene.as_ref().map(|s| (s.path().to_owned(), s.revision()));
+            let key = palette::Source { index, revision, transport: self.transport_state() };
+            if self.palette.stale(&key) {
+                let entries = self.palette_entries(&ctx);
+                self.palette.refresh(key, entries);
+            }
+            if let Some(action) = self.palette.ui(&ctx, status) {
                 actions.push(action);
             }
         }
@@ -352,7 +358,7 @@ impl Workspace {
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         // A dialog is open, or the game in the viewport has the keyboard (F5 is its key then). While a text field is
         // being edited, editor-wide keys still work; only undoing the scene would steal the field's own undo.
-        let dialog = self.dialog.is_some() || self.palette.mode().is_some();
+        let dialog = self.dialog.is_some() || self.palette.mode().is_some() || ui.ctx().memory(|m| m.top_modal_layer().is_some());
         let game = self.viewport.wants_keyboard();
         let typing = ui.ctx().egui_wants_keyboard_input() && !self.hierarchy.owns_keyboard(ui.ctx());
         let active_map =
@@ -532,7 +538,7 @@ impl Workspace {
                 }
                 if item(
                     ui,
-                    &format!("{} {}", icon::RELOAD, t("game.restart")),
+                    &format!("{} {}", icon::RESTART, t("game.restart")),
                     &sc_restart,
                     !matches!(state, GameState::Stopped | GameState::Stopping),
                 ) {

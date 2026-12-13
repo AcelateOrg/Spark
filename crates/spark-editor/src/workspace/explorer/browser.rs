@@ -77,6 +77,11 @@ impl Explorer {
         let w = ui.available_width();
         let wide = w >= 510.0;
         let small = w < 320.0;
+        // Surface the two primary actions without crowding the path or search.
+        // On very small docks Import is still reachable from the Create menu.
+        let captions = w >= 710.0;
+        let create_label = if captions { t("asset_browser.create") } else { "" };
+        let import_label = if captions { t("symbols.import") } else { "" };
         let mut key = None;
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
@@ -94,7 +99,7 @@ impl Explorer {
                 });
             }
             let search = if small { (ui.available_width() - 55.0).clamp(66.0, 220.0) } else { (w * 0.30).clamp(115.0, 305.0) };
-            let buttons = if wide { 109.0 } else { 57.0 };
+            let buttons = if wide { 90.0 + theme::command_width(ui, create_label) + theme::command_width(ui, import_label) } else { 57.0 };
             let path_width = ui.available_width() - search - buttons - 6.0;
             if !small && path_width > 28.0 {
                 ui.allocate_ui_with_layout(vec2(path_width, 23.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -187,8 +192,11 @@ impl Explorer {
                     if theme::icon_button_sized(ui, icon::RELOAD, false, t("explorer.refresh"), 22.0).clicked() {
                         self.invalidate();
                     }
+                    if theme::command_button(ui, icon::IMPORT, import_label, false, t("intake.menu")).clicked() {
+                        actions.push(Action::ImportAssets { dir: self.target_dir(), files: Vec::new() });
+                    }
                 }
-                let create = theme::icon_button_sized(ui, icon::PLUS, false, t("asset_browser.create"), 22.0);
+                let create = theme::command_button(ui, icon::PLUS, create_label, false, t("asset_browser.create"));
                 egui::Popup::menu(&create).show(|ui| {
                     let dir = self.target_dir();
                     ui.add(egui::Label::new(RichText::new(project_path(&self.root, &dir)).small().color(theme::TEXT_DIM)).truncate());
@@ -239,7 +247,7 @@ impl Explorer {
         }
         for (i, &dir) in parts.iter().enumerate().skip(start) {
             if i != start {
-                ui.weak(icon::CARET_RIGHT);
+                theme::symbol_label(ui, icon::CARET_RIGHT, 11.0, theme::TEXT_FAINT);
             }
             let label =
                 if dir == self.root { self.title.clone() } else { dir.file_name().unwrap_or_default().to_string_lossy().into_owned() };
@@ -284,22 +292,23 @@ impl Explorer {
                 let x = rect.left() + 4.0 + (depth as f32 * 11.0).min(rect.width() * 0.32);
                 paint_selection(&painter, rect, selected, resp.hovered());
                 if branches {
-                    painter.text(
-                        egui::pos2(x, rect.center().y),
-                        Align2::LEFT_CENTER,
+                    theme::symbol(
+                        &painter,
+                        egui::pos2(x + 5.5, rect.center().y),
                         if expanded { icon::CARET_DOWN } else { icon::CARET_RIGHT },
-                        FontId::proportional(11.0),
+                        11.0,
                         theme::TEXT_DIM,
                     );
                 }
                 let offset = if i == 0 { 2.0 } else { 14.0 };
-                painter.text(
-                    egui::pos2(x + offset, rect.center().y),
-                    Align2::LEFT_CENTER,
+                theme::symbol(
+                    &painter,
+                    egui::pos2(x + offset + 8.0, rect.center().y),
                     if selected || expanded { icon::FOLDER_OPEN } else { icon::FOLDER },
-                    FontId::proportional(15.0),
+                    16.0,
                     if selected { theme::ACCENT } else { theme::TEXT_DIM },
                 );
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, caption));
                 let label = egui::Rect::from_min_max(egui::pos2(x + offset + 21.0, rect.top()), rect.right_bottom());
                 file_caption(&painter, label, caption, if selected { Color32::WHITE } else { theme::TEXT });
                 if resp.has_focus() {
@@ -366,6 +375,9 @@ impl Explorer {
                         let active = selected && has_focus || response.has_focus();
                         let painter = ui.painter_at(rect);
                         let relative = project_path(&self.root, &node.path);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, &relative)
+                        });
                         if cards {
                             card(&painter, rect, node, selected, response.hovered());
                         } else {
@@ -376,18 +388,18 @@ impl Explorer {
                             let y = rect.center().y;
                             if tree {
                                 if node.dir {
-                                    painter.text(
-                                        egui::pos2(x, y),
-                                        Align2::LEFT_CENTER,
+                                    theme::symbol(
+                                        &painter,
+                                        egui::pos2(x + 5.5, y),
                                         if open { icon::CARET_DOWN } else { icon::CARET_RIGHT },
-                                        FontId::proportional(11.0),
+                                        11.0,
                                         theme::TEXT_DIM,
                                     );
                                 }
                                 x += 14.0;
                             }
                             let (glyph, color) = file_icon(node, open);
-                            painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(16.0), color);
+                            theme::symbol(&painter, egui::pos2(x + 8.0, y), glyph, 16.0, color);
                             let label = egui::Rect::from_min_max(egui::pos2(x + 22.0, rect.top()), rect.right_bottom());
                             file_caption(
                                 &painter,
@@ -503,7 +515,7 @@ fn card(p: &egui::Painter, r: egui::Rect, node: &Node, selected: bool, hovered: 
     } else {
         let (glyph, color) = file_icon(node, false);
         p.rect_filled(egui::Rect::from_center_size(center, vec2(size, size)), theme::RADIUS, color.gamma_multiply(0.12));
-        p.text(center, Align2::CENTER_CENTER, glyph, FontId::proportional(size * 0.79), color);
+        theme::symbol(p, center, glyph, size * 0.79, color);
     }
     let label = egui::Rect::from_min_max(egui::pos2(center.x + size * 0.5 + 8.0, r.top() + 2.0), r.right_bottom() - vec2(6.0, 2.0));
     let caption = if detailed { egui::Rect::from_min_max(label.min, egui::pos2(label.right(), r.center().y + 4.0)) } else { label };

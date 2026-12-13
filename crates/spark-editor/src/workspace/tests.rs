@@ -1247,11 +1247,21 @@ fn make_prefab_asks_for_a_path_and_creates_an_undoable_file() {
 /// where the camera looks; both are single undo steps of the same scene history.
 #[test]
 fn the_palette_finds_commands_files_and_nodes_and_inserts_objects() {
+    fn wait_index(ws: &mut Workspace, ctx: &egui::Context) {
+        let started = std::time::Instant::now();
+        while let (_, Some(status)) = ws.explorer.palette_index(ctx) {
+            assert_eq!(status, t("explorer.indexing"));
+            assert!(started.elapsed().as_secs() < 5, "index did not finish");
+            std::thread::yield_now();
+        }
+    }
+
     let (root, mut ws, mut settings, mut toasts) = workspace("palette-flow");
     let ctx = egui::Context::default();
 
     ws.handle(Action::OpenPalette(palette::Mode::Commands), &mut settings, &mut toasts);
     assert_eq!(ws.palette.mode(), Some(palette::Mode::Commands));
+    wait_index(&mut ws, &ctx);
     let entries = ws.palette_entries(&ctx);
     let has = |group: Group, label: &str| entries.iter().any(|e| e.group == group && e.label == label);
     assert!(has(Group::Command, t("game.run")), "the play command is listed while nothing runs");
@@ -1268,6 +1278,7 @@ fn the_palette_finds_commands_files_and_nodes_and_inserts_objects() {
     let crate_id = ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
     ws.handle(Action::CreatePrefab(crate_id, "prefabs/crate.prefab".into()), &mut settings, &mut toasts);
     assert!(root.join("prefabs/crate.prefab").is_file());
+    wait_index(&mut ws, &ctx);
     ws.handle(Action::OpenPalette(palette::Mode::Insert), &mut settings, &mut toasts);
     let entries = ws.palette_entries(&ctx);
     assert!(entries.iter().any(|e| e.group == Group::Shape), "the built-in shapes are offered");

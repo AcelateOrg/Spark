@@ -351,6 +351,11 @@ delete = "Delete"
 open = "Open"
 open_external = "Open with system app"
 
+[symbols]
+import = "Import"
+frame_one = "Frame 1"
+play_first = "Start the game first."
+
 [workbench]
 fold = "Collapse bottom panel"
 unfold = "Open bottom panel"
@@ -985,6 +990,8 @@ emit_rate = "Rate"
 
 
 [palette]
+all = "All"
+keys = "Up / Down to select · Enter to choose · Esc to close"
 title = "Command palette"
 hint = "Type a command, a file or an object of the scene"
 search = "Search"

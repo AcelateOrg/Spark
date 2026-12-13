@@ -815,12 +815,13 @@ impl SceneView {
                 continue;
             }
             let Some(p) = project(doc.world.scene.world_position(oid)) else { continue };
-            let selected = doc.id_of(oid).is_some_and(|id| doc.is_selected(&id));
+            let id = doc.world.node_id_of(oid);
+            let selected = id.is_some_and(|id| doc.is_selected(id));
             let color = if selected { theme::ACCENT } else { Color32::from_gray(220) };
             let glyph = if o.camera().is_some() {
                 theme::icon::CAMERA
             } else if o.light.is_some() {
-                theme::icon::POINT_LIGHT
+                id.map_or(theme::icon::POINT_LIGHT, |id| super::hierarchy::kind_icon(doc, id).0)
             } else {
                 theme::icon::EMPTY
             };
@@ -828,7 +829,7 @@ impl SceneView {
             if selected {
                 painter.circle_stroke(p, 11.0, Stroke::new(1.5, theme::ACCENT));
             }
-            painter.text(p, Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
+            theme::symbol(&painter, p, glyph, 15.0, color);
         }
         // Selection boxes.
         for id in doc.selection() {
