@@ -122,12 +122,12 @@ spark editor              # открыть Spark Editor
 (с флагом исполнения) + `Name.tar.gz` на Linux, `Name` + `Name.zip` (и по желанию `Name.app`) на macOS. Чтобы выпустить
 игру на все три системы, запусти `spark build` на каждой.
 
-Desktop-гейт собирает и проверяет по одному архиву на платформу ([tools/release-matrix.toml](tools/release-matrix.toml)),
-и запускается локально (`python tools/verify.py`); hosted CI у репозитория нет. Linux и macOS собираются с Windows
-кросс-компиляцией через `cargo-zigbuild` (Linux линкуется, macOS проходит `cargo check`), а docs/dev/WSL.md
-описывает прогон тестов под Linux. Автоматической гарантии для других платформ при пуше нет. Отчёт гейта лежит в
-`target/` и не входит в репозиторий, поэтому ни одна платформа не имеет записанного прохождения для этого коммита:
-Windows остаётся поддерживаемой целью, а Linux и macOS — «не проверенными», пока их гейт не пройдёт там.
+Для быстрой проверки исходников из последнего коммита запусти `python tools/verify.py --public --quick`.
+Чтобы собрать и проверить [предварительный архив](docs/dev/RELEASING.md#public-preview), замени `--quick`
+на `--snapshot`. Ручная проверка в Windows добавляет `--windows-graphics`: Vulkan и DX12 сравниваются с одними
+и теми же эталонами. Для pull request настроены сборка, статический анализ и CPU-тесты на Windows, Linux и macOS.
+Эти проверки не заменяют приёмку на реальных устройствах. Windows остаётся целью предварительного выпуска;
+Linux и macOS пока не прошли полную проверку на своих платформах.
 Открытый пункт по платформам — XPLAT-01 в [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); внешний блокер — в
 [docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), а что именно доказал гейт — в
 [docs/dev/STATUS.md](docs/dev/STATUS.md).

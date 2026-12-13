@@ -33,6 +33,8 @@ with `spark check valley --types` needs luau-lsp on PATH.
 
 Close the editor and running games before switching versions. Verify the new
 archive against the published checksums, extract to a fresh folder and update
-PATH. Keep the previous pair for rollback. Back up your game and use
-`spark docs valley` to refresh its API documentation after upgrading.
+PATH. Keep the previous pair for rollback. Back up your game. Before refreshing
+its definitions, use the new CLI to run `spark api compat valley/docs/spark.d.luau`.
+Review any changes, then run `spark docs valley` and `spark check valley --types`
+with luau-lsp on PATH. Play the game before switching permanently.
 See LICENSE and THIRD_PARTY_LICENSES.md for distribution terms.

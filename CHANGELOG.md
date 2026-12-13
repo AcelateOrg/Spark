@@ -1,7 +1,13 @@
 # Changelog
 
-Spark 1.x keeps the Luau API backward compatible. A breaking change bumps the major version. After installing a new Spark version, run `spark docs .` in your game,
-read the entries below for your old version and the new one, fix the code, then raise `spark = "..."` in `game.toml`.
+Spark's stable 1.x policy requires a major version bump for a breaking Luau API change.
+Early 1.0 previews corrected some declarations. A game can still run but fail strict type checking.
+
+Back up the game. Before replacing its definitions, run the **new** CLI in the game folder:
+`spark api compat docs/spark.d.luau`. Exit 1 flags breaking changes or signatures to review.
+Read the relevant entries below and the [strict migration notes](docs/api/object-scripts.md#type-checking).
+Then run `spark docs .`, fix issues reported by `spark check . --types` (requires luau-lsp), and play the game
+before raising `spark = "..."` in `game.toml`.
 `spark check` reports a version mismatch under `notes`.
 
 ## Unreleased

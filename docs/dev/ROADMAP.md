@@ -69,10 +69,10 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 
 | ID | Work |
 |---|---|
-| X-LINUX | Linux desktop passes `python tools/verify.py` (needs a Linux host or working CI) |
-| X-MAC | macOS desktop passes the same gate (needs a Mac or working CI) |
+| X-LINUX | Pending: run the full native desktop gate on Linux x64 and verify installation, graphics, audio and input |
+| X-MAC | Pending: run the full native desktop gate on Apple Silicon and verify installation, Metal, audio and input |
 | X-WEB | Experimental WebGPU export: wasm32 runtime, browser VFS, `spark build --web` ([ADR 0016](adr/0016-experimental-web-target.md)). Left: browser CI gate, threads, `net.*`/`storage.*`, device recovery, mobile browsers |
-| X-MOBILE | Android, then iOS: touch input, ASTC textures, lifecycle, `spark build --android` |
+| X-MOBILE | Future work, not shipped: Android, then iOS. Touch input, ASTC textures, lifecycle and mobile packaging |
 
 ## 5. Ecosystem
 
