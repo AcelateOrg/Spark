@@ -59,8 +59,9 @@ impl Renderer {
         use std::collections::hash_map::Entry;
         let mut selected = HashMap::new();
         for c in candidates.iter_mut().filter(|c| c.in_view || gpu || capturing) {
+            // The skinning pass writes slot 0 in bind-pose order. Slot 1 is
+            // immutable fabric data on the same per-instance mesh.
             let alternate = c.sheen_maps != [None; 2]
-                && c.skin.is_none()
                 && c.uniform.terrain[0] == 0.0
                 && self.meshes.get(c.mesh).and_then(Option::as_ref).is_some_and(|mesh| mesh.sheen_uvs.is_some());
             (c.shader, c.variant) = match selected.entry((c.shader, c.variant, alternate)) {

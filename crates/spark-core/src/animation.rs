@@ -53,21 +53,13 @@ pub fn spawn_model(world: &mut World, model_id: ModelId, material: Option<Materi
 /// Both spawning and reattaching a saved model need a private copy. A detached part or a
 /// second object can still display a retired instance's mesh; leave those copies alone.
 fn deformed_mesh(world: &mut World, key: (ModelId, usize, usize), base: MeshId) -> MeshId {
-    if let Some(pool) = world.animator.spare.get_mut(&key)
-        && let Some(index) = pool
+    let spare = world.animator.spare.get_mut(&key).and_then(|pool| {
+        let index = pool
             .iter()
-            .rposition(|&mesh| !world.scene.iter().any(|(_, o)| o.mesh == Some(mesh) || o.lod.iter().any(|&(_, lod)| lod == mesh)))
-    {
-        let mesh = pool.swap_remove(index);
-        // A model without a starting clip may be drawn before its first animation update.
-        if let Some(vertices) = world.assets.mesh(base).map(|m| m.vertices.clone()) {
-            world.assets.update_mesh_vertices(mesh, vertices);
-        }
-        return mesh;
-    }
-    let data = world.assets.mesh(base).cloned().unwrap_or_default();
-    let source = world.assets.mesh_source(base).clone();
-    world.assets.add_mesh_with_source(data, source)
+            .rposition(|&mesh| !world.scene.iter().any(|(_, o)| o.mesh == Some(mesh) || o.lod.iter().any(|&(_, lod)| lod == mesh)))?;
+        Some(pool.swap_remove(index))
+    });
+    world.assets.deformation_mesh(base, spare)
 }
 
 fn spawn_transform(world: &mut World, node: &ModelNode, parent: ObjectId, center: bool) -> ObjectId {

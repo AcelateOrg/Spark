@@ -534,6 +534,95 @@ mod tests {
         assert!(left.abs_diff(80) <= 3 && right.abs_diff(116) <= 3, "green: {left} / {right}");
     }
 
+    /// One translated joint. UV0 samples transparent black. The RGB and roughness
+    /// maps share a 2x2 image but sample its top-right and bottom-left texels.
+    #[test]
+    fn skinned_sheen_keeps_its_bind_pose_uvs_on_gpu_cpu_and_recycled_meshes() {
+        use spark_core::{Color, ImageData, animation, model_import};
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(64, 64) else { return };
+        if !renderer.supports_gpu_skinning() {
+            crate::test_support::unavailable("the adapter does not support GPU skinning");
+            return;
+        }
+        let mut world = World::default();
+        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
+        let path = world.assets.resolve("cloth.gltf").unwrap();
+        // Float3 position, joints (4x u8), normalized weights (4x u8), three float2 UV sets.
+        let source: &[u8] = br#"{
+            "asset":{"version":"2.0"},
+            "extensionsUsed":["KHR_materials_sheen"],"extensionsRequired":["KHR_materials_sheen"],
+            "buffers":[{"byteLength":132,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAP8AAAAAAIA+AACAPgAAQD8AAIA+AACAPgAAQD8AAIA/AAAAAAAAAAAAAAAA/wAAAAAAgD4AAIA+AABAPwAAgD4AAIA+AABAPwAAAD8AAIA/AAAAAAAAAAD/AAAAAACAPgAAgD4AAEA/AACAPgAAgD4AAEA/"}],
+            "bufferViews":[{"buffer":0,"byteLength":132,"byteStride":44,"target":34962}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                {"bufferView":0,"componentType":5121,"count":3,"type":"VEC4","byteOffset":12},
+                {"bufferView":0,"componentType":5121,"normalized":true,"count":3,"type":"VEC4","byteOffset":16},
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC2","byteOffset":20},
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC2","byteOffset":28},
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC2","byteOffset":36}],
+            "images":[{"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAE0lEQVR4nGNgAIL/DQ4MYBpEAAAawAK/MW6J7wAAAABJRU5ErkJggg=="}],
+            "textures":[{"source":0}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0,0,0,1],"metallicFactor":0,"roughnessFactor":0.8},
+                "extensions":{"KHR_materials_sheen":{"sheenColorFactor":[1,1,1],"sheenRoughnessFactor":1,
+                    "sheenColorTexture":{"index":0,"texCoord":1},"sheenRoughnessTexture":{"index":0,"texCoord":2}}}}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2,"TEXCOORD_0":3,"TEXCOORD_1":4,"TEXCOORD_2":5},"material":0}]}],
+            "skins":[{"joints":[1]}],
+            "nodes":[{"name":"Scarf","mesh":0,"skin":0},{"name":"Joint","translation":[0.125,0,0]}],
+            "scene":0,"scenes":[{"nodes":[0,1]}]
+        }"#;
+        let cache = model_import::compile(&path, source, None).unwrap();
+        assert_eq!(&cache[..8], b"SPKMDL04");
+        assert!(model_import::decode(&path, None, source, &cache).is_none());
+        let cooked = model_import::decode_with_streams(&path, spark_core::vfs::modified(&path), source, &cache).unwrap();
+        let model = world.assets.insert_prepared_model_with_streams("cloth.gltf", cooked).unwrap();
+        let original = world.assets.model(model).unwrap().meshes[0][0].mesh;
+        renderer.configure_skinning(&mut world);
+        let root = animation::spawn_model(&mut world, model, None).unwrap();
+        animation::update(&mut world, 1.0 / 60.0);
+        let id = world.scene.find("Scarf").unwrap();
+        let private = world.scene[id].mesh.unwrap();
+        assert_ne!(original, private);
+        assert!(world.animator().gpu_job(id).is_some());
+        assert_eq!(world.assets.mesh_sheen_uvs(private).unwrap(), &[[0.75, 0.25, 0.25, 0.75]; 3]);
+        world.scene.camera.position = Vec3::new(0.5, 0.5, 2.0);
+        world.scene.camera.look_at(Vec3::new(0.5, 0.5, 0.0));
+        world.scene.camera.ortho = Some(1.25);
+        world.scene.sun.direction = Vec3::new(-1.0, -0.2, -0.25).normalize();
+        world.scene.sun.intensity = 3.0;
+        world.scene.ambient = Color::WHITE;
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+        let gpu = renderer.screenshot(&world).unwrap().pixels;
+        animation::configure_gpu_skinning(&mut world, false, 0, 0);
+        assert!(world.animator().gpu_job(id).is_none());
+        assert_eq!(world.assets.mesh(private).unwrap().vertices[0].position[0], 0.125);
+        let cpu = renderer.screenshot(&world).unwrap().pixels;
+        let diff = |pixels: &[u8]| gpu.iter().zip(pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(diff(&cpu) <= 3, "CPU/GPU mismatch: {}", diff(&cpu));
+
+        // Compare to precombined texels and to each channel failing independently.
+        let material = world.scene[id].material;
+        let mut draw = |rgba: [u8; 4]| {
+            let texture = world.assets.add_texture(ImageData::new(1, 1, rgba.to_vec()));
+            world.scene[id].material = material.with_sheen_maps(Some(texture), Some(texture));
+            renderer.screenshot(&world).unwrap().pixels
+        };
+        assert!(diff(&draw([255, 128, 64, 255])) <= 3);
+        assert!(diff(&draw([0, 0, 0, 255])) > 8, "missing RGB mapping");
+        assert!(diff(&draw([255, 128, 64, 0])) > 8, "missing roughness mapping");
+
+        assert!(world.destroy_object(root));
+        let next = animation::spawn_model(&mut world, model, None).unwrap();
+        let recycled = world.scene.find("Scarf").unwrap();
+        assert_eq!(world.scene[recycled].mesh, Some(private));
+        assert_eq!(world.assets.mesh_sheen_uvs(private), world.assets.mesh_sheen_uvs(original));
+        assert!(world.destroy_object(next));
+        animation::free_model(&mut world, model).unwrap();
+        assert!(world.assets.mesh_sheen_uvs(private).is_none());
+    }
+
     /// The shader deforms a vertex through a slice of the palette buffer.
     #[test]
     fn compute_moves_a_skinned_vertex() {

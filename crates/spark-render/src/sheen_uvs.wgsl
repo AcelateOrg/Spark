@@ -1,4 +1,4 @@
-// Rigid meshes only. This entry is part of the built-in shader, never a game shader.
+// Bind-pose vertex order, including GPU and CPU skinning. This entry is part of the built-in shader, never a game shader.
 // Keep UV0 intact for base, normal, ORM and emissive maps. VertexInput is unchanged.
 @vertex
 fn spark_sheen_vs(v: VertexInput, @location(5) coords: vec4<f32>, @builtin(instance_index) index: u32) -> Fragment {

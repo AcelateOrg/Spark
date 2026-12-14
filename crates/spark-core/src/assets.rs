@@ -243,7 +243,29 @@ impl Assets {
         self.add_prepared_mesh(MeshSlot { mesh, bounds, sheen_uvs: None }, source)
     }
 
-    /// Register a rigid runtime mesh with independent RGB.xy and roughness.zw channels
+    /// Private animation copies keep the original mesh recipe and alternate
+    /// texture coordinates. A recycled part belongs to this exact primitive;
+    /// reset its bind pose before it can draw, even when there is no first clip.
+    pub(crate) fn deformation_mesh(&mut self, base: MeshId, spare: Option<MeshId>) -> MeshId {
+        let Some(slot) = self.meshes.get(base.0 as usize) else {
+            return spare.unwrap_or_else(|| self.add_mesh(MeshData::default()));
+        };
+        if let Some(id) = spare
+            && self.mesh(id).is_some()
+        {
+            // Changing the vertex count invalidates the corresponding sidecar.
+            // If that happened, restore it from the source along with the pose.
+            let uvs = if self.mesh_sheen_uvs(id).is_none() { slot.sheen_uvs.clone() } else { None };
+            self.update_mesh_vertices(id, slot.mesh.vertices.clone());
+            if let Some(uvs) = uvs {
+                self.meshes[id.0 as usize].sheen_uvs = Some(uvs);
+            }
+            return id;
+        }
+        self.add_prepared_mesh(slot.clone(), self.mesh_source(base).clone())
+    }
+
+    /// Register a runtime mesh with independent RGB.xy and roughness.zw channels
     /// for the built-in sheen maps. Indices and all other textures keep their original UVs.
     pub fn add_mesh_with_sheen_uvs(&mut self, mesh: MeshData, uvs: Vec<[f32; 4]>) -> Result<MeshId, String> {
         validate_sheen_uvs(&mesh, &uvs)?;

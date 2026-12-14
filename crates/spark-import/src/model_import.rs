@@ -352,10 +352,10 @@ fn check_source(
                 let (transform, notice) = info.mapping(sheen_required, transform_required, has_uv0, |set| {
                     use crate::model::sheen::{alternate_accessor, alternate_uv};
                     let Some(p) = source_primitive.as_ref() else { return Ok(false) };
-                    let Some(accessor) = alternate_accessor(p, set) else { return Ok(false) };
+                    let Some(accessor) = alternate_accessor(p, set, asset.skin.is_some()) else { return Ok(false) };
                     inputs.prepare(&accessor, &model.dependencies)?;
                     let buffers = &*inputs;
-                    alternate_uv(&mut sheen_uvs, &generated.vertices, slot, set, p, |b| buffers.buffer(b, bin))
+                    alternate_uv(&mut sheen_uvs, &generated.vertices, slot, set, p, &accessor, |b| buffers.buffer(b, bin))
                 })?;
                 *uv = transform;
                 if let Some(notice) = notice {
@@ -366,8 +366,8 @@ fn check_source(
         if !sheen_uvs.is_empty()
             && let Some(streams) = streams.as_deref_mut()
         {
-            if asset.skin.is_some() || !asset.morph_targets.is_empty() {
-                return Err("unexpected deformable mesh for alternate UVs".into());
+            if !asset.morph_targets.is_empty() {
+                return Err("unexpected morph targets for alternate UVs".into());
             }
             streams.insert(asset.mesh, sheen_uvs.into_boxed_slice());
             if !asset.lod.is_empty() {
@@ -998,7 +998,7 @@ mod tests {
         let invalid = encode(&swapped, &bytes, false).unwrap();
         assert!(decode_with_streams(path, None, &bytes, &invalid).is_none());
 
-        // A deforming primitive is not eligible. Required maps cannot silently use UV0.
+        // A morphing primitive is not eligible. Required maps cannot silently use UV0.
         doc["meshes"][1]["primitives"][0]["targets"] = from_str(r#"[{"POSITION":0}]"#).unwrap();
         assert!(compile(path, &source(&doc), None).unwrap_err().contains("TEXCOORD_1"));
         doc["extensionsRequired"] = Value::Array(Vec::new());

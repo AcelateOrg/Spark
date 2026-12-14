@@ -816,13 +816,13 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `KHR_materials_sheen` keeps its independent linear RGB and roughness factors (both default to zero).
   A nonblack tint turns PBR on. Each built-in sheen map accepts its own `KHR_texture_transform`
   (scale, rotate about the top left in radians, then translate), even when sharing an image. The inner
-  `texCoord` overrides the outer index. Rigid glTF and GLB primitives can supply separate dense
+  `texCoord` overrides the outer index. Rigid and skinned glTF/GLB primitives can supply separate dense
   or sparse `TEXCOORD_n` accessors in a GLB binary chunk, base64 data URI or external buffer.
   Keep external files beside or below the model in the same asset layer (loose files or pack);
   loose paths must not use links. These two coordinates travel with the mesh; the
   base, normal, ORM and emissive maps still use UV0. A custom shader retains its own textures and UV0.
   Affected primitives stay at full detail rather than using a generated LOD with different vertex order.
-  Skinned meshes and meshes with morph targets still require UV0. An unsupported
+  Skinning preserves these UVs on both CPU and GPU. Morph targets still require UV0. An unsupported
   optional transform falls back to the outer mapping with a warning; required unsupported mappings are
   rejected on both direct and cached imports. Press F for separate and packed maps in the example.
   In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.

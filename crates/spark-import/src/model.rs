@@ -808,7 +808,8 @@ impl ModelData {
                                 return Ok(false);
                             }
                             // The normal loader has already resolved and fingerprinted every buffer.
-                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, &p, get)
+                            let Some(accessor) = sheen::alternate_accessor(&p, set, skin.is_some()) else { return Ok(false) };
+                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, &p, &accessor, get)
                         })?;
                         if let Some(notice) = notice {
                             unsupported(&notice, true);

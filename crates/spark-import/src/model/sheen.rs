@@ -110,10 +110,14 @@ impl SheenTexture {
     }
 }
 
-/// Only a rigid primitive can use the second stream. Deformation can replace or
-/// reorder the vertex data, so keep its existing required/optional UV0 contract.
-pub(crate) fn alternate_accessor<'a>(p: &gltf::Primitive<'a>, set: u32) -> Option<gltf::Accessor<'a>> {
-    if p.get(&gltf::Semantic::Joints(0)).is_some() || p.morph_targets().next().is_some() {
+/// Skinning moves each vertex without changing its ordinal, so the bind-pose
+/// coordinates remain valid on the GPU and CPU. Require both influence arrays
+/// to have survived decoding. Morph targets still follow the UV0 contract.
+pub(crate) fn alternate_accessor<'a>(p: &gltf::Primitive<'a>, set: u32, skinned: bool) -> Option<gltf::Accessor<'a>> {
+    if p.get(&gltf::Semantic::Joints(0)).is_some() != skinned
+        || p.get(&gltf::Semantic::Weights(0)).is_some() != skinned
+        || p.morph_targets().next().is_some()
+    {
         return None;
     }
     p.get(&gltf::Semantic::TexCoords(set))
@@ -188,15 +192,15 @@ pub(crate) fn alternate_uv<'a, 'b>(
     slot: usize,
     set: u32,
     p: &'a gltf::Primitive<'a>,
+    a: &gltf::Accessor<'a>,
     get: impl Fn(gltf::Buffer<'a>) -> Option<&'b [u8]> + Clone,
 ) -> Result<bool, String> {
     use gltf::accessor::{DataType, Dimensions};
-    let Some(a) = alternate_accessor(p, set) else { return Ok(false) };
     let types = matches!((a.data_type(), a.normalized()), (DataType::U8 | DataType::U16, true) | (DataType::F32, false));
     if !types || a.dimensions() != Dimensions::Vec2 || a.count() != vertices.len() {
         return Err(format!("{SHEEN}: invalid TEXCOORD_{set} type or count"));
     }
-    if valid_layout(&a, &get).is_none() {
+    if valid_layout(a, &get).is_none() {
         return Err(format!("{SHEEN}: invalid TEXCOORD_{set} view or sparse layout"));
     }
     let reader = p.reader(get);

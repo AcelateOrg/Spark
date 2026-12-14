@@ -120,7 +120,13 @@ impl Renderer {
                         }
                         gpu.version = version;
                         gpu.grid = None;
-                        gpu.sheen_uvs = upload_sheen_uvs(&self.device, assets.mesh_sheen_uvs(id));
+                        // A CPU pose changes positions and normals, not vertex order.
+                        // UVs are immutable within a mesh UID; never allocate a new
+                        // buffer per animation frame. A resized mesh can lose its stream.
+                        let uvs = assets.mesh_sheen_uvs(id);
+                        if !same_mesh || gpu.sheen_uvs.is_some() != uvs.is_some() {
+                            gpu.sheen_uvs = upload_sheen_uvs(&self.device, uvs);
+                        }
                         gpu.has_alpha = data.vertices.iter().any(|v| v.color[3] < 1.0);
                         self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
                         self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));

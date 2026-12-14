@@ -37,7 +37,7 @@ before raising `spark = "..."` in `game.toml`.
 - Import glTF `KHR_materials_sheen` with independent RGB and roughness maps. Use
   `Material:with_sheen_color` and `:with_sheen_maps`, or press **F** then **Space** in the same
   example to compare the imported fabric with native colors. Each map can now apply a separate glTF
-  `KHR_texture_transform`, even when they share an image. Rigid glTF and GLB meshes support separate
+  `KHR_texture_transform`, even when they share an image. Rigid and skinned glTF/GLB meshes support separate
   dense or sparse UV sets at full detail, from embedded data or verified companion files.
   Only non-identity transforms need
   checkpoint v5. Older checkpoints and model caches remain readable. Existing Rust `MeshData` and
