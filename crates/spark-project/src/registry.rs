@@ -454,14 +454,10 @@ pub fn load(game: &Path) -> Result<Loaded, String> {
 
 /// [`load`] with an explicit source (`--registry URL`); `None` uses `game.toml`.
 pub fn load_with(game: &Path, source: Option<&str>) -> Result<Loaded, String> {
-    let source = match source {
-        Some(source) => source.to_string(),
-        None => configured_source(game)?,
-    };
-    load_source(game, &source)
+    crate::packages::read_access(game)?.load_registry(source)
 }
 
-fn load_source(game: &Path, source: &str) -> Result<Loaded, String> {
+pub(crate) fn load_source(game: &Path, source: &str) -> Result<Loaded, String> {
     let cache = cache_path(game, source);
     match fetch(game, source) {
         Ok(text) => {

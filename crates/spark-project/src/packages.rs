@@ -724,6 +724,20 @@ impl ReadAccess<'_> {
         Ok(())
     }
 
+    /// Resolve the index from the same committed manifest as the dependency ranges.
+    /// Consume the shared guard so a subsequent add can acquire the writer lock.
+    pub(crate) fn load_registry(self, source: Option<&str>) -> Result<crate::registry::Loaded, String> {
+        let source = match source {
+            Some(source) => source.to_string(),
+            None => crate::registry::configured_source(self.game)?,
+        };
+        // On a fresh checkout, detect a first writer before fetching or caching the wrong index.
+        self.verify()?;
+        let loaded = crate::registry::load_source(self.game, &source)?;
+        self.verify()?;
+        Ok(loaded)
+    }
+
     /// Every package the game declares, locks or has in `packages/`, with its state.
     pub fn installed(&self) -> Result<InstalledPackages, String> {
         let installed = installed_packages(self.game)?;
@@ -890,7 +904,9 @@ pub fn remove(game: &Path, name: &str) -> Result<(), String> {
 
 /// `spark update [NAME]`: resolves the declared registry range again and vendors the newest compatible version.
 pub fn update(game: &Path, name: Option<&str>, registry: Option<&str>) -> Result<Vec<Locked>, String> {
+    let access = read_access(game)?;
     let declared = declared(game)?;
+    access.verify()?; // A missing game.toml during replacement is not an empty dependency set.
     let targets: Vec<&Dependency> = match name {
         Some(name) => {
             let Some(found) = declared.iter().find(|dependency| dependency.name == name) else {
@@ -906,7 +922,7 @@ pub fn update(game: &Path, name: Option<&str>, registry: Option<&str>) -> Result
     if targets.is_empty() {
         return Ok(Vec::new());
     }
-    let loaded = crate::registry::load_with(game, registry)?;
+    let loaded = access.load_registry(registry)?;
     let mut updated = Vec::with_capacity(targets.len());
     for dependency in targets {
         let range = dependency.version.as_deref().ok_or_else(|| format!("package '{}' is not from the registry", dependency.name))?;
@@ -1426,6 +1442,17 @@ replace = true
         std::fs::create_dir(root.join("packages/kit")).unwrap();
         std::fs::write(root.join("packages/kit/init.luau"), "new").unwrap();
         std::fs::rename(root.join("game.toml"), stage.join("backup/game.toml")).unwrap();
+        // A crash between the two manifest renames must not look like a project without dependencies.
+        let registry = Some("missing-local-index");
+        for error in [
+            update(&root, None, registry).unwrap_err(),
+            update(&root, Some("kit"), registry).unwrap_err(),
+            search(&root, "kit", registry).unwrap_err(),
+            add_named_with_registry(&root, "kit", registry).unwrap_err(),
+        ] {
+            assert!(error.contains("spark install --recover"), "{error}");
+        }
+        assert!(!root.join("game.toml").exists() && stage.join("backup/game.toml").exists());
         std::fs::write(root.join("game.toml"), "new manifest").unwrap();
         std::fs::write(root.join(LOCK), "new lock").unwrap();
         std::fs::write(root.join(".spark-packages.lock"), "pid=999999\nprotocol=2\n").unwrap();

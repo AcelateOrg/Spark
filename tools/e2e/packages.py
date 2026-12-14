@@ -114,6 +114,10 @@ def check(spark, git, work):
     error = blocked["tests"][0]["error"]
     require(error["code"] == "SPK-1300" and hint in error["message"], blocked)
     require(hint in cli("packages", "--game", game, code=1)["error"], "packages accepted an unfinished operation")
+    # Keep these probes offline even on older CLIs that ignore the pending transaction.
+    for command in [("update",), ("update", "kit"), ("search", "kit"), ("add", "kit")]:
+        refused = cli(*command, "--game", game, "--registry", work / "missing index", code=1)
+        require(hint in refused["error"], refused)
     require(hint in cli("build", game, "--out", work / "pending export", "--no-zip", code=1)["stderr"],
             "build accepted an unfinished operation")
     require(hint in run(spark, game, "--headless", "--frames", "1", code=1).stderr, "game startup did not report the journal")
@@ -121,6 +125,8 @@ def check(spark, git, work):
     require(not stage.exists() and lock.read_bytes() == original_lock and (game / vendor_path).read_bytes() == original,
             "recovery lost the original installed state")
     require(cli("install", "--recover", "--game", game)["recovered"] is False, "recovery is not idempotent")
+    require(cli("update", "--game", game, "--registry", work / "missing index")["packages"] == [],
+            "a path-only game should have nothing to update after recovery")
     require(cli("test", game)["ok"], "the game did not run on the recovered package")
     print("Git checkout and standalone game work offline; exclusion, lock drift and unfinished export refused; recovery kept exact bytes")
 
