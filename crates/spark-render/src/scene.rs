@@ -108,6 +108,7 @@ impl Renderer {
         wait_for_probes: bool,
     ) -> Result<FrameStats, String> {
         let level = crate::probes::level_key(world);
+        let level_changed = level != self.seen_level;
         self.probes.begin_frame();
         if self.seen_level.0 != 0 && self.seen_level.0 != level.0 {
             self.forget_world_assets();
@@ -119,7 +120,7 @@ impl Renderer {
         let geometry = diagnostic != 0;
         // Automatic exposure: poll last frame's meter and adapt before this frame's numbers are written. The result
         // reaches the shaders through the frame block (`fog_height.z`) and the `auto_exposure` post pass.
-        if level != self.seen_level {
+        if level_changed {
             self.exposure.forget();
         }
         self.exposure_begin(rs.postfx.auto_exposure.as_ref(), world.time.dt);
@@ -153,7 +154,7 @@ impl Renderer {
         // A new level or a restart: shadow cubes and the temporal history show the old one. A camera cut: the history.
         let forward = view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or_zero();
         let cut = self.last_camera.is_some_and(|(p, f)| p.distance(cam.position) > CAMERA_CUT_DISTANCE || f.dot(forward) < CAMERA_CUT_COS);
-        if level != self.seen_level {
+        if level_changed {
             self.seen_level = level;
             self.object_slots = Default::default();
             self.object_mirror.clear();
@@ -706,8 +707,26 @@ impl Renderer {
         self.object_slots.sync(cands.iter().map(|c| c.id));
         let needed = self.object_slots.high_water() * size_of::<ObjectUniform>();
         let index_bytes = frame_records * size_of::<u32>();
-        let objects = grown_capacity(self.object_buffer.size() as usize, needed, instance_buffer_limit(binding));
-        let indices = grown_capacity(self.object_visible_buffer.size() as usize, index_bytes, binding as usize);
+        let current = self.object_buffer.size() as usize;
+        let visible = self.object_visible_buffer.size() as usize;
+        let mut objects = grown_capacity(current, needed, instance_buffer_limit(binding));
+        let mut indices = grown_capacity(visible, index_bytes, binding as usize);
+        // A menu after a large level should not pin that level's object storage. Only consider
+        // reclaiming multi-MiB allocations after resetting the slot map, never on a camera cut,
+        // temporary invisibility or streaming churn. Shadow/probe references have their own size.
+        let floor = initial_object_capacity(binding);
+        if level_changed
+            && current >= 4 << 20
+            && let Some(bytes) = reclaimed_capacity(current, needed, floor)
+        {
+            objects = Some(bytes);
+            self.object_mirror = Vec::new();
+            if let Some(bytes) = reclaimed_capacity(visible, index_bytes, visible_list_bytes(floor)) {
+                indices = Some(bytes);
+                self.index_mirror = Vec::new();
+            }
+            self.gpu_cull.trim_records(&self.device, scene_count);
+        }
         if let Some(bytes) = objects {
             self.object_buffer = object_storage(&self.device, "spark objects", bytes);
             self.object_mirror.clear();

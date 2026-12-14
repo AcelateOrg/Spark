@@ -242,6 +242,55 @@ mod tests {
     }
 
     #[test]
+    fn level_transition_releases_peak_storage_but_visibility_changes_do_not() {
+        use spark_core::{Color, Material, MeshData, Vec3, World};
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(96, 64) else { return };
+        renderer.set_occlusion(false);
+        renderer.set_gpu_culling(true);
+        let mut world = World::default();
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 9.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        world.spawn(cube, Material::unlit(Color::RED));
+        let menu = renderer.screenshot(&world).unwrap();
+        let initial = renderer.last_stats().residency;
+        let dot = world.add_mesh(MeshData::cube(0.04));
+        let mut crowd = Vec::new();
+        for i in 1..8192 {
+            let id = world.spawn(dot, Material::unlit(Color::BLUE));
+            world.scene[id].transform.position = Vec3::new(((i % 128) as f32 - 64.0) * 0.08, ((i / 128) as f32 - 32.0) * 0.08, 0.5);
+            crowd.push(id);
+        }
+        let festival = renderer.screenshot(&world).unwrap();
+        let peak = renderer.last_stats().residency;
+        assert!(peak.object_buffer_bytes >= 4 << 20);
+        for &id in &crowd {
+            world.scene[id].visible = false;
+        }
+        assert!(renderer.screenshot(&world).unwrap() == menu);
+        assert_eq!(renderer.last_stats().residency.object_buffer_bytes, peak.object_buffer_bytes);
+        world.note_scene_loaded("menu.scene", true);
+        assert!(renderer.screenshot(&world).unwrap() == menu);
+        let small = renderer.last_stats().residency;
+        assert_eq!(small.object_buffer_bytes, initial.object_buffer_bytes);
+        assert_eq!(small.index_buffer_bytes, initial.index_buffer_bytes);
+        assert_eq!(small.cull_buffer_bytes, initial.cull_buffer_bytes);
+        assert!(renderer.screenshot(&world).unwrap() == menu);
+        let warm = renderer.last_stats().residency;
+        assert_eq!((warm.object_upload_bytes, warm.index_upload_bytes, warm.cull_upload_bytes), (0, 0, 0));
+        for id in crowd {
+            world.scene[id].visible = true;
+        }
+        world.note_scene_loaded("festival.scene", true);
+        assert!(renderer.screenshot(&world).unwrap() == festival);
+    }
+
+    #[test]
     fn stable_slots_track_generations_without_reserving_sparse_scene_indices() {
         let mut slots = ObjectSlots::default();
         let a = ObjectId::from_raw(10, 0);

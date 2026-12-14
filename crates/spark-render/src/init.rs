@@ -378,8 +378,7 @@ impl Renderer {
         // The initial buffer starts at 64 KiB, but never larger than one whole-buffer binding can address (the bind
         // group below binds the entire buffer) and never smaller than one record.
         let instance_binding_limit = storage_limit(&granted_limits);
-        let binding_records = crate::resources::instance_capacity(instance_binding_limit) as usize;
-        let object_capacity = (64 * 1024).min(binding_records * size_of::<ObjectUniform>()).max(size_of::<ObjectUniform>());
+        let object_capacity = crate::resources::initial_object_capacity(instance_binding_limit);
         let object_buffer = object_storage(&device, "spark objects", object_capacity);
         let object_visible_buffer =
             object_storage(&device, "spark visible instances", crate::resources::visible_list_bytes(object_capacity));

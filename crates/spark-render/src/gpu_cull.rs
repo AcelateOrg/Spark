@@ -184,6 +184,17 @@ impl GpuCull {
         (objects as u64).div_ceil(u64::from(WORKGROUP)) <= u64::from(self.max_groups).pow(2)
     }
 
+    /// Called only when retiring a large scene. Keep the pipeline and any outstanding counter
+    /// readback; the next dispatch must seed the replacement bounds even if the bytes match.
+    pub(crate) fn trim_records(&mut self, device: &wgpu::Device, count: usize) {
+        let needed = count * size_of::<GpuCullRecord>();
+        if let Some(bytes) = crate::resources::reclaimed_capacity(self.records_capacity as usize, needed, INITIAL_BYTES as usize) {
+            self.records = crate::gpu_util::object_storage(device, "spark gpu cull records", bytes);
+            self.records_capacity = bytes as u64;
+            self.records_mirror = Vec::new();
+        }
+    }
+
     pub(crate) fn capacities(&self) -> (u64, u64) {
         (self.records_capacity, self.seed_capacity + self.args_capacity)
     }

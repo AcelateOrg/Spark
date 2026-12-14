@@ -257,6 +257,16 @@ pub(crate) fn instance_buffer_limit(max_binding_bytes: u64) -> usize {
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
+pub(crate) fn initial_object_capacity(binding: u64) -> usize {
+    (64 * 1024).min(instance_buffer_limit(binding))
+}
+
+/// Only at a scene boundary. Preserve the boot allocation and leave room for the new level
+/// to grow. The replacement is always smaller than the existing, device-validated binding.
+pub(crate) fn reclaimed_capacity(current: usize, needed: usize, floor: usize) -> Option<usize> {
+    (current > floor && needed <= current / 4).then(|| needed.next_power_of_two().max(floor))
+}
+
 /// Capacity (bytes) for an instance buffer that must hold `needed` bytes: the next power of two, so a growing frame
 /// doubles the buffer instead of reallocating it every frame, clamped to `max` (the storage binding limit) so the
 /// whole buffer always fits its one binding. `None` when the current one is big enough.
