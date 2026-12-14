@@ -182,6 +182,7 @@ pub struct Assets {
     /// The assets of a level being replaced, between the new level's objects and the removal of the old ones.
     pub(crate) retiring: Option<LevelAssets>,
     generation: u64,
+    binding_rollbacks: u64,
     /// Base folder for relative asset paths.
     pub root: PathBuf,
     /// Only paths inside [Assets::root] may be loaded (set for game scripts; see [crate::vfs::game_relative]).
@@ -664,6 +665,12 @@ impl Assets {
     /// Removes the meshes, textures, models, cubemaps and shaders added since `mark`, for a load that failed half-way.
     /// Nothing may use them yet; their ids are given out again (with new uids, so the renderer does not mix them up).
     pub fn rollback(&mut self, mark: AssetMark) {
+        // The renderer can pre-upload every staged asset, even before an object uses it.
+        // Appending into a truncated tail does not count as an in-place texture edit, and
+        // new shaders can even have the same version. Invalidate those bindings only.
+        if self.textures.len() > mark.textures || self.cubemaps.len() > mark.cubemaps || self.shaders.len() > mark.shaders {
+            self.binding_rollbacks += 1;
+        }
         // Releasing reused slots in reverse allocation order restores both free lists, including
         // their outer marks. Normal eviction also clears the file, mip, stamp and reference caches.
         for slot in self.free_meshes.reused_since(mark.free_meshes).to_vec() {
@@ -1351,6 +1358,12 @@ impl Assets {
             *u = base + i as u64;
         }
         self.next_uid = base + (1 << 19);
+    }
+
+    /// Texture, sky or shader tails removed during this generation. A renderer must
+    /// reconsider their bindings even if the same slot numbers have already been reused.
+    pub fn binding_rollbacks(&self) -> u64 {
+        self.binding_rollbacks
     }
 
     /// Changes every time [`Assets::clear`] or [`Assets::reload`] is called (ids are not valid any more).

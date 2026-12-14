@@ -63,8 +63,11 @@ impl Renderer {
     pub(crate) fn sync_assets(&mut self, assets: &Assets, frame: u64) {
         // After a reload the ids are new, but what was loaded from unchanged files is the same data: its GPU copy stays.
         let (mut old_meshes, mut old_textures, mut old_cubemaps) = (HashMap::new(), HashMap::new(), HashMap::new());
-        if assets.generation() != self.assets_generation {
-            old_meshes = self.mesh_uids.drain(..).zip(self.meshes.drain(..)).collect();
+        let key = (assets.generation(), assets.binding_rollbacks());
+        if key != self.asset_binding_key {
+            if key.0 != self.asset_binding_key.0 {
+                old_meshes = self.mesh_uids.drain(..).zip(self.meshes.drain(..)).collect();
+            }
             old_textures = self.texture_uids.drain(..).zip(self.textures.drain(..)).collect();
             old_cubemaps = self.cubemap_uids.drain(..).zip(self.cubemaps.drain(..)).collect();
             // The shader bindings and the sky refer to the old numbers.
@@ -73,7 +76,7 @@ impl Renderer {
             self.normal_mapped_groups.clear();
             self.sheen_groups.clear();
             self.shaders.clear();
-            self.assets_generation = assets.generation();
+            self.asset_binding_key = key;
         }
         // A staged rollback can remove the tail without changing the level generation.
         // Match the CPU slot count now: a later append does not bump mesh_edits, and
@@ -788,6 +791,53 @@ mod texture_upload_tests {
     use crate::test_support::{gpu_guard, gpu_renderer, unavailable};
     use spark_core::texture_import::Format;
     use spark_core::{Light, Material, MeshData, ObjectId, Vec3, World};
+
+    #[test]
+    fn rollback_releases_staged_bindings_before_or_between_uploads() {
+        let _gpu = gpu_guard();
+        let Some(mut r) = gpu_renderer(32, 32) else { return };
+        let mut assets = Assets::new();
+        assets.add_texture(ImageData::solid(Color::WHITE));
+        r.sync_assets(&assets, 0);
+        let baseline = r.asset_memory_bytes();
+        let generation = assets.generation();
+        let mark = assets.mark();
+        let stage = |a: &mut Assets, color, code| {
+            let t = a.add_texture(ImageData::solid(color));
+            let c = a.add_cubemap(std::array::from_fn(|_| ImageData::solid(color))).unwrap();
+            let s = a.add_shader("staged", code).unwrap();
+            (t, c, s)
+        };
+        let ids = stage(&mut assets, Color::RED, spark_core::shader::COPY_POST);
+        let (texture, cube, shader) = ids;
+        r.sync_assets(&assets, 1);
+        r.sync_shaders(&assets);
+        r.ensure_data_texture(&assets, Some(texture.0 as usize), MapRole::Data);
+        assert!(r.asset_memory_bytes().1 > baseline.1);
+
+        assets.rollback(mark);
+        r.sync_assets(&assets, 2);
+        r.sync_shaders(&assets);
+        assert_eq!(r.asset_memory_bytes(), baseline);
+        assert!(r.shaders.is_empty() && r.data_textures.is_empty());
+
+        assert_eq!(stage(&mut assets, Color::GREEN, spark_core::shader::COPY_POST), ids);
+        r.sync_assets(&assets, 3);
+        r.sync_shaders(&assets);
+        let uploads = r.uploads();
+        // Now reuse all three slots with no intervening render, including a version-zero shader.
+        assets.rollback(mark);
+        let surface = "fn fragment(f: Fragment) -> vec4<f32> { return vec4<f32>(1.0); }";
+        assert_eq!(stage(&mut assets, Color::BLUE, surface), ids);
+        r.sync_assets(&assets, 4);
+        r.sync_shaders(&assets);
+        assert_eq!(r.texture_uids[texture.0 as usize], assets.texture_uid(texture));
+        assert_eq!(r.cubemap_uids[cube.0 as usize], assets.cubemap_uid(cube));
+        assert_eq!(r.shaders[shader.0 as usize].kind, spark_core::ShaderKind::Surface);
+        r.sync_assets(&assets, 5);
+        assert_eq!(r.uploads(), uploads + 2, "kept texture must not be reuploaded");
+        assert_eq!(assets.generation(), generation, "do not invalidate unrelated world state");
+    }
 
     /// Every imported format, with and without a BC sampler: the whole decision, including the reason string.
     #[test]

@@ -200,7 +200,9 @@ impl Cache {
         if first == atlas.len() {
             return first;
         }
-        let mut suffix: Vec<_> = self.entries.values_mut().filter(|e| e.words.start > first).collect();
+        // A rejected import has no words and may share the next live range's start.
+        // It must never enter the relocation order, even when equal keys sort backwards.
+        let mut suffix: Vec<_> = self.entries.values_mut().filter(|e| !e.words.is_empty() && e.words.start > first).collect();
         suffix.sort_unstable_by_key(|e| e.words.start);
         let mut next = first;
         for entry in suffix {
@@ -345,8 +347,12 @@ mod tests {
         let mut cache = Cache::default();
         let mut atlas = super::super::patterns();
         let mut ids = Vec::new();
-        for _ in 0..4 {
+        let rejected = assets.add_mesh(panel());
+        for i in 0..4 {
             let id = assets.add_mesh(panel());
+            if i == 3 {
+                cache.insert(rejected, assets.mesh_uid(rejected), assets.mesh_version(rejected), None, &mut atlas);
+            }
             cache.insert(id, assets.mesh_uid(id), assets.mesh_version(id), prepare(assets.mesh(id).unwrap()), &mut atlas);
             ids.push(id);
         }
@@ -375,7 +381,8 @@ mod tests {
         assert!(sender.send(prepare(assets.mesh(next).unwrap())).is_ok());
         cache.poll(&assets, &mut atlas, true);
         assert_eq!(atlas, expected, "a late result cannot repopulate the retired slot");
-        assert_eq!(cache.entries.len(), 3);
+        assert_eq!(cache.entries.len(), 4);
+        assert!(cache.entries[&assets.mesh_uid(rejected)].tiles.is_empty());
         assert_eq!(cache.retire(&assets, &mut atlas), expected.len());
     }
 

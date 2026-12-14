@@ -172,7 +172,8 @@ pub struct Renderer {
     pub(crate) sheen_groups: HashMap<SheenMaps, wgpu::BindGroup>,
     /// Textures with special mips, by texture uid and role (the plain copy is sRGB with color mips).
     pub(crate) data_textures: HashMap<(u64, MapRole), wgpu::TextureView>,
-    pub(crate) assets_generation: u64,
+    /// Last (asset generation, binding rollback) seen by sync_assets.
+    pub(crate) asset_binding_key: (u64, u64),
     /// `Assets::mesh_edits` already applied.
     pub(crate) mesh_edits: u64,
     /// `Assets::texture_edits` already applied.

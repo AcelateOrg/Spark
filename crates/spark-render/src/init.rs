@@ -796,7 +796,7 @@ impl Renderer {
             normal_mapped_groups: HashMap::new(),
             sheen_groups: HashMap::new(),
             data_textures: HashMap::new(),
-            assets_generation: u64::MAX,
+            asset_binding_key: (u64::MAX, u64::MAX),
             mesh_edits: 0,
             texture_edits: 0,
             candidates: Vec::new(),
