@@ -133,6 +133,13 @@ The minimum renderer-test count in the matrix is a coverage floor, not a count o
 A renderer test can initialize on software Vulkan. Record the actual adapter for every required API;
 a software run cannot replace hardware verification on the target desktop.
 
+To investigate a slow launch, run `python tools/startup_trace.py SPARK --backend dx12 --sha256 HASH`
+with the intended executable and its verified SHA-256 (or use `--backend vulkan`). On Windows, add
+`--confirm-hardware-ready` only when GPU load is safe. One 480×270 GI process records 100 draws
+and parent-observed log intervals. The interval ending at `shutdown_complete` includes the draws,
+an untimed final still and cleanup. Compiler selection can be unknown; it does not explain the cost.
+These are not GPU timestamps, display latency or release evidence.
+
 ### Frame and memory budgets
 
 Use the installed **release** CLI, a quiet machine and the same driver. Save each JSON result along with the
