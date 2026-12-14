@@ -517,6 +517,85 @@ class VerifyTests(unittest.TestCase):
                             verify.probe_gpu("spark", work, env, gate, backend, require_native=True)
                     self.assertEqual(gate.report["graphics_adapters"][backend], adapter)
 
+    def test_windows_snapshot_checks_device_type_on_each_requested_api(self):
+        # Exercise the actual snapshot wiring but execute only the two doctor rows.
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)),
+              patch.object(verify, "DIST", Path(tmp)), patch.object(verify, "WINDOWS", True),
+              patch.object(verify.platform, "system", return_value="Windows"),
+              patch.object(verify, "can_create_symlinks", return_value=True),
+              patch.object(verify, "msrv_targets", return_value=()),
+              patch.object(verify, "build_archive", return_value=(None, True)),
+              patch.object(verify, "check_templates", return_value=Path(tmp)),
+              patch.object(verify, "check_examples"), patch.object(subprocess, "run") as doctor,
+              contextlib.redirect_stdout(io.StringIO())):
+            (verify.ROOT / verify.SNAPSHOT).write_text("a" * 40, encoding="ascii")
+            for devices in ({"vulkan": "DiscreteGpu", "dx12": "IntegratedGpu"},
+                            {"vulkan": "VirtualGpu", "dx12": "DiscreteGpu"},
+                            {"vulkan": "IntegratedGpu", "dx12": "Cpu"},
+                            {"vulkan": "DiscreteGpu", "dx12": None}, {"default": "Other"}):
+                with self.subTest(devices=devices):
+                    gate = verify.Gate("desktop")
+
+                    def only_adapters(name, action, **kwargs):
+                        if name.endswith("GPU adapter"):
+                            return verify.Gate.check(gate, name, action, **kwargs)
+                        return True
+
+                    def probe(cmd, *, env, **kwargs):
+                        self.assertEqual(cmd[1:], ["doctor", "--json"])
+                        key = env.get("WGPU_BACKEND", "default")
+                        gpu = {"name": "gpu", "status": "ok", "backend": key, "detail": "test adapter"}
+                        if devices[key] is not None:
+                            gpu["device_type"] = devices[key]
+                        return subprocess.CompletedProcess(cmd, 0, json.dumps({"checks": [gpu]}).encode())
+
+                    doctor.side_effect = probe
+                    gate.check = only_adapters
+                    args = SimpleNamespace(quick=False, jobs=1, windows_graphics="dx12" in devices)
+                    expected = [d in ("IntegratedGpu", "DiscreteGpu") for d in devices.values()]
+                    self.assertEqual(verify.verify_candidate(args, gate, verify.ROOT), int(not all(expected)))
+                    self.assertEqual([row["status"] == "passed" for row in gate.report["checks"]], expected)
+                    self.assertEqual({k: v.get("device_type") for k, v in gate.report["graphics_adapters"].items()}, devices)
+
+    def test_second_desktop_keeps_verified_bytes_but_rejects_virtual_rendering(self):
+        with (tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp),
+              patch.object(verify, "ROOT", Path(tmp)), patch.object(verify, "artifact_env", return_value={}),
+              patch.object(verify, "local_platform", return_value=("windows-x64", {"archive": "spark.zip"})),
+              patch.object(verify, "install_archive", return_value=None),
+              patch.object(verify, "check_templates", return_value=Path(tmp)),
+              patch.object(verify, "run", return_value=None),
+              patch.object(verify, "pack_and_launch", return_value=None),
+              patch.object(verify, "pack_and_restart_save_demo", return_value=None) as save,
+              patch.object(verify, "pack_and_stream_world", return_value=None) as stream,
+              patch.object(subprocess, "run") as doctor, contextlib.redirect_stdout(io.StringIO())):
+            archive = Path(tmp) / "spark.zip"
+            archive.write_bytes(b"selected release archive")
+            (Path(tmp) / "game.toml").touch()
+            candidate = {"format": 2, "platform": "windows-x64", "sha": "a" * 40, "source_mode": "desktop",
+                         "archive_sha256": verify.checksum(archive), "luau_declarations_sha256": "b" * 64,
+                         "binaries": {name: "c" * 64 for name in verify.FILES[:2]}}
+            (Path(tmp) / "candidate.json").write_text(json.dumps(candidate), encoding="utf-8")
+            for device, accepted in (("VirtualGpu", False), ("IntegratedGpu", True)):
+                dest = Path(tmp) / device
+                dest.mkdir()
+                gpu = {"name": "gpu", "status": "ok", "backend": "Vulkan", "device_type": device, "detail": "display"}
+                doctor.return_value = subprocess.CompletedProcess([], 0, json.dumps({"checks": [gpu]}).encode())
+                with (contextlib.chdir(dest), patch.object(sys, "argv", ["verify", "--check-archive", str(archive)])):
+                    self.assertEqual(verify.main(), int(not accepted))
+                receipt, = dest.glob("spark-install-receipt-*/report.json")
+                result = json.loads(receipt.read_bytes())
+                self.assertFalse(result["independent_host_confirmed"] or result["release_evidence"])
+                self.assertEqual(result["passed"], accepted)
+                self.assertEqual(result["gpu"], "display")
+                self.assertEqual(result["graphics_adapters"]["default"], gpu)
+                checks = {row["name"]: row["status"] for row in result["checks"]}
+                self.assertEqual(checks["archive digest"], "passed")
+                self.assertEqual(checks["shipped installer, identity and binary hashes"], "passed")
+                self.assertEqual(checks["GPU adapter"], "passed" if accepted else "failed")
+                self.assertEqual(checks["installed editor opens and renders a project"], "passed" if accepted else "skipped")
+                self.assertEqual(save.called, accepted)
+                self.assertEqual(stream.called, accepted)
+
     def test_backend_matrix_refuses_fallback_and_mismatched_comparison(self):
         gpu = {"name": "gpu", "status": "ok", "backend": "Vulkan", "detail": "test adapter"}
         gate = SimpleNamespace(report={})

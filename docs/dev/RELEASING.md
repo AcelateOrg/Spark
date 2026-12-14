@@ -31,7 +31,7 @@ The first build may take time; its per-commit build cache is separate from the d
 
 Both forms stage each [release route](../../tests/README.md) with its example, including
 `graphics/material-import` and `graphics/particle-bursts`. The report retains the full relative game path.
-They replay cloud and night controls, check local light occlusion and five reference scenes on hardware
+They replay cloud and night controls, check local light occlusion and five reference scenes on the selected adapter
 (Vulkan **and** DX12 on Windows), and test standalone save recovery and world streaming. The `gi-probes`
 timings report 90 measured frames after 10 warm-up frames, not a universal frame budget. Inspect `report.json`
 and images in the printed `target/playcheck-*` directory. These checks are **not release evidence**:
@@ -124,7 +124,10 @@ Add `--windows-graphics` to a Windows snapshot command to require a real Vulkan 
 real Direct3D 12 adapter. The command builds and installs once,
 then compares each approved image twice using the same frame count, size and matrix tolerances.
 The installed CLI reports the actual adapter, device type and backend in `spark doctor --json`.
-A fallback API, software adapter or missing comparison fails the run. The report lists both adapters,
+For each API the device type must be `IntegratedGpu` or `DiscreteGpu`, not just status `ok`.
+A fallback API, virtual or software adapter, unknown type or missing comparison fails the run.
+Without `--windows-graphics`, a full Windows snapshot checks only the default adapter's device type;
+it cannot establish both APIs. The two-API report lists both adapters,
 the comparison errors and baseline digest for each image. The primary example rows are Vulkan; the
 `dx12/` rows are Direct3D 12. Extra private goldens stay separate from the public 29 on both APIs.
 Other installed-player checks remain on Vulkan. Two APIs on one GPU are not two hardware targets.
@@ -359,7 +362,12 @@ compares the archive, installed executables and embedded build identities to tha
 GPU, creates and runs the templates, briefly opens the editor and compares a standalone player's render against the
 committed golden. It extracts just the player from each game archive and verifies two independent save slots across
 launches. In `open-world`, a recorded flight must load and unload cells within budget with no streaming errors.
-The receipt includes the player hash, adapter and streaming counters. The shipped installer runs in a temporary profile without
+The receipt includes the player hash, adapter and streaming counters. The default adapter must report
+`IntegratedGpu` or `DiscreteGpu`. See `graphics_adapters.default` for the actual backend and device type;
+the original `gpu` text remains for readers of earlier receipts. Older receipts with only that text are not
+proof of a hardware pass. A VM can still verify the archive digest, installer and binary identities offline:
+those rows remain separate even if the GPU row fails and the overall smoke exits nonzero. This single
+probe does not replace the two-API Windows snapshot. The shipped installer runs in a temporary profile without
 changing PATH. A changed archive fails **before** its installer runs.
 
 The desktop gate and the portable kit compare the installed `scene` template's `docs/spark.d.luau` to the exact

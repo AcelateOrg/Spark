@@ -626,8 +626,9 @@ def probe_gpu(spark, work, env, gate, backend=None, *, require_native=False):
     detail = gpu.get("detail", "doctor did not report an adapter")
     if backend in (None, "vulkan", "metal"):
         gate.report["gpu"] = detail
+    # Keep the original display string and the structured evidence, even on a failed default probe.
+    gate.report.setdefault("graphics_adapters", {})[backend or "default"] = gpu
     if backend:
-        gate.report.setdefault("graphics_adapters", {})[backend] = gpu
         actual = gpu.get("backend")
         if not isinstance(actual, str) or actual.lower() != backend:
             raise ValueError(f"{backend}: expected the requested GPU API, got {actual!r}: {detail}")
@@ -635,8 +636,10 @@ def probe_gpu(spark, work, env, gate, backend=None, *, require_native=False):
     # and the frame budgets do not describe it. Only an adapter that reports "ok" may pass the gate.
     if gpu.get("status") != "ok":
         raise ValueError(detail)
+    # Doctor can report a usable virtual adapter as "ok". That is not native hardware evidence.
     if require_native and gpu.get("device_type") not in ("IntegratedGpu", "DiscreteGpu"):
-        raise ValueError(f"{backend}: native snapshot requires an integrated or discrete GPU, "
+        scope = f"{backend}: native snapshot" if backend else "default adapter check"
+        raise ValueError(f"{scope} requires an integrated or discrete GPU, "
                          f"got {gpu.get('device_type')!r}: {detail}")
     if proc.returncode:
         raise ValueError(f"doctor failed: {report['checks']}")
@@ -1003,7 +1006,7 @@ def install_smoke(archive):
         if not gate.check("shipped installer, identity and binary hashes",
                           lambda: install_archive(local, install, work, env, candidate=candidate)):
             return gate.finish()
-        gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, env, gate))
+        gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, env, gate, require_native=True))
         scene = check_templates(spark, work, env, gate, True, declarations_sha256=candidate["luau_declarations_sha256"])
         ready = (scene / "game.toml").is_file()
         gate.check("installed editor opens and renders a project",
@@ -1611,12 +1614,13 @@ def verify_candidate(args, gate, fixtures):
         secondary = None
         if primary:
             isolated["WGPU_BACKEND"] = primary
-        gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate, primary,
-                                                         require_native=primary is not None and not graphics),
+        native = primary is not None or (ROOT / SNAPSHOT).is_file()
+        gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate, primary, require_native=native),
                          needs=installed)
         if graphics:
             dx12 = {**isolated, "WGPU_BACKEND": "dx12"}
-            dx12_ready = gate.check("DX12 GPU adapter", lambda: probe_gpu(spark, work, dx12, gate, "dx12"), needs=installed)
+            dx12_ready = gate.check("DX12 GPU adapter",
+                                    lambda: probe_gpu(spark, work, dx12, gate, "dx12", require_native=True), needs=installed)
             secondary = (dx12, dx12_ready)
         gate.check("locked package checkout and recovery",
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/packages.py", spark,
