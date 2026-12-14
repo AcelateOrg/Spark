@@ -10,7 +10,7 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 - `input.down(key)`, `input.pressed(key)` (this frame), `input.released(key)`
 - `input.repeated(key)` - went down **or auto-repeated** this frame (key held, OS repeat rate): menus, text fields, held Backspace
-- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"С‘"`, `"ж—Ґжњ¬"`; no control
+- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"ё"`, `"日本"`; no control
   characters - check `"enter"` / `"backspace"` with `input.pressed` / `input.repeated`). `""` when nothing was typed.
   ```lua
   name ..= input.text()
@@ -46,19 +46,34 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 ### Actions (rebindable input)
 
-Name what the player does and ask for the action, not for the key:
+Use WASD or the left stick to move the sphere. Hold the left mouse button to go faster.
+Press Space or the gamepad's A button to return to the center.
 
-```lua
-input.bind({
-    jump = { "space", "pad:a" }, fire = "mouse:left",
+In strict Luau, give the bindings table a type before passing it to `input.bind`.
+This lets actions with a single binding and actions with a list share the same table.
+
+```luau
+--!strict
+local controls: {[string]: string | {string}} = {
+    reset = { "space", "pad:a" }, boost = "mouse:left",
     left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" },
     down = { "s", "pad:left_y-" }, up = { "w", "pad:left_y+" },
-})
-function update(dt)
-    local move = input.vector("left", "right", "down", "up")   -- length <= 1: a diagonal is not faster
-    hero.x += move.x * 5 * dt
-    hero.z += move.y * 5 * dt
-    if input.action_pressed("jump") then jump() end
+}
+local hero: Object
+
+function start()
+    input.bind(controls)
+    hero = spawn(Mesh.sphere(0.35), "#74e9cf", { name = "Hero" })
+    camera.position = vec3(0, 5, 8)
+    camera:look_at(hero.position)
+end
+
+function update(dt: number)
+    local move = input.vector("left", "right", "down", "up")
+    local speed = if input.action("boost") then 8 else 4
+    hero.x = math.clamp(hero.x + move.x * speed * dt, -3, 3)
+    hero.z = math.clamp(hero.z - move.y * speed * dt, -3, 3) -- forward is -Z
+    if input.action_pressed("reset") then hero.position = vec3(0, 0, 0) end
 end
 ```
 
