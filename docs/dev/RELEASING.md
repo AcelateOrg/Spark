@@ -144,6 +144,14 @@ python tools/gpu_budget.py /path/to/spark --scene graphics/day-cycle --sweep --f
 python tools/gpu_budget.py /path/to/spark --scene graphics/gi-probes --sweep --frames 360 --size 960x540
 ```
 
+Add `--quality low`, `medium`, `high` or `ultra` to a sweep without a replay. These are benchmark requests,
+not defaults: low renders at 50% without sun shadows; medium at 75% with 1024 px shadows; high at 100%
+with 2048 px shadows and 12-sample SSAO; ultra requests 24 samples and adds bloom. Limited devices cap
+SSAO at 8. Only these runs enable pass timing to verify final scene/effect order. Compare like keys.
+`frame_ms` excludes warmup; `all_frame_ms` includes it, not process launch. With `--match KEY`, bound the
+worst frame including warmup (`--max-worst-ms`) or count 60 Hz misses separately (`--max-warmup-misses`
+and `--max-steady-misses`, both accepting zero).
+
 Each command runs one `spark report` against a temporary copy. `--sweep` adds TAA, a moving foreground cube and
 a lateral camera move that cuts to the other side every 90 ticks. The gallery refreshes a 32-pixel probe
 continuously. The GI sweep replaces the small fixed volume with a camera-following 17×17×17 grid at

@@ -9,6 +9,7 @@ import gpu_budget as budget
 class BudgetTests(unittest.TestCase):
     def setUp(self):
         self.opts = SimpleNamespace(backend="vulkan", scene="graphics/day-cycle", input=None,
+                                    quality=None, max_worst_ms=None, max_warmup_misses=None, max_steady_misses=None,
                                     frames=120, size="320x180", match=None, max_p95_ms=None, max_p99_ms=None,
                                     max_allocated_mib=None, max_dedicated_mib=None, max_shared_mib=None, max_probe_p95_ms=None, max_gi_cpu_p95_ms=None, sweep=False)
         self.doc = {
@@ -21,6 +22,7 @@ class BudgetTests(unittest.TestCase):
                 "total_frames": 120, "warmup_frames": 12, "frames": 108, "width": 320, "height": 180,
                 "timing_mode": budget.TIMING,
                 "adapter": {"name": "card", "driver": "30", "device_type": "DiscreteGpu", "backend": "Vulkan"},
+                "all_frame_ms": {"p50": 6, "p95": 7, "p99": 18, "max": 100}, "frames_over_60hz_budget": 2,
                 "frame_ms": {"p50": 6, "p95": 7, "p99": 9, "max": 10}, "steady_frames_over_60hz_budget": 0,
                 "resources": {"wgpu_allocator": None, "gpu_particle_buffer_bytes": 0},
                 "scene_residency": {}, "triangles": 6, "draw_calls": 1, "instances": 1,
@@ -43,6 +45,52 @@ class BudgetTests(unittest.TestCase):
         self.assertIn("hardware or workload key mismatch", changed["failures"])
         self.assertEqual(budget.workload_scene("graphics/trails-demo"), "trails-demo")
         self.assertEqual(budget.workload_scene("new/day-cycle"), "new/day-cycle")
+
+    def test_startup_spike_and_steady_misses_have_independent_budgets(self):
+        capture = self.capture()
+        self.assertEqual((capture["over_60hz_warmup"], capture["over_60hz_steady"]), (2, 0))
+        self.opts.match = capture["match"]
+        self.opts.max_warmup_misses, self.opts.max_steady_misses, self.opts.max_worst_ms = 2, 0, 100
+        self.assertEqual(self.capture()["status"], "passed")
+        self.opts.max_worst_ms = 99
+        self.assertEqual(self.capture()["failures"], ["worst_ms exceeded 99"])
+        self.opts.max_worst_ms, self.opts.max_warmup_misses = None, 1
+        self.assertEqual(self.capture()["failures"], ["warmup_misses exceeded 1"])
+        bench = self.doc["bench"]
+        bench["frame_ms"]["max"] = 25
+        bench["steady_frames_over_60hz_budget"] = 1
+        self.assertEqual(self.capture()["failures"], ["steady_misses exceeded 0"])
+        for total in (0, 14, True):
+            with self.subTest(total=total), patch.dict(bench, frames_over_60hz_budget=total), self.assertRaises(ValueError):
+                self.capture()
+        bench["all_frame_ms"]["max"] = 20
+        with self.assertRaises(ValueError):
+            self.capture()
+
+    def test_quality_requires_actual_scale_and_passes_and_pins_the_blur_plan(self):
+        self.opts.sweep = True
+        ordinary = self.capture()
+        self.assertNotIn("quality", ordinary["identity"])
+        self.opts.quality = "ultra"
+        render = self.doc["render"]
+        names = ["sun_shadow", "scene", "depth_resolve", "fx:taa:velocity", "fx:taa:resolve",
+                 "fx:ssao:ao", "fx:ssao:composite", "fx:bloom:prefilter", "fx:bloom:blur",
+                 "fx:bloom:blur", "fx:bloom:composite", "fx:tonemap"]
+        render.update(post_passes=4, passes=[{"name": n} for n in names], pass_count=len(names))
+        desktop = self.capture()
+        self.assertNotEqual(desktop["match"], ordinary["match"])
+        self.assertEqual(desktop["identity"]["quality"]["requested_ssao_samples"], 24)
+        self.opts.match, self.opts.max_p95_ms = desktop["match"], 8
+        self.assertEqual(self.capture()["status"], "passed")
+        with patch.dict(render, internal_size=[160, 90]), self.assertRaises(ValueError):
+            self.capture()
+        render["passes"].pop(8)
+        render["pass_count"] -= 1
+        self.assertIn("hardware or workload key mismatch", self.capture()["failures"])
+        render["passes"].pop(8)
+        render["pass_count"] -= 1
+        with self.assertRaises(ValueError):  # neither blur ran
+            self.capture()
 
     def test_native_ceiling_does_not_follow_the_wrong_driver_or_software_device(self):
         capture = self.capture()

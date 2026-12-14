@@ -23,6 +23,15 @@ import verify
 MIB = 1024 * 1024
 TIMING = "offscreen_cpu_submit_wait"
 
+# These are benchmark workloads, not engine defaults or application build profiles.
+# Internal scale, sun shadow edge (zero = off), SSAO samples (zero = off), bloom.
+QUALITY = {
+    "low": (0.5, 0, 0, False),
+    "medium": (0.75, 1024, 0, False),
+    "high": (1.0, 2048, 12, False),
+    "ultra": (1.0, 2048, 24, True),
+}
+
 
 class CounterValue(ctypes.Structure):
     _fields_ = [("status", wintypes.DWORD), ("number", ctypes.c_int64)]
@@ -146,9 +155,64 @@ def add_sweep(project, scene):
     main.write_text(source + "\n" + script, encoding="utf-8", newline="\n")
 
 
+def add_quality(project, quality):
+    """Apply a fixed workload after the selected scene and motion sweep have initialized."""
+    scale, shadow, samples, bloom = QUALITY[quality]
+    ao = f"{{ samples = {samples} }}" if samples else "false"
+    with (project / "main.luau").open("a", encoding="utf-8", newline="\n") as main:
+        main.write(f"""
+local sweep_start = start
+function start()
+    sweep_start()
+    graphics.render_scale = {scale}
+    graphics.shadows = {str(bool(shadow)).lower()}
+    graphics.shadow_size = {shadow or 256}
+    graphics.ssao = {ao}
+    graphics.bloom = {str(bloom).lower()}
+    assert(graphics.taa and graphics.render_scale == {scale})
+    assert((if graphics.shadows then graphics.shadow_size else 0) == {shadow})
+    local ambient = graphics.ssao
+    assert((if ambient then ambient.samples else 0) == {samples})
+    assert((graphics.bloom ~= nil) == {str(bloom).lower()})
+end
+""")
+
+
+def quality_identity(doc, name):
+    """Check the final executed pass order, not GPU timestamps (unsupported adapters report zero)."""
+    scale, shadow, samples, bloom = QUALITY[name]
+    render = doc["render"]
+    if render["internal_size"] != [int(n * scale + 0.5) for n in doc["run"]["viewport"]]:
+        raise ValueError(f"{name}: wrong internal resolution")
+    passes = [p["name"] for p in render["passes"]]
+    relevant = [p for p in passes if p in ("sun_shadow", "scene") or p.startswith("fx:")]
+    expected = ["sun_shadow"] if shadow else []
+    expected += ["scene", "fx:taa:velocity", "fx:taa:resolve"]
+    if scale < 1:
+        expected.append("fx:taa:sharpen")
+    if samples:
+        expected += ["fx:ssao:ao", "fx:ssao:composite"]
+    if bloom:
+        # The downlevel plan uses one diagonal blur, desktop two separable passes.
+        # Keep their keys distinct even when the requested profile is identical.
+        expected += ["fx:bloom:prefilter", "fx:bloom:blur"]
+        if relevant.count("fx:bloom:blur") == 2:
+            expected.append("fx:bloom:blur")
+        expected.append("fx:bloom:composite")
+    expected.append("fx:tonemap")
+    if (render["pass_count"] != len(passes) or render["post_passes"] != 2 + bool(samples) + bloom
+            or relevant != expected):
+        raise ValueError(f"{name}: unexpected final scene or effect passes: {relevant}")
+    return {"name": name, "render_scale": scale, "requested_sun_shadow_size": shadow,
+            "requested_ssao_samples": samples, "bloom": bloom, "pass_timings": True,
+            "final_scene_and_fx": relevant}
+
+
 def run(binary, project, options):
     env = verify.artifact_env(project.parent)
     env["WGPU_BACKEND"] = options.backend
+    if options.quality:
+        env["SPARK_PASS_TIMINGS"] = "1"
     cmd = [binary, "report", ".", "--json", "--seed", "0", "--frames", str(options.frames), "--size", options.size]
     if options.input:
         cmd.extend(["--input", options.input])
@@ -188,18 +252,24 @@ def checked_report(doc, options):
             or [bench["width"], bench["height"]] != viewport or bench["timing_mode"] != TIMING
             or bench["adapter"]["backend"].lower() != options.backend):
         raise ValueError("wrong renderer, timing mode or workload")
-    times = [bench["frame_ms"][key] for key in ("p50", "p95", "p99", "max")]
-    if not all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in times) or times != sorted(times) or not times[0]:
-        raise ValueError("invalid or empty frame timing distribution")
+    for field in ("frame_ms", "all_frame_ms"):
+        times = [bench[field][key] for key in ("p50", "p95", "p99", "max")]
+        if (not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in times)
+                or times != sorted(times)):
+            raise ValueError(f"invalid or empty {field} distribution")
+    if bench["all_frame_ms"]["max"] < bench["frame_ms"]["max"]:
+        raise ValueError("full-run peak was smaller than the steady peak")
     allocator = bench["resources"]["wgpu_allocator"]
     if allocator is not None:
         used, reserved = allocator["allocated_bytes"], allocator["reserved_bytes"]
         if type(used) is not int or type(reserved) is not int or not 0 <= used <= reserved:
             raise ValueError("invalid allocator byte counts")
     missed = bench["steady_frames_over_60hz_budget"]
+    total_missed = bench["frames_over_60hz_budget"]
     internal = doc["render"]["internal_size"]
-    if (type(missed) is not int or not 0 <= missed <= bench["frames"] or not isinstance(internal, list)
-            or len(internal) != 2 or not all(type(v) is int and v > 0 for v in internal)):
+    if (type(missed) is not int or not 0 <= missed <= bench["frames"]
+            or type(total_missed) is not int or not 0 <= total_missed - missed <= warmup
+            or not isinstance(internal, list) or len(internal) != 2 or not all(type(v) is int and v > 0 for v in internal)):
         raise ValueError("invalid missed frame count or internal resolution")
     return bench
 
@@ -212,6 +282,8 @@ def result(doc, options, memory, fixture, binary):
         "scene_sha256": fixture, "run": doc["run"], "profile": doc["engine"]["profile"], "timing_mode": TIMING,
         "internal_size": doc["render"]["internal_size"], "sweep": options.sweep,
     }
+    if options.quality:
+        identity["quality"] = quality_identity(doc, options.quality)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     allocator = bench["resources"]["wgpu_allocator"]
     refresh = bench["probe_refresh"]
@@ -222,7 +294,10 @@ def result(doc, options, memory, fixture, binary):
         if measured is not None and (type(measured) not in (int, float) or not math.isfinite(measured) or measured < 0):
             raise ValueError("invalid probe measurement")
     dedicated, shared = memory.peak("dedicated"), memory.peak("shared")
-    metrics = {"p95_ms": bench["frame_ms"]["p95"], "p99_ms": bench["frame_ms"]["p99"],
+    steady_misses = bench["steady_frames_over_60hz_budget"]
+    warmup_misses = bench["frames_over_60hz_budget"] - steady_misses
+    metrics = {"worst_ms": bench["all_frame_ms"]["max"], "warmup_misses": warmup_misses, "steady_misses": steady_misses,
+               "p95_ms": bench["frame_ms"]["p95"], "p99_ms": bench["frame_ms"]["p99"],
                "probe_p95_ms": latency, "gi_cpu_p95_ms": gi_time,
                "allocated_mib": allocator["allocated_bytes"] / MIB if allocator else None,
                "dedicated_mib": dedicated / MIB if dedicated is not None else None,
@@ -270,7 +345,8 @@ def result(doc, options, memory, fixture, binary):
         "status": "failed" if failures else "passed" if limits else "recorded", "failures": failures,
         "match": key, "identity": identity, "spark_sha256": binary, "version": doc["engine"]["version"],
         "limits": limits, "metrics": metrics, "frame_ms": bench["frame_ms"], "steady_frames": bench["frames"],
-        "warmup_frames": bench["warmup_frames"], "over_60hz_steady": bench["steady_frames_over_60hz_budget"],
+        "all_frame_ms": bench["all_frame_ms"], "warmup_frames": bench["warmup_frames"],
+        "over_60hz_warmup": warmup_misses, "over_60hz_steady": steady_misses,
         "probe_refresh": refresh, "gi_budget": gi,
         "last_frame": {key: bench[key] for key in ("draw_calls", "triangles", "instances", "scene_residency", "meshlet_lod")},
         "wgpu_allocator_at_end": allocator, "particle_buffer_bytes": bench["resources"]["gpu_particle_buffer_bytes"],
@@ -285,11 +361,19 @@ def positive(text):
     return number
 
 
+def nonnegative_count(text):
+    number = int(text)
+    if number < 0:
+        raise argparse.ArgumentTypeError("expected a nonnegative frame count")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spark", type=Path)
     parser.add_argument("--scene", default="graphics/gi-probes", help="project below examples/ (previous names also accepted)")
     parser.add_argument("--sweep", action="store_true", help="move the camera in reflection-probes, gi-probes or day-cycle")
+    parser.add_argument("--quality", choices=QUALITY, help="instrumented --sweep workload, not an engine default")
     parser.add_argument("--input", help="relative replay file within the example")
     parser.add_argument("--backend", choices=("vulkan", "dx12"), default="vulkan")
     parser.add_argument("--size", default="960x540")
@@ -297,7 +381,13 @@ def main():
     parser.add_argument("--match", help="copy the key from a reviewed capture of this workload and device")
     for option in ("p95-ms", "p99-ms", "probe-p95-ms", "gi-cpu-p95-ms", "allocated-mib", "dedicated-mib", "shared-mib"):
         parser.add_argument("--max-" + option, type=positive)
+    parser.add_argument("--max-worst-ms", type=positive, help="maximum frame time, including warmup")
+    for period in ("warmup", "steady"):
+        parser.add_argument(f"--max-{period}-misses", type=nonnegative_count,
+                            help=f"maximum number of {period} frames over 1000/60 ms")
     options = parser.parse_args()
+    if options.quality and (not options.sweep or options.input is not None):
+        parser.error("--quality requires --sweep without --input")
     if any(v is not None for n, v in vars(options).items() if n.startswith("max_")) != bool(options.match):
         parser.error("limits and --match must be supplied together")
     if (not 120 <= options.frames <= 1200 or not re.fullmatch(r"[1-9]\d{1,3}x[1-9]\d{1,3}", options.size)
@@ -314,6 +404,8 @@ def main():
         verify.copy_example(examples / options.scene, project)
         if options.sweep:
             add_sweep(project, options.scene)
+        if options.quality:
+            add_quality(project, options.quality)
         files = {f.relative_to(project).as_posix(): verify.checksum(f) for f in project.rglob("*") if f.is_file()}
         if options.input is not None and options.input not in files:
             parser.error("--input must name an existing file in the selected fixture")
