@@ -500,7 +500,7 @@ impl Renderer {
             s.surface.configure(&new.device, &s.config);
         }
 
-        self.device_lost.store(false, std::sync::atomic::Ordering::SeqCst);
+        // The replacement already watches its own device. Peers still bound to the old one must stay lost.
         *self = new;
         Ok(())
     }

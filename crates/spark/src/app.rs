@@ -1315,6 +1315,17 @@ fn set_input_activity(
     true
 }
 
+/// Retry a lost device immediately, then after each backoff. Never block the event loop after the last failure.
+fn recover_gpu(mut recover: impl FnMut() -> Result<(), String>, mut wait: impl FnMut(Duration)) -> Result<(), String> {
+    for delay_ms in [200, 400, 800, 1600] {
+        if recover().is_ok() {
+            return Ok(());
+        }
+        wait(Duration::from_millis(delay_ms));
+    }
+    recover()
+}
+
 impl<G: Game> Runner<G> {
     fn window_minimized(&self) -> bool {
         self.minimized || self.window.as_ref().is_some_and(|window| window.is_minimized() == Some(true))
@@ -1535,24 +1546,9 @@ impl<G: Game> Runner<G> {
         let to_file = std::mem::take(&mut self.screenshot_requested);
         let capture = to_file || self.devtools.as_ref().is_some_and(Devtools::wants_screenshot);
         match renderer.render_and_capture_if(&self.world, capture) {
-            // Driver reset / GPU removed: rebuild the device once instead of closing the game.
+            // The adapter may need a moment to return after a driver reset.
             Err(e) if renderer.is_device_lost() => {
-                // Right after a driver reset the adapter is often not back yet: a few tries, a moment apart.
-                let mut last = String::new();
-                let mut ok = false;
-                for attempt in 0..5 {
-                    match renderer.recover() {
-                        Ok(()) => {
-                            ok = true;
-                            break;
-                        }
-                        Err(r) => {
-                            last = r;
-                            std::thread::sleep(std::time::Duration::from_millis(200 << attempt));
-                        }
-                    }
-                }
-                if !ok {
+                if let Err(last) = recover_gpu(|| renderer.recover(), std::thread::sleep) {
                     self.fail(event_loop, format!("{e}; recovery failed after 5 tries: {last}"));
                     return;
                 }
@@ -1845,6 +1841,24 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
 #[cfg(test)]
 mod input_script_tests {
     use super::*;
+
+    #[test]
+    fn gpu_recovery_waits_only_between_attempts() {
+        for success in [1, 3, 5, 6] {
+            let mut attempts = 0;
+            let mut waits = Vec::new();
+            let result = recover_gpu(
+                || {
+                    attempts += 1;
+                    if attempts == success { Ok(()) } else { Err(format!("attempt {attempts}")) }
+                },
+                |wait| waits.push(wait.as_millis()),
+            );
+            assert_eq!(attempts, success.min(5));
+            assert_eq!(waits, [200, 400, 800, 1600][..attempts - 1]);
+            assert_eq!(result, if success <= 5 { Ok(()) } else { Err("attempt 5".into()) });
+        }
+    }
 
     #[test]
     fn only_an_uncaught_panic_of_the_main_thread_is_fatal() {

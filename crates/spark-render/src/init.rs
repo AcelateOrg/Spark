@@ -841,10 +841,13 @@ pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
     }));
     let device_lost = Arc::new(AtomicBool::new(false));
     device.set_device_lost_callback({
-        let flag = device_lost.clone();
+        // The shared-device registry owns a device clone. Its callback must not keep the registry's weak flag alive.
+        let flag = Arc::downgrade(&device_lost);
         Box::new(move |reason, msg| {
-            log::error!("GPU device lost: {reason:?}: {msg}");
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(flag) = flag.upgrade() {
+                log::error!("GPU device lost: {reason:?}: {msg}");
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         })
     });
     device_lost
