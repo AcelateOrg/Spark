@@ -20,6 +20,11 @@ last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shad
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
 `gpu_ms` is wall time from submission to completion, not a hardware timestamp. `warmup_frames` gives the excluded count;
 `steady_frames_over_60hz_budget` excludes those frames, while `frames_over_60hz_budget` includes them.
+`warmup_frame_ms` measures only the excluded draws (null if none). `draw_samples.first`, `.worst` and
+`.worst_steady` each preserve one actual draw: its one-based `draw` in the capture, `warmup` flag,
+`frame_ms`, `update_ms`, `record_ms` and `submit_wait_ms`. Ties select the earliest draw; no draw means null.
+These timings exclude process startup. `bench.resources.gpu_profile` identifies the renderer's desktop or
+limited path, not the debug/release build or a user-selected graphics preset.
 `bench.timing_mode` is `offscreen_cpu_submit_wait`, not presented FPS. `bench.adapter` separates the device name,
 backend, type and driver so a fallback device cannot be mistaken for another run's hardware.
 `bench.resources.wgpu_allocator` is a single snapshot after the last frame: live `allocated_bytes` and block

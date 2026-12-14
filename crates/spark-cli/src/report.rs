@@ -24,6 +24,7 @@
 //!              "gpu_visible", "lights_dropped",
 //!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
+//!              "warmup_frame_ms", "draw_samples": {"first", "worst", "worst_steady"},
 //!              "warmup_frames", "frames_over_60hz_budget", "steady_frames_over_60hz_budget", "gpu",
 //!              "adapter", "timing_mode", "scene_residency", "meshlet_lod", "diffuse_gi", "gi_budget",
 //!              "probe_refresh": {"submitted", "completed", "stale", "failed", "blocking_completed", "pending",

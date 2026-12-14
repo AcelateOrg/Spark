@@ -159,6 +159,28 @@ impl Bench {
         self.add_rendered(update, record, gpu, stats.probe_refresh);
     }
 
+    /// The draw number is one-based within this capture, independent of restored simulation time.
+    /// Keep all phase costs from the same draw: adding independent maxima invents a frame.
+    fn draw_samples(&self, total: &[f64], skip: usize) -> Value {
+        let sample = |i: usize| {
+            json!({
+                "draw": i + 1,
+                "warmup": i < skip,
+                "frame_ms": round3(total[i]),
+                "update_ms": round3(self.update[i]),
+                "record_ms": round3(self.record[i]),
+                "submit_wait_ms": round3(self.gpu[i]),
+            })
+        };
+        // max_by takes the last equal value. Reverse to report the earliest tied peak.
+        let peak = |from: usize| (from..total.len()).rev().max_by(|&a, &b| total[a].total_cmp(&total[b])).map(sample);
+        json!({
+            "first": total.first().map(|_| sample(0)),
+            "worst": peak(0),
+            "worst_steady": peak(skip),
+        })
+    }
+
     /// The bench object. The first frames (a tenth, at least five) load things and are not counted in `update_ms` /
     /// `record_ms` / `gpu_ms` / `frame_ms`, while `all_frame_ms` and `all_update_ms` cover every frame.
     pub fn json(&self, gpu: &GpuInfo, stats: FrameStats, size: (u32, u32), objects: usize) -> Value {
@@ -190,6 +212,8 @@ impl Bench {
             "gpu_ms": measure(&self.gpu[skip..]),
             "frame_ms": measure(&total[skip..]),
             "all_frame_ms": measure(&total),
+            "warmup_frame_ms": (skip > 0).then(|| measure(&total[..skip])),
+            "draw_samples": self.draw_samples(&total, skip),
             "all_update_ms": measure(&self.update),
             "probe_refresh": self.probes.json(skip),
             "diffuse_gi": diffuse_gi_json(stats.diffuse_gi),
@@ -217,6 +241,7 @@ pub fn resources_json(world: &spark_core::World, renderer: &spark_render::Render
         "gpu_texture_bytes": texture_bytes,
         "gpu_particle_buffer_bytes": renderer.particle_memory_bytes(),
         "wgpu_allocator": allocator,
+        "gpu_profile": renderer.gpu_profile().as_str(),
         "assets": world.assets.memory_by_path().into_iter()
             .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
             .collect::<Vec<_>>(),
@@ -343,6 +368,9 @@ mod tests {
         assert_eq!((json["warmup_frames"].as_u64(), json["steady_frames_over_60hz_budget"].as_u64()), (Some(5), Some(0)));
         assert_eq!(json["frames_over_60hz_budget"], 5);
         assert_eq!(json["frame_ms"]["p99"], 6.0);
+        assert_eq!(json["warmup_frame_ms"]["p95"], 3000.0);
+        assert_eq!(json["draw_samples"]["worst"]["draw"], 1);
+        assert_eq!(json["draw_samples"]["worst_steady"]["draw"], 6);
         assert_eq!(json["timing_mode"], "offscreen_cpu_submit_wait");
         assert_eq!(json["adapter"], json!({"name":"a\"b","backend":"x","device_type":"y","driver":"z"}));
         assert_eq!(json["probe_refresh"]["samples"], 0);
@@ -358,6 +386,32 @@ mod tests {
         );
         assert_eq!((json["canvas_draw_calls"].as_u64(), json["canvas_quads"].as_u64()), (Some(2), Some(9)), "{json}");
         assert!(json["gpu"].as_str().unwrap().contains("a\"b"), "a quote in the driver name is escaped, not dropped");
+    }
+
+    #[test]
+    fn peaks_keep_their_own_phases_and_a_short_run_does_not_invent_warmup() {
+        let mut b = Bench::default();
+        let info = GpuInfo { name: "test".into(), backend: "x".into(), device_type: "y".into(), driver: "z".into() };
+        let report = |b: &Bench| b.json(&info, FrameStats::default(), (64, 64), 1);
+        assert!(report(&b)["draw_samples"]["first"].is_null());
+        let ms = Duration::from_millis;
+        b.add(ms(12), ms(2), ms(3));
+        let one = report(&b);
+        assert!(one["warmup_frame_ms"].is_null());
+        assert_eq!(one["draw_samples"]["first"]["warmup"], false);
+        b.add(ms(1), ms(24), ms(1));
+        for _ in 0..3 {
+            b.add(ms(1), ms(1), ms(1));
+        }
+        b.add(ms(1), ms(1), ms(20));
+        let rows = &report(&b)["draw_samples"];
+        assert_eq!(rows["first"]["frame_ms"], 17.0);
+        assert_eq!(
+            rows["worst"],
+            json!({"draw":2, "warmup":true, "frame_ms":26.0, "update_ms":1.0, "record_ms":24.0, "submit_wait_ms":1.0})
+        );
+        assert_eq!(rows["worst_steady"]["submit_wait_ms"], 20.0);
+        assert_eq!(rows["worst_steady"]["frame_ms"], 22.0);
     }
 
     #[test]
