@@ -75,6 +75,11 @@ impl Renderer {
             self.shaders.clear();
             self.assets_generation = assets.generation();
         }
+        // A staged rollback can remove the tail without changing the level generation.
+        // Match the CPU slot count now: a later append does not bump mesh_edits, and
+        // would otherwise leave a reused slot empty until an unrelated in-place edit.
+        self.meshes.truncate(assets.mesh_count());
+        self.mesh_uids.truncate(assets.mesh_count());
         while self.meshes.len() < assets.mesh_count() {
             // loop condition guarantees mesh id < assets.mesh_count().
             let id = MeshId(self.meshes.len() as u32);

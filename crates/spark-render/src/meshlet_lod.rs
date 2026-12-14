@@ -243,6 +243,15 @@ impl Renderer {
         self.meshlets.tiles.clear();
         self.meshlets.indices = 0;
         stats.buffer_bytes = self.meshlets.gpu.as_ref().map_or(0, Gpu::bytes);
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            // Invalidate before any new append, even on an empty frame. A replacement can
+            // have exactly the old size but completely different indices.
+            let prefix = self.meshlets.imports.retire(&world.assets, &mut self.meshlets.patterns);
+            if let Some(gpu) = &mut self.meshlets.gpu {
+                gpu.written = gpu.written.min(prefix * size_of::<u32>());
+            }
+        }
         if !active {
             return;
         }
@@ -390,8 +399,8 @@ impl Renderer {
             );
             gpu.mirror.clear();
         }
-        // The terrain lookup table is a fixed prefix. Each imported mesh appends once, never
-        // rewrites the existing index ranges, and costs no host writes on a stationary frame.
+        // The terrain lookup table is a fixed prefix. Upload only an appended or relocated
+        // suffix of the imported indices. A stationary frame costs no host writes.
         let patterns = bytemuck::cast_slice::<u32, u8>(&self.meshlets.patterns);
         if gpu.patterns.size() < patterns.len() as u64 {
             let capacity = patterns.len().next_power_of_two().min(self.instance_binding_limit as usize);

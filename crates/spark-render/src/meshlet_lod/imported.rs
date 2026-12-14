@@ -149,19 +149,23 @@ struct Pending {
 }
 
 struct Resident {
+    id: MeshId,
     version: u64,
+    words: std::ops::Range<usize>,
     tiles: Vec<Tile>,
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
     entries: HashMap<u64, Resident>,
+    mesh_edits: u64,
     sender: Option<SyncSender<Job>>,
     pending: Option<Pending>,
 }
 
 impl Cache {
-    fn insert(&mut self, uid: u64, version: u64, prepared: Option<Prepared>, atlas: &mut Vec<u32>) {
+    fn insert(&mut self, id: MeshId, uid: u64, version: u64, prepared: Option<Prepared>, atlas: &mut Vec<u32>) {
+        let start = atlas.len();
         let mut tiles = Vec::new();
         if let Some(item) = prepared {
             tiles = item.tiles;
@@ -170,14 +174,61 @@ impl Cache {
             }
             atlas.extend(item.indices);
         }
-        self.entries.insert(uid, Resident { version, tiles });
+        self.entries.insert(uid, Resident { id, version, words: start..atlas.len(), tiles });
+    }
+
+    /// Reusing a model slot changes its UID without changing the level or asset generation.
+    /// Drop retired ranges before testing the budget. The terrain prefix and any preceding
+    /// live ranges stay put. Return the number of words still identical to the GPU copy.
+    pub(super) fn retire(&mut self, assets: &Assets, atlas: &mut Vec<u32>) -> usize {
+        if self.mesh_edits == assets.mesh_edits() {
+            return atlas.len();
+        }
+        self.mesh_edits = assets.mesh_edits();
+        let mut first = atlas.len();
+        self.entries.retain(|&uid, entry| {
+            let live = assets.mesh_uid(entry.id) == uid;
+            if !entry.words.is_empty() && (!live || assets.mesh_version(entry.id) != entry.version) {
+                first = first.min(entry.words.start);
+                // A mutated source no longer qualifies as static. Keep a negative lookup
+                // only until its UID retires, not the old patches or their allocations.
+                entry.words = 0..0;
+                entry.tiles = Vec::new();
+            }
+            live
+        });
+        if first == atlas.len() {
+            return first;
+        }
+        let mut suffix: Vec<_> = self.entries.values_mut().filter(|e| e.words.start > first).collect();
+        suffix.sort_unstable_by_key(|e| e.words.start);
+        let mut next = first;
+        for entry in suffix {
+            let shift = (entry.words.start - next) as u32;
+            atlas.copy_within(entry.words.clone(), next);
+            entry.words = next..next + entry.words.len();
+            for tile in &mut entry.tiles {
+                tile.draw[2] -= shift;
+            }
+            next = entry.words.end;
+        }
+        atlas.truncate(next);
+        first
     }
 
     /// The caller discards the entire cache on world, level or asset-generation changes.
-    /// A mutation or free-list reuse during the worker's snapshot must also invalidate it.
+    /// Never wait for a stale snapshot, including during a screenshot. Leave an unfinished
+    /// job in the single worker slot until it drains rather than cloning another snapshot.
     pub(super) fn poll(&mut self, assets: &Assets, atlas: &mut Vec<u32>, still: bool) {
         let Some(pending) = &self.pending else { return };
-        let result = if still {
+        let (id, uid, version) = (pending.id, pending.uid, pending.version);
+        let same_mesh = assets.mesh_uid(id) == uid;
+        let fresh = same_mesh && assets.mesh_version(id) == version;
+        if same_mesh && !fresh {
+            // An edit during preparation disqualifies the source just like an edit after it.
+            self.entries.entry(uid).or_insert_with(|| Resident { id, version, words: 0..0, tiles: Vec::new() });
+        }
+        let result = if still && fresh {
             pending.result.recv().ok().flatten()
         } else {
             match pending.result.try_recv() {
@@ -186,10 +237,9 @@ impl Cache {
                 Err(TryRecvError::Empty) => return,
             }
         };
-        let (id, uid, version) = (pending.id, pending.uid, pending.version);
         self.pending = None;
-        if assets.mesh_uid(id) == uid && assets.mesh_version(id) == version {
-            self.insert(uid, version, result, atlas);
+        if fresh {
+            self.insert(id, uid, version, result, atlas);
         }
     }
 
@@ -219,7 +269,7 @@ impl Cache {
                 return None;
             }
             if still {
-                self.insert(uid, version, prepare(mesh), atlas);
+                self.insert(id, uid, version, prepare(mesh), atlas);
             } else {
                 if self.pending.is_none() {
                     let (reply, result) = mpsc::sync_channel(1);
@@ -229,7 +279,7 @@ impl Cache {
                     if self.sender.as_ref().is_some_and(|s| s.try_send(Job { mesh: mesh.clone(), reply }).is_ok()) {
                         self.pending = Some(Pending { id, uid, version, result });
                     } else {
-                        self.insert(uid, version, None, atlas);
+                        self.insert(id, uid, version, None, atlas);
                         return None;
                     }
                 }
@@ -287,6 +337,99 @@ mod tests {
         assert_eq!(boundary(&mixed).unwrap(), boundary(&mesh.indices).unwrap());
         mesh.indices[7] = u32::MAX;
         assert!(prepare(&mesh).is_none());
+    }
+
+    #[test]
+    fn retired_imports_move_only_the_live_suffix_and_discard_late_results() {
+        let mut assets = Assets::new();
+        let mut cache = Cache::default();
+        let mut atlas = super::super::patterns();
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            let id = assets.add_mesh(panel());
+            cache.insert(id, assets.mesh_uid(id), assets.mesh_version(id), prepare(assets.mesh(id).unwrap()), &mut atlas);
+            ids.push(id);
+        }
+        let [a, b, c, d] = ids[..] else { unreachable!() };
+        let resident = |id| &cache.entries[&assets.mesh_uid(id)];
+        let prefix = resident(a).words.end;
+        // Give the surviving last mesh recognizable data and record its local patch addresses.
+        let tail = resident(d).words.clone();
+        let offsets: Vec<_> = resident(d).tiles.iter().map(|t| t.draw[2] as usize - tail.start).collect();
+        atlas[tail.start..tail.end].reverse();
+        let expected = [&atlas[..prefix], &atlas[tail]].concat();
+        let (sender, result) = mpsc::sync_channel(1);
+        let pending = assets.add_mesh(panel());
+        cache.pending = Some(Pending { id: pending, uid: assets.mesh_uid(pending), version: assets.mesh_version(pending), result });
+        assert!(assets.free_mesh(b) && assets.free_mesh(pending));
+        let next = assets.add_mesh(panel());
+        assert_eq!(next, pending);
+        assets.update_mesh_vertices(c, panel().vertices);
+
+        assert_eq!(cache.retire(&assets, &mut atlas), prefix);
+        assert_eq!(atlas, expected);
+        let moved = &cache.entries[&assets.mesh_uid(d)];
+        assert_eq!(moved.words, prefix..expected.len());
+        assert!(moved.tiles.iter().zip(offsets).all(|(t, local)| t.draw[2] as usize == prefix + local));
+        assert!(cache.entries[&assets.mesh_uid(c)].tiles.is_empty(), "edits must not use a previous immutable snapshot");
+        assert!(sender.send(prepare(assets.mesh(next).unwrap())).is_ok());
+        cache.poll(&assets, &mut atlas, true);
+        assert_eq!(atlas, expected, "a late result cannot repopulate the retired slot");
+        assert_eq!(cache.entries.len(), 3);
+        assert_eq!(cache.retire(&assets, &mut atlas), expected.len());
+    }
+
+    #[test]
+    fn repeated_asset_slot_reuse_keeps_index_budget_and_refreshes_same_size_gpu_ranges() {
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut r) = crate::test_support::gpu_renderer(96, 96) else { return };
+        if !r.gpu_culling() {
+            return;
+        }
+        r.set_occlusion(false);
+        // Space for terrain + one panel, never two. A stale allocation must not force fallback.
+        r.instance_binding_limit = 80 << 10;
+        let mut world = World::new();
+        world.render.shadows = false;
+        world.render.msaa = 1;
+        world.render.postfx.dither = false;
+        world.scene.background = Color::RED;
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 5.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        world.scene.camera.ortho = Some(12.0);
+        let mut reference = None;
+        for shift in [0, 37, 143, 17] {
+            let mark = world.assets.mark();
+            // The same surface, but with a different permutation of equally many vertices.
+            let mut geometry = panel();
+            let n = geometry.vertices.len();
+            geometry.vertices.rotate_left(shift);
+            for i in &mut geometry.indices {
+                *i = ((*i as usize + n - shift) % n) as u32;
+            }
+            let mesh = world
+                .assets
+                .add_mesh_with_source(geometry, MeshSource::Asset { asset: "slot.glb".into(), node: "board".into(), primitive: 0 });
+            let level = world.assets.add_mesh_with_source(
+                MeshData::quad(8.0, 8.0),
+                MeshSource::AssetLod { asset: "slot.glb".into(), node: "board".into(), primitive: 0, level: 0 },
+            );
+            let id = world.spawn(mesh, Material::unlit(Color::GREEN));
+            world.scene[id].lod.push((96.0, level));
+            let original = reference.get_or_insert_with(|| r.screenshot(&world).unwrap());
+            world.render.meshlet_lod = true;
+            assert!(r.screenshot(&world).unwrap() == *original, "stale indices after reuse: {shift}");
+            let cold = r.last_stats().meshlets;
+            assert_eq!((cold.imports, cold.budget_fallbacks), (1, 0));
+            assert!(cold.pattern_upload_bytes > 0);
+            assert!(r.screenshot(&world).unwrap() == *original);
+            assert_eq!(r.last_stats().meshlets.pattern_upload_bytes, 0);
+            assert!(world.destroy_object(id));
+            world.assets.rollback(mark);
+            if shift == 37 {
+                r.screenshot(&world).unwrap(); // also exercise a frame without a single drawable
+            }
+        }
     }
 
     #[test]
