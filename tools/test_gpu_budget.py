@@ -67,6 +67,23 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.capture()
 
+    def test_draw_details_preserve_legacy_keys_and_reject_mixed_samples(self):
+        old = self.capture()
+        bench = self.doc["bench"]
+        first = dict(draw=1, warmup=True, update_ms=1.679, record_ms=21.4, submit_wait_ms=76.92, frame_ms=100)
+        steady = dict(draw=18, warmup=False, update_ms=3, record_ms=5, submit_wait_ms=2, frame_ms=10)
+        bench["resources"]["gpu_profile"] = "desktop"
+        bench["warmup_frame_ms"] = dict(p50=9, p95=19, p99=100, max=100)
+        bench["draw_samples"] = dict(first=first, worst=first.copy(), worst_steady=steady)
+        current = self.capture()
+        for key in ("draw_samples", "warmup_frame_ms"):
+            self.assertEqual(current.pop(key), bench[key])
+        self.assertEqual(current.pop("gpu_profile"), "desktop")
+        self.assertEqual(current, old)
+        for changed in ({"draw": 3}, {"warmup": True}, {"submit_wait_ms": 3}):
+            with self.subTest(changed), patch.dict(steady, changed), self.assertRaises(ValueError):
+                self.capture()
+
     def test_quality_requires_actual_scale_and_passes_and_pins_the_blur_plan(self):
         self.opts.sweep = True
         ordinary = self.capture()

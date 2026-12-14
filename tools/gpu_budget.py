@@ -274,6 +274,37 @@ def checked_report(doc, options):
     return bench
 
 
+def draw_diagnostics(bench: dict) -> dict:
+    """Optional report data; never a workload key, adapter type, or a hardware timestamp."""
+    details = {}
+    if "gpu_profile" in bench["resources"]:
+        profile = bench["resources"]["gpu_profile"]
+        if profile not in ("desktop", "limited"):
+            raise ValueError("unknown renderer capability profile")
+        details["gpu_profile"] = profile
+    if "draw_samples" not in bench and "warmup_frame_ms" not in bench:
+        return details  # Older reports have neither; do not estimate from all/steady percentiles.
+    rows, warmup = bench["draw_samples"], bench["warmup_frame_ms"]
+    times = [warmup[k] for k in ("p50", "p95", "p99", "max")]
+    if (not all(type(t) in (float, int) and math.isfinite(t) and t >= 0 for t in times)
+            or times != sorted(times) or max(times[-1], bench["frame_ms"]["max"]) != bench["all_frame_ms"]["max"]):
+        raise ValueError("inconsistent warmup distribution")
+    for name in ("first", "worst", "worst_steady"):
+        row = rows[name]
+        draw, total = row["draw"], row["frame_ms"]
+        phases = [row[k] for k in ("update_ms", "record_ms", "submit_wait_ms")]
+        # Spark rounds all four values independently to 0.001 ms.
+        if (type(draw) is not int or not 1 <= draw <= bench["total_frames"]
+                or row["warmup"] is not (draw <= bench["warmup_frames"])
+                or not all(type(t) in (float, int) and math.isfinite(t) and t >= 0 for t in [total, *phases])
+                or abs(sum(phases) - total) > 0.002000001
+                or (name == "first" and (draw != 1 or total > times[-1]))
+                or (name == "worst" and total != bench["all_frame_ms"]["max"])
+                or (name == "worst_steady" and (row["warmup"] or total != bench["frame_ms"]["max"]))):
+            raise ValueError(f"inconsistent {name} draw sample")
+    return {**details, "draw_samples": rows, "warmup_frame_ms": warmup}
+
+
 def result(doc, options, memory, fixture, binary):
     bench = checked_report(doc, options)
     adapter = bench["adapter"]
@@ -346,6 +377,7 @@ def result(doc, options, memory, fixture, binary):
         "match": key, "identity": identity, "spark_sha256": binary, "version": doc["engine"]["version"],
         "limits": limits, "metrics": metrics, "frame_ms": bench["frame_ms"], "steady_frames": bench["frames"],
         "all_frame_ms": bench["all_frame_ms"], "warmup_frames": bench["warmup_frames"],
+        **draw_diagnostics(bench),
         "over_60hz_warmup": warmup_misses, "over_60hz_steady": steady_misses,
         "probe_refresh": refresh, "gi_budget": gi,
         "last_frame": {key: bench[key] for key in ("draw_calls", "triangles", "instances", "scene_residency", "meshlet_lod")},
