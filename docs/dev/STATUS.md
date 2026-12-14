@@ -73,7 +73,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   current positions and ages. `Particles:set_compute(true)` instead runs persistent additive or alpha
   streams (local/world, bursts and rate, drag, gravity, variable lives) in compute, writing the mesh
   directly. Births, lifetime accounting, recovery and alpha depth sorting remain on the CPU. The renderer
-  falls back to CPU billboards on insufficient hardware. Bench and report expose the additional allocation
+  falls back to CPU billboards on insufficient hardware. After one simulated second at a quarter of
+  the mesh capacity or less (rounded to the next allocation size), a sparse stream repacks its live
+  slots and can return to compute if the smaller mesh fits. Bench and report expose the additional allocation
   as `resources.gpu_particle_buffer_bytes`, separate from meshes and textures.
 - **Cut-scenes.** A scripted `timeline` can coordinate camera shots, animation clips, sound and events.
   The `examples/cutscene` sequence pauses and resumes its own tracks without stopping an entire audio bus.

@@ -355,11 +355,33 @@ pub struct Emitter {
     last: Option<glam::Affine3A>,
     rng: u64,
     drawn: Option<(ObjectId, MeshId)>,
+    /// Time spent continuously using at most a quarter of the resident mesh.
+    quiet: Option<f32>,
 }
 
 impl Emitter {
     pub fn count(&self) -> usize {
         self.alive.len() + self.compute.as_ref().map_or(0, |frame| frame.count())
+    }
+
+    // A one-frame dip between bursts must not cause a resize/upload cycle. Measure simulated
+    // time between two low samples, so a pause or the step that killed a burst cannot age it.
+    fn reclaim(&mut self, have: usize, target: usize, dt: f32) -> bool {
+        if self.batch.is_some() || target * 4 > have {
+            self.quiet = None;
+            return false;
+        }
+        let elapsed = self.quiet.map_or(0.0, |t| t + dt);
+        if elapsed < 1.0 {
+            self.quiet = Some(elapsed);
+            return false;
+        }
+        self.quiet = None;
+        self.alive.shrink_to(target);
+        if let Some(frame) = &mut self.compute {
+            frame.compact();
+        }
+        true
     }
 
     fn random(&mut self) -> f32 {
@@ -497,6 +519,7 @@ fn start(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
         last: None,
         rng,
         drawn: None,
+        quiet: None,
     };
     world.particles.emitters.insert(owner, emitter);
 }
@@ -522,11 +545,15 @@ pub fn remove(world: &mut World, owner: ObjectId) -> bool {
 /// Forgets the simulation of an emitter (its particles and the object that draws them); the component is not touched.
 fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
     let Some(e) = world.particles.emitters.remove(&owner) else { return false };
-    if let Some((id, mesh)) = e.drawn {
+    retire_draw(world, e.drawn);
+    true
+}
+
+fn retire_draw(world: &mut World, drawn: Option<(ObjectId, MeshId)>) {
+    if let Some((id, mesh)) = drawn {
         world.destroy_object(id);
         world.assets.free_mesh(mesh);
     }
-    true
 }
 
 /// Brings the running emitters in line with the `particles` components: an object that has the component gets an
@@ -692,7 +719,7 @@ pub fn update(world: &mut World, dt: f32) {
             drop_runtime(world, owner);
             continue;
         }
-        draw(world, owner, &place, shown || !exists);
+        draw(world, owner, &place, shown || !exists, dt);
     }
 }
 
@@ -734,14 +761,21 @@ fn billboards(particles: &[Particle], spec: &ParticleSpec, place: &glam::Affine3
     }
 }
 
-fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool) {
+fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool, dt: f32) {
     let Some(e) = world.particles.emitters.get_mut(&owner) else { return };
     let quads = e.count();
-    // The vertex count only grows (in steps), so that the mesh keeps its buffers.
     // The object may be gone with its scene; the mesh is still there.
     let mesh_id = e.drawn.map(|d| d.1);
     let object = e.drawn.map(|d| d.0).filter(|id| world.scene.contains(*id));
+    let have = mesh_id.and_then(|m| world.assets.mesh(m)).map_or(0, |m| m.vertices.len() / 4);
+    let target = quads.next_power_of_two().clamp(32, MAX_PARTICLES);
+    let reclaim = e.reclaim(have, target, dt);
     if quads == 0 {
+        if reclaim {
+            let drawn = e.drawn.take();
+            retire_draw(world, drawn);
+            return;
+        }
         if let Some(id) = object {
             world.scene[id].visible = false;
             world.scene[id].local_bounds = crate::mesh::Aabb::EMPTY;
@@ -757,13 +791,11 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         batch.present(&mut world.scene[id], shown);
         return;
     }
-    let have = mesh_id.and_then(|m| world.assets.mesh(m)).map_or(0, |m| m.vertices.len() / 4);
-    // max limits births; it is not a request to allocate thousands of unused quads.
-    // Persistent slots can have holes, so use their high-water mark, not the live count.
-    // Growing the mesh makes the renderer recover every live slot from this tick.
+    // Persistent slots can have holes until a deliberate compaction. A device that
+    // could not bind the peak mesh can resume compute as soon as the tail fits.
     let computing = e.compute.is_some();
     let needed = e.compute.as_ref().map_or(quads, |frame| frame.slots as usize);
-    let room = if needed <= have { have } else { needed.next_power_of_two().clamp(32, MAX_PARTICLES) };
+    let room = if reclaim || needed > have { needed.next_power_of_two().clamp(32, MAX_PARTICLES) } else { have };
     let mut vertices = if computing { Vec::new() } else { Vec::with_capacity(room * 4) };
     if let Some(batch) = &e.batch {
         batch.vertices(&e.alive, &mut vertices);
@@ -771,7 +803,7 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         billboards(&e.alive, &e.spec, place, &world.scene.camera, &mut vertices);
     }
     let spot = vertices.last().map_or([0.0; 3], |v| v.position);
-    let grown = room != have;
+    let resized = room != have;
     let spec = e.spec;
     let shader = if let Some(batch) = &e.batch {
         Some(batch.shader)
@@ -781,14 +813,14 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         world.particles.shader = shader;
         shader
     };
-    if grown && let Some(m) = mesh_id {
+    if resized && let Some(m) = mesh_id {
         // Reuse the asset slot without keeping all earlier vertex/index arrays resident.
         world.assets.free_mesh(m);
     }
-    if !computing || grown {
+    if !computing || resized {
         vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
     }
-    let mesh = match mesh_id.filter(|_| !grown) {
+    let mesh = match mesh_id.filter(|_| !resized) {
         Some(m) => {
             if !computing {
                 world.assets.update_mesh_vertices(m, vertices);
@@ -819,7 +851,7 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         }),
     };
     let stale = object.is_none()
-        || grown
+        || resized
         || world.scene[id].mesh != Some(mesh)
         || world.scene[id].material.texture != texture
         || world.scene[id].material.blend != spec.blend
@@ -959,6 +991,78 @@ mod tests {
         assert_eq!(w.particles.compute_draws().count(), 1);
         update(&mut w, 0.3);
         assert!(w.particles.is_empty());
+    }
+
+    #[test]
+    fn a_sparse_tail_rebases_live_slots_and_new_births_without_restarting() {
+        let spec = ParticleSpec {
+            max: 20_000,
+            rate: 0.0,
+            life: [0.25; 2],
+            drag: 0.8,
+            gravity: Vec3::NEG_Y * 2.0,
+            spin: [-2.0, 3.0],
+            seed: 891,
+            ..Default::default()
+        };
+        let (mut w, id) = world(spec);
+        let (mut cpu, reference) = world(spec);
+        assert!(set_compute(&mut w, id, true));
+        for (game, owner) in [(&mut w, id), (&mut cpu, reference)] {
+            assert!(burst(game, owner, 19_996));
+            game.scene[owner].emitter.as_mut().unwrap().life = [5.0; 2];
+            update(game, 0.0);
+            let peak = game.assets.mesh_bytes();
+            assert_eq!(peak, 20_000 * (4 * size_of::<Vertex>() + 6 * size_of::<u32>()) as u64);
+            // These survivors occupy the very last slots. Repeated views and a
+            // brief lull should keep the mesh, not reallocate it every burst.
+            assert!(burst(game, owner, 3));
+            for dt in [0.25, 0.5, 0.0, 0.0] {
+                update(game, dt);
+                assert_eq!(game.assets.mesh_bytes(), peak);
+            }
+            // One burst before the tick, one rate birth after it, both during compaction.
+            assert!(burst(game, owner, 1));
+            game.scene[owner].emitter.as_mut().unwrap().rate = 2.0;
+            update(game, 0.5);
+            assert_eq!(game.particles.get(owner).unwrap().count(), 5);
+            assert_eq!(game.assets.mesh_bytes(), peak / 20_000 * 32);
+        }
+        let (_, packet) = w.particles.compute_draws().next().unwrap();
+        assert_eq!((packet.previous, packet.slots), (0, 5));
+        let snapshot: Vec<_> = packet.snapshot().collect();
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&packet.births), bytemuck::cast_slice::<_, u8>(&snapshot));
+        let fallback = packet.cpu_vertices(&w.scene.camera, 32);
+        let mesh = cpu.assets.mesh(cpu.particles.get(reference).unwrap().drawn.unwrap().1).unwrap();
+        for (gpu, cpu) in fallback.iter().zip(&mesh.vertices).take(20) {
+            assert!(Vec3::from(gpu.position).distance(cpu.position.into()) < 2e-5);
+        }
+        assert!(set_compute(&mut w, id, false));
+        update(&mut w, 0.5);
+        update(&mut cpu, 0.5);
+        let a = w.particles.get(id).unwrap();
+        let b = cpu.particles.get(reference).unwrap();
+        assert_eq!((a.rng, a.count()), (b.rng, 6));
+        for (p, q) in a.alive.iter().zip(&b.alive) {
+            assert_eq!(p.age, q.age);
+            assert!(p.pos.distance(q.pos) < 2e-5 && p.vel.distance(q.vel) < 2e-5);
+        }
+    }
+
+    #[test]
+    fn an_idle_emitter_releases_peak_storage_but_can_burst_again() {
+        let (mut w, id) = world(ParticleSpec { rate: 0.0, life: [0.25; 2], ..Default::default() });
+        assert!(set_compute(&mut w, id, true));
+        for _ in 0..2 {
+            assert!(burst(&mut w, id, 1000));
+            update(&mut w, 0.0);
+            assert_eq!(w.particles.get(id).unwrap().count(), 1000);
+            update(&mut w, 0.25);
+            update(&mut w, 1.0);
+            assert!(w.particles.get(id).unwrap().compute());
+            assert_eq!(w.assets.mesh_bytes(), 0);
+            assert_eq!(w.scene.iter().count(), 1);
+        }
     }
 
     #[test]

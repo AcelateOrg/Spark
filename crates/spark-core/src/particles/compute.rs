@@ -86,6 +86,8 @@ impl Cohort {
 /// Read-only simulation packet. A renderer matching `previous` applies `births` and
 /// a single tick. A renderer matching `revision` only reorients the billboards.
 /// All other renderers restore `snapshot` without depending on another device.
+/// After compaction `previous` is zero: a fresh buffer receives a complete, already
+/// integrated set of births and an existing renderer takes the recovery path.
 #[derive(Clone, Debug, Default)]
 pub struct ComputeFrame {
     pub previous: u64,
@@ -160,6 +162,24 @@ impl ComputeFrame {
             self.free.clear();
             self.slots = 0;
         }
+    }
+
+    /// Rebase a sparse stream without restarting its clock, birth order or RNG. The old
+    /// incremental births mention retired slots; replace them even if a rate birth or
+    /// a burst arrived this very tick. Every replacement is marked already advanced.
+    pub(super) fn compact(&mut self) {
+        let mut slot = 0;
+        for group in &mut self.groups {
+            for b in &mut group.births {
+                b.slot = slot;
+                slot += 1;
+            }
+        }
+        self.slots = slot;
+        self.free = Vec::new();
+        self.groups.shrink_to_fit();
+        self.previous = 0;
+        self.births = self.snapshot().collect();
     }
 
     fn particles(&self) -> impl Iterator<Item = (u32, u64, Particle)> + '_ {

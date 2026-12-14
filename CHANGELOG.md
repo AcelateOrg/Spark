@@ -23,6 +23,8 @@ before raising `spark = "..."` in `game.toml`.
   `examples/showcase/particle-bursts` to compare two seeded fountains.
 - `Particles:set_compute(true)` simulates continuous emitters and overlapping bursts on the GPU.
   Press C in the same example for a stream, then Space to switch to the CPU without restarting it.
+- After a large burst, a sustained drop in live particles now shrinks the mesh and compute buffers.
+  A short lull or pause keeps the buffers. The remaining particles keep their ages and blend order.
 - Particle buffers grow on demand and rewinds release their meshes. Alpha particles in one emitter
   now blend by view depth, so moving smoke across the screen cannot swap the front and back layers.
 - Rust source compatibility: `Material` adds `sheen_color_uv` and `sheen_roughness_uv`. Exhaustive
