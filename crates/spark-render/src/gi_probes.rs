@@ -699,7 +699,7 @@ impl GiProbes {
         let mut records = [BoxRecord::default(); BOXES];
         let mut total = 0;
         let mut count = 0;
-        let mut repack = false;
+        let mut repack = [false; BOXES];
         let sunlight = (sun_dir, sun_color);
         for (slot, b) in requested.iter().enumerate() {
             let strength = if b.strength.is_finite() { b.strength.clamp(0.0, 1.0) } else { 1.0 };
@@ -721,12 +721,12 @@ impl GiProbes {
             };
             let existing = old.iter().position(|v| v.as_ref().is_some_and(|r| r.volume.grid == grid));
             let resident = if let Some(slot) = existing {
-                repack |= slot != count || self.records[slot].max_offset[3] != total as f32;
+                repack[count] = self.records[slot].max_offset[3] != total as f32;
                 let mut resident = old[slot].take().expect("matched resident grid");
                 resident.refresh(objects, sunlight);
                 resident
             } else {
-                repack = true;
+                repack[count] = true;
                 let mut resident = Resident::new(grid, objects, sunlight);
                 if b.auto
                     && self.box_count == 0
@@ -769,7 +769,7 @@ impl GiProbes {
                 uploads[index] = upload;
             } else {
                 resident.request = None;
-                repack |= resident.seed(settings.gi_bake.as_ref().filter(|_| !auto), objects);
+                repack[index] |= resident.seed(settings.gi_bake.as_ref().filter(|_| !auto), objects);
             }
         }
         self.stream.record(before, &mut stats);
@@ -779,22 +779,20 @@ impl GiProbes {
         self.records = records;
         self.box_count = if local { count as u32 } else { 0 };
         let mut dirty = DirtyPages::default();
-        if repack {
-            // A moved room may already have applied part of a stream. Rebuild the whole
-            // visible prefix from the CPU mirror, not just this draw's incoming slice.
-            self.bytes[..page_bytes(total)].fill(0);
-            dirty.0[..total.div_ceil(PAGE_CELLS)].fill(true);
-            for (record, resident) in self.records.iter().zip(self.residents.iter().flatten()) {
-                let offset = record.max_offset[3] as usize;
-                for (i, probe) in resident.volume.probes.iter().enumerate().filter(|(_, p)| p.valid) {
-                    write_probe(&mut self.bytes, offset + i, probe);
+        for (index, upload) in uploads.into_iter().enumerate().take(count) {
+            let offset = records[index].max_offset[3] as usize;
+            if repack[index] {
+                // A moved room can already have a streamed prefix. Reconcile its entire span
+                // from the CPU mirror (including empty cells), never the settled neighbours.
+                // Unused tail cells are inaccessible and reconciled on the next admission.
+                let resident = self.residents[index].as_ref().expect("active resident");
+                for (i, probe) in resident.volume.probes.iter().enumerate() {
+                    if write_probe(&mut self.bytes, offset + i, probe) {
+                        dirty.mark(offset + i);
+                    }
                 }
-            }
-        } else {
-            for (record, upload) in self.records.iter().zip(uploads) {
-                if let Some(upload) = upload {
-                    upload.apply(&mut self.bytes, record.max_offset[3] as usize, &mut dirty);
-                }
+            } else if let Some(upload) = upload {
+                upload.apply(&mut self.bytes, offset, &mut dirty);
             }
         }
         // Exactly one shared frame budget, even if a screenshot or second view draws again.
@@ -961,6 +959,7 @@ const PAGE_CELLS: usize = TEXTURE_AXIS * TEXTURE_AXIS;
 const PAGE_BYTES: usize = PAGE_CELLS * TEXELS_PER_PROBE * 8;
 const _: () = assert!(PAGE_BYTES * TEXTURE_AXIS == DiffuseGi::ATLAS_BYTES);
 
+#[cfg(test)]
 fn page_bytes(total: usize) -> usize {
     total.div_ceil(PAGE_CELLS) * PAGE_BYTES
 }
@@ -1018,7 +1017,7 @@ fn texel_offset(index: usize, plane: usize) -> usize {
 }
 
 fn write_probe(bytes: &mut [u8], index: usize, probe: &Probe) -> bool {
-    let cell = pack_probe(probe);
+    let cell = if probe.valid { pack_probe(probe) } else { [0; spark_core::gi_bake::CELL_BYTES] };
     let mut changed = false;
     for (k, texel) in cell.as_chunks::<8>().0.iter().enumerate() {
         let at = texel_offset(index, k);
@@ -1229,6 +1228,22 @@ mod tests {
         let half = center(&mut renderer, &world);
         assert!(half[0].abs_diff(128) <= 1 && half[1].abs_diff(128) <= 1 && half[2] == 0, "{half:?}");
         assert_eq!(renderer.last_stats().diffuse_gi.atlas_upload_bytes, 0);
+        // Replace the last box without a matching cache. Its new, empty cells must
+        // not sample the old valid data, and the settled 31-page prefix stays untouched.
+        let shift = Vec3::X * 48.0;
+        let shifted = BoxSettings { min: near.min + shift, max: near.max + shift, ..near };
+        world.render.gi_volumes = GiVolumes::new(vec![far, shifted]).unwrap();
+        assert_eq!(center(&mut renderer, &world), [255, 0, 0, 255]);
+        let replaced = renderer.last_stats().diffuse_gi;
+        assert_eq!(replaced.traced as usize, PROBE_BUDGET);
+        assert_eq!(replaced.atlas_upload_bytes, PAGE_BYTES as u64);
+        let last = 31 * PAGE_CELLS..32 * PAGE_CELLS;
+        let retained = last.filter(|&i| renderer.gi_probes.bytes[texel_offset(i, 4) + 5] != 0).count();
+        assert_eq!(retained, PROBE_BUDGET, "no previous occupant survives in the untraced suffix");
+        world.render.gi_volumes = GiVolumes::new(vec![far, near]).unwrap();
+        assert_eq!(center(&mut renderer, &world), [0, 255, 0, 255]);
+        assert_eq!(renderer.last_stats().diffuse_gi.atlas_upload_bytes, PAGE_BYTES as u64);
+
         // A blocker behind the receiver now encloses its taps. The first 31 pages stay asleep.
         let cube = world.add_mesh(MeshData::cube(1.0));
         let blocker = world.spawn(cube, Material::unlit(Color::BLACK));

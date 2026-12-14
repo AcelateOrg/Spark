@@ -2,7 +2,7 @@
 //! scene geometry. Dropping a resident drops its only receiver and cancels any queued read.
 
 use std::sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
 };
 
@@ -68,7 +68,13 @@ impl Upload {
     }
 }
 
+/// Only paths used by multiple slots retain a validated file. This caps retention at two
+/// v1 files (four authored slots); normal per-room files are released immediately after decode.
+/// A replacement assignment owns fresh cells, even when every filename stays the same.
+type SharedFile = Arc<OnceLock<Result<GiBake, Status>>>;
+
 struct Job {
+    shared: Option<SharedFile>,
     plan: GiStream,
     slot: usize,
     key: SceneKey,
@@ -79,7 +85,16 @@ struct Job {
 
 impl Job {
     fn read(&self) -> Reply {
-        let bake = GiBake::load(self.plan.root(), &self.plan.paths()[self.slot]).map_err(|_| Status::Invalid)?.ok_or(Status::Missing)?;
+        let read = || GiBake::load(self.plan.root(), &self.plan.paths()[self.slot]).map_err(|_| Status::Invalid)?.ok_or(Status::Missing);
+        // File I/O, decompression, validation and the OnceLock all stay on the worker.
+        // Match each room independently: one stale region must not poison its neighbours.
+        let owned;
+        let bake = if let Some(file) = &self.shared {
+            file.get_or_init(read).as_ref().map_err(|&status| status)?
+        } else {
+            owned = read()?;
+            &owned
+        };
         let cells = bake.lookup(&self.key, self.count).ok_or(Status::Stale)?;
         if self.live.strong_count() == 0 {
             return Err(Status::Stale);
@@ -117,6 +132,7 @@ fn start() -> Option<SyncSender<Job>> {
 #[derive(Default)]
 pub(super) struct Worker {
     plan: Option<GiStream>,
+    shared: [Option<SharedFile>; BOXES],
     sender: Option<SyncSender<Job>>,
     frame: Option<u64>,
     attempts: usize,
@@ -148,7 +164,7 @@ impl Worker {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn drain_for_test(&self) {
         let (reply, result) = mpsc::sync_channel(1);
-        let fence = Job { plan: self.plan.clone().unwrap(), slot: 0, key: [0; 32], count: 0, live: Weak::new(), reply };
+        let fence = Job { shared: None, plan: self.plan.clone().unwrap(), slot: 0, key: [0; 32], count: 0, live: Weak::new(), reply };
         assert!(self.sender.as_ref().unwrap().try_send(fence).is_ok());
         assert!(matches!(result.recv_timeout(std::time::Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected)));
     }
@@ -162,6 +178,14 @@ impl Worker {
         }
         for resident in residents.iter_mut().flatten() {
             resident.request = None;
+        }
+        self.shared = Default::default();
+        if let Some(plan) = plan {
+            for (slot, path) in plan.paths().iter().enumerate() {
+                if let Some(first) = plan.paths()[..slot].iter().position(|p| p == path) {
+                    self.shared[slot] = Some(self.shared[first].get_or_insert_default().clone());
+                }
+            }
         }
         self.plan = plan.cloned();
     }
@@ -182,7 +206,7 @@ impl Worker {
             self.attempts += 1;
             resident.request.get_or_insert_with(|| {
                 let key = bake_key(&resident.volume, objects, resident.sunlight);
-                Request::new(plan, slot, key, resident.volume.probes.len())
+                Request::new(plan, slot, key, resident.volume.probes.len(), self.shared[slot].clone())
             });
         }
         let request = resident.request.as_mut().expect("assigned GI stream");
@@ -211,10 +235,10 @@ pub(super) struct Request {
 }
 
 impl Request {
-    fn new(plan: &GiStream, slot: usize, key: SceneKey, count: usize) -> Self {
+    fn new(plan: &GiStream, slot: usize, key: SceneKey, count: usize, shared: Option<SharedFile>) -> Self {
         let (reply, result) = mpsc::sync_channel(1);
         let live = Arc::new(());
-        let job = Job { plan: plan.clone(), slot, key, count, live: Arc::downgrade(&live), reply };
+        let job = Job { shared, plan: plan.clone(), slot, key, count, live: Arc::downgrade(&live), reply };
         let pending = Pending { queued: Some(job), result, arrival: None, _live: live };
         Self { slot, status: Status::Queued, pending: Some(Box::new(pending)) }
     }
@@ -312,6 +336,59 @@ mod tests {
         Arrival::decode(&cells).upload.apply(&mut atlas, offset, &mut dirty);
         assert!(dirty.runs().eq(std::iter::once(0..3)));
         assert_eq!(atlas, expected);
+    }
+
+    #[test]
+    fn gi_stream_shared_file_has_one_snapshot_but_independent_regions_and_explicit_reload() {
+        use super::super::{Grid, pack_probe};
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("spark-gi-shared-{}-{id}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = "level.sparkgi";
+        let paths = [path, path, path, "other.sparkgi"].map(String::from);
+        let plan = GiStream::new(&root, &paths).unwrap();
+        let sun = (Vec3::NEG_Y, [1.0; 3]);
+        let mut rooms = std::array::from_fn(|i| {
+            let at = Vec3::X * (i as f32 * 4.0);
+            Some(Resident::new(Grid::new(at, at + Vec3::ONE, 1.0), &[], sun))
+        });
+        let entries = [0, 1].map(|i| {
+            let volume = &rooms[i].as_ref().unwrap().volume;
+            let probe = Probe { c: [[(i + 1) as f32; 3]; 4], valid: true, ..Default::default() };
+            (bake_key(volume, &[], sun), vec![pack_probe(&probe); volume.grid.total()])
+        });
+        fs::write(root.join(path), GiBake::encode(path, &entries).unwrap().bytes()).unwrap();
+
+        // Drive the real reader one job at a time: the second lookup must work even
+        // after deletion, but a fresh assignment must observe the missing file.
+        let (sender, jobs) = mpsc::sync_channel(1);
+        let mut worker = Worker { sender: Some(sender), ..Default::default() };
+        worker.bind(Some(&plan), &mut rooms);
+        assert!(worker.shared[3].is_none(), "individual files must not stay cached");
+        let load = |worker: &mut Worker, slot, room: &mut Resident| {
+            assert_eq!(worker.poll(slot, room, &[]), Some((Status::Loading, None)));
+            jobs.try_recv().unwrap().run();
+            worker.poll(slot, room, &[]).unwrap().0
+        };
+        worker.begin_frame(1);
+        for i in [0, 1] {
+            let room = rooms[i].as_mut().unwrap();
+            assert_eq!(load(&mut worker, i, room), Status::Ready);
+            assert_eq!(room.volume.probes[0].c[0][0], (i + 1) as f32);
+            if i == 0 {
+                fs::remove_file(root.join(path)).unwrap();
+            }
+        }
+        worker.begin_frame(2);
+        assert_eq!(load(&mut worker, 2, rooms[2].as_mut().unwrap()), Status::Stale);
+        worker.bind(Some(&GiStream::new(&root, &paths).unwrap()), &mut rooms);
+        assert_eq!(load(&mut worker, 0, rooms[0].as_mut().unwrap()), Status::Missing);
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

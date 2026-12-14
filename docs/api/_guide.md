@@ -1277,7 +1277,10 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   `spark bake-gi . --room 2 --out assets/study.sparkgi`. In `start()` set
   `graphics.gi_stream = { "assets/hall.sparkgi", "assets/study.sparkgi" }`. Room numbers start at 1 in the
   authored list, even for a muted box. A single fixed `gi_probes` grid is room 1. Existing multi-room v1
-  caches also work: specify their path in each applicable slot. A configured slot takes precedence over
+  caches also work: specify their path in each applicable slot. Slots with the same path share
+  one background read and validation while the list is active. Each room still checks its own
+  scene key, so a stale room does not invalidate its neighbours. Reassigning the list discards
+  the shared snapshot, including any read error. A configured slot takes precedence over
   `gi_bake`; other slots keep their usual behaviour. Use `nil` or `{}` to clear the list.
   Up to four paths are accepted. Invalid names and holes raise an error without changing the old list.
   The setter never opens a file. One reader per renderer checks the file and unpacks matching probes
@@ -1285,8 +1288,10 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   boxes, breaking ties in list order. Camera cuts reprioritize work without evicting valid residents.
   Each simulation frame allows two request attempts and applies up to 4,096 decoded cells across all
   rooms, even with multiple views. A validated room stops tracing while its slices land; other rooms
-  still share the normal live budget. Disabled or automatic grids do not request data. Removing
-  a box, replacing its grid or changing its local scene or sunlight prevents obsolete data from landing.
+  still share the normal live budget. Replacing a room uploads only changed atlas pages;
+  rooms that keep their offsets and samples need no repack. Disabled or automatic grids do not
+  request data. Removing a box, replacing its grid or changing its local scene or sunlight
+  prevents obsolete data from landing.
   Changing a room does not continuously reread its file. After a bake or a failed read, reassign the
   list (even the same paths) to retry.
 - `graphics.gi_stream_status` is a read-only snapshot in the same order, or `nil` if streaming is off.
