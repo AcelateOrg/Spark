@@ -6,7 +6,7 @@ Early 1.0 previews corrected some declarations. A game can still run but fail st
 Back up the game. Before replacing its definitions, run the **new** CLI in the game folder:
 `spark api compat docs/spark.d.luau`. Exit 1 flags breaking changes or signatures to review.
 Read the relevant entries below, the [strict migration notes](docs/api/object-scripts.md#type-checking)
-and the [preview comparison](docs/dev/LUAU_PREVIEW_MIGRATION.md) for all eleven historical changes to review.
+and the [preview comparison](docs/migration/LUAU_PREVIEW_MIGRATION.md) for all eleven historical changes to review.
 Then run `spark docs .`, fix issues reported by `spark check . --types` (requires luau-lsp), and play the game
 before raising `spark = "..."` in `game.toml`.
 `spark check` reports a version mismatch under `notes`.

@@ -1,7 +1,7 @@
 # Spark roadmap
 
-What gets built next, in order. One line per item; the commit that lands an item records the evidence. What already
-works is in [STATUS](STATUS.md).
+Priorities and acceptance criteria for the next desktop release. For current behavior see the
+[runtime guide](ARCHITECTURE.md#runtime-guide); for verification see the [release checklist](RELEASING.md).
 
 Spark is an AI-first engine: an agent must be able to build, check and ship a game without a human in the loop. Every
 item below is judged by two questions: can a game author (or an agent) use it, and does it render, simulate and run at
@@ -96,6 +96,21 @@ must activate it in a running game, and undo, replacement and reload must preser
 | ED-2D | Finite orthogonal Tiled JSON maps: paint and flood fill, layered previews, undo, drafts, conflict checks, multiple embedded and shared `.tsj` atlases and Play. Tiles inside aligned nested groups keep their paths and inherited visibility and lock state. Edit points and unrotated rectangles in object layers. Left: editing group structure or the tileset descriptor, shifted tile layers, infinite maps, rotated objects and polygons |
 | ED-STUDIOS | Studio material preview, skeletal clip events and startup clip, atlas particles and an authored terrain brush use the live document. Left: arbitrary animation key curves, multi-track sequencing, material graphs, paintable terrain blends and external heightmap live refresh |
 | ED-DISPLAY | Check the native editor at multiple operating-system DPIs, narrow panels and both languages. A screenshot taken at a UI zoom factor is not a system-DPI test |
+
+## Open risks
+
+| ID | Risk | Closes when |
+|---|---|---|
+| XPLAT-01 | Linux desktop remains unverified; macOS is postponed | Native desktop, filesystem, hardware graphics, audio and input checks pass on each platform before shipping it |
+| NET-03 | Local socket tests cannot establish replication order or reconnect across desktop hosts | Run the [ADR 0010](adr/0010-replication-ordering.md) matrix on native targets |
+| PKG-01 | Package installs are untested against power loss | Fault-injection plan passes on each OS |
+| FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |
+| AUDIO-01 | Simulated device loss does not verify audible recovery | Exercise the manual device matrix on each supported OS |
+| SYMLINK-01 | On an unprivileged Windows host the packer's symlink test asserts a link-free tree | Gate run with `SPARK_REQUIRE_SYMLINKS=1` on a privileged host |
+| GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have only private references; the tracked matrix still covers 29 | Approve the four images and include them in the tracked matrix |
+| GIT-01 | The Windows package lock test can fail while launching the Git shell (0xC0000022) | Repeat `git_packages_are_pinned_by_the_lock` on a clean Windows host |
+| AGENT-01 | Independent agent scores are not installed-engine checks | Meet the [benchmark protocol](RELEASING.md#agent-benchmark) on fresh installations across models and machines |
+| WEB-01 | Web export is experimental; no threads, `net.*`, `storage.*` or device recovery | Verify browser support on a WebGPU host after the missing systems land |
 
 ## External blockers
 

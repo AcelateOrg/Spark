@@ -888,7 +888,8 @@ fn slug(title: &str) -> String {
     for c in title.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
-        } else if (c == ' ' || c == '-' || c == '_') && !out.ends_with('-') {
+        } else if c == '-' || c == ' ' || c == '_' {
+            // The space before a CLI flag and both literal hyphens are part of its Markdown anchor.
             out.push('-');
         }
     }
@@ -977,9 +978,12 @@ mod tests {
     #[test]
     fn anchors_resolve_to_a_page() {
         let anchors = anchors();
-        for (anchor, page) in
-            [("physics", "physics-3d"), ("2d-physics-physics2d", "physics-2d"), ("frame-order-always-exactly-this", "game-structure")]
-        {
+        for (anchor, page) in [
+            ("physics", "physics-3d"),
+            ("2d-physics-physics2d", "physics-2d"),
+            ("frame-order-always-exactly-this", "game-structure"),
+            ("snapshots-save-a-frame-restore-it-spark-state-diff---restore", "tooling"),
+        ] {
             assert_eq!(anchors.iter().find(|(s, _)| s.as_str() == anchor).map(|(_, p)| *p), Some(page), "{anchor}");
         }
     }

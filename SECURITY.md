@@ -20,4 +20,4 @@ reproduces it. You can expect an acknowledgement within a week.
   cannot authenticate the publisher. No trusted signing key is embedded. If a trusted `spark.pub` is made available,
   a signed release can be checked manually with `minisign -Vm SHA256SUMS -p spark.pub` and the archive's checksum.
 
-Known open issues are listed in `docs/dev/STATUS.md` (Open risks).
+Known open issues are listed in [Open risks](docs/dev/ROADMAP.md#open-risks).

@@ -13,7 +13,7 @@ Status: accepted (stage G); steps 1, 2, 3, 5, 6 and 7 done (step 4 waits for the
 
 Two lessons both teach: the **transport is swappable** (the game code does not know whether it is UDP, a browser socket or
 Steam), and **platform services are never in the core** (Steam's SDK is closed, per platform, and has its own terms).
-Spark follows both. Platform services enter through explicit interfaces, as described in the [roadmap](../ROADMAP.md#after-the-first-release).
+Spark follows both. Platform services enter through explicit interfaces.
 
 ## Layers
 

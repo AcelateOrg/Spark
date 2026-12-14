@@ -133,11 +133,8 @@ Full Linux and macOS snapshots require hardware Vulkan and Metal respectively; a
 can help debug rendering but does not establish native desktop support.
 Run checks locally. A [clean VM or second desktop](docs/dev/RELEASING.md#second-desktop-test-the-actual-archive-without-a-checkout)
 can check the packaged files. A VM without hardware graphics cannot certify desktop support.
-See the [preview scope and tested revisions](docs/dev/RELEASING.md#current-preview-scope).
-The open platform item is
-XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external blocker is in
-[docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), and what the gate proved is in
-[docs/dev/STATUS.md](docs/dev/STATUS.md).
+See [preview scope](docs/dev/RELEASING.md#current-preview-scope), [open risks](docs/dev/ROADMAP.md#open-risks)
+and [platform blockers](docs/dev/ROADMAP.md#external-blockers). A gate report applies only to its recorded build.
 
 ### Build from source
 
@@ -342,23 +339,20 @@ Exit codes: 0 = clean end (quit, window close, `--frames`), 1 = error or `--time
 | `spark-editor` | Spark Editor, the `spark-editor` executable (egui / eframe; Rust 1.95+) |
 | `spark-cli` | the `spark` executable: everything under "Command line", and the MCP server |
 
-More: [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md). Plans and known problems: [docs/dev/](docs/dev/README.md).
+More: [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md). Plans and known problems: [roadmap](docs/dev/ROADMAP.md).
 
 Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, radians (FOV in degrees), sRGB colors.
 
 ## Status
 
 The Windows preview reports engine version **1.0.0** (`spark --version`). The stable 1.x compatibility
-policy does not cover early preview corrections. [Compare your Luau declarations](CHANGELOG.md)
-before replacing them. `spark docs` keeps a
-game's API reference and `AGENTS.md` in sync with the engine, and `spark check` reports a `game.toml` version mismatch
-under `notes` (`spark doctor` reports it too).
+policy does not cover early preview corrections. [Compare your Luau declarations](docs/migration/LUAU_PREVIEW_MIGRATION.md)
+before replacing them. `spark docs .` refreshes the game's API reference and creates `AGENTS.md`
+only if missing. It preserves project-specific instructions. `spark check` reports a `game.toml`
+version mismatch under `notes`; `spark doctor` reports it too.
 
-Maturity: a desktop preview on Windows 10/11 x64, the only supported release target. The desktop gate builds and checks
-one archive per platform, but its report stays in `target/`, so no release carries a gate pass recorded for the commit it
-names. Linux (X11 / Wayland) and macOS are not verified and have no shipped archive - see [Platforms](#platforms) and
-[docs/dev/STATUS.md](docs/dev/STATUS.md). Open risks, including the platform item XPLAT-01, are tracked in
-[docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks).
+Windows 10/11 x64 is the desktop preview target. Linux desktop acceptance is open and macOS is
+deferred. See [platforms](#platforms) and [XPLAT-01](docs/dev/ROADMAP.md#open-risks).
 
 ## License
 

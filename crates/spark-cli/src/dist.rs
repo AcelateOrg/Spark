@@ -1326,7 +1326,7 @@ mod tests {
     /// Without it the symlink assertions cannot run, so this asserts what the collector does on a
     /// link-free tree instead of printing "skipped" and passing with no evidence. Set
     /// SPARK_REQUIRE_SYMLINKS=1 on a host that has the privilege to demand the full assertions;
-    /// docs/dev/STATUS.md (SYMLINK-01) records the unsupported case as a platform limit.
+    /// docs/dev/ROADMAP.md (SYMLINK-01) records the unsupported case as a platform limit.
     #[cfg(windows)]
     #[test]
     fn collect_does_not_follow_symlinks() {
@@ -1356,7 +1356,7 @@ mod tests {
                     "a link-free tree must collect its regular files"
                 );
                 assert!(links.is_empty(), "no link exists, so the collector must report none: {links:?}");
-                eprintln!("platform limit (STATUS.md SYMLINK-01): symlinks unavailable ({error}); asserted the link-free tree instead");
+                eprintln!("platform limit (ROADMAP.md SYMLINK-01): symlinks unavailable ({error}); asserted the link-free tree instead");
             }
         }
         // remove_dir_all removes links, not their targets

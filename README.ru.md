@@ -133,10 +133,9 @@ spark editor              # открыть Spark Editor
 и теми же эталонами. Проверки запускаются локально. Для установки в
 [чистой виртуальной машине или на втором ПК](docs/dev/RELEASING.md#second-desktop-test-the-actual-archive-without-a-checkout)
 нужны архив и соответствующий ему комплект проверки. Виртуальная машина без аппаратной графики не заменяет
-приёмку на реальных устройствах. См. [границы выпуска и проверенные версии](docs/dev/RELEASING.md#current-preview-scope).
-Открытый пункт по платформам — XPLAT-01 в [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); внешний блокер — в
-[docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), а что именно доказал гейт — в
-[docs/dev/STATUS.md](docs/dev/STATUS.md).
+приёмку на реальных устройствах. См. [границы выпуска](docs/dev/RELEASING.md#current-preview-scope),
+[открытые риски](docs/dev/ROADMAP.md#open-risks) и [ограничения платформ](docs/dev/ROADMAP.md#external-blockers).
+Результат проверки относится только к сборке, указанной в отчёте.
 
 ### Сборка из исходников
 
@@ -329,7 +328,7 @@ spark --version
 | `spark-editor` | Spark Editor, исполняемый файл `spark-editor` (egui / eframe; Rust 1.95+) |
 | `spark-cli` | исполняемый файл `spark`: всё из раздела «Командная строка» и MCP-сервер |
 
-Подробнее: [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md). Планы и известные проблемы: [docs/dev/](docs/dev/README.md).
+Подробнее: [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md). Планы и известные проблемы: [дорожная карта](docs/dev/ROADMAP.md).
 
 Соглашения: Y вверх, правая система координат, 1 единица = 1 метр, объекты смотрят вдоль -Z, радианы (FOV в градусах),
 цвета в sRGB.
@@ -338,16 +337,13 @@ spark --version
 
 Предварительная сборка для Windows сообщает версию движка **1.0.0** (`spark --version`). Гарантия совместимости
 стабильной версии 1.x не распространяется на исправления ранних сборок. До замены определений Luau
-[сравни их с новыми](CHANGELOG.md). Команда `spark docs`
-держит справку по API и `AGENTS.md` игры в актуальном состоянии, а `spark check` сообщает о несовпадении версии в
-`game.toml` в разделе `notes` (`spark doctor` тоже).
+[сравни их с новыми](docs/migration/LUAU_PREVIEW_MIGRATION.md). Команда `spark docs .` обновляет
+справку по API и создаёт `AGENTS.md`, только если его нет. Инструкции проекта сохраняются.
+При несовпадении версии в `game.toml` команда `spark check` сообщает об этом в разделе `notes`;
+`spark doctor` тоже показывает предупреждение.
 
-Зрелость: предварительная версия для десктопа на Windows 10/11 x64 — единственная поддерживаемая цель релиза.
-Desktop-гейт собирает и проверяет по одному архиву на платформу, но отчёт остаётся в `target/`, поэтому ни один
-релиз не несёт записанного прохождения гейта для коммита, который называет. Linux (X11 / Wayland) и macOS не
-проверены, готовых архивов для них нет — см. [Платформы](#платформы) и
-[docs/dev/STATUS.md](docs/dev/STATUS.md). Открытые риски, включая пункт XPLAT-01, — в
-[docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks).
+Предварительный выпуск рассчитан на Windows 10/11 x64. Проверка Linux на реальном оборудовании ещё
+не завершена, macOS отложена. См. [платформы](#платформы) и [XPLAT-01](docs/dev/ROADMAP.md#open-risks).
 
 ## Лицензия
 

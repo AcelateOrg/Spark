@@ -1,6 +1,9 @@
 # Architecture
 
-This document describes Spark's crate boundaries, frame order, identity and data flow. [Cargo.toml](../../Cargo.toml) lists the workspace members. See [STATUS.md](STATUS.md) for current capability and verification.
+[Workspace members](../../Cargo.toml) define the crate boundaries. See the [roadmap](ROADMAP.md)
+for priorities and risks, the [release checklist](RELEASING.md) for acceptance, and the
+[design decisions](adr/) for rationale. Start with the [repository guide](../../AGENTS.md)
+when editing the engine or the [game guide](../AI_GUIDE.md) when building a game.
 
 ## Crates
 
@@ -43,6 +46,77 @@ Source line counts are deliberately not recorded here because they become stale 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
 The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
 1.0 targets desktop GPUs only. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). An experimental browser target exists for testing (`spark build --web`, `crates/spark-web`): wasm32 + WebGPU, async device creation, the game fetched over HTTP into the VFS; it is not a release channel and the desktop gate stays desktop-only ([ADR 0016](adr/0016-experimental-web-target.md)).
+
+## Runtime guide
+
+These are implementation contracts, not evidence that a particular binary passed on a target device.
+The [examples](../../examples/README.md) keep playable assets together; the [repository checks](../../tests/README.md)
+supply their scenarios, reference images and codec fixtures.
+
+### Scenes, games and tools
+
+- The [editor](../../crates/spark-editor/README.md) keeps stable document IDs and applies edits through
+  undoable commands. Saving a scene changes the document, not a Play session. Terrain chunks, camera
+  previews and generated collision geometry are runtime products, not new authored nodes.
+- [World streaming](../api/world-streaming.md) reads `world/cell_X_Z.scene` on a worker, expands prefabs
+  and decodes assets before instantiation. The frame budget counts cells; unloading starts beyond
+  the active radius plus one. Saved mesh parts retain primitive and simplification indices.
+- [Animation machines](../api/animation-machine.md), [IK](../api/ik.md), [cloth](../api/cloth.md) and
+  [vehicles](../api/vehicles.md) share the frame order below. An authored animator or emitter belongs
+  to its node. A [cut-scene](../../examples/gameplay/cutscene/) coordinates camera, animation, audio
+  and events without pausing an unrelated audio bus.
+- [Bindings and audio](../api/input-audio.md), [retained UI](../api/ui-layout.md) and [saves](../api/save-misc.md)
+  have different lifetimes: restoring a mixer configuration after a device change is not the same
+  as resuming every sound. Save migrations change the persistent data only after the entire migration succeeds.
+- `spark.lock` and `packages/` enable offline runs. `spark install --recover` resolves an interrupted
+  package journal. [Multiplayer](../api/networking.md) separates prediction from the host's acknowledged
+  state. The local virtual link shares a monotonic clock for delivery, retries and expiry; it does not
+  establish real network quality.
+- `spark assets --validate --json` checks asset identity, references and cache freshness. Literal loads
+  can be checked against exported files; dynamic loads cannot be proven from source alone. Use
+  [reports](../api/bench-report.md) for counters, [diagnostics](../api/tooling.md) for an object's
+  failure cause, and [Luau migration notes](../migration/LUAU_PREVIEW_MIGRATION.md) before refreshing
+  a project's generated declarations.
+
+### Rendering and simulation
+
+- A [fabric material](../../examples/graphics/material-import/) samples sheen color in sRGB and
+  roughness from linear alpha. Its two maps can use different transforms and UV sets on rigid
+  and skinned glTF meshes. Do not assume alternate UVs survive morph targets or generated LOD.
+- [Render settings](../api/render-settings.md) control asynchronous room GI with live fallback.
+  Resident records can serve several passes. Distinguish final-frame uploads, allocated capacity and
+  peak VRAM: `spark report` does not infer a peak from an allocator snapshot. The editor's GPU timer
+  covers completed render-graph pairs, excluding editor UI and probe captures.
+- Opt-in meshlet LOD supports terrain and eligible opaque, static, single-instance glTF draws with
+  imported levels on Windows and Linux. A worker prepares patches of at most 128 triangles from
+  one bounded mesh snapshot (16 MiB). A candidate must preserve its oriented boundary edges.
+  This compute path needs six storage bindings, not the baseline device minimum.
+- [Particle streams](../../examples/graphics/particle-bursts/) default to CPU. `burst_gpu` handles
+  a single world-space additive shower; overlapping bursts or edits continue on CPU. Persistent
+  `set_compute(true)` streams integrate motion and generate vertices on the GPU. Births, lifetime,
+  recovery and alpha ordering stay on CPU, with CPU billboards on unsupported devices.
+  Sustained sparse occupancy lets a stream shrink its allocation without restarting it.
+
+## Hard limits
+
+Each fails explicitly or is counted, never silently.
+
+| Limit | Value |
+|---|---:|
+| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
+| Collision layers | 32 |
+| Particles per emitter | 20,000 |
+| Navigation cells | 1,000,000 |
+| Image side | 16,384 px |
+| Luau VM memory / callback time | 1 GiB / 5 s |
+| Hierarchy depth | 256 |
+| Snapshot size | 8 MiB |
+
+The lit desktop surface requires at least three storage buffers and 19 sampled textures per shader
+stage. [Device initialization](../../crates/spark-render/src/init.rs) also checks binding size.
+The pinned OpenGL backend exposes only 16 textures and is refused with `SPK-1501`. Use Vulkan on
+Linux, or DirectX 12 or Vulkan on Windows. See [ADR 0012](adr/0012-clustered-lighting.md) for the
+cluster layout and the distinction between dropped lights and overflowing cluster assignments.
 
 ## A frame
 
@@ -183,4 +257,4 @@ review the diff, then run without the blessing flag.
 8. **Errors inside the engine are strings**; codes (`SPK-`) are found by matching the text.
 9. **Several editor and core modules own too many responsibilities.** Split them only along measured ownership seams; do not perform a wholesale rewrite.
 
-Open, evidenced risks are in [STATUS.md](STATUS.md#open-risks). Planned structural work is in [ROADMAP.md](ROADMAP.md).
+See [open risks](ROADMAP.md#open-risks) and [planned work](ROADMAP.md).

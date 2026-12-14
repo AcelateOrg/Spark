@@ -24,7 +24,7 @@ API ищи командой `spark api search <слово>` / `spark api show <�
 
 - Язык: Rust + wgpu + Luau. Общайся кратко и по делу.
 - Работай напрямую, без армии субагентов (субагент — максимум 1 и только если реально нужен поиск по большой базе).
-- Ориентируйся на реальный код, `docs/dev/STATUS.md` и `docs/dev/ROADMAP.md`.
+- Ориентируйся на реальный код, `docs/dev/ARCHITECTURE.md` и `docs/dev/ROADMAP.md`.
 - Не плоди `.md`-дневники и статусы: правь документацию только если изменился публичный API, CLI/MCP или архитектура.
 
 ## Инварианты перед коммитом
@@ -46,6 +46,6 @@ API ищи командой `spark api search <слово>` / `spark api show <�
 | Нужно | Файл |
 |---|---|
 | Как устроен движок | `docs/dev/ARCHITECTURE.md`, `docs/dev/adr/` |
-| Что работает, риски, лимиты | `docs/dev/STATUS.md` |
+| Ограничения и риски | [Лимиты](docs/dev/ARCHITECTURE.md#hard-limits), [риски](docs/dev/ROADMAP.md#open-risks) |
 | Что делать дальше | `docs/dev/ROADMAP.md` |
 | Полный релизный гейт | `python tools/verify.py --snapshot`, `docs/dev/RELEASING.md` |

@@ -2,7 +2,7 @@
 
 The [comparison record](luau-preview-migration.json) covers the exact declarations in `243a1f0` (the
 previous `main`) and `18fceb8`. The latter CLI reported **67 additions, 5 breaking reads and 6 changes
-for review**. `spark api compat` exits **1**, not 0. This record is evidence, not an exception to CI.
+for review**. `spark api compat` exits **1**, not 0. This record is evidence, not an exception to compatibility checks.
 
 ## Release boundary
 

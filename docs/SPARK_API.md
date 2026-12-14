@@ -344,7 +344,7 @@ Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame
 
 Save the simulation state of one frame, restore it and print the canonical state hash - the time-travel check.
 
-[Read Diagnosis and scenario tests](api/tooling.md#snapshots-save-a-frame-restore-it-spark-state-diff-restore).
+[Read Diagnosis and scenario tests](api/tooling.md#snapshots-save-a-frame-restore-it-spark-state-diff---restore).
 
 ## The scene as a map (spark map)
 

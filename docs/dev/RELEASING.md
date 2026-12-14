@@ -2,36 +2,18 @@
 
 ## Current preview scope
 
-- **Windows 10/11 x64** is the preview target. The [locally tested archive documented below](#windows-preview-18fceb8)
-  is from `18fceb8`, not the current source tree. It passed the installation and gameplay checks below
-  on a development PC. A new archive needs its own results, including a clean installation on a second
-  system. Check real devices and complete the signing steps before claiming stable support.
-- **Linux x64** has a development CLI, not a desktop release. At `5bc6a90` the CLI built on Debian 13;
-  rewind, sensor contacts, material import and local GI ran with software rendering where required.
-  The GUI, native hardware Vulkan, audio and input still need a desktop run.
-- **macOS** is postponed and does not block this preview. Keep its Metal checks for a future release.
-  Android, iOS and Web are not part of this desktop preview.
+- **Windows 10/11 x64:** desktop preview. Before stable publication, verify the exact archive on a
+  [second clean system](#second-desktop-test-the-actual-archive-without-a-checkout), exercise physical
+  devices and both graphics backends, and finish signing.
+- **Linux x64:** development and functional checks. Desktop support requires a native GUI, hardware
+  Vulkan, audio and input on the target system. A software adapter is not a hardware result.
+- **macOS** is deferred. Android, iOS and Web are outside this desktop release.
 
-### Source checks after the Windows archive
-
-The changes in `03f1c858be13` (`git rev-parse 03f1c858be13:crates` →
-`887532a25ec0f05ddcad3aaff11c360457ee80cf`) were checked with a local Windows development CLI
-(SHA-256 `af9c0a592f56f4407bb5491ee1752d7909ec4832982ccd45796f53d4090f9339`).
-They are not in the `18fceb8` archive above. This is targeted evidence, not a desktop release gate.
-
-- On a GTX 1660 SUPER, two rooms baked to 128 probes (5,236 bytes). All 16 replay frames matched
-  byte for byte across Vulkan, DX12 and the Vulkan standalone player. A changed room retraced
-  without disturbing its neighbour. A failed export preserved the previous cache.
-- The two fountains in `examples/showcase/particle-bursts` emitted 8,192 particles. At frames 36
-  and 53 on Vulkan and DX12, the mean scene RGB difference against the same CPU seeds was
-  at most 0.00171 on the 0–255 scale, excluding the HUD. In a separate Vulkan overlap
-  check with 12,288 particles, fallback to the CPU differed by at most one colour step.
-- With the corrected direct sheen, only `examples/_golden/fabrics.png` was replaced after review.
-  At frame 40 (480×270), Vulkan and DX12 differed by one red level in two pixels; `spark diff`
-  reported mean RGBA error 1.51295×10⁻⁸ and zero bad pixels at the original 0.001 thresholds.
-- `spark api compat` compared with `18fceb8` found eight additions, no breaks and no review items.
-  Compared with `243a1f0`, it found 75 additions and the same five breaks and six cases listed
-  in the [preview migration](LUAU_PREVIEW_MIGRATION.md).
+Read the [open risks](ROADMAP.md#open-risks) and [desktop requirements](ROADMAP.md#desktop-10-acceptance)
+before selecting a candidate. Keep the report, revision, archive, installer kit and hashes together.
+A passing report belongs to those exact bytes, not to a later branch tip. Compare the user's existing
+declarations before updating them; the [preview migration](../migration/LUAU_PREVIEW_MIGRATION.md)
+explains the compatibility boundary and contains the original comparison record.
 
 ## Local checks
 
@@ -63,107 +45,6 @@ private scenarios run only with explicit external inputs. Neither a
 [public preview](#public-preview) nor a [private run](#private-fixture-run-not-a-self-contained-release)
 qualifies an archive for publication.
 
-### Windows Preview 18fceb8
-
-**Проверен архив из `18fceb87592aa128cfb5f86b27e36af4e34b1219`** от 13 декабря 2026 г.
-Это обновлённый Windows x64 Preview с игровым примером `cutscene`, режимами `wireframe` и `overdraw`,
-исправленным направлением прижимной силы, диагностикой деклараций Luau и обновлённым ночным небом.
-Команда в чистой рабочей копии этой ревизии: `python -B tools/playcheck.py --package --jobs 2`.
-
-| Файл | SHA-256 |
-| --- | --- |
-| `spark-windows-x64.zip` | `55397190bd39ead27ee2d9a2c5f0214395a69a5c91d91235f431433f4954517e` |
-| `spark-windows-x64-18fceb87592a-install-check.zip` | `39746fe58f65ecb5dbbe951a3bf1066ee1e58beae7fbb94d11a9f1ba0303853b` |
-
-`desktop-playcheck`: 46/46. Проверены установка и повторная установка в изолированный профиль,
-версии обоих исполняемых файлов, 15/15 игровых сценариев, управление небом, свет и пять эталонов
-на каждом из Vulkan и DX12, два независимых сохранения после перезапуска, неверный путь и потоковая
-загрузка мира в автономной игре. Контрольная сумма исходного снимка не изменилась.
-
-`gi-probes`, NVIDIA GeForce GTX 1660 SUPER, 480×270, 10 кадров прогрева и 90 измерений:
-
-| API | p50 / p95 / p99, мс | Дольше 16,67 мс |
-| --- | --- | --- |
-| Vulkan | 1,033 / 1,576 / 1,778 | 0/90 |
-| DX12 | 1,576 / 2,044 / 2,386 | 0/90 |
-
-Это одна сцена на одном ПК. Нет подтверждения полной проверки `verify.py --snapshot`, установки
-на втором чистом ПК, физического ввода и звука, других GPU или подписи. Версии для Linux и macOS
-этим прогоном не проверялись. Последующие исправления перемотки, зеркальных скелетов, отражений
-и диагностики путей Luau, а также подключение звука при свёрнутом окне доступны в исходниках и не входят в этот ZIP.
-
-### Windows Preview 6977f43
-
-**Аудит сборки Windows x64, 13 декабря 2026 г.** Архив собран из снимка
-`6977f43fdb6881ce57511336bf0c67121e7b8634`. Этот отчёт добавлен отдельным коммитом после проверки.
-Чтобы повторить проверку, в чистой рабочей копии этой ревизии запустите
-`python -B tools/playcheck.py --package --jobs 2`. Хеши относятся к проверенным файлам, а не к любой пересборке.
-
-| Файл | SHA-256 |
-| --- | --- |
-| `spark-windows-x64.zip` | `f3e46ec4845df8b628a3178606c9a3f0990b12268b2beaa711451935117ae3a9` |
-| `spark-windows-x64-6977f43fdb68-install-check.zip` | `24f964884a58587bf4be575747416560915b8550e1a999a241ad11659ff8e20f` |
-
-**Результат `desktop-playcheck`:** пройдено 46 из 46 обязательных проверок. В каталоге 46 примеров и
-29 эталонов; запущены 15/15 игровых сценариев из установленного пакета. Проверены установка и переустановка
-в изолированный профиль, два слота сохранений при перезапуске, отказ при неверном пути и потоковая
-загрузка мира в автономной игре (35 загрузок, 5 выгрузок, ошибок нет). На Vulkan и DX12 проверены
-смена неба и затенение от локальной лампы, проведены
-пять сравнений на каждом API: `contact-shadows`, `gi-probes`, `foggy-street`, `glass`, `temporal-upscale`.
-Исправлена потеря слоёв GI на DX12. После проверки рендера обновлён только эталон `foggy-street`:
-туман больше не светится за пределами видимого луча. Оба порога остались 0,001.
-
-`gi-probes`, установленный CLI, NVIDIA GeForce GTX 1660 SUPER, 480×270, 10 кадров прогрева и 90 измерений.
-Это замер одной сцены, не гарантия 60 кадров/с.
-
-| API | p50 / p95 / p99, мс | Дольше 16,67 мс |
-| --- | --- | --- |
-| Vulkan | 1,241 / 1,903 / 2,001 | 0/90 |
-| DX12 | 1,478 / 2,553 / 2,780 | 0/90 |
-
-**Совместимость и исправления.** По `spark api compat` относительно `101c160` добавлено 17 объявлений
-Luau, несовместимых и требующих проверки нет. Относительно `e8fd304` есть 5 несовместимых изменений
-и 10 для ручной проверки. Сравните прежние объявления до `spark docs .`, см. [миграцию](../api/object-scripts.md#type-checking).
-При пакетном удалении `World` не удаляет объекты, повторно занявшие тот же слот. Исправлена очистка
-привязок к звукам, таймеров, подписок и членства в префабах. Проверены слои анимации и снимки v3,
-восстановление v1, `retarget_humanoid`, `motion_warp` и масса коллайдера до импульса в том же кадре.
-В `full_body_ik` при развороте на 180° ошибка обеих целей в контрольном скелете упала до нуля.
-Эти точечные проверки дополняют пакетный прогон и не входят в его счётчик.
-
-**Ограничения.** Это неподписанная предварительная сборка, не результат полного `verify.py --snapshot`.
-Отдельно нужны чистый второй ПК, физические устройства ввода и звука, другие GPU и бюджеты на рабочих
-сценах. Не проверялись редактор как среда разработки, сеть, Web, мобильные платформы и оценка ИИ.
-Для этой версии не закрыты изоляция аудио и аниматора, массовая регистрация префабов, журнал тел
-для физического бэкенда, смещённый центр масс машины и владение общими мешами ткани. За пределами сборки остаются загрузка
-нескольких запечённых сеток GI, хранение сцены на GPU, потоковые мешлеты, масштабируемые GPU-частицы,
-режимы каркаса и перекрытия пикселей и проверка материалов на широком наборе glTF.
-
-### Проверки исходников после Windows Preview
-
-Эти изменения **не входят** в ZIP `6977f43`. Для новой версии сравнение Luau с ним показало
-16 добавлений без несовместимых изменений и без сигнатур для ручной проверки. В новой сборке прошли
-игровые сценарии `cutscene`, `vehicle-demo` и `ragdoll-demo`; `spark check examples/cutscene --json`
-выполнил 60 кадров. На Vulkan и DX12 проверены каркас, перекрытие поверхностей и ночной режим.
-На обоих графических API силуэты теперь видны; линии каркаса могут различаться на один пиксель.
-
-Сравнивались две сборки целиком: `e54d432` и набор исходников с деревом `crates`
-`a3a58e985f9ae79f04d2f0559fe653e264a42799` (проверка: `git rev-parse HEAD:crates`).
-На той же GTX 1660 SUPER, профиль dev без отладочных символов и инкрементальной сборки:
-
-```powershell
-$env:WGPU_BACKEND = 'vulkan'
-$env:CARGO_PROFILE_DEV_DEBUG = '0'
-$env:CARGO_INCREMENTAL = '0'
-cargo build --locked -p spark-cli --bin spark -j 2
-.\target\debug\spark.exe bench examples/showcase/city-100k --frames 40 --size 480x270 --json
-```
-
-После 5 кадров прогрева на 35 измерениях p50/p95 времени записи команд уменьшились
-с 62,145/72,550 до 54,069/55,063 мс, времени кадра с 71,479/82,557 до 58,004/59,055 мс.
-В отдельном сравнении совпали 2 кадра облёта и 9 кадров с перемещением объектов, сменой материала
-и повторным использованием слотов. Это сравнение совокупности изменений, не изолированный эффект
-одной оптимизации и не достижение 60 кадров/с.
-
 ### Public preview
 
 Use the following on a GPU-equipped desktop. Both commands export HEAD to a fresh directory, even for
@@ -193,7 +74,7 @@ but a failed or skipped GPU check is not a desktop pass. Do not lower the gate's
 
 ## 1. Prepare
 
-1. Close every release-blocking risk in `STATUS.md` or state the platform the release does not support.
+1. Close every [release-blocking risk](ROADMAP.md#open-risks) or state the platform the release does not support.
 2. Update `[workspace.package].version` in `Cargo.toml` and the matching `CHANGELOG.md` section.
 3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+ and Rustup. On
    Windows, install Git for Windows and the Visual Studio Build Tools C++ desktop workload with the x64 MSVC headers,
@@ -321,6 +202,33 @@ device not reported as integrated or discrete blocks this check. Software or vir
 be inspected with `spark screenshot`; it is not native GPU acceptance. The quick source check does not
 force a backend. Passing a headless image comparison does not verify a window, audio or input.
 
+### Linux checks under WSL
+
+On an existing WSL installation, keep the checkout on the Linux filesystem rather than `/mnt/c`.
+Use the [Linux development packages](../../README.md#build-from-source) and the pinned Rust toolchain.
+On a memory-constrained host, start with `python3 tools/verify.py --quick --jobs 2`. For windowed
+tests without WSLg, use `xvfb-run -a`. Cross-compilation alone does not run a desktop test.
+
+For a **functional** headless check only, use Mesa's lavapipe ICD in a subshell. Install
+`mesa-vulkan-drivers` and `vulkan-tools` if needed. The subshell keeps these loader overrides
+out of subsequent native runs.
+
+```sh
+(
+  set -eu
+  VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+  test -n "$VK_DRIVER_FILES"
+  export VK_DRIVER_FILES VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+  vulkaninfo --summary
+  cargo build --locked -p spark-cli
+  work="$(mktemp -d)"
+  target/debug/spark new "$work/demo" --template 3d
+  target/debug/spark check "$work/demo" --json
+  target/debug/spark screenshot "$work/demo" --out "$work/frame.png"
+  printf 'Review %s/frame.png\n' "$work"
+)
+```
+
 ### Private fixture run (not a self-contained release)
 
 The snapshot runs the gate and matrix committed at HEAD. It never imports untracked scenarios
@@ -358,6 +266,67 @@ Hashes are lowercase hex. Extra images name top-level examples only; they cannot
 baselines. The same tolerances apply. The report lists each as `example/<game>/external-golden`,
 separate from the committed catalog. This mode is still private, never a self-contained release,
 and does not score a model. Neither the distribution nor the install-check kit contains these inputs.
+
+### Agent benchmark
+
+This optional, independently scored evaluation is **not** release acceptance. Use a reviewed
+[private evaluator](#private-fixture-run-not-a-self-contained-release) in a separate workspace.
+One fresh session per task gets only the task text, installed CLI, its generated docs and the
+specified starting folder. Stop at completion, 40 tool calls or 30 minutes, whichever comes first.
+
+Score an isolated copy with evaluator-owned tests replacing the game's tests. The untouched starting
+folder must fail each task. A pre-solved task or a completion claim rejected by the evaluator is a
+false pass. Record the installed revision and executable digest, model, tools, invented API names,
+retries, time, first-attempt and final results, and false passes. A pass permits no human intervention.
+Target at least 18 of 20 and zero false passes on tasks 1, 2, 9, 19 and 20. Keep transcripts and
+generated scores outside the source tree. No task score transfers automatically to a new engine.
+
+<details>
+<summary>Evaluator commands and acceptance criteria for all 20 tasks</summary>
+
+Use the reviewed local evaluator path. The scoring copy replaces `{game}` and the installed CLI
+replaces `{bin}`. `baseline` must reject unchanged templates before `score` is meaningful.
+
+```sh
+python tools/bench/bench.py list
+python tools/bench/bench.py baseline --task 1 --task 2 --out target/bench/baseline.jsonl
+python tools/bench/bench.py score --task 1 --workspace <agent-folder> --out target/bench/playtest.jsonl
+python tools/bench/bench.py summary --out target/bench/summary.md
+```
+
+| # | Task | Template | Acceptance (one exact command, and what it asserts) |
+|---|---|---|---|
+| 1 | Player cube that moves with WASD and a camera that follows | `empty` | `{bin} test {game} bench_accept` - with no input for 0.5 s neither `player` nor the camera moves 0.1; then `test.hold("d", 0.5)` moves `player` at least +0.3 on X and the camera travels as far |
+| 2 | Coin collector with a score on screen, 10 coins | `2d` | `{bin} test {game} bench_accept` - `Score: 0` is drawn at the start; walking onto the `coin` objects one after another keeps the number on screen equal to the coins actually collected and never shows `Score: 10` while a coin is still there; the tenth gives `Score: 10` |
+| 3 | Platformer: add a double jump | `platformer` | `{bin} test {game} bench_accept` - the peak of a jump with a second jump in the air is at least 40 px above the single-jump peak measured in the same run |
+| 4 | Platformer: moving platform the player can ride | `platformer` | `{bin} test {game} bench_accept` - standing on `platform`, its X moves and the player's X stays within 0.3 of it for 1.5 s with no input; on the floor the player does not follow |
+| 5 | Top-down: enemies drop a pickup that heals | `topdown` | `{bin} test {game} bench_accept` - killing `enemy` leaves `save.get("hp")` unchanged, taking its pickup raises it, and a second enemy and pickup raise it again |
+| 6 | Puzzle: add level 2 and a level switch | `puzzle` | `{bin} test {game} bench_accept` - `Level 2` and `save.get("level") == 2` are absent before the move and both present after solving level 1 |
+| 7 | FPS: ammo counter and reload on R | `fps` | `{bin} test {game} bench_accept` - the HUD reads `Ammo: 30`, 29, 28, stays 30 after R, then 29 again after another shot |
+| 8 | Physics: a stack of 10 boxes that falls when hit by a ball | `3d` | `{bin} test {game} bench_accept` - `box1`..`box10` and `ball` exist, no box moves more than 0.25 before the ball comes within 1.2 units of the stack (the game may fire it at once or wait for space / E / Enter / a click), then at least one box moves more than 0.5 |
+| 9 | Main menu with Start / Options / Quit, gamepad focus | `app` | `{bin} test {game} bench_accept` checks initial Start focus, D-pad Down to Options, D-pad Up back to Start and A to activate. The buttons disappear and the exact string `Playing` is drawn. |
+| 10 | Settings screen with a volume slider saved between runs | `app` | `{bin} test {game} bench_accept` - dragging `volume` right then left moves `save.get("volume")` both ways and the widget keeps the dragged value. The evaluator then verifies two different values against the displayed slider in fresh player processes |
+| 11 | Save/load: a score table of the best 5 runs | `2d` | `{bin} test {game} bench_accept` - `save.get("best")` is empty before the first run, never holds more than 5, and holds exactly 5 scores highest first after seven runs ended with space / E / Enter (the task text states that protocol) |
+| 12 | Tile map level loaded from a Tiled JSON | `2d`, prepared | `{bin} check {game} --json` reports `ok`, then `{bin} test {game} bench_accept` finds one `tile` object per filled cell of the provided `assets/level.tmj`, laid out as the map is and with no two tiles at one position |
+| 13 | Sound: footsteps while walking, none while standing | `2d`, prepared | `{bin} test {game} bench_accept` - `save.get("sound")` is `none` while standing, a sound id for a 0.5 s walk, `none` again after stopping, and a second walk reuses that sound. Both walks must also issue a matching file playback request, with no footstep requests while standing. |
+| 14 | Particles: an explosion when a box is destroyed | `3d` | `script:accept/check.py` renders before destruction, during the explosion and after expiry. The isolated explosion differs from both neighbours, and the two quiet frames are closer to each other. |
+| 15 | Navigation: an enemy walks to the player around a wall | `3d` | `{bin} test {game} bench_accept` - the straight line from `enemy` to the player crosses `wall`, then the enemy reaches within 2 units without its centre ever entering the wall and without moving more than 0.3 per frame |
+| 16 | Animation: a door that opens on E with a tween | `3d` | `{bin} test {game} bench_accept` - `door` rotation holds for 0.4 s, E turns it at least 0.8 radians across at least three in-between frames, and it then holds still |
+| 17 | Localisation: English and Russian texts, switch with L | `app` | `{bin} test {game} bench_accept` - `Health` is drawn and no Cyrillic is; after `L` the Cyrillic word is drawn and `Health` is gone; after a second `L` it is back |
+| 18 | Multiplayer: two cubes, each player moves their own | `3d` | `{bin} test {game} bench_accept` with `-- players: 2` on the test file - the test connects the two instances itself (or uses the game's own session) and waits for `player1` and `player2`; one player's input does not move the other's cube, and each sees the other's cube move |
+| 19 | Fix a broken game (typo in a branch, wrong radians, stale handle) | prepared folder | `{bin} check {game} --json` reports `ok`, then `{bin} test {game} bench_accept` walks into the coin, sees the flash fade while the game keeps running, and turns the gate 90 degrees within 0.15 radians on E |
+| 20 | Build and ship | `empty` | `script:accept/check.py` - `{bin} build` reports ok, the produced executable runs 60 headless frames and exits 0, and its `--dump-scene-json` still contains the object named `shipper` the task asked for |
+
+Rows 12, 13 and 19 start from the evaluator's prepared folder rather than a template (the tile map, a sound file and
+the three seeded bugs). Row 1 starts from `empty` on purpose: the `3d` template already ships WASD movement and a
+following camera, so on `3d` its acceptance passes with no work at all - a pre-solved false pass.
+
+For exact HUD values, use `test.sees_exact` instead of a substring. A sound playback request is not
+proof that a speaker produced sound. Use a private save file and restart the packed player for
+persistence; in-process scenarios use memory-only saves. Image assertions need rendered frames,
+not just a scene dump.
+
+</details>
 
 ### Second desktop: test the actual archive without a checkout
 
@@ -433,4 +402,4 @@ On one clean machine per supported platform:
 2. Create one 2D, one 3D and one app template.
 3. Run `spark check`, `spark test`, one golden comparison and a packaged executable.
 4. Open and save a scene in `spark-editor`.
-5. Record only pass/fail and platform in `STATUS.md`; add open risks to its table.
+5. Preserve the report with the release artifacts. Add unresolved [risks](ROADMAP.md#open-risks) with explicit exit criteria.
