@@ -52,6 +52,7 @@ For a complete platformer with terrain, pickups and a win condition, run
 
 | Project | Try this |
 |---|---|
+| [beacon-relay](3d/beacon-relay/) | Carry a signal across two editable rooftops, save at the first gate and resume in the second room. |
 | [cloth-demo](3d/cloth-demo/) | Compare a pinned flag with a curtain over a sphere. |
 | [destruction-demo](3d/destruction-demo/) | Break a pre-fractured wall into moving debris. |
 | [motion-matching](3d/motion-matching/) | Search a pose database with `cargo run -p motion-matching`. |

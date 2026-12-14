@@ -1,0 +1,7 @@
+title = "Beacon Relay"
+build_name = "BeaconRelay"
+spark = "1.0"
+width = 960
+height = 540
+splash = false
+exclude = ["AGENTS.md", "docs", "CLAUDE.md", "llms.txt", "tests", "README.md", "walkthrough"]
