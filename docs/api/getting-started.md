@@ -11,7 +11,7 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
                               #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
-spark docs path/to/game       # refreshes the game's bundled documentation and creates missing instructions
+spark docs path/to/game       # replaces bundled docs and definitions; compare an existing game's definitions first
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
@@ -77,9 +77,10 @@ ui-kit = { path = "../shared/ui-kit" }
 
 Unknown keys are errors (typos do not pass silently).
 
-`spark`: before 1.0 every minor version (0.1 -> 0.2) may change the API, so Spark 0.2 warns on a game made for
-0.1 (and an older Spark warns on a newer game). From 1.0 only the major version has to match. After updating the
-engine: `spark docs .` (new reference), adapt the code, then raise `spark` in game.toml.
+`spark` in `game.toml` sets a minimum engine version. Spark warns if it is older than requested, if the major
+version differs, or if the minor version differs for 0.x. Two 1.0 previews can have the same version but different
+Luau definitions. Before running `spark docs .`, back up the game and use the new CLI in the game folder to run
+`spark api compat docs/spark.d.luau` against the old definitions. See "Type checking" for the upgrade steps.
 
 ### Sharing a game: spark build
 

@@ -9,7 +9,7 @@ Repo-only: this file is not shipped into games. Do not edit the generated pages;
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
                               #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
-spark docs path/to/game       # refreshes the game's bundled documentation and creates missing instructions
+spark docs path/to/game       # replaces bundled docs and definitions; compare an existing game's definitions first
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
@@ -75,9 +75,10 @@ ui-kit = { path = "../shared/ui-kit" }
 
 Unknown keys are errors (typos do not pass silently).
 
-`spark`: before 1.0 every minor version (0.1 -> 0.2) may change the API, so Spark 0.2 warns on a game made for
-0.1 (and an older Spark warns on a newer game). From 1.0 only the major version has to match. After updating the
-engine: `spark docs .` (new reference), adapt the code, then raise `spark` in game.toml.
+`spark` in `game.toml` sets a minimum engine version. Spark warns if it is older than requested, if the major
+version differs, or if the minor version differs for 0.x. Two 1.0 previews can have the same version but different
+Luau definitions. Before running `spark docs .`, back up the game and use the new CLI in the game folder to run
+`spark api compat docs/spark.d.luau` against the old definitions. See "Type checking" for the upgrade steps.
 
 ### Sharing a game: spark build
 
@@ -2519,9 +2520,12 @@ object fields and key names, and underlines wrong names and arguments while you 
 - `spark check . --types` uses the game's **local** definitions. If they differ from the installed engine's API,
   `check` adds a note and `spark doctor .` warns. A passing check still applies to that local copy.
   Neither command overwrites it.
-- Before updating a game's definitions, run the **new** CLI from the game folder:
-  `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change that needs review.
-  Then run `spark docs .` and `spark check . --types` to check the actual game against the new definitions.
+- Back up the game, including `docs/spark.d.luau`. Before replacing that file, use the **new** CLI in the game
+  folder to run `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change to review.
+  Exit 2 means the comparison could not run. Exit 0 does not check the game's types or runtime behavior.
+- After reviewing the result, run `spark docs .` to replace the bundled definitions. Adapt the code, run
+  `spark check . --types` and play the affected scenes before updating `spark` in `game.toml`. If the game never
+  had a definitions file, skip the comparison, not the type check or gameplay check.
 - A field typed `number?` can return `nil`. For example, `obj.mass` is absent both without a body and with automatic
   mass. Guard the read (`local m = obj.mass; if m ~= nil then print(m) end`). Use
   `local m: number = assert(obj.mass)` only if the game requires an explicit mass. A point light has neither
@@ -3405,10 +3409,10 @@ discord.set({ details = "Main menu", large_image = "logo", start = true })
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
   Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
-- **API versions.** `spark = "1.0"` in `game.toml` is the API this reference describes. Within 1.x the Luau API stays
-  backward compatible; a breaking change bumps the major version. After installing a new Spark version, run `spark docs .`,
-  read the changes, fix the code, then raise `spark`. `spark check` reports a version mismatch (and a missing `spark` key)
-  under `notes`, not only on stderr.
+- **API versions.** The 1.x Luau compatibility guarantee starts with the first published stable 1.x release,
+  not the 1.0 previews. After that, a breaking change requires a new major version. `spark check` reports a version
+  mismatch or missing `spark` key under `notes`. Even if versions match, back up the game and compare its old
+  definitions with `spark api compat docs/spark.d.luau` **before** `spark docs .`. See "Type checking".
 
 ## Web (experimental)
 

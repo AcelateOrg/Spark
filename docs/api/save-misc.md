@@ -70,10 +70,10 @@ reconnect event handlers after a restore or a replacing load.
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
   Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
-- **API versions.** `spark = "1.0"` in `game.toml` is the API this reference describes. Within 1.x the Luau API stays
-  backward compatible; a breaking change bumps the major version. After installing a new Spark version, run `spark docs .`,
-  read the changes, fix the code, then raise `spark`. `spark check` reports a version mismatch (and a missing `spark` key)
-  under `notes`, not only on stderr.
+- **API versions.** The 1.x Luau compatibility guarantee starts with the first published stable 1.x release,
+  not the 1.0 previews. After that, a breaking change requires a new major version. `spark check` reports a version
+  mismatch or missing `spark` key under `notes`. Even if versions match, back up the game and compare its old
+  definitions with `spark api compat docs/spark.d.luau` **before** `spark docs .`. See "Type checking".
 
 ## Web (experimental)
 

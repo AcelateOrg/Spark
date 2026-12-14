@@ -347,6 +347,12 @@ launches. In `open-world`, a recorded flight must load and unload cells within b
 The receipt includes the player hash, adapter and streaming counters. The shipped installer runs in a temporary profile without
 changing PATH. A changed archive fails **before** its installer runs.
 
+The desktop gate and the portable kit compare the installed `scene` template's `docs/spark.d.luau` to the exact
+candidate SHA-256, then require zero additions, breaks and review items from the installed `spark api compat`.
+A compatible subset is not enough for a new project. This checks packaging, not compatibility with older games.
+Kit format 2 stores only the declaration digest in `candidate.json`. Use the verifier bundled with each kit;
+older kits do not prove this check.
+
 Collect the new `spark-install-receipt-*/report.json` and separately record the host, whether it is a second clean
 machine without Rust, and real keyboard, controller and audio checks. `host_tools_on_path` is an observation, not
 proof that a toolchain is absent. The receipt is explicitly an installation smoke, never a build or platform sign-off.

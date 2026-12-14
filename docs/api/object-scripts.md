@@ -91,9 +91,12 @@ object fields and key names, and underlines wrong names and arguments while you 
 - `spark check . --types` uses the game's **local** definitions. If they differ from the installed engine's API,
   `check` adds a note and `spark doctor .` warns. A passing check still applies to that local copy.
   Neither command overwrites it.
-- Before updating a game's definitions, run the **new** CLI from the game folder:
-  `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change that needs review.
-  Then run `spark docs .` and `spark check . --types` to check the actual game against the new definitions.
+- Back up the game, including `docs/spark.d.luau`. Before replacing that file, use the **new** CLI in the game
+  folder to run `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change to review.
+  Exit 2 means the comparison could not run. Exit 0 does not check the game's types or runtime behavior.
+- After reviewing the result, run `spark docs .` to replace the bundled definitions. Adapt the code, run
+  `spark check . --types` and play the affected scenes before updating `spark` in `game.toml`. If the game never
+  had a definitions file, skip the comparison, not the type check or gameplay check.
 - A field typed `number?` can return `nil`. For example, `obj.mass` is absent both without a body and with automatic
   mass. Guard the read (`local m = obj.mass; if m ~= nil then print(m) end`). Use
   `local m: number = assert(obj.mass)` only if the game requires an explicit mass. A point light has neither

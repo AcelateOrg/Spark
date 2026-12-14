@@ -85,6 +85,28 @@ class VerifyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     playcheck.frame_times("spark", work, {"WGPU_BACKEND": "vulkan"})
 
+    def test_installed_declarations_must_match_source_bytes_and_the_complete_embedded_api(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
+            game = Path(tmp) / "game-scene"
+            path = game / "docs/spark.d.luau"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"declare value: number\n")
+            expected = verify.checksum(path)
+            clean = {"command": "api compat", "ok": True, "exit_code": 0, "added": [], "breaking": [], "review": []}
+            # No source checkout: use just the digest from the kit. An old CLI might still exit 0.
+            with patch.object(verify, "run", return_value=json.dumps(clean)) as run:
+                def check():
+                    return verify.installed_declarations("spark", game, Path(tmp), {}, expected)
+                self.assertEqual(check()["sha256"], expected)
+                run.return_value = json.dumps({**clean, "added": [{"name": "missing_from_game"}]})
+                with self.assertRaisesRegex(ValueError, "embedded Luau"):
+                    check()
+                path.write_bytes(b"declare value: number?\n")
+                run.reset_mock()
+                with self.assertRaisesRegex(ValueError, "differs from the candidate"):
+                    check()
+                run.assert_not_called()
+
     def test_second_machine_kit_keeps_provenance_and_rejects_another_archive_before_installing(self):
         source = SimpleNamespace(report={"sha": "a" * 40, "mode": "desktop-external"})
         with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "RELEASE", Path(tmp)),
@@ -103,7 +125,9 @@ class VerifyTests(unittest.TestCase):
                 self.assertTrue(any(name.startswith("examples/3d/open-world/world/cell_") for name in bundle.namelist()))
                 self.assertFalse(any("/tests/" in name or "/.spark/" in name for name in bundle.namelist()))
                 self.assertNotIn("tools/bench/bench.py", bundle.namelist())
-                (root / "candidate.json").write_bytes(bundle.read("candidate.json"))
+                manifest = bundle.read("candidate.json")
+                self.assertEqual(json.loads(manifest)["luau_declarations_sha256"], verify.checksum(verify.ROOT / "docs/spark.d.luau"))
+                (root / "candidate.json").write_bytes(manifest)
             archive.write_bytes(b"different build")
             with patch.object(verify, "ROOT", root), contextlib.chdir(root), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(verify.install_smoke(archive), 1)

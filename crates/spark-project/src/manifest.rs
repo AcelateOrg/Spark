@@ -203,7 +203,11 @@ impl Manifest {
         let fix = if have < want {
             "install a newer Spark release manually".to_string()
         } else {
-            format!("run `spark docs .`, adapt the game, then set spark = \"{}.{}\" in game.toml", have.0, have.1)
+            format!(
+                "back up the game and compare existing definitions with `spark api compat docs/spark.d.luau` before \
+                 `spark docs .`, adapt and check the game, then set spark = \"{}.{}\" in game.toml",
+                have.0, have.1
+            )
         };
         Some(format!("this game is made for Spark {want_s}, this is Spark {engine}: the API may differ ({fix})"))
     }

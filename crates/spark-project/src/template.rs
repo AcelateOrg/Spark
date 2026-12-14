@@ -165,8 +165,9 @@ Read [the short game guide](docs/AI_GUIDE.md) for the workflow. Start from the g
    `--save-file PATH`. A green template scenario or a headless check alone is not acceptance of a new feature.
 
 For existing patterns, use the [recipes](docs/GAME_RECIPES.md). The [game API router](docs/SPARK_API.md)
-links one page per system under `docs/api/`; open only the page you need. Keep type definitions and
-engine docs in sync with the installed version using `spark docs .`.
+links one page per system under `docs/api/`; open only the page you need. When upgrading, back up the game
+and compare the old definitions with `spark api compat docs/spark.d.luau` before `spark docs .` replaces them.
+Review changes, run `spark check . --types` with the refreshed definitions and play the affected scenes.
 "#;
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.

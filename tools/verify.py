@@ -619,7 +619,23 @@ def find_shell():
     raise ValueError("Git for Windows with bin/sh.exe is required for end-to-end")
 
 
-def check_templates(spark, work, env, gate, installed):
+def installed_declarations(spark, game, work, env, expected_sha256):
+    """Match this candidate, not an earlier release. A portable kit only carries the source digest."""
+    path = file(game / "docs/spark.d.luau")
+    actual = checksum(path)
+    if expected_sha256 is None:
+        expected_sha256 = checksum(file(ROOT / "docs/spark.d.luau"))
+    if actual != expected_sha256:
+        raise ValueError(f"installed docs/spark.d.luau differs from the candidate: {actual} != {expected_sha256}")
+    # api compat permits additions (exit 0), but a new game must have the complete embedded API.
+    result = json.loads(run(spark, "api", "compat", path, "--json", cwd=work, env=env, capture=True, timeout=30))
+    if (not isinstance(result, dict) or result.get("command") != "api compat" or result.get("ok") is not True
+            or result.get("exit_code") != 0 or any(result.get(key) != [] for key in ("added", "breaking", "review"))):
+        raise ValueError("the installed CLI did not confirm an exact match to its embedded Luau declarations")
+    return {"sha256": actual, "api_compat": "no declaration changes"}
+
+
+def check_templates(spark, work, env, gate, installed, *, declarations_sha256=None):
     names = []
 
     def template_catalog():
@@ -640,6 +656,9 @@ def check_templates(spark, work, env, gate, installed):
             run(spark, "check", game, "--frames", MATRIX["checks"]["check_frames"], cwd=work, env=env, timeout=120)
 
         created = gate.check(f"template/{name}", create_and_check, needs=installed)
+        if name == "scene":
+            gate.check("installed Luau declarations",
+                       lambda: installed_declarations(spark, game, work, env, declarations_sha256), needs=created)
         if name != "empty" or scenarios(game):
             gate.check(f"template/{name}/scenario", lambda: test_project(spark, game, work, env), needs=created)
     return work / "game-scene"
@@ -866,7 +885,8 @@ def make_install_kit(archive, gate):
     """Portable companion for a second desktop. Never add private fixtures or toolchains."""
     host, _ = local_platform()
     manifest = {
-        "format": 1, "platform": host, "sha": gate.report["sha"], "source_mode": gate.report["mode"],
+        "format": 2, "platform": host, "sha": gate.report["sha"], "source_mode": gate.report["mode"],
+        "luau_declarations_sha256": checksum(file(ROOT / "docs/spark.d.luau")),
         "archive_sha256": checksum(archive), "binaries": {name: checksum(RELEASE / name) for name in FILES[:2]},
     }
     inputs = [TOOLS / "verify.py", TOOLS / "release-matrix.toml", ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
@@ -908,12 +928,13 @@ def install_smoke(archive):
     """Check a trusted kit and candidate with stock Python, without Cargo, Git or a Spark source tree."""
     candidate = json.loads(file(ROOT / "candidate.json").read_text(encoding="utf-8"))
     host, config = local_platform()
-    if (candidate.get("format") != 1 or candidate.get("platform") != host
+    if (candidate.get("format") != 2 or candidate.get("platform") != host
             or candidate.get("source_mode") not in {"desktop", "desktop-external", "desktop-public", "desktop-playcheck"}
             or not re.fullmatch(r"[a-f0-9]{40}", candidate.get("sha", ""))
             or set(candidate.get("binaries", {})) != set(FILES[:2])
-            or any(not re.fullmatch(r"[a-f0-9]{64}", digest)
-                   for digest in [candidate.get("archive_sha256", ""), *candidate["binaries"].values()])):
+            or any(not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                   for digest in [candidate.get("archive_sha256"), candidate.get("luau_declarations_sha256"),
+                                  *candidate["binaries"].values()])):
         raise ValueError(f"not a matching {host} desktop verification kit")
     gate = InstallReceipt(candidate)
     gate.save()
@@ -939,7 +960,7 @@ def install_smoke(archive):
                           lambda: install_archive(local, install, work, env, candidate=candidate)):
             return gate.finish()
         gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, env, gate))
-        scene = check_templates(spark, work, env, gate, True)
+        scene = check_templates(spark, work, env, gate, True, declarations_sha256=candidate["luau_declarations_sha256"])
         ready = (scene / "game.toml").is_file()
         gate.check("installed editor opens and renders a project",
                    lambda: run(editor, "--smoke", scene, cwd=work, env=env, timeout=120), needs=ready and gpu)
