@@ -11,6 +11,7 @@
 
 mod context;
 mod markers;
+mod probe;
 mod rig;
 mod studio;
 mod timeline;
@@ -317,6 +318,7 @@ impl Loaded {
 pub struct AnimationPreview {
     surface: Surface,
     loaded: Loaded,
+    probe: Option<probe::Runner>,
     choice: Choice,
     track: track::Track,
     studio: studio::Studio,
@@ -341,6 +343,7 @@ impl Default for AnimationPreview {
         Self {
             surface: Surface::default(),
             loaded: Loaded::default(),
+            probe: None,
             choice: Choice::Clip(0),
             track: track::Track::default(),
             studio: studio::Studio::default(),
@@ -451,7 +454,9 @@ impl AnimationPreview {
     }
 
     fn sync_selection(&mut self, doc: &SceneDocument) {
-        let refresh = !self.loaded.is_current(doc);
+        // Never carry preview parameters over to another root or a changed graph.
+        let refresh = !self.loaded.is_current(doc)
+            || self.probe.is_some() && (doc.selection().len() != 1 || self.revision.is_none_or(|(revision, _)| revision != doc.revision()));
         let generation = (doc.revision(), doc.disk_revision());
         // Ctrl+S can save the already accepted commands underneath an open
         // draft. No scene revision moved. A reload, undo or model change still
@@ -471,6 +476,7 @@ impl AnimationPreview {
         self.revision = Some(generation);
         self.scene_dirty = doc.is_dirty();
         if refresh {
+            self.probe = None;
             self.loaded.refresh(doc);
             self.presented = None;
             self.time = 0.0;
@@ -519,6 +525,7 @@ impl AnimationPreview {
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: Option<&mut SceneDocument>, events: &mut Vec<SceneEvent>, inspector: bool) {
         let Some(doc) = doc else {
             self.loaded = Loaded::default();
+            self.probe = None;
             self.track = track::Track::default();
             ui.label(Blocked::NoScene.text());
             return;
@@ -656,8 +663,18 @@ impl AnimationPreview {
         let (height, dt) = frame;
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
         ui.spacing_mut().interact_size.y = 26.0;
+        if self.probe.is_some() {
+            self.probe_panel(ui, doc, events, frame, inspector);
+            return;
+        }
         let top = ui.cursor().min.y;
-        self.header(ui, target, doc);
+        if self.header(ui, target, doc) {
+            if let Err(error) = self.start_probe(doc) {
+                events.push(SceneEvent::Error(error));
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
         let Some(clip) = self.active(doc, target) else {
             self.playing = false;
             ui.weak(t("anim_track.no_single"));
@@ -709,6 +726,10 @@ impl AnimationPreview {
             }
             ui.ctx().request_repaint();
         }
+        self.draw_stage(ui, rect, &response);
+    }
+
+    fn draw_stage(&mut self, ui: &mut egui::Ui, rect: egui::Rect, response: &egui::Response) {
         if (std::mem::take(&mut self.studio.fit) || response.double_clicked())
             && let Some(stage) = &self.loaded.stage
         {

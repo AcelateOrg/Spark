@@ -6,7 +6,9 @@ use crate::theme::{self, icon};
 use eframe::egui::{self, RichText, Ui, vec2};
 
 impl AnimationPreview {
-    pub(super) fn header(&mut self, ui: &mut Ui, target: &Target, doc: &SceneDocument) {
+    /// Returns true only for the explicit transition rehearsal, not ordinary clip selection.
+    pub(super) fn header(&mut self, ui: &mut Ui, target: &Target, doc: &SceneDocument) -> bool {
+        let mut rehearse = false;
         let state = markers::machine(doc).map(|m| m.initial.as_str()).filter(|name| !name.is_empty());
         if self.choice == Choice::Machine && state.is_none() {
             self.choice = Choice::Clip(0);
@@ -44,6 +46,9 @@ impl AnimationPreview {
                                     .clicked()
                                 {
                                     self.choice = Choice::Machine;
+                                }
+                                if markers::can_author(doc) {
+                                    rehearse = ui.button(t("anim_probe.open")).on_hover_text(t("anim_probe.hint")).clicked();
                                 }
                                 ui.separator();
                             }
@@ -85,6 +90,7 @@ impl AnimationPreview {
                 self.studio.controls(ui, stage, &mut self.orbit, &mut self.turntable);
             }
         });
+        rehearse
     }
 
     fn clock(&mut self, ui: &mut Ui, clip: &Clip) {

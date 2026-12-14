@@ -16,6 +16,12 @@ impl AnimationPreview {
         };
         // Dock traversal is not a contract: the side panel may paint before the canvas.
         self.sync_selection(doc);
+        if let Some(probe) = &self.probe {
+            ui.strong(t("anim_probe.open"));
+            ui.weak(t("anim_probe.hint"));
+            probe.history(ui);
+            return;
+        }
         let Some(target) = self.loaded.target.clone() else {
             ui.weak(t("anim_track.pick_rig"));
             return;

@@ -1429,6 +1429,17 @@ generated = "Generated image"
 single = "Select one emitter to edit its sprite."
 still = "This emitter only fires on demand. Try Burst."
 
+[anim_probe]
+open = "Test transitions"
+hint = "Local Animator only, at 60 steps per second. No game scripts or changes to the scene."
+back = "Back to clip"
+step = "Step"
+fire = "Trigger"
+frame = "Frame {n} · {state}"
+events = "Recent events"
+none = "No events yet"
+no_params = "No parameters in this Animator."
+
 [anim_track]
 reverse = "Turn the view 180°"
 orbit = "Orbit the model during playback"

@@ -29,6 +29,7 @@ const GENERATED: &[&str] = &["dist", "screenshots", "target"];
 const MAX_DIRECTORY_DEPTH: usize = 256;
 const ROW: f32 = 23.0;
 const INDENT: f32 = 14.0;
+const ROOT_DOCUMENTS: [(&str, &str); 2] = [("game.toml", icon::SETTINGS), ("AGENTS.md", icon::FILE_TEXT)];
 
 struct Node {
     name: String,
@@ -55,6 +56,8 @@ struct Entry {
 #[derive(Default)]
 struct Search {
     files: Vec<Entry>,
+    // Optional entry IDs from this scan, never guessed paths or main-thread filesystem checks.
+    root_documents: [Option<usize>; ROOT_DOCUMENTS.len()],
     kinds: Vec<&'static str>,
     input: String,
     query: String,
@@ -87,6 +90,12 @@ impl Search {
         fn visit(root: &Path, nodes: &[Node], route: &mut Vec<usize>, index: &mut Search) {
             for (i, node) in nodes.iter().enumerate() {
                 route.push(i);
+                if route.len() == 1
+                    && !node.dir
+                    && let Some(slot) = ROOT_DOCUMENTS.iter().position(|&(name, _)| node.name == name)
+                {
+                    index.root_documents[slot] = Some(index.files.len());
+                }
                 let name = Search::kind(node);
                 let kind = index.kinds.iter().position(|&k| k == name).unwrap_or_else(|| {
                     index.kinds.push(name);
@@ -163,6 +172,14 @@ impl Search {
             let key = if by_path { file.folded.as_ref() } else { file.folded.rsplit('/').next().unwrap_or_default() };
             key.contains(text).then_some(i)
         }));
+        // A folder is scanned before loose files. Enter on a project filename must not
+        // open a nested project's manifest instead. Preserve qualified paths and type filters.
+        if let Some(slot) = ROOT_DOCUMENTS.iter().position(|&(name, _)| text.eq_ignore_ascii_case(name))
+            && let Some(root) = self.root_documents[slot]
+            && let Some(hit) = self.hits.iter().position(|&id| id == root)
+        {
+            self.hits[..=hit].rotate_right(1);
+        }
         true
     }
 
@@ -790,4 +807,26 @@ fn filter_opens_the_matching_folder_and_locate_reveals_a_distant_card_in_a_short
     explorer.locate(&last);
     assert!(explorer.filter.is_empty());
     assert!(matches!(click(&mut explorer, "zz.png").first(), Some(Action::OpenFile(p)) if p==&last));
+
+    // The root document buttons must work even when neither document matches the current query.
+    let folder = root.join("b");
+    let documents = |dir: &Path| ["AGENTS.md", "game.toml"].map(|name| file(dir.join(name)));
+    explorer.nodes[1].children.splice(..0, documents(&folder));
+    explorer.nodes.splice(2..2, documents(&root));
+    explorer.search = Search::build(&root, &explorer.nodes);
+    explorer.navigate(folder.clone());
+    explorer.filter = "icon".to_string();
+    for (name, _) in ROOT_DOCUMENTS {
+        assert!(matches!(click(&mut explorer, name).as_slice(), [Action::OpenFile(p)] if p == &root.join(name)));
+        assert_eq!(explorer.current_dir, folder);
+        assert_eq!(explorer.filter, "icon");
+        assert!(explorer.search.update(&name.to_lowercase()));
+        assert_eq!(explorer.search.hits.len(), 2);
+        assert_eq!(explorer.search.result(&explorer.nodes, 0).path, root.join(name));
+        assert!(explorer.search.update(&format!("b/{name}")));
+        assert_eq!(explorer.search.hits.len(), 1);
+        assert_eq!(explorer.search.result(&explorer.nodes, 0).path, folder.join(name));
+    }
+    assert!(explorer.search.update("type:image game.toml"));
+    assert!(explorer.search.hits.is_empty());
 }

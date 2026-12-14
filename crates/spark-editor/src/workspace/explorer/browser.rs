@@ -3,8 +3,8 @@ use super::navigation::{Files, ScrollAnchor};
 use super::thumbnails::Preview;
 
 use super::{
-    Action, Align2, Color32, Explorer, FOLDER_COLOR, FontId, INDENT, Node, ROW, RichText, Search, Sense, create_menu, dir_menu, egui,
-    file_caption, file_icon, grid_items, icon, project_path, t, tf, theme, tree_rows, vec2,
+    Action, Align2, Color32, Explorer, FOLDER_COLOR, FontId, INDENT, Node, ROOT_DOCUMENTS, ROW, RichText, Search, Sense, create_menu,
+    dir_menu, egui, file_caption, file_icon, grid_items, icon, project_path, t, tf, theme, tree_rows, vec2,
 };
 
 use super::selection::Grid;
@@ -97,6 +97,18 @@ impl Explorer {
         }
     }
 
+    fn project_documents(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, labels: bool) {
+        for ((name, glyph), entry) in ROOT_DOCUMENTS.into_iter().zip(self.search.root_documents) {
+            if let Some(id) = entry
+                && theme::command_button(ui, glyph, if labels { name } else { "" }, false, name).clicked()
+            {
+                let path = &Search::node_at(&self.nodes, &self.search.files[id]).path;
+                self.shortcuts.remember(path);
+                actions.push(Action::OpenFile(path.clone()));
+            }
+        }
+    }
+
     /// Keep a single toolbar even in a one-row-high dock. The left path alone gives up its width.
     fn header(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> Option<egui::Key> {
         let w = ui.available_width();
@@ -125,7 +137,6 @@ impl Explorer {
                     }
                 });
             }
-            let search = if small { (ui.available_width() - 55.0).clamp(66.0, 220.0) } else { (w * 0.25).clamp(115.0, 250.0) };
             let buttons = if wide {
                 68.0 + [create_label, import_label, type_label, quick_label]
                     .into_iter()
@@ -134,7 +145,28 @@ impl Explorer {
             } else {
                 57.0
             };
-            let path_width = ui.available_width() - search - buttons - 6.0;
+            // Preserve a useful search field in a very narrow dock. As with Import, keep a
+            // menu route there; elsewhere give the project files their own one-click targets.
+            let count = self.search.root_documents.iter().flatten().count() as f32;
+            let inline = !small || ui.available_width() >= 55.0 + 66.0 + 25.0 * count;
+            let preferred = (w * 0.25).clamp(115.0, 250.0);
+            let labels = ROOT_DOCUMENTS
+                .iter()
+                .zip(self.search.root_documents)
+                .filter(|(_, entry)| entry.is_some())
+                .map(|((name, _), _)| theme::command_width(ui, name) + 3.0)
+                .sum::<f32>();
+            let show_labels = !small && ui.available_width() - buttons - preferred >= labels + 80.0;
+            let reserved = if !inline {
+                0.0
+            } else if show_labels {
+                labels
+            } else {
+                25.0 * count
+            };
+            let available = ui.available_width() - reserved;
+            let search = if small { (available - 55.0).clamp(66.0, 220.0) } else { preferred };
+            let path_width = available - search - buttons - 6.0;
             if !small && path_width > 28.0 {
                 ui.allocate_ui_with_layout(vec2(path_width, 23.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
@@ -143,6 +175,9 @@ impl Explorer {
             }
             let response =
                 theme::search_field(ui, &mut self.filter, t("editor_ui.explorer_filter"), search).on_hover_text(t("asset_browser.find"));
+            if inline {
+                self.project_documents(ui, actions, show_labels);
+            }
             if std::mem::take(&mut self.focus_search) {
                 self.focus_files = false;
                 response.request_focus();
@@ -184,6 +219,9 @@ impl Explorer {
                 let settings = theme::icon_button_sized(ui, icon::MENU, false, t("asset_browser.options"), 22.0);
                 egui::Popup::menu(&settings).show(|ui| {
                     ui.add(egui::Label::new(RichText::new(name).small().color(theme::TEXT_DIM)).truncate());
+                    if !inline {
+                        self.project_documents(ui, actions, true);
+                    }
                     if self.current_dir != self.root && ui.button(t("asset_browser.parent")).clicked() {
                         self.up();
                     }
