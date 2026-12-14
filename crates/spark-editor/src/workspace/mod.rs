@@ -91,6 +91,8 @@ pub enum Action {
         expected: Option<spark_project::import_profile::ModelRule>,
         rule: Option<spark_project::import_profile::ModelRule>,
     },
+    /// Only the explicit button beside a reviewed model clip places an animated root.
+    PlaceClip(Box<assets::ClipPlacement>),
     /// Open an isolated copy of the exact height grid shown in the PNG tab.
     SculptHeightmap(PathBuf),
     /// Refresh only the visible preview's cache. Never save a tab implicitly.

@@ -40,6 +40,11 @@ pub struct Clip {
     pub duration: f32,
 }
 
+/// Keep placement and the selected start state in one undoable scene edit.
+pub(crate) fn insert_clip(doc: &mut SceneDocument, path: &Path, clip: &Clip) -> Result<NodeId, String> {
+    rig::insert(doc, path, Some(clip))
+}
+
 /// What the panel found on the selected node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
@@ -359,6 +364,10 @@ impl AnimationPreview {
         self.surface.set_gpu(gpu);
     }
 
+    pub(crate) fn editing_event(&self) -> bool {
+        self.track.editing()
+    }
+
     /// The ruler accepts frame keys but is not a text field. Leave undo and
     /// save with the scene while it has focus, never while typing a marker name.
     pub(crate) fn owns_keyboard(&self, ctx: &egui::Context) -> bool {
@@ -531,7 +540,7 @@ impl AnimationPreview {
             if ui.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
                 && let Some(asset) = egui::DragAndDrop::take_payload::<AssetDrag>(ui.ctx())
             {
-                match rig::insert(doc, &asset.0) {
+                match rig::insert(doc, &asset.0, None) {
                     Ok(_) => ui.ctx().request_repaint(),
                     Err(error) => events.push(SceneEvent::Error(error)),
                 }
@@ -838,9 +847,9 @@ mod tests {
         let file = fixtures::rig_glb(&dir.0);
         let source = std::fs::read(&file).unwrap();
         let mut doc = SceneDocument::new_scene(&dir.0, &path);
-        assert!(super::rig::insert(&mut doc, &plain_gltf(&dir.0)).is_err());
+        assert!(super::rig::insert(&mut doc, &plain_gltf(&dir.0), None).is_err());
         assert_eq!(doc.node_count(), 0);
-        let node = super::rig::insert(&mut doc, &file).unwrap();
+        let node = super::rig::insert(&mut doc, &file, None).unwrap();
         assert_eq!(doc.history().undo_steps().len(), 1);
         assert!(doc.mesh_source(&node).is_none(), "the wrapper has bones and a mesh below it");
         doc.undo().unwrap();
@@ -925,7 +934,7 @@ mod tests {
         let dir = folder("anim-loop");
         let mut doc = SceneDocument::new_scene(&dir.0, &dir.0.join("level.scene"));
         let model = fixtures::rig_glb(&dir.0);
-        super::rig::insert(&mut doc, &model).unwrap();
+        super::rig::insert(&mut doc, &model, None).unwrap();
         let target = resolve(&doc).unwrap();
         let clip = target.clips.iter().find(|c| c.name == "idle").unwrap();
         for (name, t) in [("before", 0.125), ("heel", 0.75), ("after", 1.01)] {
@@ -964,7 +973,7 @@ mod tests {
         let dir = folder("anim-context");
         let mut doc = SceneDocument::new_scene(&dir.0, &dir.0.join("level.scene"));
         let model = fixtures::rig_glb(&dir.0);
-        let node = super::rig::insert(&mut doc, &model).unwrap();
+        let node = super::rig::insert(&mut doc, &model, None).unwrap();
         let target = resolve(&doc).unwrap();
         let clip = target.clips.iter().find(|c| c.name == "idle").unwrap();
         let mut mark = markers::Draft::begin(&doc, clip, 0.25, None).unwrap();

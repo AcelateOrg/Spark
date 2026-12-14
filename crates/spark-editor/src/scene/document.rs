@@ -294,7 +294,6 @@ impl SceneDocument {
     }
 
     /// The file is not what this document last read or wrote (another program, an agent, git).
-    #[cfg(test)]
     pub fn changed_on_disk(&self) -> bool {
         file_tx::read_revision(&self.path).map_or(true, |now| now != self.disk)
     }

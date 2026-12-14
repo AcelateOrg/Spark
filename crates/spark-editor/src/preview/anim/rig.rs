@@ -1,5 +1,5 @@
 //! Bring a model into a scene as a *complete* hierarchy. A mesh alone has no joints
-//! for the runtime animator to target. Only an explicit drop from Project enters here.
+//! for the runtime animator to target. Place it by a Project drop or an explicit action on a preview clip.
 
 use std::path::Path;
 
@@ -33,9 +33,14 @@ fn within_depth(world: &World, root: ObjectId) -> bool {
     true
 }
 
-fn simple_machine(model: &ModelData) -> Result<AnimMachine, String> {
-    let Some(clip) = model.clips.iter().find(|c| !c.name.trim().is_empty() && c.duration.is_finite() && c.duration > 0.0) else {
-        return Err(t("preview.no_clips").into());
+fn simple_machine(model: &ModelData, requested: Option<&super::Clip>) -> Result<AnimMachine, String> {
+    let Some(clip) = model.clips.iter().find(|c| {
+        !c.name.trim().is_empty()
+            && c.duration.is_finite()
+            && c.duration > 0.0
+            && requested.is_none_or(|pick| pick.name == c.name && pick.duration == c.duration)
+    }) else {
+        return Err(t(if requested.is_some() { "asset.clip_changed" } else { "preview.no_clips" }).into());
     };
     if model.clips.iter().filter(|c| c.name == clip.name).count() != 1 {
         return Err(t("anim_track.bad_clip").into());
@@ -69,11 +74,11 @@ pub(super) fn attach(doc: &mut SceneDocument) -> Result<(), String> {
         return Err(invalid());
     }
     let instance = probe.animator.instance(root).ok_or_else(invalid)?;
-    let machine = simple_machine(probe.assets.model(instance.model).ok_or_else(invalid)?)?;
+    let machine = simple_machine(probe.assets.model(instance.model).ok_or_else(invalid)?, None)?;
     doc.add_component(&[node], "animator", Some(machine.to_value()))
 }
 
-pub(super) fn insert(doc: &mut SceneDocument, path: &Path) -> Result<NodeId, String> {
+pub(super) fn insert(doc: &mut SceneDocument, path: &Path, clip: Option<&super::Clip>) -> Result<NodeId, String> {
     if !doc.edits_environment() {
         return Err(t("anim_track.scene_only").into());
     }
@@ -88,7 +93,7 @@ pub(super) fn insert(doc: &mut SceneDocument, path: &Path) -> Result<NodeId, Str
     let world = &mut doc.world;
     let id = world.assets.load_model(&relative)?;
     let model = world.assets.model(id).ok_or_else(invalid)?;
-    let machine = simple_machine(model)?;
+    let machine = simple_machine(model, clip)?;
     // Like prefab placement: stage with the engine, capture and remove the temporary tree,
     // then insert once through history. Asset/material handles never cross world boundaries.
     let temp = animation::spawn_model(world, id, None).ok_or_else(invalid)?;

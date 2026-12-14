@@ -332,7 +332,16 @@ impl TabViewer for Viewer<'_> {
                     }
                 }
             }
-            Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.docs, self.actions),
+            Tab::Asset(path) => {
+                let target = assets::clip_target(
+                    self.scene.as_ref(),
+                    self.viewport.play_active(),
+                    self.game,
+                    self.animation_preview,
+                    self.material_preview,
+                );
+                self.assets.ui(ui, self.root, path, self.docs, target, self.actions);
+            }
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::Problems => self.problems.ui(
                 ui,

@@ -643,6 +643,12 @@ review = "Save a PNG copy or discard your strokes in Terrain brush first."
 saved = "Saved {path}. Paste this in your script to use the new terrain."
 
 [asset]
+clips = "Clips ({n})"
+place_clip = "Add to scene"
+place_clip_tip = "Add the full rig to {scene} with {clip} as its starting clip. Undo: Ctrl+Z"
+clip_changed = "The model or scene changed. Reload the model and choose a clip again."
+clip_draft = "Apply or cancel the animation event you are editing first."
+clip_play = "Stop the game to add an animated model."
 location = "Location"
 copy_luau = "Copy Luau"
 preview_only = "Preview only. No runtime expression is available for this path."

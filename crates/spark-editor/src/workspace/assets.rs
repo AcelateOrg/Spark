@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
+use engine::file_tx::{self, Revision};
 use engine::texture_import::Format;
 use engine::{AnimParams, Color, ObjectId, Quat, Renderer, Vec3, World};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
@@ -20,7 +21,8 @@ use super::documents::{Document, Documents};
 use super::terrain_brush::Brush;
 use super::{Action, ImportPin};
 use crate::i18n::{t, tf};
-use crate::preview::{Blocked, asset};
+use crate::preview::{Blocked, anim, asset};
+use crate::scene::document::SceneDocument;
 use crate::theme::{self, icon};
 
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -256,7 +258,15 @@ impl AssetPreviews {
         });
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, path: &Path, docs: &Documents, actions: &mut Vec<Action>) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        path: &Path,
+        docs: &Documents,
+        target: Result<&SceneDocument, &'static str>,
+        actions: &mut Vec<Action>,
+    ) {
         if !self.previews.contains_key(path) {
             self.open(path);
         }
@@ -298,7 +308,10 @@ impl AssetPreviews {
         match previews.get_mut(path) {
             Some(Preview::Image(p)) => p.ui(ui, actions),
             Some(Preview::Sound(p)) => p.ui(ui, audio, audio_error, actions),
-            Some(Preview::Model(p)) => p.ui(ui, actions),
+            Some(Preview::Model(p)) => {
+                let target = if source_pending(docs, path) { Err(t("asset.model_pending")) } else { target };
+                p.ui(ui, target, actions);
+            }
             None => {
                 ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
             }
@@ -1220,6 +1233,76 @@ impl Orbit {
     }
 }
 
+/// The clip button is in an asset tab, where the normal scene shortcuts are deliberately disabled.
+/// Check its separate, explicit destination both at draw time and just before editing the document.
+pub(super) fn clip_target<'a>(
+    scene: Option<&'a SceneDocument>,
+    play: bool,
+    game: &super::GameSession,
+    animation: &anim::AnimationPreview,
+    material: &crate::preview::material::MaterialPreview,
+) -> Result<&'a SceneDocument, &'static str> {
+    if play || game.is_running() {
+        return Err(t("asset.clip_play"));
+    }
+    if let Some(reason) = game.write_blocker() {
+        return Err(reason);
+    }
+    let scene = scene.ok_or_else(|| t("scene.none_open"))?;
+    if !scene.edits_environment() {
+        return Err(t("anim_track.scene_only"));
+    }
+    if scene.conflict {
+        return Err(t("surface_study.conflict"));
+    }
+    if animation.editing_event() {
+        return Err(t("asset.clip_draft"));
+    }
+    if material.pending() {
+        return Err(t("surface_study.review"));
+    }
+    Ok(scene)
+}
+
+#[derive(Clone, Debug)]
+pub struct ClipPlacement {
+    model: PathBuf,
+    source: Revision,
+    clip: anim::Clip,
+    scene: PathBuf,
+    revision: u64,
+    disk: Option<Revision>,
+}
+
+impl ClipPlacement {
+    pub(super) fn apply(&self, ws: &mut super::Workspace) -> Result<engine::NodeId, String> {
+        let stale = t("asset.clip_changed");
+        if ws.dialog.is_some() || ws.palette.mode().is_some() || ws.visible_asset() != Some(self.model.as_path()) {
+            return Err(stale.into());
+        }
+        let doc = clip_target(ws.scene.as_ref(), ws.viewport.play_active(), &ws.game, &ws.animation_preview, &ws.material_preview)?;
+        if doc.path() != self.scene || doc.revision() != self.revision || doc.disk_revision() != self.disk || doc.changed_on_disk() {
+            return Err(stale.into());
+        }
+        ImportSource::checked(&ws.project.root, &self.model, ImportPin::Model(None))?;
+        if source_pending(&ws.docs, &self.model)
+            || (ws.docs.get(&self.model).is_none()
+                && self.model.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))
+                && ws.drafts.read_scene(&self.model, crate::drafts::SceneDraftKind::Text, None).is_some())
+        {
+            return Err(t("asset.model_pending").into());
+        }
+        let Some(Preview::Model(preview)) = ws.assets.previews.get(&self.model) else { return Err(stale.into()) };
+        if preview.source != Some(self.source)
+            || !preview.clips.contains(&self.clip)
+            || file_tx::read_revision(&self.model).ok().flatten() != Some(self.source)
+        {
+            return Err(stale.into());
+        }
+        anim::insert_clip(ws.scene.as_mut().ok_or(stale)?, &self.model, &self.clip)
+    }
+}
+
 struct ModelPreview {
     path: PathBuf,
     gpu: Option<egui_wgpu::RenderState>,
@@ -1230,7 +1313,8 @@ struct ModelPreview {
     error: Option<String>,
     gpu_error: Option<String>,
     stats: ModelStats,
-    clips: Vec<(String, f32)>,
+    source: Option<Revision>,
+    clips: Vec<anim::Clip>,
     /// Playing clip (index into `clips`).
     clip: Option<usize>,
     paused: bool,
@@ -1253,6 +1337,7 @@ impl ModelPreview {
             error: None,
             gpu_error: None,
             stats: ModelStats::default(),
+            source: None,
             clips: Vec::new(),
             clip: None,
             paused: false,
@@ -1275,10 +1360,24 @@ impl ModelPreview {
         world.scene.ambient = Color::rgb(0.42, 0.44, 0.5);
         world.scene.sun.direction = Vec3::new(-0.45, -1.0, -0.6);
         world.scene.sun.intensity = 1.1;
-        let id = match world.assets.load_model(&self.path.to_string_lossy()) {
-            Ok(id) => id,
+        // Keep the identity of the actual bytes decoded, not an mtime or a second disk read.
+        let loaded = (|| -> Result<_, String> {
+            let key = self.path.to_string_lossy();
+            let full = world.assets.resolve(&key)?;
+            let stamp = engine::vfs::modified(&full);
+            let bytes = engine::vfs::read(&full)?;
+            let model = engine::model_import::load_with_streams(&world.assets.root, full, stamp, &bytes, &|| false)?;
+            let id = world.assets.insert_prepared_model_with_streams(&key, model)?;
+            let model = world.assets.model(id).ok_or(t("preview.no_model"))?;
+            Ok((id, (!model.clips.is_empty()).then(|| Revision::of(&bytes))))
+        })();
+        let (id, source) = match loaded {
+            Ok(loaded) => loaded,
             Err(e) => {
                 self.error = Some(load_failure(&self.path, e));
+                self.source = None;
+                self.clip = None;
+                self.clips.clear();
                 self.world = None;
                 self.root = None;
                 return;
@@ -1299,7 +1398,9 @@ impl ModelPreview {
         // Counted by the asset preview's own measurement, so the two panels cannot report different numbers.
         stats.materials = crate::preview::asset::model_counts(&world, id).map_or(0, |counts| counts.materials);
         let bounds = model.bounds;
-        self.clips = model.clips.iter().map(|c| (c.name.clone(), c.duration)).collect();
+        let playing = self.clip.and_then(|i| self.clips.get(i).cloned());
+        self.source = source;
+        self.clips = model.clips.iter().map(|c| anim::Clip { name: c.name.clone(), duration: c.duration }).collect();
         self.stats = stats;
         self.world = Some(world);
         self.root = root;
@@ -1312,7 +1413,7 @@ impl ModelPreview {
             self.orbit.radius = if radius.is_finite() { radius } else { 1.0 };
             self.frame();
         }
-        match self.clip.filter(|&c| c < self.clips.len()) {
+        match playing.and_then(|clip| self.clips.iter().position(|c| *c == clip)) {
             Some(c) => self.play_clip(Some(c)),
             None => self.clip = None,
         }
@@ -1335,7 +1436,7 @@ impl ModelPreview {
         self.paused = false;
         let (Some(world), Some(root)) = (&mut self.world, self.root) else { return };
         match clip.and_then(|c| self.clips.get(c)) {
-            Some((name, _)) => {
+            Some(anim::Clip { name, .. }) => {
                 let p = AnimParams { looping: true, speed: self.speed, fade: 0.0, restart: true };
                 if let Err(e) = engine::animation::play(world, root, name, p) {
                     log::warn!("{e}");
@@ -1402,32 +1503,82 @@ impl ModelPreview {
         self.gpu_error = r.render_to_view(world, &target.view, VIEW_FORMAT).err().map(|e| e.to_string());
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn clip_menu(&mut self, ui: &mut egui::Ui, target: Result<&SceneDocument, &'static str>, actions: &mut Vec<Action>) {
+        let count = tf("asset.clips", &[("n", &self.clips.len())]);
+        let selected = self.clip.and_then(|i| self.clips.get(i)).map_or_else(|| t("asset.rest_pose"), |c| c.name.as_str());
+        let mut pick = self.clip;
+        ui.add_enabled_ui(!self.clips.is_empty(), |ui| {
+            let destination = target.ok().map(|doc| (doc.path(), doc.revision()));
+            egui::ComboBox::from_id_salt(("model-clip", &self.path, destination))
+                .selected_text(format!("{count} · {selected}"))
+                .width(200.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    ui.set_width(265.0);
+                    ui.selectable_value(&mut pick, None, t("asset.rest_pose"));
+                    if let Err(reason) = target {
+                        ui.add(egui::Label::new(RichText::new(reason).small().color(theme::WARN)).wrap());
+                    }
+                    let mut occurrences = HashMap::new();
+                    for c in &self.clips {
+                        *occurrences.entry(c.name.as_str()).or_insert(0_u32) += 1;
+                    }
+                    for (i, clip) in self.clips.iter().enumerate() {
+                        let name = clip.name.as_str();
+                        let valid = !name.trim().is_empty() && occurrences[name] == 1 && clip.duration.is_finite() && clip.duration > 0.0;
+                        ui.push_id(i, |ui| {
+                            ui.horizontal(|ui| {
+                                let available = if valid { target } else { Err(t("anim_track.bad_clip")) };
+                                let add = ui.add_enabled(available.is_ok(), egui::Button::new(t("asset.place_clip")));
+                                if let (Ok(doc), Some(source)) = (available, self.source) {
+                                    if add
+                                        .on_hover_text_at_pointer(tf(
+                                            "asset.place_clip_tip",
+                                            &[("scene", &doc.file_name()), ("clip", &name)],
+                                        ))
+                                        .clicked()
+                                    {
+                                        actions.push(Action::PlaceClip(Box::new(ClipPlacement {
+                                            model: self.path.clone(),
+                                            source,
+                                            clip: clip.clone(),
+                                            scene: doc.path().to_owned(),
+                                            revision: doc.revision(),
+                                            disk: doc.disk_revision(),
+                                        })));
+                                        ui.close();
+                                    }
+                                } else if let Err(reason) = available {
+                                    add.on_disabled_hover_text(reason);
+                                }
+                                let label = format!("{name} ({:.1} {})", clip.duration, t("anim_track.seconds"));
+                                if ui
+                                    .add_enabled(valid, egui::Button::selectable(pick == Some(i), &label).truncate())
+                                    .on_hover_text(label)
+                                    .clicked()
+                                {
+                                    pick = Some(i);
+                                }
+                            })
+                        });
+                    }
+                })
+                .response
+                .on_hover_text(t("asset.animation"));
+        });
+        if pick != self.clip {
+            self.play_clip(pick);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, target: Result<&SceneDocument, &'static str>, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
 
         ui.horizontal_wrapped(|ui| {
-            let names: Vec<String> = self.clips.iter().map(|(n, d)| format!("{n} ({d:.1} s)")).collect();
-            let selected = self.clip.and_then(|c| names.get(c).cloned()).unwrap_or_else(|| t("asset.rest_pose").to_string());
-            let mut pick = self.clip;
-            ui.add_enabled_ui(!self.clips.is_empty(), |ui| {
-                egui::ComboBox::from_id_salt(("model-clip", &self.path))
-                    .selected_text(selected)
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut pick, None, t("asset.rest_pose"));
-                        for (i, n) in names.iter().enumerate() {
-                            ui.selectable_value(&mut pick, Some(i), n);
-                        }
-                    })
-                    .response
-                    .on_hover_text(t("asset.animation"));
-            });
-            if pick != self.clip {
-                self.play_clip(pick);
-            }
+            self.clip_menu(ui, target, actions);
             if self.clip.is_some() {
                 let (label, tip) = if self.paused { (icon::RUN, t("game.resume")) } else { (icon::PAUSE, t("game.pause")) };
                 if ui.button(label).on_hover_text(tip).clicked() {
@@ -1459,7 +1610,7 @@ impl ModelPreview {
         });
 
         if let (Some(clip), Some(world), Some(root)) = (self.clip, &mut self.world, self.root)
-            && let Some((_, duration)) = self.clips.get(clip)
+            && let Some(anim::Clip { duration, .. }) = self.clips.get(clip)
             && *duration > 0.0
         {
             let mut time = engine::animation::time(world, root).clamp(0.0, *duration);

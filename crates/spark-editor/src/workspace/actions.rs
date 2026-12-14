@@ -67,6 +67,13 @@ impl Workspace {
             Action::ModelImport { model, expected, rule } => {
                 self.edit_import(&model, ImportPin::Model(expected), ImportPin::Model(rule), toasts)
             }
+            Action::PlaceClip(target) => match target.apply(self) {
+                Ok(id) => {
+                    self.handle(Action::SceneSelect(id), settings, toasts);
+                    self.show_tab(Tab::AnimationPreview);
+                }
+                Err(reason) => toasts.error(reason),
+            },
             Action::SculptHeightmap(path) => {
                 if self.dialog.is_none() && tab_visible(&self.dock, &Tab::Asset(path.clone())) {
                     match self.assets.heightmap(&self.project.root, &path) {

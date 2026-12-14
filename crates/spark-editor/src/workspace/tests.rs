@@ -594,7 +594,7 @@ fn narrow_image_preview_pins_an_inferred_role_and_ctrl_s_only_saves_the_profile(
         let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
             child.set_clip_rect(dock);
-            ws.assets.ui(&mut child, &root, &image, &ws.docs, &mut actions);
+            ws.assets.ui(&mut child, &root, &image, &ws.docs, Err(t("scene.none_open")), &mut actions);
         });
         out.textures_delta.clear();
         let locate = |key| {
@@ -663,7 +663,7 @@ fn inspector_refresh_targets_one_texture_and_never_uses_an_unreviewed_profile() 
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(620.0, 280.0));
             let mut preview = ui.new_child(egui::UiBuilder::new().id_salt("preview").max_rect(rect));
             preview.set_clip_rect(rect);
-            ws.assets.ui(&mut preview, &root, &image, &ws.docs, &mut actions);
+            ws.assets.ui(&mut preview, &root, &image, &ws.docs, Err(t("scene.none_open")), &mut actions);
             let mut side = ui.new_child(egui::UiBuilder::new().id_salt("inspector").max_rect(dock));
             side.set_clip_rect(dock);
             ws.assets.inspect(&mut side, &root, &image, &ws.docs, blocked, &mut actions);
@@ -736,6 +736,109 @@ fn inspector_refresh_targets_one_texture_and_never_uses_an_unreviewed_profile() 
     assert!(!ws.game.is_busy() && !root.join(engine::texture_import::DIRECTORY).exists());
     drop(ws);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_model_clip_menu_adds_the_chosen_rig_in_two_clicks() {
+    use egui::{Event, PointerButton, Pos2, Rect};
+    for language in Lang::ALL {
+        crate::i18n::with_language(language, || {
+            let (root, mut ws, mut settings, mut toasts) = workspace("place-clip");
+            settings.check_on_save = false;
+            let model = crate::preview::fixtures::rig_glb(&root);
+            let bytes = std::fs::read(&model).unwrap();
+            let level = root.join("scenes/main.scene");
+            let original = std::fs::read(&level).unwrap();
+            ws.handle(Action::OpenFile(model.clone()), &mut settings, &mut toasts);
+
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, 1.5);
+            let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(620.0, 320.0));
+            let frame = |ws: &mut Workspace, events| {
+                let mut actions = Vec::new();
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let target = assets::clip_target(
+                        ws.scene.as_ref(),
+                        ws.viewport.play_active(),
+                        &ws.game,
+                        &ws.animation_preview,
+                        &ws.material_preview,
+                    );
+                    ws.assets.ui(ui, &root, &model, &ws.docs, target, &mut actions);
+                });
+                out.textures_delta.clear();
+                let labels = out
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| {
+                        let egui::Shape::Text(label) = s.shape else { return None };
+                        let bounds = label.visual_bounding_rect();
+                        s.clip_rect
+                            .intersect(screen)
+                            .expand(1.)
+                            .contains_rect(bounds)
+                            .then(|| (label.galley.text().to_owned(), bounds.center()))
+                    })
+                    .collect::<Vec<_>>();
+                (actions, labels)
+            };
+            let click = |ws: &mut Workspace, pos| {
+                let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                assert!(frame(ws, vec![Event::PointerMoved(pos), button(true)]).0.is_empty());
+                frame(ws, vec![button(false)]).0
+            };
+            let request = |ws: &mut Workspace| {
+                frame(ws, vec![]);
+                let labels = frame(ws, vec![]).1;
+                let list = tf("asset.clips", &[("n", &3)]);
+                let pos = labels.iter().find(|(s, _)| s.starts_with(&list)).unwrap_or_else(|| panic!("no clip menu: {labels:?}")).1;
+                assert!(click(ws, pos).is_empty());
+                frame(ws, vec![]);
+                let labels = frame(ws, vec![]).1;
+                let walk = labels.iter().find(|(s, _)| s.starts_with("walk (")).unwrap_or_else(|| panic!("no walk clip: {labels:?}")).1;
+                let add = labels.iter().find(|(s, p)| s == t("asset.place_clip") && (p.y - walk.y).abs() < 5.0).unwrap().1;
+                let mut actions = click(ws, add);
+                assert_eq!(actions.len(), 1);
+                let Action::PlaceClip(target) = actions.pop().unwrap() else { panic!("no placement") };
+                target
+            };
+            let target = request(&mut ws);
+            ws.viewport.play();
+            assert_eq!(target.apply(&mut ws).unwrap_err(), t("asset.clip_play"));
+            ws.viewport.stop();
+            let scene = ws.scene.replace(SceneDocument::new_scene(&root, &root.join("model.prefab")));
+            assert_eq!(target.apply(&mut ws).unwrap_err(), t("anim_track.scene_only"));
+            ws.scene = scene;
+            assert!(!ws.has_unsaved());
+            ws.handle(Action::PlaceClip(target), &mut settings, &mut toasts);
+            assert_eq!(ws.work_tab(), Some(&Tab::AnimationPreview));
+            let doc = ws.scene.as_ref().unwrap();
+            let id = doc.primary().unwrap().clone();
+            assert_eq!(doc.roots().len(), 2);
+            assert_eq!(doc.history().undo_steps().len(), 1);
+            assert_eq!(std::fs::read(&level).unwrap(), original);
+            ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+            assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1);
+            ws.handle(Action::SceneRedo, &mut settings, &mut toasts);
+            ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+            assert!(!ws.has_unsaved());
+            let mut reopened = SceneDocument::open(&root, &level).unwrap();
+            let actor = reopened.object(&id).unwrap();
+            assert_eq!(reopened.world.scene[actor].animator.as_ref().unwrap().initial, "walk");
+            engine::animation::update(&mut reopened.world, 0.1);
+            assert!(engine::animation::is_playing(&reopened.world, actor, Some("walk")));
+            assert_eq!(std::fs::read(&model).unwrap(), bytes);
+
+            // A replacement on disk between drawing and dispatch must not place a stale rig.
+            ws.handle(Action::OpenFile(model.clone()), &mut settings, &mut toasts);
+            let stale = request(&mut ws);
+            std::fs::rename(&model, root.join("moved.glb")).unwrap();
+            assert!(stale.apply(&mut ws).is_err());
+            assert!(!ws.has_unsaved());
+            drop(ws);
+            std::fs::remove_dir_all(&root).unwrap();
+        });
+    }
 }
 
 #[test]
