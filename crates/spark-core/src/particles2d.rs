@@ -113,10 +113,12 @@ impl Emitter2d {
         a + (b - a) * k
     }
 
+    fn available(&self) -> usize {
+        (self.spec.max as usize).min(MAX_PARTICLES_2D).saturating_sub(self.count())
+    }
+
     fn birth(&mut self) {
-        if self.alive.len() >= self.spec.max.min(MAX_PARTICLES_2D as u32) as usize {
-            return;
-        }
+        debug_assert!(self.available() > 0);
         let place = self.spec.position;
         let offset = if self.spec.radius > 0.0 {
             let angle = self.between([0.0, std::f32::consts::TAU]);
@@ -175,7 +177,7 @@ impl Particles2d {
     /// `count` particles at once; false when the handle is not live.
     pub fn burst(&mut self, id: u64, count: usize) -> bool {
         let Some(e) = self.emitters.get_mut(&id) else { return false };
-        for _ in 0..count.min(MAX_PARTICLES_2D) {
+        for _ in 0..count.min(e.available()) {
             e.birth();
         }
         true
@@ -212,10 +214,8 @@ pub fn update(world: &mut World, dt: f32) {
         }
         e.alive.retain(|p| p.age < p.life);
         if e.emitting {
-            e.due += e.spec.rate.max(0.0) * dt;
-            let n = (e.due.floor() as usize).min(MAX_PARTICLES_2D);
-            e.due = (e.due - n as f32).clamp(0.0, 1.0);
-            for _ in 0..n {
+            let n = crate::particles::rate_births(&mut e.due, e.spec.rate, dt);
+            for _ in 0..n.min(e.available()) {
                 e.birth();
             }
         }
@@ -265,6 +265,24 @@ mod tests {
         let mut w = World::new();
         let id = w.particles2d.emit(spec);
         (w, id)
+    }
+
+    #[test]
+    fn saturated_rate_drops_excess_whole_births_but_not_the_fraction() {
+        let rate = (MAX_PARTICLES_2D as f32 + 1.5) * 4.0;
+        let (mut w, id) = world(ParticleSpec2d { rate, life: [0.125; 2], max: 3, ..Default::default() });
+        update(&mut w, 0.25);
+        let full = w.particles2d.get(id).unwrap();
+        assert_eq!(full.count(), 3);
+        let rng = full.rng;
+        assert!(w.particles2d.burst(id, usize::MAX));
+        w.particles2d.get_mut(id).unwrap().spec.rate = 0.0;
+        update(&mut w, 0.25);
+        let stopped = w.particles2d.get(id).unwrap();
+        assert_eq!((stopped.count(), stopped.rng), (0, rng));
+        w.particles2d.get_mut(id).unwrap().spec.rate = 2.0;
+        update(&mut w, 0.25);
+        assert_eq!(w.particles2d.get(id).unwrap().count(), 1);
     }
 
     #[test]

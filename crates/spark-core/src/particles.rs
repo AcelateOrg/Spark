@@ -24,6 +24,17 @@ use crate::world::World;
 /// Most particles of one emitter.
 pub const MAX_PARTICLES: usize = 20_000;
 
+/// Whole requests must be consumed before applying the emitter capacity. Only their
+/// fractional remainder survives, otherwise closing an overloaded jet emits one extra
+/// particle on the next tick and shifts the seeded stream when the jet reopens.
+pub(crate) fn rate_births(due: &mut f32, rate: f32, dt: f32) -> usize {
+    let demand = (*due + rate.max(0.0) * dt).max(0.0);
+    // Extremely large finite inputs can overflow the product. The saturating cast
+    // still supplies a full tick, but infinity has no fractional part to carry.
+    *due = if demand.is_finite() { demand.fract() } else { 0.0 };
+    demand as usize
+}
+
 /// Vertex color and alpha travel in the normal and the integer part of `uv.x`.
 const SHADER: &str = "fn vertex(v: VertexInput) -> Fragment {
     var w = v;
@@ -407,10 +418,12 @@ impl Emitter {
         Quat::from_rotation_arc(Vec3::Z, axis) * Vec3::new(r * around.cos(), r * around.sin(), z)
     }
 
+    fn available(&self) -> usize {
+        (self.spec.max as usize).min(MAX_PARTICLES).saturating_sub(self.count())
+    }
+
     fn birth(&mut self, place: &glam::Affine3A, at: Vec3) {
-        if self.count() >= self.spec.max.min(MAX_PARTICLES as u32) as usize {
-            return;
-        }
+        debug_assert!(self.available() > 0);
         let offset = match self.spec.shape {
             EmitShape::Point => Vec3::ZERO,
             EmitShape::Box { size } => {
@@ -596,7 +609,8 @@ fn sync_attached(world: &mut World) {
 /// `count` particles at once.
 pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
     let Some(e) = world.particles.attached_mut(&world.scene, owner) else { return false };
-    if count != 0 && e.count() < (e.spec.max as usize).min(MAX_PARTICLES) {
+    let count = count.min(e.available());
+    if count != 0 {
         e.resume_cpu();
     }
     let place = glam::Affine3A::from_mat4(world.scene.world_matrix(owner));
@@ -604,7 +618,7 @@ pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
     if e.spec.local {
         e.last = Some(place);
     }
-    for _ in 0..count.min(MAX_PARTICLES) {
+    for _ in 0..count {
         e.birth(&place, place.translation.into());
     }
     true
@@ -702,10 +716,9 @@ pub fn update(world: &mut World, dt: f32) {
         let here: Vec3 = place.translation.into();
         if e.emitting && shown {
             let from = e.last.map_or(here, |pose| pose.translation.into());
-            e.due += e.spec.rate.max(0.0) * dt;
-            let n = (e.due.floor() as usize).min(MAX_PARTICLES);
-            e.due = (e.due - n as f32).clamp(0.0, 1.0);
-            for i in 0..n {
+            // Capacity drops the tail of the request, not the spacing of earlier births.
+            let n = rate_births(&mut e.due, e.spec.rate, dt).min(MAX_PARTICLES);
+            for i in 0..n.min(e.available()) {
                 e.birth(&place, from.lerp(here, (i + 1) as f32 / n as f32));
             }
         }
@@ -1173,6 +1186,35 @@ mod tests {
             update(&mut w, 1.0);
             assert!(w.particles.get(id).is_none() && !w.scene.contains(drawn));
             assert!(w.particles.get(next).is_some());
+        }
+    }
+
+    #[test]
+    fn saturated_rate_keeps_fraction_and_trail_positions_on_cpu_and_compute() {
+        let rate = (MAX_PARTICLES as f32 + 1.5) * 4.0;
+        for compute in [false, true] {
+            let (mut w, id) = world(ParticleSpec { rate, life: [0.125; 2], max: 3, seed: 59, ..Default::default() });
+            assert!(set_compute(&mut w, id, compute));
+            w.scene[id].transform.position = Vec3::ZERO;
+            update(&mut w, 0.0);
+            w.scene[id].transform.position.x = MAX_PARTICLES as f32;
+            update(&mut w, 0.25);
+
+            let mut first = w.particles.get(id).unwrap().clone();
+            first.restore_particles();
+            assert_eq!(first.count(), 3);
+            // Keep the first three scheduled samples, not three evenly spaced over the whole path.
+            for (i, p) in first.alive.iter().enumerate() {
+                assert!((p.pos.x - (i + 1) as f32).abs() < 1e-5);
+            }
+            assert!(burst(&mut w, id, usize::MAX));
+            w.scene[id].emitter.as_mut().unwrap().rate = 0.0;
+            update(&mut w, 0.25);
+            let stopped = w.particles.get(id).unwrap();
+            assert_eq!((stopped.count(), stopped.rng), (0, first.rng));
+            w.scene[id].emitter.as_mut().unwrap().rate = 2.0;
+            update(&mut w, 0.25);
+            assert_eq!(w.particles.get(id).unwrap().count(), 1);
         }
     }
 
