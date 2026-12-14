@@ -115,6 +115,15 @@ impl AssetsKey {
     }
 }
 
+/// Only the backdrop changes. In particular it is not part of AssetsKey:
+/// comparing contrast while paused must keep the same seed, frame and orbit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backdrop {
+    Scene,
+    Dark,
+    Light,
+}
+
 struct Stage {
     key: AssetsKey,
     world: World,
@@ -137,10 +146,19 @@ impl Stage {
         Ok(Self { key, world, owner, sprite, sky })
     }
 
-    fn set_environment(&mut self, doc: &SceneDocument) {
+    fn set_environment(&mut self, doc: &SceneDocument, backdrop: Backdrop) {
         let mut environment = super::environment(doc);
-        if let Some(sky) = &mut environment.sky {
-            sky.cubemap = self.sky;
+        match backdrop {
+            Backdrop::Scene => {
+                if let Some(sky) = &mut environment.sky {
+                    sky.cubemap = self.sky;
+                }
+            }
+            Backdrop::Dark | Backdrop::Light => {
+                environment.sky = None;
+                environment.fog = None;
+                environment.background = engine::Color::hex(if backdrop == Backdrop::Dark { 0x15191f } else { 0xe7ebef });
+            }
         }
         environment.apply_to(&mut self.world.scene);
     }
@@ -157,6 +175,7 @@ pub struct ParticlePreview {
     elapsed: f32,
     remainder: f32,
     burst_count: usize,
+    backdrop: Backdrop,
     files: Files,
     /// Cached one-second estimate for a headless editor.
     offline: Option<(ParticleSpec, Simulation)>,
@@ -175,6 +194,7 @@ impl Default for ParticlePreview {
             elapsed: 0.0,
             remainder: 0.0,
             burst_count: 32,
+            backdrop: Backdrop::Scene,
             files: Files::default(),
             offline: None,
             orbit: Orbit::framed(Vec3::ZERO, 1.0),
@@ -219,7 +239,7 @@ impl ParticlePreview {
             self.stage = Some(Stage::new(doc, spec, key)?);
         }
         if let Some(stage) = &mut self.stage {
-            stage.set_environment(doc);
+            stage.set_environment(doc, self.backdrop);
         }
         if refresh || self.target != target || self.spec != Some(spec) {
             self.target = target;
@@ -412,6 +432,15 @@ impl ParticlePreview {
         let target = (doc.world.assets.generation(), doc.primary().cloned());
         ui.push_id(target, |ui| self.sprite_row(ui, doc, spec, events));
         let Ok(spec) = resolve(doc) else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.small(t("vfx_slice.background"));
+            for (value, label) in
+                [(Backdrop::Scene, t("vfx_slice.scene")), (Backdrop::Dark, t("vfx_slice.dark")), (Backdrop::Light, t("vfx_slice.light"))]
+            {
+                ui.selectable_value(&mut self.backdrop, value, label).on_hover_text(t("vfx_slice.background_hint"));
+            }
+        });
         if let Err(error) = self.follow(spec, doc) {
             self.clear();
             ui.colored_label(theme::ERROR, error);
@@ -555,33 +584,37 @@ seed = 42
         assert_eq!(resolve(&reopened).unwrap(), stored);
     }
 
-    #[test]
-    fn burst_button_and_paused_stepping_use_the_same_seed_and_never_edit_the_scene() {
+    fn click(ctx: &egui::Context, doc: &mut SceneDocument, panel: &mut ParticlePreview, label: &str) {
         use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
-        let mut doc = manual_emitter("burst");
-        let original = (doc.world.scene.iter().count(), resolve(&doc).unwrap());
-        let mut panel = ParticlePreview::default();
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 340.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(280., 320.));
         let frame = |doc: &mut SceneDocument, panel: &mut ParticlePreview, events| {
-            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.5);
             let mut messages = Vec::new();
             let mut out = ctx.run_ui(input, |ui| panel.ui(ui, Some(doc), &mut messages));
             out.textures_delta.clear();
             assert!(messages.is_empty());
             out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(label) if matches!(label.galley.text(), "Burst" | "Всплеск") => {
-                    let rect = label.visual_bounding_rect();
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    let rect = text.visual_bounding_rect();
                     assert!(screen.contains_rect(rect));
                     Some(rect.center())
                 }
                 _ => None,
             })
         };
-        let pos = frame(&mut doc, &mut panel, vec![]).expect("a visible Burst command in the compact dock");
+        let pos = frame(doc, panel, vec![]).unwrap_or_else(|| panic!("missing {label} in the compact dock"));
         let press = |pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
-        frame(&mut doc, &mut panel, vec![Event::PointerMoved(pos), press(true)]);
-        frame(&mut doc, &mut panel, vec![press(false)]);
+        frame(doc, panel, vec![Event::PointerMoved(pos), press(true)]);
+        frame(doc, panel, vec![press(false)]);
+    }
+
+    #[test]
+    fn burst_button_and_paused_stepping_use_the_same_seed_and_never_edit_the_scene() {
+        let mut doc = manual_emitter("burst");
+        let original = (doc.world.scene.iter().count(), resolve(&doc).unwrap());
+        let mut panel = ParticlePreview::default();
+        click(&egui::Context::default(), &mut doc, &mut panel, t("vfx_slice.burst"));
         assert_eq!((panel.alive(), panel.elapsed), (4, 0.0));
         panel.step();
         panel.step();
@@ -597,6 +630,78 @@ seed = 42
         assert_eq!(positions(&panel), stepped);
         assert!(!doc.is_dirty() && doc.take_applied().is_empty());
         assert_eq!((doc.world.scene.iter().count(), resolve(&doc).unwrap()), original);
+    }
+
+    #[test]
+    fn changing_the_backdrop_preserves_the_paused_burst_and_saved_gravity_matches_the_game() {
+        use crate::i18n::{Lang, with_language};
+        use engine::{Color, Fog, Sky};
+        let mut doc = manual_emitter("contrast");
+        doc.world.scene.sky = Some(Sky::gradient(Color::BLUE, Color::WHITE));
+        doc.world.scene.fog = Some(Fog { color: Color::WHITE, near: 8.0, far: 20.0 });
+        let environment = super::super::environment(&doc);
+        let mut panel = ParticlePreview::default();
+        panel.prepare_shot(&doc);
+        panel.orbit = Orbit::framed(Vec3::ZERO, 1.3);
+        panel.update(0.0);
+        let camera = panel.stage.as_ref().unwrap().world.scene.camera.position;
+        let positions = |p: &ParticlePreview| quads(&p.stage.as_ref().unwrap().world, p.alive());
+        let before = positions(&panel);
+        assert_eq!(before.len(), 4);
+        let elapsed = panel.elapsed;
+        let generation = panel.stage.as_ref().unwrap().world.assets.generation();
+        for language in Lang::ALL {
+            with_language(language, || {
+                let ctx = egui::Context::default();
+                for (key, color) in [
+                    ("vfx_slice.dark", Some(Color::hex(0x15191f))),
+                    ("vfx_slice.light", Some(Color::hex(0xe7ebef))),
+                    ("vfx_slice.scene", None),
+                ] {
+                    click(&ctx, &mut doc, &mut panel, t(key));
+                    let stage = panel.stage.as_ref().unwrap();
+                    assert_eq!(stage.world.assets.generation(), generation);
+                    assert_eq!(stage.world.scene.camera.position, camera);
+                    let shown = engine::doc::Environment::of(&stage.world.scene);
+                    if let Some(background) = color {
+                        assert_eq!(shown.background, background);
+                        assert!(shown.fog.is_none() && shown.sky.is_none());
+                    } else {
+                        assert_eq!(shown, environment);
+                    }
+                    assert!(!panel.playing);
+                    assert_eq!(panel.elapsed, elapsed);
+                    assert_eq!(positions(&panel), before);
+                    panel.prepare_shot(&doc);
+                    assert_eq!(positions(&panel), before);
+                }
+            });
+        }
+        assert_eq!(super::super::environment(&doc), environment);
+        assert!(!doc.is_dirty() && doc.take_applied().is_empty());
+
+        // Exactly the Inspector's edit. Reload the serialized level into a
+        // new game world, not a second preview or the editor's live copy.
+        let node = doc.primary().unwrap().clone();
+        doc.set_property(&[node], "particles.gravity", Value::Vec3([0., -2., 0.]), false).unwrap();
+        panel.prepare_shot(&doc);
+        let changed = positions(&panel);
+        assert_ne!(before, changed);
+        doc.save().unwrap();
+        let file = spark_scene::parse(&std::fs::read_to_string(doc.path()).unwrap()).unwrap().file;
+        let mut game = World::new();
+        let mut loader = spark_scene::FsLoader::new(doc.root(), true);
+        let loaded = spark_scene::load_scene(&mut game, &file, &mut loader, true).unwrap();
+        let owner = loaded.roots[0];
+        panel.orbit.apply(&mut game);
+        particles::sync(&mut game);
+        assert_eq!(game.scene[owner].emitter.unwrap().seed, 42);
+        assert!(particles::burst(&mut game, owner, panel.burst_count));
+        for _ in 0..18 {
+            particles::update(&mut game, STEP);
+        }
+        assert_eq!(game.particles().get(owner).unwrap().count(), changed.len());
+        assert_eq!(quads(&game, changed.len()), changed);
     }
 
     #[test]

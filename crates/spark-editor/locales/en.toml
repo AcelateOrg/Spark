@@ -1419,6 +1419,11 @@ emit_rate = "Rate"
 
 
 [vfx_slice]
+background = "Background"
+scene = "Scene"
+dark = "Dark"
+light = "Light"
+background_hint = "Preview only. Pause to compare the same burst against different backgrounds."
 burst = "Burst"
 burst_hint = "Emit once in this preview only. Pause first to inspect the first frame."
 count = "Particles per burst, up to the emitter limit"
