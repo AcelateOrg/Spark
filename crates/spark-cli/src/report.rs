@@ -559,6 +559,7 @@ fn audio_line(audio: &Value) -> String {
     let event = audio["event"].as_str().unwrap_or("no-device");
     let mut line = match (device.is_empty(), event) {
         // A report of a run that never opened audio says how to change that instead of showing a blank device.
+        (true, _) if matches!(status, "active" | "recovered") => format!("unnamed output ({status})"),
         (true, "no-device") => "no device (not opened; pass --audio)".to_string(),
         (true, _) => format!("no device ({event})"),
         (false, _) => format!("{device} ({status})"),
@@ -720,6 +721,12 @@ mod tests {
         let failed = audio_value(&engine::Audio::default(), true);
         assert_eq!(failed["event"].as_str(), Some("open-failed"), "{failed}");
         assert_eq!(failed["device"].as_str(), Some(""), "a device that never opened has no name: {failed}");
+
+        assert_eq!(audio_line(&failed), "no device (open-failed)");
+        let opened = json!({"status": "active", "event": "opened", "device": ""});
+        assert_eq!(audio_line(&opened), "unnamed output (active)");
+        let back = json!({"status": "recovered", "event": "reopened", "device": "", "recoveries": 1, "last_gap_ms": 52});
+        assert_eq!(audio_line(&back), "unnamed output (recovered), 1 device recovery (last gap 52 ms)");
 
         // The buses the game made, created out of name order: the document lists them by name so two runs compare.
         let mut audio = engine::Audio::default();

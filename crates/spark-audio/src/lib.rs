@@ -338,10 +338,8 @@ impl<H: DeviceHost> KiraBackend<H> {
     /// recovery count and the measured gap.
     fn adopt(&mut self, manager: AudioManager<H::Backend>, reopened: bool) {
         let mut manager = manager;
-        let name = manager.backend_mut().device_name();
-        if !name.is_empty() {
-            self.device = name;
-        }
+        // An open stream can have no OS description. Never attribute it to the previous device.
+        self.device = manager.backend_mut().device_name();
         self.manager = Some(manager);
         self.attempts = 0;
         self.retry_at = None;
@@ -1126,6 +1124,22 @@ mod tests {
         assert!(recovered.last_gap_ms <= MAX_GAP_MS);
         assert_eq!(backend.device_epoch(), 1, "the world re-sends the mixer on this change");
         assert_eq!(control.opens(), 2);
+    }
+
+    #[test]
+    fn an_unnamed_replacement_does_not_inherit_the_disconnected_device() {
+        let (mut backend, control) = silent("old headphones");
+        control.lose();
+        backend.apply(Vec::new());
+        assert!(!backend.is_device_ready());
+        control.restore("");
+        backend.retry_at = None;
+        backend.apply(Vec::new());
+        let report = backend.report().unwrap();
+        assert!(backend.is_device_ready());
+        assert_eq!((report.status, report.event), (DeviceStatus::Recovered, DeviceEvent::Reopened));
+        assert_eq!((report.recoveries, backend.device_epoch(), control.opens()), (1, 1, 2));
+        assert!(report.device.is_empty(), "a stale output name is misleading: {report:?}");
     }
 
     #[test]
