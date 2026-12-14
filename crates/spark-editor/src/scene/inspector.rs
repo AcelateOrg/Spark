@@ -26,6 +26,7 @@ use super::document::SceneDocument;
 use crate::i18n::{t, tf};
 use crate::theme;
 
+mod explain;
 pub(crate) mod material;
 mod physics;
 mod picker;
@@ -389,7 +390,13 @@ fn mixed_values(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
 /// A label in the left column (the field name as words, the raw name and the doc in its tooltip), then the widgets.
 fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     ui.horizontal(|ui| {
-        let width = label_width(ui);
+        // Longer localized physics captions (in particular CCD) should
+        // not stay truncated when the dock has room for the entire name.
+        let width = if doc.starts_with("body.") || doc.starts_with("body2d.") {
+            (ui.available_width() * 0.43).clamp(78., 220.)
+        } else {
+            label_width(ui)
+        };
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ui.spacing().interact_size.y), egui::Sense::hover());
         // `place` paints into the reserved cell without moving the cursor a
         // second time according to the width of each translated label.
@@ -632,7 +639,7 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
 
 fn variant_caption<'a>(salt: &str, name: &'a str) -> &'a str {
     if salt.starts_with("body.") || salt.starts_with("body2d.") {
-        return physics::label(name).unwrap_or(name);
+        return physics::variant(salt, name).unwrap_or(name);
     }
     if salt != "mesh" {
         return name;
@@ -691,9 +698,15 @@ fn variant_combo(
 ) -> Option<&'static str> {
     let mut picked = None;
     ui.add_enabled_ui(enabled, |ui| {
+        let caption = variant_caption(salt, current);
+        let hint = if matches!(salt.split('.').next(), Some("body" | "body2d")) {
+            format!("{caption}\n{salt}: {current}")
+        } else {
+            current.to_owned()
+        };
         egui::ComboBox::from_id_salt(("inspector-combo", salt))
             .width(ui.available_width().clamp(36.0, 170.0))
-            .selected_text(variant_caption(salt, current))
+            .selected_text(caption)
             .truncate()
             .show_ui(ui, |ui| {
                 for name in names {
@@ -703,7 +716,8 @@ fn variant_combo(
                 }
             })
             .response
-            .on_hover_text(current);
+            .on_hover_text(&hint)
+            .on_disabled_hover_text(hint);
     });
     picked
 }
@@ -803,7 +817,9 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
 
 /// The variant combo of an enum field. Switching writes the new variant with default fields.
 fn enum_combo(ui: &mut egui::Ui, cx: &mut Cx, info: &'static EnumInfo, meta: &Meta, path: &str, value: &Value) {
-    if let Some(picked) = variant_combo(ui, path, variant_of(value), info.variant_names(), !meta.read_only) {
+    if let Some(picked) = variant_combo(ui, path, variant_of(value), info.variant_names(), !meta.read_only)
+        && !meta.read_only
+    {
         let new = if is_unit_enum(info) { Some(Value::unit(picked)) } else { variant_default(info, picked) };
         if let Some(new) = new {
             cx.push(path, new, false);
@@ -1228,6 +1244,8 @@ pub struct InspectorPanel {
     compact_filter: bool,
     /// Compact metadata is separate from changing values; toggling it never edits the object.
     show_tags: bool,
+    /// The local check follows a single displayed target, never a hidden selection.
+    explaining: bool,
     /// Locked target node: stays inspected even when the scene selection changes.
     locked: Option<NodeId>,
     transform_buffer: Option<TransformFields>,
@@ -1427,7 +1445,7 @@ impl InspectorPanel {
 
     /// The node name doubles as a disclosure button. Editing still goes through the normal header
     /// below, after Back / Forward and Lock have resolved the actual write targets for this frame.
-    fn compact_controls(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>) -> bool {
+    fn compact_controls(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, check_space: f32) -> bool {
         let Some(id) = target else {
             let width = (ui.available_width() - 22.0).max(0.0);
             ui.add_sized([width, 20.0], egui::Label::new(t("inspector.environment")).truncate()).on_hover_text(format!(
@@ -1443,7 +1461,7 @@ impl InspectorPanel {
         let caption = if count > 1 { tf("inspector.selected", &[("count", &count)]) } else { name.clone() };
         let parent = doc.parent(id).map(|p| doc.display_name(&p)).unwrap_or_else(|| doc.file_name());
         let hint = format!("{parent} / {name}  #{id}\n{} · {} · {}", t("hierarchy.rename"), t("inspector.visible"), t("inspector.tags"));
-        let width = (ui.available_width() - 66.0).max(0.0);
+        let width = (ui.available_width() - 66. - check_space).max(0.);
         let details = ui
             .add_sized([width, 20.0], egui::Button::new(format!("{caret}  {caption}")).truncate().frame(false))
             .on_hover_text(hint)
@@ -1482,6 +1500,7 @@ impl InspectorPanel {
         self.reveal = None;
         self.current_section = None;
         self.show_tags = false;
+        self.explaining = false;
         self.files = material::Files::default();
         self.terrain_files = material::Files::default();
         selection.clone_into(&mut self.displayed);
@@ -1557,15 +1576,16 @@ impl InspectorPanel {
                 }
             });
             let target = self.targets(doc).last().cloned().filter(|id| doc.object(id).is_some());
+            let check_space = explain::space(ui.available_width(), self.targets(doc).len());
             if compact {
-                reveal_header = self.compact_controls(ui, doc, target.as_ref());
+                reveal_header = self.compact_controls(ui, doc, target.as_ref(), check_space);
             } else if let Some(id) = &target {
                 let targets = self.targets(doc);
                 let name = if targets.len() > 1 { tf("inspector.selected", &[("count", &targets.len())]) } else { doc.display_name(id) };
                 let parent = doc.parent(id).map(|p| doc.display_name(&p)).unwrap_or_else(|| doc.file_name());
                 let pinned = if self.locked.is_some() { t("inspect_ui.edit_pinned") } else { t("inspect_ui.edit_object") };
                 let hint = format!("{pinned}\n{parent} / {name}  #{id}");
-                let reserve = if ui.available_width() > 430. { 258. } else { 82. };
+                let reserve = check_space + if ui.available_width() > 430. { 258. } else { 82. };
                 let width = (ui.available_width() - reserve).max(1.);
                 let parent_width = if targets.len() == 1 && width >= 122. { (width * 0.40).floor() } else { 0. };
                 let mut cell = |text, w| {
@@ -1597,6 +1617,10 @@ impl InspectorPanel {
                     } else {
                         theme::icon_button_sized(ui, theme::icon::PLUS, self.picker.is_some(), caption, 20.0).clicked()
                     };
+                    if self.targets(doc).len() == 1 && explain::button(ui, check_space, self.explaining) {
+                        self.explaining = !self.explaining;
+                        reveal_header = true;
+                    }
                     if !compact
                         && self.matches_selection(doc)
                         && theme::icon_button(ui, theme::icon::ASSISTANT, false, t("ai.ask_selection")).clicked()
@@ -1787,6 +1811,9 @@ impl InspectorPanel {
     ) {
         let Some(id) = selection.last() else { return };
         let Some(oid) = doc.object(id) else { return };
+        if self.explaining && selection.len() == 1 {
+            ui.push_id("why", |ui| self.explain(ui, doc, id, events, compact));
+        }
         // The text fields commit on focus loss. Render an active one for its final frame even if
         // the user just collapsed the disclosure button or shortened the dock.
         let editing_header = self.text.as_ref().is_some_and(|(key, _)| matches!(key.as_str(), "name" | "tags"));
@@ -2105,29 +2132,9 @@ impl InspectorPanel {
         }
         let needle = self.filter.trim().to_lowercase();
         let term = property_term(component.name, &needle).unwrap_or_default();
-        let body =
-            if component.name == "body" { inspected_object(doc, selection).and_then(|id| doc.world.scene[id].body.as_ref()) } else { None };
-        if let Some(body) = body {
-            let has_compound = selection
-                .iter()
-                .filter_map(|id| doc.object(id))
-                .any(|id| doc.world.scene[id].body.as_ref().is_some_and(|body| !body.colliders.is_empty()));
-            for field in component.info().fields.iter().filter(|f| matches_field(component.name, f, term)) {
-                if field.name == "colliders" {
-                    if let Err(error) = collider_widgets(ui, &mut cx, field, &body.colliders, selection.len() == 1) {
-                        events.push(SceneEvent::Error(error));
-                    }
-                } else {
-                    let read_only = field.name == "shape" && has_compound;
-                    field_row(
-                        ui,
-                        &mut cx,
-                        field,
-                        read_only,
-                        &join_path("body", field.name),
-                        value.field(field.name).unwrap_or(&Value::None),
-                    );
-                }
+        if matches!(component.name, "body" | "body2d") {
+            if let Err(error) = physics::fields(ui, &mut cx, doc, selection, component, value, term) {
+                events.push(SceneEvent::Error(error));
             }
         } else if component.name == "material" {
             let mode = material::lighting(doc, selection);

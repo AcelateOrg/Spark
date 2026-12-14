@@ -97,7 +97,29 @@ pub fn set_lang(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
+// Render both languages without changing a different test's UI mid-frame.
+#[cfg(test)]
+thread_local! {
+    static LOCAL_LANGUAGE: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_language<R>(language: Lang, check: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Lang>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOCAL_LANGUAGE.set(self.0);
+        }
+    }
+    let _restore = Restore(LOCAL_LANGUAGE.replace(Some(language)));
+    check()
+}
+
 pub fn lang() -> Lang {
+    #[cfg(test)]
+    if let Some(language) = LOCAL_LANGUAGE.get() {
+        return language;
+    }
     match CURRENT.load(Ordering::Relaxed) {
         1 => Lang::Ru,
         _ => Lang::En,
