@@ -74,7 +74,8 @@ class VerifyTests(unittest.TestCase):
     def test_playcheck_requires_the_named_route_and_real_steady_frame_samples(self):
         work = Path("work")
         route = {"test": "tests/unrelated.luau", "ok": True}
-        with patch.object(verify, "run") as run, patch.object(verify, "copy_example"):
+        with (patch.object(verify, "run") as run, patch.object(verify, "copy_example"),
+              patch.object(verify, "game_sources", return_value={"game": Path("game")})):
             run.return_value = json.dumps({"tests": [route], "passed": 1, "failed": 0, "ok": True})
             with self.assertRaisesRegex(ValueError, "release_play"):
                 playcheck.gameplay("spark", Path("game"), work, {})
@@ -121,8 +122,8 @@ class VerifyTests(unittest.TestCase):
             kit = verify.make_install_kit(archive, source)
             with verify.zipfile.ZipFile(root / kit["file"]) as bundle:
                 self.assertIn("tools/verify.py", bundle.namelist())
-                self.assertIn("examples/3d/open-world/world/world.toml", bundle.namelist())
-                self.assertTrue(any(name.startswith("examples/3d/open-world/world/cell_") for name in bundle.namelist()))
+                self.assertIn("tests/fixtures/games/3d/open-world/world/world.toml", bundle.namelist())
+                self.assertTrue(any(name.startswith("tests/fixtures/games/3d/open-world/world/cell_") for name in bundle.namelist()))
                 self.assertFalse(any("/tests/" in name or "/.spark/" in name for name in bundle.namelist()))
                 self.assertNotIn("tools/bench/bench.py", bundle.namelist())
                 manifest = bundle.read("candidate.json")
@@ -237,12 +238,12 @@ class VerifyTests(unittest.TestCase):
                 self.assertFalse((out / "report.json").exists())
 
                 # Pins cover the historical ZIP, not the new path used in the disposable tree.
-                moved = work / "examples/3d/game"
-                moved.parent.mkdir()
+                moved = work / "tests/fixtures/games/3d/game"
+                moved.parent.mkdir(parents=True)
                 (work / "examples/game").rename(moved)
                 with patch.dict(verify.MATRIX, {"example_aliases": {"game": "3d/game"}}):
                     verify.external_inputs(args, gate, root / "moved")
-                    self.assertEqual((root / "moved/examples/3d/game/tests/play.luau").read_bytes(), data)
+                    self.assertEqual((root / "moved/tests/fixtures/games/3d/game/tests/play.luau").read_bytes(), data)
                     self.assertFalse((root / "moved" / name).exists())
                     conflicting = work / "tests/scenarios/3d/game/play.luau"
                     conflicting.parent.mkdir(parents=True)
@@ -332,38 +333,65 @@ class VerifyTests(unittest.TestCase):
                 self.assertIn(key, entry)
             self.assertTrue(entry["runner"], entry)
 
-    def test_missing_playground_golden_is_manifest_drift(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
-            examples = verify.ROOT / "examples"
-            goldens = verify.ROOT / "tests/golden"
-            goldens.mkdir(parents=True)
-            for name, golden in verify.MATRIX["goldens"].items():
-                project = examples / name
+    def test_named_routes_and_golden_owners_survive_curated_examples(self):
+        catalog = {"games": {"beginner/ferry": "first scene"}, "rust": {"3d/lab": "lab"},
+                   "fixture_routes": ["graphics/playground"], "support": {"3d/world": "packed streaming"}}
+        matrix = {"catalog": catalog, "checks": {"scenarios_min": 2}, "goldens": {"graphics/playground": "playground"}}
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)),
+              patch.dict(verify.MATRIX, matrix)):
+            root = verify.ROOT
+            examples, fixtures = root / "examples", root / "tests/fixtures/games"
+            game, control = examples / "beginner/ferry", fixtures / "graphics/playground"
+            for project in (game, control, fixtures / "3d/world"):
                 project.mkdir(parents=True)
                 (project / "main.luau").touch()
-                (goldens / f"{golden}.png").touch()
-            for n in range(verify.MATRIX["checks"]["examples_min"]):
-                demo = examples / f"demo-{n}"
-                demo.mkdir()
-                (demo / "main.luau").touch()
-            tests = demo / "tests"
-            tests.mkdir()
-            self.assertEqual(verify.source_catalog()["scenarios"], 0)
-            with self.assertRaisesRegex(ValueError, "coverage regression.*scenarios"):
-                verify.check_catalog()
-            for n in range(verify.MATRIX["checks"]["scenarios_min"]):
-                (tests / f"scenario-{n}.luau").touch()
+            (game / "game.toml").touch()
+            (game / "README.md").touch()
+            rust = examples / "3d/lab"
+            (rust / "src").mkdir(parents=True)
+            (rust / "src/main.rs").touch()
+            (rust / "README.md").touch()
+            (rust / "Cargo.toml").write_text('[package]\nname = "lab"\n')
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["examples/3d/lab"]\n')
+            golden = root / "tests/golden/playground.png"
+            golden.parent.mkdir()
+            golden.touch()
+            route = root / "tests/scenarios/beginner/ferry/release_play.luau"
+            reference = root / "tests/scenarios/graphics/playground/release_play.luau"
+            for script in (route, reference):
+                script.parent.mkdir(parents=True)
+                script.write_bytes(b"-- reviewed route")
+            self.assertEqual(verify.source_catalog(), {"examples": 1, "rust": 1, "fixtures": 2, "scenarios": 2, "goldens": 1})
+            self.assertEqual(playcheck.gameplay_projects(examples), [Path("beginner/ferry"), Path("graphics/playground")])
+            staged = root / "stage"
+            verify.copy_example(control, staged)
+            self.assertEqual((staged / "tests/release_play.luau").read_bytes(), reference.read_bytes())
             verify.check_catalog()
-            orphan = verify.ROOT / "tests/scenarios/3d/missing/play.luau"
+
+            # An unrelated test preserves the total but must not replace a missing named route.
+            for lost in (reference, route):
+                other = lost.with_name("another.luau")
+                lost.rename(other)
+                with self.assertRaisesRegex(ValueError, "coverage regression.*scenarios"):
+                    verify.check_catalog()
+                other.rename(lost)
+            orphan = root / "tests/scenarios/3d/missing/play.luau"
             orphan.parent.mkdir(parents=True)
             orphan.touch()
             with self.assertRaisesRegex(ValueError, "scenarios without an example"):
                 verify.check_catalog()
             orphan.unlink()
-            (tests / "scenario-0.luau").unlink()
-            with self.assertRaisesRegex(ValueError, "coverage regression.*scenarios"):
+            twin = examples / "graphics/playground"
+            twin.mkdir(parents=True)
+            (twin / "main.luau").touch()
+            with self.assertRaisesRegex(ValueError, "duplicate project"):
                 verify.check_catalog()
-            (goldens / "playground.png").unlink()
+            (twin / "main.luau").unlink()
+            (rust / "Cargo.toml").write_text('[package]\nname = "another"\n')
+            with self.assertRaisesRegex(ValueError, "Rust workspace example"):
+                verify.check_catalog()
+            (rust / "Cargo.toml").write_text('[package]\nname = "lab"\n')
+            golden.unlink()
             with self.assertRaisesRegex(ValueError, "missing.*playground"):
                 verify.source_catalog()
             with self.assertRaisesRegex(ValueError, "missing.*playground"):

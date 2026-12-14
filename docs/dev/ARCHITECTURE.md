@@ -63,7 +63,7 @@ supply their scenarios, reference images and codec fixtures.
   the active radius plus one. Saved mesh parts retain primitive and simplification indices.
 - [Animation machines](../api/animation-machine.md), [IK](../api/ik.md), [cloth](../api/cloth.md) and
   [vehicles](../api/vehicles.md) share the frame order below. An authored animator or emitter belongs
-  to its node. A [cut-scene](../../examples/gameplay/cutscene/) coordinates camera, animation, audio
+  to its node. A [cut-scene](../../tests/fixtures/games/gameplay/cutscene/) coordinates camera, animation, audio
   and events without pausing an unrelated audio bus.
 - [Bindings and audio](../api/input-audio.md), [retained UI](../api/ui-layout.md) and [saves](../api/save-misc.md)
   have different lifetimes: restoring a mixer configuration after a device change is not the same
@@ -80,7 +80,7 @@ supply their scenarios, reference images and codec fixtures.
 
 ### Rendering and simulation
 
-- A [fabric material](../../examples/graphics/material-import/) samples sheen color in sRGB and
+- A [fabric material](../../examples/graphics/fabric-lab/) samples sheen color in sRGB and
   roughness from linear alpha. Its two maps can use different transforms and UV sets on rigid
   and skinned glTF meshes. Do not assume alternate UVs survive morph targets or generated LOD.
 - [Render settings](../api/render-settings.md) control asynchronous room GI with live fallback.
@@ -91,7 +91,7 @@ supply their scenarios, reference images and codec fixtures.
   imported levels on Windows and Linux. A worker prepares patches of at most 128 triangles from
   one bounded mesh snapshot (16 MiB). A candidate must preserve its oriented boundary edges.
   This compute path needs six storage bindings, not the baseline device minimum.
-- [Particle streams](../../examples/graphics/particle-bursts/) default to CPU. `burst_gpu` handles
+- [Particle streams](../../tests/fixtures/games/graphics/particle-bursts/) default to CPU. `burst_gpu` handles
   a single world-space additive shower; overlapping bursts or edits continue on CPU. Persistent
   `set_compute(true)` streams integrate motion and generate vertices on the GPU. Births, lifetime,
   recovery and alpha ordering stay on CPU, with CPU billboards on unsupported devices.

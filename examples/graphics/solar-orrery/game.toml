@@ -1,0 +1,5 @@
+title = "Solar Orrery"
+spark = "1.0"
+width = 1280
+height = 720
+build_name = "SolarOrrery"

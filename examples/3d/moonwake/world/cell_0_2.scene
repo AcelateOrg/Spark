@@ -1,0 +1,52 @@
+[scene]
+format_version = 2
+name = "Orchard Mill"
+
+[[node]]
+id = "bank2"
+name = "Bank2"
+
+[node.transform]
+position = [18,0,90]
+
+# Move this root in the editor: its landing ring and tower move together.
+[[node]]
+id = "bell1"
+name = "Bell1"
+
+[node.transform]
+position = [10,8,90]
+
+[[node]]
+id = "island1"
+name = "Island1"
+parent = "bell1"
+
+[node.transform]
+position = [-7, -3.3, -1.8]
+
+[node.mesh]
+primitive = "cylinder"
+radius = 4.46
+height = 0.45
+segments = 10
+
+[node.material]
+color = "#389495"
+
+[[node]]
+id = "tower1"
+name = "Tower1"
+parent = "island1"
+
+[node.transform]
+position = [0,1.72,0]
+
+[node.mesh]
+primitive = "cylinder"
+radius = 1.13
+height = 3.4
+segments = 10
+
+[node.material]
+color = "#fff3c9"

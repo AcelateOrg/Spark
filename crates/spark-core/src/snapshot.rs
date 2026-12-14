@@ -2178,7 +2178,7 @@ mod tests {
 
     #[test]
     fn snapshot_v1_wire_format_matches_bincode_2_0_1() {
-        // Captured with the original codec from examples/beginner/01-hello, after three headless frames.
+        // Captured with the original codec from tests/fixtures/games/beginner/01-hello, after three headless frames.
         // Read the payload directly so a later engine version can still check the codec.
         let legacy = include_bytes!("../../../tests/fixtures/snapshot-v1.spk");
         let body = &legacy[HEADER_LEN..];

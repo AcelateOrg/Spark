@@ -757,7 +757,7 @@ mod tests {
     #[test]
     fn imported_finishes_preserve_base_roughness_and_reject_stale_bakes() {
         let path = Path::new("finishes.glb");
-        let source = include_bytes!("../../../examples/graphics/material-import/assets/finishes.glb");
+        let source = include_bytes!("../../../tests/fixtures/games/graphics/material-import/assets/finishes.glb");
         let cache = compile(path, source, None).unwrap();
         let mut prepared = decode(path, None, source, &cache).unwrap();
         let coat = &prepared.model.meshes[0][0].material;
@@ -779,7 +779,7 @@ mod tests {
     fn sheen_import_keeps_separate_and_packed_channels_and_rejects_the_pre_sheen_cache() {
         use spark_types::TextureId;
         let path = Path::new("velvet.glb");
-        let source = include_bytes!("../../../examples/graphics/material-import/assets/velvet.glb");
+        let source = include_bytes!("../../../tests/fixtures/games/graphics/material-import/assets/velvet.glb");
         let cache = compile(path, source, None).unwrap();
         assert_eq!(&cache[..8], b"SPKMDL04");
         let mut prepared = decode(path, None, source, &cache).unwrap();
@@ -831,7 +831,8 @@ mod tests {
         };
 
         let path = Path::new("velvet.glb");
-        let mut glb = gltf::Glb::from_slice(include_bytes!("../../../examples/graphics/material-import/assets/velvet.glb")).unwrap();
+        let mut glb =
+            gltf::Glb::from_slice(include_bytes!("../../../tests/fixtures/games/graphics/material-import/assets/velvet.glb")).unwrap();
         let mut doc: Value = from_slice(&glb.json).unwrap();
         let mut source = |doc: &Value| {
             glb.json = to_vec(doc).unwrap().into();
@@ -875,7 +876,8 @@ mod tests {
         };
 
         let path = Path::new("mapped.glb");
-        let mut glb = gltf::Glb::from_slice(include_bytes!("../../../examples/graphics/material-import/assets/velvet.glb")).unwrap();
+        let mut glb =
+            gltf::Glb::from_slice(include_bytes!("../../../tests/fixtures/games/graphics/material-import/assets/velvet.glb")).unwrap();
         let mut doc: Value = from_slice(&glb.json).unwrap();
         let mut source = |doc: &Value| {
             glb.json = to_vec(doc).unwrap().into();
@@ -934,7 +936,8 @@ mod tests {
         };
 
         let path = Path::new("secondary.glb");
-        let mut glb = gltf::Glb::from_slice(include_bytes!("../../../examples/graphics/material-import/assets/velvet.glb")).unwrap();
+        let mut glb =
+            gltf::Glb::from_slice(include_bytes!("../../../tests/fixtures/games/graphics/material-import/assets/velvet.glb")).unwrap();
         let mut doc: Value = from_slice(&glb.json).unwrap();
         let count = doc["accessors"][3]["count"].as_u64().unwrap() as usize;
         let bin = glb.bin.as_mut().unwrap().to_mut();
@@ -1072,7 +1075,7 @@ mod tests {
     #[test]
     fn reads_skinned_model_cache_from_bincode_2_0_1() {
         // SPKMDL02 emitted by the original importer from the checked-in rig, without LOD.
-        let source = include_bytes!("../../../examples/3d/ragdoll-demo/assets/rig.glb");
+        let source = include_bytes!("../../../tests/fixtures/games/3d/ragdoll-demo/assets/rig.glb");
         let cache = include_bytes!("../../../tests/fixtures/rig-v2.spmdl");
         let path = Path::new("relocated/rig.glb");
         assert!(is_current(path, source, cache, false));

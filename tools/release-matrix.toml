@@ -38,10 +38,9 @@ asset = "luau-lsp-macos.zip"
 sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
 
 [checks]
-# Coverage floors, not discovery lists. New games, scenarios and templates
-# run automatically; deleting coverage must be a reviewed matrix change.
-examples_min = 48
-scenarios_min = 17
+# The catalog below requires each named route, not a count of unrelated demos.
+# Extra external tests never fill a missing public route.
+scenarios_min = 23
 templates_min = 12
 check_frames = 90
 golden_frames = 40
@@ -106,6 +105,50 @@ bench_sha256 = "f6a0ea8e4e9b8271a456869a1a0a68f616acc601bbbc0b5d51249e289228d8d1
 "2d/2d-lights-demo" = "2d-lights-demo"
 "3d/terrain-demo" = "terrain-demo"
 
+# Projects for authors live in examples/. Regression-only workloads have a different root.
+[catalog]
+# Each of these fixtures and every public game must own its own release_play.luau.
+fixture_routes = [
+    "2d/2d-lights-demo",
+    "3d/beacon-relay",
+    "3d/ragdoll-demo",
+    "3d/rope-demo",
+    "3d/terrain-demo",
+    "beginner/01-hello",
+    "beginner/02-input",
+    "beginner/03-physics",
+    "beginner/05-ui",
+    "beginner/06-save",
+    "beginner/07-timers-tweens",
+    "beginner/08-scenes",
+    "gameplay/character-demo",
+    "gameplay/crowd-demo",
+    "gameplay/cutscene",
+    "gameplay/vehicle-demo",
+    "graphics/material-import",
+    "graphics/particle-bursts",
+]
+
+[catalog.games]
+"beginner/alpine-post" = "First playable scene and property edit"
+"2d/owl-shift" = "2D movement, puzzle state and undo"
+"3d/moonwake" = "3D navigation and streamed island cells"
+"graphics/solar-orrery" = "Interactive lighting and orbital animation"
+"graphics/fabric-lab" = "glTF fabric materials and RGB sheen"
+
+[catalog.rust]
+"beginner/rust-hello" = "hello"
+"3d/motion-matching" = "motion-matching"
+
+# Other fixtures must be named by a route above or by [goldens].
+[catalog.support]
+"2d/desktop-task-board" = "Reviewed external UI scenarios and image"
+"2d/video-demo" = "Reviewed external video scenario"
+"3d/open-world" = "Packed world streaming and portable install kit"
+"3d/physics-rigs" = "Reviewed external articulation image"
+"gameplay/strategy-navmesh" = "Reviewed external navigation scenarios and image"
+"graphics/city-100k" = "100,000-instance culling and draw-call workload"
+
 # Review pins cover the original ZIP names. Remap only after checking their raw names and bytes.
 [example_aliases]
 "01-hello" = "beginner/01-hello"
@@ -118,11 +161,9 @@ bench_sha256 = "f6a0ea8e4e9b8271a456869a1a0a68f616acc601bbbc0b5d51249e289228d8d1
 "08-scenes" = "beginner/08-scenes"
 "2d-lights-demo" = "2d/2d-lights-demo"
 "character-demo" = "gameplay/character-demo"
-"cloth-demo" = "3d/cloth-demo"
 "crowd-demo" = "gameplay/crowd-demo"
 "cutscene" = "gameplay/cutscene"
 "desktop-task-board" = "2d/desktop-task-board"
-"destruction-demo" = "3d/destruction-demo"
 "motion-matching" = "3d/motion-matching"
 "open-world" = "3d/open-world"
 "physics-rigs" = "3d/physics-rigs"
@@ -151,10 +192,7 @@ bench_sha256 = "f6a0ea8e4e9b8271a456869a1a0a68f616acc601bbbc0b5d51249e289228d8d1
 "showcase/subsurface" = "graphics/subsurface"
 "showcase/temporal-upscale" = "graphics/temporal-upscale"
 "showcase/valley-fog" = "graphics/valley-fog"
-"stealth-demo" = "gameplay/stealth-demo"
 "strategy-navmesh" = "gameplay/strategy-navmesh"
 "terrain-demo" = "3d/terrain-demo"
-"trails-demo" = "graphics/trails-demo"
 "vehicle-demo" = "gameplay/vehicle-demo"
 "video-demo" = "2d/video-demo"
-"water-demo" = "3d/water-demo"

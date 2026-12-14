@@ -1,0 +1,7 @@
+title = "Fabric Lab"
+build_name = "FabricLab"
+spark = "1.0"
+width = 960
+height = 540
+splash = false
+exclude = ["README.md", "tests"]

@@ -17,13 +17,14 @@ SCENES = ("contact-shadows", "gi-probes", "foggy-street", "glass", "temporal-ups
 
 def gameplay_projects(examples):
     """Keep the relative path: games in different categories may share a basename."""
-    return [Path(name) for name in verify.example_projects(examples)
-            if verify.has_release_scenario(examples / name, example_root=examples)]
+    return [Path(name) for name, project in verify.game_sources(examples).items()
+            if verify.has_release_scenario(project, example_root=examples)]
 
 
 def gameplay(spark, game, work, env):
     project = work / "games" / game
-    verify.copy_example(verify.ROOT / "examples" / game, project)
+    source = verify.game_sources(verify.ROOT / "examples")[game.as_posix()]
+    verify.copy_example(source, project)
     result = json.loads(verify.run(spark, "test", project, "tests/release_play.luau", "--ci", "--json",
                                    cwd=work, capture=True, env=env, timeout=45))
     tests = result.get("tests") if isinstance(result, dict) else None
@@ -37,7 +38,7 @@ def gameplay(spark, game, work, env):
 def frame_times(spark, work, env):
     """Report steady-state frame costs, not a universal performance threshold or a VRAM estimate."""
     game = work / "timing" / env["WGPU_BACKEND"]
-    verify.copy_example(verify.ROOT / "examples/graphics/gi-probes", game)
+    verify.copy_example(verify.ROOT / "tests/fixtures/games/graphics/gi-probes", game)
     result = json.loads(verify.run(spark, "bench", game, "--frames", "100", "--size", "480x270", "--json",
                                    cwd=work, capture=True, env=env, timeout=120))
     bench = result.get("bench") if isinstance(result, dict) else None
@@ -68,7 +69,7 @@ def identity(spark, work, env, expected_revision):
 def sky_controls(spark, images, env):
     """Replay the actual showcase controls at a fixed frame. Retain all three images for review."""
     project = images / "day-cycle"
-    verify.copy_example(verify.ROOT / "examples/graphics/day-cycle", project)
+    verify.copy_example(verify.ROOT / "tests/fixtures/games/graphics/day-cycle", project)
     captures = {}
     for label, key in (("day", None), ("clouds", "c"), ("night", "n")):
         controls = []
@@ -86,7 +87,7 @@ def sky_controls(spark, images, env):
 
 
 def play(gate, spark, games, work, env):
-    examples = verify.ROOT / "examples"
+    sources = verify.game_sources(verify.ROOT / "examples")
     for game in games:
         gate.check(f"game/{game.as_posix()}", lambda: gameplay(spark, game, work, env))
     backends = ("vulkan", "dx12") if verify.WINDOWS else ("metal",) if sys.platform == "darwin" else ("vulkan",)
@@ -101,7 +102,7 @@ def play(gate, spark, games, work, env):
         for scene in SCENES:
             name = f"graphics/{scene}"
             golden = verify.golden_path(name)
-            gate.check(f"{backend}/{scene}", lambda: verify.compare_golden(spark, images, gpu, examples / name, golden))
+            gate.check(f"{backend}/{scene}", lambda: verify.compare_golden(spark, images, gpu, sources[name], golden))
         gate.check(f"{backend}/gi-probes timing", lambda: frame_times(spark, work, gpu))
     primary = {**env, "WGPU_BACKEND": backends[0]}
     gate.check("packed game saves across processes", lambda: verify.pack_and_restart_save_demo(spark, work, primary))

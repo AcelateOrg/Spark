@@ -1,11 +1,20 @@
 # Repository checks
 
-Playable [examples](../examples/README.md) contain their runtime assets. Keep test inputs here:
+The [public catalog](../examples/README.md) contains five Luau games and two Rust games.
+The release checks also need small, stable scenes. Keep them out of the public gallery,
+but keep their scripts, assets and identities intact:
+
+- [Fixture projects](fixtures/games/) cover 18 recorded routes, 29 reference images, and
+  six additional support projects for private inputs, installed checks and benchmark keys.
+  Some routes and images share projects. The [matrix](../tools/release-matrix.toml)
+  identifies the exact 44 source directories by role.
+- Each public Luau game adds a route of its own. These five routes cannot substitute for
+  missing fixture routes. Rust games use the recorded inputs in their folders.
 
 | Directory | Owner and purpose |
 |---|---|
-| [scenarios/](scenarios/) | Each `<category>/<game>/` mirrors the example path. A release route is `release_play.luau`; keep its input tapes next to it. |
-| [golden/](golden/) | Reviewed PNGs. The [desktop matrix](../tools/release-matrix.toml) maps full example IDs to unique stems and fixes frame, size and comparison thresholds. |
+| [scenarios/](scenarios/) | Each `<category>/<game>/` mirrors a public game or fixture path. A release route is `release_play.luau`; keep its input tapes next to it. |
+| [golden/](golden/) | Reviewed PNGs. The [desktop matrix](../tools/release-matrix.toml) maps full project IDs to unique stems and fixes frame, size and comparison thresholds. |
 | [fixtures/](fixtures/) | Compatibility samples from the original codecs: a v1 snapshot of `beginner/01-hello` and a v2 model cache of `3d/ragdoll-demo/assets/rig.glb`. Never regenerate them with the current writer. |
 
 ## Run a route
@@ -21,13 +30,13 @@ import verify
 
 with tempfile.TemporaryDirectory() as work:
     game = Path(work) / "game"
-    verify.copy_example(verify.ROOT / "examples/graphics/material-import", game)
+    verify.copy_example(verify.ROOT / "examples/graphics/fabric-lab", game)
     subprocess.run(["spark", "test", game, "tests/release_play.luau", "--ci", "--json"], check=True)
 ```
 
 [Playcheck](../tools/playcheck.py) and the [desktop gate](../docs/dev/RELEASING.md#local-checks)
 stage the same files in a temporary project. A duplicate destination or unowned scenario is an
-error, not an override. The material example uses three replay tapes in addition to its route.
+error, not an override. The material-import fixture uses three replay tapes in addition to its route.
 `spark test` on an ordinary game still reads that game's local `tests/` directory, not this tree.
 
 Do not re-record a failing image or weaken a threshold to pass. The packed-player control in

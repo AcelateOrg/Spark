@@ -1,0 +1,66 @@
+[scene]
+format_version = 2
+name = "Sunrise pass"
+
+[environment]
+background = "#ffd8b3"
+ambient = "#b5b4ce"
+
+[environment.sun]
+direction = [-0.5, -1, -0.5]
+intensity = 1.4
+
+[[node]]
+id = "west"
+name = "West Station"
+[node.transform]
+position = [-4.6, -0.4, 0]
+[node.mesh]
+primitive = "box"
+size = [3.1, 0.6, 3.8]
+[node.material]
+color = "#44667f"
+
+[[node]]
+id = "east"
+name = "East Station"
+[node.transform]
+position = [4.6, -0.4, 0]
+[node.mesh]
+primitive = "box"
+size = [3.1, 0.6, 3.8]
+[node.material]
+color = "#44667f"
+
+[[node]]
+id = "wire"
+name = "Cable"
+[node.transform]
+position = [0, 1.8, 0]
+[node.mesh]
+primitive = "box"
+size = [13.6, 0.05, 0.05]
+[node.material]
+color = "#213549"
+
+[[node]]
+id = "car"
+name = "Cable Car"
+[node.transform]
+position = [0, 0.55, 0]
+[node.mesh]
+primitive = "box"
+size = [1.65, 0.65, 0.9]
+[node.material]
+color = "#ef4838"
+
+[[node]]
+id = "parcel"
+name = "Parcel"
+[node.transform]
+position = [-4.6, 0.34, 1.1]
+[node.mesh]
+primitive = "box"
+size = [0.56, 0.56, 0.56]
+[node.material]
+color = "#ffad20"

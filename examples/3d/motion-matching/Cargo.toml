@@ -1,6 +1,6 @@
 [package]
 name = "motion-matching"
-description = "Motion matching on a procedural box character: a pose database searched for the desired path."
+description = "Snowprint: use matched gaits and root motion to guide an animated hare through a clearing."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

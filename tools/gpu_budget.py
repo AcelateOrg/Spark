@@ -371,7 +371,7 @@ def nonnegative_count(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spark", type=Path)
-    parser.add_argument("--scene", default="graphics/gi-probes", help="project below examples/ (previous names also accepted)")
+    parser.add_argument("--scene", default="graphics/gi-probes", help="public or regression game ID (previous names also accepted)")
     parser.add_argument("--sweep", action="store_true", help="move the camera in reflection-probes, gi-probes or day-cycle")
     parser.add_argument("--quality", choices=QUALITY, help="instrumented --sweep workload, not an engine default")
     parser.add_argument("--input", help="relative replay file within the example")
@@ -393,15 +393,15 @@ def main():
     if (not 120 <= options.frames <= 1200 or not re.fullmatch(r"[1-9]\d{1,3}x[1-9]\d{1,3}", options.size)
             or not all(64 <= n <= cap for n, cap in zip(map(int, options.size.split("x")), (3840, 2160)))):
         parser.error("use 120..1200 frames and 64x64..3840x2160")
-    examples = verify.ROOT / "examples"
+    sources = verify.game_sources(verify.ROOT / "examples")
     options.scene = verify.example_name(options.scene)
-    if options.scene not in verify.example_projects(examples):
-        parser.error("expected a project below examples/")
+    if options.scene not in sources:
+        parser.error("expected a public game or regression fixture ID")
     binary = options.spark.resolve(strict=True)
     checksum = verify.checksum(binary)
     with tempfile.TemporaryDirectory(prefix="spark-gpu-") as tmp:
         project = Path(tmp) / "game"
-        verify.copy_example(examples / options.scene, project)
+        verify.copy_example(sources[options.scene], project)
         if options.sweep:
             add_sweep(project, options.scene)
         if options.quality:

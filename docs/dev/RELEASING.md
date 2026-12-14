@@ -372,7 +372,9 @@ The full gate builds the locked release CLI and GUI editor, packages both execut
 reinstall, and verifies that a missing, broken or mismatched editor is rejected without replacing the old pair or
 unrelated files in the install directory. Both installed executables must report the
 candidate version and commit. The gate enumerates templates with `spark new --list-templates`, finds games under
-`examples/` and their routes under `tests/scenarios/`, and compares the baselines listed in [the desktop matrix](../../tools/release-matrix.toml). The installed CLI builds
+`examples/` and `tests/fixtures/games/`, stages their routes from `tests/scenarios/`, and compares the baselines listed in [the desktop matrix](../../tools/release-matrix.toml).
+The catalog requires all five public Luau games, both Rust projects and the 44 named test fixtures.
+A new public game cannot replace any of the 18 existing fixture routes or 29 reference images. The installed CLI builds
 a packed game, which is then copied out of the project and run without source files. The archive and its SHA-256
 file are in `target/release-gate/`. Keep the archive that passed these checks for the candidate SHA.
 

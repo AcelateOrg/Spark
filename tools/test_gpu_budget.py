@@ -43,7 +43,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(self.capture()["status"], "passed")
         changed = budget.result(self.doc, self.opts, self.memory, "other fixture", "binary")
         self.assertIn("hardware or workload key mismatch", changed["failures"])
-        self.assertEqual(budget.workload_scene("graphics/trails-demo"), "trails-demo")
+        self.assertEqual(budget.workload_scene("2d/video-demo"), "video-demo")
         self.assertEqual(budget.workload_scene("new/day-cycle"), "new/day-cycle")
 
     def test_startup_spike_and_steady_misses_have_independent_budgets(self):

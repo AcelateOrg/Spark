@@ -1,6 +1,6 @@
 [package]
 name = "hello"
-description = "Minimal Spark Engine example."
+description = "Orbit Lanterns: a single-button timing game drawn on the Spark canvas."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

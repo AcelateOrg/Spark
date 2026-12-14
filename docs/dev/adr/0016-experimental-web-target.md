@@ -79,7 +79,7 @@ The engine also has assumptions that only hold on a desktop:
 - `spark build` (desktop) and the editor are untouched; every web-only code path sits behind
   `cfg(target_arch = "wasm32")` or in `crates/spark-web`, which the desktop workspace does not link.
 - The web target is not a release promise: no assets, audio formats, gamepads or device recovery matrix is tested
-  beyond `examples/beginner/01-hello` and the headless Chrome check.
+  beyond `tests/fixtures/games/beginner/01-hello` and the headless Chrome check.
 
 ## What would make it a supported target
 

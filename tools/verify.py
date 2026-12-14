@@ -258,6 +258,19 @@ def example_projects(example_root):
     return sorted(p.parent.relative_to(example_root).as_posix() for p in example_root.rglob("main.luau") if p.is_file())
 
 
+def game_sources(example_root):
+    """Logical example IDs span two roots, never a basename or a preferred duplicate."""
+    sources = {}
+    seen = set()
+    for root in (example_root, example_root.parent / "tests/fixtures/games"):
+        for name in example_projects(root):
+            if name.casefold() in seen:
+                raise ValueError(f"duplicate project ID: {name}")
+            seen.add(name.casefold())
+            sources[name] = root / name
+    return dict(sorted(sources.items()))
+
+
 def example_name(name):
     """Resolve a historical project ID without changing pinned input names or bytes."""
     name = Path(name).as_posix()
@@ -271,9 +284,11 @@ def golden_path(name):
 def _fixture_dir(source, example_root=None, scenario_root=None):
     """Only listed project locations own repository fixtures; never guess from a basename."""
     examples = ROOT / "examples" if example_root is None else example_root
-    if not source.is_relative_to(examples):
+    roots = (examples, examples.parent / "tests/fixtures/games")
+    root = next((base for base in roots if source.is_relative_to(base)), None)
+    if root is None:
         return None
-    relative = source.relative_to(examples)
+    relative = source.relative_to(root)
     if ".." in relative.parts or not relative.parts:
         raise ValueError(f"invalid project location: {source}")
     base = examples.parent / "tests/scenarios" if scenario_root is None else scenario_root
@@ -308,14 +323,35 @@ def source_catalog(example_root=None):
     """Validate all tracked examples, scenario ownership and the complete golden manifest."""
     if example_root is None:
         example_root = ROOT / "examples"
-    games = set(example_projects(example_root))
-    if not games:
+    sources = game_sources(example_root)
+    public = {name for name, path in sources.items() if path.is_relative_to(example_root)}
+    if not public:
         raise ValueError("the examples directory contains no projects")
+    fixtures = sources.keys() - public
+    catalog = MATRIX["catalog"]
+    listed = set(catalog["games"])
+    if public != listed:
+        raise ValueError(f"public game drift: unlisted {sorted(public - listed)}, missing {sorted(listed - public)}")
+    for name in public:
+        for asset in ("game.toml", "README.md"):
+            file(sources[name] / asset)
+    rust = catalog["rust"]
+    manifests = {p.parent.relative_to(example_root).as_posix() for p in example_root.rglob("Cargo.toml")}
+    if manifests != rust.keys():
+        raise ValueError("public Rust examples do not match the catalog")
+    members = tomllib.loads(file(ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+    for name, package in rust.items():
+        project = example_root / name
+        manifest = tomllib.loads((project / "Cargo.toml").read_text(encoding="utf-8"))
+        if manifest["package"]["name"] != package or f"examples/{name}" not in members:
+            raise ValueError(f"Rust workspace example missing: {package}")
+        file(project / "src/main.rs")
+        file(project / "README.md")
     aliases = MATRIX["example_aliases"]
     if len(aliases) != len(set(aliases.values())):
         raise ValueError("two legacy example identities map to the same project")
     listed_goldens = MATRIX["goldens"]
-    if missing := set(listed_goldens) - games:
+    if missing := set(listed_goldens) - fixtures:
         raise ValueError(f"golden projects missing: {sorted(missing)}")
     goldens = {p.stem for p in (ROOT / "tests/golden").glob("*.png")}
     expected_goldens = set(listed_goldens.values())
@@ -323,16 +359,24 @@ def source_catalog(example_root=None):
         raise ValueError(f"golden manifest drift: unlisted {sorted(goldens - expected_goldens)}, missing {sorted(expected_goldens - goldens)}")
     if len(listed_goldens) != len(expected_goldens):
         raise ValueError("each golden must belong to exactly one example")
-    all_scenarios = {path for game in games for path in example_scenarios(example_root / game, example_root=example_root)}
-    discovered = {path for tests in example_root.rglob("tests") for path in scenarios(tests.parent)}
+    expected = set(catalog["fixture_routes"]) | set(listed_goldens) | set(catalog["support"])
+    if fixtures != expected:
+        raise ValueError(f"fixture drift: unowned {sorted(fixtures - expected)}, missing {sorted(expected - fixtures)}")
+    all_scenarios = {path for source in sources.values() for path in example_scenarios(source, example_root=example_root)}
+    roots = (example_root, example_root.parent / "tests/fixtures/games")
+    discovered = {path for root in roots for tests in root.rglob("tests") for path in scenarios(tests.parent)}
     discovered.update(_scenario_files(example_root.parent / "tests/scenarios"))
     orphaned = discovered - all_scenarios
     if orphaned:
         raise ValueError(f"scenarios without an example: {sorted(path.relative_to(example_root.parent).as_posix() for path in orphaned)}")
-    minimum = MATRIX["checks"]["examples_min"]
-    if len(games) < minimum:
-        raise ValueError(f"coverage regression: discovered {len(games)} examples, expected at least {minimum}")
-    return {"examples": len(games), "scenarios": len(all_scenarios), "goldens": len(goldens)}
+    # Neither a private overlay nor an unrelated new test can cover a lost release route.
+    required = listed | set(catalog["fixture_routes"])
+    scenario_root = example_root.parent / "tests/scenarios"
+    missing = {name for name in required if scenario_root / name / "release_play.luau" not in all_scenarios}
+    if missing:
+        raise ValueError(f"coverage regression: missing release scenarios for {sorted(missing)}")
+    return {"examples": len(public), "rust": len(rust), "fixtures": len(fixtures),
+            "scenarios": len(all_scenarios), "goldens": len(goldens)}
 
 
 def check_gameplay(count):
@@ -347,7 +391,8 @@ def check_gameplay(count):
 def check_catalog(example_root=None):
     counts = source_catalog(example_root)
     check_gameplay(counts["scenarios"])
-    return "{examples} examples, {scenarios} scenarios, {goldens} goldens".format(**counts)
+    return ("{examples} public games, {rust} Rust examples, {fixtures} test fixtures, "
+            "{scenarios} scenarios, {goldens} goldens").format(**counts)
 
 
 def artifact_workspace(prefix):
@@ -697,8 +742,7 @@ def check_examples(spark, work, env, gate, installed, gpu, example_root=None, se
     if example_root is None:
         example_root = ROOT / "examples"
     checks = MATRIX["checks"]
-    for name in example_projects(example_root):
-        source = example_root / name
+    for name, source in game_sources(example_root).items():
         project = work / "examples" / name
         copied = gate.check(f"example/{name}/fixture", lambda: copy_example(source, project, example_root=example_root), needs=installed)
         gate.check(f"example/{name}", lambda: run(spark, "check", project, "--frames", checks["check_frames"],
@@ -832,7 +876,7 @@ def standalone_player(spark, project, work, env):
 def pack_and_stream_world(spark, work, env):
     """The ordinary example check runs loose. The shipped player has no physical world/ directory."""
     project = work / "streamed world"
-    copy_example(ROOT / "examples/3d/open-world", project)
+    copy_example(ROOT / "tests/fixtures/games/3d/open-world", project)
     packed = standalone_player(spark, project, work, env)
     # Cross the unload hysteresis band, then let the background loader catch up. Read the engine's
     # streaming counters directly, without modifying the sample or parsing its on-screen text.
@@ -857,7 +901,7 @@ def pack_and_stream_world(spark, work, env):
 
 def pack_and_restart_save_demo(spark, work, env):
     project = work / "save demo project"
-    copy_example(ROOT / "examples/beginner/06-save", project)
+    copy_example(ROOT / "tests/fixtures/games/beginner/06-save", project)
     packed = standalone_player(spark, project, work, env)
     installed = packed.parent
     replay = work / "click input.txt"
@@ -891,9 +935,9 @@ def make_install_kit(archive, gate):
     }
     inputs = [TOOLS / "verify.py", TOOLS / "release-matrix.toml", ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
               ROOT / ("install.ps1" if WINDOWS else "install.sh"), PACK_GOLDEN,
-              ROOT / "examples/beginner/06-save/game.toml", ROOT / "examples/beginner/06-save/main.luau"]
-    # Include the published example, never a project folder wholesale (tests, saves or editor state).
-    sample = ROOT / "examples/3d/open-world"
+              ROOT / "tests/fixtures/games/beginner/06-save/game.toml", ROOT / "tests/fixtures/games/beginner/06-save/main.luau"]
+    # Include only the required control data, never a project folder wholesale (tests, saves or editor state).
+    sample = ROOT / "tests/fixtures/games/3d/open-world"
     world = sample / "world"
     cells = sorted(p for p in world.iterdir() if re.fullmatch(r"cell_-?[0-9]+_-?[0-9]+\.scene", p.name))
     if not cells:
@@ -1274,7 +1318,7 @@ def private_inputs(args, gate):
     # Keep these OUT of tests/golden, the official matrix, and the second-machine kit.
     # Require a separate proof for each existing game and never override a committed baseline.
     goldens = {}
-    projects = set(example_projects(ROOT / "examples"))
+    projects = set(game_sources(ROOT / "examples"))
     remaining = 4 * 1024 * 1024
     for name, digest in manifest["extra_goldens"].items():
         if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or example_name(name) in MATRIX["goldens"]
@@ -1354,13 +1398,18 @@ def external_inputs(args, gate, stage):
     for name, data in scripts.items():
         relative, filename = name.removeprefix("examples/").rsplit("/tests/", 1)
         project = example_name(relative)
-        destination = f"examples/{project}/tests/{filename}"
+        # Pins refer to the original ZIP; controls now live outside the public catalog.
+        roots = [root for root in ("examples", "tests/fixtures/games") if (ROOT / root / project).is_dir()]
+        if len(roots) != 1:
+            raise ValueError(f"missing or ambiguous scenario owner: {project}")
+        destination = f"{roots[0]}/{project}/tests/{filename}"
         if destination in staged_scripts or (ROOT / "tests/scenarios" / project / filename).exists():
             raise ValueError(f"duplicate scenario destination: {destination}")
         staged_scripts[destination] = data
     shutil.copytree(ROOT / "examples", stage / "examples", symlinks=True)
-    if (ROOT / "tests/scenarios").is_dir():
-        shutil.copytree(ROOT / "tests/scenarios", stage / "tests/scenarios", symlinks=True)
+    for directory in ("tests/fixtures/games", "tests/scenarios"):
+        if (ROOT / directory).is_dir():
+            shutil.copytree(ROOT / directory, stage / directory, symlinks=True)
     for parent, files in ((stage, staged_scripts), (stage / "tools/bench", bench), (stage / "goldens", goldens)):
         for name, data in files.items():
             path = parent / name

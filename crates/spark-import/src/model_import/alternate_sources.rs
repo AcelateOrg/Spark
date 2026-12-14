@@ -9,7 +9,7 @@ use gltf::json::{
 use std::fs;
 
 fn mixed() -> (Value, Vec<u8>, Vec<u8>) {
-    let glb = gltf::Glb::from_slice(include_bytes!("../../../../examples/graphics/material-import/assets/velvet.glb")).unwrap();
+    let glb = gltf::Glb::from_slice(include_bytes!("../../../../tests/fixtures/games/graphics/material-import/assets/velvet.glb")).unwrap();
     let mut doc: Value = from_slice(&glb.json).unwrap();
     let mesh = glb.bin.unwrap().into_owned();
     let count = doc["accessors"][3]["count"].as_u64().unwrap() as usize;

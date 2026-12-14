@@ -208,9 +208,9 @@ end
 Examples in this repo (see [examples/README.md](examples/README.md); agents: `spark api search <word>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/beginner/01-hello      # First lesson: a spinning cube
-target/release/spark examples/graphics/playground    # Physics and custom shaders
-cargo run -p hello                                   # Spinning cubes in Rust
+target/release/spark examples/beginner/alpine-post    # Deliver a parcel by cable car
+target/release/spark examples/graphics/solar-orrery  # Align three dials for an eclipse
+cargo run --locked -p hello                         # Light five lanterns with one key in Rust
 ```
 
 ## Working with an AI agent

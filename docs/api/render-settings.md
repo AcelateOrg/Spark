@@ -89,7 +89,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   Outside all boxes the diffuse probe contribution is zero. In overlaps, samples nearer the interior of a box
   carry more weight; coincident boxes do not double the light. Geometry changes wake only the boxes whose
   padded voxel bounds they touch. These are live probes, not a saved lightmap.
-  In `examples/graphics/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
+  In `tests/fixtures/games/graphics/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
   light: red and green with a dark strip between them. Press **C** for probe coverage, which shows
   the uncovered strip in red, or **M** again to return to the single grid.
 - `graphics.gi_bake` (game-relative `.sparkgi` path or `nil`) supplies **initial** lighting for fixed grids.

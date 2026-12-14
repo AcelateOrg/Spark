@@ -207,9 +207,9 @@ end
 Примеры в репозитории (см. [examples/README.md](examples/README.md); агентам: `spark api search <слово>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/beginner/01-hello      # Первый урок: вращающийся куб
-target/release/spark examples/graphics/playground    # Физика и свои шейдеры
-cargo run -p hello                                   # Вращающиеся кубы на Rust
+target/release/spark examples/beginner/alpine-post    # Доставьте посылку по канатной дороге
+target/release/spark examples/graphics/solar-orrery  # Поверните три кольца и вызовите затмение
+cargo run --locked -p hello                         # Игра на Rust: зажгите пять фонарей одной клавишей
 ```
 
 ## Как работать с ИИ-агентом
