@@ -1965,3 +1965,112 @@ fn mixed_position_can_be_edited_and_undone_in_the_default_dock_at_every_scale() 
         }
     }
 }
+
+#[test]
+fn the_two_3d_starters_open_the_advertised_edit_target_in_two_clicks() {
+    use crate::{i18n::with_language, theme, welcome::WelcomeScreen};
+    use egui::{Event, PointerButton, Pos2, Rect};
+    use spark_project::template::Template;
+
+    for language in Lang::ALL {
+        for (template, card, hint, target) in [
+            (Template::Scene, "hub.scene", "hub.scene_detail", "scenes/main.scene"),
+            (Template::D3, "hub.d3", "hub.d3_detail", "src/level.luau"),
+        ] {
+            with_language(language, || {
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let home = std::env::temp_dir().join(format!("spark-starter-{}-{stamp}", std::process::id()));
+                std::fs::create_dir(&home).unwrap();
+                let mut settings = Settings { projects_dir: Some(home.clone()), language: Some(language), ..Default::default() };
+                let ctx = egui::Context::default();
+                theme::apply(&ctx, 1.5);
+                let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1366., 768.) / 1.5);
+                let mut hub = WelcomeScreen::new(&settings);
+                let mut create = None;
+                let mut frame = |events| {
+                    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                        if let Some(action) = hub.ui(ui, &mut settings) {
+                            assert!(create.replace(action).is_none());
+                        }
+                        theme::dialog::finish_frame(ui.ctx());
+                    });
+                    out.textures_delta.clear();
+                    out.shapes
+                        .into_iter()
+                        .filter_map(|s| {
+                            let egui::Shape::Text(label) = s.shape else { return None };
+                            let bounds = label.visual_bounding_rect();
+                            (s.clip_rect.intersect(screen).expand(1.).contains_rect(bounds) && !label.galley.elided)
+                                .then(|| (label.galley.text().to_owned(), bounds.center()))
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert!(t(hint).contains(target) && t(hint).contains("Ctrl+S"));
+                for key in [card, "welcome.create"] {
+                    frame(vec![]);
+                    let labels = frame(vec![]);
+                    let visible =
+                        |key| labels.iter().rev().find(|(name, _)| name == t(key)).unwrap_or_else(|| panic!("missing {key}: {labels:?}")).1;
+                    visible(hint);
+                    let pos = visible(key);
+                    let click = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                    frame(vec![Event::PointerMoved(pos), click(true)]);
+                    frame(vec![click(false)]);
+                }
+                let Some(AppAction::CreateProject { dir, title, template: chosen }) = create else { panic!("no project request") };
+                assert_eq!(chosen, template);
+                assert_eq!(dir.parent(), Some(home.as_path()));
+                spark_project::create_from(&dir, &title, chosen).unwrap();
+                let mut toasts = Toasts::default();
+                let project = spark_project::detect(&dir).unwrap();
+                settings.touch_recent(&project.root, &project.title);
+                let mut ws = Workspace::open(project, &settings, &mut toasts);
+                ws.drafts = Drafts::at(Some(home.join("drafts")));
+                ws.start_template(chosen, &mut settings, &mut toasts);
+                assert!(!ws.has_unsaved() && !ws.viewport.play_active() && ws.dialog.is_none());
+                let path = ws.project.root.join(target);
+                let original = std::fs::read(&path).unwrap();
+                if chosen == Template::Scene {
+                    assert!(tab_visible(&ws.dock, &Tab::SceneView) && tab_visible(&ws.dock, &Tab::Inspector));
+                    let doc = ws.scene.as_mut().unwrap();
+                    let id = doc.primary().unwrap().clone();
+                    assert_eq!(id.as_str(), "crate");
+                    doc.set_axis(&[id], "transform.position", 0, 3.25, false).unwrap();
+                } else {
+                    assert!(ws.scene.is_none() && tab_visible(&ws.dock, &Tab::Doc(path.clone())));
+                    let code = &mut ws.docs.get_mut(&path).unwrap().text;
+                    assert!(code.contains("spawn(Mesh.cube()"));
+                    *code = code.replace("math.cos(a) * 6", "math.cos(a) * 7");
+                }
+                assert!(ws.has_unsaved());
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+                let save = Event::Key { key: Key::S, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+                let mut actions = Vec::new();
+                let mut out = egui::Context::default().run_ui(
+                    egui::RawInput { screen_rect: Some(screen), events: vec![save], ..Default::default() },
+                    |ui| {
+                        ws.shortcuts(ui, &mut actions);
+                    },
+                );
+                out.textures_delta.clear();
+                assert!(matches!(actions.as_slice(), [Action::SaveActive]));
+                ws.handle(actions.pop().unwrap(), &mut settings, &mut toasts);
+                assert!(!ws.has_unsaved());
+                ws.remember(&mut settings);
+                drop(ws);
+                let reopened = Workspace::open(spark_project::detect(&dir).unwrap(), &settings, &mut toasts);
+                if let Some(doc) = &reopened.scene {
+                    assert_eq!(chosen, Template::Scene);
+                    assert!(doc.selection().is_empty(), "ordinary open must not select a starter object");
+                    let id = engine::NodeId::new("crate").unwrap();
+                    assert_eq!(doc.world.scene[doc.object(&id).unwrap()].transform.position.x, 3.25);
+                } else {
+                    assert_eq!(chosen, Template::D3);
+                    assert!(reopened.docs.get(&path).unwrap().text.contains("math.cos(a) * 7"));
+                }
+                drop(reopened);
+                std::fs::remove_dir_all(home).unwrap();
+            });
+        }
+    }
+}

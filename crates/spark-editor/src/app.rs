@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::{cell::Cell, rc::Rc};
 
 use eframe::egui;
-use spark_project::NotAProject;
+use spark_project::{NotAProject, template::Template};
 
 use crate::i18n::{self, t, tf};
 use crate::settings::Settings;
@@ -21,7 +21,7 @@ pub enum AppAction {
     CreateProject {
         dir: PathBuf,
         title: String,
-        template: spark_project::template::Template,
+        template: Template,
     },
     CloseProject,
     /// Language / scale / ... changed: apply and save.
@@ -95,7 +95,7 @@ impl EditorApp {
             }),
         };
         if let Some(path) = target {
-            app.open_project(&path);
+            app.open_project(&path, None);
             if path.is_file()
                 && let Screen::Workspace(ws) = &mut app.screen
             {
@@ -105,7 +105,7 @@ impl EditorApp {
         app
     }
 
-    fn open_project(&mut self, path: &Path) {
+    fn open_project(&mut self, path: &Path, created: Option<Template>) {
         let root = spark_project::find_root(path);
         match spark_project::detect(&root) {
             Ok(project) => {
@@ -115,7 +115,10 @@ impl EditorApp {
                 }
                 self.settings.touch_recent(&project.root, &project.title);
                 self.save_settings();
-                let ws = Workspace::open(project, &self.settings, &mut self.toasts);
+                let mut ws = Workspace::open(project, &self.settings, &mut self.toasts);
+                if let Some(template) = created {
+                    ws.start_template(template, &mut self.settings, &mut self.toasts);
+                }
                 self.screen = Screen::Workspace(Box::new(ws));
             }
             Err(e) => {
@@ -127,14 +130,14 @@ impl EditorApp {
         }
     }
 
-    fn create_project(&mut self, dir: PathBuf, title: String, template: spark_project::template::Template) {
+    fn create_project(&mut self, dir: PathBuf, title: String, template: Template) {
         match spark_project::create_from(&dir, &title, template) {
             Ok(dir) => {
                 if let Some(parent) = dir.parent() {
                     self.settings.projects_dir = Some(parent.to_path_buf());
                 }
                 self.toasts.success(tf("welcome.created", &[("name", &title)]));
-                self.open_project(&dir);
+                self.open_project(&dir, Some(template));
             }
             Err(e) => self.toasts.error(tf("welcome.create_failed", &[("error", &e)])),
         }
@@ -333,7 +336,7 @@ impl eframe::App for EditorApp {
             Screen::Workspace(ws) => ws.ui(ui, frame.wgpu_render_state(), &mut self.settings, &mut self.toasts),
         };
         match action {
-            Some(AppAction::OpenProject(p)) => self.open_project(&p),
+            Some(AppAction::OpenProject(p)) => self.open_project(&p, None),
             Some(AppAction::CreateProject { dir, title, template }) => self.create_project(dir, title, template),
             Some(AppAction::CloseProject) => self.close_project(),
             Some(AppAction::SettingsChanged) => self.apply_settings(&ctx),

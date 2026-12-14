@@ -510,6 +510,29 @@ impl Workspace {
         ws
     }
 
+    /// Only the wizard knows this is a freshly generated level. Never infer a
+    /// template from a file name when users open their own projects or drafts.
+    pub(crate) fn start_template(&mut self, template: spark_project::template::Template, settings: &mut Settings, toasts: &mut Toasts) {
+        use spark_project::template::Template;
+
+        if self.dialog.is_some() {
+            return;
+        }
+        match template {
+            Template::Scene => {
+                if let Some(doc) = &self.scene
+                    && doc.path() == self.project.root.join("scenes/main.scene")
+                    && let Some(id) = doc.roots().into_iter().find(|id| id.as_str() == "crate")
+                {
+                    self.show_tab(Tab::Inspector);
+                    self.handle(Action::SceneSelect(id), settings, toasts);
+                }
+            }
+            Template::D3 => self.open_startup_file(&self.project.root.join("src/level.luau"), toasts),
+            _ => {}
+        }
+    }
+
     /// An explicit file wins over the restored session. Resolve it back into the
     /// project's spelling (on Windows canonical paths use a verbatim prefix).
     /// Unsupported files get selected, never handed to an external application.
