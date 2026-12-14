@@ -91,7 +91,7 @@ mod tests {
         use spark_core::anim_graph::{AnimMachine, MachineState, StateLayer};
         use spark_core::{World, animation, doc};
         let mut world = World::new();
-        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ragdoll-demo/assets");
+        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/3d/ragdoll-demo/assets");
         let model = world.assets.load_model("rig.glb").unwrap();
         let hero = animation::spawn_model(&mut world, model, None).unwrap();
         world.scene[hero].name = "Hero".into();

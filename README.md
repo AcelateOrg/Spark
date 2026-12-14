@@ -211,8 +211,9 @@ end
 Examples in this repo (see [examples/README.md](examples/README.md); agents: `spark api search <word>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/showcase/playground        # 3D: physics, custom shaders
-cargo run -p hello                        # the same idea in pure Rust
+target/release/spark examples/beginner/01-hello      # First lesson: a spinning cube
+target/release/spark examples/graphics/playground    # Physics and custom shaders
+cargo run -p hello                                   # Spinning cubes in Rust
 ```
 
 ## Working with an AI agent

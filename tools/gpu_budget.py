@@ -118,20 +118,30 @@ class WindowsMemory:
         return peak[key]
 
 
+def workload_scene(name):
+    """Keep recorded --match IDs independent of a catalog-only move.
+
+    The full staged file digest (including replays), driver and timing settings
+    still have to match. Never infer identity from a potentially shared basename.
+    """
+    aliases = verify.MATRIX["example_aliases"]
+    return next((old for old, current in aliases.items() if current == name), name)
+
+
 def add_sweep(project, scene):
     """Modify only the temporary scene; all changes are included in its workload hash."""
     main = project / "main.luau"
     source = main.read_text(encoding="utf-8")
     sweep = "motion_sweep.luau"
-    if scene == "showcase/reflection-probes":
+    if scene == "graphics/reflection-probes":
         marker = 'update = "once"'
         if source.count(marker) != 1:
             raise ValueError("the room no longer has the expected reflection probe")
         source = source.replace(marker, 'update = "always", resolution = 32')
-    elif scene == "showcase/gi-probes":
+    elif scene == "graphics/gi-probes":
         sweep = "gi_sweep.luau"
-    elif scene != "showcase/day-cycle":
-        raise ValueError("--sweep expects showcase/reflection-probes, showcase/gi-probes or showcase/day-cycle")
+    elif scene != "graphics/day-cycle":
+        raise ValueError("--sweep expects graphics/reflection-probes, graphics/gi-probes or graphics/day-cycle")
     script = Path(__file__).with_name(sweep).read_text(encoding="utf-8")
     main.write_text(source + "\n" + script, encoding="utf-8", newline="\n")
 
@@ -198,7 +208,7 @@ def result(doc, options, memory, fixture, binary):
     bench = checked_report(doc, options)
     adapter = bench["adapter"]
     identity = {
-        "os": platform.system(), "arch": platform.machine(), "adapter": adapter, "scene": options.scene,
+        "os": platform.system(), "arch": platform.machine(), "adapter": adapter, "scene": workload_scene(options.scene),
         "scene_sha256": fixture, "run": doc["run"], "profile": doc["engine"]["profile"], "timing_mode": TIMING,
         "internal_size": doc["render"]["internal_size"], "sweep": options.sweep,
     }
@@ -219,9 +229,9 @@ def result(doc, options, memory, fixture, binary):
                "shared_mib": shared / MIB if shared is not None else None}
     limits = {name: v for name in metrics if (v := getattr(options, "max_" + name)) is not None}
     failures = []
-    if options.scene == "showcase/gi-probes" and (not gi or gi["samples"] != bench["frames"]):
+    if options.scene == "graphics/gi-probes" and (not gi or gi["samples"] != bench["frames"]):
         failures.append("diffuse GI did not run on every steady frame")
-    if options.sweep and options.scene == "showcase/gi-probes" and gi:
+    if options.sweep and options.scene == "graphics/gi-probes" and gi:
         # Ensure more than 5% of steady draws update the atlas, even if every warmup
         # draw hit the transfer peak. Otherwise p95 can measure only settled frames.
         # The emitter must also have woken the camera grid on the final draw.
@@ -242,7 +252,7 @@ def result(doc, options, memory, fixture, binary):
                 failures.append(f"diffuse GI {peak} outside {cap}")
     if refresh["failed"] or bench["stream"]["errors"]:
         failures.append("a probe capture or world stream failed")
-    if options.sweep and options.scene == "showcase/reflection-probes" and not refresh["samples"]:
+    if options.sweep and options.scene == "graphics/reflection-probes" and not refresh["samples"]:
         failures.append("no steady-state async probe publication")
     if limits:
         if options.match != key:
@@ -278,7 +288,7 @@ def positive(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spark", type=Path)
-    parser.add_argument("--scene", default="showcase/gi-probes")
+    parser.add_argument("--scene", default="graphics/gi-probes", help="project below examples/ (previous names also accepted)")
     parser.add_argument("--sweep", action="store_true", help="move the camera in reflection-probes, gi-probes or day-cycle")
     parser.add_argument("--input", help="relative replay file within the example")
     parser.add_argument("--backend", choices=("vulkan", "dx12"), default="vulkan")
@@ -294,6 +304,7 @@ def main():
             or not all(64 <= n <= cap for n, cap in zip(map(int, options.size.split("x")), (3840, 2160)))):
         parser.error("use 120..1200 frames and 64x64..3840x2160")
     examples = verify.ROOT / "examples"
+    options.scene = verify.example_name(options.scene)
     if options.scene not in verify.example_projects(examples):
         parser.error("expected a project below examples/")
     binary = options.spark.resolve(strict=True)

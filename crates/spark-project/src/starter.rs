@@ -11,7 +11,7 @@ use spark_core::file_tx::DirectoryGuard;
 pub const COURIER: &str = "courier";
 const FOLDER: &str = "assets/starter/courier";
 // Project-owned, CC0-1.0; the same skinned character as the ragdoll example (idle, walk and reach).
-const RIG: &[u8] = include_bytes!("../../../examples/ragdoll-demo/assets/rig.glb");
+const RIG: &[u8] = include_bytes!("../../../examples/3d/ragdoll-demo/assets/rig.glb");
 
 /// Return the game-relative files of the Courier starter. Preview performs the same destination checks without
 /// acquiring a write lock or creating anything. Installation publishes a new folder, never merges into one.

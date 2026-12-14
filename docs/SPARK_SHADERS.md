@@ -182,8 +182,9 @@ fn post(p: PostInput) -> vec4<f32> {
 }
 ```
 
-Examples in the repo: `examples/demo/shaders/` (toon, pixel, outline)
-(vignette, grain, scanlines, tape smear, chromatic aberration, color levels + dither).
+From the repository root, run `spark examples/graphics/playground`. Press **2** for toon shading and depth
+outlines, **3** for a 180p scene with ordered dithering, or **1** to compare with the original.
+The three WGSL files are in `examples/graphics/playground/shaders/`.
 
 ## Rust
 

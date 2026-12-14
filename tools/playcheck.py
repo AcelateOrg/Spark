@@ -16,9 +16,9 @@ SCENES = ("contact-shadows", "gi-probes", "foggy-street", "glass", "temporal-ups
 
 
 def gameplay_projects(examples):
-    """Keep the relative path: a showcase may share its basename with another game."""
+    """Keep the relative path: games in different categories may share a basename."""
     return [Path(name) for name in verify.example_projects(examples)
-            if examples / name / "tests/release_play.luau" in verify.scenarios(examples / name)]
+            if verify.has_release_scenario(examples / name, example_root=examples)]
 
 
 def gameplay(spark, game, work, env):
@@ -37,7 +37,7 @@ def gameplay(spark, game, work, env):
 def frame_times(spark, work, env):
     """Report steady-state frame costs, not a universal performance threshold or a VRAM estimate."""
     game = work / "timing" / env["WGPU_BACKEND"]
-    verify.copy_example(verify.ROOT / "examples/showcase/gi-probes", game)
+    verify.copy_example(verify.ROOT / "examples/graphics/gi-probes", game)
     result = json.loads(verify.run(spark, "bench", game, "--frames", "100", "--size", "480x270", "--json",
                                    cwd=work, capture=True, env=env, timeout=120))
     bench = result.get("bench") if isinstance(result, dict) else None
@@ -68,7 +68,7 @@ def identity(spark, work, env, expected_revision):
 def sky_controls(spark, images, env):
     """Replay the actual showcase controls at a fixed frame. Retain all three images for review."""
     project = images / "day-cycle"
-    verify.copy_example(verify.ROOT / "examples/showcase/day-cycle", project)
+    verify.copy_example(verify.ROOT / "examples/graphics/day-cycle", project)
     captures = {}
     for label, key in (("day", None), ("clouds", "c"), ("night", "n")):
         controls = []
@@ -99,8 +99,8 @@ def play(gate, spark, games, work, env):
         gate.check(f"{backend}/lamp", lambda: verify.local_contact_probe(spark, images, gpu))
         gate.check(f"{backend}/day-cycle controls", lambda: sky_controls(spark, images, gpu))
         for scene in SCENES:
-            name = f"showcase/{scene}"
-            golden = examples / "_golden" / (verify.MATRIX["goldens"][name] + ".png")
+            name = f"graphics/{scene}"
+            golden = verify.golden_path(name)
             gate.check(f"{backend}/{scene}", lambda: verify.compare_golden(spark, images, gpu, examples / name, golden))
         gate.check(f"{backend}/gi-probes timing", lambda: frame_times(spark, work, gpu))
     primary = {**env, "WGPU_BACKEND": backends[0]}

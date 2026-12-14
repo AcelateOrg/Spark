@@ -48,11 +48,11 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | R-GI | Screen-space GI (`graphics.ssgi`), moving diffuse probes with overlap reuse and box-projected reflections. `spark bake-gi --room N` and `graphics.gi_stream` support bounded asynchronous room loads with live fallback. Nearest-room admission, sliced cache uploads and dirty atlas pages. `probe_coverage` shows effective weight. `bench.gi_budget` records work peaks and CPU p95/p99 separately from reflection refresh. Left: hardware-specific scene profiles |
 | R-VOLUME | Sun shafts, height fog and bounded point/spot scattering. Local shadows in fog use the allocated light shadow cubes |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Screen-space contacts also cover point and spot lights with a two-ray local budget per pixel |
-| R-MATERIAL | Clear coat, RGB sheen (independent transforms and rigid/skinned glTF UV channels with sparse and external buffers), transmission and subsurface. `showcase/material-import` pairs glTF lacquer, glass and fabrics with native controls. Left: alternate UVs for morph targets, generated LOD and wider asset parity |
+| R-MATERIAL | Clear coat, RGB sheen (independent transforms and rigid/skinned glTF UV channels with sparse and external buffers), transmission and subsurface. `graphics/material-import` pairs glTF lacquer, glass and fabrics with native controls. Left: alternate UVs for morph targets, generated LOD and wider asset parity |
 | R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
 | R-GPU | Stable GPU object records, shared pass indices, resident cull bounds and indirect templates expose host writes via `scene_residency`. Opt-in `graphics.meshlet_lod` culls and stitches terrain tiles and selects detail per patch for supported static glTF draws. Left: instanced and deforming meshlets, scene streaming budgets and broader hardware profiling |
 | R-PARTICLES | `Particles:set_compute` advances persistent local/world streams with variable lifetimes, overlapping bursts, gravity and drag. Seeded births, recovery and alpha ordering stay on CPU. `burst_gpu` remains the single-shower path |
-| R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `examples/showcase/day-cycle` |
+| R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `examples/graphics/day-cycle` |
 
 ## 3. Animation and physics
 
@@ -62,7 +62,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | A-IK | Two-bone, look-at, foot placement and scripted multi-target `full_body_ik`. Left: authored IK nodes |
 | A-RETARGET | `retarget_humanoid` transfers clips across bind axes and body proportions; explicit bone maps remain available |
 | A-MOTION | Root-motion locomotion with blend spaces and timed horizontal `motion_warp` targets |
-| A-TIMELINE | Runtime `Cutscene` cues coordinate camera, animated clips, audio and events on a shared timeline (see `examples/cutscene`). The editor can place events on imported clips, not edit a whole cut-scene timeline |
+| A-TIMELINE | Runtime `Cutscene` cues coordinate camera, animated clips, audio and events on a shared timeline (see `examples/gameplay/cutscene`). The editor can place events on imported clips, not edit a whole cut-scene timeline |
 | P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation. Long rigid chains use multibody joints with impulse fallback for unsupported configurations |
 | P-CLOTH | Compliant cables and Verlet cloth. `pin_to` follows a skeletal joint or object on a separate cloth mesh, not a reskinned garment |
 

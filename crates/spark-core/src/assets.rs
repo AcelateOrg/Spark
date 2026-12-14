@@ -1784,7 +1784,7 @@ mod reload_tests {
     fn sheen_streams_remap_charge_aliases_and_survive_failed_reload() {
         // Reuse the example's UV0 accessor as the second set. Import tests exercise
         // different numeric formats; this one targets publication and slot lifetime.
-        let fixture = include_bytes!("../../../examples/showcase/material-import/assets/velvet.glb");
+        let fixture = include_bytes!("../../../examples/graphics/material-import/assets/velvet.glb");
         let length = u32::from_le_bytes(fixture[12..16].try_into().unwrap()) as usize;
         let model = |alternate: bool, merged: bool| {
             let mut doc: serde_json::Value = serde_json::from_slice(&fixture[20..20 + length]).unwrap();

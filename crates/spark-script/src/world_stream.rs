@@ -857,7 +857,7 @@ mod tests {
     fn teleport_replaces_inflight_cells_and_ignores_old_replies_on_return() {
         // Drive the real mailbox by hand: hold one read across both teleports without sleeps.
         let mut world = World::new();
-        world.assets.root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/open-world");
+        world.assets.root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/3d/open-world");
         let (worker, _wake) = Worker::mailbox();
         let jobs = Arc::clone(&worker.jobs);
         let mut stream = WorldStream { worker: Some(worker), ..Default::default() };

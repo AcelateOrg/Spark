@@ -8,7 +8,7 @@ import gpu_budget as budget
 
 class BudgetTests(unittest.TestCase):
     def setUp(self):
-        self.opts = SimpleNamespace(backend="vulkan", scene="showcase/day-cycle", input=None,
+        self.opts = SimpleNamespace(backend="vulkan", scene="graphics/day-cycle", input=None,
                                     frames=120, size="320x180", match=None, max_p95_ms=None, max_p99_ms=None,
                                     max_allocated_mib=None, max_dedicated_mib=None, max_shared_mib=None, max_probe_p95_ms=None, max_gi_cpu_p95_ms=None, sweep=False)
         self.doc = {
@@ -31,6 +31,18 @@ class BudgetTests(unittest.TestCase):
 
     def capture(self):
         return budget.result(self.doc, self.opts, self.memory, "fixture", "binary")
+
+    def test_catalog_move_keeps_the_reviewed_workload_key_but_not_for_changed_content(self):
+        old = "showcase/day-cycle"
+        self.assertEqual(budget.verify.example_name(old), self.opts.scene)
+        baseline = self.capture()
+        self.assertEqual(baseline["identity"]["scene"], old)
+        self.opts.match, self.opts.max_p95_ms = baseline["match"], 8
+        self.assertEqual(self.capture()["status"], "passed")
+        changed = budget.result(self.doc, self.opts, self.memory, "other fixture", "binary")
+        self.assertIn("hardware or workload key mismatch", changed["failures"])
+        self.assertEqual(budget.workload_scene("graphics/trails-demo"), "trails-demo")
+        self.assertEqual(budget.workload_scene("new/day-cycle"), "new/day-cycle")
 
     def test_native_ceiling_does_not_follow_the_wrong_driver_or_software_device(self):
         capture = self.capture()
@@ -64,7 +76,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(self.capture()["failures"], ["dedicated_mib unavailable"])
 
     def test_cheaper_internal_size_or_missing_probe_publications_cannot_pass_a_sweep(self):
-        self.opts.scene, self.opts.sweep = "showcase/reflection-probes", True
+        self.opts.scene, self.opts.sweep = "graphics/reflection-probes", True
         self.assertEqual(self.capture()["status"], "failed")
         self.doc["bench"]["probe_refresh"].update(samples=4, latency_ms={"p95": 36})
         self.opts.match = self.capture()["match"]
@@ -84,11 +96,11 @@ class BudgetTests(unittest.TestCase):
         self.opts.match = self.capture()["match"]
         self.opts.max_gi_cpu_p95_ms = 1
         self.assertEqual(self.capture()["failures"], ["gi_cpu_p95_ms unavailable"])
-        self.opts.scene = "showcase/gi-probes"
+        self.opts.scene = "graphics/gi-probes"
         self.assertIn("diffuse GI did not run on every steady frame", self.capture()["failures"])
 
     def test_motion_requires_more_than_cold_gi_uploads_and_a_live_final_draw(self):
-        self.opts.scene, self.opts.sweep = "showcase/gi-probes", True
+        self.opts.scene, self.opts.sweep = "graphics/gi-probes", True
         bench = self.doc["bench"]
         peak = 204_800
         bench["gi_budget"] = {

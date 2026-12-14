@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn a_local_of_the_same_name_in_another_function_is_another_handle() {
-        // examples/showcase/playground: shoot() destroys its ball in a timer, start() spawns its own `ball` later.
+        // examples/graphics/playground: shoot() destroys its ball in a timer, start() spawns its own `ball` later.
         let src = "local function shoot()
     local ball = spawn(Mesh.sphere(0.25), \"white\")
     after(10, function()

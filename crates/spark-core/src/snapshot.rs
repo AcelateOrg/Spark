@@ -2178,9 +2178,9 @@ mod tests {
 
     #[test]
     fn snapshot_v1_wire_format_matches_bincode_2_0_1() {
-        // Captured with the original codec from examples/01-hello, after three headless frames.
+        // Captured with the original codec from examples/beginner/01-hello, after three headless frames.
         // Read the payload directly so a later engine version can still check the codec.
-        let legacy = include_bytes!("testdata/snapshot-v1.spk");
+        let legacy = include_bytes!("../../../tests/fixtures/snapshot-v1.spk");
         let body = &legacy[HEADER_LEN..];
         let (payload, consumed): (Payload, usize) =
             bincode::serde::decode_from_slice(body, bincode::config::standard().with_limit::<MAX_BYTES>()).unwrap();

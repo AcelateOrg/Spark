@@ -99,8 +99,8 @@ class VerifyTests(unittest.TestCase):
             kit = verify.make_install_kit(archive, source)
             with verify.zipfile.ZipFile(root / kit["file"]) as bundle:
                 self.assertIn("tools/verify.py", bundle.namelist())
-                self.assertIn("examples/open-world/world/world.toml", bundle.namelist())
-                self.assertTrue(any(name.startswith("examples/open-world/world/cell_") for name in bundle.namelist()))
+                self.assertIn("examples/3d/open-world/world/world.toml", bundle.namelist())
+                self.assertTrue(any(name.startswith("examples/3d/open-world/world/cell_") for name in bundle.namelist()))
                 self.assertFalse(any("/tests/" in name or "/.spark/" in name for name in bundle.namelist()))
                 self.assertNotIn("tools/bench/bench.py", bundle.namelist())
                 (root / "candidate.json").write_bytes(bundle.read("candidate.json"))
@@ -212,6 +212,47 @@ class VerifyTests(unittest.TestCase):
                 self.assertEqual(gate.save(), out / "external-fixtures/report.json")
                 self.assertFalse((out / "report.json").exists())
 
+                # Pins cover the historical ZIP, not the new path used in the disposable tree.
+                moved = work / "examples/3d/game"
+                moved.parent.mkdir()
+                (work / "examples/game").rename(moved)
+                with patch.dict(verify.MATRIX, {"example_aliases": {"game": "3d/game"}}):
+                    verify.external_inputs(args, gate, root / "moved")
+                    self.assertEqual((root / "moved/examples/3d/game/tests/play.luau").read_bytes(), data)
+                    self.assertFalse((root / "moved" / name).exists())
+                    conflicting = work / "tests/scenarios/3d/game/play.luau"
+                    conflicting.parent.mkdir(parents=True)
+                    conflicting.touch()
+                    with self.assertRaisesRegex(ValueError, "duplicate scenario"):
+                        verify.external_inputs(args, gate, root / "conflict")
+                    self.assertFalse((root / "conflict").exists())
+
+    def test_repository_scenarios_are_overlaid_only_on_disposable_copies(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
+            source = verify.ROOT / "examples/3d/relay"
+            fixture = verify.ROOT / "tests/scenarios/3d/relay"
+            project = verify.ROOT / "installed"
+            source.mkdir(parents=True)
+            (source / "main.luau").touch()
+            (fixture / "nested").mkdir(parents=True)
+            route = fixture / "release_play.luau"
+            nested = fixture / "nested/release_play.luau"
+            nested.touch()
+            self.assertFalse(verify.has_release_scenario(source))
+            route.write_bytes(b"-- real route")
+            replay = fixture / "input.txt"
+            replay.write_bytes(b"2 key down w\r\n")
+            self.assertTrue(verify.has_release_scenario(source))
+            self.assertEqual(verify.example_scenarios(source), [nested, route])
+            verify.copy_example(source, project)
+            self.assertFalse((source / "tests").exists())
+            for path in (nested, route, replay):
+                self.assertEqual((project / "tests" / path.relative_to(fixture)).read_bytes(), path.read_bytes())
+            (source / "tests").mkdir()
+            (source / "tests" / route.name).touch()
+            with self.assertRaisesRegex(ValueError, "duplicate scenario"):
+                verify.example_scenarios(source)
+
     def test_scenario_discovery_matches_recursive_spark_test_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
@@ -270,7 +311,7 @@ class VerifyTests(unittest.TestCase):
     def test_missing_playground_golden_is_manifest_drift(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
             examples = verify.ROOT / "examples"
-            goldens = examples / "_golden"
+            goldens = verify.ROOT / "tests/golden"
             goldens.mkdir(parents=True)
             for name, golden in verify.MATRIX["goldens"].items():
                 project = examples / name
@@ -289,6 +330,12 @@ class VerifyTests(unittest.TestCase):
             for n in range(verify.MATRIX["checks"]["scenarios_min"]):
                 (tests / f"scenario-{n}.luau").touch()
             verify.check_catalog()
+            orphan = verify.ROOT / "tests/scenarios/3d/missing/play.luau"
+            orphan.parent.mkdir(parents=True)
+            orphan.touch()
+            with self.assertRaisesRegex(ValueError, "scenarios without an example"):
+                verify.check_catalog()
+            orphan.unlink()
             (tests / "scenario-0.luau").unlink()
             with self.assertRaisesRegex(ValueError, "coverage regression.*scenarios"):
                 verify.check_catalog()

@@ -231,8 +231,12 @@ def file(path):
 
 
 def scenarios(project):
+    """Tests inside a runnable project, including newly generated templates."""
+    return _scenario_files(project / "tests")
+
+
+def _scenario_files(root):
     """Match spark-cli's test_files: no links, snapshots, private helpers or type definitions."""
-    root = project / "tests"
     if not root.is_dir() or root.is_symlink():
         return []
     files = []
@@ -254,6 +258,52 @@ def example_projects(example_root):
     return sorted(p.parent.relative_to(example_root).as_posix() for p in example_root.rglob("main.luau") if p.is_file())
 
 
+def example_name(name):
+    """Resolve a historical project ID without changing pinned input names or bytes."""
+    name = Path(name).as_posix()
+    return MATRIX["example_aliases"].get(name, name)
+
+
+def golden_path(name):
+    return ROOT / "tests/golden" / (MATRIX["goldens"][example_name(name)] + ".png")
+
+
+def _fixture_dir(source, example_root=None, scenario_root=None):
+    """Only listed project locations own repository fixtures; never guess from a basename."""
+    examples = ROOT / "examples" if example_root is None else example_root
+    if not source.is_relative_to(examples):
+        return None
+    relative = source.relative_to(examples)
+    if ".." in relative.parts or not relative.parts:
+        raise ValueError(f"invalid project location: {source}")
+    base = examples.parent / "tests/scenarios" if scenario_root is None else scenario_root
+    path = base
+    for part in (".", *relative.parts):
+        path = path / part
+        if not path.exists():
+            return None
+        if path.is_symlink() or getattr(path.lstat(), "st_file_attributes", 0) & 0x400 or not path.is_dir():
+            raise ValueError(f"expected a regular scenario directory: {path}")
+    return path
+
+
+def example_scenarios(source, *, example_root=None, scenario_root=None):
+    """Actual scenario paths, from the project and its separate repository fixture tree."""
+    fixture = _fixture_dir(source, example_root, scenario_root)
+    local = scenarios(source)
+    if fixture is None:
+        return local
+    extra = _scenario_files(fixture)
+    if any((source / "tests" / p.relative_to(fixture)).exists() for p in extra):
+        raise ValueError(f"duplicate scenario for {source}")
+    return sorted(local + extra)
+
+
+def has_release_scenario(source, *, example_root=None, scenario_root=None):
+    roots = (source / "tests", _fixture_dir(source, example_root, scenario_root))
+    return any(root is not None and root / "release_play.luau" in _scenario_files(root) for root in roots)
+
+
 def source_catalog(example_root=None):
     """Validate all tracked examples, scenario ownership and the complete golden manifest."""
     if example_root is None:
@@ -261,20 +311,24 @@ def source_catalog(example_root=None):
     games = set(example_projects(example_root))
     if not games:
         raise ValueError("the examples directory contains no projects")
+    aliases = MATRIX["example_aliases"]
+    if len(aliases) != len(set(aliases.values())):
+        raise ValueError("two legacy example identities map to the same project")
     listed_goldens = MATRIX["goldens"]
     if missing := set(listed_goldens) - games:
         raise ValueError(f"golden projects missing: {sorted(missing)}")
-    goldens = {p.stem for p in (example_root / "_golden").glob("*.png")}
+    goldens = {p.stem for p in (ROOT / "tests/golden").glob("*.png")}
     expected_goldens = set(listed_goldens.values())
     if goldens != expected_goldens:
         raise ValueError(f"golden manifest drift: unlisted {sorted(goldens - expected_goldens)}, missing {sorted(expected_goldens - goldens)}")
     if len(listed_goldens) != len(expected_goldens):
         raise ValueError("each golden must belong to exactly one example")
-    all_scenarios = {path for game in games for path in scenarios(example_root / game)}
+    all_scenarios = {path for game in games for path in example_scenarios(example_root / game, example_root=example_root)}
     discovered = {path for tests in example_root.rglob("tests") for path in scenarios(tests.parent)}
+    discovered.update(_scenario_files(example_root.parent / "tests/scenarios"))
     orphaned = discovered - all_scenarios
     if orphaned:
-        raise ValueError(f"scenarios without an example: {sorted(path.relative_to(example_root).as_posix() for path in orphaned)}")
+        raise ValueError(f"scenarios without an example: {sorted(path.relative_to(example_root.parent).as_posix() for path in orphaned)}")
     minimum = MATRIX["checks"]["examples_min"]
     if len(games) < minimum:
         raise ValueError(f"coverage regression: discovered {len(games)} examples, expected at least {minimum}")
@@ -591,14 +645,14 @@ def check_templates(spark, work, env, gate, installed):
     return work / "game-scene"
 
 
-def compare_golden(spark, work, env, source, golden):
+def compare_golden(spark, work, env, source, golden, *, example_root=None):
     """Record both error measurements and require the CLI to use the exact matrix thresholds."""
     checks = MATRIX["checks"]
     tolerance, maximum = checks["golden_tolerance"], checks["golden_max_bad"]
     # No generated saves, screenshots or import residue from the other API.
     # The newly rendered file, not just the CLI exit code, is part of the proof.
     project = work / "graphics" / ("dx12" if env.get("WGPU_BACKEND") == "dx12" else "primary") / golden.stem
-    copy_example(source, project)
+    copy_example(source, project, example_root=example_root)
     current = project / "screenshots/golden-current.png"
     proc = subprocess.run([spark, "golden", project, "--json", "--golden", file(golden),
                            "--frames", str(checks["golden_frames"]), "--size", checks["golden_size"],
@@ -627,30 +681,49 @@ def check_examples(spark, work, env, gate, installed, gpu, example_root=None, se
     for name in example_projects(example_root):
         source = example_root / name
         project = work / "examples" / name
-        copied = gate.check(f"example/{name}/fixture", lambda: copy_example(source, project), needs=installed)
+        copied = gate.check(f"example/{name}/fixture", lambda: copy_example(source, project, example_root=example_root), needs=installed)
         gate.check(f"example/{name}", lambda: run(spark, "check", project, "--frames", checks["check_frames"],
                                                  cwd=work, env=env, timeout=120), needs=copied)
-        if scenarios(source):
+        if example_scenarios(source, example_root=example_root):
             gate.check(f"example/{name}/scenario", lambda: test_project(spark, project, work, env), needs=copied)
         kind = "golden"
-        if golden_name := MATRIX["goldens"].get(name):
-            golden = ROOT / "examples" / "_golden" / f"{golden_name}.png"
-        elif name in gate.report.get("external_goldens", {}):
+        if name in MATRIX["goldens"]:
+            golden = golden_path(name)
+        elif external := next((old for old in gate.report.get("external_goldens", {}) if example_name(old) == name), None):
             kind = "external-golden"
-            golden = example_root.parent / "goldens" / f"{name}.png"
+            golden = example_root.parent / "goldens" / f"{external}.png"
         else:
             continue
-        gate.check(f"example/{name}/{kind}", lambda: compare_golden(spark, work, env, source, golden),
+        gate.check(f"example/{name}/{kind}", lambda: compare_golden(spark, work, env, source, golden, example_root=example_root),
                    needs=copied and gpu or "example fixture or GPU probe failed")
         if secondary is not None:
             second_env, second_ready = secondary
-            gate.check(f"dx12/{name}/{kind}", lambda: compare_golden(spark, work, second_env, source, golden),
+            gate.check(f"dx12/{name}/{kind}", lambda: compare_golden(spark, work, second_env, source, golden, example_root=example_root),
                        needs=copied and second_ready or "example fixture or DX12 adapter probe failed")
 
 
-def copy_example(source, project):
+def copy_example(source, project, *, example_root=None, scenario_root=None):
+    """Build a throwaway runnable copy, preserving the original tests/ paths and replay bytes."""
     file(source / "main.luau")
+    fixture = _fixture_dir(source, example_root, scenario_root)
     shutil.copytree(source, project, ignore=shutil.ignore_patterns("screenshots", "dist", "spark-crash.log", "error.log"))
+    if fixture is None:
+        return
+    pending = [fixture]
+    while pending:
+        for path in pending.pop().iterdir():
+            meta = path.lstat()
+            if stat.S_ISLNK(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & 0x400:
+                raise ValueError(f"scenario files must not be links: {path}")
+            if stat.S_ISDIR(meta.st_mode):
+                pending.append(path)
+                continue
+            if not stat.S_ISREG(meta.st_mode):
+                raise ValueError(f"expected regular scenario file: {path}")
+            destination = project / "tests" / path.relative_to(fixture)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("rb") as src, destination.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
 
 
 def local_contact_probe(spark, work, env):
@@ -740,7 +813,7 @@ def standalone_player(spark, project, work, env):
 def pack_and_stream_world(spark, work, env):
     """The ordinary example check runs loose. The shipped player has no physical world/ directory."""
     project = work / "streamed world"
-    copy_example(ROOT / "examples/open-world", project)
+    copy_example(ROOT / "examples/3d/open-world", project)
     packed = standalone_player(spark, project, work, env)
     # Cross the unload hysteresis band, then let the background loader catch up. Read the engine's
     # streaming counters directly, without modifying the sample or parsing its on-screen text.
@@ -765,7 +838,7 @@ def pack_and_stream_world(spark, work, env):
 
 def pack_and_restart_save_demo(spark, work, env):
     project = work / "save demo project"
-    copy_example(ROOT / "examples/06-save", project)
+    copy_example(ROOT / "examples/beginner/06-save", project)
     packed = standalone_player(spark, project, work, env)
     installed = packed.parent
     replay = work / "click input.txt"
@@ -798,9 +871,9 @@ def make_install_kit(archive, gate):
     }
     inputs = [TOOLS / "verify.py", TOOLS / "release-matrix.toml", ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
               ROOT / ("install.ps1" if WINDOWS else "install.sh"), PACK_GOLDEN,
-              ROOT / "examples/06-save/game.toml", ROOT / "examples/06-save/main.luau"]
+              ROOT / "examples/beginner/06-save/game.toml", ROOT / "examples/beginner/06-save/main.luau"]
     # Include the published example, never a project folder wholesale (tests, saves or editor state).
-    sample = ROOT / "examples/open-world"
+    sample = ROOT / "examples/3d/open-world"
     world = sample / "world"
     cells = sorted(p for p in world.iterdir() if re.fullmatch(r"cell_-?[0-9]+_-?[0-9]+\.scene", p.name))
     if not cells:
@@ -1177,14 +1250,14 @@ def private_inputs(args, gate):
         if manifest.get(key) != MATRIX["external_fixtures"][key]:
             raise ValueError(f"private manifest does not match the reviewed {key}")
 
-    # Keep these OUT of examples/_golden, the official matrix, and the second-machine kit.
+    # Keep these OUT of tests/golden, the official matrix, and the second-machine kit.
     # Require a separate proof for each existing game and never override a committed baseline.
     goldens = {}
     projects = set(example_projects(ROOT / "examples"))
     remaining = 4 * 1024 * 1024
     for name, digest in manifest["extra_goldens"].items():
-        if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name in MATRIX["goldens"]
-                or name not in projects):
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or example_name(name) in MATRIX["goldens"]
+                or example_name(name) not in projects):
             raise ValueError(f"unknown or already covered external golden project: {name}")
         filename = name + ".png"
         data = reviewed(root / "goldens" / filename, digest, remaining)
@@ -1255,8 +1328,19 @@ def external_inputs(args, gate, stage):
         bench[path.relative_to(evaluator).as_posix()] = data
     gate.report["bench_sha256"] = pin_files(bench, "bench")
 
+    # Verify the original archive paths above, then remap names only in the private copy.
+    staged_scripts = {}
+    for name, data in scripts.items():
+        relative, filename = name.removeprefix("examples/").rsplit("/tests/", 1)
+        project = example_name(relative)
+        destination = f"examples/{project}/tests/{filename}"
+        if destination in staged_scripts or (ROOT / "tests/scenarios" / project / filename).exists():
+            raise ValueError(f"duplicate scenario destination: {destination}")
+        staged_scripts[destination] = data
     shutil.copytree(ROOT / "examples", stage / "examples", symlinks=True)
-    for parent, files in ((stage, scripts), (stage / "tools/bench", bench), (stage / "goldens", goldens)):
+    if (ROOT / "tests/scenarios").is_dir():
+        shutil.copytree(ROOT / "tests/scenarios", stage / "tests/scenarios", symlinks=True)
+    for parent, files in ((stage, staged_scripts), (stage / "tools/bench", bench), (stage / "goldens", goldens)):
         for name, data in files.items():
             path = parent / name
             if not path.parent.resolve().is_relative_to(parent.resolve()):

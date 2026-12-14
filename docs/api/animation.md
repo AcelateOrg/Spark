@@ -42,7 +42,7 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   Skinning preserves these UVs on both CPU and GPU. Morph targets still require UV0. An unsupported
   optional transform falls back to the outer mapping with a warning; required unsupported mappings are
   rejected on both direct and cached imports. Press F for separate and packed maps in the example.
-  In `examples/showcase/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
+  In `examples/graphics/material-import`, press Space to compare the imported finishes to equivalent Spark materials.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
@@ -185,7 +185,7 @@ seed = 7                                         # the same document makes the s
   `p.compute` reports the request, not device support. A device below the compute or buffer limits uses CPU
   billboards. The mesh grows in steps as particles need slots, up to 20,000. Raising `max`
   alone does not allocate those slots; a growth step restores the live stream on the new buffer. In
-  `examples/showcase/particle-bursts`, press **C** for the stream and **Space** to compare CPU and compute.
+  `examples/graphics/particle-bursts`, press **C** for the stream and **Space** to compare CPU and compute.
 - For a single one-shot effect without persistent simulation, use
   `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`
   and call `p:burst_gpu(8192)` **once**. It emits even when it returns false: do not also call `burst`.
@@ -235,7 +235,7 @@ local scene = timeline({
 The returned handle exposes `active`, `finished`, `paused`, `time`, and `duration`. Use `scene:pause()` and
 `scene:resume()` to hold or continue the clock, active clips and individual sounds without pausing a whole mixer bus.
 `scene:cancel()` stops owned playback, drops future cues and leaves camera and property values where they are.
-Sounds and animations started in an arbitrary callback remain under your control. Try Space in `examples/cutscene`.
+Sounds and animations started in an arbitrary callback remain under your control. Try Space in `examples/gameplay/cutscene`.
 
 ## Tweens
 

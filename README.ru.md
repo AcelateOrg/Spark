@@ -208,8 +208,9 @@ end
 Примеры в репозитории (см. [examples/README.md](examples/README.md); агентам: `spark api search <слово>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/showcase/playground        # 3D: физика, свои шейдеры
-cargo run -p hello                        # то же самое на чистом Rust
+target/release/spark examples/beginner/01-hello      # Первый урок: вращающийся куб
+target/release/spark examples/graphics/playground    # Физика и свои шейдеры
+cargo run -p hello                                   # Вращающиеся кубы на Rust
 ```
 
 ## Как работать с ИИ-агентом

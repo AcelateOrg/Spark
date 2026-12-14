@@ -8,7 +8,7 @@
 //!   "version": 1,
 //!   "engine": { "version": "1.0.0", "commit": null },
 //!   "run": {
-//!     "game": { "path": "examples/03-physics", "absolute": "C:/.../examples/03-physics" },
+//!     "game": { "path": "examples/beginner/03-physics", "absolute": "C:/.../examples/beginner/03-physics" },
 //!     "seed": 0, "frames": 40, "viewport": [320, 180], "fixed_dt": 0.016666668,
 //!     "headless": true, "mute": true,
 //!     "input": [ { "frame": 1, "event": "key", "name": "space", "down": true } ]
@@ -1266,7 +1266,7 @@ mod tests {
             engine_version: engine::VERSION.to_string(),
             commit: None,
             run: Run {
-                game: "examples/03-physics".into(),
+                game: "examples/beginner/03-physics".into(),
                 absolute: None,
                 seed: 7,
                 frames: 40,

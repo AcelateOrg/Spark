@@ -47,8 +47,8 @@ the distribution in a temporary profile, and runs the checks against the install
 [portable installation kit](#second-desktop-test-the-actual-archive-without-a-checkout) marked `desktop-playcheck`.
 The first build may take time; its per-commit build cache is separate from the desktop gate.
 
-Both forms run every example's `tests/release_play.luau` route, including nested projects such as
-`showcase/material-import` and `showcase/particle-bursts`. The report retains the full relative game path.
+Both forms stage each [release route](../../tests/README.md) with its example, including
+`graphics/material-import` and `graphics/particle-bursts`. The report retains the full relative game path.
 They replay cloud and night controls, check local light occlusion and five reference scenes on hardware
 (Vulkan **and** DX12 on Windows), and test standalone save recovery and world streaming. The `gi-probes`
 timings report 90 measured frames after 10 warm-up frames, not a universal frame budget. Inspect `report.json`
@@ -258,9 +258,9 @@ Use the installed **release** CLI, a quiet machine and the same driver. Save eac
 executable's `spark --version --json`. Capture each target separately; two APIs on the same board are not two GPUs.
 
 ```sh
-python tools/gpu_budget.py /path/to/spark --scene showcase/reflection-probes --sweep --frames 360 --size 960x540
-python tools/gpu_budget.py /path/to/spark --scene showcase/day-cycle --sweep --frames 360 --size 960x540
-python tools/gpu_budget.py /path/to/spark --scene showcase/gi-probes --sweep --frames 360 --size 960x540
+python tools/gpu_budget.py /path/to/spark --scene graphics/reflection-probes --sweep --frames 360 --size 960x540
+python tools/gpu_budget.py /path/to/spark --scene graphics/day-cycle --sweep --frames 360 --size 960x540
+python tools/gpu_budget.py /path/to/spark --scene graphics/gi-probes --sweep --frames 360 --size 960x540
 ```
 
 Each command runs one `spark report` against a temporary copy. `--sweep` adds TAA, a moving foreground cube and
@@ -388,8 +388,8 @@ A kit made with external fixtures retains `source_mode: desktop-external` and ca
 The full gate builds the locked release CLI and GUI editor, packages both executables, tests a fresh install and
 reinstall, and verifies that a missing, broken or mismatched editor is rejected without replacing the old pair or
 unrelated files in the install directory. Both installed executables must report the
-candidate version and commit. The gate enumerates templates with `spark new --list-templates`, finds games and
-scenarios under `examples/`, and compares the baselines listed in [the desktop matrix](../../tools/release-matrix.toml). The installed CLI builds
+candidate version and commit. The gate enumerates templates with `spark new --list-templates`, finds games under
+`examples/` and their routes under `tests/scenarios/`, and compares the baselines listed in [the desktop matrix](../../tools/release-matrix.toml). The installed CLI builds
 a packed game, which is then copied out of the project and run without source files. The archive and its SHA-256
 file are in `target/release-gate/`. Keep the archive that passed these checks for the candidate SHA.
 
