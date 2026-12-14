@@ -4,6 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -95,6 +97,17 @@ impl AssetPreviews {
         self.previews.insert(path.to_path_buf(), preview);
     }
 
+    #[cfg(test)]
+    pub(super) fn wait_for_model(&mut self, path: &Path, ctx: &egui::Context) {
+        let Some(Preview::Model(model)) = self.previews.get_mut(path) else { panic!("no model tab") };
+        let started = Instant::now();
+        while !model.poll(ctx) {
+            assert!(started.elapsed() < Duration::from_secs(5), "model preview stalled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(model.error.is_none(), "{:?}", model.error);
+    }
+
     pub fn close(&mut self, path: &Path) {
         if let Some(Preview::Sound(s)) = self.previews.get_mut(path) {
             s.stop();
@@ -131,7 +144,7 @@ impl AssetPreviews {
             self.imports = None;
         }
         for (path, preview) in &mut self.previews {
-            if changes.contains(path) && path.is_file() {
+            if changes.contains(path) && (matches!(preview, Preview::Model(_)) || path.is_file()) {
                 match preview {
                     Preview::Image(p) => p.reload(),
                     Preview::Sound(p) => p.reload(),
@@ -151,6 +164,10 @@ impl AssetPreviews {
         write_blocker: Option<&str>,
         actions: &mut Vec<Action>,
     ) {
+        // The inspector can be visible even when the asset tab is not.
+        if let Some(Preview::Model(model)) = self.previews.get_mut(path) {
+            model.poll(ui.ctx());
+        }
         let Some(preview) = self.previews.get(path) else { return };
         let dock_height = ui.available_height();
         egui::ScrollArea::vertical().id_salt(("asset-info", path)).show(ui, |ui| {
@@ -159,7 +176,7 @@ impl AssetPreviews {
             let summary = match preview {
                 Preview::Image(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
                 Preview::Sound(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
-                Preview::Model(p) if p.error.is_none() => Some(p.summary()),
+                Preview::Model(p) if p.job.is_none() && p.error.is_none() => Some(p.summary()),
                 _ => None,
             };
             let Some(summary) = summary else {
@@ -269,6 +286,12 @@ impl AssetPreviews {
     ) {
         if !self.previews.contains_key(path) {
             self.open(path);
+        }
+        if let Some(Preview::Model(model)) = self.previews.get_mut(path)
+            && !model.poll(ui.ctx())
+        {
+            centered(ui, t("asset.loading"));
+            return;
         }
         let stamp = engine::vfs::modified(&root.join(spark_project::assets::REGISTRY_FILE));
         if self.registry.as_ref().is_none_or(|(old, modified, _)| old != root || *modified != stamp) {
@@ -1303,8 +1326,105 @@ impl ClipPlacement {
     }
 }
 
+/// Only CPU data crosses threads. GPU targets, renderer and controls stay with the tab.
+struct LoadedModel {
+    world: World,
+    root: Option<ObjectId>,
+    stats: ModelStats,
+    center: Vec3,
+    source: Option<Revision>,
+    clips: Vec<anim::Clip>,
+    size: u64,
+}
+
+impl LoadedModel {
+    fn read(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
+        if cancelled() {
+            return Err("model loading cancelled".into());
+        }
+        let mut world = World::new();
+        // This tab reuses its renderer. A replacement model can reuse slot
+        // zero for different geometry, so its upload identities must not.
+        world.assets.isolate_renderer_cache();
+        world.scene.sky = None;
+        world.scene.background = Color::rgb(0.11, 0.115, 0.13);
+        world.scene.ambient = Color::rgb(0.42, 0.44, 0.5);
+        world.scene.sun.direction = Vec3::new(-0.45, -1.0, -0.6);
+        world.scene.sun.intensity = 1.1;
+        let key = path.to_string_lossy();
+        let full = world.assets.resolve(&key)?;
+        let stamp = engine::vfs::modified(&full);
+        let bytes = engine::vfs::read(&full)?;
+        let model = engine::model_import::load_with_streams(&world.assets.root, full, stamp, &bytes, cancelled)?;
+        if cancelled() {
+            return Err("model loading cancelled".into());
+        }
+        let id = world.assets.insert_prepared_model_with_streams(&key, model)?;
+        let root = engine::animation::spawn_model(&mut world, id, None);
+        let model = world.assets.model(id).ok_or("model unavailable after import")?;
+        let mut stats = ModelStats { nodes: model.nodes.len(), skins: model.skins.len(), size: model.bounds.size(), ..Default::default() };
+        for prims in &model.meshes {
+            for p in prims {
+                stats.meshes += 1;
+                if let Some(m) = world.assets.mesh(p.mesh) {
+                    stats.vertices += m.vertices.len();
+                    stats.triangles += m.indices.len() / 3;
+                }
+            }
+        }
+        // Counted by the asset preview's own measurement, so the two panels cannot report different numbers.
+        stats.materials = crate::preview::asset::model_counts(&world, id).map_or(0, |counts| counts.materials);
+        // Clip identity refers to the bytes just decoded, never a later reread.
+        let source = (!model.clips.is_empty()).then(|| Revision::of(&bytes));
+        let clips = model.clips.iter().map(|c| anim::Clip { name: c.name.clone(), duration: c.duration }).collect();
+        let center = model.bounds.center();
+        Ok(Self { world, root, stats, center, source, clips, size: bytes.len() as u64 })
+    }
+}
+
+/// Each tab and each revision gets a separate reply channel. Start on first
+/// display, not when a workspace restores a stack of hidden tabs.
+#[derive(Default)]
+struct ModelJob {
+    rx: Option<mpsc::Receiver<Result<LoadedModel, Blocked>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ModelJob {
+    fn poll(&mut self, path: &Path) -> Option<Result<LoadedModel, Blocked>> {
+        if self.rx.is_none() {
+            let path = path.to_owned();
+            let cancel = self.cancelled.clone();
+            let (tx, rx) = mpsc::channel();
+            let start = std::thread::Builder::new().name("spark-model-preview".into()).spawn(move || {
+                let cancelled = || cancel.load(Ordering::Relaxed);
+                let result = super::run_guarded(|| LoadedModel::read(&path, &cancelled)).and_then(|result| result);
+                if !cancelled() {
+                    let _ = tx.send(result.map_err(|detail| if path.is_file() { Blocked::Unreadable(detail) } else { Blocked::Missing }));
+                }
+            });
+            if let Err(e) = start {
+                return Some(Err(Blocked::Unreadable(e.to_string())));
+            }
+            self.rx = Some(rx);
+        }
+        match self.rx.as_ref()?.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(Blocked::Unreadable("loader crashed".into()))),
+        }
+    }
+}
+
+impl Drop for ModelJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
 struct ModelPreview {
     path: PathBuf,
+    job: Option<ModelJob>,
     gpu: Option<egui_wgpu::RenderState>,
     renderer: Option<Renderer>,
     target: Option<Target>,
@@ -1327,8 +1447,9 @@ struct ModelPreview {
 
 impl ModelPreview {
     fn new(path: PathBuf, gpu: Option<egui_wgpu::RenderState>) -> Self {
-        let mut p = Self {
+        Self {
             path,
+            job: Some(ModelJob::default()),
             gpu,
             renderer: None,
             target: None,
@@ -1346,68 +1467,49 @@ impl ModelPreview {
             orbit: Orbit { target: Vec3::ZERO, yaw: 0.6, pitch: -0.35, dist: 4.0, radius: 1.0 },
             size_on_disk: 0,
             last_frame: Instant::now(),
-        };
-        p.reload();
-        p
+        }
     }
 
     fn reload(&mut self) {
-        self.size_on_disk = file_size(&self.path);
-        let first = self.world.is_none() && self.error.is_none();
-        let mut world = World::new();
-        world.scene.sky = None;
-        world.scene.background = Color::rgb(0.11, 0.115, 0.13);
-        world.scene.ambient = Color::rgb(0.42, 0.44, 0.5);
-        world.scene.sun.direction = Vec3::new(-0.45, -1.0, -0.6);
-        world.scene.sun.intensity = 1.1;
-        // Keep the identity of the actual bytes decoded, not an mtime or a second disk read.
-        let loaded = (|| -> Result<_, String> {
-            let key = self.path.to_string_lossy();
-            let full = world.assets.resolve(&key)?;
-            let stamp = engine::vfs::modified(&full);
-            let bytes = engine::vfs::read(&full)?;
-            let model = engine::model_import::load_with_streams(&world.assets.root, full, stamp, &bytes, &|| false)?;
-            let id = world.assets.insert_prepared_model_with_streams(&key, model)?;
-            let model = world.assets.model(id).ok_or(t("preview.no_model"))?;
-            Ok((id, (!model.clips.is_empty()).then(|| Revision::of(&bytes))))
-        })();
-        let (id, source) = match loaded {
+        // Old clip actions must become unusable before a new file is even read.
+        self.source = None;
+        self.error = None;
+        self.job = Some(ModelJob::default());
+    }
+
+    /// Never wait for the filesystem, decoder or worker teardown on the UI thread.
+    fn poll(&mut self, ctx: &egui::Context) -> bool {
+        let Some(job) = &mut self.job else { return true };
+        let Some(result) = job.poll(&self.path) else {
+            ctx.request_repaint_after(Duration::from_millis(30));
+            return false;
+        };
+        self.job = None;
+        let loaded = match result {
             Ok(loaded) => loaded,
-            Err(e) => {
-                self.error = Some(load_failure(&self.path, e));
+            Err(error) => {
+                self.error = Some(error.text());
                 self.source = None;
                 self.clip = None;
                 self.clips.clear();
                 self.world = None;
                 self.root = None;
-                return;
+                self.size_on_disk = 0;
+                return true;
             }
         };
-        let root = engine::animation::spawn_model(&mut world, id, None);
-        let Some(model) = world.assets.model(id) else { return };
-        let mut stats = ModelStats { nodes: model.nodes.len(), skins: model.skins.len(), size: model.bounds.size(), ..Default::default() };
-        for prims in &model.meshes {
-            for p in prims {
-                stats.meshes += 1;
-                if let Some(m) = world.assets.mesh(p.mesh) {
-                    stats.vertices += m.vertices.len();
-                    stats.triangles += m.indices.len() / 3;
-                }
-            }
-        }
-        // Counted by the asset preview's own measurement, so the two panels cannot report different numbers.
-        stats.materials = crate::preview::asset::model_counts(&world, id).map_or(0, |counts| counts.materials);
-        let bounds = model.bounds;
+        let first = self.world.is_none();
         let playing = self.clip.and_then(|i| self.clips.get(i).cloned());
-        self.source = source;
-        self.clips = model.clips.iter().map(|c| anim::Clip { name: c.name.clone(), duration: c.duration }).collect();
-        self.stats = stats;
-        self.world = Some(world);
-        self.root = root;
-        self.error = None;
+        self.source = loaded.source;
+        self.clips = loaded.clips;
+        self.stats = loaded.stats;
+        self.world = Some(loaded.world);
+        self.root = loaded.root;
+        self.size_on_disk = loaded.size;
+        self.last_frame = Instant::now();
         // Keep the camera on reloads of the same file; frame it the first time.
-        let radius = (bounds.size().length() * 0.5).max(0.01);
-        let center = bounds.center();
+        let radius = (self.stats.size.length() * 0.5).max(0.01);
+        let center = loaded.center;
         if first || (self.orbit.radius - radius).abs() > radius * 0.5 {
             self.orbit.target = if center.is_finite() { center } else { Vec3::ZERO };
             self.orbit.radius = if radius.is_finite() { radius } else { 1.0 };
@@ -1417,6 +1519,7 @@ impl ModelPreview {
             Some(c) => self.play_clip(Some(c)),
             None => self.clip = None,
         }
+        true
     }
 
     /// Camera distance that shows the whole model.
@@ -1609,6 +1712,11 @@ impl ModelPreview {
             toolbar_info(ui, fmt_bytes(self.size_on_disk));
         });
 
+        if self.job.is_some() {
+            ctx.request_repaint();
+            centered(ui, t("asset.loading"));
+            return;
+        }
         if let (Some(clip), Some(world), Some(root)) = (self.clip, &mut self.world, self.root)
             && let Some(anim::Clip { duration, .. }) = self.clips.get(clip)
             && *duration > 0.0
@@ -1727,6 +1835,44 @@ impl Drop for ModelPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reloading_a_model_revokes_the_previous_reply_before_it_can_replace_the_new_clip() {
+        let root = crate::preview::fixtures::temp_dir("stale-model");
+        let file = crate::preview::fixtures::rig_glb(&root);
+        let mut previews = AssetPreviews::default();
+        let ctx = egui::Context::default();
+        previews.open(&file);
+        let Some(Preview::Model(model)) = previews.previews.get_mut(&file) else { panic!("no model") };
+        // Hold the first reply. No sleep or dependency on how fast the disk is.
+        let (reply, rx) = mpsc::channel();
+        let first = model.job.as_mut().unwrap();
+        assert!(first.rx.replace(rx).is_none(), "opening a hidden tab must not start decoding");
+        let cancelled = first.cancelled.clone();
+        assert!(!model.poll(&ctx));
+        previews.files_changed(&[file.clone()].into());
+        assert!(cancelled.load(Ordering::Relaxed));
+        previews.wait_for_model(&file, &ctx);
+        assert!(reply.send(Err(Blocked::Missing)).is_err());
+        let Some(Preview::Model(model)) = previews.previews.get_mut(&file) else { panic!("no model") };
+        assert!(model.poll(&ctx) && model.error.is_none());
+        assert!(model.clips.iter().any(|clip| clip.name == "walk"));
+        assert_eq!(model.source, file_tx::read_revision(&file).unwrap());
+
+        let upload = |model: &ModelPreview| {
+            let assets = &model.world.as_ref().unwrap().assets;
+            assert!(assets.mesh_count() > 0);
+            (assets.generation(), assets.mesh_uid(engine::MeshId(0)))
+        };
+        let previous = upload(model);
+        model.reload();
+        assert!(model.source.is_none(), "old clip commands must be stale immediately");
+        previews.wait_for_model(&file, &ctx);
+        let Some(Preview::Model(model)) = previews.previews.get(&file) else { panic!("no model") };
+        let current = upload(model);
+        assert_ne!(previous.0, current.0);
+        assert_ne!(previous.1, current.1);
+    }
 
     #[test]
     fn kinds_by_extension() {

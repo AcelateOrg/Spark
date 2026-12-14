@@ -788,6 +788,7 @@ fn the_model_clip_menu_adds_the_chosen_rig_in_two_clicks() {
                 frame(ws, vec![button(false)]).0
             };
             let request = |ws: &mut Workspace| {
+                ws.assets.wait_for_model(&model, &ctx);
                 frame(ws, vec![]);
                 let labels = frame(ws, vec![]).1;
                 let list = tf("asset.clips", &[("n", &3)]);
@@ -856,6 +857,7 @@ fn model_lod_uses_the_reviewed_pin_and_refreshes_only_the_selected_preview() {
     ws.handle(Action::OpenFile(model.clone()), &mut settings, &mut toasts);
     let ctx = egui::Context::default();
     crate::theme::apply(&ctx, 1.5);
+    ws.assets.wait_for_model(&model, &ctx);
     let frame = |ws: &mut Workspace, events, find| {
         let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 148.0));
         let mut actions = Vec::new();
