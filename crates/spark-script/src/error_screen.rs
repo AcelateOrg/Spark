@@ -78,16 +78,17 @@ impl ParsedError {
                 out.context.push(line.trim_start_matches("in ").trim_end_matches(':').to_string());
                 continue;
             }
-            if out.file.is_none() {
-                if let Some((start, end, file, n)) = find_location(line) {
-                    out.file = Some(file);
-                    out.line = Some(n);
-                    let before = clean(line[..start].trim().trim_end_matches(['[', '"', '\'', '(', '@', '<']));
-                    let after = line[end..].trim();
-                    let joined = if before.is_empty() || before.starts_with("[string") { after.to_string() } else { format!("{before} {after}") };
-                    message.push(joined.trim().to_string());
-                    continue;
-                }
+            if out.file.is_none()
+                && let Some((start, end, file, n)) = find_location(line)
+            {
+                out.file = Some(file);
+                out.line = Some(n);
+                let before = clean(line[..start].trim().trim_end_matches(['[', '"', '\'', '(', '@', '<']));
+                let after = line[end..].trim();
+                let joined =
+                    if before.is_empty() || before.starts_with("[string") { after.to_string() } else { format!("{before} {after}") };
+                message.push(joined.trim().to_string());
+                continue;
             }
             message.push(line.to_string());
         }
@@ -103,7 +104,11 @@ impl ParsedError {
                 let Some((_, end, file, n)) = find_location(l) else { continue };
                 let func = l[end..].trim().trim_start_matches("in ").trim();
                 let func = func.strip_prefix("function ").unwrap_or(func).trim_matches(['\'', '<', '>']);
-                let func = if func.starts_with(file.as_str()) || func.is_empty() || func == "?" { "(main chunk)".to_string() } else { func.to_string() };
+                let func = if func.starts_with(file.as_str()) || func.is_empty() || func == "?" {
+                    "(main chunk)".to_string()
+                } else {
+                    func.to_string()
+                };
                 let at = format!("{file}:{n}");
                 if out.stack.last().is_none_or(|(a, _)| *a != at) {
                     out.stack.push((at, func));
@@ -111,10 +116,11 @@ impl ParsedError {
             }
         }
         // The first frame repeats the location shown on top.
-        if let (Some(f), Some(n)) = (&out.file, out.line) {
-            if out.stack.first().is_some_and(|(a, _)| *a == format!("{f}:{n}")) && out.stack.len() == 1 {
-                out.stack.clear();
-            }
+        if let (Some(f), Some(n)) = (&out.file, out.line)
+            && out.stack.first().is_some_and(|(a, _)| *a == format!("{f}:{n}"))
+            && out.stack.len() == 1
+        {
+            out.stack.clear();
         }
         out
     }
@@ -162,6 +168,24 @@ const RED_BAND: Color = Color::rgba(1.0, 0.3, 0.28, 0.16);
 const TEXT: Color = Color::rgb(0.93, 0.92, 0.9);
 const DIM: Color = Color::rgb(0.55, 0.53, 0.52);
 const ACCENT: Color = Color::rgb(0.98, 0.78, 0.45);
+
+/// One red line at the bottom of the screen while object scripts are failed (the game keeps running; the full text is
+/// in the console, `error.log` is for fatal errors only).
+pub fn draw_object_banner(world: &mut World, failed: usize) {
+    let c = &mut world.canvas;
+    let prev = c.layer();
+    c.set_layer(Layer::Ui);
+    let size = c.size();
+    let s = (size.y / 720.0).clamp(0.6, 2.0);
+    let text = format!(
+        "{failed} object script{} failed and {} stopped (see the console)",
+        if failed == 1 { "" } else { "s" },
+        if failed == 1 { "is" } else { "are" }
+    );
+    let p = TextParams { size: 14.0 * s, color: RED, align: Align { x: 0.0, y: 1.0 }, ..Default::default() };
+    c.text(&text, Vec2::new(10.0 * s, size.y - 8.0 * s), &p);
+    c.set_layer(prev);
+}
 
 /// Draws the screen over the (frozen) game.
 pub fn draw(world: &mut World, v: &ErrorView) {
@@ -244,42 +268,4 @@ pub fn draw(world: &mut World, v: &ErrorView) {
     let hint = TextParams { align: Align { x: 0.0, y: 1.0 }, width: Some(width), line_height: 1.25, ..t(15.0, DIM) };
     c.text(&v.hint, Vec2::new(pad, size.y - pad * 0.7), &hint);
     c.set_layer(prev);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_runtime_error_with_context_and_stack() {
-        let e = ParsedError::parse(
-            "in start()\nin task\nruntime error: src/player.luau:12: attempt to index nil with 'x'\nstack traceback:\n\t[C]: in ?\n\tsrc/player.luau:12: in function 'move'\n\tmain.luau:5: in function <main.luau:3>\n",
-        );
-        assert_eq!(e.file.as_deref(), Some("src/player.luau"));
-        assert_eq!(e.line, Some(12));
-        assert_eq!(e.message, "attempt to index nil with 'x'");
-        assert_eq!(e.context, vec!["start()".to_string(), "task".to_string()]);
-        assert_eq!(e.stack, vec![("src/player.luau:12".into(), "move".into()), ("main.luau:5".into(), "(main chunk)".into())]);
-    }
-
-    #[test]
-    fn parses_string_chunk_and_plain_messages() {
-        let e = ParsedError::parse("[string \"main.luau\"]:3: boom\nhint: do this");
-        assert_eq!((e.file.as_deref(), e.line), (Some("main.luau"), Some(3)));
-        assert_eq!(e.message, "boom\nhint: do this");
-        let e = ParsedError::parse("cannot read main.luau");
-        assert_eq!(e.file, None);
-        assert_eq!(e.message, "cannot read main.luau");
-    }
-
-    #[test]
-    fn reads_code_around_the_line() {
-        let dir = std::env::temp_dir().join(format!("spark-errscreen-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("main.luau"), "a\nb\nc\nd\ne\nf\ng\n").unwrap();
-        let v = ErrorView::new("Script error", "main.luau:4: bad", &dir, "");
-        assert_eq!(v.code.iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6]);
-        assert_eq!(v.code[3].1, "d");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

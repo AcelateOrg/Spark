@@ -1,51 +1,80 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/hello"]
+members = ["crates/*", "examples/games/orbit-lanterns", "tools/licenses"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MPL-2.0"
-authors = ["Acelate"]
-homepage = "https://acelate.com/spark"
-repository = "https://github.com/AcelateOrg/Spark"
+authors = ["Spark Contributors"]
+homepage = "https://github.com/dimskoff/Spark"
+repository = "https://github.com/dimskoff/Spark"
 keywords = ["gamedev", "engine", "luau", "wgpu", "ai"]
 categories = ["game-engines"]
 
 [workspace.dependencies]
+web-time = "1"
 spark = { path = "crates/spark" }
+spark-codecs = { path = "crates/spark-codecs" }
+spark-types = { path = "crates/spark-types" }
+spark-ui = { path = "crates/spark-ui" }
+spark-import = { path = "crates/spark-import" }
+spark-nav = { path = "crates/spark-nav" }
+spark-anim = { path = "crates/spark-anim" }
 spark-core = { path = "crates/spark-core" }
 spark-window = { path = "crates/spark-window" }
 spark-render = { path = "crates/spark-render" }
 spark-audio = { path = "crates/spark-audio" }
+spark-video = { path = "crates/spark-video" }
 spark-physics = { path = "crates/spark-physics" }
 spark-script = { path = "crates/spark-script" }
 spark-discord = { path = "crates/spark-discord" }
 spark-devtools = { path = "crates/spark-devtools" }
 spark-project = { path = "crates/spark-project" }
+spark-api = { path = "crates/spark-api" }
+spark-reflect = { path = "crates/spark-reflect" }
+spark-reflect-derive = { path = "crates/spark-reflect-derive" }
+spark-scene = { path = "crates/spark-scene" }
+spark-net = { path = "crates/spark-net" }
+spark-web = { path = "crates/spark-web" }
 
-glam = { version = "0.34", features = ["bytemuck"] }
+glam = { version = "0.34", features = ["bytemuck", "serde"] }
+# Snapshot v1 and prepared models both use the bincode 2 standard configuration.
+bincode = { package = "bincode-next", version = "2.1", default-features = false, features = ["std", "serde"] }
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
 env_logger = "0.11"
 wgpu = "30"
 winit = "0.30"
 pollster = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 mlua = { version = "0.12", features = ["luau"] }
+rapier2d = "0.36"
 rapier3d = "0.36"
 kira = "0.12"
 gilrs = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Proc-macro stack for spark-reflect-derive (syn 2.x is already in Cargo.lock via serde_derive).
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "proc-macro", "printing", "clone-impls", "full"] }
+quote = "1"
+proc-macro2 = "1"
 
 # Fast debug builds: our code lightly optimized, dependencies fully optimized.
 [profile.dev]
 opt-level = 1
+# Keep debug info in separate .pdb/.dwo files so the MSVC linker does not need to
+# merge the full debug section in memory (avoids LNK1102 on machines with <32 GB RAM).
+split-debuginfo = "unpacked"
+# File and line numbers for backtraces and panics; full variable info is opt-in (`CARGO_PROFILE_DEV_DEBUG=true`).
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+# Dependencies are never stepped through: no debug info for them. With full debug info every test binary carried
+# wgpu, naga, rapier and Luau's symbols (hundreds of MB each), and the target folder grew past 100 GB.
+debug = false
 
 [profile.release]
 lto = "thin"

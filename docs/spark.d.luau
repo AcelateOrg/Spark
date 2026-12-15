@@ -1,5 +1,5 @@
 -- Spark Engine - Luau type definitions for luau-lsp (autocomplete + type checking in VS Code / Zed / Neovim).
--- Generated for the API in docs/LUAU_API.md (in a game: docs/SPARK_API.md). Do not edit inside a game:
+-- Generated for the API in docs/SPARK_API.md. Do not edit inside a game:
 -- `spark docs .` overwrites it with the version that matches the engine.
 --
 -- VS Code: install "Luau Language Server" (JohnnyMorganz.luau-lsp); `spark new` writes .vscode/settings.json:
@@ -10,7 +10,7 @@
 
 -- Keys accepted by input.down / pressed / released / repeated and sent by key_pressed / key_released
 -- (physical US-layout positions). Aliases: shift ctrl alt super esc return - = [ ] \ ; ' , . / ` del ins pgup pgdn ...
-type Key =
+export type Key =
     "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
     | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z"
     | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
@@ -27,92 +27,487 @@ type Key =
     | "numpad0" | "numpad1" | "numpad2" | "numpad3" | "numpad4" | "numpad5" | "numpad6" | "numpad7" | "numpad8" | "numpad9"
     | "numpad_add" | "numpad_subtract" | "numpad_multiply" | "numpad_divide" | "numpad_decimal"
 
-type MouseButton = "left" | "right" | "middle" | "back" | "forward"
+export type MouseButton = "left" | "right" | "middle" | "back" | "forward"
 
-type PadButton =
+export type PadButton =
     "a" | "b" | "x" | "y" | "lb" | "rb" | "lt" | "rt" | "back" | "start" | "lstick" | "rstick"
     | "up" | "down" | "left" | "right"
 
-type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
+export type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
 
 -- "red", "#ff8800", "#f80", "#rrggbbaa", 0xff8800, Color.rgb(...), vec3(r, g, b) or {r, g, b}
-type ColorLike = string | number | Color | vector | { number }
+export type ColorLike = string | number | Color | vector | { number }
 
-type Ease =
+export type Ease =
     "linear" | "in" | "out" | "in_out" | "smooth" | "in_quad" | "out_quad" | "in_out_quad"
     | "in_cubic" | "out_cubic" | "in_out_cubic" | "in_sine" | "out_sine" | "in_out_sine"
     | "in_expo" | "out_expo" | "in_back" | "out_back" | "out_elastic" | "in_bounce" | "out_bounce"
 
-type Align =
+export type Align =
     "top_left" | "top" | "top_right" | "left" | "center" | "right" | "bottom_left" | "bottom" | "bottom_right"
 
-type BodyType = "dynamic" | "static" | "kinematic"
+export type BodyType = "dynamic" | "static" | "kinematic"
 
-type BodySpec = {
-    type: BodyType?,
+export type BlendMode = "auto" | "opaque" | "alpha" | "additive"
+
+-- @generated components begin
+export type ColliderPart = {
+    -- Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.
+    -- Default "box".
     shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?,
-    size: vector?,
+    -- Full size (width, height, depth).
+    -- Default vec3(1, 1, 1).
+    -- Used by "box".
+    size: (number | vector)?,
+    -- Radius.
+    -- Greater than 0. Default 0.5.
+    -- Used by "sphere", "capsule", "cylinder".
     radius: number?,
+    -- "capsule": Total height including the caps. Greater than 0. Default 2.
+    -- "cylinder": Height. Greater than 0. Default 1.
     height: number?,
+    -- Offset from the body origin before the object's scale is applied.
+    -- Unit: m. Default vec3(0, 0, 0).
+    position: vector?,
+    -- Local pitch, yaw and roll relative to the body. Scene files use degrees; Luau uses radians.
+    rotation: vector?,
+}
+
+export type BodySpec = {
+    -- How the body moves.
+    -- Default "dynamic".
+    type: BodyType?,
+    -- Collision shape in the object's local space.
+    -- Default "auto".
+    shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?,
+    -- Full size (width, height, depth).
+    -- Default vec3(1, 1, 1).
+    -- Used by "box".
+    size: (number | vector)?,
+    -- Radius.
+    -- Greater than 0. Default 0.5.
+    -- Used by "sphere", "capsule", "cylinder".
+    radius: number?,
+    -- "capsule": Total height including the caps. Greater than 0. Default 2.
+    -- "cylinder": Height. Greater than 0. Default 1.
+    height: number?,
+    -- A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
+    colliders: { ColliderPart }?,
+    -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
+    -- Greater than 0.
     mass: number?,
+    -- Surface friction (0 = ice).
+    -- At least 0. Default 0.5.
     friction: number?,
+    -- 0 = no bounce, 1 = perfectly elastic.
+    -- Default 0.
     bounciness: number?,
+    -- Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless
+    -- `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
+    layer: string?,
+    -- Sensors detect overlaps (collision events) but don't push anything.
+    -- Default false.
     sensor: boolean?,
+    -- Keeps the body upright (characters).
+    -- Default false.
     lock_rotation: boolean?,
+    -- Multiplier of the world gravity for this body (0 = floats, negative = rises).
+    -- Default 1.
     gravity_scale: number?,
+    -- Slows the linear velocity down over time.
+    -- Default 0.
     damping: number?,
+    -- Slows the rotation down over time.
+    -- Default 0.05.
     angular_damping: number?,
+    -- Continuous collision detection for fast objects (bullets).
+    -- Default false.
     ccd: boolean?,
+    -- World-space velocity (m/s). Written back by the simulation; set it to change it.
+    -- Unit: m/s. Default vec3(0, 0, 0).
     velocity: vector?,
+    -- World-space angular velocity (rad/s).
+    -- Unit: rad/s. Default vec3(0, 0, 0).
     angular_velocity: vector?,
 }
 
-type LightSpec = {
-    type: ("point" | "spot")?,
-    color: ColorLike?,
-    intensity: number?,
-    range: number?,
-    angle: number?,
-    softness: number?,
-    shadows: boolean?,
+export type ColliderPart2d = {
+    -- Default "box".
+    shape: ("box" | "circle" | "capsule")?,
+    -- Full width and height.
+    -- At least 0.0001. Default vec3(1, 1, 0).
+    -- Used by "box".
+    size: vector?,
+    -- At least 0.0001. Default 0.5.
+    -- Used by "circle", "capsule".
+    radius: number?,
+    -- Total height including the caps (at least the diameter).
+    -- At least 0.0001. Default 2.
+    -- Used by "capsule".
+    height: number?,
+    -- Offset in the body's rigid frame.
+    -- Default vec3(0, 0, 0).
     position: vector?,
+    -- Turn from the body axes, in radians.
+    rotation: number?,
+}
+
+export type Body2dSpec = {
+    -- Static, kinematic or dynamic body.
+    -- Default "dynamic".
+    type: BodyType?,
+    -- Shape used when no compound collider parts are present.
+    -- Default "box".
+    shape: ("box" | "circle" | "capsule")?,
+    -- Full width and height.
+    -- At least 0.0001. Default vec3(1, 1, 0).
+    -- Used by "box".
+    size: vector?,
+    -- At least 0.0001. Default 0.5.
+    -- Used by "circle", "capsule".
+    radius: number?,
+    -- Total height including the caps (at least the diameter).
+    -- At least 0.0001. Default 2.
+    -- Used by "capsule".
+    height: number?,
+    -- If nonempty, replaces `shape`. Parts share the body's sensor, mass, layer and material.
+    colliders: { ColliderPart2d }?,
+    -- Total mass in kg, or density 1 across the collider if absent.
+    -- Greater than 0.
+    mass: number?,
+    -- Friction coefficient shared by the collider parts.
+    -- At least 0. Default 0.5.
+    friction: number?,
+    -- Restitution coefficient between zero and one.
+    -- Range 0 to 1. Default 0.
+    bounciness: number?,
+    -- Collision layer name.
+    layer: string?,
+    -- Reports overlaps without applying contact forces.
+    -- Default false.
+    sensor: boolean?,
+    -- Prevents rotation around the Z axis.
+    -- Default false.
+    lock_rotation: boolean?,
+    -- Multiplier applied to the 2D world's gravity.
+    -- Default 1.
+    gravity_scale: number?,
+    -- Rate at which linear movement slows down.
+    -- At least 0. Default 0.
+    damping: number?,
+    -- Rate at which angular movement slows down.
+    -- At least 0. Default 0.05.
+    angular_damping: number?,
+    -- Enables continuous collision detection for fast bodies.
+    -- Default false.
+    ccd: boolean?,
+    -- Current linear velocity in world XY coordinates.
+    -- Default vec3(0, 0, 0).
+    velocity: vector?,
+    -- Current angular velocity around Z.
+    -- Unit: rad/s. Default 0.
+    angular_velocity: number?,
+}
+
+export type LightOptions = {
+    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+    -- Default "point".
+    type: ("point" | "spot")?,
+    -- Light color.
+    -- Default rgba(1, 1, 1, 1).
+    color: ColorLike?,
+    -- Brightness multiplier (0 = off). Must be 0 or more.
+    -- At least 0. Default 1.
+    intensity: number?,
+    -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
+    -- At least 0.01 m.
+    -- Defaults to 10 m for point lights and 15 m for spot lights.
+    range: number?,
+    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    -- Default false.
+    shadows: boolean?,
+    -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
+    -- Used by "spot".
+    angle: number?,
+    -- 0..1 = blurry edge.
+    -- Range 0 to 1. Default 0.3.
+    -- Used by "spot".
+    softness: number?,
+}
+
+export type LightSpec = {
+    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+    -- Default "point".
+    type: ("point" | "spot")?,
+    -- Light color.
+    -- Default rgba(1, 1, 1, 1).
+    color: ColorLike?,
+    -- Brightness multiplier (0 = off). Must be 0 or more.
+    -- At least 0. Default 1.
+    intensity: number?,
+    -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
+    -- At least 0.01 m.
+    -- Defaults to 10 m for point lights and 15 m for spot lights.
+    range: number?,
+    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    -- Default false.
+    shadows: boolean?,
+    -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
+    -- Used by "spot".
+    angle: number?,
+    -- 0..1 = blurry edge.
+    -- Range 0 to 1. Default 0.3.
+    -- Used by "spot".
+    softness: number?,
+    -- Position of the light object.
+    position: vector?,
+    -- Rotation of the light object (spot lights shine along -Z).
     rotation: vector?,
+    -- Parent object.
     parent: Object?,
+    -- Name of the light object.
     name: string?,
 }
 
-type BlendMode = "auto" | "opaque" | "alpha" | "additive"
-
-type SpawnProps = {
+export type SpawnProps = {
+    -- Name shown in the hierarchy and used by `find(name)`.
     name: string?,
-    position: vector?,
-    rotation: vector?,
-    scale: (number | vector)?,
+    -- Drawn (children inherit it being off).
+    -- Default true.
     visible: boolean?,
-    parent: Object?,
+    -- Position in meters.
+    -- Unit: m. Default vec3(0, 0, 0).
+    position: vector?,
+    -- Rotation as Euler angles in radians: (pitch, yaw, roll) = rotation around X, Y, Z, applied Y, then X, then Z. Relative to the parent.
+    rotation: vector?,
+    -- Scale per axis (1 = original size).
+    -- Default vec3(1, 1, 1).
+    scale: (number | vector)?,
+    -- Base color (multiplied with the texture).
+    -- Default rgba(1, 1, 1, 1).
     color: ColorLike?,
-    body: (BodyType | boolean | BodySpec)?,
-    light: LightSpec?,
-    shader: Shader?,
-    data: { number }?,
+    -- Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.
+    -- Default {0, 0, 0, 0}.
+    data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?,
+    -- Blending with the background (see `BlendMode`).
+    -- Default "auto".
     blend: BlendMode?,
+    -- Draw back faces too (leaves, flags, planes seen from below).
+    -- Default false.
     double_sided: boolean?,
+    -- Casts a shadow from the sun (`RenderSettings::shadows`).
+    -- Default true.
     cast_shadow: boolean?,
+    -- Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.
+    -- Default false.
     pbr: boolean?,
+    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.
+    -- Range 0 to 1. Default 0.
     metallic: number?,
+    -- 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.
+    -- Range 0 to 1. Default 0.5.
     roughness: number?,
+    -- Light the surface emits by itself, added after lighting (black = none). Works in every mode.
+    -- Default rgba(0, 0, 0, 1).
     emissive: ColorLike?,
+    -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
+    -- Range 0 to 1. Default 0.3.
+    alpha_cutoff: number?,
+    -- Parent object; position, rotation and scale are then relative to it.
+    parent: Object?,
+    -- Adds a rigid body: a type name, `true` (dynamic) or a spec table.
+    body: (BodyType | true | BodySpec)?,
+    -- Adds an XY rigid body. Cannot be used together with `body`.
+    body2d: (BodyType | true | Body2dSpec)?,
+    -- Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`.
+    light: (true | "point" | "spot" | LightOptions)?,
+    -- Custom surface shader.
+    shader: Shader?,
+    -- Normal map: a texture or an image path; `false` removes it.
     normal_map: (Texture | string | false)?,
+    -- Occlusion / roughness / metallic map: a texture or an image path; `false` removes it.
+    orm_map: (Texture | string | false)?,
+    -- Where the surface glows (times `emissive`): a texture or an image path; `false` removes it.
+    emissive_map: (Texture | string | false)?,
+    -- spawn(model, { node = "name" }): only that node of a model (and its children), moved to the origin in X / Z
+    node: string?,
+    -- Level-of-detail meshes: `{ distance, mesh }` pairs.
     lod: { LodLevel }?,
+}
+-- @generated components end
+
+-- Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.
+-- The fracture is built now from the current local bounds; the same seed always gives the same chunks.
+export type DestructibleSpec = {
+    -- How many convex chunks the object breaks into.
+    -- Default 12.
+    pieces: number?,
+    -- Impact force that breaks it. A contact uses the reduced mass times its impact speed; the hit breaks it only when
+    -- the force is strictly above this.
+    -- Default 100.
+    strength: number?,
+    -- Seed of the fracture pattern: the same seed gives the same chunks.
+    -- Default 1.
+    seed: number?,
+    -- Seconds until the debris is removed (0 keeps it).
+    -- Default 10.
+    debris_life: number?,
+    -- Multiplier of the speed chunks fly away from the hit point.
+    -- Default 1.
+    impulse_scale: number?,
 }
 
 -- `{distance, mesh}`: from `distance` meters away the object draws `mesh`.
-type LodLevel = { number | Mesh }
+export type LodLevel = { number | Mesh }
 
-type Hit = { object: Object, point: vector, normal: vector, distance: number }
-type CollisionInfo = { speed: number, sensor: boolean }
-type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
-type TweenOptions = {
+export type Hit = { object: Object, point: vector, normal: vector, distance: number }
+export type CollisionInfo = { speed: number, sensor: boolean }
+-- What a physics query looks at: `layers` = only these, `sensors` = sensors too.
+export type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
+export type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
+export type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }
+export type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
+-- A sphere radius, a box size or a shape with its keys.
+export type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
+export type JointOptions = {
+    type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?,
+    anchor: (vector | Object)?,
+    axis: vector?,
+    limits: { number }?,
+    motor: { speed: number, force: number? }?,
+    length: number?,
+    stiffness: number?,
+    damping: number?,
+    collide: boolean?,
+    -- Solve the pair as one articulation with its neighbours, so a long chain stays together under load. Default false.
+    multibody: boolean?,
+    -- Constraint softness: 0 = rigid, 1 = springy. Default 0.
+    softness: number?,
+}
+export type JointOptions2d = {
+    type: ("fixed" | "hinge" | "slider" | "rope" | "spring")?,
+    anchor: (vector | Object)?,
+    axis: vector?,
+    limits: { number }?,
+    motor: { speed: number, force: number? }?,
+    length: number?,
+    stiffness: number?,
+    damping: number?,
+    collide: boolean?,
+}
+-- How `physics.rope` builds a rope.
+export type RopeOptions = {
+    -- Capsule segments from 2 to 128. Default 16.
+    segments: number?,
+    -- Capsule radius in metres. Default 0.03 m.
+    radius: number?,
+    -- Total rest length in metres between the tie points; default their distance (taut).
+    length: number?,
+    -- Collision layer of the segments; it never collides with itself. Default "rope".
+    layer: string?,
+    -- Surface friction of the capsules. Default 0.5.
+    friction: number?,
+    -- 0 = no bounce, 1 = perfectly elastic. Default 0.
+    bounciness: number?,
+    -- Mass per metre in kg. Default 0.25 kg/m.
+    density: number?,
+    -- 0 = a springy cable, 1 = a rigid chain. Default 1.
+    stiffness: number?,
+    -- Local point on the first object where the rope is tied; default the surface facing the other end.
+    anchor_a: vector?,
+    -- Local point on the second object where the rope is tied; default the surface facing the other end.
+    anchor_b: vector?,
+}
+export type RagdollOptions = {
+    layer: string?,
+    friction: number?,
+    bounciness: number?,
+    radius: number?,
+    collide: boolean?,
+    -- Per-bone cone limits in radians: swing away from the parent and twist around the bone.
+    -- Bones not named use defaults chosen by their name (spine, upper_arm, thigh, shin, head, ...).
+    limits: { [string]: { swing: number?, twist: number? } }?,
+}
+export type CharacterOptions = {
+    -- Capsule radius in meters. Default: the radius of the object's capsule collider.
+    radius: number?,
+    -- Standing capsule height in meters. Default: the height of the object's capsule collider.
+    height: number?,
+    -- Capsule height while crouching. Default: 0.55 * height.
+    crouch_height: number?,
+    -- Tallest step the character climbs, in meters. Default: 0.45.
+    max_step: number?,
+    -- Width of the ledge a step may land on, in meters. Default: 0.2.
+    step_width: number?,
+    -- How far down the character snaps to the ground, in meters. Default: 0.3.
+    snap: number?,
+    -- Steepest walkable slope in radians. Default: 50 degrees.
+    max_slope: number?,
+    -- Slope in radians where the character starts sliding down. Default: 45 degrees.
+    slide_slope: number?,
+    -- Top horizontal speed in m/s. Default: 6.
+    speed: number?,
+    -- How fast the horizontal velocity approaches the input on the ground, 1/s. Default: 60.
+    acceleration: number?,
+    -- The same in the air, 1/s. Default: 12.
+    air_acceleration: number?,
+    -- Fraction (0..1) of `air_acceleration` that air input may use. Default: 0.35.
+    air_control: number?,
+    -- Upward speed of a jump in m/s. Default: 6.
+    jump_speed: number?,
+    -- Multiplier of world gravity. Default: 1.
+    gravity_scale: number?,
+    -- Largest downward speed in m/s. Default: 40.
+    terminal_velocity: number?,
+    -- How long after leaving the ground a jump still works, in seconds. Default: 0.12.
+    coyote_time: number?,
+    -- How long before landing a jump press is remembered, in seconds. Default: 0.12.
+    jump_buffer: number?,
+    -- Dynamic bodies at or below this mass are pushed, kg. Default: 80.
+    push_mass: number?,
+    -- Force applied to a pushed body, in newtons. Default: 120.
+    push_force: number?,
+    -- Up axis of the character. Default: (0, 1, 0).
+    up: vector?,
+}
+export type WaveSpec = {
+    -- Peak height of the wave sum, in metres.
+    -- At least 0. Default 0.25.
+    amplitude: number?,
+    -- Wavelength of the main wave, in metres.
+    -- Greater than 0. Default 8.
+    length: number?,
+    -- Phase speed of the main wave, in metres per second; negative moves backwards.
+    -- Default 1.
+    speed: number?,
+    -- Horizontal direction the main wave travels in; Y is ignored.
+    -- Default vec3(1, 0, 0).
+    direction: vector?,
+}
+export type WaterSpec = {
+    -- Lower corner of the volume in world space.
+    min: vector,
+    -- Upper corner of the volume in world space. The top surface is `level`, not `max.y`.
+    max: vector,
+    -- Height of the top surface in world space, in metres.
+    level: number,
+    -- Mass of a cubic metre of the liquid, in kg/m³. Fresh water is 1000.
+    -- Greater than 0. Default 1000.
+    density: number?,
+    -- How quickly a body is pulled towards the volume's flow, in 1/s.
+    -- At least 0. Default 2.
+    drag: number?,
+    -- How quickly a spinning body slows down in the water, in 1/s.
+    -- At least 0. Default 0.5.
+    angular_drag: number?,
+    -- Velocity of the water itself, in m/s; floating bodies are carried along by it.
+    -- Default vec3(0, 0, 0).
+    flow: vector?,
+    -- Waves on top of `level`; the surface is flat when this is absent.
+    waves: WaveSpec?,
+}
+export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
+export type TweenOptions = {
     ease: Ease?,
     delay: number?,
     loop: boolean?,
@@ -121,7 +516,7 @@ type TweenOptions = {
     done: (() -> ())?,
     owner: Object?,
 }
-type TextOptions = {
+export type TextOptions = {
     size: number?,
     color: ColorLike?,
     align: Align?,
@@ -130,7 +525,13 @@ type TextOptions = {
     line_height: number?,
     shadow: (boolean | ColorLike)?,
 }
-type SoundOptions = {
+export type SoundOptions = {
+    -- quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
+    occlusion: boolean?,
+    -- pitch follows the relative speed of the source and the listener; for sounds with `at`
+    doppler: boolean?,
+    -- analytic binaural spatialization for headphone playback (requires `at`)
+    hrtf: boolean?,
     volume: number?,
     pitch: number?,
     pan: number?,
@@ -140,8 +541,26 @@ type SoundOptions = {
     at: (vector | Object)?,
     range: number?,
 }
-type MeshOptions = { tile: number?, cell: number? }
-type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+-- A box in world metres whose reverb reaches the listener inside it.
+export type ReverbZoneOptions = {
+    -- opposite corners of the box, any order
+    min: vector,
+    max: vector,
+    -- hall (large, long tail), room (small), cave (long and bright) or outdoor (short and damped); default "room"
+    preset: ("hall" | "room" | "cave" | "outdoor")?,
+    -- share of the reverb inside the box, 0..1 (default 1)
+    mix: number?,
+}
+export type MeshOptions = { tile: number?, cell: number? }
+export type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+export type VideoOptions = {
+    -- wrap to the first frame instead of ending (the soundtrack restarts too)
+    looping: boolean?,
+    -- soundtrack volume, 1 = original
+    volume: number?,
+    -- start playing immediately; the default shows the first frame and waits for `play`
+    autoplay: boolean?,
+}
 
 -- ===================================================================== classes
 
@@ -155,9 +574,66 @@ declare extern type Color with
 end
 
 declare extern type Mesh with
+    -- drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
+    function free(self): ()
+end
+
+-- A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
+declare extern type Loading with
+    -- true when `get()` returns the asset
+    ready: boolean
+    -- 0 when queued, 1 when ready
+    progress: number
+    failed: boolean
+    cancelled: boolean
+    -- why it failed (also "cancelled")
+    error: string?
+    path: string
+    kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
+    -- stops a job that has not finished; true when it was stopped
+    function cancel(self): boolean
+    -- the loaded Texture or Model; an error while it is loading or after it failed
+    function get(self): any
 end
 
 declare extern type Texture with
+    -- drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
+    function free(self): ()
+end
+
+-- A `.spv` clip decoded at runtime with no system codec (`Video.load`). Its texture follows the playback position.
+declare extern type Video with
+    -- frame size in pixels
+    width: number
+    height: number
+    -- frames per second
+    fps: number
+    -- length in seconds
+    duration: number
+    -- playback position in seconds; it follows the simulation clock
+    time: number
+    -- true while the clock is frozen
+    paused: boolean
+    -- true while the clock is advancing
+    playing: boolean
+    -- wrap at the end instead of ending
+    looping: boolean
+    -- true once a non-looping clip reached its end
+    ended: boolean
+    -- index of the frame the texture shows now
+    frame: number
+    -- the pixels of the current frame; a material with this texture moves as the clip plays
+    texture: Texture
+    function play(self): ()
+    function pause(self): ()
+    -- jump to `seconds` and show that exact frame; the soundtrack follows
+    function seek(self, seconds: number): ()
+    -- rewind to the first frame and pause
+    function stop(self): ()
+    function set_volume(self, volume: number): ()
+    function set_looping(self, on: boolean): ()
+    -- stops the soundtrack and drops the texture; true when this call removed the clip (false when it was already gone)
+    function destroy(self): boolean
 end
 
 declare extern type Material with
@@ -175,19 +651,64 @@ declare extern type Material with
     roughness: number
     emissive: Color
     normal_map: Texture?
+    orm_map: Texture?
+    emissive_map: Texture?
+    alpha_cutoff: number
+    clearcoat: number
+    clearcoat_roughness: number
+    sheen: number
+    sheen_roughness: number
+    sheen_color: Color?
+    sheen_color_map: Texture?
+    sheen_roughness_map: Texture?
+    -- how much of the opaque scene behind the surface shows through, 0..1 (glass, water, ice)
+    transmission: number
+    -- index of refraction that bends the scene behind: 1.33 water, 1.5 glass, 2.4 diamond
+    ior: number
+    -- metres of the volume the refracted light crosses (Beer-Lambert tint over this distance)
+    thickness: number
+    -- color the volume keeps after 5 cm (the tint of `with_transmission`)
+    transmission_tint: Color
+    subsurface: number
+    subsurface_color: Color
+    subsurface_radius: number
+    subsurface_thickness: number
     function with_metallic(self, metallic: number): Material
     function with_roughness(self, roughness: number): Material
     function with_emissive(self, color: ColorLike): Material
     function with_normal_map(self, texture: (Texture | string)?): Material
+    function with_orm_map(self, texture: (Texture | string)?): Material
+    function with_emissive_map(self, texture: (Texture | string)?): Material
+    function with_alpha_cutoff(self, cutoff: number): Material
+    -- clear lacquer over the surface (car paint, varnish): amount 0..1, roughness of the coat (default 0.05); turns PBR on
+    function with_clearcoat(self, amount: number, roughness: number?): Material
+    -- soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on
+    function with_sheen(self, amount: number, roughness: number?): Material
+    -- independent fabric tint at full strength; roughness defaults to 0 as in glTF, turns PBR on
+    function with_sheen_color(self, color: ColorLike, roughness: number?): Material
+    -- optional sRGB tint and linear alpha roughness maps; nil clears a slot
+    function with_sheen_maps(self, color: (Texture | string)?, roughness: (Texture | string)?): Material
+    -- glass / water / ice: amount 0..1 of the opaque scene shows through, bent by ior (default 1.5, water 1.33), tinted by thickness metres of the volume; tint is the color kept after 5 cm. Draws transparent and PBR.
+    function with_transmission(self, amount: number, ior: number?, thickness: number?, tint: ColorLike?): Material
+    -- light that scatters inside skin, wax, marble or a back-lit leaf: amount 0..1, the color it glows with, and the mean free path in metres (default 0.1); turns PBR on
+    function with_subsurface(self, amount: number, color: ColorLike, radius: number?): Material
+    -- how much material the light crosses on its way out, in metres (default 0.05): a leaf is thin, a candle a few centimetres
+    function with_subsurface_thickness(self, thickness: number): Material
     function with_shader(self, shader: Shader?): Material
     function with_data(self, a: number, b: number?, c: number?, d: number?): Material
 end
 
 declare extern type Model with
+    nodes: { string }
     name: string
     animations: { string }
     size: vector
     function duration(self, clip: string): number
+    function retarget(self, source: Model, clip: string, name: string, opts: { map: { [string]: string }?, scale: number? }?): ()
+    -- transfer across bind frames and different proportions, optionally overriding source-to-target bone names
+    function retarget_humanoid(self, source: Model, clip: string, name: string, map: { [string]: string }?): ()
+    -- drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
+    function free(self): ()
 end
 
 declare extern type Shader with
@@ -204,6 +725,59 @@ declare extern type Shader with
 end
 
 declare extern type Font with
+end
+
+-- A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
+export type TileObject = {
+    -- Positive Tiled object ID, or nil if the source has none.
+    id: number?,
+    -- Full group/layer path.
+    layer: string,
+    name: string,
+    -- Tiled class, falling back to the legacy type and then the empty string.
+    type: string,
+    shape: "point" | "rectangle",
+    -- Point position or rectangle's top-left corner in pixels, Y down.
+    x: number, y: number,
+    -- Scaled full extents; both zero for a point.
+    width: number, height: number,
+    -- Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable.
+    visible: boolean,
+    -- Custom JSON values by name. File paths and object IDs are data, not resolved references.
+    properties: { [string]: any },
+}
+
+export type TileObjectOptions = {
+    -- Map draw origin, after scaling. Default {0, 0}. A vector uses its x and y.
+    origin: (vector | { number } | { x: number, y: number })?,
+    -- Same positive scale as draw.tilemap. Default 1.
+    scale: number?,
+}
+
+declare extern type Tilemap with
+    columns: number
+    rows: number
+    width: number
+    height: number
+    -- Tile layers only. Object layers have their own index and never change map:get's default layer.
+    layers: { string }
+    -- Full Tiled object-layer paths in source order. Empty on Tilemap.new.
+    object_layers: { string }
+    -- Points and axis-aligned rectangles in file order. Group and layer offsets are applied before scale and origin.
+    function objects(self, layer: string, opts: TileObjectOptions?): { TileObject }
+    -- Look up a unique name or numeric Tiled ID. Missing or unsupported objects return nil; ambiguous matches are errors.
+    function object(self, layer: string, nameOrId: string | number, opts: TileObjectOptions?): TileObject?
+    -- One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
+    function get(self, column: number, row: number, layer: string?): number
+    function set(self, column: number, row: number, tile: number, layer: string?): ()
+    function cell(self, x: number, y: number): (number, number)
+    function solid(self, column: number, row: number): boolean
+    function set_solid(self, tile: number, on: boolean): ()
+    -- Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles.
+    function collide2d(self, object: Object, opts: { scale: number?, layer: string?, collision_layer: string?, sensor: boolean?, friction: number? }?): number
+    -- Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
+    function autotile(self, column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?): number
+    function move(self, x: number, y: number, w: number, h: number, dx: number, dy: number): (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 end
 
 declare extern type Timer with
@@ -232,19 +806,160 @@ declare extern type Tween with
     function cancel(self): ()
 end
 
+declare extern type Timeline with
+    active: boolean
+    finished: boolean
+    paused: boolean
+    time: number
+    duration: number
+    function pause(self): ()
+    function resume(self): ()
+    function cancel(self): boolean
+end
+
+export type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
+
+-- A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
+export type CameraShot = {
+    position: vector?,
+    rotation: vector?,
+    fov: number?,
+    look_at: (vector | Object)?,
+}
+
+-- Create cues for timeline(). Times and optional playback lengths are in game seconds.
+declare Cutscene: {
+    camera: (at: number, shot: CameraShot, duration: number?) -> TimelineCue,
+    -- Starts from the beginning and plays once by default. Supply a duration when looping.
+    animation: (at: number, actor: Object, clip: string, opts: PlayOptions?, duration: number?) -> TimelineCue,
+    -- A duration stops this particular sound, not its bus. Required when looping.
+    audio: (at: number, path: string, opts: SoundOptions?, duration: number?) -> TimelineCue,
+    event: (at: number, name: string, ...any) -> TimelineCue,
+}
+
+declare extern type Joint with
+    alive: boolean
+    function remove(self): boolean
+    function set_motor(self, speed: number?, force: number?): ()
+end
+
+-- A chain of capsule bodies joined by ball joints, drawn as one smooth tube.
+declare extern type Rope with
+    -- Rest length in metres; write it to winch the rope in or let it out.
+    length: number
+    -- Force the chain transmitted in the last fixed step, in newtons.
+    tension: number
+    alive: boolean
+    -- Severs the joint at `index` (0..=segments); everything past it falls. Default: the load joint.
+    function cut(self, index: number?): ()
+    -- Destroys the whole rope; false when the handle is already gone.
+    function remove(self): boolean
+end
+
+-- A dynamic body per skin joint and a cone joint between each bone and its parent bone.
+declare extern type Ragdoll with
+    root: Object
+    -- The bodies still simulated, in skin order; empty after recover() (the bones return to the animation).
+    bodies: { Object }
+    -- The joints still holding the bones; empty after recover().
+    joints: { Joint }
+    settled: boolean
+    -- 0 = limp, 1 = full torque; drives bones toward the animation pose (stiffens a fall; it cannot stand the doll up).
+    function drive(self, strength: number): ()
+    -- Removes the bodies and blends to the pose over `seconds`; clips resume afterwards.
+    function recover(self, seconds: number): ()
+end
+
+-- A stateful character controller on a kinematic capsule: gravity, steps, slopes, moving platforms, jump timing
+-- (coyote time and buffering), air control and crouching.
+declare extern type Character with
+    object: Object
+    -- Standing on something after the last move.
+    grounded: boolean
+    -- Normal of the ground (world up while airborne).
+    ground_normal: vector
+    -- World velocity in m/s.
+    velocity: vector
+    -- The kinematic or dynamic body the character stands on (moves and turns with it).
+    on_platform: Object?
+    crouching: boolean
+    -- Capsule height currently used, in meters (the standing or crouching height).
+    height: number
+    -- Moves with `direction` (length 0..1, 1 = full speed) for `dt` seconds. Returns the actual world movement
+    -- and whether the character is grounded afterwards. Call once per fixed_update with the fixed step.
+    function move(self, direction: vector, dt: number): (vector, boolean)
+    -- Remembers a jump for `jump_buffer` seconds; it fires on the next grounded (or coyote-time) move.
+    function jump(self): ()
+    -- Crouches (default) or stands up. Returns whether the state was reached: standing up is refused under a ceiling.
+    function crouch(self, on: boolean?): boolean
+    -- Replaces the velocity (a teleport, an external impulse); the terminal velocity still caps the fall.
+    function set_velocity(self, v: vector): ()
+end
+
+declare extern type Joint2d with
+    -- false as soon as either object is destroyed, without waiting for the next step
+    alive: boolean
+    function remove(self): boolean
+    function set_motor(self, speed: number?, force: number?): ()
+end
+
+-- A water volume returned by `physics.water`. It pushes and drags dynamic bodies that overlap it and carries them with
+-- its flow.
+declare extern type Water with
+    -- Height of the base surface in metres, without waves. Writing moves the water.
+    level: number
+    -- Velocity of the water itself in m/s; writing changes it for the next step.
+    flow: vector
+    -- False after `remove()` or a world reset.
+    alive: boolean
+    -- Top surface height at (x, z) with waves, at the current fixed step: use it to move a water mesh.
+    function height(self, x: number, z: number): number
+    -- Removes the volume. A later read or write through this handle is a stale-handle error.
+    function remove(self): boolean
+end
+
 declare extern type Sound with
     playing: boolean
+    -- Pause or resume this voice without touching the rest of its mixer bus.
+    function pause(self, fade: number?): ()
+    function resume(self, fade: number?): ()
     function stop(self, fade: number?): ()
     function set_volume(self, volume: number, fade: number?): ()
     function set_pitch(self, pitch: number, fade: number?): ()
     function set_pan(self, pan: number): ()
+    -- Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error.
     function set_position(self, at: vector | Object): ()
+end
+
+-- The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
+-- one zone into another crossfades their presets instead of switching.
+declare extern type ReverbZone with
+    -- share of the reverb inside the box, 0..1 (read/write)
+    mix: number
+    -- "hall" | "room" | "cave" | "outdoor" (read)
+    preset: string
+    -- removes the zone; later reads on this handle are errors
+    function remove(self): ()
+end
+
+declare extern type Playlist with
+    index: number
+    playing: boolean
+    paused: boolean
+    function play(self): ()
+    function stop(self, fade: number?): ()
+    function pause(self, fade: number?): ()
+    function resume(self, fade: number?): ()
+    function next(self): ()
+    function destroy(self, fade: number?): ()
 end
 
 declare extern type Bus with
     name: string
     volume: number
     paused: boolean
+    -- Frequencies are Hz, gains and compressor threshold are dB, attack/release are seconds.
+    function effects(self, effects: { lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number? }, fade: number?): ()
     function set_volume(self, volume: number, fade: number?): ()
     function pause(self, fade: number?): ()
     function resume(self, fade: number?): ()
@@ -252,48 +967,299 @@ declare extern type Bus with
 end
 
 declare extern type LightRef with
+    -- @generated components begin
+    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
     type: "point" | "spot"
+    -- Light color.
     color: Color
+    -- Brightness multiplier (0 = off). Must be 0 or more.
+    -- At least 0.
     intensity: number
+    -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
+    -- At least 0.01 m.
     range: number
-    angle: number
-    softness: number
+    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
     shadows: boolean
+    -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
+    -- Used by "spot".
+    -- Reads `nil` on a point light.
+    angle: number?
+    -- 0..1 = blurry edge.
+    -- Range 0 to 1.
+    -- Used by "spot".
+    -- Reads `nil` on a point light.
+    softness: number?
+    -- @generated components end
+end
+
+export type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
+export type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
+export type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
+export type FootChain = { upper: string, lower: string, tip: string }
+-- Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
+-- tilted to its slope, and the pelvis lowers so the far leg reaches. A foot with no ground within max_step stays as animated.
+export type FootIkSpec = {
+    left: FootChain?,
+    right: FootChain?,
+    -- bone lowered by the larger foot drop (usually the hips)
+    pelvis: string?,
+    -- meters a foot may be moved up or down to reach the ground (default 0.5)
+    max_step: number?,
+    -- meters from the ground to the tip bone (default 0.08)
+    foot_height: number?,
+    -- 0..1 share of the planted pose (default 1)
+    weight: number?,
+    -- collision layer(s) that count as ground (default all)
+    layers: (string | { string })?,
+}
+export type BodyIkTarget = { bone: string, target: vector | Object, weight: number? }
+export type FullBodyIkSpec = {
+    root: string, targets: { BodyIkTarget }, max_shift: number?, limit: number?, iterations: number?,
+}
+export type MotionMatchingSpec = {
+    -- clips the pose database is built from (animation names)
+    clips: { string },
+    -- bones whose places and speeds are compared (model node names, e.g. the feet and the hips)
+    features: { string },
+    -- seconds ahead where the future path is compared (ascending, e.g. { 0.33, 0.66, 1 })
+    trajectory: { number },
+    -- bone whose movement is the path (default: "root", then "hips", then the first bone a clip moves)
+    root: string?,
+    -- seconds between database poses (default 1/30)
+    sample: number?,
+    -- seconds between searches (default 0.1)
+    search: number?,
+    -- seconds to blend to a matched pose (default 0.15)
+    blend: number?,
+}
+export type IkSpec = {
+    target: vector | Object, weight: number?,
+    upper: string?, lower: string?, tip: string?, pole: (vector | Object)?,
+    bone: string?, axis: vector?, limit: number?,
+}
+export type ParticleSpec = {
+    -- Particles per second.
+    -- Default 20.
+    rate: number?,
+    -- Seconds a particle lives: one number or `{ min, max }`.
+    -- Default 1.
+    life: (number | { number })?,
+    -- Speed along `direction` (m/s): one number or `{ min, max }`.
+    -- Unit: m/s. Default 1.
+    speed: (number | { number })?,
+    -- Object space.
+    -- Default vec3(0, 1, 0).
+    direction: vector?,
+    -- Half angle of the cone around `direction` (pi = everywhere): degrees in a scene file, radians here.
+    -- Default 0.4.
+    spread: number?,
+    -- Emit shape: a radius (sphere) or a box size, as a vector.
+    -- Default a point.
+    shape: (number | vector)?,
+    -- Added to the velocity every second (m/s2).
+    -- Default vec3(0, 0, 0).
+    gravity: vector?,
+    -- Share of the velocity lost per second.
+    -- Default 0.
+    drag: number?,
+    -- Size at birth and at death (m): one number or `{ birth, death }` (they need not be sorted).
+    -- Default 0.2.
+    size: (number | { number })?,
+    -- Color at birth and at death, `{ from, to }`: exactly two colors (a scene file writes `{ start = ..., end = ... }`); one
+    -- color fades to transparent.
+    -- Default white, fading to transparent.
+    color: any?,
+    -- Angular speed in radians per second. A pair gives a random range.
+    -- Default 0.
+    spin: (number | { number })?,
+    -- Blending with the background.
+    -- Default "alpha".
+    blend: ("alpha" | "additive")?,
+    -- Texture or image path; a scene file saves the project path.
+    -- No texture = a generated soft round sprite.
+    -- Default none.
+    texture: (Texture | string)?,
+    -- Columns and rows of the texture, `{ columns, rows }` (1 to 64; a scene file writes `{ columns = ..., rows = ... }`):
+    -- the cells play over the life of a particle.
+    -- Default { 1, 1 }.
+    grid: { number }?,
+    -- Particles move with the object.
+    -- Default false.
+    ["local"]: boolean?,
+    -- Most particles alive (clamped at 20000).
+    -- Default 1000.
+    max: number?,
+    -- Seconds the emitter works; absent = until stopped.
+    -- Default until stopped.
+    duration: number?,
+    -- Seed of the random numbers: the same seed makes the same particles every run.
+    -- Default 0.
+    seed: number?,
+}
+declare extern type Particles with
+    -- Paused or running; the saved emitter starts running.
+    emitting: boolean
+    -- Writes the `particles.rate` field of the component, so the scene keeps the new rate.
+    rate: number
+    -- Particles alive right now, including the ones fading after their owner was destroyed.
+    count: number
+    -- Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
+    function burst(self, count: number): ()
+    -- True when persistent simulation was requested. Does not require a GPU in a headless game.
+    compute: boolean
+    -- Switch modes on the next particle update. Preserves live particles, pending bursts and the random stream.
+    function set_compute(self, enabled: boolean): ()
+    -- Emits once. True selects a vertex-simulated burst; false keeps the current mode or means no births.
+    function burst_gpu(self, count: number): boolean
+    -- Removes the component (and its particles); false when the object has none.
+    function remove(self): boolean
+end
+
+-- A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
+-- makes one; it is simulated every frame and drawn after `render()`.
+declare particles2d: {
+    -- x, y = position. `direction` is an angle in radians (0 = right, pi/2 = down) or a vector; particles are born
+    -- in a cone of half-angle `spread` around it and within `radius` pixels. `color` is `{ from, to }` (two colors).
+    -- `layer` defaults to "scene" when that layer already has vertices, else "ui".
+    emit: (spec: {
+        x: number?, y: number?, rate: number?, life: (number | { number })?, speed: (number | { number })?,
+        direction: (number | vector)?, spread: number?, radius: number?, gravity: (number | vector)?, drag: number?,
+        size: (number | { number })?, color: any?, max: number?, duration: number?, seed: number?,
+        layer: ("ui" | "scene")?,
+    }) -> Emitter2d,
+    -- Removes every emitter.
+    clear: () -> (),
+}
+
+-- A running 2D emitter.
+declare extern type Emitter2d with
+    -- Particles alive right now.
+    count: number
+    -- Paused or running; `false` lets the live particles finish.
+    emitting: boolean
+    -- Emitter position in canvas coordinates.
+    x: number
+    y: number
+    -- Particles per second.
+    rate: number
+    function burst(self, count: number): ()
+    -- Stops making new particles; the live ones finish, then the emitter is removed.
+    function stop(self): ()
+    -- Removes the emitter and its particles now; false when it is already gone.
+    function remove(self): boolean
+end
+
+-- A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations
+-- (duration, looped?, tracks = { { bone, keys = { { time, x?, y?, rotation? } } } }). Parents must come first.
+declare Skeleton2d: {
+    load: (path: string) -> Skeleton2d,
+}
+declare extern type Skeleton2d with
+    function tostring(self): string
 end
 
 declare extern type Object with
     id: number
-    name: string
-    position: vector
+    -- shortcuts for position.x / .y / .z
     x: number
     y: number
     z: number
-    rotation: vector
-    scale: vector
-    visible: boolean
-    blend: BlendMode
-    double_sided: boolean
-    cast_shadow: boolean
-    pbr: boolean
-    metallic: number
-    roughness: number
-    emissive: Color
-    normal_map: Texture?
-    lod: { LodLevel }
-    color: Color
     material: Material?
-    mesh: Mesh?
+    -- The current parent, or nil for a root. Not a liveness test: use `exists()`.
     parent: Object?
     light: LightRef?
-    shader: Shader?
-    data: { number }
-    -- physics (see "Physics")
+    -- path of the attached object script (nil = none); assigning a path attaches it, nil detaches it
+    script: string?
+    -- labels for finding objects (see `find_all_tagged`): reading returns a new list, assigning replaces the tags (nil = none)
+    tags: { string }
+    -- physics (see "Physics"): `nil` / false removes the body; the scalars (mass, velocity, ...) are generated below
     body: BodyType?
-    velocity: vector
-    angular_velocity: vector
-    mass: number
-    gravity_scale: number
+
+    -- fields generated from the component registry (transform, material, mesh, body)
+
+    -- @generated components begin
+    -- Name shown in the hierarchy and used by `find(name)`.
+    name: string
+    -- Drawn (children inherit it being off).
+    -- Default true.
+    visible: boolean
+    -- Position in meters.
+    -- Unit: m. Default vec3(0, 0, 0).
+    position: vector
+    -- Rotation as Euler angles in radians: (pitch, yaw, roll) = rotation around X, Y, Z, applied Y, then X, then Z. Relative to the parent.
+    rotation: vector
+    -- Scale per axis (1 = original size).
+    -- Default vec3(1, 1, 1).
+    scale: vector
+    -- The mesh drawn (a runtime handle).
+    -- Default "runtime:mesh/0".
+    mesh: Mesh?
+    -- Level of detail: from each distance on the renderer draws that mesh instead of `mesh`.
+    lod: { LodLevel }
+    -- Base color (multiplied with the texture).
+    -- Default rgba(1, 1, 1, 1).
+    color: Color
+    -- Custom surface shader (`nil` = the engine default).
+    shader: Shader?
+    -- Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.
+    -- Returns a copy with four named fields, initially all zero.
+    data: { x: number, y: number, z: number, w: number }
+    -- Blending with the background (see `BlendMode`).
+    -- Default "auto".
+    blend: BlendMode
+    -- Draw back faces too (leaves, flags, planes seen from below).
+    -- Default false.
+    double_sided: boolean
+    -- Casts a shadow from the sun (`RenderSettings::shadows`).
+    -- Default true.
+    cast_shadow: boolean
+    -- Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.
+    -- Default false.
+    pbr: boolean
+    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.
+    -- Range 0 to 1. Default 0.
+    metallic: number
+    -- 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.
+    -- Range 0 to 1. Default 0.5.
+    roughness: number
+    -- Light the surface emits by itself, added after lighting (black = none). Works in every mode.
+    -- Default rgba(0, 0, 0, 1).
+    emissive: Color
+    -- Tangent-space normal map (OpenGL convention: green points along +V). Works with and without `pbr`.
+    normal_map: Texture?
+    -- Packed surface data (used when `pbr` is on): R = ambient occlusion, G = roughness, B = metallic; each is
+    -- multiplied with `roughness` / `metallic`. Like the normal map it holds data, not colors.
+    orm_map: Texture?
+    -- Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.
+    emissive_map: Texture?
+    -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
+    -- Range 0 to 1. Default 0.3.
+    alpha_cutoff: number
+    -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
+    -- Greater than 0.
+    -- Reads `nil` without a 3D body or when mass is automatic.
+    mass: number?
+    -- Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless
+    -- `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
+    -- Reads `nil` without a 3D body.
+    layer: string?
+    -- Sensors detect overlaps (collision events) but don't push anything.
+    -- Default false.
     sensor: boolean
+    -- Multiplier of the world gravity for this body (0 = floats, negative = rises).
+    -- Default 1.
+    -- Reads `nil` without a 3D body.
+    gravity_scale: number?
+    -- World-space velocity (m/s). Written back by the simulation; set it to change it.
+    -- Unit: m/s. Default vec3(0, 0, 0).
+    velocity: vector
+    -- World-space angular velocity (rad/s).
+    -- Unit: rad/s. Default vec3(0, 0, 0).
+    angular_velocity: vector
+    -- Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation.
+    -- Range 0 to 1. Default 0.
+    in_water: number
+    -- @generated components end
 
     function rotate_x(self, angle: number): ()
     function rotate_y(self, angle: number): ()
@@ -311,13 +1277,22 @@ declare extern type Object with
     function size(self): vector
     function distance_to(self, other: Object | vector): number
     function exists(self): boolean
+    function has_tag(self, tag: string): boolean
+    -- Adds a tag (nothing happens when it is already there). Tags are non-empty strings of at most 64 bytes.
+    function add_tag(self, tag: string): ()
+    -- Returns whether the object had the tag.
+    function remove_tag(self, tag: string): boolean
     function destroy(self): ()
     function find(self, name: string): Object?
     function paint(self, material: Material | ColorLike): ()
 
+    -- object scripts (see "Object scripts"): `props` override the defaults the script declares
+    function attach_script(self, path: string, props: { [string]: any }?): ()
+    function detach_script(self): ()
+
     -- events and timers owned by the object
-    function on(self, name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
-    function once(self, name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
+    function on(self, name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
+    function once(self, name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
     function emit(self, name: string, ...: any): boolean
     function emit_later(self, name: string, ...: any): ()
     function after(self, seconds: number, fn: () -> ()): Timer
@@ -325,20 +1300,90 @@ declare extern type Object with
 
     -- animation (glTF models)
     function play(self, clip: string, opts: PlayOptions?): ()
+    function play_layer(self, name: string, clip: string, opts: { speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }?, fade: number?, order: number? }?): ()
+    -- fade = seconds to fade out before the layer is removed (default 0, at once)
+    function stop_layer(self, name: string, fade: number?): boolean
+    -- moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer
+    function set_layer_weight(self, name: string, weight: number, fade: number?): boolean
+    function morph_weights(self, node: string, weights: { number }?): { number }
     function stop(self, fade: number?): ()
     function is_playing(self, clip: string?): boolean
     function animation(self): string?
     function animation_time(self): number
     function set_animation_speed(self, speed: number): ()
+    -- With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is
+    -- saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object
+    -- already has, including a saved one (an error when it has none).
+    function particles(self, spec: ParticleSpec?): Particles
+    -- With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is
+    -- saved with the scene. Without a spec: the trail the object already has (an error when it has none).
+    function trail(self, spec: TrailSpec?): Trail
+    -- World-space bones of the attached 2D skeleton, by bone name (`{}` when none is attached).
+    bones: { [string]: { x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number } }
+    -- Attaches a 2D skeleton (Skeleton2d.load) to this object; it follows the object's x, y and Z rotation.
+    function attach_skeleton2d(self, skeleton: Skeleton2d): ()
+    -- Plays an animation by name from the start; nil returns to the rest pose.
+    function play_skeleton2d(self, name: string?): ()
+    -- Stops the animation and holds the rest pose; the skeleton stays attached.
+    function stop_skeleton2d(self): ()
+    -- Removes the skeleton from the object; true when it had one.
+    function detach_skeleton2d(self): boolean
+    -- One bone by name (same fields as `obj.bones[name]`), or nil.
+    function bone(self, name: string): { x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number }?
+    function animate(self, spec: AnimSpec): ()
+    function set_param(self, name: string, value: number | boolean): ()
+    function trigger(self, name: string): ()
+    function animation_state(self): string?
+    function root_motion(self, node: string?, apply: boolean?): ()
+    function root_motion_delta(self): vector
+    -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
+    function motion_warp(self, target: vector?, seconds: number?): ()
+    function ik(self, name: string, spec: IkSpec?): ()
+    -- solve several world-space goals on one skeleton after limb IK; nil releases them
+    function full_body_ik(self, spec: FullBodyIkSpec?): ()
+    -- plants the feet on uneven ground every frame after the clips; nil removes it
+    function foot_ik(self, spec: FootIkSpec?): ()
+    -- builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
+    function motion_matching(self, spec: MotionMatchingSpec?): ()
+    -- desired world-space velocity (m/s) and the direction to face at the end of the trajectory (nil keeps it)
+    function motion_target(self, velocity: vector, facing: vector?): ()
     function animations(self): { string }
+    -- Events are delivered to obj:on("animation_event", fn) after animation advances, as
+    -- fn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }).
+    -- A marker may carry values in its payload: the listener gets them by name, and an empty table when the
+    -- marker carries none.
+    function animation_events(self, clip: string, markers: { { time: number, name: string, payload: ({ [string]: number | string | boolean | vector })? } }): ()
 
     -- physics
-    function add_body(self, spec: (BodyType | boolean | BodySpec)?): ()
+    -- Omit the spec or pass `true` for a dynamic body. To remove a body, call `remove_body()`.
+    function add_body(self, spec: (BodyType | true | BodySpec)?): ()
     function remove_body(self): ()
     function impulse(self, v: vector): ()
     function force(self, v: vector): ()
     function torque(self, v: vector): ()
-    function move(self, delta: vector): (vector, boolean)
+    -- Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
+    function move(self, delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?): (vector, boolean)
+
+    -- Pre-fractures the object from its current local bounds; the chunks are a deterministic Voronoi split.
+    function destructible(self, spec: DestructibleSpec?): ()
+    -- Breaks the object when `force` is above its strength and returns whether it broke now. `point` is the world-space
+    -- hit point (default: the object's position), or pass the force alone as `obj:shatter(force)`. Delivered to
+    -- `obj:on("broken", fn)` as a table `{ point = vector, force = number }`.
+    function shatter(self, point: (vector | Object | number)?, force: number?): boolean
+
+    -- Reads the XY body type or nil. Assign a spec to replace it, false/nil to remove it.
+    body2d: (BodyType | boolean | Body2dSpec)?
+    -- World XY velocity; only dynamic bodies accept writes.
+    velocity2d: vector?
+    angular_velocity2d: number?
+    function add_body2d(self, spec: (BodyType | true | Body2dSpec)?): ()
+    function remove_body2d(self): ()
+    function impulse2d(self, v: vector): ()
+    function force2d(self, v: vector): ()
+    -- Angular impulse about Z.
+    function torque2d(self, impulse: number): ()
+    -- Moves a solid kinematic XY body and returns the actual world delta and grounded state. Call in fixed_update.
+    function move2d(self, delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?): (vector, boolean)
 end
 
 declare extern type Camera with
@@ -358,7 +1403,458 @@ declare extern type Camera with
     function forward(self): vector
     function right(self): vector
     function up(self): vector
+    -- Makes a camera rig the one that drives the camera and returns its handle. A new call replaces the old rig.
+    rig: (opts: CameraRigSpec) -> CameraRig
 end
+
+-- Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
+export type CameraRigSpec = {
+    -- "follow" (default) keeps the camera at target + offset; "orbit" circles the target.
+    mode: ("follow" | "orbit")?,
+    -- Object to follow. Required on the first call; `rig:set` keeps it when omitted.
+    target: Object?,
+    -- Follow: world offset from the target. Default vec3(0, 0, 0).
+    offset: vector?,
+    -- Follow: position smoothing time constant in seconds; 0 = instant. Default 0.15.
+    damping: number?,
+    -- Follow: smoothing of the look point in seconds; 0 = instant. Default 0.
+    look_damping: number?,
+    -- Follow: how many seconds of the target's velocity the look point leads by. Default 0.
+    look_ahead: number?,
+    -- Orbit: distance from the target in metres. Default 6.
+    distance: number?,
+    -- Orbit: horizontal angle in degrees; 0 = behind the target on +Z. Default 0.
+    yaw: number?,
+    -- Orbit: pitch above the target in degrees. Default 20.
+    pitch: number?,
+    -- Orbit: lowest pitch in degrees. Default -85.
+    min_pitch: number?,
+    -- Orbit: highest pitch in degrees. Default 85.
+    max_pitch: number?,
+    -- Orbit: closest distance in metres. Default 0.5.
+    min_distance: number?,
+    -- Orbit: farthest distance in metres. Default 100.
+    max_distance: number?,
+    -- Pull the camera toward the target when geometry sits between them. Default false.
+    collision: boolean?,
+    -- Space kept from that geometry in metres. Default 0.2.
+    collision_radius: number?,
+    -- Blend from the camera that was showing over this many seconds (smoothstep). Default 0 = instant.
+    transition: number?,
+    -- Shake at full trauma: offset in metres (default 0.12) and rotation in degrees (default 2).
+    shake_amplitude: number?,
+    shake_rotation: number?,
+    -- Trauma lost per second (default 1.5) and noise samples per second (default 10).
+    shake_decay: number?,
+    shake_frequency: number?,
+    -- Noise seed: the same seed and inputs shake identically. Default 0.
+    seed: number?,
+}
+
+-- A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera.
+declare extern type CameraRig with
+    -- Changes the rig; the same keys as CameraRigSpec (`mode` and `target` optional). Unknown keys are errors.
+    function set(self, opts: CameraRigSpec): ()
+    -- Adds 0..1 trauma: the rig shakes deterministically and the trauma decays every frame.
+    function shake(self, trauma: number): ()
+    -- Stops the rig; the camera stays where it is and this handle becomes stale.
+    function stop(self): ()
+end
+
+-- One wheel of a raycast car: where it is mounted, how it is sprung and what it does.
+export type WheelSpec = {
+    -- Mount point in the body's local space in metres. Required.
+    position: vector,
+    -- Wheel radius in metres. Default 0.35.
+    radius: number?,
+    -- Suspension length at rest in metres. Default 0.3.
+    suspension_rest: number?,
+    -- Spring stiffness in N/m. Default 25000.
+    stiffness: number?,
+    -- Damper strength in N*s/m. Default 3000.
+    damping: number?,
+    -- This wheel turns with `steer`. Default false.
+    steer: boolean?,
+    -- This wheel gets engine force from `throttle`. Default false.
+    drive: boolean?,
+    -- This wheel brakes with `brake` (and with `handbrake`). Default false.
+    brake: boolean?,
+}
+
+-- What one wheel found in the last fixed step (read through `Vehicle.wheels`).
+export type WheelState = {
+    -- The suspension ray hit something.
+    contact: boolean,
+    -- Compression 0..1 (0 = fully extended, 1 = bottomed out).
+    compression: number,
+    -- World-space contact point in metres (the mount point while airborne).
+    position: vector,
+    -- Visual spin angle in radians, accumulated from the wheel's angular velocity.
+    spin: number,
+    -- Longitudinal slip ratio: positive spins, negative locks under braking. Read-only.
+    slip_ratio: number,
+    -- Slip angle in radians: the angle between the wheel's heading and its velocity. Read-only.
+    slip_angle: number,
+}
+
+-- One engine torque curve point: torque in N*m at an engine speed.
+export type TorquePointSpec = {
+    -- Engine speed in rpm. Default 1000.
+    rpm: number?,
+    -- Crank torque at that speed in N*m. Default 220.
+    torque: number?,
+}
+
+-- A simplified Pacejka tyre for one axle. Peak grip is `d` times the wheel load; the shape is `b`, `c`, `e`.
+export type TireSpec = {
+    -- Lateral stiffness: how fast side force builds with slip angle. Default 10.
+    b: number?,
+    -- Shape factor: the force peaks near 15 degrees and keeps most grip past it. Default 1.3.
+    c: number?,
+    -- Peak friction coefficient (times the load gives peak force). Lower on the rear drifts. Default 1.
+    d: number?,
+    -- Curvature: 1 keeps the curve flat past the peak, lower falls off faster. Default 0.97.
+    e: number?,
+    -- Longitudinal stiffness: how fast drive/brake force builds with slip ratio. Default 12.
+    longitudinal_b: number?,
+    -- Peak grip lost per unit of load above the wheel's nominal load. Default 0.12.
+    load_sensitivity: number?,
+}
+
+-- Engine, gearbox, differential, tyres and aero. A vehicle without this table keeps the simple force model.
+export type DrivetrainSpec = {
+    -- Engine torque curve, sorted by rpm. Default: 220 N*m at 1000 rpm up to 220 at 7000 rpm.
+    torque: { TorquePointSpec }?,
+    -- Idle engine speed in rpm. Default 850.
+    idle_rpm: number?,
+    -- The rev limiter cuts fuel above this engine speed in rpm. Default 7000.
+    redline_rpm: number?,
+    -- Forward gear ratios, first (shortest) first. Default { 3.8, 2.4, 1.7, 1.3, 1.05, 0.85 }.
+    gears: { number }?,
+    -- Reverse gear ratio. Default 3.5.
+    reverse: number?,
+    -- Final-drive ratio between the gearbox and the wheels. Default 3.4.
+    final_drive: number?,
+    -- An automatic upshifts above this engine speed. Default 6200.
+    up_rpm: number?,
+    -- An automatic downshifts below this engine speed. Default 2400.
+    down_rpm: number?,
+    -- `Vehicle:shift` is the only way to change gear. Default false (automatic).
+    manual: boolean?,
+    -- How much engine torque reaches the gearbox, 0..1. Default 1.
+    clutch: number?,
+    -- `"open"` splits axle torque equally; `"limited_slip"` sends more to the slower wheel. Default "open".
+    differential: ("open" | "limited_slip")?,
+    -- Share of the axle torque a limited slip may move to the slower wheel, 0..0.5. Default 0.4.
+    limited_slip_bias: number?,
+    -- Wheel moment of inertia in kg*m^2: a heavier wheel spins up and locks slower. Default 2.5.
+    wheel_inertia: number?,
+    -- Tyre of the front axle. Omitted keys keep the default tyre.
+    front_tire: TireSpec?,
+    -- Tyre of the rear axle: a low `d` here makes the car drift. Omitted keys keep the default tyre.
+    rear_tire: TireSpec?,
+    -- Anti-roll bar stiffness of the front axle in N per unit compression difference. Default 0.
+    anti_roll_front: number?,
+    -- Anti-roll bar stiffness of the rear axle in N per unit compression difference. Default 0.
+    anti_roll_rear: number?,
+    -- Downforce in N per (m/s)^2 of forward speed, applied down the body's -Y. Default 0.
+    downforce: number?,
+    -- ABS keeps a braking wheel at its peak-grip slip instead of locking. Default false.
+    abs: boolean?,
+    -- Traction control cuts engine torque when a driven wheel spins. Default false.
+    traction_control: boolean?,
+}
+
+-- Options of `vehicle.attach`. Omitted keys use the defaults below.
+export type VehicleSpec = {
+    -- The wheels, at least one; each needs a `position`. Their order is the order of `Vehicle.wheels`.
+    wheels: { WheelSpec },
+    -- Engine force in N, split between the drive wheels. Default 8000.
+    engine_force: number?,
+    -- Brake force in N, split between the braked wheels. Default 12000.
+    brake_force: number?,
+    -- Largest steering angle in radians. Default 0.5236 (30 degrees).
+    max_steer: number?,
+    -- Lateral grip coefficient: the sideways force never exceeds grip * load. Default 1.
+    grip: number?,
+    -- Engine, gearbox, differential, tyres and aero. No table = the simple force model.
+    drivetrain: DrivetrainSpec?,
+}
+
+-- A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and
+-- fills the read-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error.
+declare extern type Vehicle with
+    -- -1 reverse .. 1 forward; clamped on write.
+    throttle: number
+    -- -1 left .. 1 right; clamped on write.
+    steer: number
+    -- 0 no brake .. 1 full brake; clamped on write.
+    brake: number
+    -- Full brake on every wheel; throttle is ignored while true.
+    handbrake: boolean
+    -- Forward speed in m/s from the simulated body (negative when reversing). Read-only.
+    speed: number
+    -- Engine speed of the last step in rpm (0 without a drivetrain). Read-only.
+    rpm: number
+    -- Engaged gear: -1 reverse, 0 neutral, 1.. forward (0 without a drivetrain). Read-only.
+    gear: number
+    -- Per-wheel state of the last fixed step, in attach order. Read-only.
+    wheels: { WheelState }
+    -- Engages gear n and switches the gearbox to manual; out of range clamps to the gearbox.
+    function shift(self, gear: number): ()
+    -- Removes the vehicle from its object; a later read or write through this handle is a stale-handle error.
+    function detach(self): ()
+end
+
+-- Options of `cloth.attach`. Omitted keys use the defaults below.
+export type ClothSpec = {
+    -- Width in metres. Default 2.
+    width: number?,
+    -- Height in metres. Default 1.2.
+    height: number?,
+    -- Particles across the width, 2..128. Default 20.
+    columns: number?,
+    -- Particles down the height, 2..128. Default 12.
+    rows: number?,
+    -- Pins: "top" pins the top row, "left" the left column, or a list of { col, row }. Default none.
+    pin: (string | { { col: number, row: number } })?,
+    -- Constraint stiffness, 0..1. Default 0.9.
+    stiffness: number?,
+    -- Share of the velocity lost per fixed step, 0..1. Default 0.02.
+    damping: number?,
+    -- World-space wind velocity in m/s. Default vec3(0, 0, 0).
+    wind: vector?,
+    -- Strength of the deterministic gusts added to the wind, 0 or more. Default 0.
+    gust: number?,
+    -- Multiplier of scene gravity. Default 1.
+    gravity_scale: number?,
+    -- Spheres the cloth is pushed out of: objects (radius from their mesh bounds) or { center, radius }.
+    colliders: { (Object | { center: vector, radius: number }) }?,
+}
+
+-- A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
+declare extern type Cloth with
+    -- World-space wind in m/s; NaN and infinity are errors.
+    wind: vector
+    -- Strength of the deterministic gusts added to `wind`; clamped to 0 or more.
+    gust: number
+    -- World-space particle positions, row-major. Read-only.
+    particles: { vector }
+    -- Pins or unpins one grid particle; false when (col, row) is outside the grid.
+    function pin(self, col: number, row: number, on: boolean?): boolean
+    -- Bind a grid particle to a bone or object, with an optional target-local offset. False outside the grid.
+    function pin_to(self, col: number, row: number, target: Object, offset: vector?): boolean
+    -- Puts the cloth back at its rest pose in the object's current space.
+    function reset(self): ()
+    -- Removes the cloth; the mesh keeps its last pose. Saved mesh handles stay valid, but this cloth handle goes stale.
+    function detach(self): ()
+end
+
+-- One material layer of a terrain.
+export type TerrainLayer = {
+    -- Base colour texture: a Texture or an image path. Required.
+    texture: Texture | string,
+    -- Tangent-space normal map (OpenGL convention): a Texture or an image path. Default none.
+    normal_map: (Texture | string)?,
+    -- Metres covered by one texture repeat; must be positive. Default 8.
+    tiling: number?,
+}
+
+-- A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat.
+export type TerrainHeight = ((x: number, z: number) -> number) | string
+
+-- Options of `terrain.create`. Omitted keys use the defaults below.
+export type TerrainSpec = {
+    -- Full size in metres (x, z); the grid is centred on the origin. Default vec3(128, 0, 128).
+    size: vector?,
+    -- Height samples per side, 2..513. Default 129.
+    resolution: number?,
+    -- Height source: a function (x, z) -> metres, a greyscale image path (red channel: 0 = 0 m, 255 = max_height), or nil for a flat grid. Default nil.
+    height: TerrainHeight?,
+    -- Heights are clamped to -max_height..max_height; the slope and height layer rules use it too. Default 50.
+    max_height: number?,
+    -- 1..4 material layers; layer 1 is the base. Required.
+    layers: { TerrainLayer },
+    -- Optional RGBA splat (image path or Texture): R, G, B and A weight layers 1..4. Without it slope and height rules pick the layers.
+    splat: (Texture | string)?,
+}
+
+-- A terrain returned by `terrain.create`. Positions are world XZ metres.
+declare extern type Terrain with
+    -- Full size in metres (x, 0, z). Read-only.
+    size: vector
+    -- Height samples per side. Read-only.
+    resolution: number
+    -- Heights are clamped to -max_height..max_height. Read-only.
+    max_height: number
+    -- Height in metres at a world XZ point; outside the terrain the nearest edge sample is used.
+    function height(self, x: number, z: number): number
+    -- Smooth surface normal at a world XZ point.
+    function normal(self, x: number, z: number): vector
+    -- Raises the surface by `delta` metres inside `radius` (smooth falloff) and rebuilds the touched chunks and the collider.
+    function set_height(self, x: number, z: number, radius: number, delta: number): ()
+end
+
+-- ===================================================================== trails
+
+-- How a ribbon faces the camera.
+export type TrailAlign = "view" | "up"
+
+-- How the spans of a spline are interpolated. Both kinds pass through every point.
+export type SplineKind = "catmull" | "bezier"
+
+-- Options of `obj:trail(spec)`, `trail.attach` and `[node.trail]`. Omitted keys use the defaults below.
+export type TrailSpec = {
+    -- Seconds a sample stays in the ribbon. Greater than 0.
+    -- Default 0.5.
+    length_seconds: number?,
+    -- Width at the head, in metres.
+    -- At least 0. Default 0.2.
+    width: number?,
+    -- Width at the tail, in metres (0 = a point).
+    -- At least 0. Default 0.
+    width_end: number?,
+    -- Color at the head.
+    -- Default white.
+    color: any?,
+    -- Color at the tail: usually the same color with alpha 0.
+    -- Default transparent white.
+    color_end: any?,
+    -- Texture (U across the ribbon, V along it) or an image path; no texture = plain white.
+    -- Default none.
+    texture: (Texture | string)?,
+    -- Smallest world distance between two samples, in metres. Larger values use fewer points.
+    -- At least 0. Default 0.05.
+    min_distance: number?,
+    -- "view" turns the ribbon towards the camera; "up" lays it flat on the ground (skid marks, footprints).
+    -- Default "view".
+    align: TrailAlign?,
+}
+
+-- A trail returned by `obj:trail` or `trail.attach`. Its samples are runtime state; the fields edit the component.
+declare extern type Trail with
+    -- Samples are taken while on; off keeps the remaining ribbon fading out.
+    emitting: boolean
+    -- Samples in the ribbon right now. Read-only.
+    count: number
+    -- Seconds a sample stays in the ribbon. Greater than 0.
+    length_seconds: number
+    -- Width at the head and at the tail, in metres.
+    width: number
+    width_end: number
+    -- Smallest world distance between two samples, in metres.
+    min_distance: number
+    -- Color at the head and at the tail.
+    color: Color
+    color_end: Color
+    -- Texture, or nil for plain white.
+    texture: Texture?
+    -- "view" or "up"; assigning another string is an error.
+    align: TrailAlign
+    -- Removes the trail from its object; false when it was already gone.
+    function remove(self): boolean
+end
+
+-- Options of `line.create`. Omitted keys use the defaults below.
+export type LineSpec = {
+    -- Width of the ribbon, in metres.
+    -- At least 0. Default 0.1.
+    width: number?,
+    -- Color of the ribbon.
+    -- Default white.
+    color: any?,
+    -- Joins the last point back to the first (needs three or more points).
+    -- Default false.
+    loop: boolean?,
+    -- Texture (U across the ribbon, V along it) or an image path; no texture = plain white.
+    -- Default none.
+    texture: (Texture | string)?,
+    -- The ribbon faces the camera; false lays it flat on the ground.
+    -- Default true.
+    camera_facing: boolean?,
+}
+
+-- A standalone polyline returned by `line.create`. The engine rebuilds it when a field changes.
+declare extern type Line with
+    -- Points of the polyline, in world space.
+    points: { vector }
+    -- Width, color, texture and the closed / camera-facing flags.
+    width: number
+    color: Color
+    texture: Texture?
+    loop: boolean
+    camera_facing: boolean
+    -- Replaces every point; it needs at least 2 and at most 1024 points.
+    function set_points(self, points: { vector }): ()
+    -- Removes the line; false when it was already gone. A later read or write through this handle is a stale-handle
+    -- error.
+    function remove(self): boolean
+end
+
+-- A smooth curve through `points`. The handle owns its copy, so editing it never changes a running path follower.
+declare extern type Spline with
+    -- Points the curve passes through.
+    points: { vector }
+    -- Joins the last point back to the first.
+    closed: boolean
+    -- "catmull" or "bezier"; both pass through every point.
+    kind: SplineKind
+    -- The point at normalized parameter `t` (0..1; a closed curve wraps).
+    function point(self, t: number): vector
+    -- The (unnormalized) direction of the curve at `t`.
+    function tangent(self, t: number): vector
+    -- Total arc length, in metres.
+    function length(self): number
+    -- The point `distance` metres along the curve; a closed curve wraps and an open one clamps to its ends.
+    function at_distance(self, distance: number): vector
+    -- The closest point on the curve: `{ t, point, distance }`, where `t` is the normalized curve parameter.
+    function closest(self, point: vector): { t: number, point: vector, distance: number }
+    -- Replaces every point (at least 2).
+    function set_points(self, points: { vector }): ()
+end
+
+-- A running `path.follow`. `distance` and `speed` are writable; an open path sets `finished` at its end.
+declare extern type PathFollow with
+    -- Meters travelled so far. Assigning a value moves the object there on the next fixed step.
+    distance: number
+    -- Speed in m/s; NaN and infinity are errors.
+    speed: number
+    -- An open path reached its end and holds its last pose. Read-only.
+    finished: boolean
+    -- Stops the follower; false when it was already gone. A later read or write through this handle is a stale-handle
+    -- error.
+    function remove(self): boolean
+end
+
+-- Trails: `obj:trail(spec)` or `trail.attach(obj, spec)` makes a ribbon from an object's recent positions.
+declare trail: {
+    -- Gives `obj` a trail (replacing the one it has) and returns its handle. Unknown keys are errors.
+    attach: (obj: Object, spec: TrailSpec) -> Trail,
+    -- The trail an object already has, including one authored as [node.trail]; an error when it has none.
+    of: (obj: Object) -> Trail,
+}
+
+-- Standalone polylines: debug paths, roads and markers that do not follow an object.
+declare line: {
+    -- Makes a polyline through `points` (2 to 1024 world-space points) and returns its handle.
+    create: (points: { vector }, spec: LineSpec?) -> Line,
+}
+
+-- Splines: smooth curves through points, for paths and extruded meshes.
+declare Spline: {
+    -- A curve through `points` (at least 2). `opts.closed` joins the ends; `opts.kind` is "catmull" or "bezier".
+    new: (points: { vector }, opts: { closed: boolean?, kind: SplineKind? }?) -> Spline,
+    -- The spline an object has in world space (its transform applied), including one authored as [node.spline]; an
+    -- error when it has none.
+    of: (obj: Object) -> Spline,
+}
+
+-- Paths: move objects along a spline at a constant speed in the fixed simulation step.
+declare path: {
+    -- Moves `obj` along `spline`. `speed` is m/s (default 1), `loop` restarts at the end, and `orient` (default true)
+    -- turns the object's -Z along the curve.
+    follow: (obj: Object, spline: Spline, opts: { speed: number?, loop: boolean?, orient: boolean? }?) -> PathFollow,
+}
 
 -- ===================================================================== math
 
@@ -381,12 +1877,25 @@ declare Mesh: {
     cylinder: (radius: number?, height: number?, segments: number?) -> Mesh,
     triangles: (points: { vector }) -> Mesh,
     custom: (positions: { vector }, indices: { number }, uvs: { number }?, normals: { vector }?) -> Mesh,
+    -- Sweeps a 2D profile along a spline. Two profile points make a flat strip (a road); three or more make a closed
+    -- cross-section (a pipe). Profile X is the curve's side and Y its up.
+    extrude: (spline: Spline, profile: { vector }) -> Mesh,
 }
 
 declare Texture: {
+    -- Loads a PNG, JPEG, BMP or WebP as a single texture. Use Video for playback.
     load: (path: string) -> Texture,
+    -- reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
+    load_async: (path: string) -> Loading,
     checker: (a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture,
     solid: (color: ColorLike) -> Texture,
+}
+
+declare Video: {
+    -- engine-native `.spv` clip with an optional WAV soundtrack; the first frame is ready when it returns
+    load: (path: string, opts: VideoOptions?) -> Video,
+    -- the most clips one world can hold
+    max: number,
 }
 
 declare Material: {
@@ -403,11 +1912,13 @@ declare Color: {
     hex: (hex: string) -> Color,
     lerp: (a: ColorLike, b: ColorLike, t: number) -> Color,
     WHITE: Color, BLACK: Color, GRAY: Color, GREY: Color, RED: Color, GREEN: Color, BLUE: Color,
-    YELLOW: Color, ORANGE: Color, PURPLE: Color, PINK: Color, BROWN: Color, SKY: Color,
+    YELLOW: Color, ORANGE: Color, PURPLE: Color, PINK: Color, BROWN: Color, SKY: Color, CYAN: Color,
 }
 
 declare Model: {
     load: (path: string) -> Model,
+    -- reads the file on a worker thread and builds the model on the frame thread, one model per frame
+    load_async: (path: string) -> Loading,
 }
 
 declare Shader: {
@@ -416,6 +1927,8 @@ declare Shader: {
 }
 
 declare Font: {
+    -- fonts asked for characters that a font does not have, in this order
+    fallbacks: (...Font) -> (),
     load: (path: string) -> Font,
 }
 
@@ -423,57 +1936,148 @@ declare Font: {
 
 declare function spawn(what: Mesh | Model | string, material: (Material | Texture | ColorLike | SpawnProps)?, props: SpawnProps?): Object
 declare function group(props: SpawnProps?): Object
-declare function light(spec: LightSpec): Object
+-- Creates a standalone light object; `light()` creates a point light with default settings.
+declare function light(spec: LightSpec?): Object
 declare function find(name: string): Object?
 declare function find_all(name: string): { Object }
+declare function find_all_tagged(tag: string): { Object }
 declare function destroy(obj: Object): ()
 declare function dump_scene(): string
+-- The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`.
+-- Renaming the file keeps the id, so the game does not break. Raises an error for an unknown id.
+declare function asset(id: string): string
 
+-- Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
+-- an instance of a prefab: the second argument is the props table.
+export type SceneLoadOptions = { replace: boolean? }
+declare scene: {
+    -- Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first
+    -- and applies the file's sun / ambient / background / fog / sky; the default adds to the scene.
+    load: (path: string, opts: SceneLoadOptions?) -> { Object },
+    -- Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to
+    -- prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
+    -- Refuses to overwrite a concurrent Spark save; compares with the destination at the start of this call, not at scene.load.
+    save: (path: string) -> { string },
+    -- The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
+    snapshot: () -> string,
+    restore: (text: string) -> { Object },
+}
+
+-- The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
+-- follows the first active one and writing to it (`camera.position = ...`, `camera.fov = ...`) moves/changes that object,
+-- so `scene.save` writes the new values. Without a camera object it is the free camera it always was.
 declare camera: Camera
 declare function sun(direction: vector, color: ColorLike?, intensity: number?): ()
 declare function ambient(color: ColorLike): ()
 declare function background(color: ColorLike): ()
 declare function fog(color: ColorLike?, near: number?, far: number?): ()
-type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number? }
+-- atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
+-- (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
+-- (time of day); follow_sun = false keeps the first bake. Setting clouds, stars or moon selects this atmosphere,
+-- even at 0 or false. Omit these keys for an image cubemap.
+export type SkySpec = {
+    -- Gradient color straight up.
+    top: ColorLike?,
+    -- Gradient color straight down; the horizon is half `top`, half `bottom`.
+    bottom: ColorLike?,
+    cubemap: (string | false)?,
+    blend: number?,
+    lighting: number?,
+    atmosphere: boolean?,
+    turbidity: number?,
+    exposure: number?,
+    sun_disk: boolean?,
+    follow_sun: boolean?,
+    -- Cloud coverage, clamped to 0..1. Default 0.
+    clouds: number?,
+    -- Star brightness after sunset, clamped to 0..1. Default 0.
+    stars: number?,
+    -- Draw the moon opposite the sun at night. Default false.
+    moon: boolean?,
+}
+-- Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
 declare function sky(spec: (SkySpec | boolean)?): ()
 
-type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
-type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
-type MotionBlurSettings = { strength: number?, samples: number? } | boolean
-type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
-type ColorGradingSettings = {
+export type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
+-- Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
+-- min_ev / max_ev clamp the metered exposure (default -4..4 stops), speed_up / speed_down are EV per second
+-- for brightening / darkening, compensation is a manual offset in stops. nil / false = off (default).
+export type AutoExposureSettings = {
+    min_ev: number?, max_ev: number?, speed_up: number?, speed_down: number?, compensation: number?,
+} | boolean
+export type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
+-- Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
+-- `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
+-- between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),
+-- a grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes.
+export type GiProbesSettings = {
+    min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?,
+} | boolean
+-- One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
+export type GiVolumeSettings = {
+    min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?,
+}
+export type MotionBlurSettings = { strength: number?, samples: number? } | boolean
+export type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
+export type ColorGradingSettings = {
     exposure: number?, contrast: number?, saturation: number?, temperature: number?, tint: number?,
     lift: (vector | { number })?, gamma: (vector | { number })?, gain: (vector | { number })?,
 } | boolean
-type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
-type FilmGrainSettings = { strength: number?, size: number? } | boolean
-type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
-
-type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
-type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
-type MotionBlurSettings = { strength: number?, samples: number? } | boolean
-type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
-type ColorGradingSettings = {
-    exposure: number?, contrast: number?, saturation: number?, temperature: number?, tint: number?,
-    lift: (vector | { number })?, gamma: (vector | { number })?, gain: (vector | { number })?,
-} | boolean
-type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
-type FilmGrainSettings = { strength: number?, size: number? } | boolean
-type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
+export type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
+export type FilmGrainSettings = { strength: number?, size: number? } | boolean
+export type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
 
 declare graphics: {
     height: number?,
     scale: number,
+    -- temporal upscale ratio 0.5..1: TAA reconstructs a smaller 3D image at window resolution (same knob as scale)
+    render_scale: number,
     upscale: "linear" | "nearest",
     filter: "linear" | "nearest",
     msaa: number,
+    -- GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes).
+    meshlet_lod: boolean,
     shadows: boolean,
     shadow_distance: number,
     shadow_size: number,
+    shadow_cascades: number,
     light_shadows: number,
     light_shadow_size: number,
     light_shadow_updates: number,
     light_shadow_soft: boolean,
+    -- Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa).
+    -- Sun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube.
+    volumetric_light: number,
+    -- screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
+    ssr: number,
+    -- how far (meters) a reflection ray marches (default 30)
+    ssr_distance: number,
+    -- screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
+    ssgi: number,
+    -- how far (meters) a bounce ray looks for a surface (default 3)
+    ssgi_distance: number,
+    -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
+    gi_probes: GiProbesSettings?,
+    -- Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
+    gi_volumes: { GiVolumeSettings }?,
+    -- Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
+    gi_bake: string?,
+    -- One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears.
+    gi_stream: { string }?,
+    -- Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable.
+    gi_stream_status: { string }?,
+    -- screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
+    contact_shadows: number,
+    -- maximum contact ray length in meters (default 0.4); local rays stop at the light
+    contact_shadow_length: number,
+    -- height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
+    fog_falloff: number,
+    -- the height (meters) below which the fog has its full strength (default 0)
+    fog_height: number,
+    -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
+    -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
+    -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
+    debug_view: string,
     scene_width: number,
     scene_height: number,
     shader: Shader?,
@@ -482,7 +2086,12 @@ declare graphics: {
     -- built-in post effects: nil / false = off, true = defaults, table = settings
     tonemap: "off" | "aces" | "reinhard" | "hejl",
     fxaa: boolean,
+    -- dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)
+    dither: boolean,
+    -- temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
+    taa: boolean,
     bloom: BloomSettings?,
+    auto_exposure: AutoExposureSettings?,
     ssao: SsaoSettings?,
     motion_blur: MotionBlurSettings?,
     dof: DofSettings?,
@@ -504,27 +2113,140 @@ declare function wait_frames(n: number?): ()
 declare function wait_until(condition: () -> boolean, timeout: number?): boolean?
 declare function wait_event(name: string, timeout: number?): ...any
 
-declare function on(name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
-declare function once(name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
+declare function on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
+declare function once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
 declare function emit(name: string, ...: any): boolean
 declare function emit_later(name: string, ...: any): ()
 declare function off(listener: Listener | string): ()
 
 declare function tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | TweenOptions)?): Tween
+declare function timeline(cues: { TimelineCue }): Timeline
 
 -- ===================================================================== physics
 
 declare physics: {
     gravity: vector,
     enabled: boolean,
+    layers_collide: (a: string, b: string, collide: boolean?) -> boolean,
+    raycast_all: (origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit },
+    overlap: (shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object },
+    sweep: (shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?,
+    joint: (a: Object, b: Object, opts: JointOptions?) -> Joint,
+    rope: (a: vector | Object, b: vector | Object, opts: RopeOptions?) -> Rope,
+    ragdoll: (model: Object, opts: RagdollOptions?) -> Ragdoll,
+    character: (obj: Object, opts: CharacterOptions?) -> Character,
+    water: (spec: WaterSpec) -> Water,
 }
-declare function raycast(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?
+declare function raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?): Hit?
 declare function pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?
+
+-- ===================================================================== streamed world
+
+-- One loaded cell of a streamed world.
+export type WorldCell = {
+    -- Cell X index: the cell covers [x * cell_size, (x + 1) * cell_size).
+    x: number,
+    -- Cell Z index.
+    z: number,
+    -- Game-relative file of the cell, e.g. "world/cell_1_-2.scene".
+    file: string,
+}
+
+export type WorldStreamOptions = {
+    -- Folder with `world.toml`, `persistent.scene` and `cell_X_Z.scene` files. Default "world".
+    folder: string?,
+    -- Cells around the center to keep loaded (Chebyshev); 2 loads a 5x5 square. 0..64, default 2.
+    radius: number?,
+    -- Cells instantiated per frame at most. 1..64, default 1.
+    budget: number?,
+    -- Follow this object instead of the camera.
+    target: Object?,
+}
+
+-- What a streamed world is doing now; also the `stream` member of `spark bench --json` / `spark report --json`.
+export type WorldStreamStats = {
+    active: boolean,
+    folder: string,
+    -- Cell size in meters.
+    cell_size: number,
+    radius: number,
+    budget: number,
+    -- Cells whose objects are in the scene.
+    cells_loaded: number,
+    -- Cells being read and decoded on the background thread.
+    cells_loading: number,
+    -- Cells that are needed but not requested yet.
+    cells_pending: number,
+    -- Cells that finished loading since the stream started.
+    loads: number,
+    -- Cells unloaded since the stream started.
+    unloads: number,
+    -- Cell files that could not be read, parsed or instantiated.
+    errors: number,
+    -- The most cells one frame instantiated (never more than `budget`).
+    max_cells_per_frame: number,
+}
+
+-- A world of `cell_X_Z.scene` files around the camera. The folder also has `world.toml` (cell size) and
+-- `persistent.scene` (always loaded). Split a big scene with `spark world split big.scene --cell 64`.
+declare world: {
+    -- Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a
+    -- background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell
+    -- size only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker.
+    stream: (options: WorldStreamOptions?) -> (),
+    -- Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay.
+    stop: () -> (),
+    -- The loaded cells, in X then Z order.
+    cells: () -> { WorldCell },
+    -- The counters of the stream now.
+    stats: () -> WorldStreamStats,
+    -- Listens for "cell_loaded" / "cell_unloaded"; the handler gets a WorldCell. Other names are an error.
+    on: (event: string, fn: (cell: WorldCell) -> (), opts: ListenerOptions?) -> Listener,
+}
+
+-- Independent XY solver with +Y down by default. Returned vectors have Z = 0.
+declare physics2d: {
+    gravity: vector,
+    enabled: boolean,
+    layers_collide: (a: string, b: string, collide: boolean?) -> boolean,
+    raycast: (origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> Hit?,
+    raycast_all: (origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit },
+    overlap: (shape: QueryShape2d, position: vector | Object, opts: ShapeQueryOptions2d?) -> { Object },
+    sweep: (shape: QueryShape2d, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions2d?) -> Hit?,
+    joint: (a: Object, b: Object, opts: JointOptions2d?) -> Joint2d,
+}
+
+-- Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,
+-- engine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`. A `drivetrain` table adds
+-- an engine torque curve, gearbox, differential, Pacejka tyres, wheel spin, anti-roll bars, downforce, ABS and traction
+-- control; rpm, gear and per-wheel slip are then readable.
+declare vehicle: {
+    -- Puts a vehicle on `obj` (a dynamic body) and returns its handle. Unknown keys are errors.
+    attach: (obj: Object, spec: VehicleSpec) -> Vehicle,
+    -- The vehicle `obj` already has (from a scene's `[node.vehicle]` or `vehicle.attach`); an error when it has none.
+    of: (obj: Object) -> Vehicle,
+}
+
+-- Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners.
+declare cloth: {
+    -- Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors.
+    attach: (obj: Object, spec: ClothSpec) -> Cloth,
+    -- The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none.
+    of: (obj: Object) -> Cloth,
+}
+
+-- CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.
+declare terrain: {
+    -- Creates a terrain centred on the origin and returns its handle. Unknown keys are errors.
+    create: (spec: TerrainSpec) -> Terrain,
+}
 
 -- ===================================================================== sound
 
 declare sound: {
     play: (path: string, opts: SoundOptions?) -> Sound,
+    playlist: (tracks: { string }, opts: { volume: number?, pitch: number?, bus: (string | Bus)?, crossfade: number?, looped: boolean? }?) -> Playlist,
+    reverb_zone: (opts: ReverbZoneOptions) -> ReverbZone,
     bus: (name: string) -> Bus,
     volume: number,
     stop_all: (fade: number?) -> (),
@@ -540,9 +2262,20 @@ declare draw: {
     polygon: (points: { number }, color: ColorLike?, opts: { line: number? }?) -> (),
     sprite: (texture: Texture | string, x: number, y: number, opts: {
         w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?,
-        flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?,
+        flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?,
         filter: ("nearest" | "linear")?,
     }?) -> (),
+    -- Light what is drawn after it on its layer: a point of light with a radius, applied per pixel on the GPU.
+    -- `shadows` makes 2D bodies and solid tile cells (merged into long walls) between it and a shape cast a shadow;
+    -- `soft` is the width of the shadow edge in pixels. `layer` defaults to the current draw layer.
+    light2d: (opts: {
+        x: number?, y: number?, color: ColorLike?, energy: number?, radius: number?, falloff: number?,
+        shadows: boolean?, soft: number?, layer: ("ui" | "scene")?,
+    }?) -> (),
+    -- Draws the bones of an object's attached 2D skeleton as lines and joints.
+    bones: (object: Object, opts: { color: ColorLike?, width: number? }?) -> (),
+    sprites: (entries: { { texture: Texture | string, x: number, y: number, depth: number?, opts: { [string]: any }? } }) -> (),
+    -- Draw on the active canvas layer at x,y in virtual pixels; return the text block's width and height.
     text: (text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number),
     measure: (text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number),
     push: () -> (),
@@ -553,26 +2286,190 @@ declare draw: {
     layer: (name: ("ui" | "scene")?) -> string,
     filter: (mode: "nearest" | "linear") -> (),
     stats: () -> { [string]: number },
+    tilemap: (map: Tilemap, x: number, y: number, opts: { scale: number?, layer: string?, color: ColorLike?, filter: ("nearest" | "linear")? }?) -> (),
+    -- what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
+    camera: (x: number, y: number, zoom: number?, rotation: number?) -> (),
+    -- Snap the camera to the active layer's pixel grid and use nearest-neighbour filtering.
+    pixel_camera: (x: number, y: number, zoom: number?) -> (),
     spark_badge: (opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean),
 }
 
-type WidgetId = string | number
+export type WidgetId = string | number
+export type UiRect = { x: number, y: number, w: number, h: number }
+export type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
+export type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
+
+-- One item of a ui.flex layout. Main-axis and cross-axis sizes are virtual pixels, the same space as ui.split.
+export type UiFlexItem = {
+    -- Main-axis size before growing or shrinking: a number of virtual pixels, or "*" / "2*" for a share weight (basis 0 and grow 1 / 2), exactly like a ui.split size. An explicit grow overrides the share weight. Default 0.
+    basis: (number | string)?,
+    -- Unitless weight of the free main-axis space the item takes: 2 takes twice as much as 1. Default 0 (no growth).
+    grow: number?,
+    -- Unitless weight of the overflow the item gives up when space is short: 0 keeps its basis. Default 1.
+    shrink: number?,
+    -- Main-axis minimum, in virtual pixels. Default 0. The name avoids min, which a slider node uses for its range.
+    min_size: number?,
+    -- Main-axis maximum, in virtual pixels. Default no limit (math.huge).
+    max_size: number?,
+    -- Cross-axis size, in virtual pixels. Default nil: fill the line (the cross size the layout gives).
+    cross: number?,
+}
+
+-- Options of ui.flex. All sizes are virtual pixels, the same space as ui.split.
+export type UiFlexOptions = {
+    -- Main axis: "row" (default) lays items left to right, "column" lays them top to bottom.
+    direction: ("row" | "column")?,
+    -- Space between items and between wrapped lines, in virtual pixels. Default 0.
+    gap: number?,
+    -- Space between the rectangle's edge and the content, in virtual pixels; one number for all four sides. Default 0.
+    padding: number?,
+    -- Where items sit on the cross axis (top/bottom in a row, left/right in a column): "start", "center", "end" or "stretch" (fills the line). Default "stretch".
+    align: ("start" | "center" | "end" | "stretch")?,
+    -- Where the items sit as a group on the main axis. Default "start".
+    justify: ("start" | "center" | "end")?,
+    -- Start a new line when the items do not fit. Default false. With no explicit cross, the container's cross axis is divided evenly between the lines.
+    wrap: boolean?,
+    -- The items to lay out, in drawing order. Required: at least one item.
+    items: { UiFlexItem },
+}
+
+-- Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
+export type UiViewStyle = {
+    -- A named style from ui.define_style: its fields fill in whatever this table leaves unset.
+    name: string?,
+    -- Space between the container's edge and its children, in virtual pixels. Default 0.
+    pad: number?,
+    -- Space between the children of a row, column or grid, in virtual pixels. Default 0.
+    gap: number?,
+    -- The text colour (`text`, or its old name `color`) and size: both inherit to child nodes unless they set their own.
+    background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?,
+    -- Cross-axis alignment of a row/column's children: start, center, end or stretch (default). Uses the ui.flex solver.
+    align: ("start" | "center" | "end" | "stretch")?,
+    -- Main-axis distribution of a row/column's children: start (default), center or end. Uses the ui.flex solver.
+    justify: ("start" | "center" | "end")?,
+    -- Wrap a row/column's children onto new lines (default false); with no explicit cross, lines share the cross axis evenly.
+    wrap: boolean?,
+}
+export type UiViewValue = string | number | boolean
+-- One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
+export type UiViewNode = {
+    kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area",
+    -- A style name (a string) or inline fields, which may carry name = "a style" for the fields they leave unset.
+    id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?,
+    -- Flex key of a child of a row/column: unitless weight of the free main-axis space (default 0). Any flex key switches the container to the ui.flex solver.
+    grow: number?,
+    -- Flex key: unitless weight of the overflow the child gives up when space is short (default 1).
+    shrink: number?,
+    -- Flex key: main-axis size in virtual pixels, or "*" / "2*" for a share weight. Default: inherited from size, else 0.
+    basis: (number | string)?,
+    -- Flex key: main-axis minimum in virtual pixels (default 0). Not the slider range, which is min/max.
+    min_size: number?,
+    -- Flex key: main-axis maximum in virtual pixels (default no limit).
+    max_size: number?,
+    -- Flex key: cross-axis size in virtual pixels. Default nil: fill the line.
+    cross: number?,
+    columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?,
+    value: UiViewValue?, label: string?, min: number?, max: number?,
+}
+export type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
+export type UiTheme = {
+    panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?,
+    border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?,
+    check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?,
+}
 
 declare ui: {
+    -- sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
+    theme: (options: UiTheme?) -> (),
+    -- defines (or redefines) a named style; extends names a style whose fields it starts from
+    define_style: (name: string, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }) -> (),
+    -- the named style resolved over the theme: every field filled in, colours as "#rrggbbaa"
+    style: (name: string) -> { name: string, background: string, border: string, text: string, text_size: number, pad: number, gap: number },
+    -- only the fields the style and the styles it extends actually set
+    style_fields: (name: string) -> { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? },
+    -- every defined style name, sorted
+    styles: () -> { string },
+    -- pushes a named style and/or inline fields as the active style; an unknown name is an error
+    push_style: (name: string?, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }?) -> (),
+    -- pops the innermost pushed style; true when there was one
+    pop_style: () -> boolean,
+    -- calls draw with the named style pushed, and pops it even when draw raises
+    with_style: (name: string, draw: () -> ()) -> (),
+    -- mounts a copy of the widget tree and owns its control values across frames
+    mount: (id: WidgetId, root: UiViewNode) -> (),
+    unmount: (id: WidgetId) -> (),
+    -- draws a mounted tree and returns control events in drawing order
+    view: (id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent },
+    view_value: (id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?,
+    anchor: (x: number, y: number, w: number, h: number, left: number, top: number, right: number, bottom: number, offsets: UiAnchor?) -> UiRect,
+    -- assigns a screen reader label to a widget just drawn this frame
+    describe: (id: WidgetId, label: string) -> (),
     button: (id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean,
     slider: (id: WidgetId, x: number, y: number, w: number, h: number, value: number, min: number?, max: number?) -> number,
     checkbox: (id: WidgetId, x: number, y: number, size: number, checked: boolean) -> boolean,
     panel: (x: number, y: number, w: number, h: number, color: ColorLike?, border: ColorLike?) -> boolean,
     label: (x: number, y: number, text: string, size: number?, color: ColorLike?) -> (),
+    measure: (text: string, size: number?) -> (number, number),
+    rich_text: (x: number, y: number, spans: { UiSpan }, size: number?) -> number,
     image: (x: number, y: number, w: number, h: number, texture: Texture | string) -> (),
     progress: (x: number, y: number, w: number, h: number, t: number, color: ColorLike?) -> (),
+    -- the text (changed by typing), and true on the frame Enter was pressed in it
+    text_field: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
+    -- Enter inserts a line break and Ctrl+Enter submits
+    text_area: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
+    -- calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
+    scroll: (id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ()) -> (),
+    -- cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
+    split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect },
+    -- flex layout of one row or column: one rect per item, in order (see UiFlexOptions)
+    flex: (x: number, y: number, w: number, h: number, options: UiFlexOptions) -> { UiRect },
+    -- grid[row][column]; sizes are pixels or shares, as in ui.split
+    grid: (x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } },
+    -- a row of tab buttons; returns the number of the selected tab (1-based)
+    tabs: (id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number, accent: ColorLike?) -> number,
+    -- a button that opens a list of options below it; returns the number of the selected option
+    dropdown: (id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?, placeholder: string?) -> number?,
+    -- a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape)
+    modal: (id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> (), close_text: string?) -> boolean,
+    -- a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
+    confirm: (id: WidgetId, title: string, message: string, ok_text: string?, cancel_text: string?) -> ("ok" | "cancel")?,
+    -- a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew
+    list: (id: WidgetId, x: number, y: number, w: number, h: number, count: number, row_height: number, row: (index: number, y: number, w: number) -> ()) -> number,
+    -- a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
+    table: (id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)?, color: ColorLike? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number,
+    -- nodes { label, id?, children? } one row each; "+" / "-" open nodes; returns the path of the node clicked this frame ("/Root/Child") and the height used
+    tree: (id: WidgetId, x: number, y: number, w: number, row_height: number, nodes: { { label: string, id: string?, children: { any }? } }) -> (string?, number),
+    -- arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
+    navigation: (on: boolean?) -> boolean,
+    focus: (id: WidgetId?) -> (),
+    focused: (id: WidgetId?) -> boolean,
+    -- starts the focus order at the first focusable widget that is not skipped (true), or leaves it free (false)
+    initial_focus: (on: boolean?) -> boolean,
+    -- keeps a widget out of the focus order (default true)
+    focus_skip: (id: WidgetId, skip: boolean?) -> (),
+    -- moves the focus to the first focusable widget; false when there is none
+    focus_first: () -> boolean,
     hovered: () -> boolean,
+}
+
+declare Tilemap: {
+    new: (opts: {
+        texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?,
+        data: { number }?, layers: { { name: string, data: { number } } }?,
+    }) -> Tilemap,
+    -- Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
+    -- A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.
+    -- Read points and rectangles with map:objects or map:object. An object-only level needs no tileset.
+    load: (path: string) -> Tilemap,
 }
 
 declare screen: {
     width: number,
     height: number,
     scale: number,
+    -- Ambient light every 2D draw of the frame starts from; white (the default) leaves colors unchanged. Dark +
+    -- lights = night. The GPU applies it to the whole frame, so its position among the draws does not matter.
+    ambient: ColorLike,
     pixel_width: number,
     pixel_height: number,
     mouse: () -> (number, number),
@@ -602,9 +2499,29 @@ declare input: {
     pad_released: (button: PadButton, pad: number?) -> boolean,
     pad_axis: (axis: PadAxis, pad: number?) -> number,
     pad_stick: (stick: "left" | "right", pad: number?) -> (number, number),
+    -- radial dead zone of the sticks, 0..0.95 (default 0.15): inside it an axis is 0, the rest is rescaled to 0..1
+    dead_zone: (value: number) -> (),
     pads: () -> number,
     pad_name: (pad: number?) -> string?,
     any_pressed: () -> boolean,
+    -- Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
+    bind: ((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ()),
+    bindings: ((action: string) -> { string }) & (() -> { [string]: { string } }),
+    -- the bindings as plain data for save.set: { action = { "space", "pad:a" } }
+    save_bindings: () -> { [string]: { string } },
+    -- replaces all bindings from save_bindings; an unknown binding text is an error naming the action and the text
+    load_bindings: (bindings: { [string]: string | { string } }) -> (),
+    action: (action: string) -> boolean,
+    action_pressed: (action: string) -> boolean,
+    action_released: (action: string) -> boolean,
+    -- 0..1 (how far a stick or trigger is pressed)
+    strength: (action: string) -> number,
+    -- strength(plus) - strength(minus): -1..1
+    axis: (minus: string, plus: string) -> number,
+    -- (x, y) from four actions: x = axis(left, right), y = axis(down, up), length at most 1 (diagonals are not faster)
+    vector: (left: string, right: string, down: string, up: string) -> vector,
+    -- what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
+    captured: () -> string?,
 }
 
 declare time: {
@@ -620,6 +2537,8 @@ declare time: {
 
 -- ===================================================================== scenario tests (spark test only)
 
+export type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
+
 -- Exists only in files under tests/ run by `spark test`.
 declare test: {
     press: (key: Key) -> (),
@@ -628,9 +2547,17 @@ declare test: {
     hold: (key: Key, seconds: number?) -> (),
     mouse: (x: number, y: number) -> (),
     button: (name: string, down: boolean) -> (),
+    pad_button: (button: PadButton, down: boolean) -> (),
+    pad_axis: (axis: PadAxis, value: number) -> (),
+    tap_pad: (button: PadButton) -> (),
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),
+    -- the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
+    widgets: () -> { TestWidget },
+    widget: (id: WidgetId) -> TestWidget,
+    -- clicks the middle of the widget
+    click_widget: (id: WidgetId) -> (),
     wait: (seconds: number?) -> number,
     frames: (n: number?) -> (),
     wait_until: (condition: () -> boolean, timeout: number?, what: string?) -> (),
@@ -642,19 +2569,330 @@ declare test: {
     fail: (msg: string?) -> (),
     step: (name: string) -> (),
     snapshot: (name: string, state: any?) -> (),
+    -- every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once
+    texts: () -> { string },
+    -- File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output.
+    -- For a sound triggered on press, read immediately after test.tap("e") or test.press("e") followed by test.frames(2).
+    -- test.frames(1) after press is too early: the game has updated but the frame has not finished.
+    played_sounds: () -> { string },
+    -- true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
+    sees: (s: string) -> boolean,
+    -- true when one drawn string is exactly s
+    sees_exact: (s: string) -> boolean,
+    expect_script_error: (text: string) -> (),
+    expect_text: (s: string, msg: string?) -> (),
+    wait_text: (s: string, timeout: number?) -> (),
+    -- multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
+    player: number,
+    players: number,
+    sync: (name: string, timeout: number?) -> (),
 }
 
 -- ===================================================================== saving, window, misc
 
 declare save: {
+    -- Store a value in this game's slot. Changes are batched at frame end; nil removes the key.
     set: (key: string, value: any) -> (),
+    -- Read a stored value or the supplied default if the key is absent.
     get: <T>(key: string, default: T?) -> T,
+    -- Whether this slot contains the key.
     has: (key: string) -> boolean,
-    delete: (key: string) -> (),
+    -- Remove a key and return whether it was present.
+    delete: (key: string) -> boolean,
+    -- Remove game keys but keep the migration version.
     clear: () -> (),
     keys: () -> { string },
+    -- Wait for writes. Raises on I/O failure or if another player changed this slot on disk.
     flush: () -> (),
+    -- The file backing this slot, or nil for an in-memory headless run.
     path: () -> string?,
+    -- the data version stored with the save (0 for a save that never ran save.migrate)
+    version: () -> number,
+    -- upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the
+    -- missing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten
+    migrate: (version: number, steps: { [number]: (data: { [string]: any }) -> { [string]: any }? }) -> number,
+}
+
+export type NavMode = "grid" | "mesh"
+export type NavArea = { name: string, min: vector, max: vector, cost: number? }
+export type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
+
+-- One node of a behavior tree. A node is a table whose first entry names it:
+-- `{ "selector", child1, child2, ... }`, `{ "sequence", ... }`, `{ "parallel", ... }`; a decorator has one child:
+-- `{ "inverter", child }`, `{ "succeeder", child }`, `{ "repeat", n, child }`, `{ "cooldown", seconds, child }`,
+-- `{ "wait", seconds, child? }`; a leaf is `{ "condition", fn }` or `{ "action", fn }` (a bare function is an action).
+-- Actions return "running", "success" or "failure"; conditions return true/false (or the same strings).
+-- A selector re-tests from its first child each tick; a running sequence resumes its action and re-checks the condition children above it.
+export type BehaviorNode = any
+
+export type PerceptionSight = {
+    -- how far the agent sees (m)
+    -- Default 20.
+    range: number?,
+    -- horizontal field of view, degrees (360 = all around)
+    -- Default 90.
+    fov_deg: number?,
+    -- physics layers a line of sight is tested against, as in raycast (nil = all layers)
+    layers: (string | { string })?,
+    -- seconds a last-known position stays in memory after the target disappears
+    -- Default 6.
+    memory: number?,
+    -- objects `visible()` checks; without a list it uses every object tagged `tag`
+    targets: { Object }?,
+    -- tag `visible()` looks for when `targets` is absent
+    -- Default "perceivable".
+    tag: string?,
+}
+
+export type PerceptionHearing = {
+    -- how far a noise of loudness 1 carries (m); louder noises carry proportionally farther
+    -- Default 10.
+    range: number?,
+    -- seconds a heard position stays in `heard()`
+    -- Default 6.
+    memory: number?,
+}
+
+export type PerceptionSpec = { sight: PerceptionSight?, hearing: PerceptionHearing? }
+
+export type SeparationSpec = {
+    -- groups push each other apart inside this distance (m)
+    -- Default 1.2.
+    radius: number?,
+    -- how hard the push is (0 = none)
+    -- Default 1.
+    strength: number?,
+}
+
+export type DecalSpec = {
+    -- the point on the surface (required)
+    position: vector,
+    -- image or image path; alpha is coverage. Without one the decal is a solid `color` rectangle
+    texture: (Texture | string)?,
+    -- the direction the decal faces, out of the surface (default up)
+    normal: vector?,
+    -- width, height, depth of the box in meters, or one number for a square (depth = half its width); default 1
+    size: (vector | number)?,
+    -- degrees around `normal`; at 0 the image's top points up on walls and towards +Z on floors
+    rotation: number?,
+    -- multiplied with the image; alpha fades the decal
+    color: ColorLike?,
+}
+
+-- Images pressed onto surfaces (bullet holes, footprints, scorch marks, road markings): every opaque surface of the
+-- default shader inside the box shows it, lit like the surface. Not saved with the scene; at `decals.max` the oldest goes.
+declare decals: {
+    add: (opts: DecalSpec) -> Decal,
+    clear: () -> (),
+    count: () -> number,
+    -- read only: the fixed limit of live decals (128); assigning to it is SPK-1007
+    max: number,
+}
+
+declare extern type Decal with
+    -- false once removed, cleared, or pushed out by newer decals
+    alive: boolean
+    -- World-space centre. Set a vector to move the projection; reads nil after removal.
+    position: vector?
+    -- write only: multiplied with the image
+    color: ColorLike
+    -- removes it; false when it was already gone
+    function remove(self): boolean
+end
+
+export type ReflectionProbeSpec = {
+    -- centre of the box (required): the scene is captured from here
+    position: vector,
+    -- width, height, depth of the box in meters, or one number for a cube; default 10
+    size: (vector | number)?,
+    -- how much the probe replaces the sky in a reflection: 0 = sky only, 1 = the probe only; default 1
+    blend: number?,
+    -- "once" (default): on first sight and when the probe changes; "always": refresh as capture capacity permits; "manual": on update() or field changes
+    update: string?,
+    -- capture side in pixels, 16 to 128 (rounded down to a power of two); default 128
+    resolution: number?,
+}
+
+-- A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway
+-- instead of the sky. Outside every box, and where `blend` leaves room, surfaces keep reflecting the sky. At most 8
+-- probes exist at once; adding one more drops the oldest. Not saved with the scene.
+-- Captures include up to 16 nearby point/spot lights, even off camera, with no shadows. Use "always" for moving lights.
+declare function reflection_probe(spec: ReflectionProbeSpec): ReflectionProbe
+
+declare extern type ReflectionProbe with
+    -- false once removed or pushed out by newer probes
+    alive: boolean
+    position: vector
+    size: vector
+    blend: number
+    -- "once", "always" or "manual"
+    mode: string
+    resolution: number
+    -- marks the capture stale, so a "manual" probe captures again (a "once" probe also re-captures)
+    function update(self): boolean
+    -- removes it; false when it was already gone
+    function remove(self): boolean
+end
+
+-- Walkable places of the level (made from its physics bodies), paths and walking objects.
+declare nav: {
+    bake: (opts: {
+        min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
+        ignore: Object?, layers: (string | { string })?,
+    }) -> number,
+    -- Bake merged polygons, clearance-tested portals and authored traversals. Does not overwrite the grid.
+    bake_mesh: (opts: {
+        min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
+        ignore: Object?, layers: (string | { string })?, areas: { NavArea }?, links: { NavLink }?,
+    }) -> number,
+    -- Inspect up to 4096 baked polygons by 1-based index, for debug drawing.
+    polygons: (first: number?, count: number?) -> { { vertices: { vector }, area: string } },
+    path: (from: vector | Object, to: vector | Object, mode: NavMode?) -> { vector }?,
+    nearest: (point: vector | Object, reach: number?, mode: NavMode?) -> vector?,
+    go: (object: Object, target: vector | Object, opts: {
+        speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?,
+        avoidance_priority: number?, mode: NavMode?,
+    }?) -> boolean,
+    -- Remaining world-space waypoints of the object's trip; nil if it has no agent.
+    route: (object: Object) -> { vector }?,
+    stop: (object: Object) -> boolean,
+    arrived: (object: Object) -> boolean,
+    walking: (object: Object) -> boolean,
+    -- A dynamic obstacle: agents steer around it; `carve` also cuts the baked surface where it stands (moving the object
+    -- moves the cut). `radius`/`pad` add clearance around its bounds (m).
+    obstacle: (object: Object, opts: { carve: boolean?, radius: number?, pad: number? }?) -> boolean,
+    -- Stops treating the object as an obstacle; a carved surface is restored. False when it was not one.
+    unobstacle: (object: Object) -> boolean,
+    -- A runtime link between two points; works on both surfaces and joins islands. `on_traverse(object, link)` runs once
+    -- per crossing, on the next fixed step. Returns the handle, or errors when a point is off the surface.
+    link: (from: vector | Object, to: vector | Object, opts: {
+        bidirectional: boolean?, cost: number?, on_traverse: ((object: Object, link: number) -> ())?,
+    }?) -> number,
+    -- Removes a runtime link by handle; false when it was already gone.
+    unlink: (id: number) -> boolean,
+    -- Sets the distance multiplier (0.01 to 1000) of a painted area name; false when no painted area has that name yet.
+    area: (name: string, cost: number) -> boolean,
+    -- Paints a world-space volume with an area name: paths pay its price inside it. Later volumes win overlaps.
+    mark: (name: string, min: vector, max: vector) -> boolean,
+}
+
+-- Behavior trees, perception and steering for game agents.
+declare ai: {
+    -- Builds a tree from a BehaviorNode; invalid nodes are errors. Tick it every frame with the agent it controls.
+    tree: (root: BehaviorNode) -> BehaviorTree,
+    -- Senses for one object. `sight` tests range, cone and a raycast; `hearing` receives `ai.noise`.
+    perceive: (object: Object, spec: PerceptionSpec) -> Perception,
+    -- Makes a noise heard by every perceiver in range; loudness scales that range. Returns how many heard it.
+    noise: (position: vector, loudness: number?) -> number,
+    -- Follows a nav route with arrival slowing; false when there is no route.
+    move_to: (object: Object, point: vector | Object, speed: number?) -> boolean,
+    -- Runs from a point (or object) to a walkable place away from it; false when there is no route.
+    flee: (object: Object, from: vector | Object, speed: number?, distance: number?) -> boolean,
+    -- Walks a cycle of points (or objects), advancing on arrival. Returns the current goal; pass the same list each call.
+    patrol: (object: Object, points: { vector | Object }, speed: number?) -> vector?,
+    -- Pushes close objects apart: kinematic bodies use move, dynamic bodies get an impulse, plain objects shift position.
+    separate: (objects: { Object }, opts: SeparationSpec?) -> (),
+}
+
+-- A behavior tree with its own per-agent state and blackboard. Actions get `(agent, blackboard, dt)`.
+declare extern type BehaviorTree with
+    -- One step for `agent`; the tree keeps its running nodes, wait timers and blackboard per agent.
+    function tick(self, agent: Object, dt: number?): ("success" | "failure" | "running")
+    -- The agent's blackboard table, created on first use; the actions share it.
+    function blackboard(self, agent: Object): { [string]: any }
+    -- Drops the agent's tree state and blackboard (or every agent's when omitted).
+    function reset(self, agent: Object?): ()
+end
+
+-- Perception for one object: what it sees now and what it remembers.
+declare extern type Perception with
+    sight: PerceptionSight?
+    hearing: PerceptionHearing?
+    -- Range, cone and an unobstructed raycast to the target; a sighting refreshes its last-known position.
+    function sees(self, target: Object): boolean
+    -- The targets seen now (from `sight.targets` or the `sight.tag` search).
+    function visible(self): { Object }
+    -- Where the target was last seen, or nil once `sight.memory` seconds have passed.
+    function last_known(self, target: Object): vector?
+    -- Noise positions heard recently, with their loudness.
+    function heard(self): { { position: vector, loudness: number } }
+    -- Forgets one target, or every sighting and noise when called without one.
+    function forget(self, target: Object?): ()
+end
+
+-- Texts of the game in several languages.
+declare locale: {
+    -- "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
+    language: string,
+    fallback: string,
+    -- A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+    load: (path: string, language: string?) -> (),
+    languages: () -> { string },
+    has: (key: string) -> boolean,
+}
+-- The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
+declare function tr(key: string, params: { [string]: any }?): string
+
+-- Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
+declare net: {
+    -- Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect.
+    id: number?,
+    -- Read-only: true when launched by `spark serve` or `--serve`, even before net.host; false in ordinary headless runs.
+    dedicated: boolean,
+    is_host: boolean,
+    connected: boolean,
+    -- A client that sent its hello and waits for the host's answer
+    joining: boolean,
+    -- A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
+    reconnecting: boolean,
+    -- Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
+    tick: number?,
+    -- Port the host listens on (a client: the host's port)
+    port: number?,
+    -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are
+    -- refused. max_players counts clients (default 8); the host is always player 1 and is not counted.
+    host: (options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number,
+    -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
+    join: (address: string, options: { password: string? }?) -> (),
+    -- "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
+    send: (to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?) -> (),
+    -- One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+    on: (name: string, handler: ((peer: number, data: any) -> ())?) -> (),
+    -- The other side only: the host's clients, or { 1 } on a client; empty while joining or closed, never includes id.
+    peers: () -> { number },
+    kick: (peer: number) -> (),
+    close: () -> (),
+    -- Replication: states per second (1..120, default 20)
+    send_rate: number,
+    -- Replication: bytes per second per client (default 65536)
+    bandwidth: number,
+    -- Replication: seconds clients show objects in the past (0..1, default 0.1)
+    interpolation: number,
+    -- Replication: clients get no state updates of objects farther than this (metres) from their first owned object;
+    -- the initial scene and spawns still arrive. nil = no limit.
+    relevance: number?,
+    -- Replication: metres per second an owner removes its disagreement with the host (0 = all at once, default 20)
+    correction_speed: number,
+    -- Replication: a disagreement bigger than this (metres) snaps to the host's pose instead of being smoothed (default 4)
+    snap_distance: number,
+    -- Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step.
+    -- owner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves;
+    -- always: sent whatever the distance (net.relevance)
+    replicate: (obj: Object, options: { sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?) -> (),
+    -- The player who moves a replicated object (1 = the host); nil when not replicated
+    owner: (obj: Object) -> number?,
+    -- The player's own body: the last move the host acknowledged, how many moves are unconfirmed and how far the last one
+    -- disagreed (metres); nil when this client does not own the object or nothing was acknowledged yet
+    prediction: (obj: Object) -> { sequence: number, pending: number, error: number, position: vector }?,
+    -- Host: the owner jumps to where the host has the object
+    correct: (obj: Object) -> (),
+    -- Calls the method named by `method` (an rpc_... name, e.g. "rpc_open") on the object's script on the other side:
+    -- method(self, peer, ...) (client -> host, host -> every client)
+    rpc: (obj: Object, method: string, ...any) -> (),
+    -- Whether the object is replicated (host: sent; client: received)
+    replicated: (obj: Object) -> boolean,
+    -- Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
+    stats: (peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?,
 }
 
 declare discord: {
@@ -675,11 +2913,43 @@ declare discord: {
     status: () -> "off" | "connecting" | "connected",
 }
 
+-- Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+declare jobs: {
+    -- a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
+    read_text: (path: string) -> Loading,
+    -- runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data
+    compute: (source: string, input: any?) -> Loading,
+    -- UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
+    fetch: (url: string) -> Loading,
+}
+
+declare storage: {
+    read_text: (name: string) -> Loading,
+    write_text: (name: string, text: string) -> Loading,
+    list: () -> Loading,
+    remove: (name: string) -> Loading,
+}
+
+declare dialogs: {
+    open_text: (title: string?) -> Loading,
+    save_text: (text: string, title: string?) -> Loading,
+}
+
+-- The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
+declare clipboard: {
+    get: () -> string,
+    set: (text: string) -> (),
+}
+
 declare window: {
     fullscreen: boolean,
     title: string?,
     width: number,
     height: number,
+    -- request a content size in logical pixels (the window manager may adjust it)
+    resize: (self: any, width: number, height: number) -> (),
+    -- platform minimum in logical pixels; omit both dimensions to clear
+    min_size: (self: any, width: number?, height: number?) -> (),
 }
 
 -- Spark's debug overlay merged with the standard Luau debug library.
@@ -710,4 +2980,5 @@ declare function restart(): ()
 --   function late_update(dt: number) end    after animations
 --   function render() end             2D drawing with draw.*
 -- Built-in events (on(name, fn)): key_pressed(key), key_released(key), mouse_pressed(button, x, y),
---   mouse_released(button, x, y), wheel(amount), collision(a, b, info) / obj:on("collision", fn(other, info)).
+--   mouse_released(button, x, y), wheel(amount), collision(a, b, info) / obj:on("collision", fn(other, info)),
+--   cell_loaded(cell) and cell_unloaded(cell) for streamed worlds (see world.stream and WorldCell).

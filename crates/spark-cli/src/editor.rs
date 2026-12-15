@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage: spark editor [path/to/game]";
+const USAGE: &str = "usage: spark editor [project-or-file]\n       spark editor --version [--json]";
 
 /// Overrides where the editor executable is (development: `target/debug/spark-editor`).
 pub const ENV_EDITOR: &str = "SPARK_EDITOR";
@@ -17,7 +17,10 @@ pub const ENV_EDITOR: &str = "SPARK_EDITOR";
 pub const ENV_SPARK: &str = "SPARK_EXE";
 
 pub fn run(args: &[String]) -> i32 {
+    let version = args.first().is_some_and(|a| a == "--version" || a == "-V");
     let project = match args {
+        [_] if version => None,
+        [_, json] if version && json == "--json" => None,
         [] => None,
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
@@ -46,6 +49,21 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     let mut cmd = Command::new(&editor);
+    if version {
+        // Query the actual installed editor (including SPARK_EDITOR), not the CLI's build.
+        // Capture pipes explicitly: the Windows GUI subsystem has no attached console.
+        return match cmd.args(args).output() {
+            Ok(output) => {
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                output.status.code().unwrap_or(1)
+            }
+            Err(e) => {
+                eprintln!("spark editor: cannot query {}: {e}", editor.display());
+                1
+            }
+        };
+    }
     if let Some(root) = &project {
         cmd.arg(root);
     }
@@ -75,14 +93,17 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// The Spark game at `path` (or the nearest parent game), with warnings printed.
+/// An explicit project file, or the Spark game at `path` (or the nearest parent game), with warnings printed.
 fn open_target(path: &Path) -> Result<PathBuf, String> {
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
     let root = spark_project::find_root(path);
     let project = spark_project::detect(&root).map_err(|e| e.to_string())?;
     for w in &project.warnings {
         eprintln!("spark editor: warning: {w}");
     }
-    Ok(project.root)
+    if path.is_file() { std::path::absolute(path).map_err(|e| e.to_string()) } else { Ok(project.root) }
 }
 
 fn editor_file_name() -> &'static str {

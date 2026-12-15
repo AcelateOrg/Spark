@@ -1,0 +1,362 @@
+# Input, time and sound
+
+> Keyboard, mouse, gamepad and IME input; time; sound and buses.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Input and time
+
+- `input.down(key)`, `input.pressed(key)` (this frame), `input.released(key)`
+- `input.repeated(key)` - went down **or auto-repeated** this frame (key held, OS repeat rate): menus, text fields, held Backspace
+- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"ё"`, `"日本"`; no control
+  characters - check `"enter"` / `"backspace"` with `input.pressed` / `input.repeated`). `""` when nothing was typed.
+  ```lua
+  name ..= input.text()
+  if input.repeated("backspace") and #name > 0 then name = string.sub(name, 1, utf8.offset(name, -1) - 1) end
+  ```
+- keys (physical positions, US layout names; work the same on every OS):
+  - letters / digits: `"a"`..`"z"`, `"0"`..`"9"`
+  - `space enter escape tab backspace left right up down`
+  - modifiers: `shift ctrl alt super` (either side) or `lshift rshift lctrl rctrl lalt ralt lsuper rsuper`
+    (`super` = Windows key / Cmd on macOS; aliases `meta cmd win`)
+  - punctuation: `minus equal bracketleft bracketright backslash semicolon quote comma period slash backquote`
+    (or the character itself: `"-" "=" "[" "]" "\\" ";" "'" "," "." "/" "`"`)
+  - `insert delete home end pageup pagedown capslock numlock scrolllock printscreen pause menu`
+    (aliases `ins del pgup pgdn`)
+  - numpad: `numpad0`..`numpad9`, `numpad_add numpad_subtract numpad_multiply numpad_divide numpad_decimal`
+    (numpad Enter is `enter`)
+  - `f1`..`f24`; `esc`, `return` also work. An unknown name is an error that lists every key.
+- `input.mouse_down(btn="left")`, `input.mouse_pressed(btn)`, `input.mouse_released(btn)`;
+  buttons `left right middle back forward` (side buttons 4 / 5; aliases `mouse4 mouse5`)
+- `input.mouse()` -> x, y in pixels; `input.mouse_delta()` -> dx, dy; `input.wheel()` -> number
+- `input.lock_mouse(on=true)` - hide and capture the cursor for FPS mouse look (`mouse_delta` = raw motion); released automatically when the window loses focus, re-locked on focus. `input.mouse_locked()` -> bool. Typical: lock on click, unlock on Escape.
+- Gamepads (XInput / DirectInput / SDL mappings, hot-plug). `pad` = 1-based pad number; omit it to accept any pad.
+  - `input.pad_down(button, pad?)`, `input.pad_pressed(button, pad?)`, `input.pad_released(button, pad?)`
+  - buttons (Xbox names; PlayStation: a = cross, b = circle, x = square, y = triangle):
+    `a b x y lb rb lt rt back start lstick rstick up down left right` (d-pad = `up down left right`)
+  - `input.pad_axis(axis, pad?)` -> number; axes `left_x left_y right_x right_y` (-1..1, up = +1, dead zone applied),
+    `lt rt` (0..1). `input.pad_stick("left"|"right", pad?)` -> x, y
+  - `input.pads()` -> number connected, `input.pad_name(pad=1)` -> string or nil
+- `input.any_pressed()` -> any key, mouse button or pad button this frame ("press any key")
+- `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
+- `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60). Presses made during a
+  pause are seen by `update`, never by `fixed_update` after it
+
+### Actions (rebindable input)
+
+Use WASD or the left stick to move the sphere. Hold the left mouse button to go faster.
+Press Space or the gamepad's A button to return to the center.
+
+In strict Luau, give the bindings table a type before passing it to `input.bind`.
+This lets actions with a single binding and actions with a list share the same table.
+
+```luau
+--!strict
+local controls: {[string]: string | {string}} = {
+    reset = { "space", "pad:a" }, boost = "mouse:left",
+    left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" },
+    down = { "s", "pad:left_y-" }, up = { "w", "pad:left_y+" },
+}
+local hero: Object
+
+function start()
+    input.bind(controls)
+    hero = spawn(Mesh.sphere(0.35), "#74e9cf", { name = "Hero" })
+    camera.position = vec3(0, 5, 8)
+    camera:look_at(hero.position)
+end
+
+function update(dt: number)
+    local move = input.vector("left", "right", "down", "up")
+    local speed = if input.action("boost") then 8 else 4
+    hero.x = math.clamp(hero.x + move.x * speed * dt, -3, 3)
+    hero.z = math.clamp(hero.z - move.y * speed * dt, -3, 3) -- forward is -Z
+    if input.action_pressed("reset") then hero.position = vec3(0, 0, 0) end
+end
+```
+
+- Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on)
+- `input.bind(action, binding_or_list)` / `input.bind({ action = bindings, ... })` replace the bindings; `input.bindings(action?)` reads them
+- `input.action(a)`, `input.action_pressed(a)`, `input.action_released(a)` (also correct in `fixed_update`), `input.strength(a)` 0..1,
+  `input.axis(minus, plus)` -1..1, `input.vector(left, right, down, up)` -> vector with `x`, `y` and length at most 1.
+  A key counts 1, a stick binding its analog value. An unknown action is an error.
+- `input.dead_zone(value)` sets a radial dead zone for the sticks, 0..0.95 (default 0.15): inside it an axis is 0, and the
+  remaining travel is rescaled to 0..1, so the output has no jump at the edge.
+- Controls menu: `local b = input.captured()` is what was pressed this frame (`"k"`, `"pad:x"`, nil), bind it and keep it
+  with `save.set("controls", input.save_bindings())`; at start `local c = save.get("controls") if c then input.load_bindings(c) end`.
+  `save_bindings()` returns plain data (`{ jump = { "space" } }`); `load_bindings(t)` checks it first (an unknown binding is an
+  error naming the action and the text) and replaces every action.
+- `restart()` and hot reload forget the actions: bind them in `start()`.
+
+## Sound
+
+kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
+
+- `sound.play(path, { volume=1, pitch=1, pan=0, loop=false, fade_in=0, bus })` -> Sound
+- 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)` moves it (only for a sound played with `at`; on a 2D sound it is an error)
+- Add `hrtf = true` to a positional sound for analytic binaural headphone playback. It models interaural delay and
+  frequency-dependent head shadow using a generic head; recorded individual HRTF measurements are not required.
+  The sound follows the camera orientation and is mixed through the requested bus.
+- `occlusion = true`: a physics body between the camera and the sound makes it quieter and removes its high
+  frequencies. The change is smoothed over a quarter second, so a wall appearing or vanishing is not a click.
+- `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
+  in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
+  sonic boom.
+- `s:pause(fade=0)` and `s:resume(fade=0)` affect just this voice, not its bus.
+- `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
+- `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
+- Missing file or unknown option -> error with the looked-up path.
+
+Reverb zones: a box in world metres gives every sound the reverb of the room its listener stands in. Zones fade in
+over 3 metres beyond their edge, so walking from a hall into a cave crossfades the two instead of switching.
+Presets are `"hall"` (large, long tail), `"room"` (small), `"cave"` (long and bright) and `"outdoor"` (short and damped).
+
+- `local z = sound.reverb_zone({ min = vec3(-8, 0, -8), max = vec3(8, 4, 8), preset = "cave", mix = 0.6 })`
+- `z.mix` (0..1, read/write), `z.preset` (read), `z:remove()`; overlapping zones add up and clamp at 1.
+- A restart drops the zones, so a game that creates them in `start` does not stack them across runs.
+
+Mixer buses: groups of sounds with their own volume / pause / stop (music, sfx, ui, voice...). A bus is created
+by name on first use; sounds without `bus` go straight to the master output (`sound.volume` affects everything).
+
+- `sound.bus(name)` -> Bus; `sound.play(path, { bus = "music" })` (name or Bus)
+- `b.volume` (read/write, instant), `b:set_volume(v, fade=0)`, `b.paused` (read/write), `b:pause(fade=0)`,
+  `b:resume(fade=0)`, `b:stop(fade=0)` (stops every sound on the bus), `b.name`
+- `b:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, fade=0)`: under water, caves; `lowpass = false` / `reverb = 0` turn them off
+- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index` (1-based), `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it is silent but still runs: `playing` is true and `index` advances with time, so logic that follows the playlist works in tests.
+- Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
+- `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
+
+If the output stream fails, the game keeps running and Spark tries to open the current default output.
+Changing the OS default alone need not interrupt a working stream. After 20 failed attempts Spark reports
+`unavailable` / `gave-up` but keeps probing every five seconds while the mixer is updated. There is no
+guaranteed time to recovery. Reopening restores the mixer (bus volumes, effects and pause state) and resumes
+playlists on the same track. One-shot and 3D sounds are not replayed.
+
+`spark report --json` always includes `audio`. Without `--audio` it reports `unavailable` / `no-device`; with
+`--audio` it tries to open the default output, reporting `open-failed` if that fails. Check `status`, not just
+`device`: an `active` or `recovered` stream can have an empty name if the OS could not provide one. During an
+outage the status is `lost` or `unavailable`. The `event` values are `opened`, `stream-error`, `lost`, `reopened`,
+`reopen-failed`, `gave-up`, `no-device`, `open-failed` and `unreported`. The report also includes `recoveries`,
+`last_gap_ms` (last completed outage, capped at 60,000 ms), the buses and `active_streams`. These numbers
+describe the backend, not a measured audible interruption. With no backend, `sound.enabled()` is false.
+
+```lua
+-- layered music: all layers loop in sync, the mix follows the action
+local music = sound.bus("music")
+local calm = sound.play("music/calm.ogg", { loop = true, bus = music })
+local drums = sound.play("music/drums.ogg", { loop = true, volume = 0, bus = music })
+function on_danger(on) drums:set_volume(if on then 1 else 0, 1.5) end
+-- pause menu: game sounds stop, the menu keeps its own bus
+sound.bus("sfx"):pause(0.2)
+```
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `input` (table)
+
+```luau
+input.down(key: Key) -> boolean
+input.pressed(key: Key) -> boolean
+input.released(key: Key) -> boolean
+input.repeated(key: Key) -> boolean
+input.text() -> string
+input.mouse_down(button: MouseButton?) -> boolean
+input.mouse_pressed(button: MouseButton?) -> boolean
+input.mouse_released(button: MouseButton?) -> boolean
+input.mouse() -> (number, number)
+input.mouse_delta() -> (number, number)
+input.wheel() -> number
+input.lock_mouse(on: boolean?)
+input.mouse_locked() -> boolean
+input.pad_down(button: PadButton, pad: number?) -> boolean
+input.pad_pressed(button: PadButton, pad: number?) -> boolean
+input.pad_released(button: PadButton, pad: number?) -> boolean
+input.pad_axis(axis: PadAxis, pad: number?) -> number
+input.pad_stick(stick: "left" | "right", pad: number?) -> (number, number)
+input.dead_zone(value: number)
+input.pads() -> number
+input.pad_name(pad: number?) -> string?
+input.any_pressed() -> boolean
+input.bind: ((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ())
+input.bindings: ((action: string) -> { string }) & (() -> { [string]: { string } })
+input.save_bindings() -> { [string]: { string } }
+input.load_bindings(bindings: { [string]: string | { string } })
+input.action(action: string) -> boolean
+input.action_pressed(action: string) -> boolean
+input.action_released(action: string) -> boolean
+input.strength(action: string) -> number
+input.axis(minus: string, plus: string) -> number
+input.vector(left: string, right: string, down: string, up: string) -> vector
+input.captured() -> string?
+```
+
+- `repeated`: went down or auto-repeated this frame (key held): menus, text fields
+- `text`: text typed this frame (keyboard layout and IME aware, no control characters); "" if none
+- `dead_zone`: radial dead zone of the sticks, 0..0.95 (default 0.15): inside it an axis is 0, the rest is rescaled to 0..1
+- `bind`: Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
+- `save_bindings`: the bindings as plain data for save.set: { action = { "space", "pad:a" } }
+- `load_bindings`: replaces all bindings from save_bindings; an unknown binding text is an error naming the action and the text
+- `strength`: 0..1 (how far a stick or trigger is pressed)
+- `axis`: strength(plus) - strength(minus): -1..1
+- `vector`: (x, y) from four actions: x = axis(left, right), y = axis(down, up), length at most 1 (diagonals are not faster)
+- `captured`: what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
+
+### `time` (table)
+
+```luau
+time.dt: number
+time.elapsed: number
+time.frame: number
+time.fps: number
+time.unscaled_dt: number
+time.unscaled_elapsed: number
+time.scale: number
+time.fixed_dt: number
+```
+
+### `sound` (table)
+
+```luau
+sound.play(path: string, opts: SoundOptions?) -> Sound
+sound.playlist(tracks: { string }, opts: { volume: number?, pitch: number?, bus: (string | Bus)?, crossfade: number?, looped: boolean? }?) -> Playlist
+sound.reverb_zone(opts: ReverbZoneOptions) -> ReverbZone
+sound.bus(name: string) -> Bus
+sound.volume: number
+sound.stop_all(fade: number?)
+sound.enabled() -> boolean
+```
+
+### `Sound` (class)
+
+```luau
+sound.playing: boolean
+sound:pause(fade: number?)
+sound:resume(fade: number?)
+sound:stop(fade: number?)
+sound:set_volume(volume: number, fade: number?)
+sound:set_pitch(pitch: number, fade: number?)
+sound:set_pan(pan: number)
+sound:set_position(at: vector | Object)
+```
+
+- `pause`: Pause or resume this voice without touching the rest of its mixer bus.
+- `set_position`: Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error.
+
+### `ReverbZone` (class)
+
+The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
+one zone into another crossfades their presets instead of switching.
+
+```luau
+reverbZone.mix: number
+reverbZone.preset: string
+reverbZone:remove()
+```
+
+- `mix`: share of the reverb inside the box, 0..1 (read/write)
+- `preset`: "hall" | "room" | "cave" | "outdoor" (read)
+- `remove`: removes the zone; later reads on this handle are errors
+
+### `Playlist` (class)
+
+```luau
+playlist.index: number
+playlist.playing: boolean
+playlist.paused: boolean
+playlist:play()
+playlist:stop(fade: number?)
+playlist:pause(fade: number?)
+playlist:resume(fade: number?)
+playlist:next()
+playlist:destroy(fade: number?)
+```
+
+### `Bus` (class)
+
+```luau
+bus.name: string
+bus.volume: number
+bus.paused: boolean
+bus:effects(effects: { lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number? }, fade: number?)
+bus:set_volume(volume: number, fade: number?)
+bus:pause(fade: number?)
+bus:resume(fade: number?)
+bus:stop(fade: number?)
+```
+
+- `effects`: Frequencies are Hz, gains and compressor threshold are dB, attack/release are seconds.
+
+### `Key` (type)
+
+```luau
+type Key = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z" | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "space" | "enter" | "escape" | "tab" | "backspace" | "left" | "right" | "up" | "down" | "lshift" | "rshift" | "lctrl" | "rctrl" | "lalt" | "ralt" | "lsuper" | "rsuper" | "shift" | "ctrl" | "control" | "alt" | "super" | "meta" | "cmd" | "win" | "esc" | "return" | "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" | "f13" | "f14" | "f15" | "f16" | "f17" | "f18" | "f19" | "f20" | "f21" | "f22" | "f23" | "f24" | "minus" | "equal" | "bracketleft" | "bracketright" | "backslash" | "semicolon" | "quote" | "comma" | "period" | "slash" | "backquote" | "-" | "=" | "[" | "]" | "\\" | ";" | "'" | "," | "." | "/" | "`" | "insert" | "delete" | "home" | "end" | "pageup" | "pagedown" | "del" | "ins" | "pgup" | "pgdn" | "capslock" | "numlock" | "scrolllock" | "printscreen" | "pause" | "menu" | "numpad0" | "numpad1" | "numpad2" | "numpad3" | "numpad4" | "numpad5" | "numpad6" | "numpad7" | "numpad8" | "numpad9" | "numpad_add" | "numpad_subtract" | "numpad_multiply" | "numpad_divide" | "numpad_decimal"
+```
+
+Keys accepted by input.down / pressed / released / repeated and sent by key_pressed / key_released
+(physical US-layout positions). Aliases: shift ctrl alt super esc return - = [ ] \ ; ' , . / ` del ins pgup pgdn ...
+
+### `MouseButton` (type)
+
+```luau
+type MouseButton = "left" | "right" | "middle" | "back" | "forward"
+```
+
+### `PadButton` (type)
+
+```luau
+type PadButton = "a" | "b" | "x" | "y" | "lb" | "rb" | "lt" | "rt" | "back" | "start" | "lstick" | "rstick" | "up" | "down" | "left" | "right"
+```
+
+### `PadAxis` (type)
+
+```luau
+type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
+```
+
+### `SoundOptions` (type)
+
+```luau
+type SoundOptions = { occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }
+```
+
+- `occlusion`: `boolean?` - quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
+- `doppler`: `boolean?` - pitch follows the relative speed of the source and the listener; for sounds with `at`
+- `hrtf`: `boolean?` - analytic binaural spatialization for headphone playback (requires `at`)
+- `volume`: `number?`
+- `pitch`: `number?`
+- `pan`: `number?`
+- `loop`: `boolean?`
+- `fade_in`: `number?`
+- `bus`: `(string | Bus)?`
+- `at`: `(vector | Object)?`
+- `range`: `number?`
+
+### `ReverbZoneOptions` (type)
+
+```luau
+type ReverbZoneOptions = { min: vector, max: vector, preset: ("hall" | "room" | "cave" | "outdoor")?, mix: number?, }
+```
+
+A box in world metres whose reverb reaches the listener inside it.
+
+- `min`: `vector` - opposite corners of the box, any order
+- `max`: `vector`
+- `preset`: `("hall" | "room" | "cave" | "outdoor")?` - hall (large, long tail), room (small), cave (long and bright) or outdoor (short and damped); default "room"
+- `mix`: `number?` - share of the reverb inside the box, 0..1 (default 1)
+
+### `PlayOptions` (type)
+
+```luau
+type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+```
+
+- `loop`: `boolean?`
+- `speed`: `number?`
+- `fade`: `number?`
+- `restart`: `boolean?`
+

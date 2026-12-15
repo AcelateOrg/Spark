@@ -3,7 +3,7 @@ name = "spark-editor"
 description = "Spark Editor: project manager, code editor, game runner and live debugger for Spark games."
 version.workspace = true
 edition.workspace = true
-# egui 0.36 needs a newer compiler than the engine (the engine itself stays on rust-version 1.85).
+# egui 0.36 needs a newer compiler than the engine (the engine itself stays on rust-version 1.89).
 rust-version = "1.95"
 license.workspace = true
 authors.workspace = true
@@ -20,14 +20,24 @@ gui = []
 
 [dependencies]
 spark-project.workspace = true
+# Script completion and signatures use the same registry as the CLI.
+spark-api.workspace = true
 spark-devtools.workspace = true
+# The scene editor: `.scene` / `.prefab` files, and the component registry the inspector is built from.
+spark-scene.workspace = true
+spark-reflect.workspace = true
 # The viewport panel runs the game in-process and draws it on egui's GPU device.
 engine = { package = "spark", path = "../spark" }
 # Same wgpu (30) / winit (0.30) as the engine: the viewport shares egui's GPU device (zero-copy).
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
 egui_dock = "0.21"
+# Icons: the Phosphor set as a font (regular + fill), so every glyph is crisp at any UI scale.
+egui-phosphor = { version = "0.14", default-features = false, features = ["regular", "fill"] }
+# The assistant talks to the Claude API over HTTPS: the same client and TLS stack as the engine (spark-script).
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Asset previews: more image formats than the engine loads, sounds through the engine's kira.
-image = { workspace = true, features = ["bmp", "gif", "tga", "webp", "hdr"] }
+image = { workspace = true, features = ["gif", "tga", "hdr"] }
 kira.workspace = true
 rfd = "0.17"
 notify = "8"
@@ -36,7 +46,7 @@ dirs = "7"
 toml = "1"
 sys-locale = "0.3"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 log.workspace = true
 env_logger.workspace = true
 

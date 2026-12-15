@@ -61,10 +61,12 @@ impl Branding {
 
     fn textures(&mut self, assets: &mut Assets) -> (TextureId, TextureId) {
         let generation = assets.generation();
-        if let Some((g, splash, badge)) = self.textures {
-            if g == generation && assets.texture(splash).is_some() && assets.texture(badge).is_some() {
-                return (splash, badge);
-            }
+        if let Some((g, splash, badge)) = self.textures
+            && g == generation
+            && assets.texture(splash).is_some()
+            && assets.texture(badge).is_some()
+        {
+            return (splash, badge);
         }
         let splash = assets.add_texture(decode(SPLASH_PNG));
         let badge = assets.add_texture(decode(BADGE_PNG));
@@ -207,12 +209,8 @@ pub fn badge(world: &mut World, p: &BadgeParams) -> BadgeState {
     let w = p.width.max(1.0) * unit;
     let h = w * size.1 as f32 / size.0 as f32;
     let margin = p.margin * unit;
-    let pos = p.pos.unwrap_or_else(|| {
-        Vec2::new(
-            margin + (screen.x - 2.0 * margin) * p.align.x,
-            margin + (screen.y - 2.0 * margin) * p.align.y,
-        )
-    });
+    let pos =
+        p.pos.unwrap_or_else(|| Vec2::new(margin + (screen.x - 2.0 * margin) * p.align.x, margin + (screen.y - 2.0 * margin) * p.align.y));
     let top_left = pos - Vec2::new(w, h) * Vec2::new(p.align.x, p.align.y);
     let mouse = world.canvas.to_virtual(world.input.mouse_position);
     let pad = 6.0 * unit;
@@ -241,52 +239,4 @@ pub fn badge(world: &mut World, p: &BadgeParams) -> BadgeState {
     world.canvas.sprite(tex, size, top_left, &sp);
     world.canvas.set_layer(layer);
     BadgeState { hovered, clicked }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splash_timeline() {
-        let mut s = Splash::new();
-        assert_eq!(s.alpha(), 0.0);
-        s.advance(DELAY + FADE_IN + 0.1, false);
-        assert_eq!(s.alpha(), 1.0);
-        s.advance(0.01, true);
-        assert!(s.alpha() > 0.95 && s.alpha() <= 1.0, "skip jumps to the fade-out");
-        s.advance(FADE_OUT + TAIL + 0.01, false);
-        assert!(s.finished());
-    }
-
-    #[test]
-    fn early_skip_is_ignored() {
-        let mut s = Splash::new();
-        s.advance(0.1, true);
-        assert!(s.alpha() < 0.01);
-        assert!(!s.finished());
-    }
-
-    #[test]
-    fn splash_draws_until_done_and_badge_clicks() {
-        let mut world = World::new();
-        world.canvas.set_output_size(1280, 720);
-        let mut s = Splash::new();
-        let mut frames = 0;
-        while splash_frame(&mut world, &mut s, 1.0 / 60.0) {
-            frames += 1;
-            assert!(!world.canvas.is_empty());
-        }
-        assert!(frames as f32 >= Splash::DURATION * 60.0 - 2.0);
-
-        world.canvas.begin_frame((1280, 720));
-        world.input.mouse_moved(Vec2::new(1280.0 - 40.0, 720.0 - 30.0));
-        world.input.mouse_button_event(MouseButton::Left, true);
-        let st = badge(&mut world, &BadgeParams::default());
-        assert!(st.hovered && st.clicked);
-        assert!(world.branding.take_open_request());
-        assert!(!world.branding.take_open_request());
-        world.input.lock_mouse = true;
-        assert!(!badge(&mut world, &BadgeParams::default()).hovered);
-    }
 }

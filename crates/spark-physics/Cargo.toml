@@ -1,6 +1,6 @@
 [package]
 name = "spark-physics"
-description = "Physics: rigid bodies, colliders, raycasts (rapier-based)."
+description = "Independent 2D and 3D physics, colliders, queries and controllers (Rapier)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,5 +11,6 @@ repository.workspace = true
 
 [dependencies]
 spark-core.workspace = true
-rapier3d.workspace = true
+rapier2d.workspace = true
+rapier3d = { workspace = true, features = ["debug-render"] }
 log.workspace = true

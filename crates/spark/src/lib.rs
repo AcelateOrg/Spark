@@ -17,13 +17,23 @@
 //! ```
 //!
 //! Conventions: Y-up, right-handed, meters, radians, sRGB colors.
+// Unsafe only for the Win32 crash message box (`app::report_fatal`), allowed there.
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod accessibility;
 mod app;
+pub mod bench;
 mod devtools;
+pub mod input_script;
 
-pub use app::{App, HELP, RunArgs};
+pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES, with_sim_state};
+/// `graphics.debug_view` values (the `spark_core::render` module is shadowed here by the renderer crate).
+pub use spark_core::render::DebugView;
 pub use spark_core::*;
 pub use spark_render::{FrameStats, GpuInfo, Renderer};
+
+/// Source commit embedded by the desktop release gate.
+pub const BUILD_REVISION: Option<&str> = option_env!("SPARK_BUILD_REVISION");
 
 pub use spark_audio as audio;
 pub use spark_physics as physics;
@@ -35,8 +45,9 @@ pub use spark_window as window;
 pub mod prelude {
     pub use crate::App;
     pub use spark_core::{
-        Aabb, Assets, Body, BodyKind, Camera, Collision, PlayParams, RayHit, Shape, SoundId, Color, EulerRot, Fog, Game, ImageData, Input, Key, Mat4, Material, MeshData, MeshId,
-        MouseButton, Object, ObjectId, Quat, PassSize, PostPass, RenderSettings, Scene, ShaderData, ShaderId, ShaderKind, Sun, TextureFilter, TextureId, Time, VERSION, Vec2,
+        Aabb, Assets, Body, Body2d, BodyKind, Camera, Collision, Color, EulerRot, Fog, Game, ImageData, Input, Key, Mat4, Material,
+        MeshData, MeshId, MouseButton, Object, ObjectId, PassSize, PlayParams, PostPass, Quat, RayHit, RenderSettings, ReverbPreset,
+        ReverbZoneId, Scene, ShaderData, ShaderId, ShaderKind, Shape, Shape2d, SoundId, Sun, TextureFilter, TextureId, Time, VERSION, Vec2,
         Vec3, Vec4, World, vec2, vec3, vec4,
     };
 }

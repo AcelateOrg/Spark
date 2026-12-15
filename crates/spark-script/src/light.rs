@@ -6,7 +6,12 @@ use spark_core::{Color, Light, LightKind, ObjectId};
 use crate::convert::*;
 use crate::types::{Obj, apply_props};
 
-const LIGHT_KEYS: &str = "type, color, intensity, range, angle, softness, shadows";
+/// Smallest light range, as declared in the registry.
+const MIN_RANGE: f32 = 0.01;
+
+/// Light-spec keys read by `to_light`; the rest of `LightSpec` (`position`, `rotation`, `parent`, `name`) are ordinary
+/// object properties handled by `apply_props`. The list is the same as the light component's fields.
+pub(crate) const LIGHT_KEYS: &[&str] = &["type", "color", "intensity", "range", "shadows", "angle", "softness"];
 
 fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
     match kind {
@@ -17,10 +22,10 @@ fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
 }
 
 fn is_light_key(k: &str) -> bool {
-    matches!(k, "type" | "color" | "intensity" | "range" | "angle" | "softness" | "shadows")
+    LIGHT_KEYS.contains(&k)
 }
 
-fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()> {
+pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()> {
     let w = format!("{what}.{k}");
     match k {
         "type" => {
@@ -31,8 +36,14 @@ fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()>
             *l = fresh;
         }
         "color" => l.color = to_color(v, &w)?,
-        "intensity" => l.intensity = to_num(v, &w)?.max(0.0),
-        "range" => l.range = to_num(v, &w)?.max(0.01),
+        "intensity" => l.intensity = non_negative(to_num(v, &w)?, &w)?,
+        "range" => {
+            let r = positive(to_num(v, &w)?, &w)?;
+            if r < MIN_RANGE {
+                return Err(rt(format!("{w}: must be {MIN_RANGE} or more (metres), got {r}")));
+            }
+            l.range = r;
+        }
         "shadows" => l.shadows = to_bool(v, &w)?,
         "angle" | "softness" => {
             let n = to_num(v, &w)?;
@@ -40,12 +51,13 @@ fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()>
                 return Err(rt(format!("{w}: only spot lights have '{k}' (set type = \"spot\")")));
             };
             if k == "angle" {
-                *angle = n.clamp(1.0, 179.0).to_radians();
+                // Degrees, like camera.fov (the cone a designer sees); radians given by mistake are below 1.
+                *angle = in_range(n, 1.0, 179.0, &w, " degrees (the full cone of the spot)")?.to_radians();
             } else {
-                *softness = n.clamp(0.0, 1.0);
+                *softness = in_range(n, 0.0, 1.0, &w, "")?;
             }
         }
-        _ => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {LIGHT_KEYS})"))),
+        _ => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {})", LIGHT_KEYS.join(", ")))),
     }
     Ok(())
 }
@@ -71,9 +83,9 @@ pub(crate) fn to_light(v: &Value, what: &str) -> LuaResult<Light> {
 }
 
 /// `obj.light`: live view of an object's light.
-pub struct LightRef(ObjectId);
+pub struct LightRef(pub(crate) ObjectId);
 
-fn with_light<R>(lua: &Lua, id: ObjectId, f: impl FnOnce(&mut Light) -> LuaResult<R>) -> LuaResult<R> {
+pub(crate) fn with_light<R>(lua: &Lua, id: ObjectId, f: impl FnOnce(&mut Light) -> LuaResult<R>) -> LuaResult<R> {
     with(lua, |w| {
         let o = w.scene.get_mut(id).ok_or_else(dead)?;
         let l = o.light.as_mut().ok_or_else(|| rt("light was removed from this object"))?;
@@ -83,27 +95,35 @@ fn with_light<R>(lua: &Lua, id: ObjectId, f: impl FnOnce(&mut Light) -> LuaResul
 
 impl UserData for LightRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("type", |lua, this| {
-            with_light(lua, this.0, |l| Ok(if matches!(l.kind, LightKind::Spot { .. }) { "spot" } else { "point" }))
-        });
-        f.add_field_method_get("color", |lua, this| with_light(lua, this.0, |l| Ok(crate::types::LuaColor(l.color))));
-        f.add_field_method_get("intensity", |lua, this| with_light(lua, this.0, |l| Ok(l.intensity)));
-        f.add_field_method_get("range", |lua, this| with_light(lua, this.0, |l| Ok(l.range)));
-        f.add_field_method_get("shadows", |lua, this| with_light(lua, this.0, |l| Ok(l.shadows)));
+        // type, color, intensity, range, shadows: generated from the registry. `angle` and `softness` belong to the spot
+        // variant of the kind (not fields of the component), so they stay hand-written.
+        crate::reflect_bind::add_light_fields(f);
         f.add_field_method_get("angle", |lua, this| {
-            with_light(lua, this.0, |l| Ok(match l.kind { LightKind::Spot { angle, .. } => Some(angle.to_degrees()), _ => None }))
+            with_light(lua, this.0, |l| {
+                Ok(match l.kind {
+                    LightKind::Spot { angle, .. } => Some(angle.to_degrees()),
+                    _ => None,
+                })
+            })
         });
         f.add_field_method_get("softness", |lua, this| {
-            with_light(lua, this.0, |l| Ok(match l.kind { LightKind::Spot { softness, .. } => Some(softness), _ => None }))
+            with_light(lua, this.0, |l| {
+                Ok(match l.kind {
+                    LightKind::Spot { softness, .. } => Some(softness),
+                    _ => None,
+                })
+            })
         });
-        for key in ["type", "color", "intensity", "range", "angle", "softness", "shadows"] {
+        for key in ["angle", "softness"] {
             f.add_field_method_set(key, move |lua, this, v: Value| with_light(lua, this.0, |l| set_light_key(l, key, &v, "light")));
         }
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_meta_method(mlua::MetaMethod::ToString, |lua, this, ()| {
-            with_light(lua, this.0, |l| Ok(format!("Light({:?}, range {:.1}, intensity {:.2}, shadows {})", l.kind, l.range, l.intensity, l.shadows)))
+            with_light(lua, this.0, |l| {
+                Ok(format!("Light({:?}, range {:.1}, intensity {:.2}, shadows {})", l.kind, l.range, l.intensity, l.shadows))
+            })
         });
     }
 }
@@ -138,7 +158,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 let id = w.spawn_empty();
                 w.scene.get_mut(id).ok_or_else(dead)?.light = Some(light);
                 if let Err(e) = apply_props(w, id, Some(rest)) {
-                    w.scene.destroy(id);
+                    w.destroy_object(id);
                     return Err(e);
                 }
                 Ok(Obj(id))

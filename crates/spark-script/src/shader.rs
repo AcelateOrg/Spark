@@ -60,9 +60,11 @@ fn texture_arg(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<TextureId>>
         Value::Nil | Value::Boolean(false) => Ok(None),
         Value::String(s) => {
             let p = s.to_string_lossy();
-            Ok(Some(with(lua, |w| w.assets.load_texture(&p).map_err(rt))?))
+            Ok(Some(with(lua, |w| crate::pinned_texture(w, &p, what).map_err(rt))?))
         }
-        Value::UserData(ud) => Ok(Some(ud.borrow::<LuaTexture>().map_err(|_| rt(format!("{what}: expected a Texture, an image path or nil")))?.0)),
+        Value::UserData(ud) => {
+            Ok(Some(ud.borrow::<LuaTexture>().map_err(|_| rt(format!("{what}: expected a Texture, an image path or nil")))?.0))
+        }
         _ => Err(rt(format!("{what}: expected a Texture, an image path or nil, got {}", v.type_name()))),
     }
 }
@@ -97,7 +99,9 @@ fn get_field(lua: &Lua, id: ShaderId, key: &str) -> LuaResult<Value> {
             if names.is_empty() { "none - declare `struct Params { ... }` in the shader".to_string() } else { names.join(", ") }
         )));
     };
-    let v = data.param(key).expect("param exists");
+    let Some(v) = data.param(key) else {
+        return Ok(Value::Nil);
+    };
     Ok(match p.ty {
         ParamType::F32 | ParamType::I32 | ParamType::U32 => Value::Number(v[0] as f64),
         ParamType::Vec2 => Value::Vector(Vector::new(v[0], v[1], 0.0)),
@@ -217,7 +221,72 @@ fn to_post(w: &World, v: &Value) -> LuaResult<Vec<PostPass>> {
     }
 }
 
+/// Every field `graphics` accepts, for the error a typo gets (it is the settings surface, not a small table).
+const RENDER_KEYS: &[&str] = &[
+    "height",
+    "scale",
+    "render_scale",
+    "upscale",
+    "msaa",
+    "meshlet_lod",
+    "shadows",
+    "shadow_distance",
+    "shadow_cascades",
+    "shadow_size",
+    "light_shadows",
+    "volumetric_light",
+    "ssr",
+    "ssgi",
+    "ssgi_distance",
+    "gi_probes",
+    "gi_volumes",
+    "gi_bake",
+    "gi_stream",
+    "gi_stream_status",
+    "contact_shadows",
+    "contact_shadow_length",
+    "fog_falloff",
+    "fog_height",
+    "ssr_distance",
+    "light_shadow_soft",
+    "light_shadow_size",
+    "light_shadow_updates",
+    "filter",
+    "shader",
+    "post",
+    "scene_width",
+    "scene_height",
+    "tonemap",
+    "debug_view",
+    "taa",
+    "dither",
+    "fxaa",
+    "bloom",
+    "auto_exposure",
+    "ssao",
+    "motion_blur",
+    "dof",
+    "color_grading",
+    "vignette",
+    "film_grain",
+    "chromatic_aberration",
+];
+
 impl UserData for LuaRender {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // A mistyped field is a fall-back after mlua's regular setters, so this only sees unknown names.
+        m.add_meta_method(MetaMethod::NewIndex, |_, _, (key, _): (Value, Value)| -> LuaResult<()> {
+            let name = match key {
+                Value::String(s) => s.to_string_lossy(),
+                other => other.type_name().to_string(),
+            };
+            if name == "gi_stream_status" {
+                return Err(rt("graphics.gi_stream_status is read-only"));
+            }
+            Err(rt(format!("graphics: unknown field '{name}' (allowed: {})", RENDER_KEYS.join(", "))))
+        });
+    }
+
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("height", |lua, _| with(lua, |w| Ok(w.render.height)));
         f.add_field_method_set("height", |lua, _, v: Value| {
@@ -225,68 +294,294 @@ impl UserData for LuaRender {
                 Value::Nil | Value::Boolean(false) => None,
                 _ => Some(to_num(&v, "graphics.height")?.max(1.0) as u32),
             };
-            with(lua, |w| Ok(w.render.height = h))
+            with(lua, |w| {
+                w.render.height = h;
+                Ok(())
+            })
         });
         f.add_field_method_get("scale", |lua, _| with(lua, |w| Ok(w.render.scale)));
-        f.add_field_method_set("scale", |lua, _, v: f32| with(lua, |w| Ok(w.render.scale = v.clamp(0.05, 2.0))));
+        f.add_field_method_set("scale", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.scale = v.clamp(0.05, 2.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("render_scale", |lua, _| with(lua, |w| Ok(w.render.render_scale())));
+        f.add_field_method_set("render_scale", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.set_render_scale(v);
+                Ok(())
+            })
+        });
         f.add_field_method_get("upscale", |lua, _| with(lua, |w| Ok(filter_name(w.render.upscale))));
         f.add_field_method_set("upscale", |lua, _, v: Value| {
             let f = to_filter(&v, "graphics.upscale")?;
-            with(lua, |w| Ok(w.render.upscale = f))
+            with(lua, |w| {
+                w.render.upscale = f;
+                Ok(())
+            })
         });
         f.add_field_method_get("msaa", |lua, _| with(lua, |w| Ok(w.render.msaa)));
         f.add_field_method_set("msaa", |lua, _, v: Value| {
             let n = match v {
-                Value::Boolean(b) => if b { 4 } else { 1 },
+                Value::Boolean(b) => {
+                    if b {
+                        4
+                    } else {
+                        1
+                    }
+                }
                 _ => to_num(&v, "graphics.msaa")?.clamp(1.0, 8.0) as u32,
             };
-            with(lua, |w| Ok(w.render.msaa = n))
+            with(lua, |w| {
+                w.render.msaa = n;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("meshlet_lod", |lua, _| with(lua, |w| Ok(w.render.meshlet_lod)));
+        f.add_field_method_set("meshlet_lod", |lua, _, value: bool| {
+            with(lua, |w| {
+                w.render.meshlet_lod = value;
+                Ok(())
+            })
         });
         f.add_field_method_get("shadows", |lua, _| with(lua, |w| Ok(w.render.shadows)));
-        f.add_field_method_set("shadows", |lua, _, v: bool| with(lua, |w| Ok(w.render.shadows = v)));
+        f.add_field_method_set("shadows", |lua, _, v: bool| {
+            with(lua, |w| {
+                w.render.shadows = v;
+                Ok(())
+            })
+        });
         f.add_field_method_get("shadow_distance", |lua, _| with(lua, |w| Ok(w.render.shadow_distance)));
-        f.add_field_method_set("shadow_distance", |lua, _, v: f32| with(lua, |w| Ok(w.render.shadow_distance = v.max(1.0))));
+        f.add_field_method_set("shadow_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.shadow_distance = v.max(1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("shadow_cascades", |lua, _| with(lua, |w| Ok(w.render.shadow_cascades)));
+        f.add_field_method_set("shadow_cascades", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.shadow_cascades = v.clamp(1.0, 4.0) as u32;
+                Ok(())
+            })
+        });
         f.add_field_method_get("shadow_size", |lua, _| with(lua, |w| Ok(w.render.shadow_size)));
-        f.add_field_method_set("shadow_size", |lua, _, v: f32| with(lua, |w| Ok(w.render.shadow_size = v.clamp(256.0, 8192.0) as u32)));
+        f.add_field_method_set("shadow_size", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.shadow_size = v.clamp(256.0, 8192.0) as u32;
+                Ok(())
+            })
+        });
         f.add_field_method_get("light_shadows", |lua, _| with(lua, |w| Ok(w.render.light_shadows)));
-        f.add_field_method_set("light_shadows", |lua, _, v: f32| {
-            with(lua, |w| Ok(w.render.light_shadows = v.clamp(0.0, spark_core::Light::MAX_SHADOWED as f32) as u32))
+        f.add_field_method_set("light_shadows", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.light_shadows = v.clamp(0.0, spark_core::Light::MAX_SHADOWED as f32) as u32;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("volumetric_light", |lua, _| with(lua, |w| Ok(w.render.volumetric_light)));
+        f.add_field_method_set("volumetric_light", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.volumetric_light = v.clamp(0.0, 16.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("ssr", |lua, _| with(lua, |w| Ok(w.render.ssr)));
+        f.add_field_method_set("ssr", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.ssr = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("ssgi", |lua, _| with(lua, |w| Ok(w.render.ssgi)));
+        f.add_field_method_set("ssgi", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.ssgi = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("ssgi_distance", |lua, _| with(lua, |w| Ok(w.render.ssgi_distance)));
+        f.add_field_method_set("ssgi_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.ssgi_distance = v.clamp(0.1, 100.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_probes", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.gi_probes)));
+        f.add_field_method_set("gi_probes", |lua, _, v: Value| {
+            let settings: Option<GiProbes> = fx_from_lua(&v)?;
+            if let Some(g) = settings
+                && !g.auto
+                && (g.min.x >= g.max.x || g.min.y >= g.max.y || g.min.z >= g.max.z)
+            {
+                return Err(rt("graphics.gi_probes: min must be below max on every axis (or set auto = true)"));
+            }
+            with(lua, |w| {
+                w.render.gi_probes = settings;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_volumes", |lua, _| {
+            with(lua, |w| {
+                let boxes = w.render.gi_volumes.as_slice();
+                if boxes.is_empty() {
+                    return Ok(Value::Nil);
+                }
+                let list = lua.create_table_with_capacity(boxes.len(), 0)?;
+                for (i, b) in boxes.iter().enumerate() {
+                    let t = lua.create_table()?;
+                    b.write(lua, &t)?;
+                    t.raw_set("auto", Value::Nil)?;
+                    list.raw_set(i + 1, t)?;
+                }
+                Ok(Value::Table(list))
+            })
+        });
+        f.add_field_method_set("gi_volumes", |lua, _, value: Value| {
+            let layout = gi_volumes(value)?;
+            with(lua, |w| {
+                w.render.gi_volumes = layout;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_bake", |lua, _| with(lua, |w| Ok(w.render.gi_bake.as_ref().map(|b| b.name().to_owned()))));
+        f.add_field_method_set("gi_bake", |lua, _, value: Value| {
+            let path = if value.is_nil() { None } else { Some(to_str(&value, "graphics.gi_bake")?) };
+            with(lua, |w| {
+                let bake = if let Some(path) = path {
+                    crate::untimed(|| spark_core::gi_bake::GiBake::load(&w.assets.root, &path))
+                        .map_err(|e| rt(format!("graphics.gi_bake: {e}")))?
+                } else {
+                    None
+                };
+                w.render.gi_bake = bake;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_stream", |lua, _| {
+            with(lua, |w| {
+                w.render.gi_stream.as_ref().map(|plan| lua.create_sequence_from(plan.paths().iter().map(String::as_str))).transpose()
+            })
+        });
+        f.add_field_method_set("gi_stream", |lua, _, value: Value| {
+            let mut paths = Vec::new();
+            if let Some(list) = gi_list(value, "gi_stream", "paths")? {
+                for i in 1..=list.raw_len() {
+                    paths.push(to_str(&list.raw_get::<Value>(i)?, &format!("graphics.gi_stream[{i}]"))?);
+                }
+            }
+            with(lua, |w| {
+                w.render.gi_stream = if paths.is_empty() {
+                    None
+                } else {
+                    Some(spark_core::gi_bake::GiStream::new(&w.assets.root, &paths).map_err(|e| rt(format!("graphics.gi_stream: {e}")))?)
+                };
+                Ok(())
+            })
+        });
+        f.add_field_method_get("gi_stream_status", |lua, _| {
+            with(lua, |w| w.render.gi_stream.as_ref().map(|plan| lua.create_sequence_from(plan.statuses())).transpose())
+        });
+        f.add_field_method_get("contact_shadows", |lua, _| with(lua, |w| Ok(w.render.contact_shadows)));
+        f.add_field_method_set("contact_shadows", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.contact_shadows = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("contact_shadow_length", |lua, _| with(lua, |w| Ok(w.render.contact_shadow_length)));
+        f.add_field_method_set("contact_shadow_length", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.contact_shadow_length = v.clamp(0.01, 10.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("fog_falloff", |lua, _| with(lua, |w| Ok(w.render.fog_falloff)));
+        f.add_field_method_set("fog_falloff", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.fog_falloff = v.clamp(0.0, 10.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("fog_height", |lua, _| with(lua, |w| Ok(w.render.fog_height)));
+        f.add_field_method_set("fog_height", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.fog_height = v;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("ssr_distance", |lua, _| with(lua, |w| Ok(w.render.ssr_distance)));
+        f.add_field_method_set("ssr_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.ssr_distance = v.clamp(0.1, 1000.0);
+                Ok(())
+            })
         });
         f.add_field_method_get("light_shadow_soft", |lua, _| with(lua, |w| Ok(w.render.light_shadow_soft)));
-        f.add_field_method_set("light_shadow_soft", |lua, _, v: bool| with(lua, |w| Ok(w.render.light_shadow_soft = v)));
+        f.add_field_method_set("light_shadow_soft", |lua, _, v: bool| {
+            with(lua, |w| {
+                w.render.light_shadow_soft = v;
+                Ok(())
+            })
+        });
         f.add_field_method_get("light_shadow_size", |lua, _| with(lua, |w| Ok(w.render.light_shadow_size)));
-        f.add_field_method_set("light_shadow_size", |lua, _, v: f32| with(lua, |w| Ok(w.render.light_shadow_size = v.clamp(64.0, 2048.0) as u32)));
+        f.add_field_method_set("light_shadow_size", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.light_shadow_size = v.clamp(64.0, 2048.0) as u32;
+                Ok(())
+            })
+        });
         f.add_field_method_get("light_shadow_updates", |lua, _| with(lua, |w| Ok(w.render.light_shadow_updates)));
-        f.add_field_method_set("light_shadow_updates", |lua, _, v: f32| with(lua, |w| Ok(w.render.light_shadow_updates = v.max(0.0) as u32)));
+        f.add_field_method_set("light_shadow_updates", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.light_shadow_updates = v.max(0.0) as u32;
+                Ok(())
+            })
+        });
         f.add_field_method_get("filter", |lua, _| with(lua, |w| Ok(filter_name(w.render.filter))));
         f.add_field_method_set("filter", |lua, _, v: Value| {
             let f = to_filter(&v, "graphics.filter")?;
-            with(lua, |w| Ok(w.render.filter = f))
+            with(lua, |w| {
+                w.render.filter = f;
+                Ok(())
+            })
         });
         f.add_field_method_get("shader", |lua, _| with(lua, |w| Ok(w.render.shader.map(LuaShader))));
         f.add_field_method_set("shader", |lua, _, v: Value| {
             let s = to_shader(&v, "graphics.shader")?;
             with(lua, |w| {
-                if let Some(d) = s.and_then(|s| w.assets.shader(s)) {
-                    if d.kind != ShaderKind::Surface {
-                        return Err(rt(format!("graphics.shader: {} is a post shader; use graphics.post = {{ shader }}", d.name)));
-                    }
+                if let Some(d) = s.and_then(|s| w.assets.shader(s))
+                    && d.kind != ShaderKind::Surface
+                {
+                    return Err(rt(format!("graphics.shader: {} is a post shader; use graphics.post = {{ shader }}", d.name)));
                 }
-                Ok(w.render.shader = s)
+                w.render.shader = s;
+                Ok(())
             })
         });
         f.add_field_method_get("post", |lua, _| {
             let post = with(lua, |w| Ok(w.render.post.clone()))?;
             let t = lua.create_table()?;
+            // A pass at the scene size reads back as `{ shader = s, size = "scene" }`, so writing it back keeps it.
             for (i, p) in post.iter().enumerate() {
-                t.set(i + 1, LuaShader(p.shader))?;
+                match p.size {
+                    PassSize::Screen => t.set(i + 1, LuaShader(p.shader))?,
+                    PassSize::Scene => {
+                        let pass = lua.create_table()?;
+                        pass.set("shader", LuaShader(p.shader))?;
+                        pass.set("size", "scene")?;
+                        t.set(i + 1, pass)?;
+                    }
+                }
             }
             Ok(t)
         });
         f.add_field_method_set("post", |lua, _, v: Value| {
             with(lua, |w| {
                 let p = to_post(w, &v)?;
-                Ok(w.render.post = p)
+                w.render.post = p;
+                Ok(())
             })
         });
         f.add_field_method_get("scene_width", |lua, _| {
@@ -308,12 +603,14 @@ impl UserData for LuaRender {
         use spark_core::render::*;
 
         f.add_field_method_get("tonemap", |lua, _| {
-            with(lua, |w| Ok(match w.render.postfx.tonemap {
-                Tonemap::Off => "off",
-                Tonemap::Aces => "aces",
-                Tonemap::Reinhard => "reinhard",
-                Tonemap::Hejl => "hejl",
-            }))
+            with(lua, |w| {
+                Ok(match w.render.postfx.tonemap {
+                    Tonemap::Off => "off",
+                    Tonemap::Aces => "aces",
+                    Tonemap::Reinhard => "reinhard",
+                    Tonemap::Hejl => "hejl",
+                })
+            })
         });
         f.add_field_method_set("tonemap", |lua, _, v: String| {
             let t = match v.as_str() {
@@ -323,12 +620,45 @@ impl UserData for LuaRender {
                 "hejl" => Tonemap::Hejl,
                 s => return Err(rt(format!("graphics.tonemap: unknown '{s}' (use \"off\", \"aces\", \"reinhard\", \"hejl\")"))),
             };
-            with(lua, |w| Ok(w.render.postfx.tonemap = t))
+            with(lua, |w| {
+                w.render.postfx.tonemap = t;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("debug_view", |lua, _| with(lua, |w| Ok(w.render.debug_view.name())));
+        f.add_field_method_set("debug_view", |lua, _, v: String| {
+            let Some(view) = DebugView::parse(&v) else {
+                let names: Vec<&str> = DebugView::ALL.iter().map(|(_, n)| *n).collect();
+                return Err(rt(format!("graphics.debug_view: unknown '{v}' (use {})", names.join(", "))));
+            };
+            with(lua, |w| {
+                w.render.debug_view = view;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("taa", |lua, _| with(lua, |w| Ok(w.render.postfx.taa)));
+        f.add_field_method_set("taa", |lua, _, v: Value| {
+            let on = to_bool(&v, "graphics.taa")?;
+            with(lua, |w| {
+                w.render.postfx.taa = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("dither", |lua, _| with(lua, |w| Ok(w.render.postfx.dither)));
+        f.add_field_method_set("dither", |lua, _, v: Value| {
+            let on = to_bool(&v, "graphics.dither")?;
+            with(lua, |w| {
+                w.render.postfx.dither = on;
+                Ok(())
+            })
         });
         f.add_field_method_get("fxaa", |lua, _| with(lua, |w| Ok(w.render.postfx.fxaa)));
         f.add_field_method_set("fxaa", |lua, _, v: Value| {
             let on = to_bool(&v, "graphics.fxaa")?;
-            with(lua, |w| Ok(w.render.postfx.fxaa = on))
+            with(lua, |w| {
+                w.render.postfx.fxaa = on;
+                Ok(())
+            })
         });
 
         macro_rules! fx_field {
@@ -341,6 +671,7 @@ impl UserData for LuaRender {
             };
         }
         fx_field!("bloom", bloom);
+        fx_field!("auto_exposure", auto_exposure);
         fx_field!("ssao", ssao);
         fx_field!("motion_blur", motion_blur);
         fx_field!("dof", dof);
@@ -378,7 +709,7 @@ mod fx_kind {
             Ok(to_num(v, what)?.round().clamp(1.0, 64.0) as u32)
         }
         pub fn write(_: &Lua, x: &u32) -> LuaResult<Value> {
-            Ok(Value::Integer(i64::from(*x)))
+            Ok(Value::Integer(*x as mlua::Integer))
         }
     }
     pub mod flag {
@@ -398,6 +729,16 @@ mod fx_kind {
         }
         pub fn write(_: &Lua, x: &[f32; 3]) -> LuaResult<Value> {
             Ok(Value::Vector(Vector::new(x[0], x[1], x[2])))
+        }
+    }
+    /// A world position: `vec3(...)` or `{x, y, z}`.
+    pub mod point {
+        use super::*;
+        pub fn read(v: &Value, what: &str) -> LuaResult<spark_core::Vec3> {
+            to_vec3(v, what)
+        }
+        pub fn write(_: &Lua, x: &spark_core::Vec3) -> LuaResult<Value> {
+            Ok(Value::Vector(Vector::new(x.x, x.y, x.z)))
         }
     }
     pub mod color {
@@ -431,8 +772,13 @@ macro_rules! fx_settings {
     };
 }
 
-use spark_core::render::{Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, MotionBlur, Ssao, Vignette};
+use spark_core::render::{
+    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, GiVolumes, MotionBlur, Ssao, Vignette,
+};
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
+fx_settings!(AutoExposure, "auto_exposure", {
+    min_ev: num, max_ev: num, speed_up: num, speed_down: num, compensation: num,
+});
 fx_settings!(Ssao, "ssao", { radius: num, samples: count, strength: num, bias: num });
 fx_settings!(MotionBlur, "motion_blur", { strength: num, samples: count });
 fx_settings!(DepthOfField, "dof", { focus: num, aperture: num, focal_range: num, samples: count });
@@ -442,6 +788,85 @@ fx_settings!(ColorGrading, "color_grading", {
 fx_settings!(Vignette, "vignette", { strength: num, inner: num, outer: num, color: color });
 fx_settings!(FilmGrain, "film_grain", { strength: num, size: num });
 fx_settings!(ChromaticAberration, "chromatic_aberration", { amount: num, radial: flag });
+
+impl FxSettings for GiProbes {
+    const NAME: &'static str = "gi_probes";
+    const KEYS: &'static [&'static str] = &["min", "max", "spacing", "strength", "auto"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        match key {
+            "min" => self.min = fx_kind::point::read(v, what)?,
+            "max" => self.max = fx_kind::point::read(v, what)?,
+            "spacing" => {
+                let spacing = fx_kind::num::read(v, what)?;
+                if !(0.25..=16.0).contains(&spacing) {
+                    return Err(rt(format!("{what}: must be 0.25 .. 16 meters, got {spacing}")));
+                }
+                self.spacing = spacing;
+            }
+            "strength" => {
+                let strength = fx_kind::num::read(v, what)?;
+                if !(0.0..=1.0).contains(&strength) {
+                    return Err(rt(format!("{what}: must be 0 .. 1, got {strength}")));
+                }
+                self.strength = strength;
+            }
+            "auto" => self.auto = fx_kind::flag::read(v, what)?,
+            _ => unreachable!("key checked against KEYS"),
+        }
+        Ok(())
+    }
+
+    fn write(&self, lua: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("min", fx_kind::point::write(lua, &self.min)?)?;
+        t.set("max", fx_kind::point::write(lua, &self.max)?)?;
+        t.set("spacing", fx_kind::num::write(lua, &self.spacing)?)?;
+        t.set("strength", fx_kind::num::write(lua, &self.strength)?)?;
+        t.set("auto", fx_kind::flag::write(lua, &self.auto)?)?;
+        Ok(())
+    }
+}
+
+/// A hole, nonnumeric key or oversized layout must not quietly discard later rooms.
+fn gi_list(value: Value, field: &str, kind: &str) -> LuaResult<Option<Table>> {
+    let list = match value {
+        Value::Nil => return Ok(None),
+        Value::Table(t) => t,
+        _ => return Err(rt(format!("graphics.{field}: expected an array of {kind} or nil"))),
+    };
+    let len = list.raw_len();
+    if len > GiVolumes::MAX_VOLUMES {
+        return Err(rt(format!("graphics.{field}: expected at most {} {kind}", GiVolumes::MAX_VOLUMES)));
+    }
+    for pair in list.pairs::<Value, Value>() {
+        if !matches!(pair?.0, Value::Integer(k) if k >= 1 && k as usize <= len) {
+            return Err(rt(format!("graphics.{field}: expected a dense array starting at 1")));
+        }
+    }
+    Ok(Some(list))
+}
+
+fn gi_volumes(value: Value) -> LuaResult<GiVolumes> {
+    let Some(list) = gi_list(value, "gi_volumes", "volume tables")? else { return Ok(GiVolumes::default()) };
+    let len = list.raw_len();
+    let mut boxes = Vec::with_capacity(len);
+    for i in 1..=len {
+        let what = format!("graphics.gi_volumes[{i}]");
+        let Value::Table(t) = list.raw_get::<Value>(i)? else {
+            return Err(rt(format!("{what}: expected a volume table")));
+        };
+        check_table_keys(&t, &what, &["min", "max", "spacing", "strength"])?;
+        let mut settings = GiProbes::default();
+        for key in ["min", "max", "spacing", "strength"] {
+            let field = t.raw_get::<Value>(key)?;
+            if !field.is_nil() || matches!(key, "min" | "max") {
+                settings.read(key, &field, &format!("{what}.{key}"))?;
+            }
+        }
+        boxes.push(settings);
+    }
+    GiVolumes::new(boxes).map_err(|e| rt(format!("graphics.gi_volumes: {e}")))
+}
 
 /// `nil` / `false` -> off, `true` -> defaults, table -> defaults overridden by its keys.
 fn fx_from_lua<T: FxSettings>(v: &Value) -> LuaResult<Option<T>> {
@@ -473,18 +898,18 @@ fn fx_to_lua<T: FxSettings>(lua: &Lua, v: &Option<T>) -> LuaResult<Value> {
     Ok(Value::Table(t))
 }
 
-
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let shader = lua.create_table()?;
+    // Reading and compiling a shader is engine work, not script time (the watchdog).
     shader.set(
         "load",
-        lua.create_function(|lua, path: String| with(lua, |w| w.assets.load_shader(&path).map(LuaShader).map_err(rt)))?,
+        lua.create_function(|lua, path: String| with(lua, |w| crate::untimed(|| w.assets.load_shader(&path)).map(LuaShader).map_err(rt)))?,
     )?;
     shader.set(
         "new",
         lua.create_function(|lua, (code, name): (String, Option<String>)| {
             let name = name.unwrap_or_else(|| "shader".into());
-            with(lua, |w| w.assets.add_shader(&name, &code).map(LuaShader).map_err(rt))
+            with(lua, |w| crate::untimed(|| w.assets.add_shader(&name, &code)).map(LuaShader).map_err(rt))
         })?,
     )?;
     g.set("Shader", shader)?;

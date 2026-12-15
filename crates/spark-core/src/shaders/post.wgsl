@@ -1,7 +1,7 @@
 
 struct PassInfo {
     input_size: vec4<f32>,   // xy = input image size in pixels
-    output_size: vec4<f32>,  // xy = this pass's output size in pixels
+    output_size: vec4<f32>,  // xy = this pass's output size in pixels, w = 1 on the stage that writes the screen
 };
 
 @group(0) @binding(1) var input_texture: texture_2d<f32>;
@@ -32,21 +32,29 @@ fn input_color(uv: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(input_texture, input_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
 }
 
-// Raw depth buffer value at uv (0 = near plane, 1 = far plane / sky).
-fn scene_depth(uv: vec2<f32>) -> f32 {
+// The depth buffer value at uv as stored: reversed, 1 = near plane, 0 = far plane / sky. Use this (not
+// `1 - scene_depth`) to rebuild positions: reversed-Z keeps its precision only until it is flipped.
+fn raw_depth(uv: vec2<f32>) -> f32 {
     let size = vec2<i32>(textureDimensions(depth_texture));
     let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
-    return 1.0 - textureLoad(depth_texture, p, 0);   // the buffer itself is reversed (near = 1)
+    return textureLoad(depth_texture, p, 0);
 }
 
-// Distance from the camera plane in meters at uv.
+// Depth at uv as 0 = near plane, 1 = far plane / sky (for comparisons and "is this sky" tests).
+fn scene_depth(uv: vec2<f32>) -> f32 {
+    return 1.0 - raw_depth(uv);
+}
+
+// Distance from the camera plane in meters at uv, computed from the reversed value so a far surface keeps its
+// precision (flipping first rounds a distant floor into rows of identical depths).
 fn linear_depth(uv: vec2<f32>) -> f32 {
     let near = frame.camera.x;
     let far = frame.camera.y;
+    let raw = raw_depth(uv);
     if (frame.proj[3][3] > 0.5) {  // orthographic camera: depth is linear
-        return near + scene_depth(uv) * (far - near);
+        return far - raw * (far - near);
     }
-    return far * near / (far - scene_depth(uv) * (far - near));
+    return far * near / (near + raw * (far - near));
 }
 
 @vertex
@@ -60,5 +68,14 @@ fn spark_vs(@builtin(vertex_index) i: u32) -> PostInput {
 
 @fragment
 fn spark_fs(p: PostInput) -> @location(0) vec4<f32> {
-    return post(p);
+    let c = post(p);
+    if (pass_info.output_size.w < 0.5) {
+        return c;
+    }
+    // The stage that writes the 8-bit screen: a triangular dither of one display step, so smooth gradients (sky, fog,
+    // a dark wall) do not band. Only here, so an intermediate pass never quantizes noise twice.
+    let px = vec2<u32>(p.position.xy);
+    let n = spark_hash3u(px.x, px.y, 0u) - spark_hash3u(px.x, px.y, 1u);
+    let display = linear_to_srgb(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0))) + vec3<f32>(n / 255.0);
+    return vec4<f32>(srgb_to_linear(clamp(display, vec3<f32>(0.0), vec3<f32>(1.0))), c.a);
 }

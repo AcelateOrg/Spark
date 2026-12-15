@@ -1,3 +1,6 @@
 # Static CRT on Windows: Spark executables run on any PC without the VC++ redistributable.
+# rust-lld ships with the Rust toolchain and uses substantially less memory than link.exe
+# for Spark's large test binaries. This keeps the local release gate usable on 16 GB machines.
 [target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
 rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,13 @@
+[package]
+name = "spark-video"
+description = "Video: the Spark Video (.spv) container and its decoder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+log.workspace = true

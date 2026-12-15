@@ -1,114 +1,76 @@
-// ─────────────────────────────────────────────────────────────────────────
-// bloom.wgsl — Single-pass bloom approximation
+// Bloom: soft threshold + separable blur at half resolution, composited at full resolution.
 //
-// Pipeline: engine appends common.wgsl + post.wgsl before this file.
-// Exposed helpers from prelude:
-//   input_color(uv) -> vec4<f32>
-//   scene_depth(uv) -> f32
-//   linear_depth(uv) -> f32
-//   input_size() -> vec2<f32>
-//   output_size() -> vec2<f32>
-//   linear_to_srgb(c), srgb_to_linear(c)
-//   frame  (uniform: frame.time.w, frame.time, etc.)
-//   PostInput { uv: vec2<f32> }
+// The renderer runs three entry points of this module as a small chain (the graph expands the
+// `bloom` node, see docs/SPARK_SHADERS.md):
+//   bloom_prefilter  full-res image -> half-res bright image (4 bilinear taps, one per 2x2 pixel)
+//   bloom_blur       one separable Gaussian pass; `pass_info.input_size.zw` is the direction
+//                    (normalised, one axis on the desktop profile) and `pass_info.output_size.z`
+//                    is the tap count. Two of these give a wide halo for the cost of a half-res pass.
+//   spark_fs (post)  texture1 (the image so far) + input (the blurred bright image) * strength,
+//                    at full resolution.
 //
-// Entry point: fn post(p: PostInput) -> vec4<f32>
-// ─────────────────────────────────────────────────────────────────────────
+// The radius is in source pixels (full resolution); the blur runs at half resolution, so it uses
+// `radius * 0.5` texels. Halving the size before the blur is what lets a wide radius stay cheap.
 
 struct Params {
-    // Luminance threshold above which a pixel contributes to bloom.
+    // Luminance (max channel) where bloom starts. With a soft knee the ramp spans
+    // [threshold - knee, threshold + knee], so this is the middle of the transition.
     threshold: f32,
-    // Soft knee width — the transition zone where a pixel ramps from
-    // no contribution to full contribution. Smaller = sharper cutoff.
+    // Soft knee width; 0 makes a hard cutoff.
     knee: f32,
-    // Blended bloom intensity multiplied into the final composite.
+    // Blended bloom intensity in the composite.
     strength: f32,
-    // Blur radius in source pixels along the X axis. The kernel is
-    // scaled uniformly by radius / input_size().x so the visual spread
-    // is resolution-independent.
+    // Blur radius in full-resolution pixels.
     radius: f32,
 }
 
-// ── Hash / noise ──────────────────────────────────────────────────────────
-// Cheap hash -> [0, 1). Used to jitter spiral sample positions and break
-// the deterministic look of a fixed kernel.
-
-fn hash12(p: vec2<f32>) -> f32 {
-    var v = p;
-    v = fract(v * vec2<f32>(123.34, 345.45));
-    v += dot(v, v + 34.345);
-    return fract(v.x * v.y);
-}
-
-// ── Bright-pass extraction ────────────────────────────────────────────────
-// Returns only the portion of the color that exceeds the threshold,
-// with a smooth soft-knee ramp to avoid harsh banding.
-
-fn bright_pass(c: vec3<f32>, threshold: f32, knee: f32) -> vec3<f32> {
+// Soft-knee bright pass (the quadratic knee of Unity / Unreal). Below `threshold - knee` the
+// weight is 0, above `threshold + knee` it is `(luma - threshold) / luma` (the energy over the
+// threshold), and the quadratic in between is continuous with both ends.
+fn bloom_bright(c: vec3<f32>) -> vec3<f32> {
     let luma = max(max(c.r, c.g), c.b);
-    let soft = smoothstep(threshold, threshold + knee, luma);
-    return c * soft;
+    let knee = max(params.knee, 0.0001);
+    let rq = clamp(luma - params.threshold + knee, 0.0, 2.0 * knee);
+    let w = max(rq * rq / (4.0 * knee), luma - params.threshold) / max(luma, 0.0001);
+    return c * max(w, 0.0);
 }
 
-// ── post ──────────────────────────────────────────────────────────────────
-fn post(p: PostInput) -> vec4<f32> {
-    let src = input_color(p.uv);
-    let isz = input_size();
-    let texel = vec2<f32>(1.0) / isz;
+@fragment
+fn bloom_prefilter(p: PostInput) -> @location(0) vec4<f32> {
+    // Half a source texel from the centre: four bilinear taps cover the 2x2 block this
+    // half-resolution pixel stands for.
+    let d = 0.5 / input_size();
+    let c = (input_color(p.uv + vec2<f32>(-d.x, -d.y)).rgb
+        + input_color(p.uv + vec2<f32>(d.x, -d.y)).rgb
+        + input_color(p.uv + vec2<f32>(-d.x, d.y)).rgb
+        + input_color(p.uv + vec2<f32>(d.x, d.y)).rgb) * 0.25;
+    return vec4<f32>(bloom_bright(c), 1.0);
+}
 
-    // (a) Input color — work in linear space for physically correct add.
-    let color = src.rgb;
-
-    // (b) Bright pass with soft knee.
-    let bright = bright_pass(color, params.threshold, params.knee);
-
-    // (c) Multi-tap Gaussian blur on bright areas.
-    //
-    // We use 13 taps arranged in a spiral pattern. Each tap is jittered
-    // by a hash to reduce visible banding / pattern artifacts. The
-    // overall scale is driven by radius / input_size().x so the bloom
-    // spread is consistent across render resolutions.
-    //
-    // Gaussian weights are precomputed from a radial falloff and
-    // applied per-tap — cheap but visually pleasing for a single pass.
-
-    let scale = vec2<f32>(params.radius) / isz; // pixels -> uv per axis (round on any aspect)
-    var bloom = vec3<f32>(0.0);
-    var weight_sum = 0.0;
-
-    // 13 sample offsets in a spiral, normalised direction + distance.
-    // Golden-angle stepping for good coverage of the disc.
-    let tap_count = 13u;
-    let golden_angle = 2.39996323;
-
-    for (var i = 0u; i < tap_count; i = i + 1u) {
-        // Angle and normalised radial distance for this tap.
-        let angle = f32(i) * golden_angle;
-        let dist_norm = (f32(i) + 0.5) / f32(tap_count);
-        // Quadratic falloff so closer taps cluster near the center.
-        let dist = dist_norm * dist_norm;
-
-        // Jitter to break patterns — per-pixel hash seeded by tap index
-        // and frame counter for temporal variation.
-        let jitter = hash12(p.uv * isz + vec2<f32>(f32(i), frame.time.w)) * 0.5;
-        let r = (dist + jitter * 0.15) * scale;
-
-        let offset = vec2<f32>(cos(angle), sin(angle)) * r;
-        let suv = p.uv + offset;
-
-        // Gaussian weight based on radial distance.
-        let w = exp(-(dist * dist) * 4.0);
-
-        let sample_bright = bright_pass(input_color(suv).rgb, params.threshold, params.knee);
-        bloom = bloom + sample_bright * w;
-        weight_sum = weight_sum + w;
+@fragment
+fn bloom_blur(p: PostInput) -> @location(0) vec4<f32> {
+    let texel = 1.0 / input_size();
+    let dir = pass_info.input_size.zw;
+    let taps = u32(max(pass_info.output_size.z, 1.0));
+    let step = texel * dir;
+    // Gaussian sigma from the requested radius; the half-resolution pass uses half the radius.
+    let sigma = max(params.radius * 0.5, 0.5);
+    var sum = textureSampleLevel(input_texture, input_sampler, p.uv, 0.0).rgb;
+    var wsum = 1.0;
+    for (var i = 1u; i < taps; i = i + 1u) {
+        let f = f32(i);
+        let w = exp(-(f * f) / (2.0 * sigma * sigma));
+        let a = textureSampleLevel(input_texture, input_sampler, p.uv + step * f, 0.0).rgb;
+        let b = textureSampleLevel(input_texture, input_sampler, p.uv - step * f, 0.0).rgb;
+        sum = sum + (a + b) * w;
+        wsum = wsum + 2.0 * w;
     }
+    return vec4<f32>(sum / wsum, 1.0);
+}
 
-    // Normalise the accumulated bloom.
-    bloom = bloom / max(weight_sum, 1e-5);
-
-    // (d) Composite: original + bloom * strength.
-    let result = color + bloom * params.strength;
-
-    return vec4<f32>(result, src.a);
+fn post(p: PostInput) -> vec4<f32> {
+    // `texture1` is the image so far; `input_texture` is the last (half-resolution) blur.
+    let src = textureSampleLevel(texture1, linear_sampler, p.uv, 0.0);
+    let bloom = max(textureSampleLevel(input_texture, linear_sampler, p.uv, 0.0).rgb, vec3<f32>(0.0));
+    return vec4<f32>(src.rgb + bloom * params.strength, src.a);
 }

@@ -1,0 +1,9 @@
+[package]
+name = "spark-codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-dependency block texture codecs (BC7) and content hashing (SHA-256) for Spark Engine."
+
+[dependencies]

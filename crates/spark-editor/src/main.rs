@@ -10,21 +10,29 @@
 //! - [`app`]        screens (welcome / workspace), settings, global window state
 //! - [`welcome`]    project manager: recent projects, new project, open, settings
 //! - [`workspace`]  an open game: dockable panels (explorer, code editor, console, problems, debugger, scene,
-//!                  viewport)
+//!   viewport)
 //! - [`logcap`]     the logger; copies engine messages of the in-editor game to the console
 //! - [`process`]    child processes: the game (`spark --devtools`), `spark check`, `spark build`
 //! - devtools       the live link to the running game (crate `spark-devtools`)
 //! - [`i18n`]       every UI string, `locales/*.toml`
 //!
-//! Run (F5) starts the game in its own process, exactly as players get it. The viewport panel also
-//! links the engine: it draws the game on the editor's GPU device (fly camera, Play mode in the panel).
+//! F5 runs the game in the viewport on the editor's GPU device. Run in separate window launches
+//! the standalone player with devtools for live inspection and debugging.
 #![cfg_attr(all(feature = "gui", windows), windows_subsystem = "windows")]
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod ai;
 mod app;
+mod brand;
+mod drafts;
 mod i18n;
 mod logcap;
+#[allow(unsafe_code)] // Win32 cursor calls, see the SAFETY comments
 mod os;
 mod process;
+
+mod preview;
+mod scene;
 mod settings;
 mod syntax;
 mod theme;
@@ -32,7 +40,7 @@ mod toasts;
 mod welcome;
 mod workspace;
 
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use eframe::egui;
 
@@ -43,23 +51,76 @@ fn main() -> eframe::Result {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Spark Editor {VERSION}\n\nusage: spark-editor [path/to/game]\n       spark editor [path/to/game]");
+        println!(
+            "Spark Editor {VERSION}\n\nusage: spark-editor [project-or-file]\n       spark editor [project-or-file]\n       spark-editor --version [--json]"
+        );
         return Ok(());
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("spark-editor {VERSION}");
+        if args.iter().any(|a| a == "--json") {
+            println!("{}", serde_json::json!({"version": VERSION, "revision": engine::BUILD_REVISION}));
+        } else if let Some(revision) = engine::BUILD_REVISION {
+            println!("spark-editor {VERSION} ({revision})");
+        } else {
+            println!("spark-editor {VERSION}");
+        }
         return Ok(());
     }
+    let smoke = args.first().is_some_and(|a| a == "--smoke").then(|| Rc::new(Cell::new(false)));
     let target = args.into_iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
+    if smoke.is_some() && target.is_none() {
+        return Err(eframe::Error::AppCreation("usage: spark-editor --smoke path/to/scene-project".into()));
+    }
 
+    let mut viewport = egui::ViewportBuilder::default();
+    if smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some() {
+        // Automated checks need a real render target, not keyboard focus.
+        viewport = viewport.with_active(false);
+    }
+    if let Some(icon) = brand::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Spark Editor")
             .with_app_id("spark-editor")
-            .with_inner_size([1440.0, 880.0])
+            .with_inner_size(shot_size().unwrap_or([1440.0, 880.0]))
             .with_min_inner_size([820.0, 520.0]),
         centered: true,
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
-    eframe::run_native("Spark Editor", options, Box::new(move |cc| Ok(Box::new(app::EditorApp::new(cc, target)))))
+    let result = smoke.clone();
+    eframe::run_native("Spark Editor", options, Box::new(move |cc| Ok(Box::new(app::EditorApp::new(cc, target, smoke)))))?;
+    if result.is_some_and(|rendered| !rendered.get()) {
+        return Err(eframe::Error::AppCreation("the editor did not open a scene and render its window".into()));
+    }
+    Ok(())
+}
+
+fn shot_size() -> Option<[f32; 2]> {
+    std::env::var_os("SPARK_EDITOR_SCREENSHOT")?;
+    let size = std::env::var("SPARK_EDITOR_SHOT_SIZE").ok()?;
+    let (width, height) = size.split_once('x')?;
+    let width: u16 = width.parse().ok()?;
+    let height: u16 = height.parse().ok()?;
+    ((820..=4096).contains(&width) && (520..=4096).contains(&height)).then_some([f32::from(width), f32::from(height)])
+}
+
+/// The GPU device the editor shares with the in-editor game and the scene view: it asks for everything the adapter
+/// offers, like the game does on its own. egui's default (wgpu's base limits, 16 textures per shader stage) is too
+/// small for the engine's surface shader, whose pipeline then fails to build.
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
+    let mut config = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(create) = &mut config.wgpu_setup {
+        create.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| wgpu::DeviceDescriptor {
+            label: Some("spark editor device"),
+            required_limits: adapter.limits(),
+            // The optional Profiler can only use timestamps enabled when creating the shared device.
+            required_features: engine::render::ViewProfiler::features(adapter.features()),
+            ..Default::default()
+        });
+    }
+    config
 }

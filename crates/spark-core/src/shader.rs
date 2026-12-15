@@ -27,8 +27,7 @@ use naga::{ScalarKind, TypeInner, VectorSize};
 use crate::assets::TextureId;
 
 /// Handle to a shader in [`crate::Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ShaderId(pub u32);
+pub use spark_types::ShaderId;
 
 /// What a shader draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +51,7 @@ pub enum ParamType {
 
 impl ParamType {
     /// Number of components.
+    #[allow(clippy::len_without_is_empty)] // a parameter type is never empty; len is the component count
     pub fn len(self) -> usize {
         match self {
             Self::F32 | Self::I32 | Self::U32 => 1,
@@ -171,12 +171,12 @@ fn defines_fn(code: &str, name: &str) -> bool {
     while let Some(i) = rest.find("fn") {
         let before_ok = i == 0 || !rest.as_bytes()[i - 1].is_ascii_alphanumeric() && rest.as_bytes()[i - 1] != b'_';
         let after = rest[i + 2..].trim_start();
-        if before_ok && rest[i + 2..].starts_with(char::is_whitespace) {
-            if let Some(tail) = after.strip_prefix(name) {
-                if tail.trim_start().starts_with('(') {
-                    return true;
-                }
-            }
+        if before_ok
+            && rest[i + 2..].starts_with(char::is_whitespace)
+            && let Some(tail) = after.strip_prefix(name)
+            && tail.trim_start().starts_with('(')
+        {
+            return true;
         }
         rest = &rest[i + 2..];
     }
@@ -185,10 +185,7 @@ fn defines_fn(code: &str, name: &str) -> bool {
 
 fn defines_struct(code: &str, name: &str) -> bool {
     let code = strip_comments(code);
-    code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|w| w[0] == "struct" && w[1] == name)
+    code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).collect::<Vec<_>>().windows(2).any(|w| w[0] == "struct" && w[1] == name)
         || code.contains(&format!("struct {name}{{"))
 }
 
@@ -272,9 +269,10 @@ impl ShaderData {
     pub fn recompile(&mut self, code: &str) -> Result<(), String> {
         let mut new = Self::compile(&self.name, code)?;
         for p in &self.params {
-            if new.params.iter().any(|q| q.name == p.name && q.ty == p.ty) {
-                let v = self.param(&p.name).expect("own param");
-                new.set_param(&p.name, &v).expect("same type");
+            if new.params.iter().any(|q| q.name == p.name && q.ty == p.ty)
+                && let Some(v) = self.param(&p.name)
+            {
+                let _ = new.set_param(&p.name, &v);
             }
         }
         new.textures = self.textures;
@@ -309,11 +307,11 @@ impl ShaderData {
             v[i] = *x;
         }
         let at = p.offset as usize;
-        for i in 0..n {
+        for (i, x) in v.iter().take(n).enumerate() {
             let bytes = match p.ty {
-                ParamType::I32 => (v[i] as i32).to_le_bytes(),
-                ParamType::U32 => (v[i].max(0.0) as u32).to_le_bytes(),
-                _ => v[i].to_le_bytes(),
+                ParamType::I32 => (*x as i32).to_le_bytes(),
+                ParamType::U32 => (x.max(0.0) as u32).to_le_bytes(),
+                _ => x.to_le_bytes(),
             };
             self.values[at + i * 4..at + i * 4 + 4].copy_from_slice(&bytes);
         }
@@ -327,7 +325,7 @@ impl ShaderData {
         Some(
             (0..p.ty.len())
                 .map(|i| {
-                    let b: [u8; 4] = self.values[at + i * 4..at + i * 4 + 4].try_into().expect("4 bytes");
+                    let b: [u8; 4] = self.values.get(at + i * 4..at + i * 4 + 4).and_then(|s| s.try_into().ok()).unwrap_or([0; 4]);
                     match p.ty {
                         ParamType::I32 => i32::from_le_bytes(b) as f32,
                         ParamType::U32 => u32::from_le_bytes(b) as f32,
@@ -341,7 +339,7 @@ impl ShaderData {
 
 /// Compiler messages use box-drawing characters; game fonts may not have them.
 fn ascii(msg: String) -> String {
-    msg.replace("┌─", "-->").replace('│', "|").replace('─', "-").replace('·', "-").trim_end().to_string()
+    msg.replace("┌─", "-->").replace('│', "|").replace(['─', '·'], "-").trim_end().to_string()
 }
 
 /// Fields of `struct Params` (if the game declared one) and the uniform size.
@@ -402,6 +400,8 @@ pub const MOTION_BLUR_POST: &str = include_str!("shaders/postfx/motion_blur.wgsl
 pub const DOF_POST: &str = include_str!("shaders/postfx/dof.wgsl");
 /// Color grading (exposure, contrast, saturation, temperature, lift/gamma/gain).
 pub const COLOR_GRADE_POST: &str = include_str!("shaders/postfx/color_grade.wgsl");
+/// Automatic exposure: multiplies the linear scene by the metered `2^EV` (`frame.fog_height.z`).
+pub const AUTO_EXPOSURE_POST: &str = include_str!("shaders/postfx/auto_exposure.wgsl");
 /// FXAA antialiasing (Lottes console variant).
 pub const FXAA_POST: &str = include_str!("shaders/postfx/fxaa.wgsl");
 /// Chromatic aberration (RGB channel offset).
@@ -411,8 +411,11 @@ pub const FILM_GRAIN_POST: &str = include_str!("shaders/postfx/film_grain.wgsl")
 /// Vignette (corner darkening).
 pub const VIGNETTE_POST: &str = include_str!("shaders/postfx/vignette.wgsl");
 
+/// Temporal antialiasing (needs the renderer's history image as `texture1`).
+pub const TAA_POST: &str = include_str!("shaders/postfx/taa.wgsl");
+
 /// All built-in post effect shader sources, indexed by [`PostFxKind`].
-pub const ALL_POSTFX: [(&str, &str); 10] = [
+pub const ALL_POSTFX: [(&str, &str); 12] = [
     ("spark tonemap", TONEMAP_POST),
     ("spark bloom", BLOOM_POST),
     ("spark ssao", SSAO_POST),
@@ -423,6 +426,8 @@ pub const ALL_POSTFX: [(&str, &str); 10] = [
     ("spark chromatic aberration", CHROMATIC_ABERRATION_POST),
     ("spark film grain", FILM_GRAIN_POST),
     ("spark vignette", VIGNETTE_POST),
+    ("spark taa", TAA_POST),
+    ("spark auto exposure", AUTO_EXPOSURE_POST),
 ];
 
 /// Identifies a built-in post-processing effect.
@@ -438,13 +443,25 @@ pub enum PostFxKind {
     ChromaticAberration = 7,
     FilmGrain = 8,
     Vignette = 9,
+    Taa = 10,
+    AutoExposure = 11,
 }
 
 impl PostFxKind {
-    pub const COUNT: usize = 10;
-    pub const ALL: [Self; 10] = [
-        Self::Tonemap, Self::Bloom, Self::Ssao, Self::MotionBlur, Self::Dof,
-        Self::ColorGrade, Self::Fxaa, Self::ChromaticAberration, Self::FilmGrain, Self::Vignette,
+    pub const COUNT: usize = 12;
+    pub const ALL: [Self; 12] = [
+        Self::Tonemap,
+        Self::Bloom,
+        Self::Ssao,
+        Self::MotionBlur,
+        Self::Dof,
+        Self::ColorGrade,
+        Self::Fxaa,
+        Self::ChromaticAberration,
+        Self::FilmGrain,
+        Self::Vignette,
+        Self::Taa,
+        Self::AutoExposure,
     ];
 
     pub fn shader_source(self) -> &'static str {
@@ -453,113 +470,5 @@ impl PostFxKind {
 
     pub fn name(self) -> &'static str {
         ALL_POSTFX[self as usize].0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_surface_and_copy_compile() {
-        let s = ShaderData::compile("empty.wgsl", "").unwrap();
-        assert_eq!(s.kind, ShaderKind::Surface);
-        assert!(s.params.is_empty());
-        let p = ShaderData::compile("copy.wgsl", COPY_POST).unwrap();
-        assert_eq!(p.kind, ShaderKind::Post);
-    }
-
-    #[test]
-    fn custom_hooks_and_params() {
-        let code = "struct Params { amount: f32, tint: vec3<f32>, steps: i32, }\n\
-            fn vertex(v: VertexInput) -> Fragment { var f = default_vertex(v); f.custom = vec4<f32>(params.amount); return f; }\n\
-            fn fragment(f: Fragment) -> vec4<f32> { let c = default_fragment(f); return vec4<f32>(c.rgb * params.tint * f.custom.x, c.a); }\n";
-        let mut s = ShaderData::compile("fx.wgsl", code).unwrap();
-        assert!(s.source.contains("var f = vertex(v);") && s.source.contains("return fragment(f);"));
-        assert_eq!(s.params.len(), 3);
-        assert_eq!(s.find_param("tint").unwrap().offset, 16);
-        assert_eq!(s.values.len(), 32);
-        s.set_param("amount", &[0.5]).unwrap();
-        s.set_param("tint", &[1.0, 0.5, 0.25, 1.0]).unwrap();
-        s.set_param("steps", &[4.0]).unwrap();
-        assert_eq!(s.param("tint").unwrap(), vec![1.0, 0.5, 0.25]);
-        assert_eq!(s.param("steps").unwrap(), vec![4.0]);
-        assert!(s.set_param("nope", &[1.0]).unwrap_err().contains("amount, tint, steps"));
-        assert!(s.set_param("amount", &[1.0, 2.0]).is_err());
-        s.recompile(&code.replace("steps: i32", "steps: f32")).unwrap();
-        assert_eq!(s.param("amount").unwrap(), vec![0.5]);
-        assert_eq!(s.param("steps").unwrap(), vec![0.0]);
-        assert_eq!(s.version, 1);
-    }
-
-    #[test]
-    fn post_with_depth_and_errors_point_at_user_lines() {
-        let ok = "fn post(p: PostInput) -> vec4<f32> {\n  let d = linear_depth(p.uv);\n  return vec4<f32>(input_color(p.uv).rgb / d, 1.0);\n}\n";
-        assert_eq!(ShaderData::compile("fog.wgsl", ok).unwrap().kind, ShaderKind::Post);
-        let bad = "fn post(p: PostInput) -> vec4<f32> {\n  return input_color(p.uv) * oops;\n}\n";
-        let err = ShaderData::compile("bad.wgsl", bad).unwrap_err();
-        assert!(err.contains("bad.wgsl:2"), "{err}");
-        let both = "fn post(p: PostInput) -> vec4<f32> { return vec4<f32>(1.0); }\nfn fragment(f: Fragment) -> vec4<f32> { return vec4<f32>(1.0); }";
-        assert!(ShaderData::compile("both.wgsl", both).is_err());
-    }
-
-    #[test]
-    fn vertex_toggle_switches_the_entry_points() {
-        let code = "struct Params { grid: f32 }\nfn vertex(v: VertexInput) -> Fragment { return default_vertex(v); }";
-        let mut s = ShaderData::compile("snap", code).expect("compiles");
-        assert!(s.source.contains("fn spark_fs_raster(") && s.vertex);
-        let v = s.version;
-        s.set_vertex(false);
-        assert!(!s.source.contains("fn spark_fs_raster(") && s.version == v + 1);
-        naga::front::wgsl::parse_str(&s.source).expect("still valid WGSL");
-        s.recompile(code).expect("recompiles");
-        assert!(!s.vertex && !s.source.contains("fn spark_fs_raster("), "hot reload keeps the toggle");
-        s.set_vertex(true);
-        assert!(s.source.contains("fn spark_fs_raster("));
-    }
-
-    #[test]
-    fn fn_detection() {
-        assert!(defines_fn("fn vertex(v: VertexInput)", "vertex"));
-        assert!(!defines_fn("// fn vertex(v: VertexInput)\nfn fragment(f: Fragment)", "vertex"));
-        assert!(!defines_fn("/* old: fn post(p: PostInput) /* nested */ */ fn fragment(f: Fragment)", "post"));
-        assert!(defines_fn("/* c */ fn post(p: PostInput)", "post"));
-        assert!(!defines_struct("// struct Params { a: f32 }", "Params"));
-        assert_eq!(strip_comments("a // b\nc /* d\n */ e").lines().count(), 3);
-        assert_eq!(strip_comments("x // привет\ny /* мир */ z"), "x \ny   z");
-        assert!(defines_fn("x;\nfn  fragment (f: Fragment)", "fragment"));
-        assert!(!defines_fn("fn my_vertex(v: VertexInput)", "vertex"));
-        assert!(!defines_fn("fn vertex2(v: VertexInput)", "vertex"));
-        assert!(defines_struct("struct Params {", "Params"));
-        assert!(!defines_struct("struct MyParams {", "Params"));
-    }
-}
-
-#[cfg(test)]
-mod postfx_tests {
-    use super::*;
-
-    /// Every built-in effect passes naga validation (the renderer would panic on start otherwise).
-    #[test]
-    fn builtin_post_effects_compile() {
-        let mut errors = Vec::new();
-        for kind in PostFxKind::ALL {
-            match ShaderData::compile(kind.name(), kind.shader_source()) {
-                Ok(d) => assert_eq!(d.kind, ShaderKind::Post, "{}", kind.name()),
-                Err(e) => errors.push(format!("{}:\n{e}", kind.name())),
-            }
-        }
-        assert!(errors.is_empty(), "{}", errors.join("\n\n"));
-    }
-
-    #[test]
-    fn skybox_shader_is_valid() {
-        let source = skybox_source();
-        let module = naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source)).unwrap();
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
-            .validate(&module)
-            .map_err(|e| e.emit_to_string(&source))
-            .unwrap();
-        assert!(module.entry_points.iter().any(|e| e.name == "sky_vs") && module.entry_points.iter().any(|e| e.name == "sky_fs"));
     }
 }

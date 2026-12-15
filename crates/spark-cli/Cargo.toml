@@ -23,8 +23,22 @@ engine = { package = "spark", path = "../spark" }
 spark-project.workspace = true
 # `spark check`: compiles every .luau module (syntax check without running it).
 mlua.workspace = true
+# JSON output of every command, the MCP server.
+serde_json.workspace = true
+# `spark migrate`: .scene / .prefab files (ADR 0003).
+spark-scene.workspace = true
+# MCP: scene_apply commands (JSON form) and the live link to a running game (attach).
+spark-devtools.workspace = true
+# spark api search, the MCP docs tools.
+spark-api.workspace = true
 # `spark build`: exe / .app icons from game.toml `icon`.
 image.workspace = true
+flate2 = "1"
+tar = "0.4"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+texpresso = "2"
+meshopt = "0.6"
+bytemuck.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation"] }

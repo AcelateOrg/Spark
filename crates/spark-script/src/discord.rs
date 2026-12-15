@@ -24,7 +24,8 @@ fn to_presence(t: &Table) -> LuaResult<spark_discord::Presence> {
             match v {
                 Value::Nil | Value::Boolean(false) => Ok(None),
                 Value::Boolean(true) => Ok(Some(spark_discord::session_start())),
-                _ => Ok(Some(to_num(v, &what)? as i64)),
+                // Unix seconds need a double: through f32 they move in steps of 128 s.
+                _ => Ok(Some(to_num64(v, &what)? as i64)),
             }
         };
         match k.as_str() {

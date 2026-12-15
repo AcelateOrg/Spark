@@ -3,9 +3,21 @@
 *.pdb
 dist/
 screenshots/
-error.log
-spark-crash.log
+*.log
+*.orig
+*.rej
+*.swp
+.env
+.spark-write.guard
+.spark-write-*.tmp
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+*.zip
+# Worktrees of coding agents
+.claude/worktrees/
+.codex/
+.opencode/
+__pycache__/
+*.pyc

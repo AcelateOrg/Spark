@@ -64,6 +64,7 @@ function tween(target, goals, duration, opts)
     for k in opts do
         if not OPTS[k] then error("tween: unknown option '" .. tostring(k) .. "' (allowed: ease, delay, loop, yoyo, unscaled, done, owner)", 2) end
     end
+    if opts.ease ~= nil and type(opts.ease) ~= "string" then error("tween: ease must be a string, got " .. type(opts.ease), 2) end
     local ease = EASE[opts.ease or "out_quad"]
     if not ease then error("tween: unknown ease '" .. tostring(opts.ease) .. "' (use one of: " .. table.concat(ease_names, ", ") .. ")", 2) end
     local h = { active = true, finished = false }

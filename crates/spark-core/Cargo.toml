@@ -10,11 +10,23 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
+spark-codecs = { workspace = true }
+spark-types = { workspace = true }
+spark-ui = { workspace = true }
+spark-import = { workspace = true }
+spark-nav = { workspace = true }
+spark-anim = { workspace = true }
 glam.workspace = true
+spark-video.workspace = true
+# Component reflection (ADR 0004); `glam` = reflected Vec2/Vec3/Vec4/Quat fields.
+spark-reflect = { workspace = true, features = ["glam"] }
 bytemuck.workspace = true
+serde.workspace = true
+bincode.workspace = true
 log.workspace = true
 image.workspace = true
-fontdue = "0.9.4"
-miniz_oxide = "0.8"
 naga = { version = "30", features = ["wgsl-in"] }
-gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# `std::time` has no clock on bare wasm; the browser runner reads `performance.now()` / `Date.now()`.
+web-time.workspace = true

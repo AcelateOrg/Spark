@@ -1,0 +1,163 @@
+{
+  "purpose": "Historical desktop preview comparison only. Not a release baseline, approval or CI exemption.",
+  "path": "docs/spark.d.luau",
+  "from": {
+    "commit": "243a1f0300cd7f9dc02b652d12bd5c1d61ec93f0",
+    "git_blob": "5cd5d8c98169ddab2d716ebe58adc638e6286c3a",
+    "sha256": "7715384e1e4a222a2691bc5ef473e7e1a17628d217099f564c5630d8fd480f6d"
+  },
+  "to": {
+    "commit": "18fceb87592aa128cfb5f86b27e36af4e34b1219",
+    "git_blob": "e623a90c908c6ed9b67e36b184c0d0f5e00a21b3",
+    "sha256": "5f843b3fbda7a6f7610aceb15ddab60b94eccfad3e9f28b6730e6a635240bf87"
+  },
+  "command": "spark api compat <from-file> --json",
+  "windows_x64_cli_sha256": "c9e1ca062c97a736c9a6feb27dd0549fd1ca69c900cdfa1f0e183f1dbcc1fd10",
+  "version": "1.0.0",
+  "scope": "Spark Luau declarations only; not a type check or a runtime test",
+  "exit_code": 1,
+  "counts": {
+    "added": 67,
+    "breaking": 5,
+    "review": 6
+  },
+  "breaking": [
+    {
+      "after": "number?",
+      "before": "number",
+      "name": "type LightRef.angle",
+      "reason": "read may now return nil"
+    },
+    {
+      "after": "number?",
+      "before": "number",
+      "name": "type LightRef.softness",
+      "reason": "read may now return nil"
+    },
+    {
+      "after": "number?",
+      "before": "number",
+      "name": "type Object.gravity_scale",
+      "reason": "read may now return nil"
+    },
+    {
+      "after": "string?",
+      "before": "string",
+      "name": "type Object.layer",
+      "reason": "read may now return nil"
+    },
+    {
+      "after": "number?",
+      "before": "number",
+      "name": "type Object.mass",
+      "reason": "read may now return nil"
+    }
+  ],
+  "review": [
+    {
+      "after": "add_body(spec: (BodyType | true | BodySpec)?)",
+      "before": "add_body(spec: (BodyType | boolean | BodySpec)?)",
+      "name": "Object:add_body",
+      "reason": "signature changed"
+    },
+    {
+      "after": "delete(key: string) -> boolean",
+      "before": "delete(key: string)",
+      "name": "save.delete",
+      "reason": "signature changed"
+    },
+    {
+      "after": "{ x: number, y: number, z: number, w: number }",
+      "before": "{ number }",
+      "name": "type Object.data",
+      "reason": "type changed"
+    },
+    {
+      "after": "(BodyType | true | BodySpec)?",
+      "before": "(BodyType | boolean | BodySpec)?",
+      "name": "type SpawnProps.body",
+      "reason": "type changed"
+    },
+    {
+      "after": "(number | vector | { number } | { x: number, y: number, z: number, w: number })?",
+      "before": "{ number }?",
+      "name": "type SpawnProps.data",
+      "reason": "type changed"
+    },
+    {
+      "after": "(true | \"point\" | \"spot\" | LightOptions)?",
+      "before": "LightSpec?",
+      "name": "type SpawnProps.light",
+      "reason": "type changed"
+    }
+  ],
+  "added_names": [
+    "Cloth:pin_to",
+    "Color.CYAN",
+    "Cutscene",
+    "Cutscene.animation",
+    "Cutscene.audio",
+    "Cutscene.camera",
+    "Cutscene.event",
+    "Model:retarget_humanoid",
+    "Object:full_body_ik",
+    "Object:motion_warp",
+    "Object:on",
+    "Object:once",
+    "Sound:pause",
+    "Sound:resume",
+    "Tilemap:object",
+    "Tilemap:objects",
+    "light",
+    "net.dedicated",
+    "on",
+    "once",
+    "test.pad_axis",
+    "test.pad_button",
+    "test.played_sounds",
+    "test.sees_exact",
+    "test.tap_pad",
+    "type BodyIkTarget",
+    "type BodyIkTarget.bone",
+    "type BodyIkTarget.target",
+    "type BodyIkTarget.weight",
+    "type CameraShot",
+    "type CameraShot.fov",
+    "type CameraShot.look_at",
+    "type CameraShot.position",
+    "type CameraShot.rotation",
+    "type FullBodyIkSpec",
+    "type FullBodyIkSpec.iterations",
+    "type FullBodyIkSpec.limit",
+    "type FullBodyIkSpec.max_shift",
+    "type FullBodyIkSpec.root",
+    "type FullBodyIkSpec.targets",
+    "type LightOptions",
+    "type LightOptions.angle",
+    "type LightOptions.color",
+    "type LightOptions.intensity",
+    "type LightOptions.range",
+    "type LightOptions.shadows",
+    "type LightOptions.softness",
+    "type LightOptions.type",
+    "type SkySpec.clouds",
+    "type SkySpec.moon",
+    "type SkySpec.stars",
+    "type TileObject",
+    "type TileObject.height",
+    "type TileObject.id",
+    "type TileObject.layer",
+    "type TileObject.name",
+    "type TileObject.properties",
+    "type TileObject.shape",
+    "type TileObject.type",
+    "type TileObject.visible",
+    "type TileObject.width",
+    "type TileObject.x",
+    "type TileObject.y",
+    "type TileObjectOptions",
+    "type TileObjectOptions.origin",
+    "type TileObjectOptions.scale",
+    "type Tilemap.object_layers"
+  ]
+}

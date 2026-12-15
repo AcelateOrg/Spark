@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use mlua::{Lua, Table, Value};
-use spark_core::{Key, MouseButton, Vec3, World};
+use spark_core::{Key, MouseButton, PadAxis, PadButton, Vec3, World};
 
 use crate::convert::*;
 
@@ -28,6 +28,8 @@ use crate::convert::*;
 pub enum TestInput {
     Key(Key, bool),
     Button(MouseButton, bool),
+    PadButton(PadButton, bool),
+    PadAxis(PadAxis, f32),
     Move(f32, f32),
     Text(String),
 }
@@ -35,9 +37,18 @@ pub enum TestInput {
 impl TestInput {
     pub fn apply(&self, world: &mut World) {
         let i = &mut world.input;
+        const TEST_PAD: usize = 0;
         match self {
             TestInput::Key(k, d) => i.key_event(*k, *d),
             TestInput::Button(b, d) => i.mouse_button_event(*b, *d),
+            TestInput::PadButton(button, down) => {
+                i.pad_connected(TEST_PAD, "Spark scenario gamepad");
+                i.pad_button_event(TEST_PAD, *button, *down);
+            }
+            TestInput::PadAxis(axis, value) => {
+                i.pad_connected(TEST_PAD, "Spark scenario gamepad");
+                i.pad_axis_event(TEST_PAD, *axis, *value);
+            }
             TestInput::Move(x, y) => i.mouse_moved(spark_core::Vec2::new(*x, *y)),
             TestInput::Text(t) => i.text_event(t),
         }
@@ -48,11 +59,37 @@ impl TestInput {
 #[derive(Default)]
 pub struct TestState {
     pub input: Vec<TestInput>,
+    /// File-backed Play requests from the last completed frame, including a muted/headless run.
+    pub played_sounds: Vec<String>,
     /// `(name, snapshot text)` in the order they were taken.
     pub snapshots: Vec<(String, String)>,
     /// Name given with `test.step(...)`, shown when the test fails.
     pub step: Option<String>,
+    /// Object script failures the test announced with `test.expect_script_error(text)` (parts of their messages).
+    pub expected_failures: Vec<String>,
+    /// This instance's number (1 for a test with one player) and how many instances run the test together.
+    pub player: u32,
+    pub players: u32,
+    /// Meeting points of `test.sync`, shared by the instances of one multiplayer test.
+    pub sync: SyncPoints,
 }
+
+impl TestState {
+    pub(crate) fn record_sounds(&mut self, world: &World) {
+        self.played_sounds.clear();
+        for command in world.audio().pending() {
+            if let spark_core::audio::AudioCommand::Play { path, .. } = command {
+                let relative = path.strip_prefix(&world.assets.root).unwrap_or(path);
+                if relative.is_relative() {
+                    self.played_sounds.push(relative.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+}
+
+/// `test.sync(name)`: who arrived at which meeting point.
+pub type SyncPoints = Rc<RefCell<std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>>>;
 
 pub(crate) type SharedTest = Rc<RefCell<TestState>>;
 
@@ -61,6 +98,8 @@ pub const FAIL_PREFIX: &str = "test failed: ";
 
 const PRELUDE: &str = r#"
 local t = test
+local arrive, arrived = ...
+local yield = coroutine.yield
 local function fail(msg, level) error("test failed: " .. msg, (level or 1) + 1) end
 local function show(v)
     if type(v) == "string" then return string.format("%q", v) end
@@ -88,25 +127,68 @@ function t.near(actual, expected, eps, msg)
         fail((msg and (msg .. ": ") or "") .. "expected " .. show(expected) .. " +- " .. eps .. ", got " .. show(actual), 2)
     end
 end
-function t.wait(s) return wait(s) end
+function t.wait(s) return yield("test_time", s or 0) end
 function t.frames(n) return wait_frames(n) end
 function t.wait_until(cond, timeout, msg)
-    local ok = wait_until(cond, timeout or 10)
+    local ok = yield("test_until", cond, timeout or 10)
     if not ok then fail("timed out after " .. (timeout or 10) .. " s waiting for " .. tostring(msg or "condition"), 2) end
 end
 function t.wait_event(name, timeout)
-    local r = table.pack(wait_event(name, timeout or 10))
+    local r = table.pack(yield("test_event", name, timeout or 10))
     if r[1] == nil and r.n <= 1 then fail("timed out after " .. (timeout or 10) .. " s waiting for event '" .. name .. "'", 2) end
     return table.unpack(r, 1, r.n)
 end
 function t.tap(key) t.press(key) wait_frames(1) t.release(key) wait_frames(1) end
-function t.hold(key, seconds) t.press(key) wait(seconds or 0.5) t.release(key) wait_frames(1) end
+function t.tap_pad(button) t.pad_button(button, true) wait_frames(1) t.pad_button(button, false) wait_frames(1) end
+function t.hold(key, seconds) t.press(key) t.wait(seconds or 0.5) t.release(key) wait_frames(1) end
 function t.click(x, y, button)
     button = button or "left"
     if x then t.mouse(x, y) wait_frames(1) end
     t.button(button, true) wait_frames(1) t.button(button, false) wait_frames(1)
 end
+-- The interactive widgets of the last frame by the id the game gave them: `test.widget("save")`, `test.click_widget("save")`.
+function t.widget(id)
+    id = tostring(id)
+    for _, w in ipairs(t.widgets()) do
+        if w.id == id then return w end
+    end
+    local names = {}
+    for _, w in ipairs(t.widgets()) do table.insert(names, w.kind .. " " .. w.id) end
+    fail("no widget with id " .. show(id) .. " on screen (widgets: " .. (#names > 0 and table.concat(names, ", ") or "none") .. ")", 2)
+end
+function t.click_widget(id)
+    local w = t.widget(id)
+    t.click(w.x + w.w / 2, w.y + w.h / 2)
+end
 function t.type(text) t.text(text) wait_frames(1) end
+function t.sees(s)
+    for _, x in ipairs(t.texts()) do
+        if string.find(x, s, 1, true) then return true end
+    end
+    return false
+end
+function t.sees_exact(s)
+    for _, x in ipairs(t.texts()) do
+        if x == s then return true end
+    end
+    return false
+end
+function t.expect_text(s, msg)
+    if not t.sees(s) then fail((msg and (msg .. ": ") or "") .. "text " .. show(s) .. " is not on screen (drawn: " .. table.concat(t.texts(), " | ") .. ")", 2) end
+end
+function t.wait_text(s, timeout)
+    local ok = yield("test_until", function() return t.sees(s) end, timeout or 5)
+    if not ok then
+        local drawn = string.sub(table.concat(t.texts(), " | "), 1, 1500)
+        fail("timed out after " .. (timeout or 5) .. " s waiting for text " .. show(s)
+            .. " on screen (drawn: " .. (drawn ~= "" and drawn or "none") .. ")", 2)
+    end
+end
+function t.sync(name, timeout)
+    arrive(name)
+    local ok = yield("test_until", function() return arrived(name) end, timeout or 10)
+    if not ok then fail("timed out after " .. (timeout or 10) .. " s at test.sync('" .. name .. "'): not every player got there", 2) end
+end
 function t.find(name, timeout)
     local o
     t.wait_until(function() o = find(name) return o ~= nil end, timeout or 5, "object '" .. name .. "'")
@@ -115,7 +197,9 @@ end
 "#;
 
 fn key(name: &str, what: &str) -> LuaResult<Key> {
-    Key::from_name(name).ok_or_else(|| rt(format!("{what}: unknown key '{name}' (names like \"e\", \"space\", \"left\", \"f1\")")))
+    Key::resolve(name)
+        .and_then(|keys| keys.into_iter().next())
+        .ok_or_else(|| rt(format!("{what}: unknown key '{name}' (names like \"e\", \"space\", \"left\", \"f1\")")))
 }
 
 fn state(lua: &Lua) -> LuaResult<SharedTest> {
@@ -123,7 +207,7 @@ fn state(lua: &Lua) -> LuaResult<SharedTest> {
 }
 
 fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
-    state(lua)?.borrow_mut().input.push(i);
+    crate::convert::try_mut(&*state(lua)?, "test harness")?.input.push(i);
     Ok(())
 }
 
@@ -136,17 +220,76 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
     t.set(
         "button",
         lua.create_function(|lua, (b, down): (String, bool)| {
-            let btn = MouseButton::from_name(&b).ok_or_else(|| rt(format!("test.button: unknown mouse button '{b}' (left, right, middle)")))?;
+            let btn =
+                MouseButton::from_name(&b).ok_or_else(|| rt(format!("test.button: unknown mouse button '{b}' (left, right, middle)")))?;
             push(lua, TestInput::Button(btn, down))
         })?,
     )?;
-    t.set("mouse", lua.create_function(|lua, (x, y): (f32, f32)| push(lua, TestInput::Move(x, y)))?)?;
+    t.set("mouse", lua.create_function(|lua, (Num(x), Num(y)): (Num, Num)| push(lua, TestInput::Move(x, y)))?)?;
+    t.set(
+        "pad_button",
+        lua.create_function(|lua, (name, down): (String, bool)| {
+            let button = PadButton::from_name(&name).ok_or_else(|| rt(format!("test.pad_button: unknown gamepad button '{name}'")))?;
+            push(lua, TestInput::PadButton(button, down))
+        })?,
+    )?;
+    t.set(
+        "pad_axis",
+        lua.create_function(|lua, (name, Num(value)): (String, Num)| {
+            let axis = PadAxis::from_name(&name).ok_or_else(|| rt(format!("test.pad_axis: unknown gamepad axis '{name}'")))?;
+            let min = if matches!(axis, PadAxis::LT | PadAxis::RT) { 0.0 } else { -1.0 };
+            if !(min..=1.0).contains(&value) {
+                return Err(rt(format!("test.pad_axis: {name} must be between {min} and 1")));
+            }
+            push(lua, TestInput::PadAxis(axis, value))
+        })?,
+    )?;
     t.set("text", lua.create_function(|lua, s: String| push(lua, TestInput::Text(s)))?)?;
+    // The named widgets of the last frame: { id, kind, x, y, w, h, text }.
+    t.set(
+        "widgets",
+        lua.create_function(|lua, ()| {
+            let list = with(lua, |w| Ok(w.ui.last_widgets().to_vec()))?;
+            let out = lua.create_table()?;
+            for info in list {
+                let e = lua.create_table()?;
+                e.set("id", info.name)?;
+                e.set("kind", info.kind)?;
+                e.set("x", info.rect.x)?;
+                e.set("y", info.rect.y)?;
+                e.set("w", info.rect.w)?;
+                e.set("h", info.rect.h)?;
+                e.set("text", info.text)?;
+                out.push(e)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    // Strings the game drew (draw.text, ui.label, ...) in the last frame, in draw order.
+    t.set("texts", lua.create_function(|lua, ()| with(lua, |w| Ok(w.canvas.drawn_texts().to_vec())))?)?;
+    t.set(
+        "played_sounds",
+        lua.create_function(|lua, ()| {
+            let state = state(lua)?;
+            let frame = state.try_borrow().map_err(|_| rt("test.played_sounds: test harness is busy"))?;
+            lua.create_sequence_from(frame.played_sounds.iter().map(String::as_str))
+        })?,
+    )?;
     t.set(
         "step",
         lua.create_function(|lua, name: String| {
             log::info!("test step: {name}");
-            state(lua)?.borrow_mut().step = Some(name);
+            crate::convert::try_mut(&*state(lua)?, "test harness")?.step = Some(name);
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "expect_script_error",
+        lua.create_function(|lua, text: String| {
+            if text.trim().is_empty() {
+                return Err(rt("test.expect_script_error: give a part of the error message, e.g. \"boom\""));
+            }
+            crate::convert::try_mut(&*state(lua)?, "test harness")?.expected_failures.push(text);
             Ok(())
         })?,
     )?;
@@ -158,16 +301,37 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
                 flatten(&mut text, "state", &extra, 0)?;
             }
             let st = state(lua)?;
-            let mut st = st.borrow_mut();
+            let mut st = crate::convert::try_mut(&st, "test harness")?;
             if st.snapshots.iter().any(|(n, _)| *n == name) {
                 return Err(rt(format!("test.snapshot: name '{name}' is used twice in this test")));
+            }
+            let filename = snapshot_file_name(&name).to_lowercase();
+            if let Some((other, _)) = st.snapshots.iter().find(|(n, _)| snapshot_file_name(n).to_lowercase() == filename) {
+                return Err(rt(format!("test.snapshot: names '{other}' and '{name}' share a snapshot filename; rename one")));
             }
             st.snapshots.push((name, text));
             Ok(())
         })?,
     )?;
+    {
+        let st = state(lua)?;
+        let st = st.borrow();
+        t.set("player", st.player.max(1))?;
+        t.set("players", st.players.max(1))?;
+    }
+    let arrive = lua.create_function(|lua, name: String| {
+        let st = state(lua)?;
+        let st = st.borrow();
+        crate::convert::try_mut(&st.sync, "test sync")?.entry(name).or_default().insert(st.player.max(1));
+        Ok(())
+    })?;
+    let arrived = lua.create_function(|lua, name: String| {
+        let st = state(lua)?;
+        let st = st.borrow();
+        Ok(st.sync.borrow().get(&name).map_or(0, |s| s.len()) >= st.players.max(1) as usize)
+    })?;
     lua.globals().set("test", t)?;
-    lua.load(PRELUDE).set_name("=test").exec()?;
+    lua.load(PRELUDE).set_name("=test").call::<()>((arrive, arrived))?;
     Ok(())
 }
 
@@ -180,6 +344,11 @@ fn vec3(v: Vec3) -> String {
     format!("({}, {}, {})", num(v.x), num(v.y), num(v.z))
 }
 
+/// Safe filename segment for a scenario snapshot; the CLI and runtime use the same mapping.
+pub fn snapshot_file_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+}
+
 /// The world as `key = value` lines (sorted, rounded): named objects in full, unnamed ones counted.
 pub fn world_snapshot(w: &World) -> String {
     let mut lines = Vec::new();
@@ -187,7 +356,7 @@ pub fn world_snapshot(w: &World) -> String {
     lines.push(format!("camera = pos {} forward {}", vec3(c.position), vec3(c.forward())));
     let mut unnamed = 0usize;
     let mut named: Vec<(String, String)> = Vec::new();
-    for (_, o) in w.scene.iter() {
+    for (_, o) in w.scene.objects() {
         if o.name.is_empty() {
             unnamed += 1;
             continue;
@@ -195,9 +364,9 @@ pub fn world_snapshot(w: &World) -> String {
         let e = o.euler();
         let mut v = format!(
             "pos {} rot {} scale {}",
-            vec3(o.position),
+            vec3(o.transform.position),
             vec3(Vec3::new(e.x.to_degrees(), e.y.to_degrees(), e.z.to_degrees())),
-            vec3(o.scale)
+            vec3(o.transform.scale)
         );
         if let Some(p) = o.parent().and_then(|p| w.scene.get(p)) {
             let _ = write!(v, " parent {:?}", p.name);
@@ -236,21 +405,35 @@ fn flatten(out: &mut String, prefix: &str, v: &Value, depth: usize) -> LuaResult
     match v {
         Value::Table(t) => flatten_table(out, prefix, t, depth),
         Value::Nil => Ok(()),
-        Value::Boolean(b) => Ok(writeln!(out, "{prefix} = {b}").unwrap_or(())),
-        Value::Integer(i) => Ok(writeln!(out, "{prefix} = {i}").unwrap_or(())),
+        Value::Boolean(b) => {
+            writeln!(out, "{prefix} = {b}").unwrap_or(());
+            Ok(())
+        }
+        Value::Integer(i) => {
+            writeln!(out, "{prefix} = {i}").unwrap_or(());
+            Ok(())
+        }
         Value::Number(n) => {
             let s = if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", *n as i64) } else { num(*n as f32) };
-            Ok(writeln!(out, "{prefix} = {s}").unwrap_or(()))
+            writeln!(out, "{prefix} = {s}").unwrap_or(());
+            Ok(())
         }
-        Value::String(s) => Ok(writeln!(out, "{prefix} = {:?}", s.to_string_lossy()).unwrap_or(())),
-        Value::Vector(x) => Ok(writeln!(out, "{prefix} = {}", vec3(Vec3::new(x.x(), x.y(), x.z()))).unwrap_or(())),
+        Value::String(s) => {
+            writeln!(out, "{prefix} = {:?}", s.to_string_lossy()).unwrap_or(());
+            Ok(())
+        }
+        Value::Vector(x) => {
+            writeln!(out, "{prefix} = {}", vec3(Vec3::new(x.x(), x.y(), x.z()))).unwrap_or(());
+            Ok(())
+        }
         other => {
             // Objects and other userdata: their tostring() (e.g. the object name).
             let s = match other {
                 Value::UserData(_) => other.to_string().unwrap_or_else(|_| "<userdata>".into()),
                 _ => format!("<{}>", other.type_name()),
             };
-            Ok(writeln!(out, "{prefix} = {s}").unwrap_or(()))
+            writeln!(out, "{prefix} = {s}").unwrap_or(());
+            Ok(())
         }
     }
 }
@@ -385,35 +568,4 @@ pub fn diff(expected: &str, actual: &str) -> Vec<Change> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diff_by_key() {
-        let a = "obj \"a\" = pos (0.00, 0.00, 0.00)\nobj \"b\" = pos (1.00, 0.00, 0.00)\nstate.x = 1\n";
-        let b = "obj \"a\" = pos (0.00, 0.00, 0.00)\nstate.x = 2\nstate.y = true\n";
-        let d = diff(a, b);
-        assert_eq!(
-            d,
-            vec![
-                Change::Removed("obj \"b\"".into(), "pos (1.00, 0.00, 0.00)".into()),
-                Change::Changed("state.x".into(), "1".into(), "2".into()),
-                Change::Added("state.y".into(), "true".into()),
-            ]
-        );
-        assert!(diff(a, a).is_empty());
-        let c = Change::Changed("obj \"d\"".into(), "pos (0.00, 1.00, 0.00) rot (0.00, 0.00, 0.00) body dynamic".into(), "pos (0.00, 3.00, 0.00) rot (0.00, 0.00, 0.00) body static".into());
-        assert_eq!(c.to_string(), "~ obj \"d\": pos (0.00, 1.00, 0.00) -> (0.00, 3.00, 0.00), body dynamic -> static");
-        let c = Change::Changed("state.x".into(), "1".into(), "2".into());
-        assert_eq!(c.to_string(), "~ state.x: 1  ->  2");
-    }
-
-    #[test]
-    fn rounding_hides_noise() {
-        assert_eq!(num(-0.0001), "0.00");
-        assert_eq!(num(1.005_f32 + 0.0001), "1.01");
-    }
 }

@@ -1,0 +1,14 @@
+[package]
+name = "hello"
+description = "Orbit Lanterns: a single-button timing game drawn on the Spark canvas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+spark.workspace = true

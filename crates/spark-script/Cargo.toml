@@ -11,15 +11,23 @@ repository.workspace = true
 
 [dependencies]
 spark-core.workspace = true
+spark-scene.workspace = true
 mlua.workspace = true
 log.workspace = true
+spark-reflect.workspace = true
 serde_json = "1"
+spark-net.workspace = true
+# The title of game.toml names the game for the network handshake.
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 spark-discord = { workspace = true, optional = true }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rfd = "0.17"
 
 [features]
-default = ["discord"]
+default = []
 # Discord Rich Presence (`discord` global); without it the global stays, every call is a no-op.
+# Desktop only: enabled by the `spark` crate, unavailable on the web target.
 discord = ["dep:spark-discord"]
-
-[dev-dependencies]
-spark-physics.workspace = true

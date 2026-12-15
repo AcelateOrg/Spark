@@ -1,0 +1,184 @@
+//! Small wgpu helpers: bind group layouts, buffers, extents.
+
+use std::num::NonZeroU64;
+
+use spark_core::Mat4;
+
+use crate::uniforms::*;
+
+/// Catch validation errors and also failures of a backend shader compiler (e.g. FXC). The latter
+/// are Internal errors: a validation-only scope leaves the caller caching an invalid pipeline.
+///
+/// Desktop resolves it synchronously in [`scope_error`]. The browser resolves error scopes only asynchronously, and
+/// dropping the guard would swallow the message, so the web build opens no scope at all: a rejected shader or
+/// pipeline surfaces through the device's uncaptured-error callback (`init::watch_device`) instead of replacing it
+/// with the default.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn validation_scope(device: &wgpu::Device) -> (wgpu::ErrorScopeGuard, wgpu::ErrorScopeGuard) {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    (validation, internal)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn validation_scope(_device: &wgpu::Device) -> Option<wgpu::ErrorScopeGuard> {
+    None
+}
+
+/// Closes a scope opened by [`validation_scope`]. Desktop blocks on the result; the web build has no scope and
+/// returns `None` (the device callback reports the error).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn scope_error((validation, internal): (wgpu::ErrorScopeGuard, wgpu::ErrorScopeGuard)) -> Option<wgpu::Error> {
+    // Both guards must be popped in LIFO order even if the inner scope already returned an error.
+    let validation = pollster::block_on(validation.pop());
+    let internal = pollster::block_on(internal.pop());
+    validation.or(internal)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn scope_error(_scope: Option<wgpu::ErrorScopeGuard>) -> Option<wgpu::Error> {
+    None
+}
+
+pub(crate) fn bind_group_layout(device: &wgpu::Device, label: &str, entries: &[wgpu::BindGroupLayoutEntry]) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+}
+
+pub(crate) fn uniform_entry(binding: u32, dynamic: bool, size: u64, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: dynamic,
+            min_binding_size: NonZeroU64::new(size),
+        },
+        count: None,
+    }
+}
+
+pub(crate) fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+pub(crate) fn sampler_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }
+}
+
+pub(crate) fn uniform_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+pub(crate) fn object_storage(device: &wgpu::Device, label: &'static str, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: capacity as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+pub(crate) fn object_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    objects: &wgpu::Buffer,
+    visible: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("spark objects"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: objects.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: visible.as_entire_binding() },
+        ],
+    })
+}
+
+#[allow(clippy::too_many_arguments)] // too many arguments mirror the GPU API: each is a distinct wgpu resource; bundling them into a one-use struct would only move the list
+pub(crate) fn frame_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+    lights: &wgpu::Buffer,
+    clusters: &wgpu::Buffer,
+    shadow: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    sky: &wgpu::TextureView,
+    sky_sampler: &wgpu::Sampler,
+    light_shadow: &wgpu::TextureView,
+    ibl_diffuse: &wgpu::TextureView,
+    ibl_specular: &wgpu::TextureView,
+    ibl_lut: &wgpu::TextureView,
+    ssr: (&wgpu::TextureView, &wgpu::TextureView),
+    decals: (&wgpu::Buffer, &wgpu::TextureView),
+    probes: (&wgpu::Buffer, &wgpu::TextureView),
+    gi: &wgpu::TextureView,
+    transmission: &wgpu::TextureView,
+    gi_probes: (&wgpu::TextureView, &wgpu::Buffer),
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("spark frame"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shadow) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sky) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sky_sampler) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(light_shadow) },
+            wgpu::BindGroupEntry { binding: LIGHT_BINDING, resource: lights.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: CLUSTER_BINDING, resource: clusters.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(ibl_diffuse) },
+            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ibl_specular) },
+            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(ibl_lut) },
+            wgpu::BindGroupEntry { binding: crate::ssr::SSR_COLOR_BINDING, resource: wgpu::BindingResource::TextureView(ssr.0) },
+            wgpu::BindGroupEntry { binding: crate::ssr::SSR_DEPTH_BINDING, resource: wgpu::BindingResource::TextureView(ssr.1) },
+            wgpu::BindGroupEntry { binding: crate::decals::DECAL_BUFFER_BINDING, resource: decals.0.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: crate::decals::DECAL_TEXTURE_BINDING, resource: wgpu::BindingResource::TextureView(decals.1) },
+            wgpu::BindGroupEntry { binding: crate::probes::PROBE_BUFFER_BINDING, resource: probes.0.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: crate::probes::PROBE_CUBE_BINDING, resource: wgpu::BindingResource::TextureView(probes.1) },
+            wgpu::BindGroupEntry { binding: crate::ssgi::GI_BINDING, resource: wgpu::BindingResource::TextureView(gi) },
+            wgpu::BindGroupEntry {
+                binding: crate::transmission::TRANSMISSION_BINDING,
+                resource: wgpu::BindingResource::TextureView(transmission),
+            },
+            wgpu::BindGroupEntry { binding: crate::gi_probes::PROBES_BINDING, resource: wgpu::BindingResource::TextureView(gi_probes.0) },
+            wgpu::BindGroupEntry { binding: crate::gi_probes::GI_BOXES_BINDING, resource: gi_probes.1.as_entire_binding() },
+        ],
+    })
+}
+
+pub(crate) fn vertex_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark canvas vertices"),
+        size,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+pub(crate) fn extent(size: (u32, u32)) -> wgpu::Extent3d {
+    wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }
+}
+
+pub(crate) fn flag(value: bool) -> f32 {
+    if value { 1.0 } else { 0.0 }
+}
+
+pub(crate) fn normal_matrix(model: &Mat4) -> Mat4 {
+    if model.determinant().abs() < 1e-12 { Mat4::IDENTITY } else { model.inverse().transpose() }
+}

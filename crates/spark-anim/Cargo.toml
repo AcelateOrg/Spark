@@ -1,0 +1,17 @@
+[package]
+name = "spark-anim"
+description = "Skeletal animation, state machines, IK, motion matching, and 2D skeletons for Spark Engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+spark-types = { workspace = true }
+spark-import = { workspace = true }
+spark-reflect = { workspace = true, features = ["glam"] }
+glam.workspace = true
+serde.workspace = true

@@ -1,0 +1,426 @@
+# Spark Luau API reference
+
+Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS=1 cargo test -p spark-api`.
+
+## Getting started
+
+[Getting started](api/getting-started.md) - Create, run, check and build a game; conventions; script callbacks; a complete example.
+
+## Game structure, time and events
+
+[Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
+
+- `vec3(x: number?, y: number?, z: number?) -> vector` - global function
+- `length(v: vector) -> number` - global function
+- `normalize(v: vector) -> vector` - global function
+- `dot(a: vector, b: vector) -> number` - global function
+- `cross(a: vector, b: vector) -> vector` - global function
+- `distance(a: vector, b: vector) -> number` - global function
+- `lerp<T>(a: T, b: T, t: number) -> T` - global function
+- `after(seconds: number, fn: () -> (), owner: Object?) -> Timer` - global function
+- `every(seconds: number, fn: (n: number) -> (), opts: (number | { times: number?, owner: Object? })?) -> Timer` - global function
+- `next_frame(fn: () -> (), owner: Object?) -> Timer` - global function
+- `after_frames(n: number, fn: () -> (), owner: Object?) -> Timer` - global function
+- `task(fn: (...any) -> (), ...: any) -> Task` - global function
+- `wait(seconds: number?) -> number` - global function
+- `wait_frames(n: number?)` - global function
+- `wait_until(condition: () -> boolean, timeout: number?) -> boolean?` - global function
+- `wait_event(name: string, timeout: number?) -> ...any` - global function
+- `on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener` - global function
+- `once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener` - global function
+- `emit(name: string, ...: any) -> boolean` - global function
+- `emit_later(name: string, ...: any)` - global function
+- `off(listener: Listener | string)` - global function
+- `Timer` (class)
+- `Task` (class)
+- `Listener` (class)
+- `ListenerOptions` (type)
+
+## Objects
+
+[Objects](api/objects.md) - Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
+
+- `spawn(what: Mesh | Model | string, material: (Material | Texture | ColorLike | SpawnProps)?, props: SpawnProps?) -> Object` - global function
+- `group(props: SpawnProps?) -> Object` - global function
+- `light(spec: LightSpec?) -> Object` - global function - Creates a standalone light object; `light()` creates a point light with default settings.
+- `find(name: string) -> Object?` - global function
+- `find_all(name: string) -> { Object }` - global function
+- `find_all_tagged(tag: string) -> { Object }` - global function
+- `destroy(obj: Object)` - global function
+- `dump_scene() -> string` - global function
+- `Object` (class)
+- `SpawnProps` (type)
+
+## IK and foot placement
+
+[IK and foot placement](api/ik.md) - Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
+
+- `IkSpec` (type)
+- `BodyIkTarget` (type)
+- `FullBodyIkSpec` (type)
+- `FootIkSpec` (type) - Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
+- `FootChain` (type)
+
+## Motion matching
+
+[Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
+
+- `MotionMatchingSpec` (type)
+
+## Camera and camera rigs
+
+[Camera and camera rigs](api/camera-rigs.md) - The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
+
+- `Camera` (class)
+- `camera: Camera` (value) - The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
+- `CameraRig` (class) - A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera.
+- `CameraRigSpec` (type) - Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
+
+## Decals
+
+[Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
+
+- `decals` (table) - Images pressed onto surfaces (bullet holes, footprints, scorch marks, road markings): every opaque surface of the
+- `Decal` (class)
+- `DecalSpec` (type)
+
+## Reflection probes
+
+[Reflection probes](api/reflection-probes.md) - Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.
+
+- `reflection_probe(spec: ReflectionProbeSpec) -> ReflectionProbe` - global function - A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway
+- `ReflectionProbe` (class)
+- `ReflectionProbeSpec` (type)
+
+## Object scripts and type checking
+
+[Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
+
+## Meshes, materials, camera and lights
+
+[Meshes, materials, camera and lights](api/rendering.md) - Meshes, textures, materials, colors, the camera, lights and graphics settings.
+
+- `Mesh` (table)
+- `Texture` (table)
+- `Material` (table)
+- `Color` (table)
+- `Shader` (table)
+- `Font` (table)
+- `sun(direction: vector, color: ColorLike?, intensity: number?)` - global function
+- `ambient(color: ColorLike)` - global function
+- `background(color: ColorLike)` - global function
+- `fog(color: ColorLike?, near: number?, far: number?)` - global function
+- `sky(spec: (SkySpec | boolean)?)` - global function - Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
+- `Color` (class)
+- `Mesh` (class)
+- `Texture` (class)
+- `Material` (class)
+- `Shader` (class)
+- `Font` (class)
+- `LightRef` (class)
+- `ColorLike` (type) - "red", "#ff8800", "#f80", "#rrggbbaa", 0xff8800, Color.rgb(...), vec3(r, g, b) or {r, g, b}
+- `BlendMode` (type)
+- `MeshOptions` (type)
+- `LightOptions` (type)
+- `LightSpec` (type)
+
+## Render settings, post effects and shaders
+
+[Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
+
+- `graphics` (table)
+- `SkySpec` (type) - atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
+- `BloomSettings` (type)
+- `AutoExposureSettings` (type) - Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
+- `SsaoSettings` (type)
+- `GiProbesSettings` (type) - Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
+- `GiVolumeSettings` (type) - One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
+- `MotionBlurSettings` (type)
+- `DofSettings` (type)
+- `ColorGradingSettings` (type)
+- `ChromaticAberrationSettings` (type)
+- `FilmGrainSettings` (type)
+- `VignetteSettings` (type)
+
+## Models, animation, particles and tweens
+
+[Models, animation, particles and tweens](api/animation.md) - glTF models and clips, particles, cut-scene timelines and tweens.
+
+- `Model` (table)
+- `Model` (class)
+- `Particles` (class)
+- `Tween` (class)
+- `Timeline` (class)
+- `Cutscene` (table) - Create cues for timeline(). Times and optional playback lengths are in game seconds.
+- `tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | TweenOptions)?) -> Tween` - global function
+- `timeline(cues: { TimelineCue }) -> Timeline` - global function
+- `Ease` (type)
+- `LodLevel` (type) - `{distance, mesh}`: from `distance` meters away the object draws `mesh`.
+- `TweenOptions` (type)
+- `TimelineCue` (type)
+- `CameraShot` (type) - A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
+- `ParticleSpec` (type)
+- `AnimStates` (type)
+- `AnimTransition` (type)
+- `AnimSpec` (type)
+
+## FBX models
+
+[FBX models](api/fbx.md) - Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.
+
+## Animation machines in a scene
+
+[Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
+
+## 3D physics
+
+[3D physics](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries and layers.
+
+- `physics` (table)
+- `raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?) -> Hit?` - global function
+- `pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?) -> Hit?` - global function
+- `BodyType` (type)
+- `ColliderPart` (type)
+- `BodySpec` (type)
+- `Hit` (type)
+- `CollisionInfo` (type)
+- `QueryOptions` (type) - What a physics query looks at: `layers` = only these, `sensors` = sensors too.
+- `ShapeQueryOptions` (type)
+- `QueryShape` (type) - A sphere radius, a box size or a shape with its keys.
+- `RagdollOptions` (type)
+- `Ragdoll` (class) - A dynamic body per skin joint and a cone joint between each bone and its parent bone.
+
+## Navigation and agents
+
+[Navigation and agents](api/navigation.md) - Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
+
+- `nav` (table) - Walkable places of the level (made from its physics bodies), paths and walking objects.
+- `NavMode` (type)
+- `NavArea` (type)
+- `NavLink` (type)
+
+## Destruction
+
+[Destruction](api/destruction.md) - Pre-fractured objects that break into physical debris when a hit is strong enough.
+
+- `DestructibleSpec` (type) - Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.
+
+## Character controller
+
+[Character controller](api/character.md) - Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
+
+- `Character` (class) - A stateful character controller on a kinematic capsule: gravity, steps, slopes, moving platforms, jump timing
+- `CharacterOptions` (type)
+
+## Game AI
+
+[Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
+
+- `ai` (table) - Behavior trees, perception and steering for game agents.
+- `BehaviorTree` (class) - A behavior tree with its own per-agent state and blackboard. Actions get `(agent, blackboard, dt)`.
+- `Perception` (class) - Perception for one object: what it sees now and what it remembers.
+- `BehaviorNode` (type) - One node of a behavior tree. A node is a table whose first entry names it:
+- `PerceptionSpec` (type)
+- `PerceptionSight` (type)
+- `PerceptionHearing` (type)
+- `SeparationSpec` (type)
+
+## Ropes and articulated joints
+
+[Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
+
+- `RopeOptions` (type) - How `physics.rope` builds a rope.
+- `Rope` (class) - A chain of capsule bodies joined by ball joints, drawn as one smooth tube.
+- `JointOptions` (type)
+- `Joint` (class)
+
+## Water and buoyancy
+
+[Water and buoyancy](api/water.md) - Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
+
+- `Water` (class) - A water volume returned by `physics.water`. It pushes and drags dynamic bodies that overlap it and carries them with
+- `WaterSpec` (type)
+- `WaveSpec` (type)
+
+## Terrain
+
+[Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
+
+- `terrain` (table) - CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.
+- `Terrain` (class) - A terrain returned by `terrain.create`. Positions are world XZ metres.
+- `TerrainSpec` (type) - Options of `terrain.create`. Omitted keys use the defaults below.
+- `TerrainLayer` (type) - One material layer of a terrain.
+- `TerrainHeight` (type) - A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat.
+
+## Vehicles
+
+[Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
+
+- `vehicle` (table) - Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,
+- `Vehicle` (class) - A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and
+- `VehicleSpec` (type) - Options of `vehicle.attach`. Omitted keys use the defaults below.
+- `WheelSpec` (type) - One wheel of a raycast car: where it is mounted, how it is sprung and what it does.
+- `WheelState` (type) - What one wheel found in the last fixed step (read through `Vehicle.wheels`).
+- `DrivetrainSpec` (type) - Engine, gearbox, differential, tyres and aero. A vehicle without this table keeps the simple force model.
+- `TireSpec` (type) - A simplified Pacejka tyre for one axle. Peak grip is `d` times the wheel load; the shape is `b`, `c`, `e`.
+- `TorquePointSpec` (type) - One engine torque curve point: torque in N*m at an engine speed.
+
+## Cloth
+
+[Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+
+- `cloth` (table) - Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners.
+- `Cloth` (class) - A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
+- `ClothSpec` (type) - Options of `cloth.attach`. Omitted keys use the defaults below.
+
+## Trails, lines and splines
+
+[Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
+
+- `trail` (table) - Trails: `obj:trail(spec)` or `trail.attach(obj, spec)` makes a ribbon from an object's recent positions.
+- `Trail` (class) - A trail returned by `obj:trail` or `trail.attach`. Its samples are runtime state; the fields edit the component.
+- `line` (table) - Standalone polylines: debug paths, roads and markers that do not follow an object.
+- `Line` (class) - A standalone polyline returned by `line.create`. The engine rebuilds it when a field changes.
+- `Spline` (table) - Splines: smooth curves through points, for paths and extruded meshes.
+- `Spline` (class) - A smooth curve through `points`. The handle owns its copy, so editing it never changes a running path follower.
+- `path` (table) - Paths: move objects along a spline at a constant speed in the fixed simulation step.
+- `PathFollow` (class) - A running `path.follow`. `distance` and `speed` are writable; an open path sets `finished` at its end.
+- `TrailSpec` (type) - Options of `obj:trail(spec)`, `trail.attach` and `[node.trail]`. Omitted keys use the defaults below.
+- `LineSpec` (type) - Options of `line.create`. Omitted keys use the defaults below.
+- `TrailAlign` (type) - How a ribbon faces the camera.
+- `SplineKind` (type) - How the spans of a spline are interpolated. Both kinds pass through every point.
+
+## 2D physics
+
+[2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
+
+- `physics2d` (table) - Independent XY solver with +Y down by default. Returned vectors have Z = 0.
+- `Joint2d` (class)
+- `ColliderPart2d` (type)
+- `Body2dSpec` (type)
+- `ShapeQueryOptions2d` (type)
+- `QueryShape2d` (type)
+- `JointOptions2d` (type)
+
+## 2D drawing and pictures
+
+[2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
+
+- `draw` (table)
+- `Tilemap` (table)
+- `screen` (table)
+- `particles2d` (table) - A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
+- `Skeleton2d` (table) - A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations
+- `Tilemap` (class)
+- `TileObject` (type) - A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
+- `TileObjectOptions` (type)
+- `Emitter2d` (class) - A running 2D emitter.
+- `Skeleton2d` (class)
+- `TextOptions` (type)
+
+## UI widgets
+
+[UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
+
+- `ui` (table)
+- `jobs` (table) - Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+- `dialogs` (table)
+- `clipboard` (table) - The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
+- `Align` (type)
+- `WidgetId` (type)
+- `UiRect` (type)
+- `UiSpan` (type)
+- `UiAnchor` (type)
+- `UiViewValue` (type)
+- `UiViewEvent` (type)
+- `UiTheme` (type)
+
+## UI layout
+
+[UI layout](api/ui-layout.md) - Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
+
+- `UiFlexItem` (type) - One item of a ui.flex layout. Main-axis and cross-axis sizes are virtual pixels, the same space as ui.split.
+- `UiFlexOptions` (type) - Options of ui.flex. All sizes are virtual pixels, the same space as ui.split.
+- `UiViewStyle` (type) - Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
+- `UiViewNode` (type) - One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
+
+## Input, time and sound
+
+[Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
+
+- `input` (table)
+- `time` (table)
+- `sound` (table)
+- `Sound` (class)
+- `ReverbZone` (class) - The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
+- `Playlist` (class)
+- `Bus` (class)
+- `Key` (type) - Keys accepted by input.down / pressed / released / repeated and sent by key_pressed / key_released
+- `MouseButton` (type)
+- `PadButton` (type)
+- `PadAxis` (type)
+- `SoundOptions` (type)
+- `ReverbZoneOptions` (type) - A box in world metres whose reverb reaches the listener inside it.
+- `PlayOptions` (type)
+
+## Video playback
+
+[Video playback](api/video.md) - Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
+
+- `Video` (table)
+- `Video` (class) - A `.spv` clip decoded at runtime with no system codec (`Video.load`). Its texture follows the playback position.
+- `VideoOptions` (type)
+
+## Networking and Discord
+
+[Networking and Discord](api/networking.md) - Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
+
+- `net` (table) - Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
+- `discord` (table)
+
+## Assets, scenes and localization
+
+[Assets, scenes and localization](api/assets.md) - Asset ids, texture import profiles, scenes and prefabs, localization and loading.
+
+- `asset(id: string) -> string` - global function - The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`.
+- `tr(key: string, params: { [string]: any }?) -> string` - global function - The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
+- `scene` (table)
+- `locale` (table) - Texts of the game in several languages.
+- `Loading` (class) - A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
+- `SceneLoadOptions` (type) - Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
+
+## Streamed worlds
+
+[Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+
+- `world` (table) - A world of `cell_X_Z.scene` files around the camera. The folder also has `world.toml` (cell size) and
+- `WorldCell` (type) - One loaded cell of a streamed world.
+- `WorldStreamOptions` (type)
+- `WorldStreamStats` (type) - What a streamed world is doing now; also the `stream` member of `spark bench --json` / `spark report --json`.
+
+## Saving, window and platform
+
+[Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
+
+- `save` (table)
+- `window` (table)
+- `storage` (table)
+- `debug` (table) - Spark's debug overlay merged with the standard Luau debug library.
+- `quit()` - global function
+- `restart()` - global function
+
+## Diagnosis and scenario tests
+
+[Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
+
+- `test` (table) - Exists only in files under tests/ run by `spark test`.
+- `TestWidget` (type)
+
+## Lint (spark lint)
+
+[Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
+
+## Benchmarks and render counters
+
+[Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
+

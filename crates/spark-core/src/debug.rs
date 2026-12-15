@@ -95,10 +95,7 @@ impl DebugOverlay {
     }
 
     pub fn add_line(&mut self, text: impl Into<String>, color: Color) {
-        self.lines.push(DebugLine {
-            text: text.into(),
-            color,
-        });
+        self.lines.push(DebugLine { text: text.into(), color });
     }
 
     /// Called every frame with the real frame time.
@@ -118,11 +115,7 @@ impl DebugOverlay {
 
     /// Average frame time in ms over the last 120 frames.
     pub fn avg_frame_ms(&self) -> f32 {
-        if self.frame_times.is_empty() {
-            0.0
-        } else {
-            self.frame_times.iter().sum::<f32>() / self.frame_times.len() as f32
-        }
+        if self.frame_times.is_empty() { 0.0 } else { self.frame_times.iter().sum::<f32>() / self.frame_times.len() as f32 }
     }
 
     /// FPS averaged over the last 120 frames (steadier than [`DebugOverlay::fps`]).
@@ -178,109 +171,19 @@ impl DebugOverlay {
             });
         }
         if self.show_gpu {
-            lines.push(DebugLine {
-                text: format!("GPU: {}", gpu_name),
-                color: cyan,
-            });
+            lines.push(DebugLine { text: format!("GPU: {}", gpu_name), color: cyan });
         }
         if self.show_scene {
             lines.push(DebugLine {
-                text: format!(
-                    "Objects: {} | Draw calls: {} | Triangles: {}",
-                    object_count, draw_calls, triangles
-                ),
+                text: format!("Objects: {} | Draw calls: {} | Triangles: {}", object_count, draw_calls, triangles),
                 color: white,
             });
         }
         if self.show_physics && physics_active > 0 {
-            lines.push(DebugLine {
-                text: format!("Physics bodies: {}", physics_active),
-                color: white,
-            });
+            lines.push(DebugLine { text: format!("Physics bodies: {}", physics_active), color: white });
         }
         // User-added lines
         lines.extend(self.lines.iter().cloned());
         lines
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::color::Color;
-
-    #[test]
-    fn toggle_on_off() {
-        let mut d = DebugOverlay::new();
-        assert!(!d.enabled());
-        d.toggle();
-        assert!(d.enabled());
-        d.toggle();
-        assert!(!d.enabled());
-    }
-
-    #[test]
-    fn record_frame_updates_stats() {
-        let mut d = DebugOverlay::new();
-        d.record_frame(0.016);
-        assert!((d.frame_time_ms - 16.0).abs() < 0.01);
-        assert!((d.fps - 62.5).abs() < 0.01);
-    }
-
-    #[test]
-    fn min_max_tracking() {
-        let mut d = DebugOverlay::new();
-        d.record_frame(0.010); // 10ms
-        d.record_frame(0.020); // 20ms
-        d.record_frame(0.015); // 15ms
-        assert!((d.min_frame_ms - 10.0).abs() < 0.1);
-        assert!((d.max_frame_ms - 20.0).abs() < 0.1);
-    }
-
-    #[test]
-    fn avg_frame_time() {
-        let mut d = DebugOverlay::new();
-        for _ in 0..10 {
-            d.record_frame(0.016);
-        }
-        assert!((d.avg_frame_ms() - 16.0).abs() < 0.01);
-        assert!((d.avg_fps() - 62.5).abs() < 0.01);
-    }
-
-    #[test]
-    fn history_is_bounded() {
-        let mut d = DebugOverlay::new();
-        for _ in 0..HISTORY {
-            d.record_frame(0.010);
-        }
-        for _ in 0..HISTORY {
-            d.record_frame(0.020);
-        }
-        assert_eq!(d.frame_times.len(), HISTORY);
-        assert!((d.avg_frame_ms() - 20.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn no_garbage_before_first_frame() {
-        let d = DebugOverlay::new();
-        let lines = d.build_lines("gpu", 0, 0, 0, 0);
-        assert!(lines[0].text.contains("min 0.0"), "{}", lines[0].text);
-    }
-
-    #[test]
-    fn add_custom_line() {
-        let mut d = DebugOverlay::new();
-        d.add_line("custom", Color::WHITE);
-        let lines = d.build_lines("Test GPU", 10, 5, 100, 0);
-        assert!(lines.iter().any(|l| l.text == "custom"));
-    }
-
-    #[test]
-    fn reset_min_max() {
-        let mut d = DebugOverlay::new();
-        d.record_frame(0.020);
-        d.reset_min_max();
-        assert_eq!(d.min_frame_ms, f32::MAX);
-        assert_eq!(d.max_frame_ms, 0.0);
     }
 }

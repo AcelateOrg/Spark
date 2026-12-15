@@ -1,0 +1,411 @@
+# Render settings, post effects and shaders
+
+> Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Render settings and shaders
+
+Plain lit rendering by default; post effects (below) are off and the rest is your own WGSL. Full shader reference:
+[SPARK_SHADERS.md](../SPARK_SHADERS.md).
+
+```lua
+graphics.height = 240                -- render the 3D scene 240 px tall (width keeps the aspect), nil = native
+graphics.upscale = "nearest"         -- how the small image is stretched to the window: "linear" (default) | "nearest"
+graphics.filter = "nearest"          -- texture sampling: "linear" (default) | "nearest"
+
+local toon = Shader.load("shaders/toon.wgsl")    -- surface shader: has `fn fragment(...)` and/or `fn vertex(...)`
+toon.bands = 4                                   -- fields of `struct Params` in the shader
+graphics.shader = toon                             -- every material without its own shader
+spawn(Mesh.cube(), Material.color("red"):with_shader(toon):with_data(1, 0, 0, 0))
+
+local vhs = Shader.load("shaders/vhs.wgsl")      -- post shader: has `fn post(p: PostInput) -> vec4<f32>`
+vhs:set({ grain = 0.4, tint = "#ffd0a0" })
+graphics.post = { vhs }                            -- chain of full-screen passes, in order
+```
+
+- `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
+- `graphics.render_scale` (0.5..1, default 1): temporal upscaling. With `graphics.taa` on, the 3D scene renders at this
+  fraction of the window and TAA reconstructs it at full size (Catmull-Rom history + a light sharpen). 0.67 renders about
+  45% of the pixels and looks close to native; 0.5 is the softest usable setting. It is the same knob as `graphics.scale`
+  in that range; below 0.5 (`graphics.scale` pixel-art path) TAA does not run the reconstruction. The reconstruction is
+  not free: measured at 1280x720 (GTX 1660 SUPER) a shading-bound frame costs 3.62 ms of GPU time at 1.0 and 2.25 ms at
+  0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
+- `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
+- `graphics.meshlet_lod = true` (default false): on GPUs with indirect culling, the color pass can mix detail
+  levels within one draw. Terrain uses 8×8-cell tiles with stitched edges. On Windows and Linux, run
+  `spark import . --lod` to bake whole-mesh levels for static glTF/GLB models. For levels of at least 256
+  triangles, Spark can then prepare smaller patches in the background. The GPU culls individual patches and
+  chooses detail by projected error. Both versions use the same boundary vertices. The first interactive
+  frames keep the ordinary mesh while it loads; a screenshot can wait for preparation.
+  Single, opaque draws with the default shader qualify. Instanced batches, deformed meshes, translucent or
+  masked surfaces, partial terrain grids, probe captures, shadows and unsupported devices keep the ordinary
+  path. The output index stream is capped at 32 MiB and the source index table at 16 MiB; excess draws fall back.
+  In `spark bench --json`, see `meshlet_lod.imports` for active imported draws and `preparing` for those still
+  waiting. Compare stationary frames: `gpu_coarse` is part of `gpu_visible`; both and `gpu_triangles` are
+  asynchronous and can lag the CPU reference by a frame. Fewer triangles need not mean a faster frame.
+- `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
+  `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
+  ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
+- `graphics.light_shadows` (0..8, default 8: how many `shadows = true` lights get a shadow cube, the nearest first; 0 = off),
+  `graphics.light_shadow_size` (pixels per cube face, 64..2048, default 512), `graphics.light_shadow_updates` (how many cubes of
+  lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn
+  at once; with a small number, objects moving through a still light's shadow lag by a few frames.
+  `graphics.light_shadow_soft` (default true): 12 filtered taps on a rotated disk per shadowed light; false = 4 (cheaper, slightly harder edges)
+- `graphics.volumetric_light` (0..16, default 0 = off): sun light the fog scatters towards the camera, dark inside the
+  sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
+  haze, 1 strong god rays. Shafts only appear where geometry shadows the sun inside the fog (columns, trees, windows);
+  an open scene gets an even glow, and above about 0.5 it washes out. Turn on `graphics.taa` to smooth the march.
+  The 64 nearest point and spot lights also scatter in the fog, against both geometry and the sky. Each lights
+  only the part of the view ray inside its range. A lamp with an assigned shadow cube casts shadows in the fog;
+  other lamps still scatter light but cannot darken the air behind an obstacle.
+- `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.4). Reflects what was
+  on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
+  default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.
+- `graphics.ssgi` (0..1, default 0 = off): screen-space global illumination. A few bounce rays per pixel find nearby
+  surfaces in the previous frame and their light replaces that share of the sky's diffuse light: a red wall tints the
+  floor next to it, creases the sky cannot reach get darker. `graphics.ssgi_distance` (meters, default 3) is how far a
+  bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
+  `graphics.ssr`). Only what is on screen bounces; pair it with `graphics.taa` for a steady image.
+- `graphics.gi_probes` (`nil` / `false` = off, `true` = defaults, or a table): diffuse irradiance probes, the bounce light
+  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces up to 64 probes
+  per frame. Once the grid reflects the current scene and sunlight, tracing and uploads stop until something changes.
+  PBR surfaces sample the result: a red wall keeps tinting the floor after the camera turns away from it. The
+  table: `min` / `max` (volume corners in meters), `spacing` (meters between probes, 0.25..16, default 2), `strength`
+  (0..1, how much of the bounce is added to the sky's indirect light, default 1) and `auto` (default false: use
+  `min` / `max`; true ignores them and follows the camera in steps of `spacing`). The automatic grid spans up to
+  32 m, with at most 32 probes per axis. When it moves, overlapping probes retain their values while the newly
+  exposed region fills in first. A value outside those ranges is an error, as is a `min` that is not below
+  `max` on every axis. Each probe also stores
+  the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
+- `graphics.gi_volumes` is an array of up to four local GI boxes. Each needs fixed `min` and `max` corners;
+  `spacing` and `strength` use the same defaults and ranges as `gi_probes`. No `auto`. A nonempty array overrides
+  the single grid without changing it. Assign `nil` or `{}` to restore it. Read back a copy; assign the whole list
+  to edit it. A bad box or an over-budget list leaves the old layout intact.
+  The boxes share 32,768 probes and a round-robin budget of 64 updates per frame. Count
+  `floor((max - min) / spacing) + 1` per axis (at most 32), multiply the three counts for each box, then sum.
+  Outside all boxes the diffuse probe contribution is zero. In overlaps, samples nearer the interior of a box
+  carry more weight; coincident boxes do not double the light. Geometry changes wake only the boxes whose
+  padded voxel bounds they touch. These are live probes, not a saved lightmap.
+  In the offline check kit’s `tests/fixtures/games/graphics/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
+  light: red and green with a dark strip between them. Press **C** for probe coverage, which shows
+  the uncovered strip in red, or **M** again to return to the single grid.
+- `graphics.gi_bake` (game-relative `.sparkgi` path or `nil`) supplies **initial** lighting for fixed grids.
+  Set your boxes and `graphics.gi_bake = "assets/rooms.sparkgi"` in `start()`, then run
+  `spark bake-gi . --out assets/rooms.sparkgi`. This validates the game and traces every probe on the CPU,
+  without a graphics adapter. A missing file leaves the property `nil`, so a new game can be baked before
+  it has any cache. To bake a level that is not ready at startup, add `--frames N` (fixed 60 Hz, seed 0).
+  For each admitted box the engine checks the positions of its probes, local opaque bounds and materials,
+  and the sun. Matching boxes light up at once; a stale or absent box uses normal live updates. Loading
+  this cache does not freeze lighting: moving an emitter or changing sunlight still triggers live updates.
+  Camera-following grids are not baked. An invalid version, checksum, record or unsafe path is an error,
+  not a silently accepted cache. Remove damaged caches before regenerating them. Assign a new path or
+  reload the game to read a changed file. This is a bounded warm start, not background disk streaming.
+  `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
+  on top.
+- `graphics.gi_stream` loads fixed rooms in the background on desktop. For example, with two boxes in
+  `graphics.gi_volumes`, run `spark bake-gi . --room 1 --out assets/hall.sparkgi` and
+  `spark bake-gi . --room 2 --out assets/study.sparkgi`. In `start()` set
+  `graphics.gi_stream = { "assets/hall.sparkgi", "assets/study.sparkgi" }`. Room numbers start at 1 in the
+  authored list, even for a muted box. A single fixed `gi_probes` grid is room 1. Existing multi-room v1
+  caches also work: specify their path in each applicable slot. Slots with the same path share
+  one background read and validation while the list is active. Each room still checks its own
+  scene key, so a stale room does not invalidate its neighbours. Reassigning the list discards
+  the shared snapshot, including any read error. A configured slot takes precedence over
+  `gi_bake`; other slots keep their usual behaviour. Use `nil` or `{}` to clear the list.
+  Up to four paths are accepted. Invalid names and holes raise an error without changing the old list.
+  The setter never opens a file. One reader per renderer checks the file and unpacks matching probes
+  while the regular live budget continues. Nearer rooms are requested first by distance to their
+  boxes, breaking ties in list order. Camera cuts reprioritize work without evicting valid residents.
+  Each simulation frame allows two request attempts and applies up to 4,096 decoded cells across all
+  rooms, even with multiple views. A validated room stops tracing while its slices land; other rooms
+  still share the normal live budget. Replacing a room uploads only changed atlas pages;
+  rooms that keep their offsets and samples need no repack. Disabled or automatic grids do not
+  request data. Removing a box, replacing its grid or changing its local scene or sunlight
+  prevents obsolete data from landing.
+  Changing a room does not continuously reread its file. After a bake or a failed read, reassign the
+  list (even the same paths) to retry.
+- `graphics.gi_stream_status` is a read-only snapshot in the same order, or `nil` if streaming is off.
+  `idle` means no active fixed grid has been rendered for that slot; `queued` waits for a request
+  budget or queue space, `loading` awaits or applies a result, and `ready` means the entire room is in use. `missing`, `invalid`
+  (unreadable or damaged), `stale` (scene mismatch or later edit) and `unavailable` (no worker)
+  use live lighting. Reads return copies. Do not drive gameplay from these labels: file timing is
+  asynchronous and GPU-free commands such as `spark check` do not start a renderer.
+- `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.
+  PBR surfaces trace the sun and up to two local lights per pixel. Diffuse surfaces trace up to two local lights. 1 is a full
+  shadow where the ray hits, 0.5 a half-dark one. Most visible with a long `shadow_distance` or small objects; where the
+  shadow map is already sharp it adds little. Traced on screen through the previous frame's depth;
+  `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks; raise it for objects larger than that.
+- `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
+  `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
+  misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.
+- `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
+  image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
+  as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
+  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered) or
+  `"light_complexity"` (local light overlap). Built-in post effects and dithering are off: roughness 0.2 reads 51/255
+  on an opaque surface. Custom shaders can change these lighting views. The two geometry views below instead use
+  their own fragment shaders and bypass custom post passes. Both keep the current vertex deformation and LOD.
+  To inspect a game without editing it, use `spark screenshot . --debug-view light_complexity --out lights.png`.
+  - `"probe_coverage"`: effective diffuse GI weight, including visibility, box blending and strength.
+    Red means no contribution (outside, disabled, not yet gathered or occluded); green means full
+    coverage. A black surface in `"probes"` can still be green here if the probes found no light.
+    Example: `spark screenshot . --debug-view probe_coverage --out coverage.png`.
+  - `"wireframe"`: cyan triangle edges on black, including hidden edges and the diagonals inside a quad.
+    This is an X-ray view of mesh topology, not a silhouette. It does not need a polygon-line GPU feature.
+    Example: `spark screenshot . --debug-view wireframe --out edges.png`.
+  - `"overdraw"`: mesh coverage before depth rejection, including opaque surfaces behind other objects.
+    Each surviving fragment contributes the same amount, even on blended objects. Normal material back-face
+    culling and alpha cutoffs apply; custom fragment discards do not. Black means no mesh. Linear red, green
+    and blue saturate at 4, 16 and 64 layers respectively, so orange turns yellow and then white as overlap
+    grows. This shows potential overdraw, not measured GPU time. The sky is excluded and 2D layers still draw
+    over both geometry views. Example: `spark screenshot . --debug-view overdraw --out layers.png`.
+  - `graphics.debug_view = "light_complexity"` counts point and spot lights reaching each surface pixel after the
+    renderer's light and cluster limits. **Black** = 0, **blue** = 1, **cyan** = 2–3, **green** = 4–7, **yellow** = 8–15,
+    **red** = 16 or more. Check yellow and red areas for overlapping lights whose range or cone you could narrow.
+  - A light must emit color and the point must be inside its range and, for a spot, inside its outer cone. The map
+    ignores the sun, ambient light, surface orientation, materials and shadow visibility. It measures overlap,
+    not brightness or GPU time. The view adds no shadow samples, but the renderer still prepares normal shadow maps.
+- `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
+- `graphics.shader` = surface Shader or nil (default lit shader)
+- `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
+  the internal resolution (cheap, pixel-exact retro effects), `"screen"` (default) at window resolution. Reading
+  `graphics.post` gives the same form back (a scene-size pass as a table), so `graphics.post = graphics.post` keeps it.
+- `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
+  `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
+- `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
+  Colors are converted to linear. `shader:set({ a = 1, b = vec3(...) })` sets many. Unknown names error with the list of params.
+- `shader.texture1`, `shader.texture2` = Texture / image path / nil (bound as `texture1` / `texture2` in WGSL)
+- `shader.name`, `shader.kind` (`"surface"` | `"post"`), `shader.params` -> list of param names
+- `shader.vertex` (bool, default true): use the shader's own `fn vertex`. A custom vertex stage makes the engine write a
+  corrected depth per pixel (snapped / wobbling geometry keeps its true order), which turns off early depth testing for
+  everything drawn with it; `false` = the engine's vertex stage and plain depth (faster, e.g. a "PS1 wobble" option)
+- Per material / object: `mat:with_shader(s)`, `mat:with_data(a, b, c, d)`; `obj.shader`, `obj.data` (read/write);
+  spawn props `shader = s`, `data = {a, b, c, d}`. Reading `obj.data` returns a copy with named fields `.x .y .z .w`, not
+  an array. To edit it, use `local d = obj.data; d.x = 1; obj.data = d`. In WGSL these values are `object.data` (e.g. a hit flash).
+
+### Built-in post effects
+
+Each effect is `nil` / `false` (off, default), `true` (default settings) or a table: missing keys keep their defaults,
+unknown keys and wrong types are errors. Reading an effect gives its current settings table (or `nil`).
+They run before your `graphics.post` passes, in this fixed order:
+TAA -> SSAO -> motion blur -> depth of field -> bloom -> auto exposure -> color grading -> tonemap -> FXAA -> chromatic aberration -> film grain -> vignette.
+
+```lua
+graphics.tonemap = "aces"                          -- "off" (default) | "aces" | "reinhard" | "hejl"
+graphics.bloom = { strength = 0.6 }                -- glow around bright pixels
+graphics.auto_exposure = true                      -- eye adaptation, defaults
+graphics.render_scale = 0.67                       -- temporal upscale with graphics.taa = true
+graphics.vignette = true                           -- defaults
+graphics.color_grading = { saturation = 1.2, gain = vec3(1, 0.95, 0.9) }
+graphics.fxaa = true
+graphics.bloom = nil                               -- off again
+```
+
+| effect | settings (defaults) |
+|---|---|
+| `tonemap` | `"off"` / `"aces"` / `"reinhard"` / `"hejl"` - maps bright (HDR) colors into the screen range |
+| `bloom` | `threshold` 0.8 (brightness where glow starts), `knee` 0.2, `strength` 0.4, `radius` 8 (pixels) |
+| `auto_exposure` | `min_ev` -4 / `max_ev` 4 (stops the meter may reach), `speed_up` 2 / `speed_down` 0.5 (EV per second when the frame gets brighter / darker), `compensation` 0 (stops added to the metered exposure); off by default, one frame of lag (a still settles it before saving, see `spark screenshot`) |
+| `ssao` | `radius` 0.5 (meters), `samples` 16 (1-64), `strength` 1, `bias` 0.05 (meters) |
+| `motion_blur` | `strength` 1 (fraction of the frame the shutter is open), `samples` 8 (1-32); camera motion only |
+| `dof` | `focus` 10 (meters), `aperture` 2, `focal_range` 3 (meters in focus around `focus`), `samples` 16 |
+| `color_grading` | `exposure` 1, `contrast` 1, `saturation` 1, `temperature` 0 (-1 warm .. 1 cool), `tint` 0 (-1 green .. 1 magenta), `lift` vec3(0) / `gamma` vec3(1) / `gain` vec3(1) (per channel, vec3 or `{r, g, b}`) |
+| `taa` | `true` / `false` - temporal antialiasing tracks the camera, moving opaque objects and skinned or CPU-deformed meshes. Newly uncovered pixels reject stale history. Transparent layers have no independent motion vectors. Works with or without `msaa` |
+| `fxaa` | `true` / `false` - smooths edges MSAA misses (shader / alpha edges) |
+| `dither` | `true` (default) / `false` - one 8-bit step of noise on the final image so gradients do not band; turn off for exact pixel-art colours |
+| `chromatic_aberration` | `amount` 2 (pixels at the screen edge), `radial` true (false = horizontal split) |
+| `film_grain` | `strength` 0.05, `size` 2 (pixels) |
+| `vignette` | `strength` 0.5, `inner` 0.3, `outer` 0.85 (0 = center, 1 = screen edge), `color` black |
+
+The 3D scene is rendered in HDR (16-bit float) where the GPU supports it, so lights brighter than 1 survive until
+`tonemap` / `bloom`. With `tonemap = "off"` such values are clipped, as before.
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `graphics` (table)
+
+```luau
+graphics.height: number?
+graphics.scale: number
+graphics.render_scale: number
+graphics.upscale: "linear" | "nearest"
+graphics.filter: "linear" | "nearest"
+graphics.msaa: number
+graphics.meshlet_lod: boolean
+graphics.shadows: boolean
+graphics.shadow_distance: number
+graphics.shadow_size: number
+graphics.shadow_cascades: number
+graphics.light_shadows: number
+graphics.light_shadow_size: number
+graphics.light_shadow_updates: number
+graphics.light_shadow_soft: boolean
+graphics.volumetric_light: number
+graphics.ssr: number
+graphics.ssr_distance: number
+graphics.ssgi: number
+graphics.ssgi_distance: number
+graphics.gi_probes: GiProbesSettings?
+graphics.gi_volumes: { GiVolumeSettings }?
+graphics.gi_bake: string?
+graphics.gi_stream: { string }?
+graphics.gi_stream_status: { string }?
+graphics.contact_shadows: number
+graphics.contact_shadow_length: number
+graphics.fog_falloff: number
+graphics.fog_height: number
+graphics.debug_view: string
+graphics.scene_width: number
+graphics.scene_height: number
+graphics.shader: Shader?
+graphics.post: any
+graphics.tonemap: "off" | "aces" | "reinhard" | "hejl"
+graphics.fxaa: boolean
+graphics.dither: boolean
+graphics.taa: boolean
+graphics.bloom: BloomSettings?
+graphics.auto_exposure: AutoExposureSettings?
+graphics.ssao: SsaoSettings?
+graphics.motion_blur: MotionBlurSettings?
+graphics.dof: DofSettings?
+graphics.color_grading: ColorGradingSettings?
+graphics.chromatic_aberration: ChromaticAberrationSettings?
+graphics.film_grain: FilmGrainSettings?
+graphics.vignette: VignetteSettings?
+```
+
+- `render_scale`: temporal upscale ratio 0.5..1: TAA reconstructs a smaller 3D image at window resolution (same knob as scale)
+- `meshlet_lod`: GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes).
+- `volumetric_light`: Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa). Sun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube.
+- `ssr`: screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
+- `ssr_distance`: how far (meters) a reflection ray marches (default 30)
+- `ssgi`: screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
+- `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
+- `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
+- `gi_volumes`: Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
+- `gi_bake`: Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
+- `gi_stream`: One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears.
+- `gi_stream_status`: Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable.
+- `contact_shadows`: screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
+- `contact_shadow_length`: maximum contact ray length in meters (default 0.4); local rays stop at the light
+- `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
+- `fog_height`: the height (meters) below which the fog has its full strength (default 0)
+- `debug_view`: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw" probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
+- `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
+- `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
+- `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)
+- `taa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
+
+### `SkySpec` (type)
+
+```luau
+type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?, clouds: number?, stars: number?, moon: boolean?, }
+```
+
+atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
+(1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
+(time of day); follow_sun = false keeps the first bake. Setting clouds, stars or moon selects this atmosphere,
+even at 0 or false. Omit these keys for an image cubemap.
+
+- `top`: `ColorLike?` - Gradient color straight up.
+- `bottom`: `ColorLike?` - Gradient color straight down; the horizon is half `top`, half `bottom`.
+- `cubemap`: `(string | false)?`
+- `blend`: `number?`
+- `lighting`: `number?`
+- `atmosphere`: `boolean?`
+- `turbidity`: `number?`
+- `exposure`: `number?`
+- `sun_disk`: `boolean?`
+- `follow_sun`: `boolean?`
+- `clouds`: `number?` - Cloud coverage, clamped to 0..1. Default 0.
+- `stars`: `number?` - Star brightness after sunset, clamped to 0..1. Default 0.
+- `moon`: `boolean?` - Draw the moon opposite the sun at night. Default false.
+
+### `BloomSettings` (type)
+
+```luau
+type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
+```
+
+### `AutoExposureSettings` (type)
+
+```luau
+type AutoExposureSettings = { min_ev: number?, max_ev: number?, speed_up: number?, speed_down: number?, compensation: number?, } | boolean
+```
+
+Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
+min_ev / max_ev clamp the metered exposure (default -4..4 stops), speed_up / speed_down are EV per second
+for brightening / darkening, compensation is a manual offset in stops. nil / false = off (default).
+
+### `SsaoSettings` (type)
+
+```luau
+type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
+```
+
+### `GiProbesSettings` (type)
+
+```luau
+type GiProbesSettings = { min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?, } | boolean
+```
+
+Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
+`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
+between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),
+a grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes.
+
+### `GiVolumeSettings` (type)
+
+```luau
+type GiVolumeSettings = { min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?, }
+```
+
+One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
+
+- `min`: `(vector | { number })`
+- `max`: `(vector | { number })`
+- `spacing`: `number?`
+- `strength`: `number?`
+
+### `MotionBlurSettings` (type)
+
+```luau
+type MotionBlurSettings = { strength: number?, samples: number? } | boolean
+```
+
+### `DofSettings` (type)
+
+```luau
+type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
+```
+
+### `ColorGradingSettings` (type)
+
+```luau
+type ColorGradingSettings = { exposure: number?, contrast: number?, saturation: number?, temperature: number?, tint: number?, lift: (vector | { number })?, gamma: (vector | { number })?, gain: (vector | { number })?, } | boolean
+```
+
+### `ChromaticAberrationSettings` (type)
+
+```luau
+type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
+```
+
+### `FilmGrainSettings` (type)
+
+```luau
+type FilmGrainSettings = { strength: number?, size: number? } | boolean
+```
+
+### `VignetteSettings` (type)
+
+```luau
+type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
+```
+

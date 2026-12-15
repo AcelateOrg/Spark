@@ -1,0 +1,52 @@
+[scene]
+format_version = 2
+name = "Moon Temple"
+
+[[node]]
+id = "bank0"
+name = "Bank0"
+
+[node.transform]
+position = [18,0,18]
+
+# Move this root in the editor: its landing ring and tower move together.
+[[node]]
+id = "bell3"
+name = "Bell3"
+
+[node.transform]
+position = [14,9,18]
+
+[[node]]
+id = "island3"
+name = "Island3"
+parent = "bell3"
+
+[node.transform]
+position = [-7, -3.3, -1.8]
+
+[node.mesh]
+primitive = "cylinder"
+radius = 4.46
+height = 0.45
+segments = 10
+
+[node.material]
+color = "#cf4f50"
+
+[[node]]
+id = "tower3"
+name = "Tower3"
+parent = "island3"
+
+[node.transform]
+position = [0,1.72,0]
+
+[node.mesh]
+primitive = "cylinder"
+radius = 1.13
+height = 3.4
+segments = 10
+
+[node.material]
+color = "#fff3c9"

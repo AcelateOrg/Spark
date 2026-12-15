@@ -1,0 +1,29 @@
+[package]
+name = "spark-web"
+description = "Experimental browser runner: WebGPU canvas, fetched game files, winit input."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+spark-core.workspace = true
+spark-render.workspace = true
+spark-script.workspace = true
+spark-window.workspace = true
+spark-audio.workspace = true
+spark-physics.workspace = true
+wgpu.workspace = true
+log.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Performance", "Window", "console"] }

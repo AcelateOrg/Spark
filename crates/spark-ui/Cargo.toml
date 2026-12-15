@@ -1,0 +1,22 @@
+[package]
+name = "spark-ui"
+description = "2D canvas, text shaping/atlas, and immediate-mode UI for Spark Engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+spark-types = { workspace = true }
+glam.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+log.workspace = true
+fontdue = "0.9.4"
+harfrust = "0.12"
+unicode-bidi = "0.3"
+unicode-segmentation = "1"
+unicode-script = "0.5"

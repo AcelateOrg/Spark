@@ -1,0 +1,7 @@
+title = "Alpine Post"
+build_name = "AlpinePost"
+spark = "1.0"
+width = 960
+height = 540
+splash = false
+exclude = ["README.md", "tests"]

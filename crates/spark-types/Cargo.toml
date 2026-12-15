@@ -1,0 +1,22 @@
+[package]
+name = "spark-types"
+description = "Shared foundational types, handles, math/mesh/material data, input, and VFS for Spark Engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+spark-reflect = { workspace = true, features = ["glam"] }
+log.workspace = true
+image.workspace = true
+miniz_oxide = "0.8"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time.workspace = true

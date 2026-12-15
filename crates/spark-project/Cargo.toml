@@ -12,3 +12,13 @@ repository.workspace = true
 [dependencies]
 # vfs (game.toml inside packed builds) and VERSION; no GPU / window code.
 spark-core.workspace = true
+serde_json.workspace = true
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+# game.toml rewritten by `spark add` keeps its comments and order.
+toml_edit = "0.25"
+
+[target.'cfg(unix)'.dependencies]
+process_alive = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

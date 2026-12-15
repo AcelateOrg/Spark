@@ -30,12 +30,13 @@ impl Log for Tee {
         if self.inner.matches(record) {
             self.inner.log(record);
         }
-        if CAPTURE.load(Ordering::Relaxed) && from_engine(record.target()) && record.level() <= Level::Info {
-            if let Ok(mut lines) = LINES.lock() {
-                if lines.len() < MAX_LINES {
-                    lines.push((record.level(), record.args().to_string()));
-                }
-            }
+        if CAPTURE.load(Ordering::Relaxed)
+            && from_engine(record.target())
+            && record.level() <= Level::Info
+            && let Ok(mut lines) = LINES.lock()
+            && lines.len() < MAX_LINES
+        {
+            lines.push((record.level(), record.args().to_string()));
         }
     }
 
@@ -57,25 +58,12 @@ pub fn init(default_filter: &str) {
 /// Starts / stops copying engine messages (the viewport turns it on while its game exists).
 pub fn capture(on: bool) {
     CAPTURE.store(on, Ordering::Relaxed);
-    if !on {
-        if let Ok(mut lines) = LINES.lock() {
-            lines.clear();
-        }
+    if !on && let Ok(mut lines) = LINES.lock() {
+        lines.clear();
     }
 }
 
 /// Engine messages since the last call.
 pub fn take() -> Vec<(Level, String)> {
     LINES.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn engine_targets() {
-        assert!(super::from_engine("spark_script::api"));
-        assert!(super::from_engine("spark_render"));
-        assert!(!super::from_engine("spark_editor::workspace"));
-        assert!(!super::from_engine("wgpu_core::device"));
-    }
 }

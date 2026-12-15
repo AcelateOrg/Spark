@@ -12,5 +12,7 @@ repository.workspace = true
 [dependencies]
 spark-core.workspace = true
 winit.workspace = true
-gilrs.workspace = true
 log.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gilrs.workspace = true

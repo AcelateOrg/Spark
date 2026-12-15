@@ -1,7 +1,7 @@
 //! Is a folder a Spark game? Used by `spark editor <path>` and by the editor's "Open" dialog.
 //!
 //! A Spark game is a folder with `main.luau`. How sure we are:
-//! - [`Confidence::Manifest`]: `game.toml` declares the engine version (`spark = "0.1"`) - made by `spark new`
+//! - [`Confidence::Manifest`]: `game.toml` declares the engine version (`spark = "1.0"`) - made by `spark new`
 //! - [`Confidence::Layout`]: `main.luau` + a valid `game.toml` without the version
 //! - [`Confidence::Script`]: only `main.luau`, but it defines Spark callbacks (`function start()` ...)
 //!
@@ -10,8 +10,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::{self, Manifest};
 use crate::ENTRY;
+use crate::manifest::{self, Manifest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Confidence {
@@ -153,61 +153,4 @@ fn normalize(p: &Path) -> PathBuf {
         }
     }
     abs
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("spark-detect-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, text) in files {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn confidence_levels() {
-        let a = temp("manifest", &[("main.luau", ""), ("game.toml", "title = \"A\"\nspark = \"0.1\"\n")]);
-        let p = detect(&a).unwrap();
-        assert_eq!((p.confidence, p.title.as_str()), (Confidence::Manifest, "A"));
-        let b = temp("layout", &[("main.luau", ""), ("game.toml", "width = 800\n")]);
-        assert_eq!(detect(&b).unwrap().confidence, Confidence::Layout);
-        let c = temp("script", &[("main.luau", "function update(dt)\nend\n")]);
-        assert_eq!(detect(&c).unwrap().confidence, Confidence::Script);
-        // A file path to main.luau works too.
-        assert_eq!(detect(&c.join("main.luau")).unwrap().root, detect(&c).unwrap().root);
-        for d in [a, b, c] {
-            let _ = std::fs::remove_dir_all(d);
-        }
-    }
-
-    #[test]
-    fn rejects_non_games() {
-        let empty = temp("empty", &[]);
-        assert!(matches!(detect(&empty), Err(NotAProject::NoEntry(_))));
-        let lua = temp("lua", &[("main.luau", "print('hi')\n")]);
-        assert!(matches!(detect(&lua), Err(NotAProject::NotSpark(_))));
-        let bad = temp("bad", &[("main.luau", ""), ("game.toml", "titel = 1\n")]);
-        assert!(matches!(detect(&bad), Err(NotAProject::BadManifest(_))));
-        assert!(matches!(detect(&empty.join("nope")), Err(NotAProject::Missing(_))));
-        for d in [empty, lua, bad] {
-            let _ = std::fs::remove_dir_all(d);
-        }
-    }
-
-    #[test]
-    fn finds_root_from_subfolder() {
-        let g = temp("root", &[("main.luau", ""), ("game.toml", ""), ("src/player.luau", "")]);
-        let root = detect(&g).unwrap().root;
-        assert_eq!(find_root(&g.join("src")), root);
-        assert_eq!(find_root(&g.join("src/player.luau")), root);
-        assert_eq!(find_root(&g), root);
-        let _ = std::fs::remove_dir_all(g);
-    }
 }

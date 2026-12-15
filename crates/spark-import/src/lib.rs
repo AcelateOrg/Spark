@@ -1,0 +1,12 @@
+//! 3D model (glTF/GLB/FBX) and texture import/caching pipeline for Spark Engine.
+#![forbid(unsafe_code)]
+
+pub mod fbx;
+pub mod model;
+pub mod model_import;
+pub mod sink;
+pub mod texture_import;
+
+pub use model::{Channel, Clip, Interpolation, ModelData, ModelId, ModelNode, Primitive, Property, Skin, SkinWeights};
+pub use sink::{AssetSink, PreparedModel, PreparedModelWithStreams, StagingAssets};
+pub use texture_import::TextureMips;

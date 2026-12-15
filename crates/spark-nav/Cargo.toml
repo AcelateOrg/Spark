@@ -1,0 +1,16 @@
+[package]
+name = "spark-nav"
+description = "Navigation grids, polygon navmeshes, pathfinding, carving, and local avoidance for Spark Engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+spark-types = { workspace = true }
+glam.workspace = true
+spark-reflect = { workspace = true, features = ["glam"] }
+log.workspace = true

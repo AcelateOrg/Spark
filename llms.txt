@@ -1,0 +1,64 @@
+# Spark
+
+> Spark 1.0.0 is a native game engine with Luau scripting, a desktop editor and command-line tools.
+
+## Start here
+
+- [Build a game with Spark](docs/AI_GUIDE.md) explains the edit, check, test and screenshot loop.
+- [API router](docs/SPARK_API.md) lists every topic with the page that covers it.
+- [API index](docs/API_REFERENCE.md) names every global, table, class, type and value.
+- [Game recipes](docs/GAME_RECIPES.md) show complete working examples.
+- [Contracts](docs/CONTRACTS.md) give the units, axes, `kind`/`type` field names and expected errors.
+- [Scene format](docs/SCENE_FORMAT.md) describes scene and prefab files.
+- [Shader guide](docs/SPARK_SHADERS.md) covers custom WGSL.
+
+## By task
+
+- [Getting started](docs/api/getting-started.md): Create, run, check and build a game; conventions; script callbacks; a complete example.
+- [Game structure, time and events](docs/api/game-structure.md): The game folder and modules; timers, tasks and waits; events; vectors and math.
+- [Objects](docs/api/objects.md): Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
+- [IK and foot placement](docs/api/ik.md): Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
+- [Motion matching](docs/api/motion-matching.md): A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
+- [Camera and camera rigs](docs/api/camera-rigs.md): The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
+- [Decals](docs/api/decals.md): Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
+- [Reflection probes](docs/api/reflection-probes.md): Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.
+- [Object scripts and type checking](docs/api/object-scripts.md): Per-object scripts with props and callbacks; static type checking with luau-lsp.
+- [Meshes, materials, camera and lights](docs/api/rendering.md): Meshes, textures, materials, colors, the camera, lights and graphics settings.
+- [Render settings, post effects and shaders](docs/api/render-settings.md): Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
+- [Models, animation, particles and tweens](docs/api/animation.md): glTF models and clips, particles, cut-scene timelines and tweens.
+- [FBX models](docs/api/fbx.md): Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.
+- [Animation machines in a scene](docs/api/animation-machine.md): A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
+- [3D physics](docs/api/physics-3d.md): Rigid bodies, colliders, joints, raycasts, queries and layers.
+- [Navigation and agents](docs/api/navigation.md): Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
+- [Destruction](docs/api/destruction.md): Pre-fractured objects that break into physical debris when a hit is strong enough.
+- [Character controller](docs/api/character.md): Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
+- [Game AI](docs/api/ai.md): Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
+- [Ropes and articulated joints](docs/api/ropes-articulations.md): `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
+- [Water and buoyancy](docs/api/water.md): Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
+- [Terrain](docs/api/terrain.md): Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
+- [Vehicles](docs/api/vehicles.md): Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
+- [Cloth](docs/api/cloth.md): Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Trails, lines and splines](docs/api/trails.md): Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
+- [2D physics](docs/api/physics-2d.md): The XY solver: Y-down gravity, bodies, joints and queries.
+- [2D drawing and pictures](docs/api/drawing.md): 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
+- [UI widgets](docs/api/ui.md): Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
+- [UI layout](docs/api/ui-layout.md): Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
+- [Input, time and sound](docs/api/input-audio.md): Keyboard, mouse, gamepad and IME input; time; sound and buses.
+- [Video playback](docs/api/video.md): Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
+- [Networking and Discord](docs/api/networking.md): Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
+- [Assets, scenes and localization](docs/api/assets.md): Asset ids, texture import profiles, scenes and prefabs, localization and loading.
+- [Streamed worlds](docs/api/world-streaming.md): A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+- [Saving, window and platform](docs/api/save-misc.md): Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
+- [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes, the scene map and headless scenario tests.
+- [Lint (spark lint)](docs/api/lint.md): Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
+- [Benchmarks and render counters](docs/api/bench-report.md): Frame times, resources and what the 3D pass and the 2D canvas drew.
+
+## For AI agents
+
+- [MCP server](docs/MCP.md) lists every `spark mcp` tool, its arguments and the build, check and diagnose loop.
+- [Pitfalls](docs/PITFALLS.md) names the mistakes agents make most in this engine and the fix for each.
+
+## For tools
+
+- [Luau definitions](docs/spark.d.luau) for luau-lsp and `spark check --types`.
+- [API registry](docs/api.json) for programs that consume the API.
