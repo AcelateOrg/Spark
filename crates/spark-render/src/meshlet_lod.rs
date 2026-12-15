@@ -172,6 +172,18 @@ pub(crate) struct Meshlets {
     indices: u32,
 }
 
+impl Meshlets {
+    fn reset(&mut self, generation: ((u64, u64), u64), patterns: Vec<u32>) {
+        *self = Self {
+            generation,
+            patterns,
+            #[cfg(any(windows, target_os = "linux"))]
+            imports: self.imports.next_generation(),
+            ..Default::default()
+        };
+    }
+}
+
 struct Gpu {
     pipeline: wgpu::ComputePipeline,
     params: wgpu::Buffer,
@@ -232,13 +244,13 @@ impl Renderer {
     pub(crate) fn plan_meshlets(&mut self, world: &World, active: bool, _still: bool, stats: &mut MeshletStats) {
         if !world.render.meshlet_lod || !self.gpu_culling() {
             if !self.meshlets.patterns.is_empty() {
-                self.meshlets = Meshlets::default();
+                self.meshlets.reset(Default::default(), Vec::new());
             }
             return;
         }
         let generation = (crate::probes::level_key(world), world.assets.generation());
         if self.meshlets.generation != generation || self.meshlets.patterns.is_empty() {
-            self.meshlets = Meshlets { generation, patterns: patterns(), ..Default::default() };
+            self.meshlets.reset(generation, patterns());
         }
         self.meshlets.tiles.clear();
         self.meshlets.indices = 0;

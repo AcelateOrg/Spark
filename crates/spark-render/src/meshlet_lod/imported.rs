@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Weak};
 
 use meshopt::{SimplifyOptions, VertexDataAdapter};
 use spark_core::{Aabb, Assets, MeshData, MeshId, MeshSource, Object, Vec3, Vertex};
@@ -126,6 +127,8 @@ fn prepare(mesh: &MeshData) -> Option<Prepared> {
 struct Job {
     mesh: MeshData,
     reply: SyncSender<Option<Prepared>>,
+    // Fields drop in order. Admit another snapshot only after its predecessor is freed.
+    _lease: Arc<()>,
 }
 
 fn worker() -> Option<SyncSender<Job>> {
@@ -161,9 +164,16 @@ pub(super) struct Cache {
     mesh_edits: u64,
     sender: Option<SyncSender<Job>>,
     pending: Option<Pending>,
+    // A previous level's worker may still own its input after we discard its reply.
+    // Never own the mesh here: switching off LOD must release all completed work.
+    snapshot: Weak<()>,
 }
 
 impl Cache {
+    pub(super) fn next_generation(&self) -> Self {
+        Self { snapshot: self.snapshot.clone(), ..Default::default() }
+    }
+
     fn insert(&mut self, id: MeshId, uid: u64, version: u64, prepared: Option<Prepared>, atlas: &mut Vec<u32>) {
         let start = atlas.len();
         let mut tiles = Vec::new();
@@ -273,12 +283,16 @@ impl Cache {
             if still {
                 self.insert(id, uid, version, prepare(mesh), atlas);
             } else {
-                if self.pending.is_none() {
+                if self.pending.is_none() && self.snapshot.strong_count() == 0 {
                     let (reply, result) = mpsc::sync_channel(1);
                     if self.sender.is_none() {
                         self.sender = worker();
                     }
-                    if self.sender.as_ref().is_some_and(|s| s.try_send(Job { mesh: mesh.clone(), reply }).is_ok()) {
+                    if self.sender.as_ref().is_some_and(|s| {
+                        let lease = Arc::new(());
+                        self.snapshot = Arc::downgrade(&lease);
+                        s.try_send(Job { mesh: mesh.clone(), reply, _lease: lease }).is_ok()
+                    }) {
                         self.pending = Some(Pending { id, uid, version, result });
                     } else {
                         self.insert(id, uid, version, None, atlas);
@@ -339,6 +353,55 @@ mod tests {
         assert_eq!(boundary(&mixed).unwrap(), boundary(&mesh.indices).unwrap());
         mesh.indices[7] = u32::MAX;
         assert!(prepare(&mesh).is_none());
+    }
+
+    // Simulate a worker preempted immediately after receiving a job. No sleeps, timing
+    // assertions or racing threads: the test itself owns both worker channels.
+    #[test]
+    fn level_switch_cannot_admit_a_second_interactive_meshlet_snapshot() {
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        renderer.set_gpu_culling(true);
+        if !renderer.gpu_culling() {
+            return crate::test_support::unavailable("a device with the meshlet culling path is required");
+        }
+        let mut world = World::new();
+        world.render.meshlet_lod = true;
+        let id = world.assets.add_mesh(panel());
+        let (sender, jobs) = mpsc::sync_channel::<Job>(1);
+        let request = |r: &mut crate::Renderer, world: &World| {
+            let mut stats = MeshletStats::default();
+            r.plan_meshlets(world, true, false, &mut stats);
+            let m = &mut r.meshlets;
+            // Redirect both a pre-existing worker and a replacement worker to our queue.
+            // This does not touch the state that controls snapshot admission or freshness.
+            m.imports.sender = Some(sender.clone());
+            assert!(m.imports.get(&world.assets, id, &mut m.patterns, usize::MAX, false, &mut stats).is_none());
+        };
+
+        request(&mut renderer, &world);
+        let held = jobs.try_recv().expect("first snapshot was not admitted");
+        world.note_scene_loaded("another.scene", true);
+        request(&mut renderer, &world);
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)), "generation change admitted an overlapping snapshot");
+
+        // Same mesh id/uid/version deliberately survives the scene switch. A stale negative
+        // result must not poison the new level or permanently block the worker slot.
+        assert!(held.reply.try_send(None).is_err(), "stale receiver survived the level change");
+        drop(held);
+        request(&mut renderer, &world);
+        let held = jobs.try_recv().expect("new level must be eligible once the old snapshot drains");
+
+        // Off/on drops the cache too. A still frame can borrow the current mesh directly;
+        // it must neither clone another snapshot nor wait for a retired worker.
+        world.render.meshlet_lod = false;
+        renderer.plan_meshlets(&world, true, false, &mut MeshletStats::default());
+        world.render.meshlet_lod = true;
+        request(&mut renderer, &world);
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        let m = &mut renderer.meshlets;
+        assert!(m.imports.get(&world.assets, id, &mut m.patterns, usize::MAX, true, &mut MeshletStats::default()).is_some());
+        assert!(held.reply.try_send(None).is_err());
     }
 
     #[test]
