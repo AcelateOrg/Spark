@@ -129,13 +129,12 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_assets",
-            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). starter=courier previews a rig, sprite and sound; only dry_run=false installs this kit in a new folder. update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits). validate=true checks the whole corpus (registry rows, spark.import_cache and the references in scenes and scripts) and reports every defect with a stable code (SPK-1601 cache row whose file is gone, SPK-1602 stale cache, SPK-1603 unknown guid, SPK-1604 duplicate guid, SPK-1605 wrong kind, SPK-1103 missing path), its cause and a command or a manual repair, bounded to 100 items with a count of the rest; the call fails while a defect remains.",
+            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits). validate=true checks the whole corpus (registry rows, spark.import_cache and the references in scenes and scripts) and reports every defect with a stable code (SPK-1601 cache row whose file is gone, SPK-1602 stale cache, SPK-1603 unknown guid, SPK-1604 duplicate guid, SPK-1605 wrong kind, SPK-1103 missing path), its cause and a command or a manual repair, bounded to 100 items with a count of the rest; the call fails while a defect remains.",
             json!({
                 "path": path_prop(), "update": { "type": "boolean" }, "validate": { "type": "boolean", "description": "check the corpus and report each defect with a code and a repair" },
                 "export_plan": { "type": "boolean", "description": "validate the default shipping set and list selected paths without running the game or writing files; SPK-1606 means a local load would be missing in the player" },
                 "rename_from": { "type": "string" }, "rename_to": { "type": "string" },
-                "starter": { "type": "string", "enum": [spark_project::starter::COURIER] },
-                "dry_run": { "type": "boolean", "description": "preview only (defaults to true for starter, false for rename)" }
+                "dry_run": { "type": "boolean", "description": "preview a rename without writing files (default false)" }
             }),
             &["path"],
         ),
@@ -636,18 +635,21 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_assets" => {
+            // Reject old clients even when dispatch is called without the public schema check.
+            if a.get("starter").is_some() {
+                return Err("starter kits were removed; import your own assets instead".into());
+            }
             let mut args = vec![s("assets"), game_arg(a)?, s("--json")];
             let update = a["update"] == true;
             let export = a["export_plan"] == true;
             let validate = a["validate"] == true || export;
-            let starter = str_arg(a, "starter");
             let rename = match (str_arg(a, "rename_from"), str_arg(a, "rename_to")) {
                 (Some(from), Some(to)) if [from, to].iter().all(|p| !p.is_empty() && !p.starts_with('-')) => Some((from, to)),
                 (None, None) => None,
                 _ => return Err("supply both rename_from and rename_to as nonempty paths without a leading '-'".into()),
             };
-            if [update, validate, starter.is_some(), rename.is_some()].into_iter().filter(|v| *v).count() > 1 {
-                return Err("choose one of update, validate/export_plan, starter or rename".into());
+            if [update, validate, rename.is_some()].into_iter().filter(|v| *v).count() > 1 {
+                return Err("choose one of update, validate/export_plan or rename".into());
             }
             if update {
                 args.push(s("--update"));
@@ -655,15 +657,12 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             if validate {
                 args.push(s(if export { "--export-plan" } else { "--validate" }));
             }
-            if let Some(kit) = starter {
-                args.extend([s("--starter"), s(kit)]);
-            }
             if let Some((from, to)) = rename {
                 args.extend([s("--rename"), s(from), s(to)]);
             }
-            if a["dry_run"].as_bool().unwrap_or(starter.is_some()) {
-                if starter.is_none() && rename.is_none() {
-                    return Err("dry_run needs starter or rename".into());
+            if a["dry_run"] == true {
+                if rename.is_none() {
+                    return Err("dry_run needs rename_from and rename_to".into());
                 }
                 args.push(s("--dry-run"));
             }
@@ -1431,6 +1430,7 @@ mod tests {
             ("spark_screenshot", json!({"path":"g","frames":-3}), "below the minimum"),
             ("spark_screenshot", json!({"path":"g","size":"giant"}), "WIDTHxHEIGHT"),
             ("spark_check", json!({"path":"g","extra":"-bad"}), "unknown argument 'extra'"),
+            ("spark_assets", json!({"path":"g","starter":"courier"}), "unknown argument 'starter'"),
             ("spark_test", json!({"path":"g","filter":"-unexpected","update":true}), "filter must be nonempty"),
             ("spark_test", json!({"path":"g","filter":"","update":true}), "filter must be nonempty"),
         ] {

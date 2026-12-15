@@ -296,7 +296,7 @@ impl Explorer {
                 egui::Popup::menu(&create).show(|ui| {
                     let dir = self.target_dir();
                     ui.add(egui::Label::new(RichText::new(project_path(&self.root, &dir)).small().color(theme::TEXT_DIM)).truncate());
-                    create_menu(ui, &self.root, &dir, actions);
+                    create_menu(ui, &dir, actions);
                 });
             });
         });

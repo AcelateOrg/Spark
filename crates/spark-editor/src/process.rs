@@ -23,8 +23,6 @@ pub enum JobKind {
     Build,
     /// A single asset cache, using the saved project profile.
     Import,
-    /// Starter files added by the editor itself, without a child process.
-    Starter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

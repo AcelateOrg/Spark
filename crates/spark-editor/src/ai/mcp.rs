@@ -74,7 +74,7 @@ pub fn output_of(result: &Value) -> ToolOutput {
     out
 }
 
-/// The embedded assistant may compare snapshots and preview a rename or installation.
+/// The embedded assistant may compare snapshots and preview a rename.
 /// Publication belongs to the reviewed editor commands, not the MCP child working behind open drafts.
 fn preview_tool(name: &str) -> Option<(&'static [&'static str], &'static str)> {
     match name {
@@ -83,8 +83,8 @@ fn preview_tool(name: &str) -> Option<(&'static [&'static str], &'static str)> {
             "Run project scenarios headless. Compare snapshots without creating or replacing baselines. Missing baselines fail the test.",
         )),
         "spark_assets" => Some((
-            &["path", "validate", "export_plan", "rename_from", "rename_to", "starter"],
-            "List project assets or validate references. Use export_plan=true to check shipping inputs without running the game. Use starter=courier or rename_from + rename_to to preview files only. Ask the author to use the editor or CLI to commit changes.",
+            &["path", "validate", "export_plan", "rename_from", "rename_to"],
+            "List project assets or validate references. Use export_plan=true to check shipping inputs without running the game. Use rename_from + rename_to to preview a rename without writing files. Ask the author to use the editor or CLI to commit changes.",
         )),
         "spark_import" => Some((
             &["path", "asset", "lod", "color", "bc5"],
@@ -104,7 +104,7 @@ fn preview_args(name: &str, args: &Value) -> Result<Value, &'static str> {
         return Err("asset tools in the editor are preview-only; use File, Inspector or the CLI to publish changes");
     }
     let mut args = args.clone();
-    if name == "spark_assets" && (input.contains_key("starter") || input.contains_key("rename_from") || input.contains_key("rename_to")) {
+    if name == "spark_assets" && (input.contains_key("rename_from") || input.contains_key("rename_to")) {
         args["dry_run"] = true.into();
     } else if name == "spark_import" {
         args["write"] = false.into();
@@ -272,14 +272,14 @@ mod tests {
     #[test]
     fn asset_edits_stay_previews_until_reviewed_in_the_editor() {
         let tools = [
-            json!({"name":"spark_assets", "inputSchema":{"properties":{"update":{}, "starter":{}, "dry_run":{}}}}),
+            json!({"name":"spark_assets", "inputSchema":{"properties":{"update":{}, "starter":{}, "rename_from":{}, "rename_to":{}, "dry_run":{}}}}),
             json!({"name":"spark_import", "inputSchema":{"properties":{"asset":{}, "write":{}, "force":{}}}}),
         ];
         let shown = claude_tools(&tools);
-        assert_eq!(shown[0]["input_schema"]["properties"], json!({"starter":{}}));
+        assert_eq!(shown[0]["input_schema"]["properties"], json!({"rename_from":{}, "rename_to":{}}));
         assert_eq!(shown[1]["input_schema"]["properties"], json!({"asset":{}}));
         let kit = json!({"path":".","starter":"courier"});
-        assert_eq!(preview_args("spark_assets", &kit).unwrap()["dry_run"], true);
+        assert!(preview_args("spark_assets", &kit).is_err());
         let rename = json!({"path":".","rename_from":"a.png","rename_to":"b.png"});
         assert_eq!(preview_args("spark_assets", &rename).unwrap()["dry_run"], true);
         assert_eq!(preview_args("spark_import", &json!({"path":"."})).unwrap()["write"], false);

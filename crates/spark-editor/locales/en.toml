@@ -277,20 +277,6 @@ repair = "Suggested fix: {repair}"
 unavailable = "Could not preview the export"
 invalid = "No valid export plan returned. Check that the selected spark executable supports assets --export-plan."
 
-[courier]
-menu = "Add Courier starter assets…"
-title = "Courier starter assets"
-contents = "A parcel sprite, a pickup sound and an animated 3D character:"
-no_overwrite = "Adds a new folder. Existing files and scripts stay unchanged."
-checking = "Checking the project folder…"
-adding = "Adding Courier assets…"
-add = "Add to project"
-ready = "Courier added to {project}: {folder}"
-failed = "Could not add Courier to {project}: {error}"
-open_file = "Resolve the unsaved changes in {path} before adding Courier."
-unavailable = "Check that the project contains main.luau and that the Courier folder does not already exist."
-interrupted = "The Courier task stopped unexpectedly."
-
 [workspace]
 mode_scene = "Scene"
 mode_scene_hint = "Build the level: hierarchy, 3D view, inspector"

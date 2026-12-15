@@ -102,13 +102,9 @@ textures, copy the complete folder into the project with relative paths intact. 
 Project reports how many files it already copied. Import settings and refreshing a baked cache are
 separate operations.
 
-## Add a first character, sprite and sound
-
-Choose **File → Add Courier starter assets** or search for **Courier** with Ctrl+K. Review the destination
-and three paths. Cancel writes nothing. Confirm to create `assets/starter/courier/` without changing your
-game code. An existing folder, even a partly edited kit, is never merged or replaced. Open an asset in
-**Project** and use **Inspector** to copy its path or Luau load expression. The character has `idle`,
-`walk` and `reach` animations. The built-in assistant can preview an installation, not approve it.
+Open your imported asset in **Project** and use **Inspector** to copy its path or Luau load expression.
+To register your files and prepare the texture and model caches from the game folder, run
+`spark assets . --update` and then `spark import . --json`.
 
 ## Try a material before changing the scene
 
@@ -385,8 +381,8 @@ for a selected scene node, `select,components` for the picker, `drawer_short` or
 `preferences` or `project_settings` for an unapplied settings form, `assistant_demo` for an offline
 sample conversation, `tilemap:assets/terrain/valley.tmj` in the platformer, `asset:path/to/image.png` for a project preview,
 `play` for the embedded session,
-`play,profiler` for live CPU measurements, `game,play,profiler_gpu` for optional GPU timing, `courier` to preview
-the kit without installing, `export_plan` to preview the shipping inputs, or `external` to start the separate player.
+`play,profiler` for live CPU measurements, `game,play,profiler_gpu` for optional GPU timing,
+`export_plan` to preview the shipping inputs, or `external` to start the separate player.
 These runs use isolated editor settings and request an inactive editor window where the OS supports it.
 Use a disposable project for Play: it runs the game's real scripts.
 

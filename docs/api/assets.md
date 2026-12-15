@@ -43,41 +43,25 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 
 ## Assets and their ids
 
-**Start without downloading art.** In any game folder, preview the optional Courier starter, then install it:
+**Use your own model.** Put a skinned GLB in `assets/character.glb` inside your game. Run:
 
 ```text
-spark assets . --starter courier --dry-run
-spark assets . --starter courier
 spark assets . --update
 spark import . --json
 ```
 
-The second command creates `assets/starter/courier/` with a skinned character (`rig.glb`), a 32×32 parcel
-(`parcel.png`) and a short pickup sound (`pickup.wav`). It never replaces an existing kit or edits a script.
-The last two commands register files and prepare caches; they are not required to load these paths directly.
-In Spark Editor use **File → Add Courier starter assets** to preview and confirm the same three files.
+The first command registers the files. The second prepares import caches and lists each model's
+`import.animations` with clip names and durations in seconds. `import.clips` is the count.
+Replace `idle` below with a clip name from your file. For a static model, omit the `play` call.
 
 ```lua
-local courier
 function start()
-    courier = spawn("assets/starter/courier/rig.glb")
-    courier:play("idle")
+    local character = spawn("assets/character.glb")
+    character:play("idle")
     camera.position = vec3(2, 1.8, 4)
     camera:look_at(vec3(0, 0.9, 0))
 end
-function update()
-    if input.pressed("e") then
-        courier:play("reach", { loop = false, restart = true })
-        sound.play("assets/starter/courier/pickup.wav")
-    end
-end
-function render()
-    draw.sprite("assets/starter/courier/parcel.png", 24, 24)
-end
 ```
-
-Use the model's `import.animations` array in `spark import . --json` to discover each clip's `name` and
-`duration` (seconds). `import.clips` is still the count. The kit contains `idle`, `walk` and `reach`.
 
 `spark assets` lists the files of a game (textures, models, shaders, sounds, videos, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
 (`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every

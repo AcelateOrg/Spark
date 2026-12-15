@@ -149,9 +149,9 @@ before raising `spark = "..."` in `game.toml`.
 - Native, loose and web exports refuse to publish if checked Luau files changed while the build was running.
   `SPK-1607` identifies the file. The previous player stays intact.
 
-- `spark assets . --starter courier` adds a skinned character, sprite and pickup sound to a new folder.
-  Use `--dry-run` to preview, or select Courier in the editor. MCP `spark_assets` previews kits by default;
-  `spark_import` checks prepared assets unless `write: true`. Model import JSON lists clip names and durations.
+- The optional built-in character pack, its editor action and its CLI and MCP installation options
+  have been removed. Files already in a project are untouched. Use your own models: `spark import . --json`
+  lists clip names and durations. MCP `spark_import` checks caches unless `write: true`.
 - Native and web exports report `SPK-1606` when known dependencies exist locally but the player would omit them.
   Module lookup follows the runtime's extension and `init.luau` rules. Nested asset calls and rename now use
   the game root, even when the path begins with `./`. The web exporter also checks locked-package contents.

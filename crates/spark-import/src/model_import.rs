@@ -1071,16 +1071,16 @@ mod tests {
 
     #[test]
     fn reads_skinned_model_cache_from_bincode_2_0_1() {
-        // SPKMDL02 emitted by the original importer from the checked-in rig, without LOD.
-        let source = include_bytes!("../../spark-project/assets/starter/rig.glb");
-        let cache = include_bytes!("../fixtures/rig-v2.spmdl");
+        // Original synthetic fixture encoded by bincode 2.0.1 with the legacy vertex layout, without LOD.
+        let source = include_bytes!("../../../tests/fixtures/games/3d/ragdoll-demo/assets/rig.glb");
+        let cache = include_bytes!("../../../tests/fixtures/rig-v2.spmdl");
         let path = Path::new("relocated/rig.glb");
         assert!(is_current(path, source, cache, false));
         assert!(!is_current(path, source, cache, true));
         let model = decode(path, None, source, cache).expect("old prepared model must still decode");
         let info = model.import_info();
         assert_eq!(model.path, path);
-        assert_eq!((info.nodes, info.clips, info.base_triangles, model.model.skins.len()), (6, 3, 48, 1));
+        assert_eq!((info.nodes, info.clips, info.base_triangles, model.model.skins.len()), (6, 3, 40, 1));
         let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&cache[HEADER..], MAX_DECODED).unwrap();
         assert_eq!(payload_v2(&model), raw);
         let (upgraded, read) = decode_v2(&raw).expect("old payload needs no source for white defaults");

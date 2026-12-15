@@ -127,9 +127,6 @@ pub enum Action {
         dir: PathBuf,
         files: Vec<PathBuf>,
     },
-    /// Ask for the starter's real file list first. Only the reviewed dialog can start a write.
-    AddCourier,
-    ConfirmCourier(PathBuf),
     PreviewExport,
     Rename(PathBuf),
     Delete(PathBuf),
@@ -248,10 +245,6 @@ enum Dialog {
     ImportAssets(Box<intake::Batch>),
     TerrainBrush(Box<terrain_brush::Brush>),
     ExportPlan(Box<export_plan::Preview>),
-    Courier {
-        /// None while checking this project. Closing the preview never installs anything.
-        preview: Option<Result<Vec<String>, String>>,
-    },
     NewFile {
         dir: PathBuf,
         name: String,
@@ -596,10 +589,6 @@ impl Workspace {
             "export_plan" => {
                 self.handle(Action::PreviewExport, settings, toasts);
             }
-            "courier" => {
-                // Preview only: screenshot states must never confirm installation.
-                self.handle(Action::AddCourier, settings, toasts);
-            }
             "profiler" | "profiler_gpu" => {
                 self.profiler.profile_gpu = step == "profiler_gpu";
                 self.show_tab(Tab::Profiler);
@@ -719,7 +708,6 @@ impl Workspace {
                 && (!self.viewport.has_fps_sample() || (tab_visible(&self.dock, &Tab::Profiler) && self.profiler.warming_up())))
             || (self.game.is_running() && self.game.fps().is_none())
             || self.game.is_checking()
-            || matches!(&self.dialog, Some(Dialog::Courier { preview: None }))
             || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())
             || self.active_doc.as_deref().is_some_and(|path| {
                 tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)

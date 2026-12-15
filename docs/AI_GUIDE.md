@@ -80,10 +80,9 @@ spark screenshot . --frames 120 --out shot.png
 - Use `spark .` to play and `spark build .` to export. Launch the **exported player** outside the project.
   To check persistence, earn something, exit and restart the player with the same disposable `--save-file PATH`.
   A headless run without that flag uses memory; two runs of `spark check` cannot prove persistence.
-- For a skinned character, parcel and pickup sound, preview `spark assets . --starter courier --dry-run` and
-  omit `--dry-run` to add them without editing scripts. Use `import.animations` in `spark import . --json`
-  to look up clip names and durations. With MCP, `spark_assets` with `starter: "courier"` previews by default;
-  `dry_run: false` installs. `spark_import` checks caches unless `write: true` is explicit.
+- Use primitives to block out a scene. To import a model, put your own GLB under `assets/`.
+  Read `import.animations` in `spark import . --json` for its clip names and durations. With MCP,
+  `spark_import` checks caches unless `write: true` is explicit.
 - After adding art run `spark assets . --update`. Move it with `spark assets . --rename OLD NEW` to keep its id
   and rewrite references. A hand rename can be followed by content only when the match is unique. Plain paths
   can break. Run `spark assets . --export-plan` before export to find missing files without running the

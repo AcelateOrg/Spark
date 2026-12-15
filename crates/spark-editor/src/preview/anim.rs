@@ -818,11 +818,11 @@ mod tests {
     fn the_scrub_samples_the_clip_at_three_times() {
         let dir = folder("anim-scrub");
         let (mut world, root) = rig(&dir.0);
-        // The spine rides up by 0.05 m at 0.6 s of "walk" and comes back down at its end (see preview::fixtures).
+        // The spine rides up by 0.08 m at 0.6 s of "walk" and comes back down at its end (see preview::fixtures).
         let spine = |pose: &Pose| pose.node("spine").expect("the rig has a spine").transform.position.y;
         let sample = |world: &mut World, time: f32| sample_at(world, root, "walk", time).expect("the clip scrubs");
         assert!((spine(&sample(&mut world, 0.0)) - 1.0).abs() < 1e-6, "the clip starts at the bind height");
-        assert!((spine(&sample(&mut world, 0.6)) - 1.05).abs() < 1e-6, "half way the spine is up by 0.05 m");
+        assert!((spine(&sample(&mut world, 0.6)) - 1.08).abs() < 1e-6, "half way the spine is up by 0.08 m");
         assert!((spine(&sample(&mut world, 1.2)) - 1.0).abs() < 1e-6, "at the end it is back down");
 
         // Deterministic: the same time twice is the same pose, however the instance was left before.

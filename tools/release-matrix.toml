@@ -208,6 +208,7 @@ fixture_routes = [
 # Content-addressed fixtures for verification only. Product builds do not need this tree.
 [acceptance]
 tree = "16ae708fc692989fe134b1e6eef97d9a99bd19dd"
-bytes = 4622736
-sha256 = "fcf5293bb90f739f492b68ad6d37877aa4e8605a552172ab4769e8b8eddad4f9"
-manifest_sha256 = "6fae1e6a4ccf2eefaccc9d99b44599200ae72a075f12c4c7dfc5b27c6750ee8d"
+replacements_tree = "18a19280cde3418c02df5887720b0fadc805553a"
+bytes = 4631291
+sha256 = "79db4850cb1dd6b411b5e8b664802af4828121aa808e986eb72a025be0ac6e7a"
+manifest_sha256 = "3e10704b3673b2eaabda527d05c56ef399ae92f365712e3582522d853afd3bf2"

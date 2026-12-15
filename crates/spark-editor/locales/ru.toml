@@ -277,20 +277,6 @@ repair = "Как исправить: {repair}"
 unavailable = "Не удалось получить состав сборки"
 invalid = "Нет корректного отчёта. Проверьте, поддерживает ли выбранный spark команду assets --export-plan."
 
-[courier]
-menu = "Добавить стартовые ассеты Courier…"
-title = "Стартовые ассеты Courier"
-contents = "Спрайт посылки, звук подбора и 3D-персонаж с анимациями:"
-no_overwrite = "Файлы появятся в новой папке. Существующие файлы и скрипты не изменятся."
-checking = "Проверка папки проекта…"
-adding = "Добавляю ассеты Courier…"
-add = "Добавить в проект"
-ready = "Courier добавлен в «{project}»: {folder}"
-failed = "Не удалось добавить Courier в «{project}»: {error}"
-open_file = "Сохраните изменения в {path} или закройте файл, прежде чем добавить Courier."
-unavailable = "Проверьте, что в проекте есть main.luau и папка Courier ещё не существует."
-interrupted = "Задача Courier завершилась с ошибкой."
-
 [workspace]
 mode_scene = "Сцена"
 mode_scene_hint = "Сборка уровня: иерархия, 3D-вид, инспектор"

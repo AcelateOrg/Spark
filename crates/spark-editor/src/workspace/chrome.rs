@@ -487,7 +487,6 @@ impl Workspace {
             String::new(),
             Action::ImportAssets { dir: self.explorer.target_dir(), files: Vec::new() },
         ));
-        out.push(command(icon::FOLDER_PLUS, t("courier.menu"), String::new(), Action::AddCourier));
         for (glyph, tab, key) in [
             (icon::SCENE, Tab::SceneView, "tab.scene_view"),
             (icon::VIEWPORT, Tab::Viewport, "tab.viewport"),

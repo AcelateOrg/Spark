@@ -22,7 +22,6 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
         Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
             .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
-        Dialog::Courier { .. } => Sheet::new(icon::CUBE, t("courier.title"), 488.0).context(project),
         Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),
         Dialog::NewFile { dir, .. } => Sheet::new(icon::FILE_PLUS, t("dialog.new_file"), 448.0).context(folder(dir)),
         Dialog::NewFolder { dir, .. } => Sheet::new(icon::FOLDER_PLUS, t("dialog.new_folder"), 448.0).context(folder(dir)),
@@ -100,43 +99,6 @@ impl Workspace {
                 }
                 Dialog::ExportPlan(preview) => {
                     close = preview.ui(ui, &self.clock, &self.project.root, actions);
-                }
-                Dialog::Courier { preview } => {
-                    match preview {
-                        None => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(t("courier.checking"));
-                            });
-                            ui.separator();
-                            close = ui.button(t("common.cancel")).clicked();
-                        }
-                        Some(Err(error)) => {
-                            ui.label(t("courier.unavailable"));
-                            dialog::body(ui, 240.0, |ui| {
-                                ui.add(egui::Label::new(RichText::new(error.as_str()).color(theme::ERROR)).wrap().selectable(true));
-                            });
-                            close = Actions::new(t("dialog.done")).required().show(ui) == Choice::Primary;
-                        }
-                        Some(Ok(files)) => {
-                            dialog::body(ui, 320.0, |ui| {
-                                ui.label(t("courier.contents"));
-                                egui::Frame::new().fill(theme::SURFACE).corner_radius(theme::RADIUS).inner_margin(8).show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    for path in files {
-                                        ui.add(egui::Label::new(RichText::new(path.as_str()).monospace()).wrap().selectable(true));
-                                    }
-                                });
-                                ui.add(egui::Label::new(t("courier.no_overwrite")).wrap());
-                            });
-                            let choice = Actions::new(t("courier.add")).show(ui);
-                            if choice == Choice::Primary {
-                                // Keep the preview until dispatch. Escape or dismissal wins over approval.
-                                actions.push(Action::ConfirmCourier(self.project.root.clone()));
-                            }
-                            close = choice == Choice::Cancel;
-                        }
-                    }
                 }
                 Dialog::ImportAssets(batch) => {
                     let running = batch.running();

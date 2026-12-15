@@ -172,8 +172,8 @@ mod tests {
         assert_eq!(info.kind, Kind::Model);
         match info.state {
             AssetState::Model { triangles, vertices, materials, clips } => {
-                // Four boxes: each is 24 vertices and 12 triangles (six flat faces, two each) -> 96 and 48.
-                assert_eq!((triangles, vertices), (48, 96));
+                // Five joint markers: eight triangular faces with three flat-shaded vertices each.
+                assert_eq!((triangles, vertices), (40, 120));
                 assert_eq!(materials, 1);
                 assert_eq!(clips, ["idle", "walk", "reach"].map(str::to_string));
             }

@@ -468,7 +468,7 @@ fn file_caption(painter: &egui::Painter, rect: egui::Rect, name: &str, color: Co
     painter.with_clip_rect(rect).galley(rect.left_center() - vec2(0.0, galley.size().y * 0.5), galley, color);
 }
 
-fn create_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action>) {
+fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
     if ui.button(t("asset_browser.new_scene")).clicked() {
         actions.push(Action::NewScene(dir.to_path_buf()));
     }
@@ -481,14 +481,10 @@ fn create_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Act
     if ui.button(t("intake.menu")).clicked() {
         actions.push(Action::ImportAssets { dir: dir.to_path_buf(), files: Vec::new() });
     }
-    // The starter has a fixed project-relative destination, not the current subfolder.
-    if (dir == root || dir == root.join("assets")) && ui.button(t("courier.menu")).clicked() {
-        actions.push(Action::AddCourier);
-    }
 }
 
 fn dir_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action>) {
-    create_menu(ui, root, dir, actions);
+    create_menu(ui, dir, actions);
     ui.separator();
     if ui.button(t("explorer.reveal")).clicked() {
         actions.push(Action::Reveal(dir.to_path_buf()));

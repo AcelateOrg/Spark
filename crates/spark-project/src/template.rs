@@ -536,13 +536,25 @@ fn authoring_file(path: &str) -> bool {
     matches!(path, "tests/template_smoke.luau" | "tests/duel.luau" | "README.md")
 }
 
+/// Inspect the entry itself. Reject symlinks and other Windows reparse points, including junctions.
+fn plain(path: &Path) -> Option<std::fs::Metadata> {
+    let meta = path.symlink_metadata().ok()?;
+    #[cfg(windows)]
+    let link = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let link = meta.is_symlink();
+    (!link).then_some(meta)
+}
+
 /// Exact generator-owned files still present in an older player's export.
 /// Advisory only: never change a manifest on open, infer ownership by filename
 /// alone, or inspect a symlink / junction to a file outside the project.
 pub fn starter_export_hints(dir: &Path, manifest: &crate::Manifest) -> Vec<(&'static str, spark_core::file_tx::Revision)> {
-    use crate::starter::plain;
     use std::collections::BTreeMap;
-    if !plain(dir).is_ok_and(|m| m.is_dir()) {
+    if !plain(dir).is_some_and(|m| m.is_dir()) {
         return Vec::new();
     }
     let mut known: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
@@ -570,12 +582,12 @@ pub fn starter_export_hints(dir: &Path, manifest: &crate::Manifest) -> Vec<(&'st
             continue;
         }
         let path = dir.join(name);
-        if name.starts_with("tests/") && !plain(&dir.join("tests")).is_ok_and(|m| m.is_dir()) {
+        if name.starts_with("tests/") && !plain(&dir.join("tests")).is_some_and(|m| m.is_dir()) {
             continue;
         }
         // No arbitrary large reads on Settings open. Compare only small, plain
         // text candidates, treating a Git CRLF checkout as the same template.
-        if !plain(&path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024) {
+        if !plain(&path).is_some_and(|m| m.is_file() && m.len() <= 64 * 1024) {
             continue;
         }
         let Ok(current) = std::fs::read_to_string(path) else { continue };

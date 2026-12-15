@@ -130,39 +130,52 @@ def acceptance_bytes(pin):
         except OSError as error:
             raise ValueError(f"cannot open SPARK_ACCEPTANCE_KIT: {error}") from error
     else:
-        tree = pin["tree"]
-        if not re.fullmatch(r"[a-f0-9]{40}", tree):
-            raise ValueError("invalid pinned acceptance tree")
-        # Never fetch missing objects, including in a partial clone.
-        try:
-            raw = subprocess.run([*GIT_ARCHIVE, "--format=tar", "--prefix=tests/", tree],
-                                 cwd=ROOT, capture_output=True, check=True, timeout=60,
-                                 env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
-                                      "GIT_TERMINAL_PROMPT": "0"}).stdout
-        except (OSError, subprocess.SubprocessError) as error:
-            raise ValueError(f"acceptance tree {tree} unavailable; use a full clone or set SPARK_ACCEPTANCE_KIT "
-                             "to the pinned ZIP (docs/dev/RELEASING.md)") from error
-        data = canonical_kit(raw)
+        def local_tree(tree):
+            if not re.fullmatch(r"[a-f0-9]{40}", tree):
+                raise ValueError("invalid pinned acceptance tree")
+            # Never fetch missing objects, including in a partial clone.
+            try:
+                return subprocess.run([*GIT_ARCHIVE, "--format=tar", "--prefix=tests/", tree],
+                                      cwd=ROOT, capture_output=True, check=True, timeout=60,
+                                      env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+                                           "GIT_TERMINAL_PROMPT": "0"}).stdout
+            except (OSError, subprocess.SubprocessError) as error:
+                raise ValueError(f"acceptance tree {tree} unavailable; use the matching offline kit") from error
+
+        data = canonical_kit(local_tree(pin["tree"]), local_tree(pin["replacements_tree"]))
     if len(data) != pin["bytes"] or hashlib.sha256(data).hexdigest() != pin["sha256"]:
         raise ValueError("acceptance ZIP size or SHA-256 mismatch (see tools/release-matrix.toml)")
     return data
 
 
-def canonical_kit(raw):
-    """Stable across Git timestamps, checkout line endings, host OS and zlib versions."""
-    if len(raw) > KIT_LIMIT * 2:
-        raise ValueError("pinned acceptance tree exceeds the archive budget")
+def canonical_kit(raw, replacements):
+    """Stable bytes for the reviewed controls, with superseded models omitted."""
+    def members(data):
+        if len(data) > KIT_LIMIT * 2:
+            raise ValueError("pinned acceptance tree exceeds the archive budget")
+        result = {}
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tree:
+            for entry in tree:
+                if entry.isdir():
+                    continue
+                if entry.name in result or entry.type not in {tarfile.REGTYPE, tarfile.AREGTYPE}:
+                    raise ValueError(f"invalid or duplicate acceptance entry: {entry.name}")
+                result[entry.name] = tree.extractfile(entry).read()
+        return result
+
+    contents, updates = members(raw), members(replacements)
+    if updates.keys() - contents.keys() != {"tests/fixtures/generate_probe_rig.py"}:
+        raise ValueError("unexpected changes to the control inventory")
+    contents.update(updates)
     out = io.BytesIO()
-    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tree, zipfile.ZipFile(out, "w") as archive:
-        for entry in sorted(tree, key=lambda member: member.name):
-            if entry.isdir():
-                continue
-            if entry.type not in {tarfile.REGTYPE, tarfile.AREGTYPE} or entry.size + out.tell() > KIT_LIMIT:
-                raise ValueError(f"invalid or oversized acceptance entry: {entry.name}")
-            info = zipfile.ZipInfo(entry.name)
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, body in sorted(contents.items()):
+            if len(body) + out.tell() > KIT_LIMIT:
+                raise ValueError(f"oversized acceptance entry: {name}")
+            info = zipfile.ZipInfo(name)
             info.create_system = 3
             info.external_attr = 0o100644 << 16
-            archive.writestr(info, tree.extractfile(entry).read())
+            archive.writestr(info, body)
     return out.getvalue()
 
 

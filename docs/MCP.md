@@ -516,10 +516,6 @@ references (with the file that was probably meant). Returns `{command, ok, asset
 broken_references, pending_changes}`; `rename_from` with `rename_to` moves an asset, rewrites every reference and
 answers `{command, ok, dry_run, id, from, to, edits}`.
 
-`starter: "courier"` previews a rig, sprite and sound. It reports `files`, `dry_run`, `next_steps` and the
-`next_steps_cwd` for those commands. Supply `dry_run: false` to create the new folder; an existing folder
-is a conflict. Choose only one of starter, update, rename or validate.
-
 `export_plan: true` includes validation and also selects files as a default build would. It neither runs
 scripts nor writes files. It checks dependencies, locked packages and required import caches. The response
 adds `export_plan.files` and `export_plan.skipped_links`, each with a total `count`, up to 100 relative `paths`
@@ -544,8 +540,7 @@ nothing, so it is refused next to `update`, a rename or `dry_run`.
 | `export_plan` | boolean | no | Include validation and preview the default build inputs (`--export-plan`). |
 | `rename_from` | string | no | Current asset path; needs `rename_to`, and neither may start with `-`. |
 | `rename_to` | string | no | New asset path. |
-| `starter` | string | no | `courier`: a skinned model, sprite and pickup sound for the game. |
-| `dry_run` | boolean | no | Preview without writing. Defaults to true for starter, false for rename. |
+| `dry_run` | boolean | no | Preview a rename without writing (default false). |
 
 Example call:
 
@@ -573,11 +568,11 @@ Per-asset settings in `spark.import.toml` override CLI defaults. See [asset impo
 Example call:
 
 ```json
-{"name":"spark_import","arguments":{"path":"mygame","asset":"assets/starter/courier/rig.glb","write":true}}
+{"name":"spark_import","arguments":{"path":"mygame","asset":"assets/character.glb","write":true}}
 ```
 
-The editor's built-in assistant only previews asset changes and checks caches. Confirm an installation
-in **File**, refresh a cache in **Inspector**, or use the standalone CLI or MCP service.
+The editor's built-in assistant only previews asset changes and checks caches. Refresh a cache
+in **Inspector**, or use the standalone CLI or MCP service.
 
 ## spark_migrate
 

@@ -479,99 +479,17 @@ fn a_rejected_text_scene_save_recovers_without_replacing_the_winner() {
 }
 
 #[test]
-fn courier_previews_real_paths_and_only_adds_files_to_the_reviewed_project() {
-    fn finish(ws: &mut Workspace, toasts: &mut Toasts) {
-        let started = Instant::now();
-        while ws.game.is_busy() {
-            assert!(started.elapsed().as_secs() < 10, "the Courier worker did not finish");
-            ws.poll(toasts);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    }
-
-    let (root, mut ws, mut settings, mut toasts) = workspace("courier");
+fn command_palette_does_not_offer_bundled_art() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("no-bundled-art");
+    let before = on_disk(&root);
     let ctx = egui::Context::default();
-    crate::theme::apply(&ctx, 1.5);
     ws.handle(Action::OpenPalette(palette::Mode::Commands), &mut settings, &mut toasts);
     let entries = ws.palette_entries(&ctx);
-    let command = entries.iter().find(|e| e.label == t("courier.menu")).unwrap().action.clone();
-    ws.palette.close();
-    ws.handle(command.clone(), &mut settings, &mut toasts);
-    assert!(ws.game.write_blocker().is_some());
-    ws.dialog = None; // Cancel before the preview comes back.
-    finish(&mut ws, &mut toasts);
-    assert!(ws.dialog.is_none() && !root.join("assets").exists());
-    ws.handle(command.clone(), &mut settings, &mut toasts);
-    finish(&mut ws, &mut toasts);
-    let files = ["assets/starter/courier/parcel.png", "assets/starter/courier/pickup.wav", "assets/starter/courier/rig.glb"];
-    let Some(Dialog::Courier { preview: Some(Ok(paths)) }) = &ws.dialog else { panic!("no Courier preview") };
-    assert_eq!(paths.as_slice(), files);
-    assert!(!root.join("assets").exists());
-
-    // At 1366×768 / 150% all three portable paths and the explicit confirmation fit.
-    let mut frame = |ws: &mut Workspace, events| {
-        let mut actions = Vec::new();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1366.0, 768.0) / 1.5);
-        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
-        let mut out = ctx.run_ui(input, |_| {
-            ws.dialogs(&ctx, &mut settings, &mut actions);
-        });
-        out.textures_delta.clear();
-        (out, actions)
-    };
-    let _ = frame(&mut ws, vec![]);
-    let _ = frame(&mut ws, vec![]);
-    let (out, actions) = frame(&mut ws, vec![]);
-    assert!(actions.is_empty());
-    let visible = |label: &str| {
-        out.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(text) if text.galley.text() == label && s.clip_rect.contains_rect(text.visual_bounding_rect()) => {
-                Some(text.visual_bounding_rect().center())
-            }
-            _ => None,
-        })
-    };
-    for path in files {
-        assert!(visible(path).is_some(), "clipped: {path}");
-    }
-    let pos = visible(t("courier.add")).expect("confirmation fits");
-    let press = |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
-    assert!(frame(&mut ws, vec![egui::Event::PointerMoved(pos), press(true)]).1.is_empty());
-    let (_, mut actions) = frame(&mut ws, vec![press(false)]);
-    assert_eq!(actions.len(), 1);
-    let confirm = actions.pop().unwrap();
-
-    // Even another workspace with its own open preview cannot consume the old click.
-    let (other, mut second, mut prefs, mut notices) = workspace("courier-other");
-    second.handle(command.clone(), &mut prefs, &mut notices);
-    finish(&mut second, &mut notices);
-    second.handle(confirm.clone(), &mut prefs, &mut notices);
-    assert!(!second.game.is_busy() && !other.join("assets").exists());
-    edit_both(&mut ws, &root);
-    let before = on_disk(&root);
-    ws.show_tab(Tab::Console);
-    ws.handle(confirm, &mut settings, &mut toasts);
-    assert!(ws.game.write_blocker().is_some());
-    finish(&mut ws, &mut toasts);
-    assert!(files.iter().all(|path| root.join(path).is_file()));
-    assert_eq!(ws.explorer.selected, Some(root.join(files[0])));
-    assert!(tab_visible(&ws.dock, &Tab::Explorer) && ws.has_unsaved());
+    assert!(entries.iter().any(|entry| matches!(&entry.action, Action::PreviewExport)));
+    assert!(entries.iter().all(|entry| !entry.label.to_ascii_lowercase().contains("courier")));
+    assert!(!root.join("assets").exists() && !ws.game.is_busy());
     assert_eq!(on_disk(&root), before);
-
-    // A folder created between preview and confirmation belongs to the other writer.
-    let parcel = other.join(files[0]);
-    std::fs::create_dir_all(parcel.parent().unwrap()).unwrap();
-    std::fs::write(&parcel, b"mine").unwrap();
-    second.handle(Action::ConfirmCourier(other.clone()), &mut prefs, &mut notices);
-    finish(&mut second, &mut notices);
-    assert_eq!(std::fs::read(&parcel).unwrap(), b"mine");
-    assert!(!other.join(files[1]).exists() && !other.join(files[2]).exists());
-    assert!(tab_visible(&second.dock, &Tab::Console) && second.console.counts().1 == 1);
-    std::fs::remove_dir_all(&other).unwrap();
-    second.handle(command, &mut prefs, &mut notices);
-    finish(&mut second, &mut notices);
-    assert!(matches!(second.dialog, Some(Dialog::Courier { preview: Some(Err(_)) })) && !other.exists());
-    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
