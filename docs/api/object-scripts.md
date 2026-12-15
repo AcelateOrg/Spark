@@ -165,7 +165,7 @@ The report names what ran:
 
 Without `--types` the field is `null`. Without luau-lsp it is an error, not a note: nothing was type-checked,
 so a green check never hides a missing analyzer. The release gate downloads the pinned luau-lsp (version and
-checksum in `tools/release-matrix.toml`) with `python tools/verify.py --install-tools`, so a clean checkout and a
+checksum in the offline qualification kit) with `python tools/release.py --install-tools`, so a clean checkout and a
 clean game receive the same diagnostics. `spark doctor` reports the analyzer on PATH.
 
 `line` is `null` when the error has no location (e.g. a `game.toml` mistake). Input is empty during the check:

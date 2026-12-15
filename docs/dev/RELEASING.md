@@ -17,57 +17,93 @@ explains the compatibility boundary and contains the original comparison record.
 
 ## Offline check kit
 
-Building Spark, playing the [five public projects](../../examples/README.md) and running Rust unit tests
-do not require the project-check ZIP. A full Git clone already has the reviewed kit in its history.
-The verifier reconstructs it locally by the exact tree ID in the [matrix](../../tools/release-matrix.toml).
-It never downloads fixtures, trusts a checkout's loose `tests/` directory, or writes to the source tree.
+Building Spark, playing the [five public projects](../../examples/README.md) and using `spark test`
+in your own game require no engine QA files. Rustdoc examples in the checkout document the API;
+`cargo test` there does **not** run the engine regression suite.
 
-For a shallow clone or a machine without that Git object, export the kit **once in a full clone**
-and transfer the ZIP together with the matching candidate:
+Use Python 3.11+ and Git from a clean, committed checkout. The [release launcher](../../tools/release.py)
+pins the SHA-256 and length of a separate, executable qualification kit. The initial kit can be
+reconstructed without network access from four immutable Git trees: the pre-split sources, the split
+sources, the original control paths and reviewed replacements. Replacements take precedence
+before any control bytes are read. Retain their history when merging. For a shallow clone or
+a squashed history, export the matching ZIP from a full clone before moving the candidate:
 
 ```sh
-python tools/verify.py --export-acceptance ../spark-checks.zip
+python tools/release.py --catalog
+python tools/release.py --export-kit ../spark-qa.zip
 ```
 
-Set `SPARK_ACCEPTANCE_KIT` to the ZIP's absolute path on the receiving machine:
+On the receiving machine set `SPARK_QA_KIT` to the ZIP's absolute path, then run `--catalog`.
 
 ```powershell
-$env:SPARK_ACCEPTANCE_KIT = (Resolve-Path ../spark-checks.zip).Path
+$env:SPARK_QA_KIT = (Resolve-Path ../spark-qa.zip).Path
 ```
 
 ```sh
-export SPARK_ACCEPTANCE_KIT="$(cd .. && pwd)/spark-checks.zip"
+export SPARK_QA_KIT="$(cd .. && pwd)/spark-qa.zip"
 ```
 
-An explicit ZIP takes precedence. A missing Git object without a ZIP, an unreadable or corrupt ZIP,
-a wrong digest or a mismatched file list blocks verification. There is no fallback to fewer checks.
-The verifier validates both the complete archive and the sorted file names and bytes before staging.
-To inspect a control manually, extract the verified ZIP outside the checkout: the `tests/fixtures/`,
-`tests/scenarios/` and `tests/golden/` paths in the documentation are relative to that extraction.
+An explicit ZIP always takes precedence. Missing objects, unexpected bytes or a stale source
+delta block verification; the launcher never downloads a replacement or accepts fewer checks.
+The obsolete data-only `SPARK_ACCEPTANCE_KIT` archive cannot substitute for the full suite.
+Reconstruction is offline; later Cargo, tool installation and advisory checks may require network access.
 
-A release snapshot contains the exported commit **plus its pinned kit**, not just the source ZIP.
-The report records the commit, the kit's Git tree, ZIP and file-manifest SHA-256 values, and the digest
-of the combined snapshot. It checks the latter before and after the run. The ordinary engine archive
-contains neither kit nor examples. Its separate portable install check carries only the controls it
-needs and never requires Git or the complete ZIP.
+The launcher reads committed blobs, not checkout-dependent line endings or untracked files. It stages
+two independent temporary trees and checks both digests before and after the gate. Distribution
+executables are built from the unmodified product tree. The other tree restores the reviewed test
+sources, Cargo dev dependencies, tools and controls. The engine archive carries neither suite nor
+examples. Its separate portable install kit contains only the controls it needs.
 
-Keep the commit that owns the pinned tree reachable when merging. Squashing or copying the final
-tree alone can leave a new clone without the kit; retain a verified ZIP in that case. Review changes
-to controls separately, update all three pins together, and never replace a baseline to silence a failure.
+To inspect the matrix (`tools/release-matrix.toml`), `tests/fixtures/`, `tests/scenarios/` or `tests/golden/`,
+export a new directory **outside** the checkout. Paths to these resources in this guide and the API
+reference are relative to that workspace, not the internal layout of the ZIP:
+
+```sh
+python tools/release.py --export-workspace ../spark-qa
+```
+
+This manual copy has no Git metadata and is **not** release evidence. Run individual tools there.
+For `tools/fuzz.sh`, first put the exported sources in their own clean, local Git checkout with the
+required nightly toolchain. Do not copy QA sources or generated test artifacts back to the product.
+
+### Update a covered source
+
+1. Before editing, export the working baseline as above. Keep its `.spark-qualification.json`.
+2. Commit the product edits. Mirror each change to a covered Rust or Cargo file in the corresponding
+   exported file, preserving the tests and updating them where necessary. Keep Git blob line endings.
+3. From the product root run `python tools/release.py --propose-kit ../spark-qa ../spark-review`.
+   This compares the two versions of every covered file against the pinned baseline, checks that
+   the proposed delta does not discard new production lines, and replays it. Only a **new** review
+   directory is written; nothing is adopted automatically.
+4. Review the product and QA changes in `review.diff` and the pin in the proposed `release.py`.
+   Preserve `spark-qa.zip` separately. Only after review, replace `tools/release.py` with that
+   proposed launcher, commit it, set `SPARK_QA_KIT` to the new archive and rerun `--catalog` and
+   `--quick`. A replacement marked `portable_only` requires that exact ZIP even in a full clone.
+
+This path updates the existing source deltas, not the set of covered paths. Adding, removing
+or renaming a target, changing standalone controls or altering the launcher protocol requires a
+separate reviewed suite revision. Never relax a baseline to silence a failure.
+
+### Regenerate Luau reference
+
+Follow [the contributor guide](../../CONTRIBUTING.md#regenerate-the-luau-reference) in the exported
+workspace. `SPARK_BLESS=1 cargo test --locked -p spark-api --lib generated_files_are_current` in
+generated headers refers to that copy, not the product checkout. Transfer only reviewed generated
+docs and run the check again without the blessing flag.
 
 ## Local checks
 
-For a short local gameplay pass run `python tools/playcheck.py target/debug/spark.exe` after building the CLI.
+For a short local gameplay pass run `python tools/release.py --playcheck target/debug/spark.exe` after building the CLI.
 For a packaged preview, commit the intended changes and run **one** command instead:
 
 ```powershell
-python tools/playcheck.py --package --jobs 2
+python tools/release.py --playcheck --package --jobs 2
 ```
 
 The second form exports HEAD with the pinned kit, builds a locked release CLI and editor, creates and reinstalls
 the distribution in a temporary profile, and runs the checks against the installed CLI. It also produces a
 [portable installation kit](#second-desktop-test-the-actual-archive-without-a-checkout) marked `desktop-playcheck`.
-The first build may take time; its per-commit build cache is separate from the desktop gate.
+The first build may take time. Product and qualification Cargo outputs use separate caches.
 
 Both forms stage each [release route](#offline-check-kit) with its example, including
 `graphics/material-import` and `graphics/particle-bursts`. The report retains the full relative game path.
@@ -91,8 +127,8 @@ Use the following on a GPU-equipped desktop. Both commands export HEAD to a fres
 the quick run. Save and commit your changes first. Neither command imports local untracked files:
 
 ```sh
-python3 tools/verify.py --public --quick --jobs 2
-python3 tools/verify.py --public --snapshot --jobs 2
+python3 tools/release.py --public --quick --jobs 2
+python3 tools/release.py --public --snapshot --jobs 2
 ```
 
 `quick-public` checks the source catalog, gate regressions, format, Clippy and debug workspace tests.
@@ -102,9 +138,9 @@ thresholds on those checks still apply. The private gameplay suite, agent evalua
 images are out of scope, not passes. Reports in `target/release-gate/public/` say `release_evidence: false`
 and never replace the normal or extended reports.
 
-Run `python -B tools/verify.py --public --quick --jobs 2` locally for source checks.
+Run `python -B tools/release.py --public --quick --jobs 2` locally for source checks.
 For a Windows x64 preview with both native graphics APIs, use
-`python -B tools/verify.py --snapshot --public --windows-graphics --jobs 2` instead.
+`python -B tools/release.py --snapshot --public --windows-graphics --jobs 2` instead.
 Keep the report, verified ZIP, matching install-check kit and their SHA-256 files together.
 
 To check that exact archive on a clean Windows VM, transfer only the verified files, not a build
@@ -126,7 +162,7 @@ but a failed or skipped GPU check is not a desktop pass. Do not lower the gate's
    query alone can overlook a missing dependency such as `libffi.pc` in a custom sysroot. For window tests, use a
    running display server or Xvfb. A usable wgpu adapter is required: a renderer test that cannot create a device
    fails the gate instead of skipping.
-4. Run `python tools/verify.py --install-tools --jobs 2` (`python3` on Unix if needed) to install the CLI and editor
+4. Run `python tools/release.py --install-tools --jobs 2` (`python3` on Unix if needed) to install the CLI and editor
    minimum Rust versions through Rustup, the pinned Cargo dependency checkers and the verified luau-lsp analyzer.
    The gate checks the plugin versions against `tools/release-matrix.toml` and runs `spark check --types` with the analyzer.
    A locked build is not an offline build: dependency checks still refresh advisory databases and registry metadata.
@@ -134,25 +170,24 @@ but a failed or skipped GPU check is not a desktop pass. Do not lower the gate's
    Run the desktop gate:
 
 ```powershell
-python tools/verify.py --snapshot --jobs 2
+python tools/release.py --snapshot --jobs 2
 ```
 
 ```sh
-python3 tools/verify.py --snapshot --jobs 2
+python3 tools/release.py --snapshot --jobs 2
 ```
 
-   `--snapshot` exports HEAD to a fresh directory under `target/gate-snapshot/`, checks the source digest before and
-   after the run, and keeps Cargo outputs separate by revision in `target/gate-build/<sha16>`.
-   The full gate refuses a dirty checkout on purpose; use
-   `python tools/verify.py --quick` (format, Clippy, the gate's regressions, debug workspace tests) while iterating.
+   Both `--snapshot` and `--quick` require a clean tracked checkout. Cargo outputs live below
+   `target/gate-build/<sha16>/` in `product/` and `checks/` (or under `CARGO_TARGET_DIR` if set).
+   Use `python tools/release.py --quick` after a commit for format, Clippy, regressions and debug tests.
    The gate runs the ignored measurement tests with their recorded budgets and compares every golden, including
    the packed game, against its reviewed image.
 
-5. Read `target/release-gate/report.json`. Check the run timestamps, `completed`, `passed` and source first.
-   A working tree with `dirty_at_start: true` names its parent commit, not a verified release. The snapshot
-   reports the digest of the exported files. The report records the commit SHA, platform, architecture, detected GPU, and
-   each check's result and any failure or skip reason. Every required check must pass. Preserve the report
-   alongside the archive. Quick mode is a development check.
+5. Require a zero exit status and a **fresh** `target/release-gate/report.json`. A launcher failure
+   can leave an earlier report in place. Check the timestamps, commit, `completed`, `passed`, platform,
+   GPU and every required result. Verify `product_source_digest` (product), `source_digest` (restored
+   workspace) and `qualification_kit_sha256`; keep the exact report with the tested archive.
+   Quick mode is a development check, not release acceptance.
 6. Perform the manual editor, input, audio and native-dialog checks on each supported platform, including a clean
    machine without the Rust development toolchain. The automated artifact smoke uses a temporary installation and
    a PATH with no Rust tools. It opens the scene project in the installed GUI editor and waits for a frame.
@@ -176,7 +211,7 @@ The minimum renderer-test count in the matrix is a coverage floor, not a count o
 A renderer test can initialize on software Vulkan. Record the actual adapter for every required API;
 a software run cannot replace hardware verification on the target desktop.
 
-To investigate a slow launch, run `python tools/startup_trace.py SPARK --backend dx12 --sha256 HASH`
+In the [exported workspace](#offline-check-kit), investigate a slow launch with `python tools/startup_trace.py SPARK --backend dx12 --sha256 HASH`
 with the intended executable and its verified SHA-256 (or use `--backend vulkan`). On Windows, add
 `--confirm-hardware-ready` only when GPU load is safe. One 480×270 GI process records 100 draws
 and parent-observed log intervals. The interval ending at `shutdown_complete` includes the draws,
@@ -185,7 +220,7 @@ These are not GPU timestamps, display latency or release evidence.
 
 ### Frame and memory budgets
 
-Use the installed **release** CLI, a quiet machine and the same driver. Save each JSON result along with the
+From the [exported workspace](#offline-check-kit), use the installed **release** CLI on a quiet machine with the same driver. Save each JSON result along with the
 executable's `spark --version --json`. Capture each target separately; two APIs on the same board are not two GPUs.
 
 ```sh
@@ -232,6 +267,8 @@ increase the run length if necessary. Do not sum these peaks or add them to the 
 
 ### Matched scene-node workload
 
+From the [exported workspace](#offline-check-kit):
+
 ```sh
 python tools/compare_actors.py /path/to/spark /path/to/godot
 ```
@@ -264,7 +301,7 @@ force a backend. Passing a headless image comparison does not verify a window, a
 
 On an existing WSL installation, keep the checkout on the Linux filesystem rather than `/mnt/c`.
 Use the [Linux development packages](../../README.md#build-from-source) and the pinned Rust toolchain.
-On a memory-constrained host, start with `python3 tools/verify.py --quick --jobs 2`. For windowed
+On a memory-constrained host, start with `python3 tools/release.py --quick --jobs 2`. For windowed
 tests without WSLg, use `xvfb-run -a`. Cross-compilation alone does not run a desktop test.
 
 For a **functional** headless check only, use Mesa's lavapipe ICD in a subshell. Install
@@ -289,14 +326,14 @@ out of subsequent native runs.
 
 ### Private fixture run (not a self-contained release)
 
-The snapshot runs the gate and matrix committed at HEAD. It never imports untracked scenarios
+The snapshot runs the gate and matrix pinned by HEAD. It never imports untracked scenarios
 or an evaluator from the working tree by default. Missing required inputs block acceptance.
-The quick check uses the working tree with the same pinned kit and is not release evidence.
+The quick check uses committed HEAD with the same pinned kit and is not release evidence.
 
 To run the same checks with explicitly supplied, reviewed inputs, use all three options together:
 
 ```sh
-python3 tools/verify.py --snapshot --jobs 2 --scenario-pack /private/scenarios.zip --scenario-sha256 "$ZIP_SHA256" --bench-dir /private/bench
+python3 tools/release.py --snapshot --jobs 2 --scenario-pack /private/scenarios.zip --scenario-sha256 "$ZIP_SHA256" --bench-dir /private/bench
 ```
 
 The ZIP must contain only the original 14 files named `examples/<game>/tests/<name>.luau`
@@ -313,7 +350,7 @@ Even a pass here does not replace the ordinary snapshot report or qualify its ar
 A reviewed set with additional visual references can instead be supplied with:
 
 ```sh
-python3 tools/verify.py --snapshot --jobs 2 --private-inputs /private/inputs --private-sha256 "$MANIFEST_SHA256"
+python3 tools/release.py --snapshot --jobs 2 --private-inputs /private/inputs --private-sha256 "$MANIFEST_SHA256"
 ```
 
 The directory contains the same `scenarios.zip` and `bench/` as above, plus `goldens/<game>.png`
@@ -427,12 +464,19 @@ The full gate builds the locked release CLI and GUI editor, packages both execut
 reinstall, and verifies that a missing, broken or mismatched editor is rejected without replacing the old pair or
 unrelated files in the install directory. Both installed executables must report the
 candidate version and commit. The gate enumerates templates with `spark new --list-templates`, finds games under
-`examples/` and `tests/fixtures/games/`, stages their routes from `tests/scenarios/`, and compares the kit baselines listed in [the desktop matrix](../../tools/release-matrix.toml).
+`examples/` and `tests/fixtures/games/`, stages their routes from `tests/scenarios/`, and compares the kit baselines listed in [the desktop matrix](#offline-check-kit).
 The catalog requires two starters, two Luau games, one Rust game, the Rust motion-matching oracle and 46 Luau fixtures.
 Use `starters/2d` and `starters/3d` in the scenario tree to keep standalone starters out of the fixture categories.
 A new public game cannot replace any of the 20 fixture routes or 29 reference images. The installed CLI builds
 a packed game, which is then copied out of the project and run without source files. The archive and its SHA-256
 file are in `target/release-gate/`. Keep the archive that passed these checks for the candidate SHA.
+
+The packager appends the exact commit URL from `workspace.package.repository` to the distribution
+README. Confirm that the link resolves to the shipped revision before publication. Keep the matching
+source available with the release. Both installers keep `LICENSE`, `THIRD_PARTY_LICENSES.md` and
+`README.md` as `spark-license.txt`, `spark-third-party-licenses.txt` and `spark-release.md` beside
+the executables. The gate checks their bytes after installation and reinstallation and checks that
+invalid archives leave the old installation intact.
 
 Close running Spark processes before updating. Both installers compare CLI and editor versions and revisions
 before replacing either executable. Legacy pairs without a revision are compared by version only. For a CLI-only

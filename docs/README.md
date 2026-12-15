@@ -17,7 +17,7 @@ and types, and the [recipes](GAME_RECIPES.md) for complete examples.
 [llms.txt](../llms.txt) is the complete index: one line per shipped file, including the 38 topic pages under `api/`.
 
 `spark new` and `spark docs` install version-matched documentation inside a game. The generated index,
-reference and registry come from the API sources. Regenerate them with `SPARK_BLESS=1 cargo test -p spark-api`.
+reference and registry come from the API sources. Follow the [reference regeneration steps](dev/RELEASING.md#regenerate-luau-reference) in the external QA workspace.
 
 ## Work on the engine
 

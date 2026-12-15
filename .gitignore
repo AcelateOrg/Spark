@@ -1,5 +1,4 @@
 /target/
-fuzz/target/
 **/*.rs.bk
 *.pdb
 dist/

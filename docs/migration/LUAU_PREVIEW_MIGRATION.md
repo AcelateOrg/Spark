@@ -76,5 +76,5 @@ function start()
 end
 ```
 
-The [installed CLI check](../../tools/e2e/typecheck.py) also exercises these cases. On the `18fceb8`
+The installed CLI check (`tools/e2e/typecheck.py` in the [exported workspace](../dev/RELEASING.md#offline-check-kit)) also exercises these cases. On the `18fceb8`
 Windows CLI with luau-lsp 1.70.1, the example above completed one frame with no diagnostics.

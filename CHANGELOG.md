@@ -13,9 +13,13 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
-- The [examples](examples/README.md) now contain a 2D and a 3D starter plus three small games.
-  Paths beginning with `tests/fixtures/` below refer to the [offline check kit](docs/dev/RELEASING.md#offline-check-kit),
-  not the engine archive. A game's own `tests/` directory works as before.
+- The [examples](examples/README.md) now start with two small projects: Tiny Kite (2D) and Alpine Post (3D).
+  Three playable games show how to build a full loop: solve rooftop puzzles in Owl Shift, fly between
+  streamed islands in Moonwake or time five taps in Orbit Lanterns. The Rust package is still named `hello`.
+- Engine regression tests, reference scenes, images and developer checks now live in a separate
+  [offline check kit](docs/dev/RELEASING.md#offline-check-kit). The extra scenes named below are
+  part of that kit, not folders in a fresh checkout. You can still run `spark test` on your own game
+  and use the scenarios that `spark new` creates.
 
 - `spark bake-gi . --out assets/rooms.sparkgi` precomputes fixed diffuse probe grids on the CPU.
   Point `graphics.gi_bake` at the cache to start matching rooms at full coverage. Missing or changed
@@ -23,10 +27,10 @@ before raising `spark = "..."` in `game.toml`.
 - Stream individual fixed rooms in the background with `spark bake-gi . --room N` and
   `graphics.gi_stream`. Use `graphics.gi_stream_status` to see which rooms are ready or still tracing.
 - `Particles:burst_gpu(n)` moves a single additive, equal-lifetime shower to the vertex shader.
-  The same call falls back to the CPU for unsupported or overlapping bursts. Try Space in
-  `tests/fixtures/games/graphics/particle-bursts` to compare two seeded fountains.
+  The same call falls back to the CPU for unsupported or overlapping bursts. In the kit’s
+  `particle-bursts` scene, press **Space** to compare two seeded fountains.
 - `Particles:set_compute(true)` simulates continuous emitters and overlapping bursts on the GPU.
-  Press C in the same example for a stream, then Space to switch to the CPU without restarting it.
+  Press **C** in the same scene for a stream, then **Space** to switch to the CPU without restarting it.
 - A saturated particle emitter no longer fires a stray spark after its rate drops to zero.
   Both 2D and 3D keep fractional timing and skip births that would exceed the live limit.
 - After a large burst, a sustained drop in live particles now shrinks the mesh and compute buffers.
@@ -39,12 +43,12 @@ before raising `spark = "..."` in `game.toml`.
   mappings. Add `..` to exhaustive patterns. Existing constructors and Luau calls need no change.
 - Direct sunlight and local lights now contribute to fabric sheen even without clear coat.
 - Author up to four local diffuse GI boxes with `graphics.gi_volumes`. They share one atlas and update
-  budget. Try **M** and **P** in `tests/fixtures/games/graphics/gi-probes` to see light stay inside each room.
+  budget. Try **M** and **P** in the kit’s `gi-probes` scene to see light stay inside each room.
 - Import glTF lacquer and frosted glass with their own roughness and PBR settings.
-  `tests/fixtures/games/graphics/material-import` compares them with native materials.
+  The kit’s `material-import` scene compares them with native materials.
 - Import glTF `KHR_materials_sheen` with independent RGB and roughness maps. Use
   `Material:with_sheen_color` and `:with_sheen_maps`, or press **F** then **Space** in the same
-  example to compare the imported fabric with native colors. Each map can now apply a separate glTF
+  scene to compare the imported fabric with native colors. Each map can now apply a separate glTF
   `KHR_texture_transform`, even when they share an image. Rigid and skinned glTF/GLB meshes support separate
   dense or sparse UV sets at full detail, from embedded data or verified companion files.
   Only non-identity transforms need
@@ -70,13 +74,13 @@ before raising `spark = "..."` in `game.toml`.
   folders with `.luau` in their name.
 - A delayed audio output can connect while the game window is minimized. Full Linux and macOS
   snapshots require native Vulkan and Metal adapters respectively.
-- Run [source and installation checks](docs/dev/RELEASING.md#public-preview) locally or on a separate
+- Run [source and installation checks](docs/dev/RELEASING.md) locally or on a separate
   machine. The repository no longer runs GitHub workflows.
 - `Cutscene.camera`, `Cutscene.animation`, `Cutscene.audio` and `Cutscene.event` coordinate cues on one
-  timeline. `Sound:pause()` and `Sound:resume()` affect a single voice. Try `tests/fixtures/games/gameplay/cutscene`.
+  timeline. `Sound:pause()` and `Sound:resume()` affect a single voice. See the kit’s `cutscene` sequence.
 - `graphics.debug_view` and `spark screenshot --debug-view` accept `wireframe` for triangle edges and
   `overdraw` for mesh coverage before depth rejection. Coverage is not a GPU time measurement.
-  The optional moon now illuminates silhouettes after sunset. Try N in `tests/fixtures/games/graphics/day-cycle`.
+  The optional moon now illuminates silhouettes after sunset. Try **N** in the kit’s `day-cycle` scene.
 - Opt in to GPU culling and level selection on terrain and supported static glTF imports with
   `graphics.meshlet_lod = true`. On Windows and Linux, `spark import . --lod` enables per-patch detail
   within a baked mesh level. Check `bench.meshlet_lod` for preparation, fallback and triangle counts.
@@ -97,9 +101,9 @@ before raising `spark = "..."` in `game.toml`.
   local and bundled declarations without replacing the game's files.
 - Strict Luau accepts `on` and `once` callbacks with no return. An explicit first result of `true`
   still stops event propagation.
-- `python tools/playcheck.py --package --jobs 2` builds an installable preview of committed HEAD.
-  It runs gameplay against the installed CLI, compares five reference scenes on the requested hardware
-  APIs, records frame times and runs standalone players for saves and streaming. It is not a stable-release gate.
+- The offline kit can check an installed preview, compare five reference scenes on the selected
+  graphics APIs, record frame times and run standalone players for saves and streaming.
+  This quick check does not qualify a stable release.
 - Animation states can carry ordered, masked layers. Checkpoints with authored layers require at least v3.
   Fading a masked layer no longer resets unrelated bones,
   and skinning preserves simulated and recovering ragdoll poses.
@@ -108,8 +112,8 @@ before raising `spark = "..."` in `game.toml`.
   different bind axes and body proportions. `cloth:pin_to` can attach cloth particles to the final
   animated, IK or ragdoll pose in the same frame.
 - Moving irradiance grids keep overlapping probes. Volumetric light respects occluders and the
-  camera ray's visible distance. The atmosphere can include clouds, stars and a moon: try C and N
-  in `tests/fixtures/games/graphics/day-cycle`.
+  camera ray's visible distance. The atmosphere can include clouds, stars and a moon: try **C** and **N**
+  in the kit’s `day-cycle` scene.
 - Temporal AA uses both the current and previous transparency masks to suppress trails where
   blended 3D surfaces move or disappear on devices supporting the additional render target.
 - A rope with `stiffness < 1` stretches and contracts along the cable under load. Winching updates
@@ -121,7 +125,7 @@ before raising `spark = "..."` in `game.toml`.
 - Desktop verification requires all 24 named gameplay scenarios from the pinned kit. Private evaluator inputs are optional.
 - Contact shadows now also trace up to two local lights per pixel, stopping at the lamp.
 - Positional sounds keep the final transform of a removed subtree before the next audio mix.
-- The rope demo ties its winch directly to the boom to avoid an unstable contact at the pivot.
+- The kit’s rope demo ties its winch directly to the boom to avoid an unstable contact at the pivot.
 - Strict Luau: `obj.mass` is nil without a body **or when mass is automatic**; `obj.layer` and
   `obj.gravity_scale` are nil without a body. Use a nil check or `assert(obj.mass)` for a known
   explicit mass. Point lights have no `angle` or `softness`. Object.data reads
@@ -351,7 +355,7 @@ before raising `spark = "..."` in `game.toml`.
 - Runtime links: `nav.link(from, to, { bidirectional, cost, on_traverse })` joins two places (and islands) on either
   surface, `nav.unlink` removes one, and `on_traverse(object, link)` reports each crossing.
 - Painted areas: `nav.mark(name, min, max)` and `nav.area(name, cost)` set distance multipliers that change grid and
-  mesh routes; `tests/fixtures/games/gameplay/crowd-demo` shows 30 agents with avoidance, a carving crate and a link.
+  mesh routes; the kit’s `crowd-demo` scene shows 30 agents with avoidance, a carving crate and a link.
 - A runtime link on the grid must have both endpoints within 2 m of the baked surface (the mesh surface already
   refused an anchor in the air); an unreachable link is an error instead of a link that silently never walks.
 
@@ -407,7 +411,7 @@ before raising `spark = "..."` in `game.toml`.
   is a Texture you draw on a material; `play`, `pause`, `seek`, `stop`, `set_looping`, `set_volume` and `destroy`
   control it, and `on("video_ended", fn)` reports the end of a non-looping clip. `seek` waits for the exact frame, so
   scrubbing and tests are deterministic, while normal playback follows the simulation clock on a decoder thread.
-  `Video.max` is the per-world limit. Format and decisions: `docs/dev/adr/0015-video.md`; example: `tests/fixtures/games/2d/video-demo`.
+  `Video.max` is the per-world limit. See [the video format](docs/dev/adr/0015-video.md) and the kit’s `video-demo` scene.
 
 ### Templates
 
@@ -462,18 +466,18 @@ before raising `spark = "..."` in `game.toml`.
   automatic exposure (eye adaptation). The GPU meters the frame as the geometric mean of its log2 luminance, the CPU
   adapts the EV at a frame-rate-independent speed and the linear scene is scaled by `2^EV` before color grading and
   tonemapping. Off by default; one frame of lag (the meter is read back without ever blocking the frame).
-  Showcase: `tests/fixtures/games/graphics/auto-exposure`.
+  The kit’s `auto-exposure` scene shows the adaptation.
 - `graphics.render_scale` (0.5..1, same knob as `graphics.scale` in that range): temporal upscaling with
   `graphics.taa`. The 3D scene renders at the fraction, TAA reconstructs it at window size with a Catmull-Rom history
   and a light unsharp mask, and everything after TAA (SSAO, bloom, 2D layer) runs at full size. 0.67 renders 45% of
   the pixels and stays close to native; `spark-render`'s `taa_upscale_bench` (GTX 1660 SUPER, 1280x720) reports
   3.62 ms GPU at 1.0 versus 2.25 ms at 0.67 for a shading-bound scene, while a scene where the post chain dominates
-  pays the ~0.2 ms of the reconstruction instead. Showcase: `tests/fixtures/games/graphics/temporal-upscale`.
+  pays the ~0.2 ms of the reconstruction instead. See the kit’s `temporal-upscale` scene.
 - GPU-driven culling: the color pass now draws from compacted instance lists the GPU builds, with one compute pass
   over the frame's instance records (frustum and the previous frame's Hi-Z occlusion) and `DrawIndexedIndirect`
   arguments per batch, so 100k instanced objects can be culled without a CPU round trip. The CPU path remains the
   fallback on adapters without the compute/indirect features, and `spark bench` / `spark report` report `gpu_culled`
-  and `gpu_visible` (one frame old) next to the CPU counters. `tests/fixtures/games/graphics/city-100k` is the reference scene.
+  and `gpu_visible` (one frame old) next to the CPU counters. The reference scene is `city-100k` in the kit.
 - Dense point lights no longer break the lit pool into rectangular cluster blocks: a cluster keeps its 128 most
   important lights (brightness at the cell) instead of the first 32, 256 lights of moderate range fit without a cut,
   `lights_dropped` counts distinct lights drawn nowhere (never more than the light count) and the new
@@ -539,7 +543,7 @@ before raising `spark = "..."` in `game.toml`.
   bench --json` and `spark report --json` include them as `stream`.
 - `spark world split big.scene --cell 64 [--out DIR] [--json]` splits one scene into `cell_X_Z.scene` files by object
   position, plus `persistent.scene` and `world.toml`; splitting the same scene again is byte-identical.
-- New example `tests/fixtures/games/3d/open-world`: a 7x7 world streamed around a fly camera, with a minimap of the loaded cells.
+- The kit’s `open-world` scene streams a 7×7 world around a fly camera. A minimap shows which cells are loaded.
 
 ### Input
 
@@ -628,7 +632,7 @@ before raising `spark = "..."` in `game.toml`.
 - `terrain.create({ size, resolution, height, max_height, layers, splat })`: a CPU height grid drawn as chunked LOD
   meshes with up to four baked, triplanar material layers (splat or slope/height rules), a matching rapier heightfield
   collider, and `ground:height(x, z)`, `ground:normal(x, z)` and `ground:set_height(x, z, radius, delta)`, which
-  rebuilds the touched chunk meshes, their baked textures and the collider. New `tests/fixtures/games/3d/terrain-demo`.
+  rebuilds the touched chunk meshes, their baked textures and the collider. See the kit’s `terrain-demo` scene.
 
 ### AI tooling
 
@@ -706,11 +710,11 @@ before raising `spark = "..."` in `game.toml`.
   and colour as BC3, or BC7 with `--bc7`. `--no-bc5` leaves normal maps uncompressed and `--bc5` compresses them on
   their own. The cache records its codec (`spark import` prints `imported (bc5)`), a second run reports `current`, and a
   device without BC texture support, or an image whose size is not a multiple of 4, loads the uncompressed chain.
-  The BC7 encoder is a from-scratch mode-6 encoder in `crates/spark-core/src/bc7.rs`; the bound it documents (mean at
+  The BC7 encoder is a from-scratch mode-6 encoder in `crates/spark-codecs/src/bc7.rs`; the bound it documents (mean at
   most 2.0, worst at most 16 per channel) is enforced on its CPU decoder, a GPU test decodes the same blocks with the
   driver and asserts worst at most 8 on a clean ramp, and the CLI fixture uses its own tuned bounds — three different
   numbers for three different fixtures, not one claim about all three.
-- Hi-Z occlusion culling ships with the honest numbers: on the shipped fixture (one wall and eight cubes behind it)
+- In the Hi-Z occlusion scene (one wall and eight cubes behind it),
   instances go from 9 to 1 with 8 reported as occluded and the picture unchanged (mean channel error 0.0). The readback
   never waits for the GPU, and the per-object query is skipped with a provably necessary condition, which measured
   0.25-0.36 ms of the frame. The 2.86 ms p50 recorded in the board is a measurement on the reference GPU (GTX 1660
@@ -764,8 +768,8 @@ before raising `spark = "..."` in `game.toml`.
 
 ### Release verification
 
-- Local verification and CI share a desktop gate for clean commits, minimum Rust versions, GPU checks and installed
-  CLI and editor smoke tests. The release workflow collects the archives verified by that gate.
+- In this preview, local verification and CI shared a desktop gate for clean commits, minimum Rust versions,
+  GPU checks and installed CLI and editor smoke tests. The release workflow collected the verified archives.
 - The generated `SpawnProps`, `BodySpec`, `ColliderPart`, `Body2dSpec`, `ColliderPart2d` and `LightSpec` tables are
   checked against the script parsers: every documented key must reach a typed converter, and undocumented keys stay
   rejected. Units, ranges and defaults come from the same registry text the gate regenerates and compares.
@@ -782,7 +786,7 @@ before raising `spark = "..."` in `game.toml`.
   a drop counter, and a per-source limiter on `CONNECT`, so a flood of small packets or handshakes cannot grow memory
   without bound. A normal packet still gets through after the cap is hit.
 - `THIRD_PARTY_LICENSES.md` ships the Luau runtime license (it is linked into the binary through `luau0-src`) and no
-  longer contains the unfilled `{yyyy}` appendix of the Apache text; `cargo test -p licenses` fails if it goes stale.
+  longer contains the unfilled `{yyyy}` appendix of the Apache text. The release checks also detect stale notices.
 
 ### Editor
 - **One Play path.** The menu, the toolbar and `F5`/`Ctrl+P` all go through the same entry point, which saves (or
@@ -1157,7 +1161,7 @@ before raising `spark = "..."` in `game.toml`.
 - **Security / robustness:**
   - FBX loader no longer panics or exhausts memory on malformed files (checked indices and arithmetic, caps on nesting,
     nodes, arrays and inflated bytes, parent cycles repaired); glTF index buffers are validated and a panic inside the
-    `gltf` crate becomes a load error. Seeded mutation tests in `spark-core/tests/fbx_robustness.rs`, cargo-fuzz skeleton in `fuzz/`.
+    `gltf` crate becomes a load error. The preview added seeded mutation checks and a cargo-fuzz harness.
   - Devtools link is authenticated (protocol 3): Spark Editor issues a per-run token through `SPARK_DEVTOOLS_TOKEN` and drops
     connections with a wrong or missing token or from non-loopback peers.
   - `ImageData` is validated (size cap 16384, checked arithmetic); invalid images fall back to a placeholder instead of panicking.
@@ -1174,20 +1178,21 @@ before raising `spark = "..."` in `game.toml`.
 - `docs/AI_GUIDE.md`: the short start for AI agents (what is easy to get wrong, coming from other engines, recipes run by a test). It is
   copied into games and readable over MCP (`spark_guide` topic `agents`).
 - Descriptions in `API_REFERENCE.md`, `api.json` and `spark api` belong to the right entry (they were shifted by one inside tables).
-- Examples: `demo` is now `showcase/playground`, `hello` is `rust-hello`. Developer documents moved to `docs/dev`.
+- This preview renamed the original `demo` and `hello` examples to `playground` and `rust-hello`.
+  Developer documents moved to `docs/dev`.
 - `spark bench path/to/game`: p50 / p95 / max of update, recording and GPU time per frame (`--json`).
 - Devtools / MCP `scene_apply`: `spawn` nodes carry the `camera` and `tags` components, and `set` works on `camera.fov` and `tags`.
 - The `script` component is in the component registry: commands `add_component`/`remove_component` and `set` on `script.path` and `script.props.<name>` (also in devtools / MCP JSON, undoable); a prop change reaches a running script's `self.<prop>` on the next frame.
 - `spark check --json` reports failures of scripts attached to objects (SPK code, script path, node id).
 - Devtools protocol 4: `EditorCommand::Command` applies a JSON `Command` (spawn, delete, set, reparent, add/remove component, batch) to the running game through `World::apply` and answers with the inverse command, the changed node ids or a structured error (`code`, `message`, `path`, did-you-mean `suggestions`). Scene snapshots carry `node_id`. `SetObject` still works (now a batch of `SetProperty`); games and editors of protocol 2 and 3 still connect. See ADR 0005, C-13.
-- CI runs `cargo fmt --check` and `clippy -D warnings` with no allowed lints; `rustfmt.toml` added.
+- This preview added `rustfmt.toml` and ran `cargo fmt --check` and `clippy -D warnings` in CI.
 - Every `spark check --json` error has a stable `code` (`SPK-1000`..`SPK-1006`, `SPK-1100` syntax, `SPK-1101` types) and an
   optional `hint`; the table is under "Error codes" in `docs/SPARK_API.md`.
 - **Third-party notices are shipped**: `THIRD_PARTY_LICENSES.md` (generated by `cargo run -p licenses` from `cargo metadata`,
   with a staleness test; a compact list of name / versions / license / repository / copyright holders plus one copy of each
   license text, ~100 KB) goes into release archives; `spark build` writes `THIRD_PARTY_LICENSES.txt` next to the game and into
   its archive; `spark licenses` and `game --licenses` print it.
-- `deny.toml` + a CI `cargo-deny` job (licenses, bans, sources). `ASSETS.md` lists the origin and license of every media file.
+- This preview added `deny.toml` and a CI `cargo-deny` job for licenses, bans and sources. `ASSETS.md` lists the origin and license of every media file.
 - The stray `crates/spark-editor.zip` archive was removed; `*.zip` is ignored.
 - Removed foreign assets that came from another project (`figure.glb` test model, `hit.wav` / `spawn.wav` demo sounds). The
   model tests generate a small skinned rig at run time in a temp folder; the demo example no longer plays sounds.
@@ -1215,21 +1220,21 @@ before raising `spark = "..."` in `game.toml`.
 - **Hot reload of one module** (ADR 0006): saving a module you `require` (or an object script) no longer restarts the game. The file runs again, its table is updated in place (everybody holding it sees the new functions), the optional `on_reload(old)` hook gets a copy of the previous table, and the scene, objects and loaded assets stay. Object scripts keep their `self` state. A broken module keeps the old version running with a "Module error" banner. `main.luau` (and a module that returns a function) still restarts. Files are checked every 50 ms (was 300). Measured with 50 models loaded: a reload takes under 1 ms. The devtools undo tokens are dropped when the game restarts (`World::resets`).
 - **`spark mcp` scene and live-game tools** (ADR 0006): `scene_read`, `scene_apply` (JSON commands, all-or-nothing, structured errors `{code, message, path, suggestions}`, an `inverse` command that undoes the call; on a `.scene` file or on the attached game), `attach` (launches the game with devtools, or `listen` and returns `{addr, token}`), `game_control` (status, pause, resume, step, reload, overlay, stats) and `detach`.
 - **`.scene` format v1** (TOML, ADR 0003, described in `docs/SCENE_FORMAT.md`): the new `spark-scene` crate reads and writes scene and prefab files; the document model, `capture(world)` and `instantiate(doc, world)` are in `spark_core::doc`. The writer is canonical (field order, defaults left out, degrees, hex colors, shortest numbers), so loading and saving a canonical file gives the same bytes. Errors carry the line, unknown component and field names come with a "did you mean", duplicate ids and missing parents are rejected, a mesh made by `Mesh.custom` or a texture handle is reported by node instead of being dropped.
-- **Prefabs and scenes in scripts**: `scene.load(path, { replace = bool })` returns the root objects of a `.scene`, `scene.save(path)` writes every object and the environment to a `.scene` (returns a list of warnings; not in packed games), and `spawn("prefabs/door.prefab", { position = ... })` creates an instance of a `.prefab`. Paths stay inside the game folder; errors name the file and the line. A scene node with `prefab = "..."` is an instance: its own components replace the prefab root's, `[node.overrides]` (`"leaf/material.color" = "#8a3b2f"`) changes the prefab's other nodes, and children added in the scene use `parent = "door1"` or `parent = "door1/leaf"`. When saving, overrides are computed by diffing the instance against a fresh one, so a value set back to the prefab's disappears from the file. v1: property overrides and added children only; nested prefabs are rejected, removed or reparented prefab nodes are reported as warnings and not saved. New in the Rust API: `spark_scene::{load_scene, save_scene, spawn_prefab, expand, collapse}`, `spark_core::doc::instantiate_replacing`. New example `tests/fixtures/games/beginner/08-scenes`.
+- **Prefabs and scenes in scripts**: `scene.load(path, { replace = bool })` returns the root objects of a `.scene`, `scene.save(path)` writes every object and the environment to a `.scene` (returns a list of warnings; not in packed games), and `spawn("prefabs/door.prefab", { position = ... })` creates an instance of a `.prefab`. Paths stay inside the game folder; errors name the file and the line. A scene node with `prefab = "..."` is an instance: its own components replace the prefab root's, `[node.overrides]` (`"leaf/material.color" = "#8a3b2f"`) changes the prefab's other nodes, and children added in the scene use `parent = "door1"` or `parent = "door1/leaf"`. When saving, overrides are computed by diffing the instance against a fresh one, so a value set back to the prefab's disappears from the file. v1: property overrides and added children only; nested prefabs are rejected, removed or reparented prefab nodes are reported as warnings and not saved. New in the Rust API: `spark_scene::{load_scene, save_scene, spawn_prefab, expand, collapse}`, `spark_core::doc::instantiate_replacing`. The `08-scenes` example is now in the offline kit.
 - **Object scripts** (ADR 0005): `obj:attach_script("src/door.luau", { speed = 4 })`, `obj.script`, or `[node.script]` with `[node.script.props]` in a `.scene` / `.prefab` (instantiating a scene now attaches scripts instead of warning). The module returns a table with `props` (defaults) and `start / update / fixed_update / late_update / on_collision / on_destroy`; each object gets a `self` with `self.object`, forwarded Object members (`self.position`, `self:rotate_y(a)`) and its own state. Callbacks run after the global ones, in attach order. An error or infinite loop in one object's script fails only that object (logged once with `SPK-xxxx`, script, callback, object name and node id; devtools `script_error` gets an optional `node_id`); the game and the other objects keep running. Unknown or mistyped props and props named like an Object member are errors with a "did you mean" (`SPK-1008`); misspelled object callbacks are `SPK-1002`. See "Object scripts" in `docs/SPARK_API.md`.
 - **`spark migrate [--check] [--json] <path>...`**: rewrites `.scene` / `.prefab` files (or a folder of them) to the current `format_version`; `--check` writes nothing and exits 1 when a file needs migration. A file with a newer version than your Spark is refused with "update Spark".
 - **API registry**: `docs/API_REFERENCE.md`, `docs/api.json`, `llms.txt` are generated from `docs/spark.d.luau`; tests fail when the docs and the engine disagree. `spark new` ships them plus `CLAUDE.md`.
 - **Agent CLI**: `spark api search|show|list`, `spark doctor`, `spark screenshot`, `spark inspect`, `spark golden`, `spark diff`, `spark mcp` (Model Context Protocol server on stdio); `--json` on `new`, `docs`, `build`, `update`. Exit codes: 0 ok, 1 failed, 2 usage/environment.
 - Range checks: `camera.fov` 1..179, `near`/`far`, mesh sizes and radii, body `mass`/`friction`.
 - Devtools protocol 2: `SetObject` (edit a running object), `Hello.token`. Luau memory limit (1 GiB).
-- 12 examples (`tests/fixtures/games/beginner/01-hello` ... `showcase/`) with golden images; the old `starfall` example was removed.
+- This preview included 12 examples with reference images, starting with `01-hello`, and removed `starfall`.
 - **FBX import** (`.fbx` in `Model.load` / `spawn`): binary and ASCII 7.x, hierarchy, meshes per material, skins, animation stacks,
   unit / up-axis conversion, texture lookup next to the file with automatic PBR sets (`_Normal`, `_AO`, `_Roughness`, `_Metallic`, `_Opacity`).
 - `spawn(model, { node = "name" })` and `model.nodes`: use one part of a model that holds a whole kit.
 - **ORM maps** (`mat:with_orm_map`, `obj.orm_map`): ambient occlusion / roughness / metallic from one texture in PBR materials.
 - Opaque materials now cut out pixels with alpha < 0.3 (was 0.01): foliage no longer shows dark fringes.
 ### Luau API / tools
-- `spark new --template 3d|2d|empty` (the flag was documented but did nothing). New games get `tests/smoke.luau`.
+- `spark new --template 3d|2d|empty` (the flag was documented but did nothing). The original starter scenario was named `tests/smoke.luau`.
 - `spark check` also validates every `.wgsl`, `.png` / `.jpg` and `.gltf` / `.glb` in the game, and takes `--types`
   (type-check with luau-lsp). The JSON report has a new `notes` array.
 - `spark test`: `test.texts()`, `test.sees(s)`, `test.expect_text(s)`, `test.wait_text(s)` read what the game drew.
