@@ -83,6 +83,15 @@ Run `spark new --list-templates` to see all starters.
 
 ## Install
 
+Download [Spark Editor](https://github.com/AcelateOrg/Spark/releases) for your system.
+
+- **Windows x64** — run `Spark-Editor-x64.msi` as administrator. Launch **Spark Editor** from Start. Remove it under Installed apps.
+- **Ubuntu 22.04+ x64 (experimental)** — run `sudo apt install ./spark-editor_amd64.deb`. Launch it from Applications. Remove with `sudo apt remove spark-editor`.
+
+Open a new terminal and run `spark --version`. Remove obsolete portable installations from PATH if necessary. Preview packages are unsigned.
+
+### Portable archives
+
 Use a trusted engine archive if one is available. If you have a larger
 download that contains examples or reports, use the **inner** engine archive.
 Before extracting anything, compare its SHA-256 with the value from a trusted

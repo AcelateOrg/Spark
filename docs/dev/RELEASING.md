@@ -1,5 +1,20 @@
 # Releasing Spark
 
+## GitHub draft releases
+
+Push to `main` or run **Actions → Spark desktop → Run workflow** on main.
+The workspace version in Cargo.toml determines the tag (e.g. `v1.0.0`).
+Bump it and update Cargo.lock for each new published version. No personal token is needed.
+Only the draft job has contents write access. Builds run on Windows x64 and Ubuntu 22.04 x64.
+They check both executable revisions, run the 2D and 3D examples, install and remove the native packages,
+and produce portable archives and SHA-256 files.
+
+After both jobs succeed, open **Releases → Edit draft**. A rerun replaces matching assets
+and updates the target commit while preserving hand-written notes. Published versions are skipped.
+Wait for the latest run to finish, check the target and all four downloads and their checksums,
+review the qualification steps below, then select **Publish release** manually.
+The unsigned packaging workflow does not replace the offline QA kit or hardware checks.
+
 ## Current preview scope
 
 - **Windows 10/11 x64:** desktop preview. Before stable publication, verify the exact archive on a

@@ -6,7 +6,6 @@ use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, vec
 
 const MARK_PNG: &[u8] = include_bytes!("../assets/spark-mark.png");
 const LOGO_PNG: &[u8] = include_bytes!("../assets/spark-logo.png");
-const ICON_PNG: &[u8] = include_bytes!("../assets/app-icon.png");
 
 fn decode(png: &[u8]) -> Option<image::RgbaImage> {
     image::load_from_memory(png).map(|i| i.to_rgba8()).map_err(|e| log::warn!("logo: {e}")).ok()
@@ -46,6 +45,6 @@ pub fn wordmark(ui: &mut egui::Ui, height: f32, tint: Color32) -> egui::Response
 
 /// Window / taskbar icon.
 pub fn window_icon() -> Option<egui::IconData> {
-    let img = decode(ICON_PNG)?;
+    let img = decode(MARK_PNG)?;
     Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }

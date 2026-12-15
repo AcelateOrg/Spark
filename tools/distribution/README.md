@@ -52,6 +52,6 @@ Spark's source is licensed under MPL-2.0. Keep LICENSE and
 THIRD_PARTY_LICENSES.md with the executables. The latter contains the terms
 for third-party components, including the bundled font.
 
-The installer keeps the same documents next to the executables as
+The portable installer keeps the same documents next to the executables as
 `spark-license.txt`, `spark-third-party-licenses.txt` and `spark-release.md`
 (this file). Run `spark licenses` to view the bundled notices.

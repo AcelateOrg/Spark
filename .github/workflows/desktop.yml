@@ -1,0 +1,105 @@
+name: Spark desktop
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spark-desktop
+  cancel-in-progress: false
+
+env:
+  SPARK_BUILD_REVISION: ${{ github.sha }}
+  SPARK_GIT_COMMIT: ${{ github.sha }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Read workspace version
+        shell: bash
+        run: |
+          echo "VERSION=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" >> "$GITHUB_ENV"
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustc --version
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install wix --version 4.0.6 --tool-path "$env:RUNNER_TEMP\wix"
+          $env:PATH = "$env:RUNNER_TEMP\wix;$env:PATH"
+          ./tools/distribution/windows.ps1 -Version $env:VERSION
+      - name: Build Linux binaries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev libwayland-dev libffi-dev desktop-file-utils
+          desktop-file-validate tools/distribution/spark-editor.desktop
+          cargo build --locked --release -p spark-cli -p spark-editor
+      - name: Check examples and package
+        run: python tools/distribution/package.py
+      - name: Test Windows installation and removal
+        if: runner.os == 'Windows'
+        run: |
+          $msi = (Resolve-Path dist/Spark-Editor-x64.msi).Path
+          function Invoke-SparkMsi($operation) {
+            $p = Start-Process msiexec.exe -ArgumentList "$operation `"$msi`" /qn /norestart" -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode -ne 0) { throw "MSI $operation failed ($($p.ExitCode))" }
+          }
+          Invoke-SparkMsi /i
+          $link = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Spark Editor.lnk"
+          if (!(Test-Path $link)) { throw "Missing shortcut" }
+          python tools/distribution/package.py "$env:ProgramFiles\Spark"
+          if ($LASTEXITCODE) { exit 1 }
+          Invoke-SparkMsi /x
+          if ((Test-Path $link) -or (Test-Path "$env:ProgramFiles\Spark\spark-editor.exe")) { throw "Incomplete uninstall" }
+      - name: Test Debian installation and removal
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./dist/spark-editor_amd64.deb
+          python tools/distribution/package.py /usr/bin
+          sudo apt-get purge -y spark-editor
+          test ! -e /usr/bin/spark-editor
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - name: Prepare unpublished release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export VERSION
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          bash tools/distribution/draft.sh

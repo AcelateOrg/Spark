@@ -8,15 +8,15 @@
 #   SPARK_NO_PATH = 1               do not print PATH hints
 #   SPARK_CLI_ONLY = 1              allow no editor in a folder without one (release documents still required)
 #   SPARK_ARCHIVE = file.tar.gz     install from a verified local archive
-#   SPARK_REPO    = owner/repo      download from a fork (default dimskoff/Spark)
+#   SPARK_REPO    = owner/repo      download from a fork (default AcelateOrg/Spark)
 #   SPARK_ALLOW_UNVERIFIED = 1      install a release that has no .sha256 file (the checksum is verified otherwise)
 #
 # Installs matching `spark` and `spark-editor` (`spark editor`).
 # Archive formats: Linux x64, macOS arm64 (Apple Silicon). Build from source when no archive is available:
-#   git clone https://github.com/dimskoff/Spark.git && cd Spark && cargo build --release -p spark-cli
+#   git clone https://github.com/AcelateOrg/Spark.git && cd Spark && cargo build --release -p spark-cli
 set -eu
 
-repo="${SPARK_REPO:-dimskoff/Spark}"
+repo="${SPARK_REPO:-AcelateOrg/Spark}"
 bin="${SPARK_BIN:-$HOME/.local/bin}"
 case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
 

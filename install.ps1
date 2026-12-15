@@ -8,12 +8,12 @@
 #   SPARK_NO_PATH = 1          do not touch PATH
 #   SPARK_CLI_ONLY = 1         allow no editor in a folder without one (release documents still required)
 #   SPARK_ZIP     = file.zip   install from a verified local spark-windows-x64.zip
-#   SPARK_REPO    = owner/repo download from a fork (default dimskoff/Spark)
+#   SPARK_REPO    = owner/repo download from a fork (default AcelateOrg/Spark)
 #   SPARK_ALLOW_UNVERIFIED = 1 install a release that has no .sha256 file
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$repo = if ($env:SPARK_REPO) { $env:SPARK_REPO } else { 'dimskoff/Spark' }
+$repo = if ($env:SPARK_REPO) { $env:SPARK_REPO } else { 'AcelateOrg/Spark' }
 $assetName = 'spark-windows-x64.zip'
 
 $bin = if ($env:SPARK_BIN) { $env:SPARK_BIN } else { Join-Path $env:LOCALAPPDATA 'Spark\bin' }

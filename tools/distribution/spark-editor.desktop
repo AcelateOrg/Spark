@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Spark Editor
+Comment=Create 2D and 3D games with Spark
+Exec=spark-editor %f
+Icon=spark-editor
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=spark-editor

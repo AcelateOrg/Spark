@@ -1,0 +1,36 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Spark Editor" Manufacturer="Acelate" Version="$(var.Version)"
+           UpgradeCode="58A9FA59-8D5C-4284-970F-67646924F392" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer Spark Editor is installed." AllowSameVersionUpgrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="Spark.ico" SourceFile="crates\spark-editor\assets\spark.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Spark.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/AcelateOrg/Spark" />
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLDIR" Name="Spark">
+        <Component Id="Editor" Guid="*">
+          <File Id="SparkEditor" Source="target\release\spark-editor.exe" KeyPath="yes">
+            <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Spark Editor"
+                      WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="Spark.ico" />
+          </File>
+        </Component>
+        <Component Id="Cli" Guid="*">
+          <File Source="target\release\spark.exe" KeyPath="yes" />
+          <Environment Id="SparkPath" Name="PATH" Value="[INSTALLDIR]" Action="set"
+                       Part="last" System="yes" Permanent="no" />
+        </Component>
+        <Component Id="License" Guid="*"><File Source="LICENSE" /></Component>
+        <Component Id="ThirdParty" Guid="*"><File Source="THIRD_PARTY_LICENSES.md" /></Component>
+        <Component Id="Guide" Guid="*"><File Source="tools\distribution\README.md" /></Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Desktop" Title="Spark Editor" Level="1">
+      <ComponentRef Id="Editor" />
+      <ComponentRef Id="Cli" />
+      <ComponentRef Id="License" />
+      <ComponentRef Id="ThirdParty" />
+      <ComponentRef Id="Guide" />
+    </Feature>
+  </Package>
+</Wix>
