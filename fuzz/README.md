@@ -19,13 +19,14 @@ cd fuzz
 cargo +nightly fuzz run fbx    # gltf, scene, command, pack, net
 ```
 
-Seeds are in `fuzz/seeds/<target>/`; a run writes new units to `fuzz/corpus/<target>/`, which is ignored by git:
+The network seeds are tracked in `fuzz/seeds/net/`. From the `fuzz/` directory, put new inputs in the ignored corpus:
 
 ```
+mkdir -p corpus/net
 cargo +nightly fuzz run net corpus/net seeds/net
 ```
 
-`tools/fuzz.sh` runs every target for the acceptance time (an hour each by default), writes one log per target under
+Run `sh tools/fuzz.sh` from a clean repository root to exercise all targets (one hour each by default). It writes logs under
 `target/evidence/fuzz/<sha>/` and fails if any run crashes.
 
 ## Windows
@@ -33,14 +34,14 @@ cargo +nightly fuzz run net corpus/net seeds/net
 `cargo fuzz` cannot link on `x86_64-pc-windows-msvc`: libFuzzer's coverage needs the linker to define
 `__start___sancov_cntrs` / `__stop___sancov_pcs` for the sections rustc's `sancov-module` pass emits, and neither MSVC
 `link.exe` nor `rust-lld` synthesizes `__start_` / `__stop_` symbols (checked with a minimal program). libFuzzer also
-rejects `-sanitize-coverage=trace-pc`, the only section-free mode. Run the hour-long campaigns on Linux or macOS (or
-WSL, which needs administrator rights and a reboot to install).
+rejects `-sanitize-coverage=trace-pc`, the only section-free mode. Run the hour-long campaigns on Linux or macOS.
 
-Without cargo-fuzz, these deterministic tests in the desktop gate cover the same parsers with fixed-seed mutation
-loops (a few thousand mutants each) plus targeted malformed inputs:
+For a local regression check without libFuzzer, run the relevant library tests from the repository root.
+For example, these check invalid world cell sizes and malformed command trees:
 
-- `cargo test -p spark-core --test fbx_robustness`: FBX and glTF / GLB
-- `cargo test -p spark-core --test pack_robustness`: game-pack tails, including offsets and sizes
-- `cargo test -p spark-devtools --test command_robustness`: JSON commands, applied to a world
-- `cargo test -p spark-scene --test robustness`: scene and prefab text
-- `cargo test -p spark-net --test robustness`: session frames, including the flood limits
+```sh
+cargo test --locked -p spark-scene --lib the_manifest_defaults_and_rejects_bad_sizes
+cargo test --locked -p spark-devtools --lib spawn_rejects_malformed_subtrees_instead_of_silently_truncating_them
+```
+
+These checks do not replace a coverage-guided run of the six targets.

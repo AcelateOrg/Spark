@@ -31,12 +31,12 @@ API ищи командой `spark api search <слово>` / `spark api show <�
 1. `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets -- -D warnings` — 0 ошибок.
 2. Запускай таргетные тесты изменённых крейтов (`cargo test -p <crate>`), в конце задачи — `python tools/verify.py --quick --jobs 2`.
 3. Никогда не ослабляй существующие тесты и пороги под баг — чини код.
-4. Новые коды ошибок `SPK-*` регистрируй в `crates/spark-api/src/codes.rs` (алфавитный порядок, проверь `cargo test -p spark-api --test codes`).
+4. Новые коды ошибок `SPK-*` регистрируй в `crates/spark-api/src/codes.rs`: сначала номера по возрастанию, затем мнемоники по алфавиту. Проверь код и подсказку в `spark schema --json` свежей сборки и добавь регрессионный тест там, где возникает ошибка.
 5. 1 задача = 1 чистый логический коммит (код + тесты + нужные доки вместе).
 
 ## Правила кода и API
 - Публичный Luau API и `game.toml` не ломать без записи в `CHANGELOG.md` и deprecation.
-- Меняешь биндинг — правь и `docs/SPARK_API.md`, и `docs/spark.d.luau` (drift-тесты это проверят).
+- Меняешь биндинг — обнови `docs/spark.d.luau` и описание в `docs/api/_guide.md`. Не правь сгенерированный `docs/SPARK_API.md` вручную: задай `SPARK_BLESS=1` только для `cargo test --locked -p spark-api --lib generated_files_are_current` и проверь изменения.
 - Не добавлять второй скриптовый язык, вторую UI-систему или вторую систему ввода.
 - `spark-core` не знает про GPU, окно, звук и Luau VM. Ошибки, VFS, числа из Luau — см. `CONTRIBUTING.md`.
 - Тесты: баг-фикс = один тест, падающий до фикса; фича = тесты публичного поведения + один сценарий «как в игре».
