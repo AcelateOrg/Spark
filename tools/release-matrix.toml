@@ -40,7 +40,7 @@ sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
 [checks]
 # The catalog below requires each named route, not a count of unrelated demos.
 # Extra external tests never fill a missing public route.
-scenarios_min = 23
+scenarios_min = 24
 templates_min = 12
 check_frames = 90
 golden_frames = 40
@@ -125,19 +125,24 @@ fixture_routes = [
     "gameplay/crowd-demo",
     "gameplay/cutscene",
     "gameplay/vehicle-demo",
+    "graphics/fabric-lab",
     "graphics/material-import",
     "graphics/particle-bursts",
+    "graphics/solar-orrery",
 ]
 
+[catalog.starters]
+"2d" = "Tiny Kite: a playable input and drawing loop"
+"3d" = "Alpine Post: first playable scene and property edit"
+
 [catalog.games]
-"beginner/alpine-post" = "First playable scene and property edit"
-"2d/owl-shift" = "2D movement, puzzle state and undo"
-"3d/moonwake" = "3D navigation and streamed island cells"
-"graphics/solar-orrery" = "Interactive lighting and orbital animation"
-"graphics/fabric-lab" = "glTF fabric materials and RGB sheen"
+"games/owl-shift" = "2D movement, puzzle state and undo"
+"games/moonwake" = "3D navigation and streamed island cells"
 
 [catalog.rust]
-"beginner/rust-hello" = "hello"
+"games/orbit-lanterns" = "hello"
+
+[catalog.rust_fixtures]
 "3d/motion-matching" = "motion-matching"
 
 # Other fixtures must be named by a route above or by [goldens].
@@ -169,7 +174,10 @@ fixture_routes = [
 "physics-rigs" = "3d/physics-rigs"
 "ragdoll-demo" = "3d/ragdoll-demo"
 "rope-demo" = "3d/rope-demo"
-"rust-hello" = "beginner/rust-hello"
+"rust-hello" = "games/orbit-lanterns"
+"beginner/alpine-post" = "3d"
+"2d/owl-shift" = "games/owl-shift"
+"3d/moonwake" = "games/moonwake"
 "showcase/auto-exposure" = "graphics/auto-exposure"
 "showcase/bounce-light" = "graphics/bounce-light"
 "showcase/car-paint" = "graphics/car-paint"

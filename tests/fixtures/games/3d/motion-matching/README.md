@@ -20,7 +20,7 @@ cargo run --locked -p motion-matching
 ## Replay the assisted route
 
 ```sh
-cargo run --locked -p motion-matching -- --headless --size 960x540 --frames 750 --input examples/3d/motion-matching/trail.txt --screenshot snowprint.png
+cargo run --locked -p motion-matching -- --headless --size 960x540 --frames 750 --input tests/fixtures/games/3d/motion-matching/trail.txt --screenshot snowprint.png
 ```
 
 The expected result is **5 / 5** and **Home safe!**. For a shorter look at the animation and the first tracks, change `--frames` to `100`.

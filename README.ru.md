@@ -83,7 +83,7 @@ Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
 
 Сравни результат с первым полем в `spark-windows-x64.zip.sha256`. Если контрольной суммы нет или она отличается,
 не устанавливай архив. Та же проверка на Linux — `sha256sum <архив>`, на macOS — `shasum -a 256 <архив>`.
-Проверенного архива для Linux и macOS пока нет; для них — сборка из исходников ([Платформы](#платформы)).
+Архивы Linux и macOS пока не прошли нативную релизную приёмку. Используйте сборку из исходников ([Платформы](#платформы)).
 
 Распакуй архив, например в `%LOCALAPPDATA%\Spark\bin` (на Windows) или `~/.local/bin`, если собрал его на Linux или
 macOS, и добавь папку в свой `PATH`. `spark` и `spark-editor` (на Windows оба с расширением `.exe`) должны лежать в ней вместе.
@@ -212,9 +212,11 @@ end
 Примеры в репозитории (см. [examples/README.md](examples/README.md); агентам: `spark api search <слово>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/beginner/alpine-post    # Доставьте посылку по канатной дороге
-target/release/spark examples/graphics/solar-orrery  # Поверните три кольца и вызовите затмение
-cargo run --locked -p hello                         # Игра на Rust: зажгите пять фонарей одной клавишей
+target/release/spark examples/2d                 # Проведите воздушного змея сквозь три кольца
+target/release/spark examples/3d                 # Доставьте посылку по канатной дороге
+target/release/spark examples/games/owl-shift    # Спланируйте перелёты совы по крышам
+target/release/spark examples/games/moonwake     # Направьте журавлика к колокольчикам
+cargo run --locked -p hello                      # Игра на Rust: зажгите пять фонарей одной клавишей
 ```
 
 ## Как работать с ИИ-агентом

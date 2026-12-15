@@ -81,7 +81,7 @@ Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
 
 Compare the result with the first field in `spark-windows-x64.zip.sha256`. If the checksum is missing or does not
 match, do not install the archive. The same check is `sha256sum <archive>` on Linux and `shasum -a 256 <archive>` on
-macOS. Linux and macOS have no verified archive yet; build from source for them ([Platforms](#platforms)).
+macOS. No Linux or macOS archive has passed native release acceptance yet; build from source for them ([Platforms](#platforms)).
 
 Extract the archive into a folder such as `%LOCALAPPDATA%\Spark\bin` (on Windows) or `~/.local/bin` once you have
 built it on Linux or macOS, and add it to your user `PATH`. Keep `spark` and `spark-editor` (both `.exe` on Windows) together in that folder.
@@ -213,9 +213,11 @@ end
 Examples in this repo (see [examples/README.md](examples/README.md); agents: `spark api search <word>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/beginner/alpine-post    # Deliver a parcel by cable car
-target/release/spark examples/graphics/solar-orrery  # Align three dials for an eclipse
-cargo run --locked -p hello                         # Light five lanterns with one key in Rust
+target/release/spark examples/2d                 # Fly a kite through three rings
+target/release/spark examples/3d                 # Deliver a parcel by cable car
+target/release/spark examples/games/owl-shift    # Plan a rooftop glide
+target/release/spark examples/games/moonwake     # Guide a crane through the wind bells
+cargo run --locked -p hello                      # Light five lanterns with one key in Rust
 ```
 
 ## Working with an AI agent

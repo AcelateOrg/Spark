@@ -10,7 +10,7 @@ local rect, circle, line, poly = draw.rect, draw.circle, draw.line, draw.polygon
 
 export type HUD = {
     name: string, level: number, levels: number, moves: number, par: number, best: number,
-    cleared: boolean, note: string, unlocked: number, silent: boolean,
+    cleared: boolean, note: string, unlocked: number, silent: boolean, guide: vector?,
 }
 
 function Art.view(): (number, number, number)
@@ -298,6 +298,15 @@ function Art.draw(rows: {string}, stars: {vector}, dome: vector, mask: number, p
                 house(p.x, p.y, col + row * 8)
             end
         end
+    end
+    local landing = data.guide
+    if landing then
+        local units = length(landing - player)
+        for i = 40, units - 25, 16 do
+            local dot = player + (landing - player) * (i / units)
+            circle(dot.x, dot.y, 3, mint)
+        end
+        circle(landing.x, landing.y, 29 + 3*math.sin(5*t), mint, {line = 3})
     end
     local got = Art.total(mask)
     observatory(dome, got == #stars, t)

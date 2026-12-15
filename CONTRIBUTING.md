@@ -8,8 +8,8 @@ python tools/verify.py --public --quick  # exported HEAD, not your working chang
 ```
 
 Use the Cargo commands above while editing. Run the public quick check after committing, on a machine with
-a GPU. The ordinary `--quick` also checks the local gameplay scenario floor; those private files are not in
-the public checkout. Neither quick mode is release evidence. The full desktop gate requires a clean commit,
+a GPU. Both quick modes check the catalog and its mandatory gameplay routes. The ordinary
+`--quick` uses your working tree. Neither quick mode is release evidence. The full desktop gate requires a clean commit,
 Python 3.11+, Rustup, a usable graphics adapter and a native desktop session. Windows also needs Git for Windows.
 Install the pinned dependency checkers once with `python tools/verify.py --install-tools`. See
 [Releasing Spark](docs/dev/RELEASING.md) for what the full gate builds, installs and verifies.
@@ -19,7 +19,7 @@ Install the pinned dependency checkers once with `python tools/verify.py --insta
 A change is done when:
 
 1. The behavior works end to end for the person or agent who will use it (Luau API, CLI, editor, file format).
-2. The public surface is documented: `docs/SPARK_API.md`, `docs/spark.d.luau`, `CHANGELOG.md` for user-visible changes.
+2. The public surface is documented: `docs/api/_guide.md`, `docs/spark.d.luau`, `CHANGELOG.md` for user-visible changes.
 3. A test proves the behavior, within the test budget below.
 4. `verify` passes.
 
@@ -27,8 +27,8 @@ A feature is never "in progress because it has no test". Write the feature compl
 
 ## Test budget
 
-- **Bug fix:** one regression test that fails before the fix (a Luau contract script in
-  `crates/spark-script/tests/scripts/` or a unit test). Extend an existing test when one covers the area.
+- **Bug fix:** one regression test that fails before the fix (a game scenario in
+  `tests/scenarios/` or an inline Rust unit test). Extend an existing test when one covers the area.
 - **Feature:** tests for the public behavior plus one scenario that uses it the way a game does. Do not test each
   internal step, private helper or trivial getter.
 - **Refactor:** no new tests; the existing ones must still pass.

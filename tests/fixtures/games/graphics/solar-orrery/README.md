@@ -7,7 +7,7 @@ to the gold marker at 12 o'clock, then lock it. The locked dial no longer moves.
 From the repository root:
 
 ```sh
-spark examples/graphics/solar-orrery
+spark tests/fixtures/games/graphics/solar-orrery
 ```
 
 | Action | Keyboard | Gamepad | Mouse |

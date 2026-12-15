@@ -388,8 +388,9 @@ reinstall, and verifies that a missing, broken or mismatched editor is rejected 
 unrelated files in the install directory. Both installed executables must report the
 candidate version and commit. The gate enumerates templates with `spark new --list-templates`, finds games under
 `examples/` and `tests/fixtures/games/`, stages their routes from `tests/scenarios/`, and compares the baselines listed in [the desktop matrix](../../tools/release-matrix.toml).
-The catalog requires all five public Luau games, both Rust projects and the 44 named test fixtures.
-A new public game cannot replace any of the 18 existing fixture routes or 29 reference images. The installed CLI builds
+The catalog requires two starters, two Luau games, one Rust game, the Rust motion-matching oracle and 46 Luau fixtures.
+Use `starters/2d` and `starters/3d` in the scenario tree to keep standalone starters out of the fixture categories.
+A new public game cannot replace any of the 20 fixture routes or 29 reference images. The installed CLI builds
 a packed game, which is then copied out of the project and run without source files. The archive and its SHA-256
 file are in `target/release-gate/`. Keep the archive that passed these checks for the candidate SHA.
 

@@ -1,19 +1,19 @@
 # Repository checks
 
-The [public catalog](../examples/README.md) contains five Luau games and two Rust games.
+The [public catalog](../examples/README.md) contains two starters and three playable prototypes.
 The release checks also need small, stable scenes. Keep them out of the public gallery,
 but keep their scripts, assets and identities intact:
 
-- [Fixture projects](fixtures/games/) cover 18 recorded routes, 29 reference images, and
+- [Fixture projects](fixtures/games/) cover 20 recorded routes, 29 reference images, and
   six additional support projects for private inputs, installed checks and benchmark keys.
   Some routes and images share projects. The [matrix](../tools/release-matrix.toml)
-  identifies the exact 44 source directories by role.
-- Each public Luau game adds a route of its own. These five routes cannot substitute for
-  missing fixture routes. Rust games use the recorded inputs in their folders.
+  identifies the 46 Luau fixtures by role. Snowprint is a separate Rust motion-matching check.
+- Each Luau starter and game has a route of its own. These four routes cannot replace missing
+  fixture routes. The Rust timing game uses [a separate input tape](scenarios/games/orbit-lanterns/perfect.txt).
 
 | Directory | Owner and purpose |
 |---|---|
-| [scenarios/](scenarios/) | Each `<category>/<game>/` mirrors a public game or fixture path. A release route is `release_play.luau`; keep its input tapes next to it. |
+| [scenarios/](scenarios/) | Games and fixtures mirror their project paths; the two starters use `starters/2d` and `starters/3d`. A release route is `release_play.luau`; keep its input tapes next to it. |
 | [golden/](golden/) | Reviewed PNGs. The [desktop matrix](../tools/release-matrix.toml) maps full project IDs to unique stems and fixes frame, size and comparison thresholds. |
 | [fixtures/](fixtures/) | Compatibility samples from the original codecs: a v1 snapshot of `beginner/01-hello` and a v2 model cache of `3d/ragdoll-demo/assets/rig.glb`. Never regenerate them with the current writer. |
 
@@ -30,7 +30,7 @@ import verify
 
 with tempfile.TemporaryDirectory() as work:
     game = Path(work) / "game"
-    verify.copy_example(verify.ROOT / "examples/graphics/fabric-lab", game)
+    verify.copy_example(verify.ROOT / "examples/games/owl-shift", game)
     subprocess.run(["spark", "test", game, "tests/release_play.luau", "--ci", "--json"], check=True)
 ```
 

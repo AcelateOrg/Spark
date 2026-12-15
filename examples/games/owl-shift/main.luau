@@ -20,11 +20,13 @@ local mask = 0
 local destination: vector? = nil
 local queued: vector? = nil
 local heading = vec3(1, 0, 0)
+local guide: vector? = nil
 local note, noteUntil = "", 0
 local cleared = false
 local silent = false
 
 local function message(text: string)
+    guide = nil
     note = text
     noteUntil = time.elapsed + 2.5
 end
@@ -106,16 +108,20 @@ local function enter(number: number)
     heading = vec3(1, 0, 0)
 end
 
-local function slide(direction: vector)
+local function glideLength(direction: vector): number
     -- Raycasts see the same collider geometry as move2d. Stars are sensors, not barriers.
     local wall = assert(physics2d.raycast(owl, direction, 12 * SIZE, { layers = "roofs" }))
-    local cells = math.floor(wall.distance / SIZE)
-    if cells == 0 then
+    return math.floor(wall.distance / SIZE) * SIZE
+end
+
+local function slide(direction: vector)
+    local distance = glideLength(direction)
+    if distance == 0 then
         message("Roof in the way")
         return
     end
     table.insert(history, {position = owl.position, mask = mask})
-    destination = owl.position + direction * (cells * SIZE)
+    destination = owl.position + direction * distance
     heading = direction
     noteUntil = 0
 end
@@ -204,7 +210,15 @@ function update(_dt: number)
         undo()
     elseif (input.action_pressed("hint") or click == "hint") and not destination then
         local col, row = art.cellAt(owl.position)
-        message("Hint: " .. hint(routes[level].rows, col, row, mask))
+        local key = hint(routes[level].rows, col, row, mask)
+        message("Hint: " .. key)
+        -- Show exactly one landing, using the same walls as an actual glide.
+        for _, d in directions do
+            if string.upper(d.key) == key then
+                guide = owl.position + d.step * glideLength(d.step)
+                break
+            end
+        end
     else
         for _, d in directions do
             if input.action_pressed(d.key) or click == d.key then
@@ -225,6 +239,6 @@ function render()
     art.draw(route.rows, stars, dome, mask, owl.position, heading, destination ~= nil, {
         name = route.name, level = level, levels = #routes, moves = #history, par = route.par,
         best = best, cleared = cleared, note = if time.elapsed < noteUntil then note else "",
-        unlocked = unlocked, silent = silent,
+        unlocked = unlocked, silent = silent, guide = if time.elapsed < noteUntil then guide else nil,
     })
 end

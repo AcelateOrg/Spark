@@ -80,7 +80,7 @@ supply their scenarios, reference images and codec fixtures.
 
 ### Rendering and simulation
 
-- A [fabric material](../../examples/graphics/fabric-lab/) samples sheen color in sRGB and
+- A [fabric material](../../tests/fixtures/games/graphics/fabric-lab/) samples sheen color in sRGB and
   roughness from linear alpha. Its two maps can use different transforms and UV sets on rigid
   and skinned glTF meshes. Do not assume alternate UVs survive morph targets or generated LOD.
 - [Render settings](../api/render-settings.md) control asynchronous room GI with live fallback.

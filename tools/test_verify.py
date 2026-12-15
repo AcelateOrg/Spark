@@ -397,6 +397,25 @@ class VerifyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing.*playground"):
                 verify.check_catalog()
 
+    def test_flat_starter_does_not_absorb_fixture_routes_or_mask_orphans(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
+            root, examples = verify.ROOT, verify.ROOT / "examples"
+            starter, demo = examples / "2d", root / "tests/fixtures/games/2d/ferry"
+            for project, route in ((starter, "starters/2d"), (demo, "2d/ferry")):
+                project.mkdir(parents=True)
+                (project / "main.luau").touch()
+                script = root / "tests/scenarios" / route / "release_play.luau"
+                script.parent.mkdir(parents=True)
+                script.write_text(route, encoding="utf-8")
+            self.assertEqual(playcheck.gameplay_projects(examples), [Path("2d"), Path("2d/ferry")])
+            for name, source in verify.game_sources(examples).items():
+                slot = verify.project_slot(name)
+                dest = root / "stage" / slot
+                verify.copy_example(source, dest)
+                self.assertEqual(verify.scenarios(dest), [dest / "tests/release_play.luau"])
+                self.assertEqual(verify.scenarios(dest)[0].read_text(), slot.as_posix())
+            self.assertFalse((root / "stage/starters/2d/ferry").exists())
+
     def test_examples_are_found_even_without_a_baseline_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

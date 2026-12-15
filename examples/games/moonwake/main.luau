@@ -146,7 +146,8 @@ function render()
     local w,h = screen.width,screen.height
     local center = w/2
     local compact = w < 610
-    local scale = if compact then 0.72 else 1
+    -- The two top panels need 524 virtual units including their margins.
+    local scale = math.min(1, w / 550)
     draw.push()
     draw.scale(scale)
     draw.rect(26,24,235,74,panel)
@@ -161,9 +162,13 @@ function render()
     label(cleared.." / 3",235,76,17,gold,"right")
     draw.pop()
     if cleared==3 then
-        draw.rect(center-190,142,380,107,panel)
-        label("The sky is singing",center,179,32,white,"center")
-        label("Clean passes: "..clean.." / 3    ·    R to fly again",center,218,18,gold,"center")
+        draw.push()
+        draw.translate(center,142)
+        draw.scale(math.min(1,w/410))
+        draw.rect(-190,0,380,107,panel)
+        label("The sky is singing",0,37,32,white,"center")
+        label("Clean passes: "..clean.." / 3    ·    R to fly again",0,76,18,gold,"center")
+        draw.pop()
         return
     end
     local port = gates[cleared+1]
@@ -172,10 +177,19 @@ function render()
         local p = port.anchor:world_position()
         local x,y = camera:world_to_screen(p)
         if x and y then
-            local sx,sy = math.clamp(x,55,w-55),math.clamp(y,112,h-90)
+            -- Camera coordinates are physical pixels; the HUD uses a 720-unit canvas.
+            x,y = x/screen.scale,y/screen.scale
+            local edge = math.min(55,w/4)
+            local sx,sy = math.clamp(x,edge,w-edge),math.clamp(y,120,h-100)
             if sx~=x or sy~=y then
-                diamond(sx,sy,19,panel)
-                diamond(sx,sy,11,gold)
+                -- Point toward the hidden bell, even at a corner of the viewport.
+                local angle = math.atan2(y-sy,x-sx)
+                draw.push()
+                draw.translate(sx,sy)
+                draw.rotate(angle)
+                diamond(0,0,19,panel)
+                draw.polygon({-6,-8,10,0,-6,8},gold)
+                draw.pop()
             end
         end
         local meters = math.floor(length(p-craft.position)+0.5)
@@ -187,13 +201,20 @@ function render()
         label(meters.." m   /   "..hint,right-45,76,15,gold,"right")
         draw.pop()
     else
-        label(if world.stats().errors>0 then "Island unavailable" else "Waiting for wind...",w-32,49,19,white,"right")
+        draw.push()
+        draw.scale(scale)
+        label(if world.stats().errors>0 then "Island unavailable" else "Waiting for wind...",w/scale-32,49,19,white,"right")
+        draw.pop()
     end
     if ttl>0 then label(notice,center,122,23,gold,"center") end
     if compact then
-        draw.rect(center-152,h-76,304,58,panel)
-        label("A D   steer      W S   climb / dive",center,h-60,17,white,"center")
-        label("SPACE   rush      R   restart",center,h-34,17,gold,"center")
+        draw.push()
+        draw.translate(center,h)
+        draw.scale(math.min(1,w/326))
+        draw.rect(-152,-76,304,58,panel)
+        label("A D   steer      W S   climb / dive",0,-60,17,white,"center")
+        label("SPACE   rush      R   restart",0,-34,17,gold,"center")
+        draw.pop()
     else
         draw.rect(center-270,h-64,540,40,panel)
         label("A D   steer      W S   climb / dive      SPACE   rush      R   restart",center,h-44,17,white,"center")

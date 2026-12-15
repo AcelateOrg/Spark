@@ -22,7 +22,7 @@ def gameplay_projects(examples):
 
 
 def gameplay(spark, game, work, env):
-    project = work / "games" / game
+    project = work / "games" / verify.project_slot(game)
     source = verify.game_sources(verify.ROOT / "examples")[game.as_posix()]
     verify.copy_example(source, project)
     result = json.loads(verify.run(spark, "test", project, "tests/release_play.luau", "--ci", "--json",

@@ -1,32 +1,19 @@
-# Seven small games
+# Spark examples
 
-**Start with [Alpine Post](beginner/alpine-post/).** From the repository root, run
-`spark examples/beginner/alpine-post`. Hold **A** to collect a parcel, **D** to
-deliver it. Then open the scene and move the blue station. No code change is needed.
+**Try a starter** from the repository root. Both are small enough to edit in one sitting.
 
-## Luau
-
-Each folder is a standalone project. Copy one before editing it. From the copy,
-`spark .` plays the game, `spark editor .` opens the project, and
-`spark build . --out ../my-build` creates a desktop export.
-
-| Game | First move | What to change |
+| Project | Run | First change |
 |---|---|---|
-| [Alpine Post](beginner/alpine-post/) | Drive the cable car to the red station. | Move a stop in the scene editor. |
-| [Owl Shift](2d/owl-shift/) | Glide across rooftops and gather the stars. Press **H** for a hint. | Design a district or trace how **Z** undoes a glide. |
-| [Moonwake](3d/moonwake/) | Steer a paper crane through three wind bells. | Move a checkpoint in a streamed island cell. |
-| [Solar Orrery](graphics/solar-orrery/) | Turn the linked brass dials to reveal a miniature eclipse. | Toggle bloom with **B**, then inspect the star chart shader. |
-| [Fabric Lab](graphics/fabric-lab/) | Match a client's print and finish. Press **Space** to compare the weave. | Redesign a glTF pattern with the included Python generator. |
+| [Tiny Kite · 2D](2d/) | `spark examples/2d` | Add a fourth ring to the course in `main.luau`. |
+| [Alpine Post · 3D](3d/) | `spark examples/3d` | Move East Station in the editor to shorten the cable-car ride. |
 
-## Rust
-
-These two games use the engine directly. Run the commands from the repository root
-with the [source build prerequisites](../README.md) installed.
+**Play a prototype** to see how a complete game loop fits together.
 
 | Game | Run | First move |
 |---|---|---|
-| [Orbit Lanterns](beginner/rust-hello/) | `cargo run --locked -p hello` | Tap **Space** as the comet crosses each of five lanterns. |
-| [Snowprint](3d/motion-matching/) | `cargo run --locked -p motion-matching` | Guide the hare with **WASD** or hold **Space** for the assisted route. |
+| [Owl Shift](games/owl-shift/) | `spark examples/games/owl-shift` | Glide right to collect a star. **Z** undoes a move. |
+| [Moonwake](games/moonwake/) | `spark examples/games/moonwake` | Steer a paper crane toward three wind bells. |
+| [Orbit Lanterns](games/orbit-lanterns/) | `cargo run --locked -p hello` | Tap **Space** as the comet crosses each lantern. |
 
-Each game has its own instructions. For development checks and recorded routes,
-see [Repository checks](../tests/README.md).
+The first four projects use Luau. Copy one, then run `spark editor .` inside the copy.
+Orbit Lanterns uses Rust and requires the [source build prerequisites](../README.md#build-from-source).

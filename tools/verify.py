@@ -90,7 +90,7 @@ def total_memory():
 def default_jobs():
     """Two jobs on a 16 GiB machine: rust-lld dies with os error 1455 (out of memory) at four.
 
-    The manual Windows workflow also uses two jobs. --jobs overrides this.
+    Use --jobs to override this default.
     """
     return 2 if 0 < total_memory() <= 18 * 1024**3 else 4
 
@@ -281,6 +281,12 @@ def golden_path(name):
     return ROOT / "tests/golden" / (MATRIX["goldens"][example_name(name)] + ".png")
 
 
+def project_slot(name):
+    """A flat starter must never own a whole fixture category such as 2d/ or 3d/."""
+    name = Path(name)
+    return Path("starters") / name if name.as_posix() in MATRIX["catalog"].get("starters", {}) else name
+
+
 def _fixture_dir(source, example_root=None, scenario_root=None):
     """Only listed project locations own repository fixtures; never guess from a basename."""
     examples = ROOT / "examples" if example_root is None else example_root
@@ -293,7 +299,7 @@ def _fixture_dir(source, example_root=None, scenario_root=None):
         raise ValueError(f"invalid project location: {source}")
     base = examples.parent / "tests/scenarios" if scenario_root is None else scenario_root
     path = base
-    for part in (".", *relative.parts):
+    for part in (".", *project_slot(relative).parts):
         path = path / part
         if not path.exists():
             return None
@@ -329,7 +335,7 @@ def source_catalog(example_root=None):
         raise ValueError("the examples directory contains no projects")
     fixtures = sources.keys() - public
     catalog = MATRIX["catalog"]
-    listed = set(catalog["games"])
+    listed = set(catalog["games"]) | set(catalog.get("starters", {}))
     if public != listed:
         raise ValueError(f"public game drift: unlisted {sorted(public - listed)}, missing {sorted(listed - public)}")
     for name in public:
@@ -347,6 +353,12 @@ def source_catalog(example_root=None):
             raise ValueError(f"Rust workspace example missing: {package}")
         file(project / "src/main.rs")
         file(project / "README.md")
+    for name, package in catalog.get("rust_fixtures", {}).items():
+        project = ROOT / "tests/fixtures/games" / name
+        manifest = tomllib.loads(file(project / "Cargo.toml").read_text(encoding="utf-8"))
+        if manifest["package"]["name"] != package or project.relative_to(ROOT).as_posix() not in members:
+            raise ValueError(f"Rust workspace fixture missing: {package}")
+        file(project / "src/main.rs")
     aliases = MATRIX["example_aliases"]
     if len(aliases) != len(set(aliases.values())):
         raise ValueError("two legacy example identities map to the same project")
@@ -372,7 +384,7 @@ def source_catalog(example_root=None):
     # Neither a private overlay nor an unrelated new test can cover a lost release route.
     required = listed | set(catalog["fixture_routes"])
     scenario_root = example_root.parent / "tests/scenarios"
-    missing = {name for name in required if scenario_root / name / "release_play.luau" not in all_scenarios}
+    missing = {name for name in required if scenario_root / project_slot(name) / "release_play.luau" not in all_scenarios}
     if missing:
         raise ValueError(f"coverage regression: missing release scenarios for {sorted(missing)}")
     return {"examples": len(public), "rust": len(rust), "fixtures": len(fixtures),
@@ -391,7 +403,7 @@ def check_gameplay(count):
 def check_catalog(example_root=None):
     counts = source_catalog(example_root)
     check_gameplay(counts["scenarios"])
-    return ("{examples} public games, {rust} Rust examples, {fixtures} test fixtures, "
+    return ("public Luau: {examples}, public Rust: {rust}, {fixtures} test fixtures, "
             "{scenarios} scenarios, {goldens} goldens").format(**counts)
 
 
@@ -746,7 +758,7 @@ def check_examples(spark, work, env, gate, installed, gpu, example_root=None, se
         example_root = ROOT / "examples"
     checks = MATRIX["checks"]
     for name, source in game_sources(example_root).items():
-        project = work / "examples" / name
+        project = work / "examples" / project_slot(name)
         copied = gate.check(f"example/{name}/fixture", lambda: copy_example(source, project, example_root=example_root), needs=installed)
         gate.check(f"example/{name}", lambda: run(spark, "check", project, "--frames", checks["check_frames"],
                                                  cwd=work, env=env, timeout=120), needs=copied)
@@ -1406,7 +1418,7 @@ def external_inputs(args, gate, stage):
         if len(roots) != 1:
             raise ValueError(f"missing or ambiguous scenario owner: {project}")
         destination = f"{roots[0]}/{project}/tests/{filename}"
-        if destination in staged_scripts or (ROOT / "tests/scenarios" / project / filename).exists():
+        if destination in staged_scripts or (ROOT / "tests/scenarios" / project_slot(project) / filename).exists():
             raise ValueError(f"duplicate scenario destination: {destination}")
         staged_scripts[destination] = data
     shutil.copytree(ROOT / "examples", stage / "examples", symlinks=True)
@@ -1436,7 +1448,7 @@ def verify(args):
     # neither turn a clean-source failure green nor change the public count.
     if (args.snapshot or public) and not (ROOT / SNAPSHOT).is_file():
         # A failed export must not leave the previous successful release report
-        # for the workflow's always-upload step. The child replaces this only
+        # in the output directory. The child replaces this only
         # after it starts inside the exported tree.
         pending = Gate(mode)
         pending.report["source"] = "snapshot export pending"
@@ -1670,7 +1682,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--quick", action="store_true")
-    mode.add_argument("--matrix", action="store_true", help="print the GitHub Actions runner matrix")
+    mode.add_argument("--matrix", action="store_true", help="print the desktop target matrix")
     mode.add_argument("--install-tools", action="store_true", help="install MSRV toolchains, dependency checkers and luau-lsp")
     mode.add_argument("--check-archive", type=Path, help="test an archive on a second desktop from its trusted install-check kit")
     mode.add_argument("--snapshot", action="store_true",
