@@ -128,7 +128,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="spark-startup-") as tmp:
         work = Path(tmp)
         game = work / "game"
-        verify.copy_example(verify.ROOT / "tests/fixtures/games" / SCENE, game)
+        verify.copy_example(verify.acceptance_dir() / "fixtures/games" / SCENE, game)
         files = {f.relative_to(game).as_posix(): verify.checksum(f) for f in game.rglob("*") if f.is_file()}
         fixture = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
         env = verify.artifact_env(work)

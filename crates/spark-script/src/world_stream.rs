@@ -855,9 +855,38 @@ mod tests {
 
     #[test]
     fn teleport_replaces_inflight_cells_and_ignores_old_replies_on_return() {
+        use std::fs;
+
+        struct MapDir(PathBuf);
+        impl Drop for MapDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        // Two distant islands, each with a centre and one neighbour to fill both in-flight slots.
+        let stamp = spark_core::clock::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("spark-teleport-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let map = MapDir(root);
+        let folder = map.0.join("world");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("world.toml"), "[world]\ncell_size = 20\n").unwrap();
+        let write_scene = |id: &str, name: &str| {
+            let scene = format!(
+                "[scene]\nformat_version = 2\n[[node]]\nid = '{id}'\nname = '{name}'\n\
+                 [node.mesh]\nprimitive = 'plane'\nwidth = 20\ndepth = 20\n"
+            );
+            fs::write(folder.join(format!("{id}.scene")), scene).unwrap();
+        };
+        write_scene("persistent", "Base");
+        for cell in ["cell_0_0", "cell_0_1", "cell_6_6", "cell_6_5"] {
+            write_scene(cell, "Ground");
+        }
+
         // Drive the real mailbox by hand: hold one read across both teleports without sleeps.
         let mut world = World::new();
-        world.assets.root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/games/3d/open-world");
+        world.assets.root = map.0.clone();
         let (worker, _wake) = Worker::mailbox();
         let jobs = Arc::clone(&worker.jobs);
         let mut stream = WorldStream { worker: Some(worker), ..Default::default() };
@@ -894,6 +923,7 @@ mod tests {
         stream.pump(&mut world, &mut events);
         assert_eq!(events, vec![("cell_loaded".to_string(), a)]);
         assert!(world.scene.find("Ground").is_some());
+        assert!(world.scene.find("Base").is_some());
         assert_eq!(stream.ready.len(), 1);
         stream.pump(&mut world, &mut events);
         assert_eq!(world.stream.loads, 2);

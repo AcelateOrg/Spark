@@ -1,2 +1,0 @@
-1 key down f
-2 key up f

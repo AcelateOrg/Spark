@@ -1,7 +1,9 @@
 """Run the desktop gate and record evidence for the current Git commit."""
 
 import argparse
+import atexit
 import contextlib
+import functools
 import gzip
 import hashlib
 import io
@@ -35,6 +37,8 @@ FILES = ["spark" + SUFFIX, "spark-editor" + SUFFIX, "LICENSE", "THIRD_PARTY_LICE
 # A snapshot of HEAD is the only release evidence: this checkout is shared, and a report must not
 # describe a tree that is not the commit it names. --snapshot exports the commit here.
 SNAPSHOT = ".gate-snapshot"
+# The detached tests tree lacks the repository .gitattributes. Avoid host EOL conversion on Windows.
+GIT_ARCHIVE = ("git", "--no-replace-objects", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile=", "archive")
 # Snapshot builds have a per-revision Cargo cache, but leave evidence and pinned tools in the caller's target.
 GATE_ROOT = Path(os.environ.get("SPARK_GATE_ROOT", TARGET)) if (ROOT / SNAPSHOT).is_file() else TARGET
 DIST = GATE_ROOT / "release-gate"
@@ -95,14 +99,131 @@ def default_jobs():
     return 2 if 0 < total_memory() <= 18 * 1024**3 else 4
 
 
-def source_digest(root):
-    """Include names and bytes; a stale marker alone is not evidence that the source remained unchanged."""
+def names_and_bytes(entries):
+    """Hash a sorted stream of (portable relative name, bytes), independent of ZIP metadata."""
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and path != root / SNAPSHOT:
-            digest.update(path.relative_to(root).as_posix().encode() + b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    for name, data in entries:
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(data).digest())
     return digest.hexdigest()
+
+
+def source_digest(root):
+    """A stale marker alone is not evidence that the source remained unchanged."""
+    paths = sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix())
+    return names_and_bytes((path.relative_to(root).as_posix(), path.read_bytes())
+                           for path in paths if path.is_file() and path != root / SNAPSHOT)
+
+
+KIT_LIMIT = 8 * 1024 * 1024
+
+
+def acceptance_bytes(pin):
+    """Use a supplied offline ZIP or reconstruct the same bytes from the pinned Git object."""
+    if not 0 < pin["bytes"] <= KIT_LIMIT:
+        raise ValueError("invalid pinned acceptance size")
+    archive = os.environ.get("SPARK_ACCEPTANCE_KIT")
+    if archive:
+        try:
+            with Path(archive).open("rb") as stream:
+                data = stream.read(pin["bytes"] + 1)
+        except OSError as error:
+            raise ValueError(f"cannot open SPARK_ACCEPTANCE_KIT: {error}") from error
+    else:
+        tree = pin["tree"]
+        if not re.fullmatch(r"[a-f0-9]{40}", tree):
+            raise ValueError("invalid pinned acceptance tree")
+        # Never fetch missing objects, including in a partial clone.
+        try:
+            raw = subprocess.run([*GIT_ARCHIVE, "--format=tar", "--prefix=tests/", tree],
+                                 cwd=ROOT, capture_output=True, check=True, timeout=60,
+                                 env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+                                      "GIT_TERMINAL_PROMPT": "0"}).stdout
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"acceptance tree {tree} unavailable; use a full clone or set SPARK_ACCEPTANCE_KIT "
+                             "to the pinned ZIP (docs/dev/RELEASING.md)") from error
+        data = canonical_kit(raw)
+    if len(data) != pin["bytes"] or hashlib.sha256(data).hexdigest() != pin["sha256"]:
+        raise ValueError("acceptance ZIP size or SHA-256 mismatch (see tools/release-matrix.toml)")
+    return data
+
+
+def canonical_kit(raw):
+    """Stable across Git timestamps, checkout line endings, host OS and zlib versions."""
+    if len(raw) > KIT_LIMIT * 2:
+        raise ValueError("pinned acceptance tree exceeds the archive budget")
+    out = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tree, zipfile.ZipFile(out, "w") as archive:
+        for entry in sorted(tree, key=lambda member: member.name):
+            if entry.isdir():
+                continue
+            if entry.type not in {tarfile.REGTYPE, tarfile.AREGTYPE} or entry.size + out.tell() > KIT_LIMIT:
+                raise ValueError(f"invalid or oversized acceptance entry: {entry.name}")
+            info = zipfile.ZipInfo(entry.name)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, tree.extractfile(entry).read())
+    return out.getvalue()
+
+
+def acceptance_files(data, pin):
+    """Check every entry and the complete path/byte allowlist before writing any file."""
+    files, seen = {}, set()
+    remaining = KIT_LIMIT
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for entry in archive.infolist():
+            name = entry.filename
+            relative = name.removeprefix("tests/")
+            remaining -= entry.file_size
+            if (not name.startswith("tests/") or entry.orig_filename != name
+                    or not re.fullmatch(r"README\.md|(?:fixtures|golden|scenarios)/[a-zA-Z0-9_./-]+", relative)
+                    or any(not part or part.startswith(".") or part.endswith(".")
+                           or re.fullmatch(r"(?i)(?:aux|con|prn|nul|com[0-9]|lpt[0-9])(?:\..*)?", part)
+                           for part in relative.split("/"))
+                    or relative.casefold() in seen or not stat.S_ISREG(entry.external_attr >> 16)
+                    or entry.external_attr & 0x400 or entry.compress_type != zipfile.ZIP_STORED
+                    or entry.file_size != entry.compress_size or remaining < 0):
+                raise ValueError(f"invalid acceptance file: {name}")
+            seen.add(relative.casefold())
+            files[relative] = archive.read(entry)
+    if not files or names_and_bytes(sorted(files.items())) != pin["manifest_sha256"]:
+        raise ValueError("acceptance files do not match the pinned manifest")
+    return files
+
+
+def restore_acceptance(dest, pin):
+    """Only for a fresh temporary directory. Never materialize fixtures in the checkout."""
+    files = acceptance_files(acceptance_bytes(pin), pin)
+    folder = dest / "tests"
+    folder.mkdir()  # No overlays, including existing symlinks or junctions.
+    for name, data in files.items():
+        target = folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(data)
+    if source_digest(folder) != pin["manifest_sha256"]:
+        raise ValueError("restored acceptance files changed")
+
+
+@functools.cache
+def _working_kit():
+    # Keep one private directory alive for the lifetime of a local check, outside the Git tree.
+    kit = tempfile.TemporaryDirectory(prefix="spark-acceptance-")
+    try:
+        restore_acceptance(Path(kit.name), MATRIX["acceptance"])
+    except Exception:
+        kit.cleanup()
+        raise
+    atexit.register(kit.cleanup)
+    return kit
+
+
+def acceptance_dir(root=None):
+    """Snapshot and private overlays already contain their inputs; local tools share a temporary copy."""
+    root = ROOT if root is None else root
+    if root != TOOLS.parent or (root / SNAPSHOT).is_file():
+        return root / "tests"
+    return Path(_working_kit().name) / "tests"
 
 
 @contextlib.contextmanager
@@ -112,9 +233,14 @@ def snapshot_root(sha):
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{sha[:12]}-", dir=parent) as tmp:
         dest = Path(tmp)
-        archive = subprocess.run(["git", "archive", "--format=tar", sha], cwd=ROOT, check=True, capture_output=True)
+        archive = subprocess.run([*GIT_ARCHIVE, "--format=tar", sha], cwd=ROOT, check=True, capture_output=True)
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as bundle:
             bundle.extractall(dest)
+        # Read the pin from that commit, never from a modified working-tree matrix.
+        matrix = tomllib.loads((dest / "tools/release-matrix.toml").read_text(encoding="utf-8"))
+        if "acceptance" not in matrix:
+            raise ValueError("exported source has no acceptance pin; run the verifier from that revision")
+        restore_acceptance(dest, matrix["acceptance"])
         (dest / SNAPSHOT).write_text(sha + "\n", encoding="ascii")
         yield dest
 
@@ -129,7 +255,8 @@ class Gate:
             self.dist = DIST / "public"
         self.report = {
             "sha": None if local_cli else head_sha(),
-            "source": "snapshot of HEAD" if snapshot else "working tree",
+            "source": "snapshot of HEAD + pinned acceptance suite" if snapshot else "working tree",
+            "acceptance_pin": MATRIX["acceptance"],
             "self_contained": snapshot and mode == "desktop",
             "source_digest": os.environ.get("SPARK_GATE_DIGEST") if snapshot else None,
             "dirty_at_start": None if local_cli else not snapshot and bool(
@@ -262,7 +389,7 @@ def game_sources(example_root):
     """Logical example IDs span two roots, never a basename or a preferred duplicate."""
     sources = {}
     seen = set()
-    for root in (example_root, example_root.parent / "tests/fixtures/games"):
+    for root in (example_root, acceptance_dir(example_root.parent) / "fixtures/games"):
         for name in example_projects(root):
             if name.casefold() in seen:
                 raise ValueError(f"duplicate project ID: {name}")
@@ -278,7 +405,7 @@ def example_name(name):
 
 
 def golden_path(name):
-    return ROOT / "tests/golden" / (MATRIX["goldens"][example_name(name)] + ".png")
+    return acceptance_dir() / "golden" / (MATRIX["goldens"][example_name(name)] + ".png")
 
 
 def project_slot(name):
@@ -290,14 +417,19 @@ def project_slot(name):
 def _fixture_dir(source, example_root=None, scenario_root=None):
     """Only listed project locations own repository fixtures; never guess from a basename."""
     examples = ROOT / "examples" if example_root is None else example_root
-    roots = (examples, examples.parent / "tests/fixtures/games")
+    # Local projects outside the catalog use their own tests/ and need no acceptance kit.
+    if not source.is_relative_to(examples) and not any(
+            path.parts[-3:] == ("tests", "fixtures", "games") for path in source.parents):
+        return None
+    inputs = acceptance_dir(examples.parent) if scenario_root is None else scenario_root.parent
+    roots = (examples, inputs / "fixtures/games")
     root = next((base for base in roots if source.is_relative_to(base)), None)
     if root is None:
         return None
     relative = source.relative_to(root)
     if ".." in relative.parts or not relative.parts:
         raise ValueError(f"invalid project location: {source}")
-    base = examples.parent / "tests/scenarios" if scenario_root is None else scenario_root
+    base = inputs / "scenarios" if scenario_root is None else scenario_root
     path = base
     for part in (".", *project_slot(relative).parts):
         path = path / part
@@ -329,6 +461,8 @@ def source_catalog(example_root=None):
     """Validate all tracked examples, scenario ownership and the complete golden manifest."""
     if example_root is None:
         example_root = ROOT / "examples"
+    if ROOT == TOOLS.parent and source_digest(acceptance_dir()) != MATRIX["acceptance"]["manifest_sha256"]:
+        raise ValueError("acceptance files differ from the pinned manifest")
     sources = game_sources(example_root)
     public = {name for name, path in sources.items() if path.is_relative_to(example_root)}
     if not public:
@@ -354,18 +488,19 @@ def source_catalog(example_root=None):
         file(project / "src/main.rs")
         file(project / "README.md")
     for name, package in catalog.get("rust_fixtures", {}).items():
-        project = ROOT / "tests/fixtures/games" / name
+        project = acceptance_dir() / "fixtures/games" / name
         manifest = tomllib.loads(file(project / "Cargo.toml").read_text(encoding="utf-8"))
-        if manifest["package"]["name"] != package or project.relative_to(ROOT).as_posix() not in members:
-            raise ValueError(f"Rust workspace fixture missing: {package}")
+        if manifest["package"]["name"] != package or f"tests/fixtures/games/{name}" in members:
+            raise ValueError(f"Rust control must be separate from the product workspace: {package}")
         file(project / "src/main.rs")
+        file(project / "trail.txt")
     aliases = MATRIX["example_aliases"]
     if len(aliases) != len(set(aliases.values())):
         raise ValueError("two legacy example identities map to the same project")
     listed_goldens = MATRIX["goldens"]
     if missing := set(listed_goldens) - fixtures:
         raise ValueError(f"golden projects missing: {sorted(missing)}")
-    goldens = {p.stem for p in (ROOT / "tests/golden").glob("*.png")}
+    goldens = {p.stem for p in (acceptance_dir() / "golden").glob("*.png")}
     expected_goldens = set(listed_goldens.values())
     if goldens != expected_goldens:
         raise ValueError(f"golden manifest drift: unlisted {sorted(goldens - expected_goldens)}, missing {sorted(expected_goldens - goldens)}")
@@ -375,15 +510,15 @@ def source_catalog(example_root=None):
     if fixtures != expected:
         raise ValueError(f"fixture drift: unowned {sorted(fixtures - expected)}, missing {sorted(expected - fixtures)}")
     all_scenarios = {path for source in sources.values() for path in example_scenarios(source, example_root=example_root)}
-    roots = (example_root, example_root.parent / "tests/fixtures/games")
+    roots = (example_root, acceptance_dir(example_root.parent) / "fixtures/games")
     discovered = {path for root in roots for tests in root.rglob("tests") for path in scenarios(tests.parent)}
-    discovered.update(_scenario_files(example_root.parent / "tests/scenarios"))
+    discovered.update(_scenario_files(acceptance_dir(example_root.parent) / "scenarios"))
     orphaned = discovered - all_scenarios
     if orphaned:
-        raise ValueError(f"scenarios without an example: {sorted(path.relative_to(example_root.parent).as_posix() for path in orphaned)}")
+        raise ValueError(f"scenarios without an example: {sorted(path.as_posix() for path in orphaned)}")
     # Neither a private overlay nor an unrelated new test can cover a lost release route.
     required = listed | set(catalog["fixture_routes"])
-    scenario_root = example_root.parent / "tests/scenarios"
+    scenario_root = acceptance_dir(example_root.parent) / "scenarios"
     missing = {name for name in required if scenario_root / project_slot(name) / "release_play.luau" not in all_scenarios}
     if missing:
         raise ValueError(f"coverage regression: missing release scenarios for {sorted(missing)}")
@@ -395,7 +530,7 @@ def check_gameplay(count):
     minimum = MATRIX["checks"]["scenarios_min"]
     if count < minimum:
         raise ValueError(f"coverage regression: discovered {count} scenarios, expected at least {minimum}; "
-                         "restore the tracked gameplay scenarios "
+                         "restore the pinned gameplay scenarios "
                          "(see docs/dev/RELEASING.md)")
     return count
 
@@ -888,10 +1023,11 @@ def standalone_player(spark, project, work, env):
     return packed
 
 
-def pack_and_stream_world(spark, work, env):
+def pack_and_stream_world(spark, work, env, *, inputs=None):
     """The ordinary example check runs loose. The shipped player has no physical world/ directory."""
     project = work / "streamed world"
-    copy_example(ROOT / "tests/fixtures/games/3d/open-world", project)
+    inputs = acceptance_dir() if inputs is None else inputs
+    copy_example(inputs / "fixtures/games/3d/open-world", project, scenario_root=inputs / "scenarios")
     packed = standalone_player(spark, project, work, env)
     # Cross the unload hysteresis band, then let the background loader catch up. Read the engine's
     # streaming counters directly, without modifying the sample or parsing its on-screen text.
@@ -914,9 +1050,10 @@ def pack_and_stream_world(spark, work, env):
     return {"player_sha256": checksum(packed), "gpu": metrics["gpu"], "stream": stats}
 
 
-def pack_and_restart_save_demo(spark, work, env):
+def pack_and_restart_save_demo(spark, work, env, *, inputs=None):
     project = work / "save demo project"
-    copy_example(ROOT / "tests/fixtures/games/beginner/06-save", project)
+    inputs = acceptance_dir() if inputs is None else inputs
+    copy_example(inputs / "fixtures/games/beginner/06-save", project, scenario_root=inputs / "scenarios")
     packed = standalone_player(spark, project, work, env)
     installed = packed.parent
     replay = work / "click input.txt"
@@ -945,14 +1082,16 @@ def make_install_kit(archive, gate):
     host, _ = local_platform()
     manifest = {
         "format": 2, "platform": host, "sha": gate.report["sha"], "source_mode": gate.report["mode"],
+        "acceptance_pin": MATRIX["acceptance"], "source_digest": gate.report.get("source_digest"),
         "luau_declarations_sha256": checksum(file(ROOT / "docs/spark.d.luau")),
         "archive_sha256": checksum(archive), "binaries": {name: checksum(RELEASE / name) for name in FILES[:2]},
     }
+    controls = acceptance_dir() / "fixtures/games"
     inputs = [TOOLS / "verify.py", TOOLS / "release-matrix.toml", ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
               ROOT / ("install.ps1" if WINDOWS else "install.sh"), PACK_GOLDEN,
-              ROOT / "tests/fixtures/games/beginner/06-save/game.toml", ROOT / "tests/fixtures/games/beginner/06-save/main.luau"]
+              controls / "beginner/06-save/game.toml", controls / "beginner/06-save/main.luau"]
     # Include only the required control data, never a project folder wholesale (tests, saves or editor state).
-    sample = ROOT / "tests/fixtures/games/3d/open-world"
+    sample = controls / "3d/open-world"
     world = sample / "world"
     cells = sorted(p for p in world.iterdir() if re.fullmatch(r"cell_-?[0-9]+_-?[0-9]+\.scene", p.name))
     if not cells:
@@ -961,7 +1100,9 @@ def make_install_kit(archive, gate):
     path = archive.parent / f"spark-{host}-{manifest['sha'][:12]}-install-check.zip"
     with zipfile.ZipFile(path, "w") as kit:
         for src in inputs:
-            kit.writestr(zipfile.ZipInfo(src.relative_to(ROOT).as_posix()), file(src).read_bytes(), zipfile.ZIP_DEFLATED)
+            relative = (Path("tests/fixtures/games") / src.relative_to(controls)
+                        if src.is_relative_to(controls) else src.relative_to(ROOT))
+            kit.writestr(zipfile.ZipInfo(relative.as_posix()), file(src).read_bytes(), zipfile.ZIP_DEFLATED)
         kit.writestr(zipfile.ZipInfo("candidate.json"), json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     digest = checksum(path)
     path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii", newline="\n")
@@ -975,6 +1116,7 @@ class InstallReceipt(Gate):
         self.report = {
             "sha": candidate["sha"], "source": "installed desktop archive", "source_mode": candidate["source_mode"],
             "archive_sha256": candidate["archive_sha256"], "mode": "install-smoke", "self_contained": False,
+            "acceptance_pin": candidate.get("acceptance_pin"), "source_digest": candidate.get("source_digest"),
             "release_evidence": False,
             "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
             "architecture": platform.machine(), "gpu": None, "checks": [], "completed": False, "passed": False,
@@ -1024,8 +1166,8 @@ def install_smoke(archive):
         gate.check("installed editor opens and renders a project",
                    lambda: run(editor, "--smoke", scene, cwd=work, env=env, timeout=120), needs=ready and gpu)
         gate.check("render exported game in isolation", lambda: pack_and_launch(spark, scene, work, env), needs=ready and gpu)
-        gate.check("packed game saves across processes", lambda: pack_and_restart_save_demo(spark, work, env), needs=gpu)
-        gate.check("packed game streams world cells", lambda: pack_and_stream_world(spark, work, env), needs=gpu)
+        gate.check("packed game saves across processes", lambda: pack_and_restart_save_demo(spark, work, env, inputs=ROOT / "tests"), needs=gpu)
+        gate.check("packed game streams world cells", lambda: pack_and_stream_world(spark, work, env, inputs=ROOT / "tests"), needs=gpu)
     return gate.finish()
 
 
@@ -1275,11 +1417,7 @@ def development_checks(gate, cargo, jobs, env):
 
 
 def pin_files(files, kind):
-    digest = hashlib.sha256()
-    for name, data in sorted(files.items()):
-        digest.update(name.encode("utf-8") + b"\0")
-        digest.update(hashlib.sha256(data).digest())
-    actual = digest.hexdigest()
+    actual = names_and_bytes(sorted(files.items()))
     if actual != MATRIX.get("external_fixtures", {}).get(kind + "_sha256"):
         raise ValueError(f"{kind}: names or bytes differ from the reviewed inputs (SHA-256 {actual})")
     return actual
@@ -1474,7 +1612,7 @@ def verify(args):
             return subprocess.run(cmd, cwd=dest, env=env, check=False).returncode
     gate = Gate("quick" if args.quick and not public else mode)
     if external:
-        gate.report.update(source="snapshot of HEAD + external fixtures", self_contained=False)
+        gate.report.update(source="snapshot of HEAD + pinned acceptance suite + external fixtures", self_contained=False)
         if private:
             gate.report["expected_private_manifest_sha256"] = args.private_sha256
         else:
@@ -1581,8 +1719,8 @@ def verify_candidate(args, gate, fixtures):
                                                     "ran on a link-free tree (AUDIT SYMLINK-01)",
                        needs="desktop host", required=False)
     if args.quick:
-        if not public:
-            gate.check("example and golden catalog", check_catalog)
+        if not public and not gate.check("example and golden catalog", check_catalog):
+            return gate.finish()
         development_checks(gate, cargo, jobs, env)
         if public:
             gate.check("checkout unchanged", lambda: clean(sha))
@@ -1683,6 +1821,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--quick", action="store_true")
     mode.add_argument("--matrix", action="store_true", help="print the desktop target matrix")
+    mode.add_argument("--export-acceptance", type=Path, metavar="FILE", help="export the pinned offline check kit")
     mode.add_argument("--install-tools", action="store_true", help="install MSRV toolchains, dependency checkers and luau-lsp")
     mode.add_argument("--check-archive", type=Path, help="test an archive on a second desktop from its trusted install-check kit")
     mode.add_argument("--snapshot", action="store_true",
@@ -1726,12 +1865,25 @@ def main():
     if args.matrix:
         print(json.dumps({"include": [dict(name=name, **info) for name, info in MATRIX["platform"].items()]}))
         return 0
+    if args.export_acceptance:
+        try:
+            data = acceptance_bytes(MATRIX["acceptance"])
+            acceptance_files(data, MATRIX["acceptance"])
+            with args.export_acceptance.open("xb") as stream:
+                stream.write(data)
+            print(f"{MATRIX['acceptance']['sha256']}  {args.export_acceptance}")
+            return 0
+        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
+            parser.error(str(error))
     if args.install_tools:
         install_tools(args.jobs)
         return 0
     if args.bless_pack_golden:
         return bless_pack_golden()
-    return verify(args)
+    try:
+        return verify(args)
+    except (ValueError, zipfile.BadZipFile, tarfile.TarError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

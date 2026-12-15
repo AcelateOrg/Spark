@@ -8,7 +8,8 @@ python tools/verify.py --public --quick  # exported HEAD, not your working chang
 ```
 
 Use the Cargo commands above while editing. Run the public quick check after committing, on a machine with
-a GPU. Both quick modes check the catalog and its mandatory gameplay routes. The ordinary
+a GPU. Both quick modes check the catalog and its mandatory gameplay routes. A full Git clone
+provides the [offline check kit](docs/dev/RELEASING.md#offline-check-kit); a shallow clone may need its ZIP. The ordinary
 `--quick` uses your working tree. Neither quick mode is release evidence. The full desktop gate requires a clean commit,
 Python 3.11+, Rustup, a usable graphics adapter and a native desktop session. Windows also needs Git for Windows.
 Install the pinned dependency checkers once with `python tools/verify.py --install-tools`. See
@@ -27,8 +28,8 @@ A feature is never "in progress because it has no test". Write the feature compl
 
 ## Test budget
 
-- **Bug fix:** one regression test that fails before the fix (a game scenario in
-  `tests/scenarios/` or an inline Rust unit test). Extend an existing test when one covers the area.
+- **Bug fix:** one regression test that fails before the fix (a game scenario in the offline kit
+  or an inline Rust unit test). Extend an existing test when one covers the area.
 - **Feature:** tests for the public behavior plus one scenario that uses it the way a game does. Do not test each
   internal step, private helper or trivial getter.
 - **Refactor:** no new tests; the existing ones must still pass.

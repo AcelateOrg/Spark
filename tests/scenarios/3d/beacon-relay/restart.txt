@@ -1,2 +1,0 @@
-2 key down r
-3 key up r

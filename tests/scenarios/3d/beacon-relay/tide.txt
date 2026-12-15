@@ -1,4 +1,0 @@
-5 key down w
-47 key down space
-48 key up space
-122 key up w

@@ -204,3 +204,10 @@ fixture_routes = [
 "terrain-demo" = "3d/terrain-demo"
 "vehicle-demo" = "gameplay/vehicle-demo"
 "video-demo" = "2d/video-demo"
+
+# Content-addressed fixtures for verification only. Product builds do not need this tree.
+[acceptance]
+tree = "16ae708fc692989fe134b1e6eef97d9a99bd19dd"
+bytes = 4622736
+sha256 = "fcf5293bb90f739f492b68ad6d37877aa4e8605a552172ab4769e8b8eddad4f9"
+manifest_sha256 = "6fae1e6a4ccf2eefaccc9d99b44599200ae72a075f12c4c7dfc5b27c6750ee8d"

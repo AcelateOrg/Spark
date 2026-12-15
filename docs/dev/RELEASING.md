@@ -15,6 +15,46 @@ A passing report belongs to those exact bytes, not to a later branch tip. Compar
 declarations before updating them; the [preview migration](../migration/LUAU_PREVIEW_MIGRATION.md)
 explains the compatibility boundary and contains the original comparison record.
 
+## Offline check kit
+
+Building Spark, playing the [five public projects](../../examples/README.md) and running Rust unit tests
+do not require the project-check ZIP. A full Git clone already has the reviewed kit in its history.
+The verifier reconstructs it locally by the exact tree ID in the [matrix](../../tools/release-matrix.toml).
+It never downloads fixtures, trusts a checkout's loose `tests/` directory, or writes to the source tree.
+
+For a shallow clone or a machine without that Git object, export the kit **once in a full clone**
+and transfer the ZIP together with the matching candidate:
+
+```sh
+python tools/verify.py --export-acceptance ../spark-checks.zip
+```
+
+Set `SPARK_ACCEPTANCE_KIT` to the ZIP's absolute path on the receiving machine:
+
+```powershell
+$env:SPARK_ACCEPTANCE_KIT = (Resolve-Path ../spark-checks.zip).Path
+```
+
+```sh
+export SPARK_ACCEPTANCE_KIT="$(cd .. && pwd)/spark-checks.zip"
+```
+
+An explicit ZIP takes precedence. A missing Git object without a ZIP, an unreadable or corrupt ZIP,
+a wrong digest or a mismatched file list blocks verification. There is no fallback to fewer checks.
+The verifier validates both the complete archive and the sorted file names and bytes before staging.
+To inspect a control manually, extract the verified ZIP outside the checkout: the `tests/fixtures/`,
+`tests/scenarios/` and `tests/golden/` paths in the documentation are relative to that extraction.
+
+A release snapshot contains the exported commit **plus its pinned kit**, not just the source ZIP.
+The report records the commit, the kit's Git tree, ZIP and file-manifest SHA-256 values, and the digest
+of the combined snapshot. It checks the latter before and after the run. The ordinary engine archive
+contains neither kit nor examples. Its separate portable install check carries only the controls it
+needs and never requires Git or the complete ZIP.
+
+Keep the commit that owns the pinned tree reachable when merging. Squashing or copying the final
+tree alone can leave a new clone without the kit; retain a verified ZIP in that case. Review changes
+to controls separately, update all three pins together, and never replace a baseline to silence a failure.
+
 ## Local checks
 
 For a short local gameplay pass run `python tools/playcheck.py target/debug/spark.exe` after building the CLI.
@@ -24,12 +64,12 @@ For a packaged preview, commit the intended changes and run **one** command inst
 python tools/playcheck.py --package --jobs 2
 ```
 
-The second form exports HEAD without local files, builds a locked release CLI and editor, creates and reinstalls
+The second form exports HEAD with the pinned kit, builds a locked release CLI and editor, creates and reinstalls
 the distribution in a temporary profile, and runs the checks against the installed CLI. It also produces a
 [portable installation kit](#second-desktop-test-the-actual-archive-without-a-checkout) marked `desktop-playcheck`.
 The first build may take time; its per-commit build cache is separate from the desktop gate.
 
-Both forms stage each [release route](../../tests/README.md) with its example, including
+Both forms stage each [release route](#offline-check-kit) with its example, including
 `graphics/material-import` and `graphics/particle-bursts`. The report retains the full relative game path.
 They replay cloud and night controls, check local light occlusion and five reference scenes on the selected adapter
 (Vulkan **and** DX12 on Windows), and test standalone save recovery and world streaming. The `gi-probes`
@@ -39,7 +79,7 @@ they cannot confirm a second clean machine, physical devices, signing or the ful
 
 A release is built and verified locally. A push or pull request does not start verification.
 
-The ordinary `--snapshot` gate runs the tracked gameplay scenarios, including the crane,
+The ordinary `--snapshot` gate runs the pinned gameplay scenarios, including the crane,
 character controller, ragdoll recovery and vehicle routes. The optional evaluator and its
 private scenarios run only with explicit external inputs. Neither a
 [public preview](#public-preview) nor a [private run](#private-fixture-run-not-a-self-contained-release)
@@ -106,7 +146,7 @@ python3 tools/verify.py --snapshot --jobs 2
    The full gate refuses a dirty checkout on purpose; use
    `python tools/verify.py --quick` (format, Clippy, the gate's regressions, debug workspace tests) while iterating.
    The gate runs the ignored measurement tests with their recorded budgets and compares every golden, including
-   the packed game, against the committed image.
+   the packed game, against its reviewed image.
 
 5. Read `target/release-gate/report.json`. Check the run timestamps, `completed`, `passed` and source first.
    A working tree with `dirty_at_start: true` names its parent commit, not a verified release. The snapshot
@@ -251,7 +291,7 @@ out of subsequent native runs.
 
 The snapshot runs the gate and matrix committed at HEAD. It never imports untracked scenarios
 or an evaluator from the working tree by default. Missing required inputs block acceptance.
-The quick check uses the working tree, including local tests, and is not release evidence.
+The quick check uses the working tree with the same pinned kit and is not release evidence.
 
 To run the same checks with explicitly supplied, reviewed inputs, use all three options together:
 
@@ -387,7 +427,7 @@ The full gate builds the locked release CLI and GUI editor, packages both execut
 reinstall, and verifies that a missing, broken or mismatched editor is rejected without replacing the old pair or
 unrelated files in the install directory. Both installed executables must report the
 candidate version and commit. The gate enumerates templates with `spark new --list-templates`, finds games under
-`examples/` and `tests/fixtures/games/`, stages their routes from `tests/scenarios/`, and compares the baselines listed in [the desktop matrix](../../tools/release-matrix.toml).
+`examples/` and `tests/fixtures/games/`, stages their routes from `tests/scenarios/`, and compares the kit baselines listed in [the desktop matrix](../../tools/release-matrix.toml).
 The catalog requires two starters, two Luau games, one Rust game, the Rust motion-matching oracle and 46 Luau fixtures.
 Use `starters/2d` and `starters/3d` in the scenario tree to keep standalone starters out of the fixture categories.
 A new public game cannot replace any of the 20 fixture routes or 29 reference images. The installed CLI builds

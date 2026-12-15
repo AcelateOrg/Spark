@@ -1,6 +1,0 @@
-test.tap("space")
-test.tap("space")
-test.eq(save.get("clicks"), 2)
-test.tap("r")
-test.eq(save.get("clicks"), 0)
-test.wait_text("Clicks: 0")

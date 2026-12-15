@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 import zlib
 
-DEFAULT = Path(__file__).resolve().parents[1] / "tests/fixtures/games/graphics/fabric-lab/assets/collection.glb"
+DEFAULT = Path(__file__).resolve().parents[1] / "target/fixture-previews/collection.glb"
 
 
 def pattern(style, x, y):

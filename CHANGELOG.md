@@ -13,6 +13,10 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+- The [examples](examples/README.md) now contain a 2D and a 3D starter plus three small games.
+  Paths beginning with `tests/fixtures/` below refer to the [offline check kit](docs/dev/RELEASING.md#offline-check-kit),
+  not the engine archive. A game's own `tests/` directory works as before.
+
 - `spark bake-gi . --out assets/rooms.sparkgi` precomputes fixed diffuse probe grids on the CPU.
   Point `graphics.gi_bake` at the cache to start matching rooms at full coverage. Missing or changed
   rooms trace live; corrupt caches are reported instead of silently loaded.
@@ -114,7 +118,7 @@ before raising `spark = "..."` in `game.toml`.
 - Rust callers: use `World::nav()` / `nav_mut()` and `physics2d()` / `physics2d_mut()` instead of fields.
   Use `gpu_skinning()` to query the renderer capability and `animation::configure_gpu_skinning` to set it.
   `destroy_objects` retires overlapping subtrees together; `destroyed_this_frame()` reports the retired IDs.
-- Desktop verification uses 15 tracked gameplay scenarios. Private evaluator inputs are optional.
+- Desktop verification requires all 24 named gameplay scenarios from the pinned kit. Private evaluator inputs are optional.
 - Contact shadows now also trace up to two local lights per pixel, stopping at the lamp.
 - Positional sounds keep the final transform of a removed subtree before the next audio mix.
 - The rope demo ties its winch directly to the boom to avoid an unstable contact at the pivot.

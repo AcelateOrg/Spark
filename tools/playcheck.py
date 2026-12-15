@@ -38,7 +38,7 @@ def gameplay(spark, game, work, env):
 def frame_times(spark, work, env):
     """Report steady-state frame costs, not a universal performance threshold or a VRAM estimate."""
     game = work / "timing" / env["WGPU_BACKEND"]
-    verify.copy_example(verify.ROOT / "tests/fixtures/games/graphics/gi-probes", game)
+    verify.copy_example(verify.acceptance_dir() / "fixtures/games/graphics/gi-probes", game)
     result = json.loads(verify.run(spark, "bench", game, "--frames", "100", "--size", "480x270", "--json",
                                    cwd=work, capture=True, env=env, timeout=120))
     bench = result.get("bench") if isinstance(result, dict) else None
@@ -69,7 +69,7 @@ def identity(spark, work, env, expected_revision):
 def sky_controls(spark, images, env):
     """Replay the actual showcase controls at a fixed frame. Retain all three images for review."""
     project = images / "day-cycle"
-    verify.copy_example(verify.ROOT / "tests/fixtures/games/graphics/day-cycle", project)
+    verify.copy_example(verify.acceptance_dir() / "fixtures/games/graphics/day-cycle", project)
     captures = {}
     for label, key in (("day", None), ("clouds", "c"), ("night", "n")):
         controls = []
@@ -110,7 +110,7 @@ def play(gate, spark, games, work, env):
 
 
 def package_snapshot(jobs):
-    """Only tracked inputs: the child builds and runs the script and matrix from the same commit."""
+    """The exported commit pins its exact offline acceptance suite before digesting the snapshot."""
     sha = verify.head_sha()
     with verify.snapshot_root(sha) as dest:
         env = {**os.environ, "CARGO_TARGET_DIR": str(verify.TARGET / "playcheck-build" / sha[:16]),
@@ -131,7 +131,10 @@ def main():
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.package and not (verify.ROOT / verify.SNAPSHOT).is_file():
-        return package_snapshot(args.jobs)
+        try:
+            return package_snapshot(args.jobs)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
 
     gate = verify.Gate("desktop-playcheck" if args.package else "playcheck")
     verify.TARGET.mkdir(parents=True, exist_ok=True)
@@ -143,8 +146,8 @@ def main():
     if args.package:
         if not gate.check("snapshot of HEAD", lambda: verify.clean(gate.report["sha"])):
             return gate.finish()
-        if not gate.check("tracked catalog", verify.check_catalog):
-            return gate.finish()
+    if not gate.check("pinned catalog", verify.check_catalog):
+        return gate.finish()
     examples = verify.ROOT / "examples"
     games = gameplay_projects(examples)
     if not gate.check("gameplay coverage", lambda: verify.check_gameplay(len(games))):

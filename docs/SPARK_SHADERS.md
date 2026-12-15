@@ -182,7 +182,7 @@ fn post(p: PostInput) -> vec4<f32> {
 }
 ```
 
-From the repository root, run `spark tests/fixtures/games/graphics/playground`. Press **2** for toon shading and depth
+From the extracted offline check kit, run `spark tests/fixtures/games/graphics/playground`. Press **2** for toon shading and depth
 outlines, **3** for a 180p scene with ordered dithering, or **1** to compare with the original.
 The three WGSL files are in `tests/fixtures/games/graphics/playground/shaders/`.
 

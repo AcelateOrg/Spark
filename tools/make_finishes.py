@@ -1,4 +1,4 @@
-"""Rebuild the original pair of flacons in tests/fixtures/games/graphics/material-import. No external assets."""
+"""Preview the material controls without rewriting the approved assets. No external assets."""
 import base64
 import json
 import math
@@ -114,7 +114,7 @@ def build(fabric=False):
 
 
 if __name__ == "__main__":
-    sample = Path(__file__).resolve().parents[1] / "tests/fixtures/games/graphics/material-import/assets"
+    sample = Path(__file__).resolve().parents[1] / "target/fixture-previews"
     sample.mkdir(exist_ok=True, parents=True)
     (sample / "finishes.glb").write_bytes(build())
     (sample / "velvet.glb").write_bytes(build(fabric=True))

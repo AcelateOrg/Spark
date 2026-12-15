@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/games/orbit-lanterns", "tests/fixtures/games/3d/motion-matching", "tools/licenses"]
+members = ["crates/*", "examples/games/orbit-lanterns", "tools/licenses"]
 
 [workspace.package]
 version = "1.0.0"

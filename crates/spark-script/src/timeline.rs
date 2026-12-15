@@ -54,7 +54,7 @@ mod tests {
             }
         }
 
-        let main = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/games/gameplay/cutscene/main.luau");
+        let main = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/cutscene/main.luau");
         let mut game = crate::ScriptGame::new(main).hot_reload(false);
         let mut world = World::new();
         let log = Arc::new(Mutex::new(Vec::new()));

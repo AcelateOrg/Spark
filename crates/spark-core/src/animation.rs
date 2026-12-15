@@ -1840,7 +1840,7 @@ mod tests {
 
     fn rig_world() -> (World, ModelId) {
         let mut world = World::new();
-        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/games/3d/ragdoll-demo/assets");
+        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spark-project/assets/starter");
         let model = world.assets.load_model("rig.glb").unwrap();
         (world, model)
     }

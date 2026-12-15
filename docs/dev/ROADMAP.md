@@ -52,7 +52,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
 | R-GPU | Stable GPU object records, shared pass indices, resident cull bounds and indirect templates expose host writes via `scene_residency`. Opt-in `graphics.meshlet_lod` culls and stitches terrain tiles and selects detail per patch for supported static glTF draws. Left: instanced and deforming meshlets, scene streaming budgets and broader hardware profiling |
 | R-PARTICLES | `Particles:set_compute` advances persistent local/world streams with variable lifetimes, overlapping bursts, gravity and drag. Seeded births, recovery and alpha ordering stay on CPU. `burst_gpu` remains the single-shower path |
-| R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in `tests/fixtures/games/graphics/day-cycle` |
+| R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in the [offline kit](RELEASING.md#offline-check-kit) scene `graphics/day-cycle` |
 
 ## 3. Animation and physics
 
@@ -62,7 +62,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | A-IK | Two-bone, look-at, foot placement and scripted multi-target `full_body_ik`. Left: authored IK nodes |
 | A-RETARGET | `retarget_humanoid` transfers clips across bind axes and body proportions; explicit bone maps remain available |
 | A-MOTION | Root-motion locomotion with blend spaces and timed horizontal `motion_warp` targets |
-| A-TIMELINE | Runtime `Cutscene` cues coordinate camera, animated clips, audio and events on a shared timeline (see `tests/fixtures/games/gameplay/cutscene`). The editor can place events on imported clips, not edit a whole cut-scene timeline |
+| A-TIMELINE | Runtime `Cutscene` cues coordinate camera, animated clips, audio and events on a shared timeline (see the [offline kit](RELEASING.md#offline-check-kit) scene `gameplay/cutscene`). The editor can place events on imported clips, not edit a whole cut-scene timeline |
 | P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation. Long rigid chains use multibody joints with impulse fallback for unsupported configurations |
 | P-CLOTH | Compliant cables and Verlet cloth. `pin_to` follows a skeletal joint or object on a separate cloth mesh, not a reskinned garment |
 
