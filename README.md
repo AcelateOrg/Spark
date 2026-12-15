@@ -19,7 +19,8 @@
 </p>
 
 ---
-> Spark 1.0.0 is a preview for Windows 10/11 x64, distributed as-is. Linux has a development CLI build only.
+> Spark 1.0.0 is a preview for Windows 10/11 x64, distributed as-is. The Linux x64 preview
+> includes the CLI and editor. Linux desktop testing on real hardware is not yet complete.
 > The macOS release is postponed. See [Platforms](#platforms) and [Status](#status).
 
 ## Why
@@ -113,9 +114,13 @@ spark editor              # open Spark Editor
 | OS | Status | Graphics | Notes |
 |---|---|---|---|
 | Windows 10/11 x64 | supported desktop target; no desktop-gate run for this commit is recorded in the repository (see [Status](#status)) | DirectX 12 / Vulkan | player builds hide the console window |
-| Linux x64 (X11 and Wayland) | development CLI tested, desktop unverified | Vulkan | build from source; needs ALSA and libudev at runtime |
+| Linux x64 (X11 and Wayland) | development build, desktop unverified | Vulkan | build from source; requires ALSA, libudev, D-Bus (`libdbus-1.so.3`) and libstdc++ |
 | macOS 11+ Apple Silicon | release postponed | Metal | build from source; `spark build --app` also makes a `.app` bundle |
 | others (Linux arm64, Intel Mac, ...) | not shipped | | build from source |
+
+The Linux x64 preview at `43db394` passed command-line checks on Debian 13. Both binaries require
+symbols from glibc 2.38 and libstdc++ (`GLIBCXX_3.4.29`). These are minimum symbol versions for
+that build, not a guarantee that every distribution with those libraries can run the editor.
 
 The lit surface shader needs 19 sampled textures per stage. The current wgpu OpenGL backend
 exposes only 16, so it is not a fallback. For `SPK-1501`, clear `WGPU_BACKEND`, check the desktop

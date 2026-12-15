@@ -1,14 +1,23 @@
 # Spark desktop
 
+Before running an unsigned preview, compare the archive's SHA-256 with a value
+from a trusted source. A checksum served beside the archive does not authenticate
+the publisher.
+
 Keep the two executables together. Extract the archive to a writable folder and
 add it to PATH. Open a new terminal there and verify that both programs report
 the same version and revision.
 
 ```sh
 spark --version --json
+spark-editor --version --json
 spark editor --version --json
 spark doctor --json
 ```
+
+On Linux x64, both programs need ALSA, libudev, D-Bus (`libdbus-1.so.3`) and
+libstdc++. For interactive use, run in an X11 or Wayland session with a Vulkan
+driver. Check the release notes for the library versions required by your build.
 
 ## Make a playable game
 

@@ -721,6 +721,9 @@ before raising `spark = "..."` in `game.toml`.
 
 ## 1.0.0 - 2026-12-07
 
+**Preview, not a stable release.** Builds can share this version number. Use
+`spark --version --json` and `spark-editor --version --json` to compare their source revisions.
+
 ### Version
 
 - Spark reports 1.0.0 across the workspace, CLI, editor and generated templates. `spark new` writes `spark = "1.0"`;
