@@ -10,7 +10,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Getting started](api/getting-started.md) - Create, run, check and build a game; conventions; script callbacks; a complete example.
 - [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
 - [Objects](api/objects.md) - Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
-- [IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+- [IK and foot placement](api/ik.md) - Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
 - [Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
 - [Camera and camera rigs](api/camera-rigs.md) - The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 - [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
@@ -28,20 +28,20 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
 - [Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
 - [Water and buoyancy](api/water.md) - Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
-- [Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+- [Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
-- [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
+- [2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 - [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
 - [UI layout](api/ui-layout.md) - Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
 - [Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
 - [Video playback](api/video.md) - Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
-- [Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
-- [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
+- [Networking and Discord](api/networking.md) - Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
+- [Assets, scenes and localization](api/assets.md) - Asset ids, texture import profiles, scenes and prefabs, localization and loading.
 - [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
-- [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
+- [Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 - [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
@@ -120,7 +120,7 @@ The `camera` global and scene objects with a camera component stay in step.
 
 ## Decals
 
-`decals.add` presses an image onto the opaque surfaces inside a box.
+`decals.add` presses an image onto the opaque surfaces inside a box. Move a live projection with `mark.position = hit.point` instead of allocating a new decal every frame.
 
 [Read Decals](api/decals.md#decals).
 
@@ -156,7 +156,7 @@ Loading glTF models, clips, cross-fades, bones, IK and animation state.
 
 ## IK and foot placement
 
-`obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.
+`obj:ik` aims a bone; `obj:full_body_ik` solves multiple goals; `obj:foot_ik` plants feet.
 
 [Read IK and foot placement](api/ik.md#ik-and-foot-placement).
 
@@ -186,7 +186,7 @@ A node's `animator` component: states, transitions, blend spaces, events with pa
 
 ## Cut-scene timeline
 
-`timeline(cues)` interpolates properties and runs callbacks in game time.
+`timeline(cues)`: camera shots, animation, audio, events and property changes in game time.
 
 [Read Models, animation, particles and tweens](api/animation.md#cut-scene-timeline).
 
@@ -234,7 +234,7 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 
 ## Terrain
 
-`terrain.create` builds a height grid with chunked LOD, layered materials and a heightfield collider.
+Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, layered ground.
 
 [Read Terrain](api/terrain.md#terrain).
 
@@ -294,7 +294,7 @@ Playing, looping, fading and spatialising wav/ogg/mp3/flac through buses.
 
 ## 2D drawing (draw, screen, Font)
 
-Immediate-mode pixels: sprites, shapes, text, tiles and the virtual screen.
+Sprites, text, tiles and the virtual screen. Find Tiled markers with `map:objects` and `map:object`.
 
 [Read 2D drawing and pictures](api/drawing.md#2d-drawing-draw-screen-font).
 
@@ -344,11 +344,11 @@ Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame
 
 Save the simulation state of one frame, restore it and print the canonical state hash - the time-travel check.
 
-[Read Diagnosis and scenario tests](api/tooling.md#snapshots-save-a-frame-restore-it-spark-state-diff-restore).
+[Read Diagnosis and scenario tests](api/tooling.md#snapshots-save-a-frame-restore-it-spark-state-diff---restore).
 
 ## The scene as a map (spark map)
 
-The whole scene as one JSON, grouped by role, for an agent to plan against.
+Objects grouped by role or a compact --summary, plus loaded scene files.
 
 [Read Diagnosis and scenario tests](api/tooling.md#the-scene-as-a-map-spark-map).
 
@@ -360,7 +360,7 @@ Stable `SPK-` codes that explain why an object is invisible, still or lost.
 
 ## Scenario tests (spark test)
 
-Headless `tests/*.luau` scenarios that drive input and assert outcomes.
+Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in headless scenarios.
 
 [Read Diagnosis and scenario tests](api/tooling.md#scenario-tests-spark-test).
 
@@ -384,7 +384,7 @@ Tabs, dropdowns, modals, lists, tables, trees, text fields and background jobs.
 
 ## Saving
 
-Small persistent key/value storage, when it is written and how to clear it.
+Persistent key/value storage: isolated slots, migration, backups and flushing.
 
 [Read Saving, window and platform](api/save-misc.md#saving).
 

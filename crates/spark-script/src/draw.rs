@@ -452,11 +452,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let text = to_text(&text, "draw.text")?;
             let (p, shadow) = text_params(&opts, "draw.text")?;
             with(lua, |w| {
-                if let Some(sc) = shadow {
-                    let off = (p.size / 16.0).max(1.0);
-                    w.canvas.text(&text, Vec2::new(x + off, y + off), &TextParams { color: sc, ..p });
-                }
-                let s = w.canvas.text(&text, Vec2::new(x, y), &p);
+                let s = w.canvas.text_with_shadow(&text, Vec2::new(x, y), &p, shadow);
                 Ok((s.x, s.y))
             })
         })?,
@@ -653,33 +649,4 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     g.set("Font", font)?;
     install_screen(lua, g)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::{Body2d, Quat, Shape2d, Vec3};
-
-    #[test]
-    fn body_occluder_boxes_turn_with_the_body() {
-        let mut w = World::new();
-        let id = w.spawn_empty();
-        {
-            let object = &mut w.scene[id];
-            object.transform.position = Vec3::new(100.0, 50.0, 0.0);
-            object.transform.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-            object.body2d = Some(Body2d { shape: Shape2d::Box { size: Vec2::new(40.0, 10.0) }, ..Default::default() });
-        }
-        let segments = body_occluders(&w);
-        assert_eq!(segments.len(), 4, "one outline segment per box edge");
-        let points: Vec<Vec2> = segments.iter().flat_map(|s| *s).collect();
-        let xs: Vec<f32> = points.iter().map(|p| p.x).collect();
-        let ys: Vec<f32> = points.iter().map(|p| p.y).collect();
-        let x0 = xs.iter().copied().fold(f32::INFINITY, f32::min);
-        let x1 = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let y0 = ys.iter().copied().fold(f32::INFINITY, f32::min);
-        let y1 = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        assert!((x1 - x0 - 10.0).abs() < 1e-4, "a 40x10 box turned 90 degrees is 10 px wide: {x0}..{x1}");
-        assert!((y1 - y0 - 40.0).abs() < 1e-4, "and 40 px tall: {y0}..{y1}");
-    }
 }

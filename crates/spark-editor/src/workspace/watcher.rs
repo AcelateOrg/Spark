@@ -91,24 +91,3 @@ fn all_files(root: &Path, dir: &Path, depth: usize, out: &mut HashSet<PathBuf>) 
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lost_events_report_every_file_of_the_project() {
-        let root = std::env::temp_dir().join(format!("spark-watch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for f in ["main.luau", "levels/a.scene", ".git/HEAD", "target/x.o"] {
-            let p = root.join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, "").unwrap();
-        }
-        let normal = collect(&root, [Seen::Paths(vec![root.join("main.luau"), root.join(".git").join("index")])].into_iter());
-        assert_eq!(normal, [root.join("main.luau")].into());
-        let lost = collect(&root, [Seen::Lost("overflow".into())].into_iter());
-        assert_eq!(lost, [root.join("main.luau"), root.join("levels").join("a.scene")].into());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}

@@ -146,7 +146,7 @@ impl Layers {
                 names
                     .iter()
                     .enumerate()
-                    .filter(|(_, b)| world.physics2d.layers_collide(a, b))
+                    .filter(|(_, b)| world.physics2d().layers_collide(a, b))
                     .fold(Group::NONE, |mask, (i, _)| mask | Group::from_bits_retain(1 << i))
             })
             .collect();
@@ -188,7 +188,7 @@ impl RapierBackend2d {
         };
         // The 3D body wins if a Rust caller directly installs both components. Authoring and Luau reject this.
         let bodies: Vec<_> = scene
-            .iter()
+            .body_objects()
             .filter_map(|(id, o)| {
                 let b = o.body2d.as_ref()?;
                 if o.body.is_some() || b.validate_shapes().is_err() {
@@ -197,14 +197,20 @@ impl RapierBackend2d {
                 Some((id, b, valid_pose(id)?))
             })
             .collect();
-        self.entries.retain(|id, entry| {
-            if bodies.binary_search_by_key(id, |(id, _, _)| *id).is_ok() {
-                true
-            } else {
-                self.world.remove_body(entry.body);
-                false
-            }
-        });
+        {
+            // BTreeMap::retain visits entries in key order. Only bodies that passed the
+            // shape, ownership and finite-pose checks above may keep a backend handle.
+            let mut live_kind = crate::live_body_cursor(bodies.iter().map(|(id, body, _)| (*id, body.kind)));
+            self.entries.retain(|id, entry| {
+                // In 2D type changes are applied in place below, not separate articulations.
+                if live_kind(id).is_some() {
+                    true
+                } else {
+                    self.world.remove_body(entry.body);
+                    false
+                }
+            });
+        }
         self.layers = Layers::read(world)?;
         if bodies.is_empty() {
             return Ok(());
@@ -290,14 +296,14 @@ impl RapierBackend2d {
 
     fn sync_joints(&mut self, world: &mut World) {
         let dead: Vec<_> = world
-            .physics2d
+            .physics2d()
             .joints()
             .filter_map(|(id, j)| (!self.entries.contains_key(&j.a) || !self.entries.contains_key(&j.b)).then_some(id))
             .collect();
         for id in dead {
-            world.physics2d.remove_joint(id);
+            world.physics2d_mut().remove_joint(id);
         }
-        let joints: BTreeMap<_, _> = world.physics2d.joints().collect();
+        let joints: BTreeMap<_, _> = world.physics2d().joints().collect();
         self.joints.retain(|id, (handle, old)| {
             if joints.get(id).is_some_and(|next| *next == old) && self.world.impulse_joints.get(*handle).is_some() {
                 true
@@ -348,13 +354,13 @@ impl RapierBackend2d {
         let frame = world.time.frame;
         for (&(a, b), &sensor) in &self.contacts {
             if now.get(&(a, b)) != Some(&sensor) && world.scene.contains(a) && world.scene.contains(b) {
-                world.physics2d.record(frame, Collision { a, b, started: false, sensor, speed: 0.0 });
+                world.physics2d_mut().record(frame, Collision { a, b, started: false, sensor, speed: 0.0 });
             }
         }
         for (&(a, b), &sensor) in &now {
             if self.contacts.get(&(a, b)) != Some(&sensor) {
                 let speed = self.entries[&a].before.distance(self.entries[&b].before);
-                world.physics2d.record(frame, Collision { a, b, started: true, sensor, speed });
+                world.physics2d_mut().record(frame, Collision { a, b, started: true, sensor, speed });
             }
         }
         self.contacts = now;
@@ -363,7 +369,7 @@ impl RapierBackend2d {
 
 impl PhysicsBackend2d for RapierBackend2d {
     fn step(&mut self, world: &mut World, dt: f32) {
-        self.world.gravity = rv(world.physics2d.gravity);
+        self.world.gravity = rv(world.physics2d().gravity);
         self.world.integration_parameters.dt = dt;
         if let Err(e) = self.sync_bodies(world, true) {
             self.error = Some(e);
@@ -374,6 +380,7 @@ impl PhysicsBackend2d for RapierBackend2d {
             self.record_contacts(world);
             return;
         }
+        let inv_dt = self.world.integration_parameters.inv_dt();
         for (&id, e) in &mut self.entries {
             let b = world.scene[id].body2d.as_mut().expect("synced body");
             let rb = &mut self.world.bodies[e.body];
@@ -383,10 +390,15 @@ impl PhysicsBackend2d for RapierBackend2d {
                 rb.apply_torque_impulse(b.torque_impulse, b.torque_impulse != 0.0);
                 rb.add_force(rv(b.force), b.force != Vec2::ZERO);
             }
-            e.before = if b.kind == BodyKind::Kinematic {
-                sv(rb.next_position().translation - rb.position().translation) / dt
-            } else {
-                sv(rb.linvel())
+            e.before = match b.kind {
+                BodyKind::Static => Vec2::ZERO,
+                BodyKind::Dynamic => sv(rb.linvel()),
+                BodyKind::Kinematic => {
+                    // Rapier measures linear velocity at the centre of mass, which can move
+                    // even when an off-centre collider rotates around a stationary pivot.
+                    let centre = rb.local_center_of_mass();
+                    sv(*rb.next_position() * centre - *rb.position() * centre) * inv_dt
+                }
             };
             b.impulse = Vec2::ZERO;
             b.torque_impulse = 0.0;

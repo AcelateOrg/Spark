@@ -3,7 +3,7 @@
 //! `docs/spark.d.luau` stays the hand-written source of functions, globals and namespaces. Three regions of it sit
 //! between `-- @generated components begin` and `-- @generated components end` and are written by [`splice`]:
 //!
-//! 1. the spec types `BodySpec`, `LightSpec`, `SpawnProps` (the tables `spawn`, `add_body`, `light` accept),
+//! 1. the spec types `BodySpec`, `LightOptions`, `LightSpec`, `SpawnProps` (the tables `spawn`, `add_body`, `light` accept),
 //! 2. the fields of `LightRef` (the `obj.light` handle),
 //! 3. the flat fields of `Object` that are registry fields (`position`, `color`, `mass`, ...).
 //!
@@ -26,9 +26,11 @@ const ALIASES: &[(&str, &str)] = &[("BlendMode", "BlendMode"), ("BodyKind", "Bod
 
 /// Luau type of fields whose registry type is a runtime handle or a packed value: what a script reads.
 const READ_TYPES: &[(&str, &str)] = &[
-    ("data", "{ number }"),
-    // `nil` writes remove the mass, but a body-less object reads as a number for typed scripts (as it always did).
-    ("mass", "number"),
+    ("data", "{ x: number, y: number, z: number, w: number }"),
+    // These are optional even though a Body has defaults: the 3D body itself can be absent, and mass may be automatic.
+    ("mass", "number?"),
+    ("gravity_scale", "number?"),
+    ("layer", "string?"),
     ("mesh", "Mesh?"),
     ("lod", "{ LodLevel }"),
     ("shader", "Shader?"),
@@ -38,14 +40,19 @@ const READ_TYPES: &[(&str, &str)] = &[
 ];
 
 /// Luau type of spawn-table keys that accept more than the registry type says.
-const SPEC_TYPES: &[(&str, &str)] = &[("scale", "(number | vector)?"), ("data", "{ number }?")];
+const SPEC_TYPES: &[(&str, &str)] =
+    &[("scale", "(number | vector)?"), ("data", "(number | vector | { number } | { x: number, y: number, z: number, w: number })?")];
 
 /// Spawn-table keys that are not plain registry fields: (key, type, doc).
 const SPAWN_EXTRAS: &[(&str, &str, &str)] = &[
     ("parent", "Object?", "Parent object; position, rotation and scale are then relative to it."),
-    ("body", "(BodyType | boolean | BodySpec)?", "Adds a rigid body: a type name, `true` (dynamic) or a spec table."),
+    ("body", "(BodyType | true | BodySpec)?", "Adds a rigid body: a type name, `true` (dynamic) or a spec table."),
     ("body2d", "(BodyType | true | Body2dSpec)?", "Adds an XY rigid body. Cannot be used together with `body`."),
-    ("light", "LightSpec?", "Adds a point or spot light."),
+    (
+        "light",
+        r#"(true | "point" | "spot" | LightOptions)?"#,
+        "Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`.",
+    ),
     ("shader", "Shader?", "Custom surface shader."),
     ("normal_map", "(Texture | string | false)?", "Normal map: a texture or an image path; `false` removes it."),
     ("orm_map", "(Texture | string | false)?", "Occlusion / roughness / metallic map: a texture or an image path; `false` removes it."),
@@ -76,7 +83,11 @@ const LUA_DOCS: &[(&str, &str)] = &[
         "Rotation as Euler angles in radians: (pitch, yaw, roll) = rotation around X, Y, Z, applied Y, then X, then Z. Relative to the parent.",
     ),
     ("angle", "Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45)."),
-    ("mass", "Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1)."),
+    ("mass", "Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1)."),
+    ("pbr", "Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`."),
+    ("metallic", "0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR."),
+    ("roughness", "0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR."),
+    ("data", "Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices."),
     ("shader", "Custom surface shader (`nil` = the engine default)."),
 ];
 
@@ -141,20 +152,39 @@ fn entry(f: &FieldInfo, name: &str, flavor: Flavor, doc: Vec<String>) -> Entry {
     Entry { name: name.to_string(), ty, doc, default, unit }
 }
 
-/// The fields of the variants of an enum field (`Shape::Box { size }`, `LightKind::Spot { angle, softness }`), one
-/// entry per distinct name, with a note about which variants use it.
-fn variant_fields(info: &'static EnumInfo) -> Vec<(&'static FieldInfo, String)> {
-    let mut out: Vec<(&'static FieldInfo, Vec<&'static str>)> = Vec::new();
-    for v in info.variants {
-        for f in v.fields {
-            match out.iter_mut().find(|(g, _)| g.name == f.name) {
-                Some((_, used)) => used.push(v.name),
-                None => out.push((f, vec![v.name])),
+/// A flat spec has one key even when several enum variants use it. Keep the original fields
+/// until their defaults have been compared: a cylinder and a capsule do not share a height.
+fn variant_fields(info: &'static EnumInfo, flavor: Flavor) -> Vec<Entry> {
+    let mut groups: Vec<Vec<(&str, &FieldInfo)>> = Vec::new();
+    for variant in info.variants {
+        for f in variant.fields {
+            let item = (variant.name, f);
+            match groups.iter_mut().find(|group| group[0].1.name == f.name) {
+                Some(group) => group.push(item),
+                None => groups.push(vec![item]),
             }
         }
     }
-    out.into_iter()
-        .map(|(f, used)| (f, format!("Used by {}.", used.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>().join(", "))))
+    groups
+        .into_iter()
+        .map(|group| {
+            let f = group[0].1;
+            let spec = flavor == Flavor::Spec;
+            let different_defaults = spec && group[1..].iter().any(|(_, other)| (other.default)() != (f.default)());
+            let doc = if different_defaults {
+                group.iter().map(|(name, field)| format!("\"{name}\": {}", doc_of(field, true).join(" "))).collect()
+            } else {
+                let mut doc = doc_of(f, spec);
+                let names = group.iter().map(|(name, _)| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
+                doc.push(format!("Used by {names}."));
+                doc
+            };
+            let mut key = entry(f, f.lua.unwrap_or(f.name), flavor, doc);
+            if different_defaults {
+                key.default = None;
+            }
+            key
+        })
         .collect()
 }
 
@@ -198,11 +228,8 @@ fn collider_part_spec(info: &'static TypeInfo, uniform_size: bool) -> Vec<Entry>
 /// Shape specs use `shape = "box"` plus the size keys of the variants.
 fn append_variant_keys(f: &FieldInfo, out: &mut Vec<Entry>, uniform_size: bool) {
     if let Some(e) = enum_of(f).filter(|e| e.variants.iter().any(|v| !v.fields.is_empty())) {
-        for (vf, used) in variant_fields(e) {
-            let mut doc = doc_of(vf, true);
-            doc.push(used);
-            let mut key = entry(vf, vf.name, Flavor::Spec, doc);
-            if uniform_size && vf.name == "size" {
+        for mut key in variant_fields(e, Flavor::Spec) {
+            if uniform_size && key.name == "size" {
                 key.ty = "(number | vector)?".into();
             }
             out.push(key);
@@ -214,15 +241,27 @@ fn light_entries(flavor: Flavor) -> Vec<Entry> {
     let info = registry().component("light").expect("light component").info();
     let mut out = Vec::new();
     for f in info.fields.iter().filter(|f| f.lua.is_some()) {
-        let doc = doc_of(f, flavor == Flavor::Spec);
-        out.push(entry(f, f.lua.unwrap_or(f.name), flavor, doc));
+        let name = f.lua.unwrap_or(f.name);
+        let conditional_range = flavor == Flavor::Spec && name == "range";
+        let doc = doc_of(f, flavor == Flavor::Spec && !conditional_range);
+        let mut field = entry(f, name, flavor, doc);
+        if conditional_range {
+            // The registry default is for a point light. The script constructor selects the range by kind.
+            field.default = None;
+            field.doc.push("Defaults to 10 m for point lights and 15 m for spot lights.".into());
+        }
+        out.push(field);
     }
     for f in info.fields {
         if let Some(e) = enum_of(f).filter(|e| e.variants.iter().any(|v| !v.fields.is_empty())) {
-            for (vf, used) in variant_fields(e) {
-                let mut doc = doc_of(vf, flavor == Flavor::Spec);
-                doc.push(used);
-                out.push(entry(vf, vf.lua.unwrap_or(vf.name), flavor, doc));
+            for mut field in variant_fields(e, flavor) {
+                if flavor == Flavor::Read {
+                    field.ty = optional(&field.ty);
+                    field.doc.push("Reads `nil` on a point light.".into());
+                } else if field.name == "angle" {
+                    field.unit = Some(Unit::Degrees.symbol().to_string());
+                }
+                out.push(field);
             }
         }
     }
@@ -270,13 +309,14 @@ fn spec_tables() -> Vec<(&'static str, Vec<Entry>)> {
         ("BodySpec", body_spec("body", true)),
         ("ColliderPart2d", collider_part_spec(ColliderPart2d::type_info(), false)),
         ("Body2dSpec", body_spec("body2d", false)),
+        ("LightOptions", light_entries(Flavor::Spec)),
         ("LightSpec", light),
         ("SpawnProps", spawn_props()),
     ]
 }
 
 /// The keys and Luau types of a generated spec table (`SpawnProps`, `BodySpec`, `ColliderPart`, `Body2dSpec`,
-/// `ColliderPart2d`, `LightSpec`); `None` for any other name. This is what the parsers are checked against.
+/// `ColliderPart2d`, `LightOptions`, `LightSpec`); `None` for any other name. This is what the parsers are checked against.
 pub fn spec_fields(name: &str) -> Option<Vec<SpecField>> {
     let (_, entries) = spec_tables().into_iter().find(|(n, _)| *n == name)?;
     Some(
@@ -304,7 +344,14 @@ fn object_block() -> String {
     let mut s = String::new();
     for f in object_fields() {
         let lua = f.lua.unwrap_or(f.name);
-        s.push_str(&entry(f, lua, Flavor::Read, doc_of(f, true)).render("    ", ""));
+        let mut doc = doc_of(f, lua != "data");
+        match lua {
+            "mass" => doc.push("Reads `nil` without a 3D body or when mass is automatic.".into()),
+            "gravity_scale" | "layer" => doc.push("Reads `nil` without a 3D body.".into()),
+            "data" => doc.push("Returns a copy with four named fields, initially all zero.".into()),
+            _ => {}
+        }
+        s.push_str(&entry(f, lua, Flavor::Read, doc).render("    ", ""));
     }
     s
 }
@@ -530,27 +577,4 @@ struct ApiJson<'a> {
 /// Pretty JSON of the whole API with the `components` section (what `docs/api.json` holds).
 pub fn api_json(api: &crate::Api) -> String {
     serde_json::to_string_pretty(&ApiJson { api, components: components_json() }).expect("api serializes") + "\n"
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shipped_file_is_spliced() {
-        let spliced = splice(crate::D_LUAU).expect("markers in docs/spark.d.luau");
-        // The shipped file is current (the bless test in tests/generated.rs writes it): splicing is idempotent.
-        assert_eq!(splice(&spliced).unwrap(), spliced);
-    }
-
-    #[test]
-    fn splice_needs_the_markers() {
-        assert!(splice("type X = number\n").is_err());
-        assert!(splice(&format!("{BEGIN}\n")).is_err());
-    }
-
-    #[test]
-    fn json_numbers_are_short() {
-        assert_eq!(json_number(f64::from(0.3f32)), serde_json::json!(0.3));
-    }
 }

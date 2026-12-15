@@ -76,7 +76,9 @@ fn show(v: &Value) -> String {
 fn set_field(lua: &Lua, id: u64, key: &str, v: Value) -> LuaResult<()> {
     let what = format!("reflection_probe.{key}");
     with(lua, |w| {
-        let probe = w.reflection_probes.get_mut(id).ok_or_else(|| rt("reflection probe was removed"))?;
+        // Validate on a copy: even borrowing the live probe mutably invalidates an in-flight capture.
+        let current = w.reflection_probes.get(id).ok_or_else(|| rt("reflection probe was removed"))?;
+        let mut probe = *current;
         match key {
             "position" => probe.position = to_vec3(&v, &what)?,
             "size" => probe.size = vec_or_number(&v, &what, 1.0)?,
@@ -87,6 +89,9 @@ fn set_field(lua: &Lua, id: u64, key: &str, v: Value) -> LuaResult<()> {
                 probe.resolution = in_range(n, MIN_PROBE_RESOLUTION as f32, MAX_PROBE_RESOLUTION as f32, &what, " pixels")?.round() as u32;
             }
             _ => return Err(rt(format!("{what}: unknown field"))),
+        }
+        if probe != *current {
+            *w.reflection_probes.get_mut(id).ok_or_else(|| rt("reflection probe was removed"))? = probe;
         }
         Ok(())
     })

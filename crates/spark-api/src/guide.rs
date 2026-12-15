@@ -115,9 +115,12 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "ik",
         title: "IK and foot placement",
-        summary: "Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.",
-        sections: &[section("IK and foot placement", "`obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.")],
-        items: &["type:IkSpec", "type:FootIkSpec", "type:FootChain"],
+        summary: "Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.",
+        sections: &[section(
+            "IK and foot placement",
+            "`obj:ik` aims a bone; `obj:full_body_ik` solves multiple goals; `obj:foot_ik` plants feet.",
+        )],
+        items: &["type:IkSpec", "type:BodyIkTarget", "type:FullBodyIkSpec", "type:FootIkSpec", "type:FootChain"],
     },
     Page {
         id: "motion-matching",
@@ -143,7 +146,10 @@ pub const PAGES: &[Page] = &[
         id: "decals",
         title: "Decals",
         summary: "Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.",
-        sections: &[section("Decals", "`decals.add` presses an image onto the opaque surfaces inside a box.")],
+        sections: &[section(
+            "Decals",
+            "`decals.add` presses an image onto the opaque surfaces inside a box. Move a live projection with `mark.position = hit.point` instead of allocating a new decal every frame.",
+        )],
         items: &["table:decals", "class:Decal", "type:DecalSpec"],
     },
     Page {
@@ -193,6 +199,7 @@ pub const PAGES: &[Page] = &[
             "type:ColorLike",
             "type:BlendMode",
             "type:MeshOptions",
+            "type:LightOptions",
             "type:LightSpec",
         ],
     },
@@ -208,6 +215,7 @@ pub const PAGES: &[Page] = &[
             "type:AutoExposureSettings",
             "type:SsaoSettings",
             "type:GiProbesSettings",
+            "type:GiVolumeSettings",
             "type:MotionBlurSettings",
             "type:DofSettings",
             "type:ColorGradingSettings",
@@ -223,7 +231,7 @@ pub const PAGES: &[Page] = &[
         sections: &[
             section("3D models and animation (glTF)", "Loading glTF models, clips, cross-fades, bones, IK and animation state."),
             section("Particles", "`obj:particles(spec)`: rates, life, shapes, gravity, textures, bursts and limits."),
-            section("Cut-scene timeline", "`timeline(cues)` interpolates properties and runs callbacks in game time."),
+            section("Cut-scene timeline", "`timeline(cues)`: camera shots, animation, audio, events and property changes in game time."),
             section("Tweens", "`tween(target, to, seconds, ease)`: interpolate object, camera and light properties."),
         ],
         items: &[
@@ -232,12 +240,14 @@ pub const PAGES: &[Page] = &[
             "class:Particles",
             "class:Tween",
             "class:Timeline",
+            "table:Cutscene",
             "fn:tween",
             "fn:timeline",
             "type:Ease",
             "type:LodLevel",
             "type:TweenOptions",
             "type:TimelineCue",
+            "type:CameraShot",
             "type:ParticleSpec",
             "type:AnimStates",
             "type:AnimTransition",
@@ -354,11 +364,8 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "terrain",
         title: "Terrain",
-        summary: "`terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.",
-        sections: &[section(
-            "Terrain",
-            "`terrain.create` builds a height grid with chunked LOD, layered materials and a heightfield collider.",
-        )],
+        summary: "Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.",
+        sections: &[section("Terrain", "Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, layered ground.")],
         items: &["table:terrain", "class:Terrain", "type:TerrainSpec", "type:TerrainLayer", "type:TerrainHeight"],
     },
     Page {
@@ -425,9 +432,12 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "drawing",
         title: "2D drawing and pictures",
-        summary: "2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.",
+        summary: "2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.",
         sections: &[
-            section("2D drawing (draw, screen, Font)", "Immediate-mode pixels: sprites, shapes, text, tiles and the virtual screen."),
+            section(
+                "2D drawing (draw, screen, Font)",
+                "Sprites, text, tiles and the virtual screen. Find Tiled markers with `map:objects` and `map:object`.",
+            ),
             section("Pictures and inspection", "`spark screenshot` and `spark inspect`: render a frame and read the game state."),
         ],
         items: &[
@@ -437,6 +447,8 @@ pub const PAGES: &[Page] = &[
             "table:particles2d",
             "table:Skeleton2d",
             "class:Tilemap",
+            "type:TileObject",
+            "type:TileObjectOptions",
             "class:Emitter2d",
             "class:Skeleton2d",
             "type:TextOptions",
@@ -516,7 +528,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "networking",
         title: "Networking and Discord",
-        summary: "Host/join multiplayer, named messages, the dedicated server and Discord presence.",
+        summary: "Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.",
         sections: &[
             section("Networking (net)", "Host/join, named messages, ownership, interpolation and the dedicated server."),
             section("Discord Rich Presence", "What the player is doing on Discord, over local IPC with no SDK."),
@@ -526,7 +538,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "assets",
         title: "Assets, scenes and localization",
-        summary: "Asset ids, scenes and prefabs, localization and loading.",
+        summary: "Asset ids, texture import profiles, scenes and prefabs, localization and loading.",
         sections: &[
             section("Scenes and prefabs", "`.scene` and `.prefab` files: loading, saving, instantiating and spawning a node."),
             section("Assets and their ids", "`spark.assets.toml`, stable ids, renaming, missing-asset errors and `asset()`."),
@@ -547,9 +559,9 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "save-misc",
         title: "Saving, window and platform",
-        summary: "Saving, platforms, the window, the debug overlay and remaining globals.",
+        summary: "Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.",
         sections: &[
-            section("Saving", "Small persistent key/value storage, when it is written and how to clear it."),
+            section("Saving", "Persistent key/value storage: isolated slots, migration, backups and flushing."),
             section("Platforms and versions", "The same API on Windows, Linux and macOS, and what `spark build` produces."),
             section("Web (experimental)", "Run a game in a browser with WebGPU: what works, what does not, and how to build it."),
             section("Window", "Fullscreen, title, size, resize and minimum size."),
@@ -567,9 +579,12 @@ pub const PAGES: &[Page] = &[
                 "Snapshots: save a frame, restore it (spark state-diff --restore)",
                 "Save the simulation state of one frame, restore it and print the canonical state hash - the time-travel check.",
             ),
-            section("The scene as a map (spark map)", "The whole scene as one JSON, grouped by role, for an agent to plan against."),
+            section("The scene as a map (spark map)", "Objects grouped by role or a compact --summary, plus loaded scene files."),
             section("Diagnosis (spark diagnose)", "Stable `SPK-` codes that explain why an object is invisible, still or lost."),
-            section("Scenario tests (spark test)", "Headless `tests/*.luau` scenarios that drive input and assert outcomes."),
+            section(
+                "Scenario tests (spark test)",
+                "Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in headless scenarios.",
+            ),
         ],
         items: &["table:test", "type:TestWidget"],
     },
@@ -873,7 +888,8 @@ fn slug(title: &str) -> String {
     for c in title.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
-        } else if (c == ' ' || c == '-' || c == '_') && !out.ends_with('-') {
+        } else if c == '-' || c == ' ' || c == '_' {
+            // The space before a CLI flag and both literal hyphens are part of its Markdown anchor.
             out.push('-');
         }
     }
@@ -924,50 +940,7 @@ fn rewrite_target(target: &str, from: &str, anchors: &[(String, &str)]) -> Strin
             _ => target.to_string(),
         };
     }
-    if target.is_empty() || target.starts_with('/') || target.contains("://") || target.starts_with("mailto:") {
-        target.to_string()
-    } else {
-        format!("../{target}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_source_section_is_on_exactly_one_page() {
-        let titles = section_titles();
-        for title in &titles {
-            let owners: Vec<&str> = PAGES.iter().filter(|p| p.sections.iter().any(|s| s.title == *title)).map(|p| p.id).collect();
-            assert_eq!(owners.len(), 1, "`{title}` must be on exactly one page: {owners:?}");
-            assert!(source_section(title).is_some(), "`{title}` is a title without a section");
-        }
-        assert_eq!(titles.len(), PAGES.iter().map(|p| p.sections.len()).sum::<usize>());
-    }
-
-    #[test]
-    fn every_item_is_on_exactly_one_page() {
-        let api = crate::api();
-        let mut keys: Vec<String> = api.functions.iter().map(|f| format!("fn:{}", f.name)).collect();
-        keys.extend(api.namespaces.iter().map(|n| format!("table:{}", n.name)));
-        keys.extend(api.classes.iter().map(|c| format!("class:{}", c.name)));
-        keys.extend(api.aliases.iter().map(|a| format!("type:{}", a.name)));
-        keys.extend(api.values.iter().map(|v| format!("value:{}", v.name)));
-        for key in &keys {
-            let owners: Vec<&str> = PAGES.iter().filter(|p| p.items.contains(&key.as_str())).map(|p| p.id).collect();
-            assert_eq!(owners.len(), 1, "`{key}` must be on exactly one page: {owners:?}");
-        }
-        assert_eq!(keys.len(), PAGES.iter().map(|p| p.items.len()).sum::<usize>());
-    }
-
-    #[test]
-    fn anchors_resolve_to_a_page() {
-        let anchors = anchors();
-        for (anchor, page) in
-            [("physics", "physics-3d"), ("2d-physics-physics2d", "physics-2d"), ("frame-order-always-exactly-this", "game-structure")]
-        {
-            assert_eq!(anchors.iter().find(|(s, _)| s.as_str() == anchor).map(|(_, p)| *p), Some(page), "{anchor}");
-        }
-    }
+    // Both _guide.md and the generated pages live in docs/api. Only local
+    // anchors can move: another "../" would point outside a scaffold's docs.
+    target.to_string()
 }

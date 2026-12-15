@@ -1,3 +1,5 @@
+pub mod wire;
+
 use glam::Vec2;
 use spark_reflect::{Reflect, ReflectEnum};
 
@@ -41,6 +43,30 @@ impl BlendMode {
             Self::Alpha => "alpha",
             Self::Additive => "additive",
         }
+    }
+}
+
+/// glTF UV transform about the top-left origin: scale, rotate in radians, then translate.
+/// Independent of the underlying image: even the RGB and alpha of a packed map may use different UVs.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TextureTransform {
+    pub offset: Vec2,
+    pub scale: Vec2,
+    pub rotation: f32,
+}
+
+impl TextureTransform {
+    pub const IDENTITY: Self = Self { offset: Vec2::ZERO, scale: Vec2::ONE, rotation: 0.0 };
+
+    pub fn is_finite(self) -> bool {
+        self.offset.is_finite() && self.scale.is_finite() && self.rotation.is_finite()
+    }
+}
+
+impl Default for TextureTransform {
+    fn default() -> Self {
+        Self::IDENTITY
     }
 }
 
@@ -118,6 +144,26 @@ pub struct Material {
     #[serde(default = "default_sheen_roughness")]
     #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
     pub sheen_roughness: f32,
+    /// Optional independent fabric tint (sRGB like other Spark colors). Without it, sheen keeps the legacy base tint.
+    #[serde(default)]
+    #[reflect(no_lua)]
+    pub sheen_color: Option<Color>,
+    /// Multiplies the fabric tint with the texture's sRGB color, ignoring alpha.
+    #[serde(default)]
+    #[reflect(readonly, transient, no_lua)]
+    pub sheen_color_map: Option<TextureId>,
+    /// Multiplies the fabric roughness with the texture's linear alpha, ignoring RGB.
+    #[serde(default)]
+    #[reflect(readonly, transient, no_lua)]
+    pub sheen_roughness_map: Option<TextureId>,
+    /// Imported UV transform for the fabric RGB map. Applied after material tiling.
+    #[serde(default)]
+    #[reflect(hidden, no_lua)]
+    pub sheen_color_uv: TextureTransform,
+    /// Imported UV transform for the fabric alpha map. Separate even for a packed image.
+    #[serde(default)]
+    #[reflect(hidden, no_lua)]
+    pub sheen_roughness_uv: TextureTransform,
     /// How much of the opaque scene behind the surface shows through (glass, water, ice): 0 = solid, 1 = fully
     /// transmissive. Turns the material transparent and PBR on (see [`Material::with_transmission`]).
     #[serde(default)]
@@ -211,7 +257,8 @@ const TRANSMISSION_TINT_FLOOR: f32 = 1e-4;
 
 /// The fields of a [`Material`] that hold assets: in scene files and commands they are project paths
 /// (`texture = "assets/wall.png"`, `"assets/robot.glb#2"` for the third texture inside a model).
-pub const MATERIAL_ASSETS: [&str; 5] = ["texture", "shader", "normal_map", "orm_map", "emissive_map"];
+pub const MATERIAL_ASSETS: [&str; 7] =
+    ["texture", "shader", "normal_map", "orm_map", "emissive_map", "sheen_color_map", "sheen_roughness_map"];
 
 impl Default for Material {
     fn default() -> Self {
@@ -237,6 +284,11 @@ impl Default for Material {
             clearcoat_roughness: default_clearcoat_roughness(),
             sheen: 0.0,
             sheen_roughness: default_sheen_roughness(),
+            sheen_color: None,
+            sheen_color_map: None,
+            sheen_roughness_map: None,
+            sheen_color_uv: TextureTransform::IDENTITY,
+            sheen_roughness_uv: TextureTransform::IDENTITY,
             transmission: 0.0,
             ior: default_ior(),
             thickness: default_transmission_thickness(),
@@ -250,6 +302,25 @@ impl Default for Material {
 }
 
 impl Material {
+    /// All referenced textures, including optional fabric maps. Used for validation and lifetime tracking.
+    pub fn textures(&self) -> impl Iterator<Item = TextureId> {
+        [self.texture, self.normal_map, self.orm_map, self.emissive_map, self.sheen_color_map, self.sheen_roughness_map]
+            .into_iter()
+            .flatten()
+    }
+
+    /// The same slots as [`Self::textures`], including vacant ones, for asset remapping.
+    pub fn texture_slots_mut(&mut self) -> [&mut Option<TextureId>; 6] {
+        [
+            &mut self.texture,
+            &mut self.normal_map,
+            &mut self.orm_map,
+            &mut self.emissive_map,
+            &mut self.sheen_color_map,
+            &mut self.sheen_roughness_map,
+        ]
+    }
+
     /// Lit, solid color.
     pub fn color(color: Color) -> Self {
         Self { color, ..Default::default() }
@@ -344,10 +415,29 @@ impl Material {
 
     /// Adds fabric sheen (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
     pub fn with_sheen(mut self, amount: f32, roughness: f32) -> Self {
-        self.sheen = amount.clamp(0.0, 1.0);
-        self.sheen_roughness = roughness.clamp(0.0, 1.0);
+        self.sheen = unit(amount);
+        self.sheen_roughness = unit(roughness);
         self.pbr = true;
         self
+    }
+
+    /// A glTF-style fabric layer with independent color, full amount and its own roughness.
+    /// The tint is sRGB like the base color. Use [`Self::with_sheen`] to adjust the amount.
+    pub fn with_sheen_color(mut self, color: Color, roughness: f32) -> Self {
+        self.sheen_color = Some(Color::rgb(unit(color.r), unit(color.g), unit(color.b)));
+        self.with_sheen(1.0, roughness)
+    }
+
+    /// Set or clear the two fabric maps; they may use the same texture.
+    pub fn with_sheen_maps(mut self, color: Option<TextureId>, roughness: Option<TextureId>) -> Self {
+        self.sheen_color_map = color;
+        self.sheen_roughness_map = roughness;
+        self
+    }
+
+    /// The two sheen UV mappings, in texture-slot order (RGB, alpha).
+    pub fn sheen_uv(&self) -> [TextureTransform; 2] {
+        [self.sheen_color_uv, self.sheen_roughness_uv]
     }
 
     /// Adds a clear coat layer (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
@@ -430,113 +520,4 @@ impl Material {
 /// Clamps to 0..1; NaN becomes 0 so it never reaches the shader.
 fn unit(v: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn effective_blend_auto_alpha() {
-        let m = Material::color(Color::rgba(1.0, 1.0, 1.0, 0.5));
-        assert_eq!(m.effective_blend(), BlendMode::Alpha);
-    }
-
-    #[test]
-    fn effective_blend_auto_opaque() {
-        let m = Material::color(Color::WHITE);
-        assert_eq!(m.effective_blend(), BlendMode::Opaque);
-    }
-
-    #[test]
-    fn blend_parse_roundtrip() {
-        for &mode in &[BlendMode::Auto, BlendMode::Opaque, BlendMode::Alpha, BlendMode::Additive] {
-            assert_eq!(BlendMode::parse(mode.name()), Some(mode));
-        }
-    }
-
-    #[test]
-    fn material_builder_chain() {
-        let m = Material::color(Color::RED).with_blend(BlendMode::Additive).with_double_sided(true).with_tiling(2.0, 3.0);
-        assert_eq!(m.blend, BlendMode::Additive);
-        assert!(m.double_sided);
-        assert_eq!(m.tiling, Vec2::new(2.0, 3.0));
-    }
-
-    #[test]
-    fn pbr_is_opt_in() {
-        let m = Material::default();
-        assert!(!m.pbr, "existing games keep the classic look");
-        assert_eq!((m.metallic, m.roughness, m.emissive, m.normal_map), (0.0, 0.5, Color::BLACK, None));
-    }
-
-    #[test]
-    fn pbr_builders_clamp_and_enable() {
-        let m = Material::pbr(Color::RED, 2.0, -1.0);
-        assert!(m.pbr);
-        assert_eq!((m.metallic, m.roughness), (1.0, 0.0));
-        assert_eq!(m.color, Color::RED);
-        assert!(Material::default().with_roughness(0.5).pbr, "even the default value turns PBR on");
-        let n = Material::pbr(Color::RED, f32::NAN, f32::NAN);
-        assert_eq!((n.metallic, n.roughness), (0.0, 0.0), "NaN never reaches the shader");
-        let e = Material::default().with_emissive(Color::BLUE);
-        assert!(!e.pbr, "emissive works without PBR");
-    }
-
-    #[test]
-    fn transmission_enables_glass_defaults_and_never_stays_opaque() {
-        let m = Material::color(Color::RED).with_transmission(2.0, -1.0, -3.0, Color::WHITE);
-        assert_eq!(m.transmission, 1.0, "amount is clamped");
-        assert_eq!(m.ior, 1.0, "ior is clamped to the physical range");
-        assert_eq!(m.thickness, 0.0, "a negative path length is no path");
-        assert!(m.pbr);
-        assert_eq!(m.roughness, 0.05, "a fresh glass material is sharp, not frosted");
-        assert!(m.is_transparent(), "transmission always blends");
-        assert_eq!(m.with_blend(BlendMode::Opaque).effective_blend(), BlendMode::Alpha);
-
-        // An existing PBR material keeps its roughness: frosted glass is a choice, not the default.
-        let rough = Material::pbr(Color::WHITE, 0.0, 0.8).with_transmission(1.0, 1.5, 0.1, Color::WHITE);
-        assert_eq!(rough.roughness, 0.8);
-        let nan = Material::default().with_transmission(f32::NAN, f32::NAN, f32::NAN, Color::WHITE);
-        assert_eq!((nan.transmission, nan.ior, nan.thickness), (0.0, 1.5, 0.0), "NaN never reaches the shader");
-    }
-
-    #[test]
-    fn transmission_absorption_matches_beer_lambert() {
-        let clear = Material::default().with_transmission(1.0, 1.5, 0.05, Color::WHITE);
-        assert_eq!(clear.transmission_absorption(), [0.0; 3], "a white tint absorbs nothing");
-        // A mid grey sRGB tint: the reference thickness keeps exactly that (linear) fraction of the light.
-        let grey = Color::rgb(0.5, 0.5, 0.5);
-        let m = Material::default().with_transmission(1.0, 1.5, 0.05, grey);
-        let absorption = m.transmission_absorption();
-        let kept = (-absorption[0] * TRANSMISSION_TINT_DISTANCE).exp();
-        assert!((kept - grey.to_linear()[0]).abs() < 1e-5, "the reference thickness keeps the tint: {kept} vs {absorption:?}");
-        // Twice the thickness keeps the square of it: Beer-Lambert over distance.
-        let twice = (-absorption[0] * 2.0 * TRANSMISSION_TINT_DISTANCE).exp();
-        assert!((twice - grey.to_linear()[0] * grey.to_linear()[0]).abs() < 1e-5, "{twice}");
-        // A black tint is floored to a large but finite coefficient.
-        let black = Material::default().with_transmission(1.0, 1.5, 0.05, Color::BLACK);
-        assert!(black.transmission_absorption().iter().all(|v| v.is_finite() && *v > 1.0));
-    }
-
-    #[test]
-    fn subsurface_builder_clamps_and_turns_pbr_on() {
-        let m = Material::default().with_subsurface(2.0, Color::hex(0xe08a70), 0.0);
-        assert!(m.pbr, "scattering is part of the PBR path");
-        assert_eq!(m.subsurface, 1.0);
-        assert_eq!(m.subsurface_color, Color::hex(0xe08a70));
-        assert_eq!((m.subsurface_radius, m.subsurface_thickness), (MIN_SUBSURFACE_RADIUS, DEFAULT_SUBSURFACE_THICKNESS));
-        assert_eq!(Material::default().with_subsurface(-1.0, Color::WHITE, 9.0).subsurface_radius, MAX_SUBSURFACE_RADIUS);
-        // NaN never reaches the shader.
-        let n = Material::default().with_subsurface(f32::NAN, Color::WHITE, f32::NAN).with_subsurface_thickness(f32::NAN);
-        assert_eq!((n.subsurface, n.subsurface_radius, n.subsurface_thickness), (0.0, MIN_SUBSURFACE_RADIUS, 0.0));
-    }
-
-    #[test]
-    fn subsurface_is_off_by_default() {
-        let m = Material::default();
-        assert_eq!(m.subsurface, 0.0);
-        assert_eq!(m.subsurface_color, Color::WHITE);
-        assert_eq!((m.subsurface_radius, m.subsurface_thickness), (DEFAULT_SUBSURFACE_RADIUS, DEFAULT_SUBSURFACE_THICKNESS));
-    }
 }

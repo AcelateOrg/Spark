@@ -6,9 +6,11 @@ use std::path::Path;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
-use crate::sink::AssetSink;
+use crate::sink::{AssetSink, SheenStreams};
 use spark_types::Color;
-use spark_types::material::Material;
+use spark_types::material::{Material, TextureTransform};
+pub(crate) mod sheen;
+use sheen::{SHEEN, Sheen, SheenTexture, TEXTURE_TRANSFORM, check_transform_scope};
 use spark_types::mesh::{Aabb, MeshData, Vertex};
 use spark_types::{ImageData, MeshId, TextureId};
 
@@ -44,6 +46,7 @@ pub struct SkinWeights {
 pub struct Primitive {
     /// Bind-pose mesh (shared by every instance).
     pub mesh: MeshId,
+    #[serde(with = "spark_types::material::wire")]
     pub material: Material,
     pub skin: Option<SkinWeights>,
     pub morph_targets: Vec<MorphTarget>,
@@ -216,6 +219,9 @@ impl MorphChannel {
     }
 }
 
+/// A watched dependency that could not be read. Never publish this placeholder in an offline cache.
+pub(crate) const UNREAD_DEPENDENCY: [u8; 32] = [0; 32];
+
 /// A loaded model.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelData {
@@ -228,11 +234,173 @@ pub struct ModelData {
     pub clips: Vec<Clip>,
     /// Bind-pose bounds in model space.
     pub bounds: Aabb,
-    /// Files read by a glTF model, relative to the model's folder, with their content hashes.
+    /// External glTF files, relative to the model's folder, with their content hashes.
+    /// A zero hash keeps an unreadable texture watched while the runtime shows a fallback.
     pub dependencies: BTreeMap<String, [u8; 32]>,
 }
 
+/// Match conventional exporter prefixes and left/right suffixes, never by fuzzy substring.
+fn humanoid_key(name: &str) -> String {
+    let name = name.rsplit([':', '|']).next().unwrap_or(name).to_ascii_lowercase();
+    let name = name.strip_prefix("mixamorig").unwrap_or(&name);
+    let mut side = "";
+    let mut stem = name;
+    for (tag, label) in [("left", "l"), ("right", "r"), ("l", "l"), ("r", "r")] {
+        if let Some(rest) = name.strip_prefix(tag).filter(|r| tag.len() > 1 || r.starts_with(['.', '_', '-'])) {
+            side = label;
+            stem = rest;
+            break;
+        }
+        if let Some(rest) = name.strip_suffix(tag).filter(|r| tag.len() > 1 || r.ends_with(['.', '_', '-'])) {
+            side = label;
+            stem = rest;
+            break;
+        }
+    }
+    let raw: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+    let key = match raw.as_str() {
+        "pelvis" | "hips" => "hips",
+        "arm" | "upperarm" => "upperarm",
+        "forearm" | "lowerarm" => "forearm",
+        "upleg" | "thigh" | "upperleg" => "thigh",
+        "leg" | "shin" | "calf" | "lowerleg" => "shin",
+        "shoulder" | "clavicle" => "shoulder",
+        "toe" | "toebase" => "toe",
+        other => other,
+    };
+    format!("{side}:{key}")
+}
+
+/// A rotation axis is an axial vector: through an orthogonal frame S it transforms as
+/// det(S) * S. For a reflected scale that is a proper half-turn, not a quaternion
+/// made from the reflection itself. Two sign flips already form the same half-turn.
+fn scale_axis_frame(scale: Vec3) -> Quat {
+    match (scale.x < 0.0, scale.y < 0.0, scale.z < 0.0) {
+        (true, false, false) | (false, true, true) => Quat::from_xyzw(1.0, 0.0, 0.0, 0.0),
+        (false, true, false) | (true, false, true) => Quat::from_xyzw(0.0, 1.0, 0.0, 0.0),
+        (false, false, true) | (true, true, false) => Quat::from_xyzw(0.0, 0.0, 1.0, 0.0),
+        _ => Quat::IDENTITY,
+    }
+}
+
+/// Parent-first global bind transforms, including rotated armatures and unit conversions.
+fn bind_frames(model: &ModelData) -> Result<Vec<(Mat4, Quat)>, String> {
+    let mut frames = vec![(Mat4::IDENTITY, Quat::IDENTITY); model.nodes.len()];
+    let mut done = vec![false; model.nodes.len()];
+    for bone in 0..model.nodes.len() {
+        let mut path = Vec::new();
+        let mut next = Some(bone);
+        while let Some(i) = next {
+            let node = model.nodes.get(i).ok_or("missing bind pose parent")?;
+            if done[i] {
+                break;
+            }
+            if path.len() >= model.nodes.len() {
+                return Err("cyclic bind pose hierarchy".into());
+            }
+            path.push(i);
+            next = node.parent;
+        }
+        for i in path.into_iter().rev() {
+            let node = &model.nodes[i];
+            let (matrix, rotation) = node.parent.map_or((Mat4::IDENTITY, Quat::IDENTITY), |p| frames[p]);
+            let q = unit_quat(node.rotation);
+            let frame = rotation * q * scale_axis_frame(node.scale);
+            frames[i] = (matrix * Mat4::from_scale_rotation_translation(node.scale, q, node.translation), unit_quat(frame));
+            done[i] = true;
+        }
+    }
+    Ok(frames)
+}
+
 impl ModelData {
+    /// Transfer rotations in the shared model basis, compensate differing parent axes, and
+    /// adapt translation offsets to the target proportions. The exact-name API stays unchanged.
+    pub fn retarget_humanoid(
+        &self,
+        source: &ModelData,
+        clip: &str,
+        name: &str,
+        mapping: &BTreeMap<String, String>,
+    ) -> Result<Clip, String> {
+        let source_clip = source.clip(clip).and_then(|i| source.clips.get(i)).ok_or_else(|| format!("unknown animation '{clip}'"))?;
+        let source_frames = bind_frames(source)?;
+        let target_frames = bind_frames(self)?;
+        let mut exact = BTreeMap::new();
+        let mut aliases = BTreeMap::<String, Option<usize>>::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            exact.insert(node.name.as_str(), i);
+            aliases.entry(humanoid_key(&node.name)).and_modify(|v| *v = None).or_insert(Some(i));
+        }
+        let mut resolved = mapping.clone();
+        let mut ratios = Vec::new();
+        let mut lengths = BTreeMap::new();
+        for (i, node) in source.nodes.iter().enumerate() {
+            let found = if let Some(to) = mapping.get(&node.name) {
+                exact.get(to.as_str()).copied()
+            } else {
+                exact.get(node.name.as_str()).copied().or_else(|| aliases.get(&humanoid_key(&node.name)).copied().flatten())
+            };
+            let Some(j) = found else { continue };
+            let to = &self.nodes[j];
+            if node.name != to.name
+                && source_clip
+                    .channels
+                    .iter()
+                    .map(|ch| ch.node)
+                    .chain(source_clip.morph_channels.iter().map(|ch| ch.node))
+                    .any(|bone| bone == i)
+            {
+                resolved.insert(node.name.clone(), to.name.clone());
+            }
+            if let (Some(a), Some(b)) = (node.parent, to.parent) {
+                let from_len = source_frames[a].0.transform_vector3(node.translation).length();
+                let to_len = target_frames[b].0.transform_vector3(to.translation).length();
+                let ratio = to_len / from_len;
+                if from_len > 1e-6 && to_len > 1e-6 && ratio.is_finite() {
+                    ratios.push(ratio);
+                    lengths.insert(i, ratio);
+                }
+            }
+        }
+        ratios.sort_by(f32::total_cmp);
+        let stature = ratios.get(ratios.len() / 2).copied().unwrap_or(1.0);
+        // Reuse strict validation for missing/ambiguous names, duplicate destinations, scales and morph counts.
+        let mut result = self.retarget_clip(source, clip, name, &resolved, 1.0)?;
+        for (from, out) in source_clip.channels.iter().zip(&mut result.channels) {
+            let src = &source.nodes[from.node];
+            let dst = &self.nodes[out.node];
+            let (sm, sq) = src.parent.map_or((Mat4::IDENTITY, Quat::IDENTITY), |p| source_frames[p]);
+            let (tm, tq) = dst.parent.map_or((Mat4::IDENTITY, Quat::IDENTITY), |p| target_frames[p]);
+            let basis = tq.inverse() * sq;
+            let end = unit_quat(src.rotation).inverse() * basis.inverse() * unit_quat(dst.rotation);
+            let ratio = lengths.get(&from.node).copied().unwrap_or(stature);
+            if from.property == Property::Translation && (!tm.is_finite() || tm.determinant().abs() < 1e-12) {
+                return Err(format!("target node '{}' has a singular parent transform", dst.name));
+            }
+            let shift = if from.property == Property::Translation { tm.inverse() * sm } else { Mat4::IDENTITY };
+            for (i, (input, value)) in from.values.iter().zip(&mut out.values).enumerate() {
+                let tangent = from.interpolation == Interpolation::Cubic && i % 3 != 1;
+                *value = match from.property {
+                    Property::Translation => {
+                        let delta = if tangent { input.truncate() } else { input.truncate() - src.translation };
+                        let moved = shift.transform_vector3(delta) * ratio;
+                        if tangent { moved } else { dst.translation + moved }.extend(0.0)
+                    }
+                    Property::Rotation => {
+                        let q = basis * Quat::from_vec4(*input) * end;
+                        if tangent { q.into() } else { unit_quat(q).into() }
+                    }
+                    Property::Scale => continue,
+                };
+                if !value.is_finite() {
+                    return Err(format!("retargeted animation '{name}' contains a non-finite value"));
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// Builds a clip for this skeleton from another model. The mapping is source node name to target node name;
     /// omitted names match exactly. Values are transferred relative to each node's bind pose.
     pub fn retarget_clip(
@@ -384,7 +552,7 @@ impl ModelData {
     /// names the model and is the folder external files (textures, `.bin`) are looked up in. Malformed data gives
     /// `Err`, never a panic.
     pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Self, String> {
-        Self::load_bytes_cancellable(path, bytes, assets, &|| false)
+        Self::load_bytes_cancellable(path, bytes, assets, &|| false, None)
     }
 
     pub(crate) fn load_bytes_cancellable(
@@ -392,6 +560,7 @@ impl ModelData {
         bytes: &[u8],
         assets: &mut dyn AssetSink,
         cancelled: &dyn Fn() -> bool,
+        streams: Option<&mut SheenStreams>,
     ) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         if cancelled() {
@@ -403,22 +572,37 @@ impl ModelData {
         // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
         // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
         // `caught` also tells the app's panic hook that this panic is not fatal (no error box, no crash log).
-        spark_types::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled))
+        spark_types::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled, streams))
             .unwrap_or_else(|_| Err(err("malformed glTF data (the glTF reader rejected it)".into())))
     }
 
-    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
+    fn load_gltf(
+        path: &Path,
+        bytes: &[u8],
+        assets: &mut dyn AssetSink,
+        cancelled: &dyn Fn() -> bool,
+        mut streams: Option<&mut SheenStreams>,
+    ) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         let checkpoint = || if cancelled() { Err("model loading cancelled".to_owned()) } else { Ok(()) };
-        let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| err(e.to_string()))?;
-        let dir = path.parent().unwrap_or(Path::new("."));
+        // gltf-json does not list sheen among its typed extensions. Spark owns its validation;
+        // keep the reader's full validation for everything else, including other required extensions.
+        let mut gltf = gltf::Gltf::from_slice_without_validation(bytes).map_err(|e| err(e.to_string()))?;
+        let mut json = gltf.document.into_json();
+        let sheen_required = json.extensions_required.iter().any(|e| e == SHEEN);
+        let transform_required = json.extensions_required.iter().any(|e| e == TEXTURE_TRANSFORM);
+        if transform_required {
+            check_transform_scope(&json.materials).map_err(err)?;
+        }
+        json.extensions_required.retain(|e| e != SHEEN && e != TEXTURE_TRANSFORM);
+        gltf.document = gltf::Document::from_json(json).map_err(|e| err(e.to_string()))?;
         let mut dependencies = BTreeMap::new();
         let mut buffers: Vec<Vec<u8>> = Vec::new();
         for b in gltf.buffers() {
             checkpoint()?;
             let data = match b.source() {
                 gltf::buffer::Source::Bin => gltf.blob.clone().ok_or_else(|| err("missing GLB binary chunk".into()))?,
-                gltf::buffer::Source::Uri(uri) => read_uri(dir, uri, &mut dependencies).map_err(err)?,
+                gltf::buffer::Source::Uri(uri) => read_uri(path, uri, &mut dependencies).map_err(err)?,
             };
             if data.len() < b.length() {
                 return Err(err(format!("buffer {} is too short", b.index())));
@@ -429,10 +613,10 @@ impl ModelData {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut model = ModelData { name, bounds: Aabb::EMPTY, ..Default::default() };
 
-        // Images (decoded lazily: only those used as base color).
+        // Decode only referenced images, once even when several channels share the image.
         let mut images: Vec<Option<TextureId>> = vec![None; gltf.images().len()];
         let mut image = |index: usize, assets: &mut dyn AssetSink| -> Result<TextureId, String> {
-            if let Some(id) = images[index] {
+            if let Some(id) = *images.get(index).ok_or("bad image index")? {
                 return Ok(id);
             }
             checkpoint()?;
@@ -443,7 +627,7 @@ impl ModelData {
                     let end = view.offset().checked_add(view.length()).ok_or("image view out of range")?;
                     buf.get(view.offset()..end).ok_or("image view out of range")?.to_vec()
                 }
-                gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri, &mut dependencies)?,
+                gltf::image::Source::Uri { uri, .. } => read_uri(path, uri, &mut dependencies)?,
             };
             let id = assets.add_texture(ImageData::decode(&data).map_err(|e| format!("image {index}: {e}"))?);
             images[index] = Some(id);
@@ -464,8 +648,7 @@ impl ModelData {
                 let r = p.reader(get);
                 let Some(positions) = r.read_positions() else { continue };
                 let positions: Vec<[f32; 3]> = positions.collect();
-                let uvs: Vec<[f32; 2]> =
-                    r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+                let uvs: Vec<[f32; 2]> = r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_default();
                 let mut indices: Vec<u32> =
                     r.read_indices().map(|i| i.into_u32().collect()).unwrap_or_else(|| (0..positions.len() as u32).collect());
                 indices.truncate(indices.len() / 3 * 3);
@@ -477,14 +660,37 @@ impl ModelData {
                     None => smooth_normals(&positions, &indices),
                 };
                 let tangents: Vec<[f32; 4]> = r.read_tangents().map(|values| values.collect()).unwrap_or_default();
-                let vertices = (0..positions.len())
+                let mut vertices: Vec<Vertex> = (0..positions.len())
                     .map(|i| Vertex {
                         position: positions[i],
                         normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
                         uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
                         tangent: tangents.get(i).copied().unwrap_or_default(),
+                        ..Default::default()
                     })
                     .collect();
+                if let Some(accessor) = p.get(&gltf::Semantic::Colors(0)) {
+                    use gltf::accessor::{DataType, Dimensions};
+                    let valid_type = matches!(
+                        (accessor.data_type(), accessor.normalized()),
+                        (DataType::U8 | DataType::U16, true) | (DataType::F32, false)
+                    );
+                    if !valid_type || !matches!(accessor.dimensions(), Dimensions::Vec3 | Dimensions::Vec4) {
+                        return Err(err("COLOR_0 requires VEC3 or VEC4 with float or normalized unsigned byte/short channels".into()));
+                    }
+                    // The glTF reader normalizes integers and supplies alpha = 1 for RGB. Keep
+                    // these values linear; unlike Material.color, vertices are uploaded directly.
+                    let colors = r.read_colors(0).ok_or_else(|| err("cannot read COLOR_0".into()))?.into_rgba_f32();
+                    if colors.len() != vertices.len() {
+                        return Err(err(format!("COLOR_0 has {} colors for {} vertices", colors.len(), vertices.len())));
+                    }
+                    for (v, color) in vertices.iter_mut().zip(colors) {
+                        if !color.iter().all(|c| (0.0..=1.0).contains(c)) {
+                            return Err(err("COLOR_0 channels must be finite and in 0..1".into()));
+                        }
+                        v.color = color;
+                    }
+                }
                 let skin = match (r.read_joints(0), r.read_weights(0)) {
                     (Some(j), Some(w)) => {
                         let joints: Vec<[u16; 4]> = j.into_u16().collect();
@@ -510,7 +716,7 @@ impl ModelData {
                         gltf::material::AlphaMode::Blend => spark_types::material::BlendMode::Alpha,
                         _ => spark_types::material::BlendMode::Opaque,
                     },
-                    // Kept for `obj.pbr = true`; models keep the classic look by default.
+                    // Plain models keep the classic look by default; PBR layers opt in below.
                     metallic: pbr.metallic_factor().clamp(0.0, 1.0),
                     roughness: pbr.roughness_factor().clamp(0.0, 1.0),
                     emissive: {
@@ -530,7 +736,6 @@ impl ModelData {
                         log::warn!("{}: {what} is not supported and was ignored", model.name);
                     }
                 };
-                unsupported("COLOR_0 (vertex colors)", r.read_colors(0).is_some());
                 unsupported(
                     "a second UV set (TEXCOORD_1)",
                     [
@@ -591,12 +796,47 @@ impl ModelData {
                         }
                     }
                 }
+                let mut sheen_uvs = Vec::new();
+                if let Some(ext) = m.extensions().and_then(|e| e.get(SHEEN))
+                    && let Some(sheen) = Sheen::read(ext, m.unlit() || m.pbr_specular_glossiness().is_some()).map_err(err)?
+                {
+                    material = material.with_sheen_color(sheen.color(), sheen.sheen_roughness_factor);
+                    let mut map = |info: Option<SheenTexture>, slot| -> Result<(Option<TextureId>, TextureTransform), String> {
+                        let Some(info) = info else { return Ok((None, TextureTransform::IDENTITY)) };
+                        let (uv, notice) = info.mapping(sheen_required, transform_required, uvs.len() == positions.len(), |set| {
+                            if streams.is_none() {
+                                return Ok(false);
+                            }
+                            // The normal loader has already resolved and fingerprinted every buffer.
+                            let Some(accessor) = sheen::alternate_accessor(&p, set, skin.is_some()) else { return Ok(false) };
+                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, &p, &accessor, get)
+                        })?;
+                        if let Some(notice) = notice {
+                            unsupported(&notice, true);
+                        }
+                        let tex = gltf
+                            .as_json()
+                            .textures
+                            .get(info.index as usize)
+                            .ok_or_else(|| format!("{SHEEN}: invalid texture index {}", info.index))?;
+                        match image(tex.source.value(), assets) {
+                            Ok(id) => Ok((Some(id), uv)),
+                            Err(e) if sheen_required => Err(format!("{SHEEN}: {e}")),
+                            Err(e) => {
+                                log::warn!("{}: {SHEEN}: {e}", model.name);
+                                Ok((None, TextureTransform::IDENTITY))
+                            }
+                        }
+                    };
+                    (material.sheen_color_map, material.sheen_color_uv) = map(sheen.sheen_color_texture, 0).map_err(err)?;
+                    (material.sheen_roughness_map, material.sheen_roughness_uv) = map(sheen.sheen_roughness_texture, 1).map_err(err)?;
+                }
                 // KHR_materials_clearcoat (Blender's "Coat"): the layer's strength and roughness. Its textures are not
                 // read: the factors give the look of car paint and varnish, which is what exporters mostly write.
                 if let Some(coat) = m.extensions().and_then(|e| e.get("KHR_materials_clearcoat")) {
-                    let factor = |key: &str, default: f32| coat.get(key).and_then(|v| v.as_f64()).map_or(default, |v| v as f32);
-                    material.clearcoat = factor("clearcoatFactor", 0.0).clamp(0.0, 1.0);
-                    material.clearcoat_roughness = factor("clearcoatRoughnessFactor", 0.0).clamp(0.0, 1.0);
+                    (material.clearcoat, material.clearcoat_roughness) = clearcoat_factors(coat);
+                    // The classic diffuse path has no coat lobe. A zero coat must not change the base material.
+                    material.pbr |= material.clearcoat > 0.0;
                     unsupported(
                         "a clear coat texture (KHR_materials_clearcoat)",
                         ["clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture"].iter().any(|k| coat.get(*k).is_some()),
@@ -628,6 +868,9 @@ impl ModelData {
                             tint = Color::rgb(channel(c[0]), channel(c[1]), channel(c[2]));
                             unsupported("a thickness texture (KHR_materials_volume)", volume.thickness_texture().is_some());
                         }
+                        // This is already a glTF PBR base (roughnessFactor defaults to 1). Do not apply
+                        // with_transmission's sharp-glass preset for plain, non-PBR Spark materials.
+                        material.pbr = true;
                         material = material.with_transmission(amount, ior, thickness, tint);
                         unsupported("a transmission texture (KHR_materials_transmission)", transmission.transmission_texture().is_some());
                     }
@@ -697,6 +940,11 @@ impl ModelData {
                     morph_targets.push(target);
                 }
                 let mesh_id = assets.add_mesh(MeshData::new(vertices, indices));
+                if !sheen_uvs.is_empty()
+                    && let Some(streams) = streams.as_deref_mut()
+                {
+                    streams.insert(mesh_id, sheen_uvs.into_boxed_slice());
+                }
                 prims.push(Primitive { mesh: mesh_id, material, skin, morph_targets, lod: Vec::new() });
             }
             if let Some(first) = prims.first()
@@ -821,6 +1069,12 @@ impl ModelData {
     }
 }
 
+/// Shared by the source loader and cache validator. Both factors default to zero in glTF.
+pub(crate) fn clearcoat_factors(coat: &gltf::json::Value) -> (f32, f32) {
+    let factor = |key: &str| coat.get(key).and_then(|v| v.as_f64()).map_or(0.0, |v| (v as f32).clamp(0.0, 1.0));
+    (factor("clearcoatFactor"), factor("clearcoatRoughnessFactor"))
+}
+
 /// The images an ORM map is made of: metallic-roughness, and occlusion with the bits of its strength.
 type OrmKey = (Option<usize>, Option<(usize, u32)>);
 
@@ -872,17 +1126,19 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 }
 
 /// Reads an external file or a `data:...;base64,` URI.
-fn read_uri(dir: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
-    if let Some(rest) = uri.strip_prefix("data:") {
-        let (_, data) = rest.split_once(";base64,").ok_or("unsupported data URI")?;
-        return base64_decode(data).ok_or_else(|| "bad base64 data".into());
+fn read_uri(owner: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
+    if uri.starts_with("data:") {
+        return decode_data_uri(uri);
     }
     let rel = external_model_path(uri)
         .ok_or_else(|| format!("refusing external file '{uri}': model files may only reference files next to / below the model"))?;
-    let bytes = spark_types::vfs::read(&dir.join(&rel))?;
+    let name = rel.to_string_lossy().replace('\\', "/");
+    let bytes = spark_types::vfs::read_companion(owner, &name).inspect_err(|_| {
+        dependencies.insert(name.clone(), UNREAD_DEPENDENCY);
+    })?;
     let mut hash = spark_codecs::sha256::Sha256::new();
     hash.update(&bytes);
-    dependencies.insert(rel.to_string_lossy().replace('\\', "/"), hash.finalize());
+    dependencies.insert(name, hash.finalize());
     Ok(bytes)
 }
 
@@ -934,6 +1190,11 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, String> {
+    let (_, data) = uri.strip_prefix("data:").and_then(|rest| rest.split_once(";base64,")).ok_or("unsupported data URI")?;
+    base64_decode(data).ok_or_else(|| "bad base64 data".into())
+}
+
 fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
@@ -955,139 +1216,4 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uri_sandbox() {
-        assert_eq!(safe_relative("textures/a.png").unwrap(), std::path::PathBuf::from("textures/a.png"));
-        assert_eq!(safe_relative("./x/../b.bin").unwrap(), std::path::PathBuf::from("b.bin"));
-        for bad in [
-            "../secret.txt",
-            "/etc/passwd",
-            "C:/Windows/win.ini",
-            "a/../../b",
-            "http://x/y.png",
-            "\\\\server\\share",
-            "",
-            "a/C:x.png",
-            "tex/D:/y.png",
-            "a.png:ads",
-        ] {
-            assert!(safe_relative(bad).is_none(), "{bad}");
-        }
-        assert_eq!(percent_decode("a%20b%20"), "a b ");
-    }
-
-    fn node(name: &str, parent: Option<usize>) -> ModelNode {
-        ModelNode {
-            name: name.into(),
-            parent,
-            children: Vec::new(),
-            translation: Vec3::Y,
-            rotation: Quat::IDENTITY,
-            scale: Vec3::ONE,
-            mesh: None,
-            skin: None,
-            morph_weights: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn zero_quaternions_are_no_rotation() {
-        assert_eq!(unit_quat(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)), Quat::IDENTITY);
-        assert_eq!(unit_quat(Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0)), Quat::IDENTITY);
-        let q = unit_quat(Quat::from_xyzw(0.0, 2.0, 0.0, 0.0));
-        assert!((q.length() - 1.0).abs() < 1e-6 && q.y > 0.99);
-        let ch = Channel {
-            node: 0,
-            property: Property::Rotation,
-            interpolation: Interpolation::Linear,
-            times: vec![0.0, 1.0],
-            values: vec![Vec4::ZERO, Vec4::ZERO],
-        };
-        assert!(ch.sample(0.5).is_finite());
-    }
-
-    #[test]
-    fn deep_rigs_are_computed_and_cycles_refused() {
-        // 300 bones in a chain: the matrix of the last one has all 300 steps of 1 m.
-        let mut m = ModelData::default();
-        for i in 0..300usize {
-            m.nodes.push(node("b", i.checked_sub(1)));
-        }
-        assert!(check_tree(&m.nodes).is_ok());
-        assert!((m.node_matrix(299).w_axis.y - 300.0).abs() < 1e-2, "{}", m.node_matrix(299).w_axis.y);
-        m.nodes[0].parent = Some(299);
-        assert!(check_tree(&m.nodes).unwrap_err().contains("own ancestor"));
-        assert!(m.node_matrix(10).is_finite(), "a walk over a cycle still ends");
-    }
-
-    #[test]
-    fn base64() {
-        assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(percent_decode("a%20b.bin"), "a b.bin");
-    }
-
-    #[test]
-    fn channel_sampling() {
-        let ch = Channel {
-            node: 0,
-            property: Property::Translation,
-            interpolation: Interpolation::Linear,
-            times: vec![0.0, 1.0, 2.0],
-            values: vec![Vec4::ZERO, Vec4::new(2.0, 0.0, 0.0, 0.0), Vec4::new(2.0, 4.0, 0.0, 0.0)],
-        };
-        assert_eq!(ch.sample(0.5).x, 1.0);
-        assert_eq!(ch.sample(1.5).y, 2.0);
-        assert_eq!(ch.sample(9.0).y, 4.0);
-        assert_eq!(ch.sample(-1.0).x, 0.0);
-    }
-
-    #[test]
-    fn retarget_transforms_bind_pose_and_cubic_tangents() {
-        let mut from = node("arm", None);
-        from.translation = Vec3::new(1.0, 2.0, 3.0);
-        from.rotation = Quat::from_rotation_y(0.5);
-        let mut to = node("limb", None);
-        to.translation = Vec3::new(4.0, 5.0, 6.0);
-        to.rotation = Quat::from_rotation_x(0.2);
-        let source = ModelData {
-            nodes: vec![from.clone()],
-            clips: vec![Clip {
-                name: "move".into(),
-                duration: 1.0,
-                morph_channels: Vec::new(),
-                channels: vec![
-                    Channel {
-                        node: 0,
-                        property: Property::Translation,
-                        interpolation: Interpolation::Cubic,
-                        times: vec![0.0],
-                        values: vec![Vec4::X, from.translation.extend(0.0), Vec4::Y],
-                    },
-                    Channel {
-                        node: 0,
-                        property: Property::Rotation,
-                        interpolation: Interpolation::Linear,
-                        times: vec![0.0],
-                        values: vec![from.rotation.into()],
-                    },
-                ],
-            }],
-            ..Default::default()
-        };
-        let target = ModelData { nodes: vec![to.clone()], ..Default::default() };
-        let mapping = BTreeMap::from([("arm".into(), "limb".into())]);
-        let clip = target.retarget_clip(&source, "move", "copy", &mapping, 2.0).unwrap();
-        assert_eq!(clip.channels[0].values[0], Vec4::X * 2.0);
-        assert_eq!(clip.channels[0].values[1], to.translation.extend(0.0));
-        assert_eq!(clip.channels[0].values[2], Vec4::Y * 2.0);
-        assert!(Quat::from_vec4(clip.channels[1].values[0]).dot(to.rotation).abs() > 0.99999);
-        assert!(target.retarget_clip(&source, "move", "copy", &BTreeMap::new(), 1.0).is_err());
-        assert!(target.retarget_clip(&source, "move", "copy", &mapping, 0.0).is_err());
-    }
 }

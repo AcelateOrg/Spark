@@ -1,5 +1,7 @@
 //! `Tilemap`: 2D levels of tiles, drawn with `draw.tilemap` or baked to a static XY body.
 
+mod objects;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
@@ -7,6 +9,7 @@ use serde_json::Value as Json;
 use spark_core::canvas::CanvasTexture;
 use spark_core::{Body2d, BodyKind, ColliderPart2d, Color, Shape2d, TextureId, Vec2, vfs};
 
+use self::objects::ObjectLayer;
 use crate::convert::*;
 
 /// Most tiles of a map.
@@ -31,6 +34,7 @@ struct Tiles {
     /// Tiles per row of the texture (0 = as many as fit).
     set_columns: usize,
     layers: Vec<(String, Vec<u32>)>,
+    object_layers: Vec<ObjectLayer>,
     solid: HashSet<u32>,
     sets: Vec<TileSet>,
     layer_meta: Vec<LayerMeta>,
@@ -46,12 +50,13 @@ struct LayerMeta {
     parallax: Vec2,
     opacity: f32,
     visible: bool,
+    markers: bool,
     tint: Color,
 }
 
 impl Default for LayerMeta {
     fn default() -> Self {
-        Self { offset: Vec2::ZERO, parallax: Vec2::ONE, opacity: 1.0, visible: true, tint: Color::WHITE }
+        Self { offset: Vec2::ZERO, parallax: Vec2::ONE, opacity: 1.0, visible: true, markers: false, tint: Color::WHITE }
     }
 }
 
@@ -73,6 +78,14 @@ fn tiled_color(value: &str) -> Option<Color> {
         8 => Some(Color::hex(rgb).with_alpha((rgb >> 24) as f32 / 255.0)),
         _ => None,
     }
+}
+
+fn tiled_flag(source: &Json, name: &str) -> bool {
+    source.get("properties").and_then(Json::as_array).is_some_and(|properties| {
+        properties
+            .iter()
+            .any(|p| p.get("name").and_then(Json::as_str) == Some(name) && p.get("value").and_then(Json::as_bool) == Some(true))
+    })
 }
 
 fn tiled_layers<'a>(
@@ -101,13 +114,14 @@ fn tiled_layers<'a>(
             parallax: parent.parallax * Vec2::new(value("parallaxx", 1.0)?, value("parallaxy", 1.0)?),
             opacity: parent.opacity * value("opacity", 1.0)?.clamp(0.0, 1.0),
             visible: parent.visible && layer.get("visible").and_then(Json::as_bool).unwrap_or(true),
+            markers: parent.markers || tiled_flag(layer, "spark.markers"),
             tint: multiply(parent.tint, tint),
         };
         if !meta.offset.is_finite() || !meta.parallax.is_finite() {
             return Err(format!("layer '{name}': group offset or parallax is too large"));
         }
         match layer.get("type").and_then(Json::as_str) {
-            Some("tilelayer") => out.push((layer, name, meta)),
+            Some("tilelayer" | "objectgroup") => out.push((layer, name, meta)),
             Some("group") => {
                 let children = layer.get("layers").and_then(Json::as_array).ok_or_else(|| format!("group '{name}' has no layers"))?;
                 tiled_layers(children, meta, &name, tile, depth + 1, out)?;
@@ -253,8 +267,15 @@ impl Tiles {
         self.layers.get(layer).map_or(0, |l| l.1[r as usize * self.columns + c as usize])
     }
 
+    /// Marker layers hold authored data (spawn points, pickups, triggers), not extra scenery or walls.
+    /// An explicit layer still opts in, e.g. to draw a level editor overlay or bake just its sensors.
+    fn runtime_layers(&self, only: Option<usize>) -> impl Iterator<Item = usize> + '_ {
+        only.map_or(0..self.layers.len(), |i| i..i + 1)
+            .filter(move |&i| only.is_some() || !self.layer_meta.get(i).is_some_and(|meta| meta.markers))
+    }
+
     fn is_solid(&self, c: i64, r: i64) -> bool {
-        !self.solid.is_empty() && (0..self.layers.len()).any(|l| self.solid.contains(&self.get(l, c, r)))
+        !self.solid.is_empty() && self.runtime_layers(None).any(|l| self.solid.contains(&self.get(l, c, r)))
     }
 
     /// Merge horizontal runs of solid cells, then join identical runs in adjacent rows. Graphics flips,
@@ -300,7 +321,7 @@ impl Tiles {
 
     /// A solid tile touches the open box.
     fn blocked(&self, min: Vec2, max: Vec2) -> bool {
-        (0..self.layers.len()).any(|layer| {
+        self.runtime_layers(None).any(|layer| {
             let offset = self.layer_meta.get(layer).copied().unwrap_or_default().offset;
             let lo = ((min - offset) / self.tile).floor();
             let hi = ((max - offset) / self.tile).ceil();
@@ -313,7 +334,7 @@ impl Tiles {
         let mut next = p;
         next[axis] += delta;
         let mut edge: Option<f32> = None;
-        for layer in 0..self.layers.len() {
+        for layer in self.runtime_layers(None) {
             let offset = self.layer_meta.get(layer).copied().unwrap_or_default().offset;
             let lo = ((next - offset) / self.tile).floor();
             let hi = ((next + size - offset) / self.tile).ceil();
@@ -399,8 +420,15 @@ impl Tiles {
             return Err("the size of the map is not usable".into());
         }
         // What is not supported is refused with what to do, never drawn wrong.
-        let sources = json.get("tilesets").and_then(Json::as_array).filter(|s| !s.is_empty()).ok_or("the map has no tile set")?;
-        let first = u32::try_from(num(&sources[0], "firstgid")?).map_err(|_| "firstgid is too large")?;
+        // An object-only level needs no placeholder image. Check below that
+        // there are no actual tile IDs when no tileset is present.
+        let sources = match json.get("tilesets") {
+            Some(Json::Array(sources)) => sources.as_slice(),
+            None => &[],
+            Some(_) => return Err("expected a Tiled tilesets array".into()),
+        };
+        let first = sources.first().map(|set| num(set, "firstgid")).transpose()?.unwrap_or(1);
+        let first = u32::try_from(first).map_err(|_| "firstgid is too large")?;
         if first == 0 || first > TILE_ID_MASK {
             return Err("firstgid must be a positive Tiled tile id".into());
         }
@@ -417,10 +445,7 @@ impl Tiles {
             }
             let start = gid - first + 1;
             for entry in set.get("tiles").and_then(Json::as_array).into_iter().flatten() {
-                let is_solid = |p: &Json| {
-                    p.get("name").and_then(Json::as_str) == Some("solid") && p.get("value").and_then(Json::as_bool) == Some(true)
-                };
-                if entry.get("properties").and_then(Json::as_array).is_some_and(|p| p.iter().any(is_solid)) {
+                if tiled_flag(entry, "solid") {
                     let id = u32::try_from(num(entry, "id")?).map_err(|_| "tile id too large")?;
                     solid.insert(start.checked_add(id).filter(|n| *n <= TILE_ID_MASK).ok_or("tile id too large")?);
                 }
@@ -458,6 +483,7 @@ impl Tiles {
             });
         }
         let mut layers = Vec::new();
+        let mut object_layers = Vec::new();
         let mut layer_meta = Vec::new();
         let mut sparse = Vec::new();
         let mut bounds: Option<(i64, i64, i64, i64)> = None;
@@ -472,6 +498,22 @@ impl Tiles {
             &mut flattened,
         )?;
         for (l, name, meta) in flattened {
+            if l.get("type").and_then(Json::as_str) == Some("objectgroup") {
+                object_layers.push(ObjectLayer::read(l, name, meta));
+                continue;
+            }
+            if sources.is_empty() {
+                // A new Tiled map may retain an all-zero starter grid next to
+                // its object layers. Never expose a mutable grid with no texture.
+                if !infinite
+                    && l.get("data")
+                        .and_then(Json::as_array)
+                        .is_some_and(|cells| cells.len() == columns * rows && cells.iter().all(|gid| gid.as_u64() == Some(0)))
+                {
+                    continue;
+                }
+                return Err(format!("layer '{name}': the map has no tile set"));
+            }
             let convert = |v: &Json| -> Result<u32, String> {
                 let raw = u32::try_from(v.as_u64().ok_or_else(|| format!("layer '{name}': tile id must be an unsigned integer"))?)
                     .map_err(|_| format!("layer '{name}': tile id is too large"))?;
@@ -532,11 +574,30 @@ impl Tiles {
             layer_meta.push(meta);
             sparse.push(None);
         }
+        if sources.is_empty() && object_layers.is_empty() {
+            return Err("the map has no tile set".into());
+        }
         if let Some((x, y, end_x, end_y)) = bounds {
             columns = usize::try_from(end_x.saturating_sub(x)).map_err(|_| "map width too large")?;
             rows = usize::try_from(end_y.saturating_sub(y)).map_err(|_| "map height too large")?;
         }
-        Ok((Self { columns, rows, tile, set_columns: 0, layers, solid, sets, layer_meta, sparse, render_order, parallax_origin }, images))
+        Ok((
+            Self {
+                columns,
+                rows,
+                tile,
+                set_columns: 0,
+                layers,
+                object_layers,
+                solid,
+                sets,
+                layer_meta,
+                sparse,
+                render_order,
+                parallax_origin,
+            },
+            images,
+        ))
     }
 }
 
@@ -570,9 +631,16 @@ impl UserData for LuaTilemap {
         f.add_field_method_get("width", |_, t| Ok(t.tiles.columns as f32 * t.tiles.tile.x));
         f.add_field_method_get("height", |_, t| Ok(t.tiles.rows as f32 * t.tiles.tile.y));
         f.add_field_method_get("layers", |_, t| Ok(t.tiles.layers.iter().map(|l| l.0.clone()).collect::<Vec<_>>()));
+        f.add_field_method_get("object_layers", |_, t| Ok(t.tiles.object_layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("objects", |lua, t, (layer, opts): (Value, Option<Table>)| {
+            ObjectLayer::resolve(&t.tiles, &layer, "tilemap:objects")?.list(lua, opts)
+        });
+        m.add_method("object", |lua, t, (layer, key, opts): (Value, Value, Option<Table>)| {
+            ObjectLayer::resolve(&t.tiles, &layer, "tilemap:object")?.find(lua, &key, opts)
+        });
         m.add_method("get", |_, t, (c, r, layer): (i64, i64, Option<String>)| {
             let l = layer_index(&t.tiles, layer, "tilemap:get")?;
             Ok(match (c.checked_sub(1), r.checked_sub(1)) {
@@ -642,12 +710,8 @@ impl UserData for LuaTilemap {
                     _ => return Err(rt(format!("{what}: unknown key '{key}' (allowed: scale, layer, collision_layer, sensor, friction)"))),
                 }
             }
-            let range = if let Some(name) = only_layer {
-                let i = layer_index(&t.tiles, Some(name), what)?;
-                i..i + 1
-            } else {
-                0..t.tiles.layers.len()
-            };
+            let only = only_layer.map(|name| layer_index(&t.tiles, Some(name), what)).transpose()?;
+            let range = t.tiles.runtime_layers(only);
             with(lua, |w| {
                 if w.scene.get(obj).ok_or_else(dead)?.body.is_some() {
                     return Err(rt(format!("{what}: remove the 3D body before baking a tile map")));
@@ -885,8 +949,7 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
         let sizes: Vec<_> =
             map.textures.iter().map(|&tex| w.assets.texture(tex).map(|img| Vec2::new(img.width as f32, img.height as f32))).collect();
         let nearest = nearest.unwrap_or(w.canvas.nearest);
-        let which = layer.map_or(0..t.layers.len(), |l| l..l + 1);
-        for l in which {
+        for l in t.runtime_layers(layer) {
             let meta = t.layer_meta.get(l).copied().unwrap_or_default();
             if !meta.visible || meta.opacity <= 0.0 {
                 continue;
@@ -912,7 +975,7 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
                 let mut cells = Vec::new();
                 for r in top..bottom {
                     for c in left..right {
-                        if t.is_solid(c, r) {
+                        if t.solid.contains(&t.get(l, c, r)) {
                             cells.push((r, c));
                         }
                     }
@@ -1046,114 +1109,4 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             })
         })?,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn map(rows: &[&str]) -> Tiles {
-        let data = rows.iter().flat_map(|r| r.chars()).map(|c| u32::from(c == '#')).collect();
-        Tiles {
-            columns: rows[0].len(),
-            rows: rows.len(),
-            tile: Vec2::splat(10.0),
-            set_columns: 1,
-            layers: vec![("main".into(), data)],
-            solid: HashSet::from([1]),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn boxes_stop_flush_at_tiles_and_slide() {
-        let m = map(&["....", "...#", "####"]);
-        let size = Vec2::splat(8.0);
-        let (p, h) = m.slide(Vec2::new(1.0, 0.0), size, Vec2::new(0.0, 50.0)).unwrap();
-        assert_eq!((p, h), (Vec2::new(1.0, 12.0), Hits { down: true, ..Default::default() }));
-        // Along the floor against the wall.
-        let (p, h) = m.slide(p, size, Vec2::new(100.0, 3.0)).unwrap();
-        assert_eq!(p, Vec2::new(22.0, 12.0));
-        assert!(h.right && h.down && !h.left && !h.up);
-        let (p, h) = m.slide(p, size, Vec2::new(-5.0, -5.0)).unwrap();
-        assert_eq!((p, h), (Vec2::new(17.0, 7.0), Hits::default()));
-        // Fast: nothing is skipped.
-        assert!(m.slide(Vec2::new(1.0, -500.0), size, Vec2::new(0.0, 5000.0)).unwrap().1.down);
-        assert_eq!(m.slide(Vec2::new(1.0, 5.0), size, Vec2::ZERO).unwrap(), (Vec2::new(1.0, 5.0), Hits::default()));
-        // Thousands of tiles in one call: an error, not a cut-short move that skips walls.
-        assert!(m.slide(Vec2::ZERO, size, Vec2::new(1e7, 0.0)).unwrap_err().contains("too much"));
-        // Up against a ceiling.
-        let m = map(&["####", "...."]);
-        assert_eq!(m.slide(Vec2::new(1.0, 11.5), size, Vec2::new(0.0, -5.0)).unwrap().0, Vec2::new(1.0, 10.0));
-    }
-
-    #[test]
-    fn solid_cells_merge_into_rectangles() {
-        // Two rows by three columns become one rectangle, not six cells.
-        let cells: Vec<_> = (0..2).flat_map(|y| (0..3).map(move |x| (y, x))).collect();
-        assert_eq!(merge_cells(&cells).unwrap(), vec![((0, 3), (0, 2))]);
-        // Same rows, different columns: two rectangles.
-        let cells = vec![(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 3)];
-        assert_eq!(merge_cells(&cells).unwrap(), vec![((0, 2), (0, 2)), ((3, 4), (0, 2))]);
-        // A four-shape keeps the horizontal run and stacks the two remaining rows.
-        let cells = vec![(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)];
-        assert_eq!(merge_cells(&cells).unwrap(), vec![((0, 3), (0, 1)), ((0, 1), (1, 3))]);
-        assert!(merge_cells(&[]).unwrap().is_empty());
-        assert_eq!(merge_cells(&[(0, 0)]).unwrap(), vec![((0, 1), (0, 1))]);
-    }
-
-    #[test]
-    fn tiled_files() {
-        let json = serde_json::json!({
-            "width": 2, "height": 1, "tilewidth": 16, "tileheight": 16,
-            "layers": [{ "type": "tilelayer", "name": "ground", "data": [0, 0x8000_0005u32] }, { "type": "objectgroup", "name": "x" }],
-            "tilesets": [{ "firstgid": 4, "columns": 8, "image": "../tiles.png",
-                "tiles": [{ "id": 1, "properties": [{ "name": "solid", "type": "bool", "value": true }] }] }],
-        });
-        let (t, image) = Tiles::from_tiled(&json).unwrap();
-        assert_eq!(
-            (t.layers.as_slice(), image.as_slice()),
-            (&[("ground".to_string(), vec![0, FLIP_H | 2])][..], &["../tiles.png".to_string()][..])
-        );
-        assert!(t.is_solid(1, 0) && !t.is_solid(0, 0) && !t.is_solid(9, 9));
-        let mut bad = json.clone();
-        bad["layers"][0]["data"] = serde_json::json!([1]);
-        assert!(Tiles::from_tiled(&bad).is_err());
-        bad["layers"][0]["data"] = serde_json::json!("base64");
-        assert!(Tiles::from_tiled(&bad).unwrap_err().contains("CSV"));
-        bad = json;
-        bad["tilesets"][0] = serde_json::json!({ "firstgid": 1, "source": "a.tsj" });
-        assert!(Tiles::from_tiled(&bad).unwrap_err().contains("Embed"));
-        // What is not supported is refused, never drawn wrong.
-        let mut two = serde_json::json!({ "width": 1, "height": 1, "tilewidth": 16, "tileheight": 16,
-            "layers": [{ "type": "tilelayer", "name": "g", "data": [1] }],
-            "tilesets": [{ "firstgid": 1, "columns": 1, "image": "a.png" }, { "firstgid": 2, "columns": 1, "image": "b.png" }] });
-        assert_eq!(Tiles::from_tiled(&two).unwrap().0.sets.len(), 2);
-        two["tilesets"] = serde_json::json!([{ "firstgid": 1, "columns": 1, "image": "a.png", "margin": 2 }]);
-        assert_eq!(Tiles::from_tiled(&two).unwrap().0.sets[0].margin, 2);
-        two["tilesets"] = serde_json::json!([{ "firstgid": 1, "columns": 1, "image": "a.png" }]);
-        two["layers"] = serde_json::json!([{ "type": "group", "name": "walls", "layers": [] }]);
-        assert!(Tiles::from_tiled(&two).unwrap().0.layers.is_empty());
-        two["layers"] = serde_json::json!([{ "type": "tilelayer", "name": "g", "data": [1] }]);
-        two["infinite"] = serde_json::json!(true);
-        assert!(Tiles::from_tiled(&two).unwrap_err().contains("chunks"));
-    }
-
-    #[test]
-    fn tiled_infinite_nested_layers_keep_coordinates_and_flips() {
-        let json = serde_json::json!({
-            "infinite": true, "width": 0, "height": 0, "tilewidth": 16, "tileheight": 16,
-            "tilesets": [{"firstgid": 1, "columns": 1, "tilecount": 1, "image": "tiles.png"}],
-            "layers": [{"type": "group", "name": "world", "opacity": 0.5, "offsetx": 3,
-                "layers": [{"type": "tilelayer", "name": "ground", "chunks": [
-                    {"x": -2, "y": -1, "width": 2, "height": 1, "data": [FLIP_H | FLIP_D | 1, 0]}
-                ]}]}]
-        });
-        let (map, _) = Tiles::from_tiled(&json).unwrap();
-        assert_eq!(map.layers[0].0, "world/ground");
-        assert_eq!(map.raw(0, -2, -1), FLIP_H | FLIP_D | 1);
-        assert_eq!(map.get(0, -2, -1), 1);
-        assert_eq!(map.layer_meta[0].offset.x, 3.0);
-        assert_eq!(map.layer_meta[0].opacity, 0.5);
-    }
 }

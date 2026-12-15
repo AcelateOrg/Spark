@@ -40,9 +40,49 @@ type ScreenshotOptions = (u32, String, Option<String>, Option<u64>, Option<Strin
 /// `spark inspect`: frames, size, seed, scripted input, screenshot file.
 type InspectOptions = (u32, String, Option<u64>, Option<String>, Option<String>);
 
-fn fail(command: &str, json: bool, code: i32, msg: &str) -> i32 {
-    if json {
-        print_json(&json!({ "command": command, "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg }));
+/// Keep human/JSON CLI output and the MCP response on the same code path. MCP must never print an
+/// unframed JSON document to stdout; its worker calls run_self directly so cancellation reaches the renderer.
+enum Output<'a> {
+    Human,
+    Json,
+    Capture(&'a mut String),
+}
+
+impl Output<'_> {
+    fn cli(args: &mut Vec<String>) -> Self {
+        if take_flag(args, "--json") { Self::Json } else { Self::Human }
+    }
+
+    fn is_json(&self) -> bool {
+        !matches!(self, Self::Human)
+    }
+
+    fn write(self, report: &Value) {
+        match self {
+            Self::Human => unreachable!("human output does not write JSON"),
+            Self::Json => print_json(report),
+            Self::Capture(response) => *response = report.to_string(),
+        }
+    }
+}
+
+pub(super) fn json_in_process(name: &str, args: Vec<String>) -> (String, i32) {
+    let mut body = String::new();
+    let output = Output::Capture(&mut body);
+    let code = match name {
+        "spark_screenshot" => screenshot_to(args, output),
+        "spark_inspect" => inspect_to(args, output),
+        "spark_diagnose" => diagnose_to(args, output),
+        "spark_bench" => bench_to(args, output),
+        "spark_golden" => golden_to(args, output),
+        _ => fail(name, output, EXIT_USAGE, "unknown visual tool"),
+    };
+    (body, code)
+}
+
+fn fail(command: &str, output: Output<'_>, code: i32, msg: &str) -> i32 {
+    if output.is_json() {
+        output.write(&json!({ "command": command, "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg }));
     } else {
         eprintln!("spark {command}: {msg}");
     }
@@ -50,12 +90,12 @@ fn fail(command: &str, json: bool, code: i32, msg: &str) -> i32 {
 }
 
 /// A failed headless run as `spark check` and `spark report` state it: a stable code, the script, the line and the message.
-fn fail_run(command: &str, json: bool, code: i32, problem: &Problem) -> i32 {
+fn fail_run(command: &str, output: Output<'_>, code: i32, problem: &Problem) -> i32 {
     let file = (!problem.file.is_empty()).then_some(problem.file.as_str());
     let message = problem.message.as_str();
-    if json {
+    if output.is_json() {
         let error = json!({ "code": problem.code, "file": file, "line": problem.line, "message": message });
-        print_json(&json!({
+        output.write(&json!({
             "command": command, "ok": false, "exit_code": code,
             "code": problem.code, "file": file, "line": problem.line, "message": message,
             "error": error,
@@ -264,15 +304,19 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, SCREENSHOT_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    screenshot_to(args, output)
+}
+
+fn screenshot_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let replay = match crate::replay::take(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("screenshot", json, EXIT_USAGE, &e.message),
+        Err(e) => return fail("screenshot", output, EXIT_USAGE, &e.message),
     };
     if replay.is_some()
         && let Some(flag) = ["--frames", "--size", "--seed", "--input"].into_iter().find(|f| args.iter().any(|a| a == f))
     {
-        return fail("screenshot", json, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
+        return fail("screenshot", output, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
     }
     let parse = |args: &mut Vec<String>| -> Result<ScreenshotOptions, String> {
         let frames = take_value(args, "--frames")?
@@ -298,13 +342,13 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
     };
     let (frames, size, out, seed, input, view) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("screenshot", json, EXIT_USAGE, &e),
+        Err(e) => return fail("screenshot", output, EXIT_USAGE, &e),
     };
     // A replay file owns the run: its frames, viewport, seed and input replace the flags.
     let prepared = match &replay {
         Some(r) => match crate::replay::prepare(r, args.first().map(String::as_str)) {
             Ok(p) => Some(p),
-            Err(e) => return fail("screenshot", json, EXIT_USAGE, &e.message),
+            Err(e) => return fail("screenshot", output, EXIT_USAGE, &e.message),
         },
         None => None,
     };
@@ -319,8 +363,8 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
             let ok = errors.is_empty();
             let (w, h) = image::image_dimensions(&out).unwrap_or((0, 0));
             let abs = out.canonicalize().unwrap_or(out.clone());
-            if json {
-                print_json(&json!({
+            if output.is_json() {
+                output.write(&json!({
                     "command": "screenshot", "ok": ok, "exit_code": if ok { EXIT_OK } else { EXIT_FAILED },
                     "path": plain_path(&abs),
                     "width": w, "height": h, "frames": frames,
@@ -341,7 +385,7 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
             if ok { EXIT_OK } else { EXIT_FAILED }
         }
         // A folder that is not a game is bad usage, as for `inspect`, `diagnose` and `bench`; a game that fails is a failure.
-        Err(problem) => fail_run("screenshot", json, if problem.code == "SPK-1403" { EXIT_USAGE } else { EXIT_FAILED }, &problem),
+        Err(problem) => fail_run("screenshot", output, if problem.code == "SPK-1403" { EXIT_USAGE } else { EXIT_FAILED }, &problem),
     }
 }
 
@@ -369,15 +413,19 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, INSPECT_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    inspect_to(args, output)
+}
+
+fn inspect_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let replay = match crate::replay::take(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("inspect", json, EXIT_USAGE, &e.message),
+        Err(e) => return fail("inspect", output, EXIT_USAGE, &e.message),
     };
     if replay.is_some()
         && let Some(flag) = ["--frames", "--size", "--seed", "--input"].into_iter().find(|f| args.iter().any(|a| a == f))
     {
-        return fail("inspect", json, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
+        return fail("inspect", output, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
     }
     let parse = |args: &mut Vec<String>| -> Result<InspectOptions, String> {
         let frames = match take_value(args, "--frames")? {
@@ -401,13 +449,13 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
     };
     let (frames, size, seed, input, screenshot) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
+        Err(e) => return fail("inspect", output, EXIT_USAGE, &e),
     };
     // A replay file owns the run: its frames, viewport, seed and input replace the flags.
     let prepared = match &replay {
         Some(r) => match crate::replay::prepare(r, args.first().map(String::as_str)) {
             Ok(p) => Some(p),
-            Err(e) => return fail("inspect", json, EXIT_USAGE, &e.message),
+            Err(e) => return fail("inspect", output, EXIT_USAGE, &e.message),
         },
         None => None,
     };
@@ -416,28 +464,28 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         None => (frames, size, seed, input, game_dir(args.first())),
     };
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("inspect", json, EXIT_USAGE, &problem);
+        return fail_run("inspect", output, EXIT_USAGE, &problem);
     }
     let shot = screenshot.as_ref().map(PathBuf::from);
     if let Some(path) = &shot
         && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(e) = std::fs::create_dir_all(parent)
     {
-        return fail("inspect", json, EXIT_USAGE, &format!("cannot create '{}': {e}", parent.display()));
+        return fail("inspect", output, EXIT_USAGE, &format!("cannot create '{}': {e}", parent.display()));
     }
     let run = match dump_scene(&dir, frames, &size, seed, input.as_deref(), shot.as_deref()) {
         Ok(v) => v,
-        Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
+        Err(e) => return fail("inspect", output, EXIT_USAGE, &e),
     };
     if run.code != 0 {
         let problem = run_problem(&run.stderr, &dir);
-        return fail_run("inspect", json, run.code, &problem);
+        return fail_run("inspect", output, run.code, &problem);
     }
     if shot.as_ref().is_some_and(|p| !p.is_file()) {
-        return fail("inspect", json, EXIT_FAILED, &format!("the game did not save the screenshot:\n{}", tail(&run.stderr, 20)));
+        return fail("inspect", output, EXIT_FAILED, &format!("the game did not save the screenshot:\n{}", tail(&run.stderr, 20)));
     }
     let Some(scene) = run.scene else {
-        return fail("inspect", json, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
+        return fail("inspect", output, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
     };
     let errors = script_errors(&scene);
     let ok = errors.is_empty();
@@ -453,7 +501,7 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         let abs = path.canonicalize().unwrap_or_else(|_| path.clone());
         json!({ "path": plain_path(&abs), "width": w, "height": h })
     });
-    if json {
+    if output.is_json() {
         let mut report = json!({
             "command": "inspect", "ok": ok, "exit_code": if ok { EXIT_OK } else { EXIT_FAILED },
             "requested_frames": frames, "frames": ran,
@@ -462,7 +510,7 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         if let Some(picture) = picture {
             report["screenshot"] = picture;
         }
-        print_json(&report);
+        output.write(&report);
     } else {
         println!("spark inspect: {objects} objects after {ran} of {frames} frames ({w}x{h})");
         println!("{}", serde_json::to_string_pretty(&scene).unwrap_or_default());
@@ -732,108 +780,15 @@ type DiagnoseFlags = (u32, String, Option<u64>, Option<String>, Option<String>);
 
 /// `spark diagnose`: run the game headless and explain, in stable codes, why the scene is not doing
 /// what the author expects. Reads exactly the state `spark inspect` prints.
-/// In-process JSON execution for `spark mcp` (`spark_diagnose`) without spawning an outer CLI wrapper process.
-pub fn diagnose_json_in_process(
-    game: &Path,
-    frames: u32,
-    size: &str,
-    seed: Option<u64>,
-    input: Option<&str>,
-    why: bool,
-    only: Option<&str>,
-) -> (String, i32) {
-    let fail_json = |code: i32, msg: &str| {
-        (
-            json!({ "command": "diagnose", "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg })
-                .to_string(),
-            code,
-        )
-    };
-    let fail_run_json = |code: i32, problem: &Problem| {
-        let file = (!problem.file.is_empty()).then_some(problem.file.as_str());
-        let message = problem.message.as_str();
-        let error = json!({ "code": problem.code, "file": file, "line": problem.line, "message": message });
-        (
-            json!({
-                "command": "diagnose", "ok": false, "exit_code": code,
-                "code": problem.code, "file": file, "line": problem.line, "message": message,
-                "error": error,
-            })
-            .to_string(),
-            code,
-        )
-    };
-    if why && only.is_none() {
-        return fail_json(EXIT_USAGE, "--why explains one object: pass --object NAME");
-    }
-    let dir = if game.is_dir() { game.to_path_buf() } else { game.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
-    if let Some(problem) = missing_main(&dir) {
-        return fail_run_json(EXIT_USAGE, &problem);
-    }
-    let run = match dump_scene(&dir, frames, size, seed, input, None) {
-        Ok(v) => v,
-        Err(e) => return fail_json(EXIT_USAGE, &e),
-    };
-    if run.code != 0 {
-        let problem = run_problem(&run.stderr, &dir);
-        return fail_run_json(run.code, &problem);
-    }
-    let Some(scene) = run.scene else {
-        return fail_json(EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
-    };
-    if why {
-        return match why::why(&scene, only.unwrap_or_default()) {
-            Ok(report) => {
-                let ok = report["ok"].as_bool().unwrap_or(false);
-                let code = if ok { EXIT_OK } else { EXIT_FAILED };
-                let body = json!({
-                    "command": "diagnose",
-                    "ok": ok,
-                    "exit_code": code,
-                    "why": report,
-                    "frames": scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(0),
-                    "run": { "viewport": viewport(size) },
-                });
-                (body.to_string(), code)
-            }
-            Err(e) => (
-                json!({
-                    "command": "diagnose",
-                    "ok": false,
-                    "exit_code": EXIT_FAILED,
-                    "code": e.code,
-                    "error": e.message,
-                })
-                .to_string(),
-                EXIT_FAILED,
-            ),
-        };
-    }
-    let report = diagnose_scene(&scene, only);
-    let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
-    let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
-    let code = if errors == 0 { EXIT_OK } else { EXIT_FAILED };
-    let mut out = json!({
-        "command": "diagnose",
-        "ok": errors == 0,
-        "exit_code": code,
-        "objects": report["objects"],
-        "frames": ran,
-        "run": { "seed": seed, "frame": ran, "viewport": viewport(size), "input": input },
-        "issues": report["issues"],
-        "summary": report["summary"],
-    });
-    if let Some(only) = only {
-        out["object_filter"] = json!(only);
-    }
-    (out.to_string(), code)
-}
-
 pub fn diagnose(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, DIAGNOSE_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    diagnose_to(args, output)
+}
+
+fn diagnose_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let why = take_flag(&mut args, "--why");
     let parse = |args: &mut Vec<String>| -> Result<DiagnoseFlags, String> {
         let frames = match take_value(args, "--frames")? {
@@ -849,33 +804,33 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
     };
     let (frames, size, seed, input, only) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("diagnose", json, EXIT_USAGE, &e),
+        Err(e) => return fail("diagnose", output, EXIT_USAGE, &e),
     };
     if why && only.is_none() {
-        return fail("diagnose", json, EXIT_USAGE, "--why explains one object: pass --object NAME");
+        return fail("diagnose", output, EXIT_USAGE, "--why explains one object: pass --object NAME");
     }
     let dir = game_dir(args.first());
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("diagnose", json, EXIT_USAGE, &problem);
+        return fail_run("diagnose", output, EXIT_USAGE, &problem);
     }
     let run = match dump_scene(&dir, frames, &size, seed, input.as_deref(), None) {
         Ok(v) => v,
-        Err(e) => return fail("diagnose", json, EXIT_USAGE, &e),
+        Err(e) => return fail("diagnose", output, EXIT_USAGE, &e),
     };
     if run.code != 0 {
         let problem = run_problem(&run.stderr, &dir);
-        return fail_run("diagnose", json, run.code, &problem);
+        return fail_run("diagnose", output, run.code, &problem);
     }
     let Some(scene) = run.scene else {
-        return fail("diagnose", json, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
+        return fail("diagnose", output, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
     };
     if why {
-        return explain_why(&scene, only.as_deref().unwrap_or_default(), &size, json);
+        return explain_why(&scene, only.as_deref().unwrap_or_default(), &size, output);
     }
     let report = diagnose_scene(&scene, only.as_deref());
     let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
     let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
-    if json {
+    if output.is_json() {
         let mut out = json!({
             "command": "diagnose",
             "ok": errors == 0,
@@ -889,7 +844,7 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
         if let Some(only) = &only {
             out["object_filter"] = json!(only);
         }
-        print_json(&out);
+        output.write(&out);
     } else {
         let objects = report["objects"].as_u64().unwrap_or(0);
         let warns = report.pointer("/summary/warn").and_then(Value::as_u64).unwrap_or(0);
@@ -919,12 +874,12 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
 
 /// `spark diagnose --why --object NAME`: why one object did not move, appear or fire, per system, from the dump the run
 /// produced. The codes come from the registry, so an agent can branch on them and a person can look up the fix.
-fn explain_why(scene: &Value, object: &str, size: &str, json: bool) -> i32 {
+fn explain_why(scene: &Value, object: &str, size: &str, output: Output<'_>) -> i32 {
     let report = match why::why(scene, object) {
         Ok(report) => report,
         Err(e) => {
-            if json {
-                print_json(&json!({
+            if output.is_json() {
+                output.write(&json!({
                     "command": "diagnose",
                     "ok": false,
                     "exit_code": EXIT_FAILED,
@@ -939,8 +894,8 @@ fn explain_why(scene: &Value, object: &str, size: &str, json: bool) -> i32 {
     };
     let ok = report["ok"].as_bool().unwrap_or(false);
     let code = if ok { EXIT_OK } else { EXIT_FAILED };
-    if json {
-        print_json(&json!({
+    if output.is_json() {
+        output.write(&json!({
             "command": "diagnose",
             "ok": ok,
             "exit_code": code,
@@ -981,7 +936,11 @@ pub fn bench(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, BENCH_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    bench_to(args, output)
+}
+
+fn bench_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let parse = |args: &mut Vec<String>| -> Result<(u32, String), String> {
         let frames = match take_value(args, "--frames")? {
             Some(v) => v.parse::<u32>().ok().filter(|n| *n > 0).ok_or("--frames: expected a whole number above 0")?,
@@ -993,11 +952,11 @@ pub fn bench(mut args: Vec<String>) -> i32 {
     };
     let (frames, size) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("bench", json, EXIT_USAGE, &e),
+        Err(e) => return fail("bench", output, EXIT_USAGE, &e),
     };
     let dir = game_dir(args.first());
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("bench", json, EXIT_USAGE, &problem);
+        return fail_run("bench", output, EXIT_USAGE, &problem);
     }
     let child: Vec<String> =
         [&dir.display().to_string(), "--headless", "--mute", "--bench", "--frames", &frames.to_string(), "--size", &size]
@@ -1006,7 +965,7 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             .collect();
     let c = match run_self(&child, None) {
         Ok(c) => c,
-        Err(e) => return fail("bench", json, EXIT_USAGE, &e),
+        Err(e) => return fail("bench", output, EXIT_USAGE, &e),
     };
     let report: Option<Value> = c
         .stdout
@@ -1017,10 +976,10 @@ pub fn bench(mut args: Vec<String>) -> i32 {
         .find(|v| v.get("frames_over_60hz_budget").is_some());
     let (0, Some(r)) = (c.code, report) else {
         let problem = run_problem(&c.stderr, &dir);
-        return fail_run("bench", json, if c.code == 0 { EXIT_FAILED } else { c.code }, &problem);
+        return fail_run("bench", output, if c.code == 0 { EXIT_FAILED } else { c.code }, &problem);
     };
-    if json {
-        print_json(&json!({ "command": "bench", "ok": true, "bench": r }));
+    if output.is_json() {
+        output.write(&json!({ "command": "bench", "ok": true, "bench": r }));
     } else {
         println!(
             "spark bench: {} frames at {size}, {} objects, {} instances drawn ({} occluded), {} draw calls, {} triangles",
@@ -1036,13 +995,44 @@ pub fn bench(mut args: Vec<String>) -> i32 {
         println!("{}", r["gpu"].as_str().unwrap_or_default());
         for (label, key) in [("update", "update_ms"), ("record", "record_ms"), ("gpu", "gpu_ms"), ("frame", "frame_ms")] {
             println!(
-                "  {label:<7} p50 {:>8.3} ms   p95 {:>8.3} ms   max {:>8.3} ms",
+                "  {label:<7} p50 {:>8.3} ms   p95 {:>8.3} ms   p99 {:>8.3} ms   max {:>8.3} ms",
                 r[key]["p50"].as_f64().unwrap_or(0.0),
                 r[key]["p95"].as_f64().unwrap_or(0.0),
+                r[key]["p99"].as_f64().unwrap_or(0.0),
                 r[key]["max"].as_f64().unwrap_or(0.0)
             );
         }
-        println!("update = scripts, physics, animation; record = preparing the frame; gpu = until the GPU is done with it");
+        println!("update = scripts, physics, animation; record = preparing the frame; gpu = submit to completion (wall time)");
+        crate::report::print_allocator(&r["resources"]);
+        let gi = &r["gi_budget"];
+        if gi["active_draws"].as_u64().unwrap_or_default() > 0 {
+            println!(
+                "  diffuse GI peaks: {}/{} traces, {}/{} requests, {}/{} streamed probes, {} atlas upload bytes",
+                gi["max_traced"],
+                gi["trace_budget"],
+                gi["max_stream_attempts"],
+                gi["request_budget"],
+                gi["max_streamed"],
+                gi["stream_budget"],
+                gi["max_atlas_upload_bytes"]
+            );
+            if let Some(ms) = gi["cpu_ms"].as_object() {
+                println!("  diffuse GI CPU: p95 {} ms   p99 {} ms   ({} steady draws)", ms["p95"], ms["p99"], gi["samples"]);
+            }
+        }
+        let probes = &r["probe_refresh"];
+        if probes["submitted"].as_u64().unwrap_or_default() > 0 {
+            println!(
+                "  probes: {} completed, {} stale, {} failed; {} steady samples",
+                probes["completed"], probes["stale"], probes["failed"], probes["samples"]
+            );
+            if let Some(percentiles) = probes["latency_ms"].as_object() {
+                println!(
+                    "  refresh latency: p50 {} ms   p95 {} ms   p99 {} ms",
+                    percentiles["p50"], percentiles["p95"], percentiles["p99"]
+                );
+            }
+        }
         println!(
             "  all {} frames: max {:.3} ms; {} exceeded the 60 Hz frame budget",
             r["total_frames"],
@@ -1091,7 +1081,7 @@ pub fn diff(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, DIFF_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
     let opts = (|| -> Result<(f64, f64, Option<String>), String> {
         let t = fraction(&mut args, "--tolerance", 0.01)?;
         let b = fraction(&mut args, "--max-bad", 0.02)?;
@@ -1101,26 +1091,26 @@ pub fn diff(mut args: Vec<String>) -> i32 {
     })();
     let (tol, max_bad, out) = match opts {
         Ok(v) => v,
-        Err(e) => return fail("diff", json, EXIT_USAGE, &e),
+        Err(e) => return fail("diff", output, EXIT_USAGE, &e),
     };
     let [a, b] = args.as_slice() else {
-        return fail("diff", json, EXIT_USAGE, DIFF_USAGE);
+        return fail("diff", output, EXIT_USAGE, DIFF_USAGE);
     };
     let load = |p: &String| image::open(p).map(|i| i.to_rgba8()).map_err(|e| format!("cannot read '{p}': {e}"));
     let (ia, ib) = match (load(a), load(b)) {
         (Ok(x), Ok(y)) => (x, y),
-        (Err(e), _) | (_, Err(e)) => return fail("diff", json, EXIT_USAGE, &e),
+        (Err(e), _) | (_, Err(e)) => return fail("diff", output, EXIT_USAGE, &e),
     };
     let (d, map) = match compare(&ia, &ib) {
         Ok(r) => r,
-        Err(e) => return fail("diff", json, EXIT_FAILED, &e),
+        Err(e) => return fail("diff", output, EXIT_FAILED, &e),
     };
     let same = d.mean_error <= tol && d.bad_fraction <= max_bad;
     if let Some(o) = &out {
         let _ = map.save(o);
     }
-    if json {
-        print_json(
+    if output.is_json() {
+        output.write(
             &json!({ "command": "diff", "ok": same, "exit_code": if same { 0 } else { 1 }, "mean_error": d.mean_error, "bad_fraction": d.bad_fraction, "tolerance": tol, "max_bad": max_bad, "diff_image": out }),
         );
     } else {
@@ -1140,11 +1130,15 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, GOLDEN_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    golden_to(args, output)
+}
+
+fn golden_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let update = take_flag(&mut args, "--update");
     let golden_file = match take_value(&mut args, "--golden") {
         Ok(v) => v,
-        Err(e) => return fail("golden", json, EXIT_USAGE, &e),
+        Err(e) => return fail("golden", output, EXIT_USAGE, &e),
     };
     let opts = (|| -> Result<(u32, String, f64, f64), String> {
         let frames = take_value(&mut args, "--frames")?
@@ -1159,22 +1153,25 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     })();
     let (frames, size, tol, max_bad) = match opts {
         Ok(o) => o,
-        Err(e) => return fail("golden", json, EXIT_USAGE, &e),
+        Err(e) => return fail("golden", output, EXIT_USAGE, &e),
     };
     let dir = game_dir(args.first());
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("golden", json, EXIT_USAGE, &problem);
+        return fail_run("golden", output, EXIT_USAGE, &problem);
     }
     let golden = golden_file.map(PathBuf::from).unwrap_or_else(|| dir.join("tests/golden.png"));
     let current = dir.join("screenshots/golden-current.png");
     if let Err(problem) = render(&dir, frames, &size, &current, None, None, None) {
-        return fail_run("golden", json, EXIT_FAILED, &problem);
+        return fail_run("golden", output, EXIT_FAILED, &problem);
+    }
+    if child_budget().is_some_and(|budget| budget.interrupted()) {
+        return fail("golden", output, EXIT_FAILED, "interrupted before updating the golden image");
     }
     if update || !golden.is_file() {
         if !update {
             return fail(
                 "golden",
-                json,
+                output,
                 EXIT_FAILED,
                 &format!("no golden image at {}: run `spark golden {} --update` and review the picture", golden.display(), dir.display()),
             );
@@ -1183,10 +1180,10 @@ pub fn golden(mut args: Vec<String>) -> i32 {
             let _ = std::fs::create_dir_all(p);
         }
         if let Err(e) = std::fs::copy(&current, &golden) {
-            return fail("golden", json, EXIT_USAGE, &format!("cannot write {}: {e}", golden.display()));
+            return fail("golden", output, EXIT_USAGE, &format!("cannot write {}: {e}", golden.display()));
         }
-        if json {
-            print_json(&json!({ "command": "golden", "ok": true, "updated": true, "golden": plain_path(&golden) }));
+        if output.is_json() {
+            output.write(&json!({ "command": "golden", "ok": true, "updated": true, "golden": plain_path(&golden) }));
         } else {
             println!("spark golden: wrote {}", golden.display());
         }
@@ -1195,7 +1192,7 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     let load = |p: &Path| image::open(p).map(|i| i.to_rgba8()).map_err(|e| format!("cannot read '{}': {e}", p.display()));
     let (a, b) = match (load(&golden), load(&current)) {
         (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return fail("golden", json, EXIT_USAGE, &e),
+        (Err(e), _) | (_, Err(e)) => return fail("golden", output, EXIT_USAGE, &e),
     };
     match compare(&a, &b) {
         Ok((d, map)) => {
@@ -1204,8 +1201,8 @@ pub fn golden(mut args: Vec<String>) -> i32 {
             if !same {
                 let _ = map.save(&diff_path);
             }
-            if json {
-                print_json(
+            if output.is_json() {
+                output.write(
                     &json!({ "command": "golden", "ok": same, "exit_code": if same { 0 } else { 1 }, "mean_error": d.mean_error, "bad_fraction": d.bad_fraction, "tolerance": tol, "max_bad": max_bad,
                     "current": plain_path(&current), "diff_image": if same { Value::Null } else { json!(plain_path(&diff_path)) } }),
                 );
@@ -1223,359 +1220,6 @@ pub fn golden(mut args: Vec<String>) -> i32 {
             }
             if same { EXIT_OK } else { EXIT_FAILED }
         }
-        Err(e) => fail("golden", json, EXIT_FAILED, &format!("{e}; render at the golden's size (--size) or run --update")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_thrown_in_start_keeps_its_line_and_message() {
-        let stderr = "[INFO ] Spark 1.0.0 (headless 1280x720)
-[ERROR] script error: in start()
-    runtime error: main.luau:11: boom from start
-    stack traceback:
-    	[C]: in function 'error'
-    	main.luau:11: in function 'start'
-";
-        let p = run_problem(stderr, Path::new("game"));
-        assert_eq!((p.file.as_str(), p.line), ("main.luau", Some(11)));
-        assert!(p.message.starts_with("boom from start"), "{}", p.message);
-        let field = "[ERROR] script error: in start()
-    runtime error: main.luau:5: attempt to set an unknown field 'clear_color'
-";
-        let p = run_problem(field, Path::new("game"));
-        assert_eq!((p.line, p.code), (Some(5), "SPK-1004"));
-    }
-
-    #[test]
-    fn help_flags_print_usage_instead_of_running() {
-        for flag in ["--help", "-h"] {
-            let a = vec![flag.to_string()];
-            assert_eq!(screenshot(a.clone()), EXIT_OK);
-            assert_eq!(inspect(a.clone()), EXIT_OK);
-            assert_eq!(diagnose(a.clone()), EXIT_OK);
-            assert_eq!(diff(a.clone()), EXIT_OK);
-            assert_eq!(golden(a), EXIT_OK);
-        }
-    }
-
-    fn obj(id: i64, node: &str, name: &str, mesh: Option<u64>, visible: bool, in_view: Option<bool>) -> Value {
-        json!({
-            "id": id, "node_id": node, "name": name, "parent": Value::Null, "mesh": mesh,
-            "position": [0.0, 0.0, -5.0], "world_position": [0.0, 0.0, -5.0], "rotation_deg": [0.0, 0.0, 0.0],
-            "scale": [1.0, 1.0, 1.0], "visible": visible, "bounds": [[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]],
-            "body": Value::Null, "body2d": Value::Null, "light": false, "in_view": in_view,
-            "tags": [], "script": Value::Null,
-        })
-    }
-
-    fn scene(objects: Vec<Value>) -> Value {
-        json!({ "camera": { "position": [0.0, 0.0, 0.0], "forward": [0.0, 0.0, -1.0], "fov": 60.0, "ortho": Value::Null }, "objects": objects })
-    }
-
-    fn codes(report: &Value) -> Vec<String> {
-        report["issues"].as_array().unwrap().iter().map(|i| i["code"].as_str().unwrap().to_string()).collect()
-    }
-
-    #[test]
-    fn diagnose_explains_why_objects_are_missing_or_broken() {
-        let mut hidden = obj(2, "n2", "Lamp", Some(1), false, Some(false));
-        hidden["light"] = json!(true);
-        let mut outside = obj(3, "n3", "Far", Some(1), true, Some(false));
-        outside["world_position"] = json!([100.0, 0.0, 0.0]);
-        let mut collapsed = obj(4, "n4", "Flat", Some(1), true, Some(true));
-        collapsed["scale"] = json!([1.0, 0.0, 1.0]);
-        let mut orphan = obj(5, "n5", "Child", Some(1), true, Some(true));
-        orphan["parent"] = json!(99);
-        let marker = obj(6, "n6", "Marker", None, true, None);
-
-        let report = diagnose_scene(
-            &scene(vec![obj(1, "n1", "Player", Some(1), true, Some(true)), hidden, outside, collapsed, orphan, marker]),
-            None,
-        );
-        let got = codes(&report);
-        for code in ["SPK-VIS-HIDDEN", "SPK-CAM-OUTSIDE", "SPK-TRS-ZERO-SCALE", "SPK-HIER-ORPHAN", "SPK-DRAW-NOTHING"] {
-            assert!(got.contains(&code.to_string()), "{code} missing from {got:?}");
-        }
-        assert_eq!(report["summary"]["error"], 3, "hidden drawable, collapsed and orphan are errors");
-        assert_eq!(report["summary"]["warn"], 1, "only the empty object is a warning; outside the frustum is info");
-        assert!(report["issues"].as_array().unwrap().iter().all(|i| ["error", "warn", "info"].contains(&i["severity"].as_str().unwrap())));
-    }
-
-    #[test]
-    fn diagnose_blames_a_hidden_parent_not_the_frustum() {
-        let mut parent = obj(1, "n1", "Rig", Some(1), false, Some(false));
-        parent["bounds"] = Value::Null;
-        let mut child = obj(2, "n2", "Arm", Some(1), true, Some(false));
-        child["parent"] = json!(1);
-        child["bounds"] = Value::Null;
-        let report = diagnose_scene(&scene(vec![parent, child]), None);
-        let got = codes(&report);
-        assert!(got.contains(&"SPK-VIS-PARENT-HIDDEN".to_string()), "{got:?}");
-        assert!(got.contains(&"SPK-MESH-NO-BOUNDS".to_string()), "{got:?}");
-        assert!(!got.contains(&"SPK-CAM-OUTSIDE".to_string()), "a hidden parent is the cause, not geometry");
-    }
-
-    #[test]
-    fn an_emitter_on_an_empty_group_is_not_nothing_to_draw() {
-        let mut fire = obj(1, "n1", "Fire", None, true, None);
-        fire["components"] = json!(["particles"]);
-        let empty = obj(2, "n2", "Empty", None, true, None);
-        let report = diagnose_scene(&scene(vec![fire, empty]), None);
-        let nothing: Vec<&str> = report["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|i| i["code"] == "SPK-DRAW-NOTHING")
-            .map(|i| i["object"].as_str().unwrap())
-            .collect();
-        assert_eq!(nothing, ["Empty"], "the particle emitter draws; only the truly empty group is flagged");
-    }
-
-    #[test]
-    fn unnamed_level_geometry_off_camera_is_one_note_not_a_warning_each() {
-        let mut objects = vec![obj(1, "n1", "Door", Some(1), true, Some(false))];
-        for id in 2..=6 {
-            objects.push(obj(id, &format!("n{id}"), "", Some(1), true, Some(false)));
-        }
-        let report = diagnose_scene(&scene(objects), None);
-        let outside: Vec<&Value> = report["issues"].as_array().unwrap().iter().filter(|i| i["code"] == "SPK-CAM-OUTSIDE").collect();
-        assert_eq!(outside.len(), 2, "the named door warns, the five unnamed walls are one note: {outside:?}");
-        let door = outside.iter().find(|i| i["object"] == "Door").expect("the named object keeps its own entry");
-        assert_eq!(door["severity"], "info");
-        let walls = outside.iter().find(|i| i["object"] == "").expect("one summary for the unnamed ones");
-        assert_eq!(walls["severity"], "info");
-        assert_eq!(walls["ids"].as_array().map(Vec::len), Some(5));
-        assert_eq!(report["summary"]["warn"], 0);
-    }
-
-    #[test]
-    fn diagnose_reports_a_healthy_scene_and_filters_one_object() {
-        let healthy = scene(vec![obj(1, "n1", "Player", Some(1), true, Some(true))]);
-        let report = diagnose_scene(&healthy, None);
-        assert_eq!(report["summary"]["error"], 0);
-        assert!(report["issues"].as_array().unwrap().is_empty(), "{:?}", report["issues"]);
-
-        let mut bad = obj(2, "n2", "Lamp", Some(1), true, Some(false));
-        bad["world_position"] = json!([50.0, 0.0, 0.0]);
-        let report = diagnose_scene(&scene(vec![obj(1, "n1", "Player", Some(1), true, Some(true)), bad]), Some("lamp"));
-        let got = codes(&report);
-        assert_eq!(got, vec!["SPK-CAM-OUTSIDE".to_string()]);
-        assert_eq!(report["objects"], 2, "the filter narrows findings, not the scene");
-    }
-
-    #[test]
-    fn diagnose_rejects_duplicate_node_ids_and_an_impossible_fov() {
-        let mut s = scene(vec![obj(1, "same", "A", Some(1), true, Some(true)), obj(2, "same", "B", Some(1), true, Some(true))]);
-        s["camera"]["fov"] = json!(0.0);
-        let got = codes(&diagnose_scene(&s, None));
-        assert!(got.contains(&"SPK-DOC-DUP-NODE".to_string()), "{got:?}");
-        assert!(got.contains(&"SPK-CAM-FOV".to_string()), "{got:?}");
-    }
-
-    /// One `sim.objects[]` entry: what the runner adds next to the scene dump for `--why`.
-    fn sim(id: i64, alpha: f64, gravity_scale: Option<f64>, animator: Value) -> Value {
-        json!({
-            "id": id,
-            "material_alpha": alpha,
-            "gravity_scale": gravity_scale.map_or(Value::Null, |g| json!(g)),
-            "authored_animator": !animator.is_null(),
-            "lod": [],
-            "animator": animator,
-            "script": Value::Null,
-            "script_failures": [],
-        })
-    }
-
-    /// A whole dump: one camera, the objects, and the members `spark inspect` adds.
-    fn why_dump(objects: Vec<Value>, sims: Vec<Value>, physics_enabled: bool, time_scale: f64) -> Value {
-        json!({
-            "camera": { "position": [0.0, 0.0, 0.0], "forward": [0.0, 0.0, -1.0], "fov": 60.0, "ortho": Value::Null },
-            "objects": objects,
-            "time": { "frame": 60, "elapsed": 1.0, "scale": time_scale, "fps": 60.0, "fixed_dt": 0.0166 },
-            "physics": { "enabled": physics_enabled, "gravity": [0.0, -9.8, 0.0], "bodies": 1, "recent_collisions": [] },
-            "physics2d": { "enabled": true, "gravity": [0.0, -9.8], "bodies": 0, "recent_collisions": [] },
-            "render": { "instances": 1, "occluded": 0 },
-            "sim": { "objects": sims, "script_failures": [] },
-        })
-    }
-
-    /// The report entry of one system.
-    fn system<'a>(report: &'a Value, name: &str) -> &'a Value {
-        report["systems"].as_array().unwrap().iter().find(|s| s["system"] == name).unwrap_or_else(|| panic!("no {name} system in {report}"))
-    }
-
-    /// `(system, code)` of every verdict at error severity: what may name a cause.
-    fn errors(report: &Value) -> Vec<(String, String)> {
-        report["systems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| s["severity"] == "error")
-            .map(|s| (s["system"].as_str().unwrap_or("").to_string(), s["code"].as_str().unwrap_or("").to_string()))
-            .collect()
-    }
-
-    /// A crate that can move but is not simulated: `physics.enabled` is false.
-    #[test]
-    fn why_blames_physics_when_the_body_is_never_simulated() {
-        let mut crate_obj = obj(1, "n1", "Crate", Some(5), true, Some(true));
-        crate_obj["body"] = json!({ "kind": "dynamic", "velocity": [0.0, 0.0, 0.0] });
-        let dump = why_dump(vec![crate_obj], vec![sim(1, 1.0, Some(1.0), Value::Null)], false, 1.0);
-        let report = why::why(&dump, "Crate").expect("Crate is in the dump");
-        assert_eq!(report["cause"], "physics", "{report}");
-        assert_eq!(errors(&report), vec![("physics".to_string(), "SPK-PHYS-NO-GRAVITY".to_string())], "{report}");
-        let verdict = system(&report, "physics");
-        assert!(!verdict["field"].as_str().unwrap_or("").is_empty(), "a verdict names the field it read: {verdict}");
-        assert!(!verdict["next"].as_str().unwrap_or("").is_empty(), "a verdict names the next command: {verdict}");
-        assert_eq!(system(&report, "render")["ok"], true, "a drawable mesh in view is not a render problem");
-    }
-
-    /// A model instance under a paused clock: animation cannot advance.
-    #[test]
-    fn why_blames_animation_when_the_game_is_paused() {
-        let walker = obj(1, "n1", "Walker", Some(9), true, Some(true));
-        let animator =
-            json!({ "instantiated": true, "speed": 1.0, "clip": "run", "state": "run", "state_speed": 1.0, "state_clip": "run" });
-        let dump = why_dump(vec![walker], vec![sim(1, 1.0, None, animator)], true, 0.0);
-        let report = why::why(&dump, "walker").expect("the filter is case insensitive");
-        assert_eq!(report["cause"], "animation", "{report}");
-        assert_eq!(errors(&report), vec![("animation".to_string(), "SPK-ANIM-PAUSED".to_string())], "{report}");
-        assert_eq!(system(&report, "physics")["ok"], true, "nothing physical was planted");
-    }
-
-    /// An object that would draw, with a fully transparent material: render cannot show it.
-    #[test]
-    fn why_blames_render_when_the_material_is_transparent() {
-        let ghost = obj(1, "n1", "Ghost", Some(5), true, Some(true));
-        let dump = why_dump(vec![ghost], vec![sim(1, 0.0, None, Value::Null)], true, 1.0);
-        let report = why::why(&dump, "Ghost").expect("Ghost is in the dump");
-        assert_eq!(report["cause"], "render", "{report}");
-        assert_eq!(errors(&report), vec![("render".to_string(), "SPK-RENDER-ALPHA".to_string())], "{report}");
-        assert_eq!(system(&report, "animation")["ok"], true, "a plain mesh is not an animation problem");
-    }
-
-    /// Hidden and collapsed objects draw nothing: render must name that, not leave every system ok.
-    #[test]
-    fn why_blames_render_for_hidden_and_zero_scale_objects() {
-        let hidden = obj(1, "n1", "Hero", Some(5), false, Some(true));
-        let dump = why_dump(vec![hidden], vec![sim(1, 1.0, None, Value::Null)], true, 1.0);
-        let report = why::why(&dump, "Hero").expect("Hero is in the dump");
-        assert_eq!(report["cause"], "render", "{report}");
-        assert_eq!(errors(&report), vec![("render".to_string(), "SPK-VIS-HIDDEN".to_string())], "{report}");
-
-        let mut flat = obj(1, "n1", "Hero", Some(5), true, Some(true));
-        flat["scale"] = json!([1.0, 0.0, 1.0]);
-        let dump = why_dump(vec![flat], vec![sim(1, 1.0, None, Value::Null)], true, 1.0);
-        let report = why::why(&dump, "Hero").expect("Hero is in the dump");
-        assert_eq!(report["cause"], "render", "{report}");
-        assert_eq!(errors(&report), vec![("render".to_string(), "SPK-TRS-ZERO-SCALE".to_string())], "{report}");
-    }
-
-    /// A script that raised: the answer carries its code, its file:line and the command that reruns it.
-    #[test]
-    fn why_blames_script_and_keeps_the_code_line_and_next_command() {
-        let mut lamp = obj(1, "n1", "Lamp", Some(5), true, Some(true));
-        lamp["script"] = json!("scripts/lamp.luau");
-        let mut entry = sim(1, 1.0, None, Value::Null);
-        entry["script"] = json!("scripts/lamp.luau");
-        entry["script_failures"] = json!([{
-            "code": "SPK-1000",
-            "message": "scripts/lamp.luau:12: attempt to index a nil value (global 'bulb')"
-        }]);
-        let dump = why_dump(vec![lamp], vec![entry], true, 1.0);
-        let report = why::why(&dump, "Lamp").expect("Lamp is in the dump");
-        assert_eq!(report["cause"], "script", "{report}");
-        assert_eq!(errors(&report), vec![("script".to_string(), "SPK-SCRIPT-ERROR".to_string())], "{report}");
-        let verdict = system(&report, "script");
-        let problem = verdict["problem"].as_str().unwrap_or("");
-        assert!(problem.contains("scripts/lamp.luau:12"), "the verdict keeps the file:line: {problem}");
-        assert!(verdict["next"].as_str().unwrap_or("").contains("spark check"), "the next command reruns the script: {verdict}");
-    }
-
-    /// The control: every system works, so nothing is blamed and the report says ok.
-    #[test]
-    fn why_says_ok_when_the_object_works() {
-        let mut player = obj(1, "n1", "Player", Some(5), true, Some(true));
-        player["body"] = json!({ "kind": "dynamic", "velocity": [0.0, 3.0, 0.0] });
-        player["script"] = json!("scripts/player.luau");
-        let mut entry = sim(1, 1.0, Some(1.0), Value::Null);
-        entry["script"] = json!("scripts/player.luau");
-        let dump = why_dump(vec![player], vec![entry], true, 1.0);
-        let report = why::why(&dump, "Player").expect("Player is in the dump");
-        assert_eq!(report["ok"], true, "{report}");
-        assert_eq!(report["cause"], Value::Null, "{report}");
-        for name in ["physics", "animation", "render", "script"] {
-            assert_eq!(system(&report, name)["ok"], true, "{name} must stay silent: {report}");
-        }
-        assert_eq!(report["summary"]["ok"], 4);
-    }
-
-    /// An unknown (or ambiguous) name is a coded error, never a panic and never an empty report.
-    #[test]
-    fn why_rejects_an_unknown_object_with_a_code() {
-        let dump = why_dump(vec![obj(1, "n1", "Crate", Some(5), true, Some(true))], vec![sim(1, 1.0, None, Value::Null)], true, 1.0);
-        for name in ["ghost", ""] {
-            let e = why::why(&dump, name).expect_err("an unknown object must not answer");
-            assert_eq!(e.code, "SPK-DIAG-UNKNOWN-OBJECT");
-            assert!(!e.message.is_empty());
-        }
-        let two = why_dump(
-            vec![obj(1, "n1", "Pipe.A", Some(5), true, Some(true)), obj(2, "n2", "Pipe.B", Some(5), true, Some(true))],
-            vec![sim(1, 1.0, None, Value::Null), sim(2, 1.0, None, Value::Null)],
-            true,
-            1.0,
-        );
-        assert_eq!(why::why(&two, "pipe").expect_err("an ambiguous name is an error").code, "SPK-DIAG-UNKNOWN-OBJECT");
-        assert_eq!(why::why(&two, "Pipe.A").expect("an exact name wins")["object"]["id"], 1);
-        assert_eq!(why::why(&json!({}), "Crate").expect_err("a dump with no objects is an error").code, "SPK-DIAG-UNKNOWN-OBJECT");
-    }
-
-    /// Every code the four systems emit is in the SPK registry, and the report is bounded and stable.
-    #[test]
-    fn why_codes_are_registered_and_the_report_is_bounded() {
-        let mut seen = 0;
-        for src in [include_str!("visual/why.rs"), include_str!("visual/why/phys_anim.rs"), include_str!("visual/why/render_script.rs")] {
-            for literal in src.split('"').filter(|s| s.starts_with("SPK-")) {
-                seen += 1;
-                assert!(spark_api::codes::lookup(literal).is_some(), "{literal} is not in the SPK registry");
-            }
-        }
-        assert!(seen >= 15, "the four systems carry at least 15 codes, found {seen}");
-
-        let mut obj = obj(1, "n1", "Lamp", Some(5), true, Some(true));
-        obj["script"] = json!("scripts/lamp.luau");
-        let mut entry = sim(1, 1.0, None, Value::Null);
-        entry["script"] = json!("scripts/lamp.luau");
-        entry["script_failures"] = json!([{ "code": "SPK-1000", "message": "x".repeat(1000) }]);
-        let dump = why_dump(vec![obj], vec![entry], true, 1.0);
-        let report = why::why(&dump, "Lamp").expect("Lamp is in the dump");
-        assert_eq!(report, why::why(&dump, "Lamp").expect("stable"), "the same dump gives the same answer");
-        let printed = report.to_string();
-        assert!(printed.len() < 4096, "a report is bounded, got {} bytes", printed.len());
-        assert_eq!(report["systems"].as_array().unwrap().len(), 4);
-        for s in report["systems"].as_array().unwrap().iter().filter(|s| s["ok"] == false) {
-            let keys: Vec<&str> = s.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys, ["code", "field", "next", "ok", "problem", "severity", "system", "value"], "stable keys: {s}");
-            if let Some(v) = s["value"].as_str() {
-                assert!(v.chars().count() <= 243, "every string is capped: {s}");
-            }
-        }
-    }
-    #[test]
-    fn compare_images() {
-        let a = RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
-        let mut b = a.clone();
-        let (d, _) = compare(&a, &b).unwrap();
-        assert_eq!((d.mean_error, d.bad_fraction), (0.0, 0.0));
-        b.put_pixel(0, 0, image::Rgba([200, 20, 30, 255]));
-        let (d, map) = compare(&a, &b).unwrap();
-        assert!((d.bad_fraction - 1.0 / 16.0).abs() < 1e-9);
-        assert!(d.mean_error > 0.0 && d.mean_error < 0.02);
-        assert_eq!(map.get_pixel(0, 0)[0], 255);
-        assert!(compare(&a, &RgbaImage::new(2, 2)).is_err());
+        Err(e) => fail("golden", output, EXIT_FAILED, &format!("{e}; render at the golden's size (--size) or run --update")),
     }
 }

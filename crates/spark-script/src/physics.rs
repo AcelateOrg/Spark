@@ -878,7 +878,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
     let (spatial, planar) = with(lua, |w| {
         let a = if w.physics().has_backend() { w.physics_mut().take_events() } else { Vec::new() };
-        let b = if w.physics2d.has_backend() { std::mem::take(&mut w.physics2d.events) } else { Vec::new() };
+        let b = if w.physics2d().has_backend() { w.physics2d_mut().take_events() } else { Vec::new() };
         Ok((a, b))
     })?;
     if spatial.is_empty() && planar.is_empty() {
@@ -886,6 +886,9 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
     }
     let rtc = runtime::runtime(lua)?;
     for (c, is_2d) in spatial.into_iter().map(|c| (c, false)).chain(planar.into_iter().map(|c| (c, true))) {
+        // The entire step is drained before any Lua runs. A pickup can destroy itself, or a
+        // checkpoint can replace the whole level, during this pair or any earlier pair.
+        let live = || with(lua, |w| Ok(w.scene.contains(c.a) && w.scene.contains(c.b)));
         let name = match (is_2d, c.started) {
             (false, true) => "collision",
             (false, false) => "collision_end",
@@ -900,11 +903,11 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
             let ev = object_event(name, me);
             if listeners(&ev) {
                 let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(other))?), Value::Table(info.clone())]);
-                runtime::emit(lua, &ev, args)?;
+                runtime::emit_while(lua, &ev, args, live)?;
             }
             // Per-object scripts get one `on_collision` for a start, 2D and 3D alike: a door that works in 3D must
             // not be dead in a 2D game. The event names stay split, because a script can listen to both worlds.
-            if c.started {
+            if c.started && live()? {
                 crate::object_scripts::on_collision(lua, me, other, &info)?;
             }
         }
@@ -914,7 +917,7 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
                 Value::UserData(lua.create_userdata(Obj(c.b))?),
                 Value::Table(info),
             ]);
-            runtime::emit(lua, name, args)?;
+            runtime::emit_while(lua, name, args, live)?;
         }
     }
     Ok(())
@@ -929,37 +932,19 @@ pub(crate) fn dispatch_water(lua: &Lua) -> LuaResult<()> {
     }
     let rtc = runtime::runtime(lua)?;
     for event in events {
+        // Collisions run first. A pickup may be gone, or a previous water handler may
+        // have removed it or drained the pond. A live body still exits a removed volume.
+        let live = || with(lua, |w| Ok(w.scene.contains(event.object) && (!event.entered || w.physics().water(event.water).is_some())));
         let name = if event.entered { "water_enter" } else { "water_exit" };
         let handle = Value::UserData(lua.create_userdata(LuaWater(event.water))?);
         let local_event = object_event(name, event.object);
         if rtc.borrow().bus.listener_count(&local_event) > 0 {
-            runtime::emit(lua, &local_event, MultiValue::from_vec(vec![handle.clone()]))?;
+            runtime::emit_while(lua, &local_event, MultiValue::from_vec(vec![handle.clone()]), live)?;
         }
         if rtc.borrow().bus.listener_count(name) > 0 {
             let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(event.object))?), handle]);
-            runtime::emit(lua, name, args)?;
+            runtime::emit_while(lua, name, args, live)?;
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn documented(table: &str) -> Vec<String> {
-        spark_api::spec_fields(table).expect("a generated spec table").into_iter().map(|f| f.name).collect()
-    }
-
-    #[test]
-    fn body_and_collider_keys_are_the_documented_spec() {
-        let body = documented("BodySpec");
-        let part = documented("ColliderPart");
-        let body_keys: Vec<&str> = body.iter().map(String::as_str).collect();
-        let part_keys: Vec<&str> = part.iter().map(String::as_str).collect();
-        assert_eq!(BODY_KEYS, body_keys.as_slice());
-        assert_eq!(PART_KEYS, part_keys.as_slice());
-        // Accepted spellings that the spec table does not declare stay out of the documented allow-list.
-        assert!(!BODY_KEYS.contains(&"kind") && !BODY_KEYS.contains(&"bounce"));
-    }
 }

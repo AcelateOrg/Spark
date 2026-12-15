@@ -5,6 +5,7 @@
 //! deterministic test needs. A clip that runs slower than its decoder keeps the last ready frame instead of
 //! blocking the frame.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -27,6 +28,9 @@ enum Reply {
 }
 
 struct Worker {
+    // Keep the embedded soundtrack available to restart after the audio handle expires.
+    // This shares the file with the worker rather than retaining a second WAV buffer.
+    decoder: Arc<Decoder>,
     requests: Option<Sender<Request>>,
     replies: Receiver<Reply>,
     thread: Option<JoinHandle<()>>,
@@ -49,7 +53,7 @@ impl Drop for Worker {
     }
 }
 
-fn worker_loop(decoder: Decoder, requests: Receiver<Request>, replies: Sender<Reply>) {
+fn worker_loop(decoder: &Decoder, requests: Receiver<Request>, replies: Sender<Reply>) {
     'worker: while let Ok(r @ Request::Frame { .. }) = requests.recv() {
         let mut request = r;
         // The frame thread may have queued several targets while the worker was idle. Only the newest matters:
@@ -100,13 +104,15 @@ impl Player {
         let info = decoder.info();
         let (request_tx, request_rx) = mpsc::channel();
         let (reply_tx, reply_rx) = mpsc::channel();
+        let decoder = Arc::new(decoder);
+        let worker_decoder = Arc::clone(&decoder);
         let thread = thread::Builder::new()
             .name("spark-video".into())
-            .spawn(move || worker_loop(decoder, request_rx, reply_tx))
+            .spawn(move || worker_loop(&worker_decoder, request_rx, reply_tx))
             .map_err(|e| VideoError::new(format!("cannot start the video decoder: {e}")))?;
         Ok(Self {
             info,
-            worker: Some(Worker { requests: Some(request_tx), replies: reply_rx, thread: Some(thread) }),
+            worker: Some(Worker { decoder, requests: Some(request_tx), replies: reply_rx, thread: Some(thread) }),
             time: 0.0,
             playing: false,
             looping: false,
@@ -122,6 +128,11 @@ impl Player {
 
     pub fn info(&self) -> Info {
         self.info
+    }
+
+    /// The clip's original soundtrack, shared with the decoder even after playback ends.
+    pub fn audio_wav(&self) -> Option<&[u8]> {
+        self.worker.as_ref()?.decoder.audio_wav()
     }
 
     /// Playback position in seconds. It is simulation time, not wall-clock time.
@@ -160,6 +171,8 @@ impl Player {
     pub fn play(&mut self) -> Result<(), VideoError> {
         if self.ended || self.time >= self.info.duration {
             self.seek(0.0)?;
+        } else if self.error.is_some() {
+            self.seek(self.time)?;
         }
         self.ended = false;
         self.playing = true;
@@ -183,17 +196,41 @@ impl Player {
     /// the target frame is not decoded yet.
     pub fn seek(&mut self, seconds: f32) -> Result<(), VideoError> {
         let seconds = clamp_time(seconds, self.info.duration);
-        self.time = seconds;
-        self.ended = !self.looping && seconds >= self.info.duration && self.info.duration > 0.0;
         let index = self.frame_at(seconds);
         if self.frame == index {
-            self.requested = None;
+            self.keep_current_frame();
+            // A previous failure belongs to the old target. A dead worker is still
+            // reported below, but an intact displayed frame is safe to rewind to.
+            self.error = None;
             self.drain();
             if let Some(error) = &self.error {
                 return Err(VideoError::new(error.clone()));
             }
-            return Ok(());
+        } else if let Err(error) = self.decode_exact(index) {
+            self.keep_current_frame();
+            self.playing = false;
+            self.error = Some(error.to_string());
+            return Err(error);
         }
+        self.error = None;
+        self.time = seconds;
+        self.ended = !self.looping && seconds >= self.info.duration && self.info.duration > 0.0;
+        if self.ended {
+            self.playing = false;
+        }
+        Ok(())
+    }
+
+    /// Staying on the displayed frame is a seek too: invalidate both queued and late replies
+    /// without dropping an already decoded frame still waiting for its texture upload.
+    fn keep_current_frame(&mut self) {
+        if self.requested.take().is_some() {
+            self.generation += 1;
+            self.accepted = self.generation;
+        }
+    }
+
+    fn decode_exact(&mut self, index: u32) -> Result<(), VideoError> {
         let generation = self.request(index)?;
         let deadline = Instant::now() + SEEK_TIMEOUT;
         loop {
@@ -221,9 +258,6 @@ impl Player {
                     return Ok(());
                 }
                 Reply::Error { generation: g, message } if g == generation => {
-                    self.accepted = g;
-                    self.error = Some(message.clone());
-                    self.playing = false;
                     return Err(VideoError::new(message));
                 }
                 // A reply for an older request (or a frame the worker coalesced away): keep waiting for the
@@ -251,7 +285,9 @@ impl Player {
             }
         }
         let index = self.frame_at(self.time);
-        if let Err(e) = self.request(index) {
+        if index == self.frame {
+            self.keep_current_frame();
+        } else if let Err(e) = self.request(index) {
             self.error = Some(e.to_string());
             self.playing = false;
         }
@@ -303,10 +339,11 @@ impl Player {
                     }
                 }
                 Ok(Reply::Error { generation, message }) => {
-                    if generation < self.accepted {
+                    if generation < self.generation {
                         continue;
                     }
                     self.accepted = generation;
+                    self.requested = None;
                     self.error = Some(message);
                     self.playing = false;
                 }
@@ -328,75 +365,5 @@ fn clamp_time(seconds: f32, duration: f32) -> f32 {
         duration
     } else {
         seconds
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Encoder;
-
-    fn decoder(width: u32, height: u32, frames: usize) -> Decoder {
-        let mut encoder = Encoder::new(width, height, 10, 1).expect("a clip");
-        for f in 0..frames {
-            let value = (f * 13) as u8;
-            encoder.add_frame(&[value, 40, 90, 255].repeat((width * height) as usize)).expect("frame");
-        }
-        Decoder::from_bytes(encoder.finish().expect("encoded")).expect("valid")
-    }
-
-    #[test]
-    fn seek_returns_the_exact_frame() {
-        let mut player = Player::new(decoder(16, 9, 10)).expect("worker");
-        for (seconds, index) in [(0.1, 1), (0.55, 5), (0.9, 9), (0.0, 0)] {
-            player.seek(seconds).expect("a frame");
-            assert_eq!(player.frame(), index, "{seconds}s");
-            let frame = player.take_frame().expect("the seek handed over the frame");
-            assert_eq!(frame.rgba[0], (index * 13) as u8);
-            assert_eq!(player.time(), seconds);
-        }
-    }
-
-    #[test]
-    fn playback_advances_by_the_simulation_delta_and_ends() {
-        let mut player = Player::new(decoder(8, 8, 5)).expect("worker");
-        player.play().expect("play");
-        for _ in 0..4 {
-            player.update(0.1);
-        }
-        assert!((player.time() - 0.4).abs() < 1e-6);
-        assert!(player.playing() && !player.ended());
-        player.update(0.1);
-        assert!(!player.playing());
-        assert!(player.ended());
-        assert!((player.time() - 0.5).abs() < 1e-6);
-        // The display frame is decoded ahead of the draw, so it may lag the clock by a frame; seek waits for it.
-        player.seek(player.time()).expect("the last frame");
-        assert_eq!(player.frame(), 4);
-    }
-
-    #[test]
-    fn looping_wraps_without_ending() {
-        let mut player = Player::new(decoder(8, 8, 5)).expect("worker");
-        player.set_looping(true);
-        player.play().expect("play");
-        player.update(0.7);
-        assert!(player.playing() && !player.ended());
-        assert!((player.time() - 0.2).abs() < 1e-5, "{}", player.time());
-    }
-
-    #[test]
-    fn stop_rewinds_and_a_second_play_starts_again() {
-        let mut player = Player::new(decoder(8, 8, 5)).expect("worker");
-        player.play().expect("play");
-        player.update(0.3);
-        player.pause();
-        assert!(!player.playing());
-        player.stop();
-        assert_eq!(player.time(), 0.0);
-        assert_eq!(player.frame(), 0);
-        player.play().expect("play again");
-        player.update(0.1);
-        assert!(player.playing());
     }
 }

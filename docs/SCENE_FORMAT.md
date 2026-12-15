@@ -68,8 +68,8 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
-`[node.animator]` and `[node.script]`. A missing
+`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
+`[node.animator]`, `[node.reflection_probe]`, `[node.nav_agent]`, `[node.nav_obstacle]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
@@ -91,6 +91,31 @@ line 8: unknown field `masss` on Body; did you mean `mass`? (node 'crate', [node
 | Enum | `kind = "static"`, or with data `kind = { type = "spot", angle = 50.0, softness = 0.4 }` |
 | Asset | a project-relative path with forward slashes (`"assets/hero.glb"`) or a GUID reference `"guid:<32 lowercase hex>"` (see "Asset ids and renames"); `{ path = "..." }` is also read |
 | Number | integers for integer fields; `1.0` style for float fields (an integer is accepted there, too) |
+
+### Reflection probes
+
+Put a node near the middle of a room to capture its opaque surroundings for glossy surfaces. The box is
+axis-aligned: its centre follows the node's world position, while its dimensions are world metres independent
+of node rotation or scale. Hiding the node or an ancestor releases its slot.
+
+```toml
+[[node]]
+id = "gallery_probe"
+name = "Gallery Probe"
+[node.transform]
+position = [0, 3, 2]
+[node.reflection_probe]
+size = [12, 7, 12]
+blend = 1.0
+update = "Once"
+resolution = 128
+```
+
+In files the spellings are `"Once"`, `"Always"`, `"Manual"`; in Luau they are lowercase. A scene component
+captures on first use and after edits. `"Always"` also follows changes to the room over time. For a manual
+refresh button, create the probe in Luau instead and call `p:update()`: components have no script handle.
+The eight slots are shared with Luau probes, which have priority. Resolution in a file is 32–512; the current
+renderer rounds down to a power of two and caps each face at 128 px. Keep a probe still during capture.
 
 ### Compound bodies
 
@@ -208,6 +233,26 @@ kind = "catmull"          # "catmull" or "bezier"
 - A script reads an authored spline with `Spline.of(obj)`, which applies the node's world transform and returns a
   copy in world space; the component drives nothing by itself.
 
+### Terrain
+
+```toml
+[[node]]
+id = "ridge"
+name = "Ridge"
+[node.terrain]
+width = 64
+depth = 48
+height_scale = 12.75
+chunk_size = 16
+heightmap = "assets/terrain/ridge.png"
+```
+
+The node is the center of the grid in local X and Z. Here the first sample (top left) lies at
+X=-32, Z=-24; the last is at X=32, Z=24. Red channel 0 gives local Y=0, 255 gives Y=12.75.
+The scene loader builds the visible ground and its static collision shape together. A ray hit
+returns the terrain node, not an internal chunk. Do not duplicate the ground with a body or
+a second `terrain.create` call. See [Terrain](api/terrain.md#terrain) for sizing and editing.
+
 ### Meshes
 
 A mesh is a recipe, not vertices:
@@ -223,6 +268,28 @@ lod = [{ distance = 30.0, primitive = "sphere", radius = 0.5, segments = 8 }]
 or a mesh of a loaded model: `asset = "assets/door.glb"`, `node = "Frame"` and, for a node with several materials,
 `part = 1` (the primitive index, default 0). A mesh recipe always lists its parameters. A mesh made by `Mesh.custom`
 has no recipe and cannot be saved (see "Saving").
+
+For duplicate mesh node names, a plain name still picks the first match. Spark qualifies later occurrences
+in saved recipes only (for example, `Panel@spark-node:2` for the second `Panel`). Literal names take priority;
+the writer appends `@` as needed to avoid collisions. Object and animation names do not change. Keep the order
+of same-named mesh nodes in the source model stable across re-exports, or give them unique names. An older
+scene that already stored two different parts under the same bare name cannot distinguish them; re-add the
+affected part from the model.
+
+An imported LOD mesh uses the same `asset`, `node` and optional `part` plus `level` (zero-based among the
+**simplified** levels; omit `level` for the original mesh). For example:
+
+```toml
+[node.mesh]
+asset = "models/bridge.glb"
+node = "Deck"
+part = 1
+level = 0
+```
+
+The player needs the matching imported mesh. Set `lod = true` for that model in `spark.import.toml`, then
+run `spark import . --asset models/bridge.glb --json`. A tiny mesh or one with skinning or morph targets
+may have no simplified levels. Keep the base recipe when no compatible level is available.
 
 ### Animation machines
 
@@ -301,8 +368,11 @@ name = "Knob"
   `visible` and `tags` of a prefab node (`"frame/node.name" = "Post"`, `"leaf/node.tags" = ["wood", "opens"]`). An override to a node, component or field that does not exist is
   an error with the line (unknown component or field) or with the prefab's node list.
 - **Saving**: Spark compares each instance with a fresh one made from its prefab. Field edits, including edits to the
-  instance root, leave other fields inherited. A field restored to the prefab value is omitted, except inside an
-  explicit whole-component replacement, which is kept as written. Overrides follow the order of the prefab's nodes. Nodes added to an
+  instance root, normally leave other fields inherited. Clearing an inherited texture, map or shader is an exception:
+  TOML has no null override, so Spark saves that node's whole material. Later prefab material edits no longer affect
+  that node in this instance. Other instances keep their own overrides and inheritance.
+  A field restored to the prefab value is omitted, except inside an explicit whole-component replacement, which is
+  kept as written. Overrides follow the order of the prefab's nodes. Nodes added to an
   instance are saved as normal nodes with `parent = "<instance id>"` or `"<instance id>/<node id>"`. The ids of the prefab's
   nodes in a running scene are derived from the instance, they are not written.
 - **Nested prefabs (format v2)**: a prefab may contain instances (`prefab = "..."` nodes with their own components and
@@ -352,9 +422,17 @@ commands and retry with the fresh revision.
 Texture, cubemap, shader and compatible model updates do not reopen the document or clear its history. If a changed
 asset cannot be read, the previous asset remains in use.
 
-Textures and shaders of a material are asset references: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
+Textures and shaders of a material are asset references: `texture`, `normal_map`, `orm_map`, `emissive_map`,
+`sheen_color_map`, `sheen_roughness_map`, `shader`
 (`texture = "assets/wall.png"`; `"assets/robot.glb#2"` is the third texture inside a model), and `cubemap` in
 `[environment.sky]`. A file that is missing is an error when the scene is loaded.
+
+The two sheen slots can have independent mappings, including when both use one packed image.
+Each mapping is an inline table, for example `sheen_color_uv = { offset = [0, 1], scale = [1, -1] }` or
+`sheen_roughness_uv = { rotation = 1.5707964 }`. Rotation is in radians, as in glTF. The shader scales
+the mesh's fabric coordinates (UV0 by default), rotates around the top left and adds the offset.
+Identity mappings are omitted. Rigid and skinned glTF/GLB meshes may supply a separate dense or sparse UV set for each
+fabric map. The original model and its mesh reference carry these sets, not the material table.
 
 ### Asset ids and renames
 

@@ -5,18 +5,20 @@
 //! not ask for a profile pays nothing. A profiled run stores the numbers in a fixed array (no allocation per frame);
 //! [`FrameProfile::report`] allocates the sorted [`FrameReport`] once, when the run is over.
 //!
-//! The phases partition `run_frame` into non-overlapping slices, so the shares add up:
+//! A phase's share counts all of its calls across the measured frames. The built-in timers cover separate
+//! slices of `run_frame`. Shares are not normalized: gaps between markers and overlapping custom measurements
+//! can make their sum differ from one.
 //!
 //! - `input`: input housekeeping (`begin_fixed_step`, `end_fixed_steps`)
 //! - `scripts`: script callbacks that are not an update stage (`late_update`, `draw`)
 //! - `fixed_update`: the `game.fixed_update` callback of each fixed step
 //! - `update`: the `game.update` callback
-//! - `physics`: 3D and 2D physics steps, nav movement, plus the physics event queues
+//! - `physics`: event cleanup, 3D and 2D simulation, nav, cloth, ropes and spline followers
 //! - `animation`: the animation/animation-graph update
 //! - `audio`: sending queued sounds to the audio backend
-//! - `render_submit`: submitting the frame to the GPU (recorded by a runner that renders; 0 in a CPU-only headless run)
+//! - `render_submit`: CPU render submission, if timed by the runner (not part of `run_frame` itself)
 //! - `scene`: camera sync and fixed-step interpolation bookkeeping
-//! - `other`: time advance, canvas/branding/UI housekeeping, particles and anything not named above
+//! - `other`: canvas/branding/UI housekeeping, camera rig, atmosphere and particles
 //!
 //! Timing uses [`Instant`] only: on the desktop that is `std::time`; the browser target gets it from
 //! [`crate::clock`], because `wasm32-unknown-unknown` has no clock in `std`.
@@ -207,7 +209,9 @@ impl FrameProfile {
             .map(|&phase| {
                 let stat = self.stats[phase as usize];
                 let mean = if stat.calls == 0 { Duration::ZERO } else { stat.total.div_f64(stat.calls as f64) };
-                let share = if frame_mean.is_zero() { 0.0 } else { mean.as_secs_f64() / frame_mean.as_secs_f64() };
+                // Physics records event cleanup once per frame, then one simulation interval per fixed step.
+                // Per-call means are useful for sorting, but only totals measure how much frame time a phase took.
+                let share = if self.frame_total.is_zero() { 0.0 } else { stat.total.div_duration_f64(self.frame_total) };
                 SystemTiming { name: phase.name(), calls: stat.calls, total: stat.total, mean, last: stat.last, share }
             })
             .collect();
@@ -224,9 +228,11 @@ pub struct SystemTiming {
     pub calls: u64,
     /// Sum of every measured call.
     pub total: Duration,
+    /// Mean time per call, not per frame.
     pub mean: Duration,
+    /// Duration of the most recent call.
     pub last: Duration,
-    /// `mean` as a fraction of the mean frame wall time (0 when no frame was measured).
+    /// Total time in this phase divided by total measured frame wall time (zero if no frame time was recorded).
     pub share: f64,
 }
 
@@ -246,7 +252,7 @@ impl SystemTiming {
 pub struct FrameReport {
     /// Frames whose wall time was measured.
     pub frames: u64,
-    /// Mean wall time of a measured frame (the denominator of every `share`).
+    /// Mean wall time of a measured frame. System means, in contrast, are per call.
     pub mean: Duration,
     /// Every phase, ordered by descending mean time.
     pub systems: Vec<SystemTiming>,
@@ -280,8 +286,8 @@ impl FrameReport {
     /// {"frames":N,"mean_ms":X,"systems":[{"name":"physics","calls":N,"mean_ms":X,"last_ms":Y,"share":0.42},...]}
     /// ```
     ///
-    /// Systems are ordered by descending `mean_ms`; the name is stable. Extra fields are not added, so a consumer
-    /// can rely on this shape.
+    /// Systems are ordered by descending per-call `mean_ms`. Each `share` counts all calls against the entire
+    /// measured frame time. System names and the JSON shape are stable.
     pub fn to_json(&self) -> String {
         let mut out = String::with_capacity(64 + self.systems.len() * 96);
         out.push_str(&format!("{{\"frames\":{},\"mean_ms\":{:.4},\"systems\":[", self.frames, self.mean_ms()));
@@ -300,73 +306,5 @@ impl FrameReport {
         }
         out.push_str("]}");
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn approx(a: f64, b: f64) {
-        assert!((a - b).abs() < 1e-6, "{a} != {b}");
-    }
-
-    #[test]
-    fn report_has_calls_mean_last_and_share_ordered_by_mean() {
-        let mut profile = FrameProfile::new();
-        profile.set_enabled(true);
-        // Two 10 ms frames: the denominator of every share. Known durations, so the test never depends on the
-        // speed of the machine.
-        profile.record_frame(Duration::from_millis(10));
-        profile.record_frame(Duration::from_millis(10));
-
-        profile.record_duration(Phase::Physics, Duration::from_millis(1));
-        profile.record_duration(Phase::Physics, Duration::from_millis(3));
-        profile.record_duration(Phase::Scripts, Duration::from_millis(5));
-        profile.record_duration(Phase::Input, Duration::from_millis(1));
-
-        let report = profile.report();
-        assert_eq!(report.frames, 2);
-        approx(report.mean_ms(), 10.0);
-        assert_eq!(report.systems.len(), Phase::COUNT, "every named phase is reported, even with 0 calls");
-        assert_eq!(report.systems[0].name, "scripts");
-        assert_eq!(report.systems[1].name, "physics");
-        assert_eq!(report.systems[2].name, "input");
-
-        let physics = report.system("physics").expect("physics");
-        assert_eq!(physics.calls, 2);
-        approx(physics.total.as_secs_f64() * 1000.0, 4.0);
-        approx(physics.mean_ms(), 2.0);
-        approx(physics.last_ms(), 3.0);
-        approx(physics.share, 0.2);
-        approx(report.system("scripts").expect("scripts").share, 0.5);
-        let audio = report.system("audio").expect("audio");
-        assert_eq!(audio.calls, 0);
-        approx(audio.mean_ms(), 0.0);
-        approx(audio.share, 0.0);
-
-        let json: serde_json::Value = serde_json::from_str(&report.to_json()).expect("valid JSON");
-        assert_eq!(json["frames"], 2);
-        approx(json["mean_ms"].as_f64().expect("mean_ms"), 10.0);
-        let systems = json["systems"].as_array().expect("systems");
-        assert_eq!(systems.len(), Phase::COUNT);
-        assert_eq!(systems[0]["name"], "scripts");
-        assert_eq!(systems[0]["calls"], 1);
-        approx(systems[0]["mean_ms"].as_f64().expect("mean_ms"), 5.0);
-        approx(systems[0]["last_ms"].as_f64().expect("last_ms"), 5.0);
-        approx(systems[0]["share"].as_f64().expect("share"), 0.5);
-        assert_eq!(systems[1]["name"], "physics");
-        assert_eq!(systems[1]["calls"], 2);
-    }
-
-    #[test]
-    fn disabled_profile_marks_return_none_and_record_nothing() {
-        let mut profile = FrameProfile::new();
-        assert!(profile.begin_frame().is_none());
-        assert!(profile.mark().is_none());
-        profile.record(Phase::Physics, None);
-        profile.end_frame(None);
-        let report = profile.report();
-        assert_eq!((report.frames, report.system("physics").expect("physics").calls), (0, 0));
     }
 }

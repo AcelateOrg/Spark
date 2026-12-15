@@ -1,9 +1,9 @@
 //! The game session: starts `spark <game> --devtools ADDR`, talks to it over the devtools link, and the two
 //! panels that show what happens inside the game (Debug: state, controls, frame times; Scene: objects).
 //!
-//! Also runs `spark check --json` and `spark build` for the project.
+//! Also handles checks, builds and single-asset cache jobs for the project.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,8 +11,10 @@ use eframe::egui::{self, Color32, RichText, Stroke, pos2, vec2};
 use spark_devtools::{EditorCommand, GameMessage, Link, ObjectInfo, SceneSnapshot, Server, ServerEvent, Stats};
 
 use super::Action;
+use super::assets::ImportSource;
 use crate::i18n::{t, tf};
 use crate::process::{CheckReport, Job, JobKind, JobState, Level, LogLine, editor_line, find_location};
+use crate::scene::document::SceneDocument;
 use crate::theme::{self, icon};
 
 /// Frame times kept for the graph.
@@ -39,6 +41,10 @@ pub enum SessionEvent {
     ScriptError(Option<String>),
     GameExited,
     BuildDone(bool),
+    ImportDone {
+        ok: bool,
+        message: String,
+    },
     /// The script of one object failed in the running game (node id, message); the game goes on.
     ObjectScriptFailed(String, String),
     /// The game (re)started its scripts: earlier object failures are history.
@@ -55,11 +61,18 @@ struct Hello {
     pid: u32,
 }
 
+/// A build reads import artifacts. Keep it mutually exclusive with cache
+/// replacement even when two commands are dispatched on the same frame.
+enum Output {
+    Build,
+    Import(ImportSource),
+}
+
 pub struct GameSession {
     root: PathBuf,
     run: Option<Job>,
     check: Option<Job>,
-    build: Option<Job>,
+    writer: Option<(Output, Job)>,
     server: Option<Server>,
     link: Option<Link<EditorCommand, GameMessage>>,
     hello: Option<Hello>,
@@ -76,6 +89,8 @@ pub struct GameSession {
     restart: Option<PathBuf>,
     selected: Option<u32>,
     scene_filter: String,
+    /// Runtime ids and the UI state keyed by them belong to just one level of one run.
+    scene_epoch: u64,
     /// Scene files the game has loaded (`None` = a game before protocol 5, or nothing said yet).
     level: Option<Vec<String>>,
     /// Number of the next `EditorCommand::Command` (answers carry it back).
@@ -88,7 +103,7 @@ impl GameSession {
             root: root.to_path_buf(),
             run: None,
             check: None,
-            build: None,
+            writer: None,
             server: None,
             link: None,
             hello: None,
@@ -103,6 +118,7 @@ impl GameSession {
             restart: None,
             selected: None,
             scene_filter: String::new(),
+            scene_epoch: 0,
             level: None,
             next_request: 0,
         }
@@ -157,12 +173,16 @@ impl GameSession {
     }
 
     pub fn is_building(&self) -> bool {
-        self.build.as_ref().is_some_and(Job::is_running)
+        matches!(self.writer, Some((Output::Build, _)))
+    }
+
+    pub(super) fn write_blocker(&self) -> Option<&'static str> {
+        self.writer.as_ref().map(|_| if self.is_building() { t("game.build_running") } else { t("asset.cache_running") })
     }
 
     /// Anything that needs regular repaints (output, stats).
     pub fn is_busy(&self) -> bool {
-        self.is_running() || self.is_checking() || self.is_building()
+        self.is_running() || self.is_checking() || self.writer.is_some()
     }
 
     pub fn fps(&self) -> Option<f32> {
@@ -191,16 +211,45 @@ impl GameSession {
     }
 
     fn reset_live_state(&mut self) {
-        self.link = None;
         self.server = None;
-        self.hello = None;
-        self.stats = None;
-        self.frame_ms.clear();
-        self.scene = None;
-        self.level = None;
-        self.paused = false;
         self.script_error = None;
         self.quit_sent = None;
+        self.disconnect();
+    }
+
+    /// Dropping the stream must not cancel the quit timeout of a still-running process.
+    fn disconnect(&mut self) {
+        self.link = None;
+        self.hello = None;
+        self.protocol = 0;
+        self.stats = None;
+        self.frame_ms.clear();
+        self.clear_scene();
+        self.paused = false;
+    }
+
+    fn clear_scene(&mut self) {
+        self.level = None;
+        self.scene = None;
+        self.selected = None;
+        self.scene_filter.clear();
+        self.scene_epoch = self.scene_epoch.wrapping_add(1);
+    }
+
+    fn accept_scene(&mut self, scene: SceneSnapshot) {
+        if self.scene.as_ref().is_some_and(|old| scene.frame < old.frame) {
+            // Older peers can restart without sending a Level notification.
+            self.clear_scene();
+        }
+        if let Some(id) = self.selected {
+            let before = self.scene.as_ref().and_then(|s| s.objects.iter().find(|o| o.id == id));
+            let after = scene.objects.iter().find(|o| o.id == id);
+            // Includes an object which fell outside the transmitted part of a truncated snapshot.
+            if !matches!((before, after), (Some(a), Some(b)) if a.node_id == b.node_id) {
+                self.selected = None;
+            }
+        }
+        self.scene = Some(scene);
     }
 
     /// Asks the game to quit (killed after [`QUIT_GRACE`] if it does not).
@@ -220,10 +269,15 @@ impl GameSession {
     }
 
     pub fn toggle_pause(&mut self) {
-        self.send(EditorCommand::Pause { paused: !self.paused });
+        if matches!(self.state(), GameState::Running | GameState::Paused) {
+            self.send(EditorCommand::Pause { paused: !self.paused });
+        }
     }
 
     pub fn step(&mut self) {
+        if !matches!(self.state(), GameState::Running | GameState::Paused) {
+            return;
+        }
         if !self.paused {
             self.send(EditorCommand::Pause { paused: true });
         }
@@ -231,7 +285,9 @@ impl GameSession {
     }
 
     pub fn reload(&mut self) {
-        self.send(EditorCommand::Reload);
+        if matches!(self.state(), GameState::Running | GameState::Paused) {
+            self.send(EditorCommand::Reload);
+        }
     }
 
     pub fn set_overlay(&mut self, on: bool) {
@@ -248,13 +304,33 @@ impl GameSession {
         Ok(editor_line(JobKind::Check, Level::Info, t("game.checking"), clock))
     }
 
+    /// The preview dialog owns this read-only job. Dismissing it or changing projects
+    /// drops the child and its private pipes, even if a new preview opens immediately.
+    pub(super) fn export_plan(&self, spark: &Path) -> Result<Job, String> {
+        if let Some(reason) = self.write_blocker() {
+            return Err(reason.into());
+        }
+        let args = ["assets", ".", "--export-plan", "--json"].map(String::from);
+        Job::spawn(JobKind::ExportPlan, spark, &args, &self.root)
+    }
+
     pub fn build(&mut self, spark: &Path, clock: &Instant) -> Result<LogLine, String> {
-        if self.is_building() {
-            return Err(t("game.build_running").into());
+        if let Some(reason) = self.write_blocker() {
+            return Err(reason.into());
         }
         let args = vec!["build".to_string(), self.root.display().to_string()];
-        self.build = Some(Job::spawn(JobKind::Build, spark, &args, &self.root)?);
+        self.writer = Some((Output::Build, Job::spawn(JobKind::Build, spark, &args, &self.root)?));
         Ok(editor_line(JobKind::Build, Level::Info, t("game.building"), clock))
+    }
+
+    pub(super) fn refresh_asset(&mut self, spark: &Path, source: ImportSource, clock: &Instant) -> Result<LogLine, String> {
+        if let Some(reason) = self.write_blocker() {
+            return Err(reason.into());
+        }
+        let job = Job::spawn(JobKind::Import, spark, &source.args(), &self.root)?;
+        let message = tf("asset.cache_start", &[("path", &source.key())]);
+        self.writer = Some((Output::Import(source), job));
+        Ok(editor_line(JobKind::Import, Level::Info, message, clock))
     }
 
     /// Output + events since the last frame. Call every frame.
@@ -314,7 +390,7 @@ impl GameSession {
                         self.frame_ms.push_back(s.frame_ms);
                         self.stats = Some(s);
                     }
-                    GameMessage::Scene(scene) => self.scene = Some(scene),
+                    GameMessage::Scene(scene) => self.accept_scene(scene),
                     GameMessage::Paused { paused } => self.paused = paused,
                     // One object's script failed; the game runs on. The hierarchy marks the node.
                     GameMessage::ScriptError { message, node_id: Some(node) } => {
@@ -334,6 +410,7 @@ impl GameSession {
                         }
                     }
                     GameMessage::Level { scenes, .. } => {
+                        self.clear_scene();
                         self.level = Some(scenes);
                         events.push(SessionEvent::LevelLoaded);
                     }
@@ -344,7 +421,7 @@ impl GameSession {
                 }
             }
             if !alive {
-                self.link = None;
+                self.disconnect();
             }
         }
 
@@ -359,9 +436,7 @@ impl GameSession {
                 };
                 let level = if matches!(state, JobState::Exited(Some(c)) if c != 0) { Level::Error } else { Level::Info };
                 lines.push(editor_line(JobKind::Run, level, text, clock));
-                self.link = None;
-                self.server = None;
-                self.quit_sent = None;
+                self.reset_live_state();
                 events.push(SessionEvent::GameExited);
                 if let Some(spark) = self.restart.take() {
                     self.run = None;
@@ -382,7 +457,7 @@ impl GameSession {
                 let report = CheckReport::parse(job.stdout());
                 let text = match &report {
                     Some(r) if r.ok => t("game.check_ok").to_string(),
-                    Some(r) => tf("game.check_errors", &[("count", &r.errors.len())]),
+                    Some(r) => tf("game.check_errors", &[("count", &r.diagnostics().count())]),
                     None => tf("game.check_broken", &[("state", &format!("{state:?}"))]),
                 };
                 let level = if report.as_ref().is_some_and(|r| r.ok) { Level::Info } else { Level::Error };
@@ -400,14 +475,29 @@ impl GameSession {
             }
         }
 
-        if let Some(job) = &mut self.build {
+        if let Some((output, job)) = &mut self.writer {
             let (out, finished) = job.poll(clock);
             lines.extend(out);
             if let Some(state) = finished {
                 let ok = state == JobState::Exited(Some(0));
-                let text = if ok { t("game.build_ok").to_string() } else { tf("game.build_failed", &[("state", &format!("{state:?}"))]) };
-                lines.push(editor_line(JobKind::Build, if ok { Level::Info } else { Level::Error }, text, clock));
-                events.push(SessionEvent::BuildDone(ok));
+                let text = match output {
+                    Output::Build => {
+                        events.push(SessionEvent::BuildDone(ok));
+                        if ok { t("game.build_ok").to_string() } else { tf("game.build_failed", &[("state", &format!("{state:?}"))]) }
+                    }
+                    Output::Import(source) => {
+                        // The CLI prints the actual status (current/imported), options and any fallback before this line.
+                        let text = match state {
+                            JobState::Exited(Some(0)) => tf("asset.cache_ready", &[("path", &source.key())]),
+                            JobState::Exited(Some(code)) => tf("asset.cache_failed", &[("path", &source.key()), ("code", &code)]),
+                            _ => tf("asset.cache_stopped", &[("path", &source.key())]),
+                        };
+                        events.push(SessionEvent::ImportDone { ok, message: text.clone() });
+                        text
+                    }
+                };
+                lines.push(editor_line(job.kind, if ok { Level::Info } else { Level::Error }, text, clock));
+                self.writer = None;
             }
         }
         (lines, events)
@@ -431,13 +521,13 @@ impl GameSession {
         ui.horizontal_wrapped(|ui| {
             let running = state != GameState::Stopped;
             if running {
-                if ui.button(format!("{} {}", icon::STOP, t("game.stop"))).clicked() {
+                if ui.add_enabled(state != GameState::Stopping, egui::Button::new(format!("{} {}", icon::STOP, t("game.stop")))).clicked() {
                     actions.push(Action::Stop);
                 }
             } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run_devtools")))).clicked() {
                 actions.push(Action::Run);
             }
-            let live = self.link.is_some();
+            let live = matches!(state, GameState::Running | GameState::Paused);
             let pause_label =
                 if self.paused { format!("{} {}", icon::RUN, t("game.resume")) } else { format!("{} {}", icon::PAUSE, t("game.pause")) };
             if ui.add_enabled(live, egui::Button::new(pause_label)).clicked() {
@@ -494,9 +584,9 @@ impl GameSession {
                 ui.label(RichText::new(v).monospace());
                 ui.end_row();
             };
-            row(ui, t("stats.fps"), format!("{:.0}", s.fps));
+            row(ui, t("stats.fps"), fps_label(s.fps));
             row(ui, t("stats.frame"), format!("{:.2} ms  ({:.2} – {:.2})", s.frame_ms, s.min_frame_ms, s.max_frame_ms));
-            row(ui, t("stats.objects"), s.objects.to_string());
+            row(ui, t("stats.engine_objects"), s.objects.to_string());
             row(ui, t("stats.draw_calls"), format!("{}  ({} {})", s.draw_calls, s.culled, t("stats.culled")));
             row(ui, t("stats.triangles"), group_digits(s.triangles));
             row(ui, t("stats.resolution"), format!("{} × {}", s.internal_size.0, s.internal_size.1));
@@ -509,68 +599,311 @@ impl GameSession {
 
     // ---------------------------------------------------------------- Scene panel
 
-    pub fn scene_ui(&mut self, ui: &mut egui::Ui) {
-        let Self { scene, scene_filter, selected: selection, link, .. } = self;
+    /// Projects without an authored scene can still inspect the external game. These side panels
+    /// share the Live Scene selection; edits remain exclusive to that explicitly editable tab.
+    pub(super) fn live_hierarchy_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = self.scene.as_ref() else {
+            ui.weak(t("game.waiting"));
+            return;
+        };
+        let panel_id = ui.make_persistent_id(("runtime-sidebar", self.hello.as_ref().map(|h| h.pid), self.scene_epoch));
+        let (count, truncated) = scene_count(scene);
+        let changed = runtime_filter(ui, panel_id, &mut self.scene_filter, count, truncated);
+        let height = ui.available_height();
+        if let Some(id) = live_tree(ui, &scene.objects, &self.scene_filter, self.selected, panel_id, height, changed) {
+            self.selected = (self.selected != Some(id)).then_some(id);
+        }
+    }
+
+    pub(super) fn live_inspector_ui(&self, ui: &mut egui::Ui) {
+        let selected = self.scene.as_ref().and_then(|scene| scene.objects.iter().find(|obj| Some(obj.id) == self.selected));
+        if let Some(object) = selected {
+            runtime_object(ui, object);
+        } else if let Some(stats) = &self.stats {
+            let listed = self.scene.as_ref().map(game_object_count);
+            runtime_summary(ui, t("status.external"), stats, listed);
+        } else {
+            ui.weak(t("game.waiting"));
+        }
+    }
+
+    /// Unlike `plays`, navigation must have positive proof of the loaded file. Runtime slots and names are not document ids.
+    fn authored_node(&self, doc: &SceneDocument) -> Option<(String, engine::NodeId)> {
+        let selected = self.selected?;
+        if doc.conflict || doc.kind() != engine::doc::FileKind::Scene || self.quit_sent.is_some() || self.restart.is_some() {
+            return None;
+        }
+        let path = doc.game_path();
+        if !self.level.as_ref()?.contains(&path) {
+            return None;
+        }
+        let object = self.scene.as_ref()?.objects.iter().find(|object| object.id == selected)?;
+        let id = engine::NodeId::new(object.node_id.as_deref()?).ok()?;
+        doc.object(&id)?;
+        Some((path, id))
+    }
+
+    /// Only the explicit reveal button returns an authoring selection. Merely inspecting a runtime row never changes the scene.
+    pub fn scene_ui(&mut self, ui: &mut egui::Ui, doc: Option<&SceneDocument>, behind: bool) -> Option<engine::NodeId> {
+        let target = doc.filter(|_| !behind).and_then(|doc| self.authored_node(doc));
+        let mut reveal = None;
+        let Self { scene, scene_filter, selected: selection, link, scene_epoch, hello, .. } = self;
         let Some(scene) = scene.as_mut() else {
             ui.add_space(12.0);
             ui.vertical_centered(|ui| ui.label(RichText::new(t("scene.empty")).color(theme::TEXT_DIM)));
-            return;
+            return None;
         };
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(scene_filter).hint_text(format!("{} {}", icon::SEARCH, t("scene.filter"))).desired_width(180.0),
-            );
-            ui.label(RichText::new(tf("scene.count", &[("count", &scene.objects.len())])).small().color(theme::TEXT_DIM));
-        });
-        let c = &scene.camera;
-        ui.label(
-            RichText::new(format!(
-                "{} {} {}  →  {}  · fov {:.0}°",
-                icon::SCENE,
-                t("scene.camera"),
-                vec3(&c.position),
-                vec3(&c.forward),
-                c.fov
-            ))
-            .small()
-            .color(theme::TEXT_DIM),
-        );
-        ui.separator();
-
-        let selected = *selection;
-        let mut clicked = None;
-        let filter = scene_filter.to_lowercase();
-        let inspector_height = if selected.is_some() { 190.0 } else { 0.0 };
-        egui::ScrollArea::vertical()
-            .id_salt("scene-tree")
-            .auto_shrink([false, false])
-            .max_height((ui.available_height() - inspector_height).max(80.0))
-            .show(ui, |ui| {
-                if filter.is_empty() {
-                    let mut children: BTreeMap<Option<u32>, Vec<&ObjectInfo>> = BTreeMap::new();
-                    let ids: std::collections::HashSet<u32> = scene.objects.iter().map(|o| o.id).collect();
-                    for o in &scene.objects {
-                        // Parents that are not in the snapshot: show at the top level.
-                        let parent = o.parent.filter(|p| ids.contains(p));
-                        children.entry(parent).or_default().push(o);
-                    }
-                    tree(ui, &children, None, selected, &mut clicked, 0);
-                } else {
-                    for o in scene.objects.iter().filter(|o| display_name(o).to_lowercase().contains(&filter)) {
-                        if object_row(ui, o, selected == Some(o.id), false).clicked() {
-                            clicked = Some(o.id);
+        // A script-only project can still edit its live game. With an open document, unmatched objects are read-only.
+        let editable_link = link.as_ref().filter(|_| doc.is_none() || target.is_some());
+        let panel_id = ui.make_persistent_id(("scene-tree", hello.as_ref().map(|h| h.pid), *scene_epoch));
+        let query_changed = ui
+            .horizontal(|ui| {
+                if selection.is_some() && theme::icon_button_sized(ui, icon::ARROW_LEFT, false, t("tab.scene"), 20.0).clicked() {
+                    *selection = None;
+                }
+                if selection.is_some()
+                    && let Some((path, id)) = &target
+                {
+                    let wide = ui.available_width() >= 410.0;
+                    let button = ui.push_id((panel_id, "reveal", path, id), |ui| {
+                        let label = t("scene.reveal_authored");
+                        if wide {
+                            ui.small_button(label).on_hover_text(format!("{path} · {id}"))
+                        } else {
+                            theme::icon_button_sized(ui, icon::SCENE, false, &format!("{label}\n{path} · {id}"), 20.0)
                         }
+                    });
+                    if button.inner.clicked() {
+                        reveal = Some(id.clone());
                     }
                 }
-            });
+                let search_width = (ui.available_width() * 0.34).clamp(54.0, 180.0);
+                let changed = ui
+                    .add(
+                        egui::TextEdit::singleline(scene_filter)
+                            .id(panel_id.with("search"))
+                            .hint_text(format!("{} {}", icon::SEARCH, t("scene.filter")))
+                            .desired_width(search_width),
+                    )
+                    .changed();
+                let c = &scene.camera;
+                let camera = format!("{} {}  →  {}  · fov {:.0}°", t("scene.camera"), vec3(&c.position), vec3(&c.forward), c.fov);
+                ui.label(RichText::new(icon::CAMERA).color(theme::TEXT_DIM)).on_hover_text(&camera);
+                let (count, truncated) = scene_count(scene);
+                let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
+                ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
+                    .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
+                if ui.available_width() > 265.0 {
+                    ui.add(egui::Label::new(RichText::new(camera).small().color(theme::TEXT_DIM)).truncate());
+                }
+                changed
+            })
+            .inner;
+        ui.separator();
+
+        // On a short bottom dock the properties cannot fit below the tree. Give each side its own
+        // scroll area; when docked in a tiny column the back arrow returns to the list instead.
+        let height = ui.available_height();
+        if query_changed && ui.available_width() < 520.0 && height < 145.0 {
+            // In details-only mode typing in the search bar must make the results visible.
+            *selection = None;
+        }
+        let selected = *selection;
+        let clicked = if let Some(id) = selected {
+            if ui.available_width() >= 520.0 {
+                ui.columns_const::<2, _>(|[tree, details]| {
+                    let clicked = live_tree(tree, &scene.objects, scene_filter, selected, panel_id, height, query_changed);
+                    live_inspector(details, scene, id, panel_id, editable_link);
+                    clicked
+                })
+            } else {
+                let clicked = if height >= 145.0 {
+                    let result = live_tree(ui, &scene.objects, scene_filter, selected, panel_id, height * 0.42, query_changed);
+                    ui.separator();
+                    result
+                } else {
+                    None
+                };
+                live_inspector(ui, scene, id, panel_id, editable_link);
+                clicked
+            }
+        } else {
+            live_tree(ui, &scene.objects, scene_filter, None, panel_id, height, query_changed)
+        };
         if let Some(id) = clicked {
-            *selection = if selected == Some(id) { None } else { Some(id) };
+            *selection = (selected != Some(id)).then_some(id);
+            return None;
         }
-        if let Some(obj) = selection.and_then(|id| scene.objects.iter_mut().find(|o| o.id == id)) {
-            ui.separator();
-            inspector(ui, obj, link.as_ref());
-        }
+        reveal.filter(|_| selection.is_some())
     }
+}
+
+// Snapshots omit transient render/physics helpers. A large snapshot can be
+// truncated, in which case its total is still the authoritative game count.
+fn game_object_count(scene: &SceneSnapshot) -> usize {
+    scene.total.max(scene.objects.len())
+}
+
+fn scene_count(scene: &SceneSnapshot) -> (String, bool) {
+    let shown = scene.objects.len();
+    if scene.total > shown {
+        (tf("scene.count_truncated", &[("shown", &shown), ("total", &scene.total)]), true)
+    } else {
+        (tf("scene.count", &[("count", &shown)]), false)
+    }
+}
+
+pub(super) fn runtime_filter(ui: &mut egui::Ui, id: egui::Id, filter: &mut String, count: String, truncated: bool) -> bool {
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() * 0.53).clamp(54.0, 210.0);
+        let changed = ui
+            .add(
+                egui::TextEdit::singleline(filter)
+                    .id(id.with("filter"))
+                    .hint_text(format!("{} {}", icon::SEARCH, t("scene.filter")))
+                    .desired_width(width),
+            )
+            .changed();
+        let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
+        ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
+            .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
+        changed
+    })
+    .inner
+}
+
+fn runtime_properties(ui: &mut egui::Ui, title: String, rows: &[(&str, String)]) {
+    egui::ScrollArea::vertical()
+        .id_salt(("runtime-properties", &title))
+        .auto_shrink(false)
+        .min_scrolled_height(ui.spacing().interact_size.y)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let heading = format!("{}  {title}", icon::LIVE);
+            ui.add(egui::Label::new(RichText::new(heading).strong().color(theme::OK)).truncate()).on_hover_text(title);
+            for (name, value) in rows {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() * 0.37).min(128.0);
+                    ui.add_sized([width, 18.0], egui::Label::new(RichText::new(*name).small().color(theme::TEXT_DIM)).truncate())
+                        .on_hover_text(*name);
+                    ui.add(egui::Label::new(RichText::new(value).monospace().size(11.0)).truncate()).on_hover_text(value);
+                });
+            }
+        });
+}
+
+pub(super) fn runtime_object(ui: &mut egui::Ui, object: &ObjectInfo) {
+    let name = if object.name.is_empty() { format!("#{}", object.id) } else { format!("{}  ·  #{}", object.name, object.id) };
+    runtime_properties(
+        ui,
+        name,
+        &[
+            (t("scene.position"), vec3(&object.position)),
+            (t("scene.rotation"), vec3(&object.rotation_deg)),
+            (t("scene.scale"), vec3(&object.scale)),
+            (t("scene.world_position"), vec3(&object.world_position)),
+        ],
+    );
+}
+
+pub(super) fn runtime_summary(ui: &mut egui::Ui, source: &str, stats: &Stats, listed: Option<usize>) {
+    // Before the first external scene arrives only the raw engine count is known.
+    // Stats and Scene can arrive on separate frames. Never estimate a helper count
+    // by subtracting values from unrelated frames.
+    let count = match listed {
+        Some(n) => (t("stats.objects"), n.to_string()),
+        None => (t("stats.engine_objects"), stats.objects.to_string()),
+    };
+    let state = if stats.paused { GameState::Paused } else { GameState::Running };
+    runtime_properties(
+        ui,
+        format!("{source} · {}", state_label(state).1),
+        &[
+            count,
+            (t("stats.time"), format!("{:.1} s · #{}", stats.time, stats.frame)),
+            (t("stats.resolution"), format!("{} × {}", stats.internal_size.0, stats.internal_size.1)),
+            (t("stats.fps"), fps_label(stats.fps)),
+        ],
+    );
+}
+
+/// Reserve a fixed gutter for a single virtualized row, even at great depth.
+pub(super) fn tree_gutter(ui: &mut egui::Ui, depth: usize, open: Option<bool>, filtered: bool) -> bool {
+    ui.add_space((depth as f32 * 12.0).min(ui.available_width() * 0.45));
+    if let Some(open) = open {
+        let glyph = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+        let hint = if open { t("game.collapse_children") } else { t("game.expand_children") };
+        theme::icon_button_sized(ui, glyph, false, hint, 18.0).clicked()
+    } else {
+        if !filtered {
+            ui.add_space(18.0);
+        }
+        false
+    }
+}
+
+fn live_inspector(
+    ui: &mut egui::Ui,
+    scene: &mut SceneSnapshot,
+    id: u32,
+    panel_id: egui::Id,
+    link: Option<&Link<EditorCommand, GameMessage>>,
+) {
+    if let Some(obj) = scene.objects.iter_mut().find(|o| o.id == id) {
+        egui::ScrollArea::both()
+            .id_salt(panel_id.with(("details", id)))
+            .auto_shrink([false, false])
+            .min_scrolled_height(ui.spacing().interact_size.y)
+            .show(ui, |ui| ui.push_id((panel_id, id), |ui| inspector(ui, obj, link)));
+    }
+}
+
+fn live_tree(
+    ui: &mut egui::Ui,
+    objects: &[ObjectInfo],
+    query: &str,
+    selected: Option<u32>,
+    panel_id: egui::Id,
+    height: f32,
+    reset_scroll: bool,
+) -> Option<u32> {
+    let mut clicked = None;
+    let filter = query.trim().to_lowercase();
+    let rows = if filter.is_empty() {
+        scene_rows(objects, |id, depth| ui.data(|data| data.get_temp(panel_id.with(id))).unwrap_or(depth == 0))
+    } else {
+        objects.iter().filter(|o| display_name(o).to_lowercase().contains(&filter)).map(|o| (o, 0, false)).collect()
+    };
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(panel_id)
+        .auto_shrink([false, false])
+        .min_scrolled_height(ui.spacing().interact_size.y)
+        .max_height(height);
+    if reset_scroll {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    // Keep the list at the selected row when it moves between a full-width panel and a column.
+    ui.scope_builder(egui::UiBuilder::new().id(panel_id.with("tree-layout")), |ui| {
+        scroll.show_rows(ui, ui.spacing().interact_size.y, rows.len(), |ui, range| {
+            for &(object, depth, has_children) in &rows[range] {
+                ui.push_id(panel_id.with(object.id), |ui| {
+                    ui.horizontal(|ui| {
+                        let id = panel_id.with(object.id);
+                        let open = has_children.then(|| ui.data(|data| data.get_temp(id)).unwrap_or(depth == 0));
+                        if tree_gutter(ui, depth, open, !filter.is_empty())
+                            && let Some(open) = open
+                        {
+                            ui.data_mut(|data| data.insert_temp(id, !open));
+                        }
+                        if object_row(ui, object, selected == Some(object.id), has_children).clicked() {
+                            clicked = Some(object.id);
+                        }
+                    });
+                });
+            }
+        });
+    });
+    clicked
 }
 
 impl Drop for GameSession {
@@ -603,6 +936,17 @@ fn state_badge(state: GameState) -> (Color32, &'static str) {
 
 pub fn state_label(state: GameState) -> (Color32, &'static str) {
     state_badge(state)
+}
+
+/// Zero is the initial counter before the first timing sample, not a measured frame rate.
+pub(super) fn fps_label(fps: f32) -> String {
+    if !fps.is_finite() || fps <= 0.0 {
+        "—".into()
+    } else if fps < 1.0 {
+        "<1".into()
+    } else {
+        format!("{fps:.0}")
+    }
 }
 
 fn group_digits(n: u64) -> String {
@@ -673,38 +1017,37 @@ fn object_row(ui: &mut egui::Ui, o: &ObjectInfo, selected: bool, has_children: b
     if !o.visible {
         text = text.color(theme::TEXT_DIM).italics();
     }
-    ui.selectable_label(selected, text)
+    // show_rows assumes a constant row height, even for long names in a deeply nested branch.
+    ui.add(egui::Button::selectable(selected, text).truncate()).on_hover_text(display_name(o))
 }
 
-fn tree(
-    ui: &mut egui::Ui,
-    children: &BTreeMap<Option<u32>, Vec<&ObjectInfo>>,
-    parent: Option<u32>,
-    selected: Option<u32>,
-    clicked: &mut Option<u32>,
-    depth: usize,
-) {
-    let Some(list) = children.get(&parent) else { return };
-    for o in list {
-        let kids = children.contains_key(&Some(o.id)) && depth < 32;
-        if kids {
-            let id = ui.make_persistent_id(("scene-node", o.id));
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < 1)
-                .show_header(ui, |ui| {
-                    if object_row(ui, o, selected == Some(o.id), true).clicked() {
-                        *clicked = Some(o.id);
-                    }
-                })
-                .body(|ui| tree(ui, children, Some(o.id), selected, clicked, depth + 1));
-        } else {
-            ui.horizontal(|ui| {
-                ui.add_space(18.0);
-                if object_row(ui, o, selected == Some(o.id), false).clicked() {
-                    *clicked = Some(o.id);
-                }
-            });
+fn scene_rows(objects: &[ObjectInfo], is_open: impl Fn(u32, usize) -> bool) -> Vec<(&ObjectInfo, usize, bool)> {
+    let ids: HashSet<u32> = objects.iter().map(|object| object.id).collect();
+    let mut children: BTreeMap<Option<u32>, Vec<&ObjectInfo>> = BTreeMap::new();
+    for object in objects {
+        // A truncated snapshot can omit the parent while carrying one of its children.
+        let parent = object.parent.filter(|id| ids.contains(id));
+        children.entry(parent).or_default().push(object);
+    }
+    let mut pending = Vec::new();
+    let mut rows = Vec::new();
+    let mut visited = HashSet::new();
+    if let Some(roots) = children.get(&None) {
+        pending.extend(roots.iter().rev().map(|&object| (object, 0)));
+    }
+    while let Some((object, depth)) = pending.pop() {
+        if !visited.insert(object.id) {
+            continue;
+        }
+        let direct_children = children.get(&Some(object.id));
+        rows.push((object, depth, direct_children.is_some()));
+        if let Some(direct_children) = direct_children
+            && is_open(object.id, depth)
+        {
+            pending.extend(direct_children.iter().rev().map(|&child| (child, depth + 1)));
         }
     }
+    rows
 }
 
 fn num(v: Option<f32>) -> String {

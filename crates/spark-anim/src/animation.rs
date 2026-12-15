@@ -56,6 +56,8 @@ pub struct Layer {
     pub rate: f32,
     /// Fading out to be removed (`stop_layer` with a fade): gone when the weight reaches 0.
     pub removing: bool,
+    /// Script layers survive state changes; machine-owned overlays end with the state.
+    pub from_state: bool,
     /// Blend order: lower first, then by name. A later layer blends over an earlier one.
     pub order: i32,
     pub additive: bool,
@@ -163,7 +165,11 @@ pub struct Instance {
     /// Scene object of every model node (same order as `ModelData::nodes`).
     pub nodes: Vec<ObjectId>,
     pub tracks: Vec<Track>,
+    /// The timeline owns the pause flag. Replacing the clip or dropping the timeline releases it.
+    pub clip_pause: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     pub layers: BTreeMap<String, Layer>,
+    /// Resolved once at attachment, never re-expand bone masks during normal playback.
+    pub state_layers: Option<Vec<BTreeMap<String, Layer>>>,
     pub restore_nodes: BTreeSet<usize>,
     pub parts: Vec<SkinnedPart>,
     pub morph_weights: BTreeMap<usize, Vec<f32>>,
@@ -174,8 +180,10 @@ pub struct Instance {
     pub machine: Option<Machine>,
     pub ik: BTreeMap<String, Ik>,
     pub foot_ik: Option<FootIk>,
+    pub full_body: Option<Arc<crate::full_body::BodyRig>>,
     pub foot_ik_state: FootIkState,
     pub root_motion: Option<RootMotion>,
+    pub motion_warp: Option<MotionWarp>,
     /// What the root motion moved in the last update (world space).
     pub motion: Vec3,
     /// Motion matching: a pose database and the trajectory a game asks for.
@@ -213,6 +221,13 @@ pub struct RootMotion {
     pub node: usize,
     /// The object is moved by it.
     pub apply: bool,
+}
+
+/// Align the horizontal end of a root motion window to a world-space point.
+#[derive(Clone, Copy, Debug)]
+pub struct MotionWarp {
+    pub target: Vec3,
+    pub remaining: f32,
 }
 
 /// A match within this many seconds of the playing time keeps the track (restarting it would only pop).
@@ -257,9 +272,16 @@ pub struct GpuSkinJob {
 }
 
 impl Animator {
+    /// Retire the instance now, while we still know which copies belong to its model.
+    /// An individual part may also disappear before the rest of the instance.
     pub fn remove_object(&mut self, id: ObjectId) {
-        self.instances.remove(&id);
         self.gpu_jobs.remove(&id);
+        if let Some(instance) = self.instances.remove(&id) {
+            for part in instance.parts {
+                self.gpu_jobs.remove(&part.object);
+                self.spare.entry((instance.model, part.mesh_index, part.prim)).or_default().push(part.mesh);
+            }
+        }
     }
     pub fn clear(&mut self) {
         self.instances.clear();
@@ -301,7 +323,9 @@ impl Instance {
             model,
             nodes: Vec::new(),
             tracks: Vec::new(),
+            clip_pause: None,
             layers: BTreeMap::new(),
+            state_layers: None,
             restore_nodes: BTreeSet::new(),
             parts: Vec::new(),
             morph_weights: BTreeMap::new(),
@@ -311,8 +335,10 @@ impl Instance {
             machine: None,
             ik: BTreeMap::new(),
             foot_ik: None,
+            full_body: None,
             foot_ik_state: FootIkState::default(),
             root_motion: None,
+            motion_warp: None,
             motion: Vec3::ZERO,
             matching: None,
             markers: BTreeMap::new(),
@@ -390,8 +416,8 @@ impl Instance {
     }
 
     /// Takes the state machine one step and sets what plays.
-    pub fn run_machine(&mut self, model: &ModelData, dt: f32) {
-        let Some(mut m) = self.machine.take() else { return };
+    pub fn run_machine(&mut self, model: &ModelData, dt: f32) -> Option<usize> {
+        let mut m = self.machine.take()?;
         let weights = m.weights(m.current);
         let of_state = |t: &&Track| t.target > 0.0 && weights.iter().any(|w| w.0 == t.clip);
         let progress = self.tracks.iter().filter(of_state).map(|t| t.played).fold(0.0, f32::max);
@@ -444,5 +470,6 @@ impl Instance {
             });
         }
         self.machine = Some(m);
+        step.map(|(state, _)| state)
     }
 }

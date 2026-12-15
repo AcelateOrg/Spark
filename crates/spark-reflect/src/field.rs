@@ -302,16 +302,11 @@ macro_rules! impl_vec {
             }
             fn set_path(&mut self, rest: &str, v: Value) -> Result<(), ReflectError> {
                 let i = component(rest, $n)?;
-                match v {
-                    Value::Float(f) if f.is_finite() => self[i] = f as f32,
-                    Value::Int(n) => self[i] = n as f32,
-                    Value::Float(_) => {
-                        return Err(ReflectError::NotFinite { path: COMPONENTS[i].to_string() });
-                    }
-                    other => {
-                        return Err(ReflectError::WrongType { path: COMPONENTS[i].to_string(), expected: "float", got: other.type_name() });
-                    }
-                }
+                // A finite f64 can overflow f32. Validate a component edit just like a scalar before touching the slot.
+                self[i] = match v {
+                    Value::Int(n) => n as f32,
+                    other => f32::from_val(&other).map_err(|e| e.at(COMPONENTS[i]))?,
+                };
                 Ok(())
             }
         }

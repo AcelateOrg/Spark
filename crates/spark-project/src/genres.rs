@@ -8,10 +8,10 @@
 pub(crate) type Files = Vec<(&'static str, &'static str)>;
 
 pub(crate) fn platformer() -> Files {
-    vec![("main.luau", PLATFORMER), ("tests/template_smoke.luau", PLATFORMER_TEST)]
+    vec![("main.luau", PLATFORMER), ("tests/template_smoke.luau", PLATFORMER_TEST), ("README.md", PLATFORMER_GUIDE)]
 }
 
-/// Self-contained Tiled source and pixel atlas; the files stay editable in a generated project.
+/// Self-contained Tiled source and pixel atlases; the files stay editable in a generated project.
 pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
     use serde_json::json;
     use spark_core::ImageData;
@@ -39,14 +39,28 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
         for x in 20..25 {
             tiles[a(x, 15)] = 1;
         }
+        // The second sheet starts at GID 4. These are ordinary paintable cells, not Tiled objects.
+        let mut markers = vec![0; ROWS * COLUMNS];
+        markers[a(2, 15)] = 4;
+        for (x, y) in [(6, 19), (15, 14), (27, 19)] {
+            markers[a(x, y)] = 5;
+        }
         let props = json!([{"name": "solid", "type": "bool", "value": true}]);
         let json = json!({
             "type": "map", "orientation": "orthogonal", "renderorder": "right-down", "infinite": false,
             "width": COLUMNS, "height": ROWS, "tilewidth": TILE, "tileheight": TILE,
-            "layers": [{"id": 1, "name": "terrain", "type": "tilelayer", "width": COLUMNS, "height": ROWS, "data": tiles}],
-            "tilesets": [{"firstgid": 1, "name": "Cliffside", "image": "valley.png", "imagewidth": TILE * 3, "imageheight": TILE,
-                "tilewidth": TILE, "tileheight": TILE, "tilecount": 3, "columns": 3,
-                "tiles": [{"id": 0, "properties": props}, {"id": 1, "properties": props}]}]
+            "layers": [
+                {"id": 1, "name": "terrain", "type": "tilelayer", "width": COLUMNS, "height": ROWS, "data": tiles},
+                {"id": 2, "name": "markers", "type": "tilelayer", "width": COLUMNS, "height": ROWS, "data": markers,
+                    "properties": [{"name": "spark.markers", "type": "bool", "value": true}]}
+            ],
+            "tilesets": [
+                {"firstgid": 1, "name": "Cliffside", "image": "valley.png", "imagewidth": TILE * 3, "imageheight": TILE,
+                    "tilewidth": TILE, "tileheight": TILE, "tilecount": 3, "columns": 3,
+                    "tiles": [{"id": 0, "properties": props}, {"id": 1, "properties": props}]},
+                {"firstgid": 4, "name": "Markers", "image": "markers.png", "imagewidth": TILE * 2, "imageheight": TILE,
+                    "tilewidth": TILE, "tileheight": TILE, "tilecount": 2, "columns": 2}
+            ]
         });
         let text = serde_json::to_string_pretty(&json).map_err(|e| format!("{}: {e}", map.display()))?;
         std::fs::write(&map, text).map_err(|e| format!("{}: {e}", map.display()))?;
@@ -64,20 +78,65 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
                     0 | 1 if y % 12 == 11 || (x + (y / 12) * 6) % 16 == 0 => [32, 49, 69, 255],
                     0 | 1 if noise < 3 => [67, 93, 114, 255],
                     0 | 1 => [50, 72, 94, 255],
-                    _ if (5..26).contains(&x) && (6..25).contains(&y) => {
-                        if (9..24).contains(&x) && (12..18).contains(&y) {
-                            [21, 59, 82, 255]
-                        } else {
-                            [103, 229, 224, 255]
-                        }
-                    }
-                    _ if (6..25).contains(&x) && (25..29).contains(&y) => [54, 141, 181, 255],
+                    // The third brush is decorative; it has no solid property.
+                    _ if (26..32).contains(&y) && (x + y) % 9 < y - 24 => [72, 179, 132, 255],
                     _ => [0, 0, 0, 0],
                 };
                 pixels.extend(rgba);
             }
         }
         ImageData::new((TILE * 3) as u32, TILE as u32, pixels).save_png(&atlas).map_err(|e| format!("{}: {e}", atlas.display()))?;
+    }
+    // The animation strip contains idle, two strides and a tucked airborne pose.
+    // Only the idle frame and a coin go in the marker palette, one icon per actor.
+    let runner = dir.join("runner.png");
+    let markers = dir.join("markers.png");
+    if !runner.exists() || !markers.exists() {
+        let mut pixels = Vec::with_capacity(TILE * TILE * 16);
+        let mut icons = Vec::with_capacity(TILE * TILE * 8);
+        for y in 0..TILE as i32 {
+            for col in 0..TILE as i32 * 4 {
+                let (frame, x) = (col / TILE as i32, col % TILE as i32);
+                let stride = [0, 4, -4, 2][frame as usize];
+                let bob = i32::from(frame == 2);
+                let foot = |center: i32, raised: bool| (x - center).abs() <= 3 && (y - if raised { 24 } else { 28 }).abs() <= 2;
+                let rgba = if (6..26).contains(&x) && (4 + bob..25 + bob).contains(&y) {
+                    if (10..26).contains(&x) && (10 + bob..17 + bob).contains(&y) {
+                        if x == 21 && (11 + bob..14 + bob).contains(&y) { [222, 255, 255, 255] } else { [21, 59, 82, 255] }
+                    } else if (20 + bob..23 + bob).contains(&y) {
+                        [245, 162, 71, 255]
+                    } else {
+                        [103, 229, 224, 255]
+                    }
+                } else if foot(11 - stride, frame == 2 || frame == 3) {
+                    [45, 124, 170, 255]
+                } else if foot(21 + stride, frame == 1 || frame == 3) {
+                    [85, 186, 222, 255]
+                } else {
+                    [0, 0, 0, 0]
+                };
+                pixels.extend(rgba);
+                if frame == 0 {
+                    icons.extend(rgba);
+                }
+            }
+            for x in 0..TILE as i32 {
+                let circle = |cx: i32, cy: i32, r: i32| (x - cx).pow(2) + (y - cy).pow(2) <= r * r;
+                icons.extend(if circle(15, 14, 8) {
+                    [255, 223, 132, 255]
+                } else if circle(16, 16, 12) {
+                    [223, 159, 70, 255]
+                } else {
+                    [0, 0, 0, 0]
+                });
+            }
+        }
+        if !runner.exists() {
+            ImageData::new((TILE * 4) as u32, TILE as u32, pixels).save_png(&runner).map_err(|e| format!("{}: {e}", runner.display()))?;
+        }
+        if !markers.exists() {
+            ImageData::new((TILE * 2) as u32, TILE as u32, icons).save_png(&markers).map_err(|e| format!("{}: {e}", markers.display()))?;
+        }
     }
     Ok(())
 }
@@ -110,27 +169,111 @@ pub(crate) fn thirdperson() -> Files {
     vec![("main.luau", THIRDPERSON), ("tests/template_smoke.luau", THIRDPERSON_TEST)]
 }
 
+const PLATFORMER_GUIDE: &str = r#"# {TITLE}
+
+Run `spark .` here. Move with A/D or the left stick, jump with Space or pad A,
+pause with Esc or Start. Collect the gold coins. Press R or pad X to restart.
+
+## Move the start or add a coin
+
+1. Open `assets/terrain/valley.tmj` in Spark Editor. Select the **markers** layer.
+2. Middle-click the blue runner to pick its brush, right-click to erase the old
+   start, then left-click above a platform. Leave one empty cell above the runner.
+3. Pick the gold coin on **markers.png** and click another open cell. Or sample
+   an existing coin with the middle button. No coins means free play.
+4. Save (Ctrl+S) and Play (F5). The icons become a moving runner and pickups.
+   To change a platform, switch back to **terrain**. On **valley.png**, grass
+   and rock block movement; the small tufts do not.
+
+## How it works
+
+Both layers are regular Tiled tile layers. Keep the 32-pixel grid, layer names
+and tile order. The `spark.markers` boolean on **markers** tells Spark not to draw
+the icons with the scenery. In `main.luau`, `read_markers` reads each icon once
+at startup. Only **terrain** makes walls. The separate `runner.png` holds the
+four animation frames, not four different spawns.
+
+`spark test .` plays the original route in `tests/template_smoke.luau`.
+When you change the route, adjust its moves and expected score too.
+"#;
+
 const PLATFORMER: &str = r##########"-- {TITLE}: a platformer with Tiled terrain and Spark's XY solver.
--- Controls: A/D or arrows - run, Space/W/Up - jump. Collect every coin.
+-- Controls: A/D, arrows or left stick - run; Space or pad A - jump. Esc/Start opens settings.
+-- In assets/terrain/valley.tmj paint platforms on terrain, the start and coins on markers.
+-- See README.md for the brushes. Save, then Play (F5).
 -- Run:   spark .          (saving any file reloads the game instantly)
 
 local JUMP, SPEED = 660, 320
-local spots = { vec3(195, 615, 0), vec3(500, 478, 0), vec3(890, 615, 0) }
+local RUNNER, COIN = 4, 5 -- valley.png has tiles 1 to 3; markers.png has the next two
+local BODY = vec3(28, 40, 0)
 local map, atlas, coins
-local vy, face_left = 0, false
+local vy, face_left, distance = 0, false, 0
+local paused, high_contrast, best = false, false, 0
 local motion = { snap = 2 }
 
+-- Spark counts columns and rows from 1. Point at the editor's zero-based cell in errors.
+local function cell(col, row)
+    return " at valley.tmj cell (" .. (col - 1) .. ", " .. (row - 1) .. ")"
+end
+
+local function read_markers(level)
+    for _, layer in { "terrain", "markers" } do
+        local count = 0
+        for _, name in level.layers do
+            if name == layer then count += 1 end
+        end
+        assert(count == 1, "valley.tmj needs exactly one tile layer named " .. layer)
+    end
+
+    local start_pos, spots = nil, {}
+    local w, h = level.width / level.columns, level.height / level.rows
+    for col = 1, level.columns do
+        for row = 1, level.rows do
+            local ground = level:get(col, row, "terrain")
+            if ground == RUNNER or ground == COIN then
+                error("Move the icon from terrain to markers" .. cell(col, row))
+            end
+            local id = level:get(col, row, "markers")
+            if id == 0 then continue end
+            local at = cell(col, row)
+            assert(id == RUNNER or id == COIN, "Use the markers.png brushes on markers" .. at)
+            assert(not level:solid(col, row), "Move the icon out of the wall" .. at)
+            local x = (col - 0.5) * w
+            if id == RUNNER then
+                assert(not start_pos, "Erase the extra runner on markers" .. at)
+                assert(row > 1 and not level:solid(col, row - 1), "Leave room above the runner" .. at)
+                -- Align the feet to the cell bottom, so a start just above a floor is safe.
+                start_pos = vec3(x, row * h - BODY.y / 2, 0)
+            else
+                table.insert(spots, vec3(x, (row - 0.5) * h, 0))
+            end
+        end
+    end
+    assert(start_pos, "Paint one blue runner on the markers layer of valley.tmj")
+    return start_pos, spots
+end
+
 function start()
-    input.bind({ left = { "a", "left" }, right = { "d", "right" }, jump = { "space", "w", "up" } })
+    input.bind({
+        left = { "a", "left", "pad:left_x-", "pad:left" },
+        right = { "d", "right", "pad:left_x+", "pad:right" },
+        jump = { "space", "w", "up", "pad:a" },
+        pause = { "escape", "pad:start" },
+        contrast = { "c", "pad:y" },
+        retry = { "r", "pad:x" },
+    })
+    high_contrast = save.get("high_contrast", false)
+    best = save.get("best_coins", 0)
     physics2d.gravity = vec3(0, 1400, 0) -- world units are virtual pixels in this game
     map = Tilemap.load("assets/terrain/valley.tmj")
-    atlas = Texture.load("assets/terrain/valley.png")
+    local start_pos, spots = read_markers(map)
+    atlas = Texture.load("assets/terrain/runner.png")
     local ground = group({ name = "Cliffside terrain" })
-    map:collide2d(ground, { collision_layer = "terrain" })
+    map:collide2d(ground, { layer = "terrain", collision_layer = "terrain" })
 
     -- Named and global so the scenario can observe the real scene object.
-    player = group({ name = "Runner", position = vec3(80, 500, 0), body2d = {
-        type = "kinematic", size = vec3(28, 40, 0), layer = "player",
+    player = group({ name = "Runner", position = start_pos, body2d = {
+        type = "kinematic", size = BODY, layer = "player",
     } })
     collected, grounded = 0, false
     coins = {}
@@ -142,55 +285,101 @@ function start()
         coin:on("collision2d", function(other, info)
             if other == player and info.sensor and coin:exists() then
                 collected += 1
+                if collected > best then
+                    best = collected
+                    save.set("best_coins", best)
+                end
                 coin:destroy()
             end
         end)
     end
 end
 
+local function toggle_contrast()
+    high_contrast = not high_contrast
+    save.set("high_contrast", high_contrast)
+end
+
+function update()
+    if input.action_pressed("pause") then paused = not paused end
+    if paused and input.action_pressed("contrast") then toggle_contrast() end
+    if paused and input.pressed("enter") then paused = false end
+    if input.action_pressed("retry") then restart() end
+end
+
 function fixed_update(dt)
+    if paused then return end
     local dir = input.axis("left", "right")
     if dir ~= 0 then face_left = dir < 0 end
     if input.action_pressed("jump") and grounded then vy = -JUMP end
     vy += physics2d.gravity.y * dt
     local dy = vy * dt
     local moved, landed = player:move2d(vec3(dir * SPEED * dt, dy, 0), motion)
+    if landed and math.abs(moved.x) > 0.01 then distance += math.abs(moved.x) else distance = 0 end
     grounded = landed
     if grounded or (dy < 0 and moved.y > dy + 0.2) then vy = 0 end
 end
 
+-- Follow the runner on large maps, centre smaller maps inside the view.
+local function camera_center(position, level_size, view_size)
+    if view_size >= level_size then return level_size / 2 end
+    return math.clamp(position, view_size / 2, level_size - view_size / 2)
+end
+
 function render()
     draw.layer("scene")
-    draw.rect(0, 0, screen.width, screen.height, "#101d37")
-    local half = screen.width / 2
-    local cx = math.clamp(player.x, half, math.max(half, map.width - half))
+    -- Paint the sky across the whole window, independent of the map size.
+    local w, h = screen.width, screen.height
+    draw.rect(0, 0, w, h, high_contrast and "#040816" or "#101d37")
+    draw.circle(w * 0.83, h * 0.26, 75, "#325782")
+    draw.circle(w * 0.83, h * 0.26, 58, "#6ba1bc")
+    draw.polygon({ 0, h, w * 0.20, h * 0.57, w * 0.38, h }, "#1e3554")
+    draw.polygon({ w * 0.14, h, w * 0.45, h * 0.46, w * 0.70, h }, "#223e5b")
+    draw.polygon({ w * 0.49, h, w * 0.77, h * 0.54, w, h * 0.88, w, h }, "#1e3554")
+
+    -- Narrow views follow the player. On wide docks keep the whole level
+    -- centred. The markers layer is data, not a second copy of the sprites.
     draw.push()
-    draw.pixel_camera(cx, 360)
-    draw.circle(1060, 190, 75, "#325782")
-    draw.circle(1060, 190, 58, "#6ba1bc")
-    draw.polygon({ 0, 650, 260, 410, 490, 650 }, "#1e3554")
-    draw.polygon({ 180, 650, 580, 330, 900, 650 }, "#223e5b")
-    draw.polygon({ 630, 650, 990, 390, 1280, 630, 1280, 680 }, "#1e3554")
+    draw.pixel_camera(camera_center(player.x, map.width, w), camera_center(player.y, map.height, h))
     draw.tilemap(map, 0, 0)
     for _, coin in coins do
         if coin:exists() then
             draw.circle(coin.x, coin.y, 12, "#df9f46")
-            draw.circle(coin.x - 1, coin.y - 2, 8, "#ffdf84")
+            draw.circle(coin.x - 1, coin.y - 2, 8, high_contrast and "#ffffff" or "#ffdf84")
         end
     end
-    draw.sprite(atlas, player.x, player.y, { region = {64, 0, 32, 32}, w = 44, h = 50, flip_x = face_left })
+    local pose = if not grounded then 3 elseif distance > 0 then 1 + math.floor(distance / 30) % 2 else 0
+    draw.sprite(atlas, player.x, player.y, { region = {pose * 32, 0, 32, 32}, w = 44, h = 48, flip_x = face_left })
     draw.pop()
     draw.layer("ui")
-    draw.rect(40, 32, 208, 58, "#1e3554")
-    draw.text("Coins: " .. collected .. "/" .. #spots, 60, 43, { size = 30 })
-    draw.text("A/D  Run      SPACE  Jump", 40, 106, { size = 20, color = "#9fbfdd" })
-    if collected == #spots then
+    local margin = math.max(0, (w - map.width) / 2) + 40
+    local goal = if #coins == 0 then "Free run" else "Coins: " .. collected .. "/" .. #coins
+    draw.rect(margin, 32, 208, 58, "#1e3554")
+    draw.text(goal, margin + 20, 43, { size = 30 })
+    draw.text("Best: " .. best, margin + 230, 48, { size = 24, color = "#ffdf84" })
+    draw.text("A/D  Run    SPACE  Jump    ESC  Settings", margin, 106, { size = 20, color = high_contrast and "#ffffff" or "#9fbfdd" })
+    if #coins > 0 and collected == #coins then
         draw.text("Cliffside cleared!", screen.width / 2, 160, { size = 48, align = "center", shadow = true })
+        draw.text("R / X  Play again", screen.width / 2, 224, { size = 24, align = "center" })
+    end
+    if paused then
+        local x, y = screen.width / 2, screen.height / 2
+        draw.rect(0, 0, screen.width, screen.height, "#040816bb")
+        ui.panel(x - 190, y - 122, 380, 244)
+        draw.text("Paused", x, y - 100, { size = 34, align = "center" })
+        local label = high_contrast and "Contrast: high" or "Contrast: normal"
+        if ui.button("contrast", x - 154, y - 36, 308, 44, "C / Y    " .. label) then toggle_contrast() end
+        if ui.button("resume", x - 154, y + 26, 308, 44, "Esc / Start    Resume") then paused = false end
     end
 end
 "##########;
 
 const PLATFORMER_TEST: &str = r##########"-- Run: spark test .
+-- This route matches the starting valley.tmj. Update it if you repaint the level.
+test.step("the markers layer creates the runner and pickups")
+test.near(player.x, 80, 0.01)
+test.expect(test.find("Coin 3") ~= nil, "the starter has three coin markers")
+
 test.step("the controller lands on the Tiled floor")
 test.wait_until(function() return grounded end, 2, "land on the floor")
 test.expect(player.y > 618 and player.y < 621, "the player should stand above y=640")
@@ -212,6 +401,23 @@ test.wait_until(function() return grounded end, 2, "land beyond the wall")
 test.step("reach the last coin")
 test.hold("d", 1.25)
 test.eq(collected, 3)
+test.eq(save.get("best_coins"), 3)
+test.wait_text("Cliffside cleared!")
+
+test.step("pause with a gamepad, change a setting, resume and move")
+test.tap_pad("start")
+test.wait_text("Paused")
+local paused_x = player.x
+test.pad_axis("left_x", -1)
+test.frames(8)
+test.near(player.x, paused_x, 0.01)
+test.tap_pad("y")
+test.eq(save.get("high_contrast"), true)
+test.tap("esc")
+test.frames(12)
+test.expect(player.x < paused_x - 20, "left stick should move again after resuming")
+test.pad_axis("left_x", 0)
+test.expect(not test.sees_exact("Paused"))
 "##########;
 
 const TOPDOWN: &str = r##########"-- {TITLE}: a top-down shooter drawn with draw.* only.
@@ -564,32 +770,82 @@ test.eq(shots, 2)
 test.expect(score == 1, "the centre target should be hit")
 "##########;
 
-const MULTIPLAYER: &str = r##########"-- {TITLE}: a multiplayer starter. The host owns the world; every player moves their own replicated cube.
--- Controls: H - host a game on this machine, J - join 127.0.0.1, WASD - move your cube.
--- Run:   spark .          (start two instances: press H in one and J in the other)
--- Test:  spark test .     (tests/duel.luau runs a host and a client on an in-process network)
+const MULTIPLAYER: &str = r##########"-- {TITLE}: the host owns the world; each player moves their own replicated cube.
+-- One PC: run two copies. H hosts locally, J with an empty address joins this PC.
+-- Two PCs: same game.toml title and Spark version. Click Host LAN, then enter the host's IPv4:7777 on the other PC.
+-- No window: spark serve . --port 7777 (localhost). Add --public only on a trusted network.
+-- spark test . runs a simulated link only. UDP here is for a trusted network, without encryption or a relay.
 
 local PORT = 7777
 local SPEED = 5
+local LANES = { 0, 2, -2 }
+local LIMIT_X, LIMIT_Z = 5.5, 3.5 -- keep the players on the visible part of the floor
+local players, occupied = {}, {}
+local address, notice = "", ""
+local action, session
 
 local function add_player(peer)
+    -- A voluntary rejoin gets a new peer number, not another metre of floor. Reuse an empty starting pad.
+    local pad = 1
+    while occupied[pad] do pad += 1 end
+    local i = pad - 1
     local cube = spawn(Mesh.cube(), peer == 1 and "#5ad1ff" or "#ffb347", {
         name = "player" .. peer,
-        position = vec3((peer - 1) * 2, 0.5, 0),
+        position = vec3(LANES[i % #LANES + 1], 0.5, LANES[math.floor(i / #LANES) + 1]),
     })
-    -- The owner moves it; the host checks the moves (the validate callback may refuse them).
-    net.replicate(cube, { owner = peer, validate = function(who, position, rotation) return math.abs(position.x) < 50 and math.abs(position.z) < 50 end })
+    occupied[pad] = true
+    if net.dedicated then print("Player " .. peer .. " joined") end
+    players[peer] = { cube = cube, pad = pad }
+    net.replicate(cube, { owner = peer, validate = function(who, position, rotation)
+        return math.abs(position.x) <= LIMIT_X and math.abs(position.z) <= LIMIT_Z
+    end })
 end
 
--- Global so that tests can call them too.
-function host_game()
-    net.host({ port = PORT })
-    add_player(1)
+local function remove_player(peer)
+    local player = players[peer]
+    if not player then return end
+    occupied[player.pad] = nil
+    if net.dedicated then print("Player " .. peer .. " left") end
+    players[peer] = nil
+    if player.cube:exists() then player.cube:destroy() end
+end
+
+-- A dedicated runner can override the address and port; it does not call net.host for the game.
+function host_game(lan)
+    local port = net.host({ port = PORT, public = lan == true, max_players = #LANES * #LANES - 1 })
+    if not net.dedicated then add_player(1) end
     net.on("join", add_player)
+    net.on("leave", remove_player)
+    session = (net.dedicated and "Dedicated" or lan and "LAN" or "Local") .. "   UDP " .. port
+    print("Hosting on UDP port " .. port)
 end
 
-function join_game(address)
-    net.join(address or ("127.0.0.1:" .. PORT))
+local function menu_address(target)
+    local endpoint = string.match(target or "", "^%s*(.-)%s*$")
+    if endpoint == "" then endpoint = "127.0.0.1" end
+    if not string.find(endpoint, ":", 1, true) then endpoint ..= ":" .. PORT end
+    local ip, port = string.match(endpoint, "^(%d+%.%d+%.%d+%.%d+):(%d+)$")
+    if not ip or tonumber(port) < 1 or tonumber(port) > 65535 then
+        error("Use the host's IPv4 address and port, e.g. 192.168.1.5:7777", 0)
+    end
+    for octet in string.gmatch(ip, "%d+") do
+        if tonumber(octet) > 255 or tostring(tonumber(octet)) ~= octet then error("Invalid IPv4 address", 0) end
+    end
+    return endpoint
+end
+
+function join_game(target)
+    net.on("leave", function(_, reason) notice = "Disconnected: " .. reason end)
+    session = target or ("127.0.0.1:" .. PORT)
+    net.join(session)
+end
+
+function leave_game()
+    net.on("join", nil)
+    net.on("leave", nil)
+    for peer in players do remove_player(peer) end
+    net.close()
+    notice = "Left the session"
 end
 
 function start()
@@ -599,41 +855,106 @@ function start()
     spawn(Mesh.plane(40), "#5a8f4e")
     camera.position = vec3(0, 8, 10)
     camera:look_at(vec3(0, 0, 0))
+    if net.dedicated then host_game() end
 end
 
 function update(dt)
-    if not net.connected and not net.joining then
-        if input.pressed("h") then host_game() end
-        if input.pressed("j") then join_game() end
+    if net.dedicated then return end
+    if net.connected or net.joining then
+        if input.pressed("l") then leave_game() end
+    else
+        if not ui.focused() then
+            if input.pressed("h") then action = "local" end
+            if input.pressed("j") then action = "join" end
+        end
+        if not action then return end
+        ui.focus(nil)
+        notice = ""
+        local ok, reason
+        if action == "join" then
+            ok, reason = pcall(function() join_game(menu_address(address)) end)
+        else
+            ok, reason = pcall(host_game, action == "lan")
+        end
+        action = nil
+        if not ok then
+            leave_game()
+            notice = string.match(tostring(reason), "[^\n]+") or "Could not start session"
+        end
     end
     local me = net.id and find("player" .. net.id)
-    if me then
+    if me and net.owner(me) == net.id then
         local move = vec3(0, 0, 0)
         if input.down("w") then move += vec3(0, 0, -1) end
         if input.down("s") then move += vec3(0, 0, 1) end
         if input.down("a") then move += vec3(-1, 0, 0) end
         if input.down("d") then move += vec3(1, 0, 0) end
-        if length(move) > 0 then me.position += normalize(move) * SPEED * dt end
+        if length(move) > 0 then
+            local p = me.position + normalize(move) * SPEED * dt
+            me.position = vec3(math.clamp(p.x, -LIMIT_X, LIMIT_X), p.y, math.clamp(p.z, -LIMIT_Z, LIMIT_Z))
+        end
     end
 end
 
+local function player_status(peer, y)
+    local body = find("player" .. peer)
+    if not body then return end
+    local line = string.format("player%d   owner %s   x %.1f   z %.1f", peer, tostring(net.owner(body)), body.position.x, body.position.z)
+    draw.text(line, 20, y, { size = 18, shadow = true })
+end
+
 function render()
-    local status = if net.is_host then "hosting" elseif net.connected then "connected as player " .. tostring(net.id) elseif net.joining then "joining..." else "H - host, J - join"
-    draw.text(status, 20, 20, { size = 28, shadow = true })
-    draw.text("peers: " .. #net.peers(), 20, 56, { size = 20, color = "#ffffffaa" })
+    if net.connected or net.joining then
+        local state = if net.reconnecting then "Reconnecting"
+            elseif net.joining then "Joining"
+            elseif net.is_host then "Hosting"
+            else "Connected"
+        draw.text(state .. "   " .. session, 20, 20, { size = 24, shadow = true })
+        local peers = net.peers()
+        draw.text("WASD - move    L - leave    peers: " .. #peers, 20, 54, { size = 18, shadow = true })
+        if net.id then player_status(net.id, 80) end
+        if peers[1] then player_status(peers[1], 104) end
+        return
+    end
+    local w = math.clamp(screen.width - 48, 260, 520)
+    local half = (w - 8) / 2
+    ui.panel(12, 12, w + 24, 246, "#101c30ee")
+    ui.label(24, 22, "Start a game", 22)
+    if ui.button("host-local", 24, 54, half, 40, "H   Host locally") then action = "local" end
+    if ui.button("host-lan", 32 + half, 54, half, 40, "Host LAN") then action = "lan" end
+    ui.label(24, 100, "LAN: all IPv4 interfaces, UDP " .. PORT .. ". Trusted networks only.", 15)
+    ui.label(24, 131, "Join a game", 22)
+    local text, enter = ui.text_field("address", 24, 162, w - 98, 40, address, { hint = "Host IPv4:port (blank for this PC)", max = 64 })
+    address = text
+    if ui.button("join", w - 66, 162, 90, 40, "J   Join") or enter then action = "join" end
+    ui.label(24, 215, notice, 16, "#ffcd96")
 end
 "##########;
 
-const MULTIPLAYER_TEST: &str = r##########"-- A host and a client on an in-process network: the client moves its own cube and the host sees it.
+const MULTIPLAYER_TEST: &str = r##########"-- A host and client share an in-process network. This tests the UI and ownership, not real LAN reachability.
 -- players: 2
-if test.player == 1 then host_game() end
+test.eq(net.dedicated, false, "simulated peers are players, not dedicated servers")
+test.wait_text("Start a game")
+if test.player == 1 then
+    test.click_widget("host-local")
+    test.wait_until(function() return net.is_host end, 5, "hosting")
+end
 test.sync("hosting")
-if test.player == 2 then join_game() end
+if test.player == 2 then
+    test.click_widget("address")
+    -- The lab routes by port only. A non-default address checks that the field reached the join request.
+    test.type("127.0.0.2:7777")
+    test.click_widget("join")
+    test.wait_text("Connected   127.0.0.2:7777")
+end
 test.wait_until(function() return net.connected end, 5, "connected")
 test.sync("connected")
 
 test.step("every player has a cube on both sides")
 test.wait_until(function() return find("player1") ~= nil and find("player2") ~= nil end, 5, "both cubes")
+test.eq(net.owner(find("player1")), 1)
+test.eq(net.owner(find("player2")), 2)
+local spawnX = find("player2").position.x
 
 test.step("the client moves its own cube and the host follows")
 test.sync("moving")
@@ -645,6 +966,43 @@ end
 if test.player == 1 then
     test.wait_until(function() return find("player2").position.x > 3 end, 5, "the host sees the client's move")
 end
+test.sync("moved")
+
+test.step("leaving removes the client's cube; a new join gets a new owner")
+if test.player == 2 then
+    test.tap("l")
+    test.expect(not net.connected and net.id == nil and find("player1") == nil, "client copies removed")
+end
+test.wait_until(function() return find("player2") == nil and #net.peers() == 0 end, 5, "old player removed")
+test.sync("left")
+if test.player == 2 then
+    join_game()
+    test.expect(net.joining and net.id == nil, "no player number before welcome")
+end
+test.wait_until(function() return find("player3") ~= nil end, 5, "new player")
+test.eq(net.owner(find("player3")), 3)
+test.eq(find("player3").position.x, spawnX, "the free starting pad is reused, not the peer number")
+test.expect(find("player2") == nil, "old player did not come back")
+test.sync("rejoined")
+
+test.step("the new owner can still play and the host receives the move")
+if test.player == 2 then test.hold("w", 0.5) end
+test.wait_until(function() return find("player3").position.z < -1 end, 5, "movement after rejoining")
+test.eq(net.owner(find("player3")), 3)
+test.sync("played again")
+
+test.step("the host can start the next round immediately after a kick")
+if test.player == 1 then
+    net.kick(3)
+    local marker = spawn(Mesh.cube(), "white", { name = "nextRound" })
+    net.replicate(marker)
+    marker:destroy()
+end
+test.wait_until(function() return find("player3") == nil end, 5, "kicked player removed")
+if test.player == 2 then test.wait_text("Disconnected: kicked") end
+test.sync("kicked")
+if test.player == 1 then leave_game() end
+test.expect(not net.connected and find("player1") == nil, "session closed")
 test.sync("done")
 "##########;
 

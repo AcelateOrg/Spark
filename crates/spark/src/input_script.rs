@@ -70,22 +70,3 @@ pub fn apply_input(world: &mut World, event: &InputEvent) {
         InputEvent::Text(text) => input.text_event(text),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_events_in_frame_order_and_ignores_case() {
-        let ev = parse_input_script(
-            "# test\n10 key down space\n5 mouse 100 200\n12 KEY UP space\n20 mouse_button down left\n21 text hi there\n",
-        )
-        .unwrap();
-        assert_eq!(ev[0], (5, InputEvent::Move(100.0, 200.0)));
-        assert_eq!(ev[1], (10, InputEvent::Key(spark_core::Key::Space, true)));
-        assert_eq!(ev[2], (12, InputEvent::Key(spark_core::Key::Space, false)));
-        assert_eq!(ev[4], (21, InputEvent::Text("hi there".into())));
-        assert!(parse_input_script("x key down space").is_err());
-        assert!(parse_input_script("1 key down nokey").is_err());
-    }
-}

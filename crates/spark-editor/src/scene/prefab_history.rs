@@ -1,6 +1,6 @@
 //! Rebase undo and redo onto a new prefab baseline without turning inherited values into overrides.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use engine::doc::{FileKind, FileNode, PrefabInstance, SceneFile, capture, instantiate};
 use engine::{Command, ComponentState, History, MATERIAL_ASSETS, NodeDoc, NodeId, Object, World};
@@ -20,7 +20,7 @@ pub(super) fn rebase(
     std::mem::swap(&mut world.assets, &mut scratch.assets);
     let result = Rebase::new(&mut scratch, instances, update, name).and_then(|mut rebase| {
         let history = history.try_map_commands(|cmd, label| {
-            rebase.command(cmd).map_err(|e| format!("cannot preserve '{label}' in the undo/redo history: {e}"))
+            rebase.command(cmd, &HashSet::new()).map_err(|e| format!("cannot preserve '{label}' in the undo/redo history: {e}"))
         })?;
         Ok((history, rebase.registrations))
     });
@@ -112,20 +112,33 @@ impl<'a, 'files> Rebase<'a, 'files> {
         Ok(())
     }
 
-    fn command(&mut self, cmd: &mut Command) -> Result<(), String> {
+    fn command(&mut self, cmd: &mut Command, registered: &HashSet<NodeId>) -> Result<(), String> {
         match cmd {
-            Command::Batch(steps) => steps.iter_mut().try_for_each(|step| self.command(step)),
+            Command::Batch(steps) => {
+                // Only an explicit registration in this edit makes a Spawn an instance. A later
+                // plain node may use exactly the same id as an instance that now exists only in undo.
+                let roots = steps
+                    .iter()
+                    .filter_map(|step| match step {
+                        Command::Restore { node, state: ComponentState::Prefab(Some(_)) } => Some(node.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                steps.iter_mut().try_for_each(|step| self.command(step, &roots))
+            }
             Command::Spawn { subtree, parent, index } => {
                 self.position(parent.as_ref(), index)?;
                 let ids = subtree_ids(&subtree.root);
-                if !ids.iter().any(|id| self.update.affects(id)) {
+                if !ids.iter().any(|id| registered.contains(*id) && self.update.affects(id)) {
                     return Ok(());
                 }
                 let root = subtree.root.id.as_ref().ok_or("a recorded spawn has no node ID")?;
                 self.scratch.scene.clear_objects();
                 self.scratch.apply(&Command::Spawn { subtree: subtree.clone(), parent: None, index: None }).map_err(|e| e.to_string())?;
                 for id in ids {
-                    if let Some(instance) = self.previous.get(id) {
+                    if registered.contains(id)
+                        && let Some(instance) = self.previous.get(id)
+                    {
                         self.scratch.register_prefab_instance(id.clone(), instance.clone());
                     }
                 }
@@ -176,6 +189,14 @@ impl<'a, 'files> Rebase<'a, 'files> {
                     // Removing an added component used to reveal absence. Now it reveals the inherited value.
                     let state = component_state(self.scratch, node, component, new.file.component(component).cloned())?;
                     *cmd = Command::Restore { node: node.clone(), state };
+                }
+                Ok(())
+            }
+            Command::Restore { node, state: ComponentState::Prefab(instance) } => {
+                if instance.is_some()
+                    && let Some(updated) = self.registrations.get(node)
+                {
+                    *instance = Some(updated.clone());
                 }
                 Ok(())
             }

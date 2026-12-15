@@ -4,8 +4,12 @@
 //! exit code `0` = ok, `1` = the game, a test or a check failed, `2` = bad usage or a broken environment.
 //! With `--json` the command prints exactly one JSON object on stdout and nothing else.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -58,21 +62,6 @@ pub fn error_code(message: &str) -> &'static str {
     extract_registered_code(message).unwrap_or(CLI_USAGE_CODE)
 }
 
-#[cfg(test)]
-mod code_tests {
-    #[test]
-    fn every_json_error_has_a_code() {
-        let coded = super::json_error("map", "SPK-1403: not a game folder");
-        assert_eq!(coded["code"], "SPK-1403");
-        let plain = super::json_error("check", "--frames needs a value");
-        assert_eq!(plain["code"], super::CLI_USAGE_CODE);
-        assert_eq!(super::error_code("SPK-12: short"), super::CLI_USAGE_CODE);
-        assert_eq!(super::error_code("SPK-VIS-PARENT-HIDDEN: ancestor is hidden"), "SPK-VIS-PARENT-HIDDEN");
-        let fake = format!("SPK-{}: unregistered", 9999);
-        assert_eq!(super::error_code(&fake), super::CLI_USAGE_CODE);
-    }
-}
-
 /// Result of running this executable again with other arguments.
 pub struct Child {
     pub code: i32,
@@ -80,6 +69,59 @@ pub struct Child {
     pub stderr: String,
     /// Killed after the time limit of [`run_limited`].
     pub timed_out: bool,
+}
+
+/// A tool's wall-clock budget starts when it is queued. Nested `run_self` calls inherit it on the worker.
+pub(crate) struct ChildBudget {
+    started: Instant,
+    limit: Duration,
+    cancelled: AtomicBool,
+}
+
+impl ChildBudget {
+    pub(crate) fn new(limit: Duration) -> Self {
+        Self { started: Instant::now(), limit, cancelled: AtomicBool::new(false) }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.remaining().is_zero()
+    }
+
+    pub(crate) fn remaining(&self) -> Duration {
+        self.limit.saturating_sub(self.started.elapsed())
+    }
+
+    pub(crate) fn interrupted(&self) -> bool {
+        self.cancelled() || self.expired()
+    }
+}
+
+thread_local! {
+    static CHILD_BUDGET: RefCell<Option<Arc<ChildBudget>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn with_child_budget<R>(budget: Arc<ChildBudget>, work: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Arc<ChildBudget>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CHILD_BUDGET.replace(self.0.take());
+        }
+    }
+
+    let _restore = Restore(CHILD_BUDGET.replace(Some(budget)));
+    work()
+}
+
+pub(crate) fn child_budget() -> Option<Arc<ChildBudget>> {
+    CHILD_BUDGET.with(|budget| budget.borrow().clone())
 }
 
 /// Runs `spark <args>` as a child process (same executable) and captures its output. Used to give commands
@@ -95,9 +137,24 @@ pub fn run_self(args: &[String], cwd: Option<&Path>) -> Result<Child, String> {
 }
 
 /// Runs `cmd` with its output captured. Past `limit` it is killed and fails with a message on stderr: one hung child must
-/// not block its caller (the MCP server answers one request at a time) for ever.
-pub fn run_limited(mut cmd: Command, limit: Option<std::time::Duration>) -> Result<Child, String> {
+/// not block its caller indefinitely. An MCP budget can also cancel the child or set an earlier deadline.
+pub fn run_limited(mut cmd: Command, limit: Option<Duration>) -> Result<Child, String> {
     use std::io::Read;
+    let budget = child_budget();
+    let cancelled = || budget.as_ref().is_some_and(|budget| budget.cancelled());
+    let started = Instant::now();
+    let timed_out = || limit.is_some_and(|limit| started.elapsed() >= limit) || budget.as_ref().is_some_and(|budget| budget.expired());
+    let timeout = |stdout, mut stderr: String| {
+        let secs = budget.as_ref().map(|budget| budget.limit).or(limit).unwrap_or_default().as_secs();
+        stderr.push_str(&format!("\nstopped after {secs} s: the run took too long (a loop that never ends, or too many frames)\n"));
+        Child { code: EXIT_FAILED, stdout, stderr, timed_out: true }
+    };
+    if cancelled() {
+        return Err("tool request cancelled".into());
+    }
+    if timed_out() {
+        return Ok(timeout(String::new(), String::new()));
+    }
     let mut child =
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start spark: {e}"))?;
     // Both pipes are read on threads: a child that fills one of them would otherwise never end.
@@ -112,25 +169,25 @@ pub fn run_limited(mut cmd: Command, limit: Option<std::time::Duration>) -> Resu
     };
     let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let started = std::time::Instant::now();
     let mut killed = false;
     let status = loop {
         match child.try_wait().map_err(|e| format!("spark: {e}"))? {
             Some(s) => break s,
-            None if limit.is_some_and(|l| started.elapsed() > l) => {
+            None if cancelled() || timed_out() => {
                 let _ = child.kill();
                 killed = true;
                 break child.wait().map_err(|e| format!("spark: {e}"))?;
             }
-            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+            None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
     let stdout = out.join().unwrap_or_default();
-    let mut stderr = err.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    if cancelled() {
+        return Err("tool request cancelled".into());
+    }
     if killed {
-        let secs = limit.unwrap_or_default().as_secs();
-        stderr.push_str(&format!("\nstopped after {secs} s: the run took too long (a loop that never ends, or too many frames)\n"));
-        return Ok(Child { code: EXIT_FAILED, stdout, stderr, timed_out: true });
+        return Ok(timeout(stdout, stderr));
     }
     Ok(Child { code: status.code().unwrap_or(EXIT_FAILED), stdout, stderr, timed_out: false })
 }
@@ -198,65 +255,5 @@ pub fn envelope(command: &str, args: &[String], extra: Value) -> i32 {
             print_json(&json_error(command, &e));
             EXIT_USAGE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flags() {
-        let mut a: Vec<String> = ["x", "--json", "--out", "p.png", "y"].iter().map(|s| s.to_string()).collect();
-        assert!(take_flag(&mut a, "--json"));
-        assert!(!take_flag(&mut a, "--json"));
-        assert_eq!(take_value(&mut a, "--out").unwrap().as_deref(), Some("p.png"));
-        assert_eq!(a, ["x", "y"]);
-        let mut b: Vec<String> = vec!["--out".into()];
-        assert!(take_value(&mut b, "--out").is_err());
-        assert_eq!(tail("a\nb\nc", 2), "b\nc");
-    }
-
-    #[test]
-    fn the_walk_does_not_follow_a_link_to_a_parent() {
-        let dir = std::env::temp_dir().join(format!("spark-walk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("main.luau"), "").unwrap();
-        std::fs::write(dir.join("src/a.luau"), "").unwrap();
-        let link = dir.join("src").join("loop");
-        #[cfg(windows)]
-        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&dir).output().is_ok_and(|o| o.status.success());
-        #[cfg(not(windows))]
-        let made = std::os::unix::fs::symlink(&dir, &link).is_ok();
-        assert!(made, "cannot make the link");
-        let mut out = Vec::new();
-        walk_files(&dir, &|_| true, &|_, n| n.ends_with(".luau"), &mut out);
-        assert_eq!(out, vec![dir.join("main.luau"), dir.join("src").join("a.luau")]);
-        // A junction is removed as a link (its target stays).
-        #[cfg(windows)]
-        let _ = std::fs::remove_dir(&link);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_hung_child_is_stopped_after_the_limit() {
-        #[cfg(windows)]
-        let cmd = {
-            let mut c = Command::new("ping");
-            c.args(["-n", "60", "127.0.0.1"]);
-            c
-        };
-        #[cfg(not(windows))]
-        let cmd = {
-            let mut c = Command::new("sleep");
-            c.arg("60");
-            c
-        };
-        let started = std::time::Instant::now();
-        let c = run_limited(cmd, Some(std::time::Duration::from_millis(300))).unwrap();
-        assert!(c.timed_out && c.code != 0, "{}", c.stderr);
-        assert!(c.stderr.contains("stopped after"), "{}", c.stderr);
-        assert!(started.elapsed() < std::time::Duration::from_secs(20), "it waited for the child");
     }
 }

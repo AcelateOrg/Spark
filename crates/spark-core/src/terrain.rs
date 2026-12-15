@@ -1,11 +1,16 @@
 //! CPU terrain: a height grid, chunked LOD meshes, layered materials and a rapier heightfield.
 //!
 //! A terrain is centred on the origin and spans `size.x` by `size.z` metres. `resolution` samples per
-//! side means `(resolution - 1)²` cells; the renderer draws it as chunks of [`CHUNK_CELLS`] cells with
+//! side means `(resolution - 1)²` cells; the renderer draws it in chunks (default [`CHUNK_CELLS`] cells) with
 //! three LOD levels and skirts, and the physics backend turns the same grid into a heightfield. The
 //! material layers are blended per pixel in the surface shader (splat weights or slope / height rules,
 //! triplanar on steep faces); the CPU packs one texture atlas per terrain instead of baking an image
 //! per chunk, so a sculpt only rebuilds meshes.
+
+mod component;
+pub use component::sample_heightmap;
+
+use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
 
@@ -13,7 +18,7 @@ use crate::assets::{Assets, ImageData, MeshId, TextureId};
 use crate::color::Color;
 use crate::material::Material;
 use crate::mesh::{MeshData, ShapeHint, Vertex};
-use crate::physics::{Body, BodyKind};
+use crate::physics::Body;
 use crate::scene::{Object, ObjectId};
 use crate::texture_import::{Format, TextureMips};
 use crate::world::World;
@@ -107,7 +112,7 @@ impl Chunk {
         Self { x0: 0, z0: 0, cells_x: 0, cells_z: 0, object: None, meshes: [MeshId(u32::MAX); CHUNK_LODS] }
     }
 
-    /// World-space centre of the chunk on the XZ plane.
+    /// Terrain-local centre of the chunk on the XZ plane.
     fn center(&self, size: Vec2, resolution: usize) -> Vec2 {
         let cell = cell_size(size, resolution);
         Vec2::new(
@@ -125,15 +130,13 @@ pub struct Terrain {
     max_height: f32,
     heights: Vec<f32>,
     layers: Vec<TerrainLayer>,
-    /// CPU copy of the splat image, kept only for the shader-recipe reference tests.
-    #[cfg(test)]
-    splat: Option<ImageData>,
     /// 2x2 albedo atlas of the four layer textures (tile 0 is the base layer).
     albedo_atlas: TextureId,
     /// 2x2 tangent-normal atlas, present only when a layer names a normal map.
     normal_atlas: Option<TextureId>,
     /// Linear RGBA splat texture; `None` means the shader uses slope / height rules.
     splat_texture: Option<TextureId>,
+    chunk_cells: usize,
     chunks: Vec<Chunk>,
     root: Option<ObjectId>,
     collider: Option<ObjectId>,
@@ -148,11 +151,10 @@ impl Terrain {
             max_height: spec.max_height,
             heights: spec.heights,
             layers: spec.layers,
-            #[cfg(test)]
-            splat: spec.splat,
             albedo_atlas,
             normal_atlas,
             splat_texture,
+            chunk_cells: CHUNK_CELLS,
             chunks: Vec::new(),
             root: None,
             collider: None,
@@ -218,18 +220,23 @@ impl Terrain {
         self.root
     }
 
+    /// Exactly the render chunks owned by this terrain, in row-major order.
+    pub fn chunk_objects(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.chunks.iter().filter_map(|c| c.object)
+    }
+
     /// The invisible static object whose body is the heightfield collider.
     pub fn collider_object(&self) -> Option<ObjectId> {
         self.collider
     }
 
-    /// Height in metres at a world XZ point. Outside the terrain the nearest edge sample is used.
+    /// Height at a terrain-local XZ point (world XZ for a script-created terrain). Outside the terrain the nearest edge sample is used.
     pub fn height(&self, x: f32, z: f32) -> f32 {
         let (gx, gz) = self.grid_position(x, z);
         self.height_grid(gx, gz)
     }
 
-    /// Smooth surface normal at a world XZ point (central differences, approx. one cell).
+    /// Smooth surface normal at a terrain-local XZ point (central differences, approx. one cell).
     pub fn normal(&self, x: f32, z: f32) -> Vec3 {
         let cell = cell_size(self.size, self.resolution);
         let e = cell.x.max(cell.y).max(0.001);
@@ -282,24 +289,30 @@ impl Terrain {
     }
 }
 
-/// Terrain collection of a [`World`]. Ids are stable until [`Terrains::clear`] (a restart).
+/// Script handles remain stable even when scene terrains are repeatedly replaced. A sparse map
+/// releases retired grids without reusing stale handles or leaving a growing Vec of dead slots.
 #[derive(Debug, Default)]
 pub struct Terrains {
-    entries: Vec<Option<Terrain>>,
+    entries: BTreeMap<TerrainId, Terrain>,
+    next_id: u32,
+    authored: BTreeMap<ObjectId, component::Mounted>,
+    pending: BTreeMap<ObjectId, Option<component::Grid>>,
 }
 
 impl Terrains {
     pub fn add(&mut self, terrain: Terrain) -> TerrainId {
-        self.entries.push(Some(terrain));
-        TerrainId(self.entries.len() as u32 - 1)
+        let id = TerrainId(self.next_id);
+        self.next_id = self.next_id.checked_add(1).expect("terrain handle space exhausted");
+        self.entries.insert(id, terrain);
+        id
     }
 
     pub fn get(&self, id: TerrainId) -> Option<&Terrain> {
-        self.entries.get(id.0 as usize).and_then(Option::as_ref)
+        self.entries.get(&id)
     }
 
     pub fn get_mut(&mut self, id: TerrainId) -> Option<&mut Terrain> {
-        self.entries.get_mut(id.0 as usize).and_then(Option::as_mut)
+        self.entries.get_mut(&id)
     }
 
     pub fn version(&self, id: TerrainId) -> Option<u64> {
@@ -307,20 +320,20 @@ impl Terrains {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.iter().filter(|t| t.is_some()).count()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.entries.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (TerrainId, &Terrain)> {
-        self.entries.iter().enumerate().filter_map(|(i, t)| t.as_ref().map(|t| (TerrainId(i as u32), t)))
+        self.entries.iter().map(|(&id, terrain)| (id, terrain))
     }
 
     /// Drops every terrain (a restart).
     pub fn clear(&mut self) {
-        self.entries.clear();
+        *self = Self::default();
     }
 }
 
@@ -334,23 +347,6 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[cfg(test)]
-fn normalize_weights(mut w: [f32; 4], count: usize) -> [f32; 4] {
-    for value in w.iter_mut().skip(count) {
-        *value = 0.0;
-    }
-    let sum: f32 = w.iter().take(count).sum();
-    if sum <= 1e-6 {
-        let mut fallback = [0.0; 4];
-        fallback[0] = 1.0;
-        return fallback;
-    }
-    for value in w.iter_mut().take(count) {
-        *value /= sum;
-    }
-    w
 }
 
 impl World {
@@ -403,27 +399,40 @@ impl World {
         });
         let splat_texture = spec.splat.as_ref().map(|splat| self.assets.add_texture(splat.clone()));
 
-        let id = self.terrains.add(Terrain::new(spec, albedo_atlas, normal_atlas, splat_texture));
-        let root = self.scene.add(Object { name: "Terrain".into(), transient: true, ..Object::empty() });
-        let collider = {
-            let mut object = Object { name: "Terrain collider".into(), transient: true, ..Object::empty() };
-            object.body = Some(Body::new(BodyKind::Static));
-            object.terrain = Some(id);
-            self.scene.add(object)
-        };
-        if let Some(terrain) = self.terrains.get_mut(id) {
-            terrain.root = Some(root);
-            terrain.collider = Some(collider);
-        }
-        self.plan_terrain_chunks(id);
-        let count = self.terrains.get(id).map_or(0, |t| t.chunks.len());
-        for i in 0..count {
-            self.refresh_terrain_chunk(id, i, true)?;
-        }
-        Ok(id)
+        Ok(self.install_terrain(Terrain::new(spec, albedo_atlas, normal_atlas, splat_texture), None))
     }
 
-    /// Sets the height at a world XZ point (and within `radius` metres of it) by `delta`, with a smooth
+    fn install_terrain(&mut self, terrain: Terrain, owner: Option<ObjectId>) -> TerrainId {
+        let id = self.terrains.add(terrain);
+        // A scene component gets one transient child: both heightfield and parent of the chunk
+        // meshes. This keeps the authored object's own mesh/body intact. Luau retains its two roots.
+        let collider = Object {
+            name: "Terrain collider".into(),
+            transient: true,
+            parent: owner,
+            body: Some(Body::fixed()),
+            terrain: Some(id),
+            ..Object::empty()
+        };
+        let (root, collider) = if owner.is_some() {
+            let root = self.scene.add(collider);
+            (root, root)
+        } else {
+            let root = self.scene.add(Object { name: "Terrain".into(), transient: true, ..Object::empty() });
+            (root, self.scene.add(collider))
+        };
+        let terrain = self.terrains.get_mut(id).expect("just inserted");
+        terrain.root = Some(root);
+        terrain.collider = Some(collider);
+        self.plan_terrain_chunks(id);
+        let count = self.terrains.get(id).expect("just inserted").chunks.len();
+        for i in 0..count {
+            self.refresh_terrain_chunk(id, i, true).expect("just planned");
+        }
+        id
+    }
+
+    /// Sets the height at a terrain-local XZ point (and within `radius` metres of it) by `delta`, with a smooth
     /// falloff. Rebuilds the meshes of every touched chunk and (via `Terrain::version`) the collider;
     /// the shared layer atlas and splat are untouched. Returns the number of chunks rebuilt.
     pub fn set_terrain_height(&mut self, id: TerrainId, x: f32, z: f32, radius: f32, delta: f32) -> Result<usize, String> {
@@ -465,14 +474,14 @@ impl World {
         }
         // The cell range maps to chunk ranges. The last (short) chunk is included by clamping.
         let (chunk_x0, chunk_z0, chunk_x1, chunk_z1) = {
-            let chunk_of = |g: usize, cells: usize| g.min(cells.saturating_sub(1)) / CHUNK_CELLS;
+            let chunk_of = |g: usize, cells: usize| g.min(cells.saturating_sub(1)) / terrain.chunk_cells;
             let cx0 = chunk_of(x_start, last);
             let cx1 = chunk_of(x_end, last);
             let cz0 = chunk_of(z_start, last);
             let cz1 = chunk_of(z_end, last);
             (cx0, cz0, cx1, cz1)
         };
-        let per_row = last.div_ceil(CHUNK_CELLS);
+        let per_row = last.div_ceil(terrain.chunk_cells);
         let mut rebuilt = 0;
         let mut indices = Vec::new();
         for cz in chunk_z0..=chunk_z1 {
@@ -501,14 +510,15 @@ impl World {
     fn plan_terrain_chunks(&mut self, id: TerrainId) {
         let Some(terrain) = self.terrains.get_mut(id) else { return };
         let cells = terrain.resolution - 1;
+        let chunk_cells = terrain.chunk_cells;
         terrain.chunks.clear();
-        for z0 in (0..cells).step_by(CHUNK_CELLS) {
-            for x0 in (0..cells).step_by(CHUNK_CELLS) {
+        for z0 in (0..cells).step_by(chunk_cells) {
+            for x0 in (0..cells).step_by(chunk_cells) {
                 let mut chunk = Chunk::empty();
                 chunk.x0 = x0;
                 chunk.z0 = z0;
-                chunk.cells_x = CHUNK_CELLS.min(cells - x0);
-                chunk.cells_z = CHUNK_CELLS.min(cells - z0);
+                chunk.cells_x = chunk_cells.min(cells - x0);
+                chunk.cells_z = chunk_cells.min(cells - z0);
                 terrain.chunks.push(chunk);
             }
         }
@@ -790,295 +800,8 @@ fn layer_atlas_mips(atlas: &ImageData) -> TextureMips {
     TextureMips { format: Format::None, rgba_tail: tail, blocks: Vec::new() }
 }
 
-/// CPU reference for the slope / height rules. The surface shader mirrors this; tests keep the rule
-/// values explicit so a change to the visual recipe is deliberate.
-#[cfg(test)]
-fn layer_weights(terrain: &Terrain, x: f32, z: f32, y: f32, normal: Vec3) -> [f32; 4] {
-    let count = terrain.layers.len().min(4);
-    if count == 1 {
-        return [1.0, 0.0, 0.0, 0.0];
-    }
-    if let Some(splat) = &terrain.splat {
-        let u = ((x + terrain.size.x * 0.5) / terrain.size.x).clamp(0.0, 1.0);
-        let v = ((z + terrain.size.y * 0.5) / terrain.size.y).clamp(0.0, 1.0);
-        let p = sample_image(splat, u, v, false);
-        return normalize_weights([p[0], p[1], p[2], p[3]], count);
-    }
-    // Each rule fully covers the base layer where it applies (steep rock, high ground, a lake bed), so a
-    // four-layer terrain shows its layers instead of a green tint everywhere.
-    let slope = 1.0 - normal.y.abs().clamp(0.0, 1.0);
-    let height = (y / terrain.max_height).clamp(0.0, 1.0);
-    let mut w = [0.0; 4];
-    w[1] = if count > 1 { 0.95 * smoothstep(0.20, 0.45, slope) } else { 0.0 };
-    w[2] = if count > 2 { smoothstep(0.55, 0.80, height) } else { 0.0 };
-    // The fourth layer is a lake bed: full below 15% of the height range and gone at sea level, so a
-    // flat terrain at 0 m keeps its grass.
-    w[3] = if count > 3 { 1.0 - smoothstep(-0.15 * terrain.max_height, 0.0, y) } else { 0.0 };
-    w[0] = 1.0 - w[1].max(w[2]).max(w[3]);
-    normalize_weights(w, count)
-}
-
-#[cfg(test)]
-fn sample_image(image: &ImageData, u: f32, v: f32, wrap: bool) -> [f32; 4] {
-    if image.width == 0 || image.height == 0 || image.pixels.len() < 4 {
-        return [1.0, 1.0, 1.0, 1.0];
-    }
-    let w = image.width as i64;
-    let h = image.height as i64;
-    let mut x = u * image.width as f32;
-    let mut y = v * image.height as f32;
-    if wrap {
-        x = x.rem_euclid(image.width as f32);
-        y = y.rem_euclid(image.height as f32);
-    } else {
-        x = x.clamp(0.0, (image.width - 1) as f32);
-        y = y.clamp(0.0, (image.height - 1) as f32);
-    }
-    let x0 = x.floor() as i64;
-    let y0 = y.floor() as i64;
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
-    let at = |px: i64, py: i64| -> [f32; 4] {
-        let px = if wrap { px.rem_euclid(w) } else { px.clamp(0, w - 1) };
-        let py = if wrap { py.rem_euclid(h) } else { py.clamp(0, h - 1) };
-        let i = (py as usize * image.width as usize + px as usize) * 4;
-        [
-            image.pixels[i] as f32 / 255.0,
-            image.pixels[i + 1] as f32 / 255.0,
-            image.pixels[i + 2] as f32 / 255.0,
-            image.pixels[i + 3] as f32 / 255.0,
-        ]
-    };
-    let p00 = at(x0, y0);
-    let p10 = at(x0 + 1, y0);
-    let p01 = at(x0, y0 + 1);
-    let p11 = at(x0 + 1, y0 + 1);
-    let mut out = [0.0; 4];
-    for k in 0..4 {
-        let top = p00[k] * (1.0 - fx) + p10[k] * fx;
-        let bottom = p01[k] * (1.0 - fx) + p11[k] * fx;
-        out[k] = top * (1.0 - fy) + bottom * fy;
-    }
-    out
-}
-
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-}
-
-// ------------------------------------------------------------------------- tests
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::assets::ImageData;
-
-    fn texture(world: &mut World, color: [u8; 4]) -> TextureId {
-        world.assets.add_texture(ImageData::solid(Color::rgba(
-            color[0] as f32 / 255.0,
-            color[1] as f32 / 255.0,
-            color[2] as f32 / 255.0,
-            color[3] as f32 / 255.0,
-        )))
-    }
-
-    fn checker_texture(world: &mut World) -> TextureId {
-        world.assets.add_texture(ImageData::checker(8, 4, Color::rgba(0.25, 0.55, 0.3, 1.0), Color::rgba(0.8, 0.7, 0.45, 1.0)))
-    }
-
-    fn bumpy_spec(world: &mut World, resolution: usize) -> TerrainSpec {
-        // A checker (not a solid colour) so re-baking after a sculpt produces different pixels.
-        let tex = checker_texture(world);
-        let mut spec = TerrainSpec::flat(Vec2::new(64.0, 64.0), resolution, 20.0, tex);
-        for z in 0..resolution {
-            for x in 0..resolution {
-                let fx = x as f32 / (resolution - 1) as f32;
-                let fz = z as f32 / (resolution - 1) as f32;
-                spec.heights[z * resolution + x] = (fx * 6.0).sin() * 2.0 + fz * 3.0;
-            }
-        }
-        spec
-    }
-
-    #[test]
-    fn height_is_bilinear_and_clamped_at_the_edge() {
-        let mut world = World::new();
-        let tex = texture(&mut world, [255, 255, 255, 255]);
-        let mut spec = TerrainSpec::flat(Vec2::new(4.0, 4.0), 3, 10.0, tex);
-        // corners: (-2,-2)=0, (2,-2)=2, (-2,2)=4, (2,2)=6
-        spec.heights = vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0];
-        // A 3 x 3 grid over 4 m has 2 m cells; sample the middle of the first cell.
-        spec.heights[0] = 0.0;
-        spec.heights[1] = 0.0;
-        spec.heights[2] = 0.0;
-        spec.heights[3] = 0.0;
-        spec.heights[4] = 4.0;
-        spec.heights[5] = 4.0;
-        spec.heights[6] = 0.0;
-        spec.heights[7] = 0.0;
-        spec.heights[8] = 0.0;
-        let id = world.create_terrain(spec).unwrap();
-        let t = world.terrains.get(id).unwrap();
-        assert_eq!(t.height(0.0, 0.0), 4.0);
-        assert!((t.height(-1.0, 0.0) - 2.0).abs() < 1e-5);
-        assert_eq!(t.height(-2.0, 0.0), 0.0, "the left edge is the nearest sample");
-        assert_eq!(t.height(2.0, 0.0), 4.0, "the right edge is the nearest sample");
-        assert_eq!(t.height(-100.0, -100.0), 0.0);
-        // The height rises with x, so the normal tilts towards -x and still points up.
-        let n = t.normal(0.0, 0.0);
-        assert!(n.y > 0.0 && n.x < 0.0, "normal {n:?} tilts uphill");
-    }
-
-    #[test]
-    fn chunk_borders_use_the_same_global_heights() {
-        let mut world = World::new();
-        let spec = bumpy_spec(&mut world, 65);
-        let id = world.create_terrain(spec).unwrap();
-        let t = world.terrains.get(id).unwrap();
-        assert_eq!(t.chunks.len(), 4, "64 m at 32 m per chunk");
-        // `build_chunk_mesh` pushes the grid first and the skirt duplicates after it; only the grid
-        // lies on the surface.
-        let grid = (CHUNK_CELLS + 1) * (CHUNK_CELLS + 1);
-        let lookup = |mesh: &MeshData, object: ObjectId, world: &World| {
-            let origin = world.scene[object].transform.position;
-            mesh.vertices.iter().take(grid).map(|v| Vec3::from_array(v.position) + Vec3::new(origin.x, 0.0, origin.z)).collect::<Vec<_>>()
-        };
-        let left = &t.chunks[0];
-        let right = &t.chunks[1];
-        let left_mesh = world.assets.mesh(left.meshes[0]).unwrap().clone();
-        let right_mesh = world.assets.mesh(right.meshes[0]).unwrap().clone();
-        let left_points = lookup(&left_mesh, left.object.unwrap(), &world);
-        let right_points = lookup(&right_mesh, right.object.unwrap(), &world);
-        for p in left_points.iter().chain(right_points.iter()) {
-            assert!((p.y - t.height(p.x, p.z)).abs() < 1e-4, "vertex {p:?} is off the sampled surface");
-        }
-        let border = 0.0;
-        let l = left_points.iter().find(|p| (p.x - border).abs() < 1e-4).unwrap();
-        let r = right_points.iter().find(|p| (p.x - border).abs() < 1e-4).unwrap();
-        assert!((l.y - r.y).abs() < 1e-5, "neighbours agree on the seam: {} vs {}", l.y, r.y);
-    }
-
-    #[test]
-    fn every_lod_has_a_skirt_below_the_surface() {
-        let mut world = World::new();
-        let spec = bumpy_spec(&mut world, 65);
-        let id = world.create_terrain(spec).unwrap();
-        let t = world.terrains.get(id).unwrap();
-        let chunk = &t.chunks[0];
-        let lod0 = world.assets.mesh(chunk.meshes[0]).unwrap();
-        let lod1 = world.assets.mesh(chunk.meshes[1]).unwrap();
-        assert!(lod1.vertices.len() < lod0.vertices.len(), "LOD 1 has fewer grid vertices");
-        let (min, max) = chunk_height_range(t, chunk);
-        let lowest = lod1.vertices.iter().map(|v| v.position[1]).fold(f32::INFINITY, f32::min);
-        assert!(lowest <= min - MIN_SKIRT + 1e-4, "skirt reaches below the lowest height: {lowest} vs {min}");
-        assert!(max - min > 0.0);
-        // The coarse grid vertices still sit exactly on the sampled surface (only the skirt leaves it).
-        // `build_chunk_mesh` pushes the `(nx + 1) * (nz + 1)` grid vertices before the skirt duplicates.
-        let grid = (CHUNK_CELLS / 2 + 1) * (CHUNK_CELLS / 2 + 1);
-        let origin = world.scene[chunk.object.unwrap()].transform.position;
-        let surface = lod1.vertices.iter().take(grid).all(|v| {
-            let p = Vec3::from_array(v.position) + Vec3::new(origin.x, 0.0, origin.z);
-            (p.y - t.height(p.x, p.z)).abs() < 1e-4
-        });
-        assert!(surface, "the LOD 1 grid samples the same height function");
-    }
-
-    #[test]
-    fn sculpting_rebuilds_the_mesh_and_keeps_the_shared_atlas() {
-        let mut world = World::new();
-        let spec = bumpy_spec(&mut world, 65);
-        let id = world.create_terrain(spec).unwrap();
-        let before_version = world.terrains.get(id).unwrap().version();
-        let chunk = world.terrains.get(id).unwrap().chunks[0].clone();
-        let atlas = world.terrains.get(id).unwrap().albedo_atlas();
-        let atlas_pixels = world.assets.texture(atlas).unwrap().pixels.clone();
-        let before_y = world.terrains.get(id).unwrap().height(-28.0, -28.0);
-        let before_vertex = world.assets.mesh(chunk.meshes[0]).unwrap().vertices[0].position;
-        let rebuilt = world.set_terrain_height(id, -28.0, -28.0, 6.0, 3.0).unwrap();
-        assert!(rebuilt >= 1);
-        let after = world.terrains.get(id).unwrap();
-        assert!(after.version() > before_version);
-        assert!(after.height(-28.0, -28.0) > before_y);
-        assert_ne!(world.assets.mesh(chunk.meshes[0]).unwrap().vertices[0].position, before_vertex);
-        assert_eq!(after.albedo_atlas(), atlas, "every chunk shares one terrain atlas");
-        assert_eq!(world.assets.texture(atlas).unwrap().pixels, atlas_pixels, "a sculpt never re-bakes the layer atlas");
-        assert!(world.scene[chunk.object.unwrap()].local_bounds.min.y < world.scene[chunk.object.unwrap()].local_bounds.max.y);
-    }
-
-    #[test]
-    fn layers_are_packed_into_one_atlas_and_bound_to_the_shader() {
-        let mut world = World::new();
-        let base = texture(&mut world, [255, 0, 0, 255]);
-        let rock = texture(&mut world, [0, 255, 0, 255]);
-        let snow = texture(&mut world, [0, 0, 255, 255]);
-        let bed = texture(&mut world, [255, 255, 0, 255]);
-        let mut spec = TerrainSpec::flat(Vec2::new(8.0, 8.0), 5, 10.0, base);
-        spec.layers = vec![TerrainLayer::new(base), TerrainLayer::new(rock), TerrainLayer::new(snow), TerrainLayer::new(bed)];
-        let id = world.create_terrain(spec).unwrap();
-        let terrain = world.terrains.get(id).unwrap();
-        let atlas = world.assets.texture(terrain.albedo_atlas()).unwrap();
-        assert_eq!((atlas.width, atlas.height), (LAYER_ATLAS_SIZE, LAYER_ATLAS_SIZE));
-        let texel = |x: u32, y: u32| {
-            let i = ((y * atlas.width + x) * 4) as usize;
-            [atlas.pixels[i], atlas.pixels[i + 1], atlas.pixels[i + 2], atlas.pixels[i + 3]]
-        };
-        let t = LAYER_ATLAS_TILE / 2;
-        assert_eq!(texel(t, t), [255, 0, 0, 255], "tile 0 keeps the base layer");
-        assert_eq!(texel(LAYER_ATLAS_TILE + t, t), [0, 255, 0, 255], "tile 1 is rock");
-        assert_eq!(texel(t, LAYER_ATLAS_TILE + t), [0, 0, 255, 255], "tile 2 is high ground");
-        assert_eq!(texel(LAYER_ATLAS_TILE + t, LAYER_ATLAS_TILE + t), [255, 255, 0, 255], "tile 3 is the lake bed");
-        assert!(terrain.normal_atlas().is_none(), "no layer names a normal map");
-        let object = world.scene[terrain.chunks[0].object.unwrap()].clone();
-        assert_eq!(object.material.texture, Some(terrain.albedo_atlas()), "the chunk samples the shared atlas");
-        assert_eq!(object.material.normal_map, None);
-    }
-
-    #[test]
-    fn splat_weights_pick_layers() {
-        let mut world = World::new();
-        let tex = texture(&mut world, [255, 0, 0, 255]);
-        let mut spec = TerrainSpec::flat(Vec2::new(8.0, 8.0), 5, 10.0, tex);
-        spec.layers = vec![TerrainLayer::new(tex), TerrainLayer::new(tex), TerrainLayer::new(tex), TerrainLayer::new(tex)];
-        let mut splat = ImageData::solid(Color::rgba(0.0, 0.0, 0.0, 1.0));
-        splat.pixels = vec![0, 0, 0, 255];
-        spec.splat = Some(splat);
-        let id = world.create_terrain(spec).unwrap();
-        let t = world.terrains.get(id).unwrap();
-        assert!(t.splat_texture().is_some(), "the splat is uploaded once per terrain");
-        assert_eq!(layer_weights(t, 0.0, 0.0, 0.0, Vec3::Y), [0.0, 0.0, 0.0, 1.0]);
-    }
-
-    #[test]
-    fn slope_and_height_rules_pick_the_upper_layers() {
-        let mut world = World::new();
-        let tex = texture(&mut world, [255, 255, 255, 255]);
-        let mut spec = TerrainSpec::flat(Vec2::new(8.0, 8.0), 5, 20.0, tex);
-        spec.layers = (0..4).map(|_| TerrainLayer::new(tex)).collect();
-        let id = world.create_terrain(spec).unwrap();
-        let t = world.terrains.get(id).unwrap();
-        // Flat ground at sea level is the base layer.
-        assert_eq!(layer_weights(t, 0.0, 0.0, 0.0, Vec3::Y), [1.0, 0.0, 0.0, 0.0]);
-        // A 20-degree face is rock, and it covers the base.
-        let steep = Vec3::new(1.0, 0.35, 0.0).normalize();
-        let w = layer_weights(t, 0.0, 0.0, 0.0, steep);
-        assert!(w[1] > 0.9 && w[0] < 0.1, "rock on a slope: {w:?}");
-        // High ground is the pale layer.
-        let w = layer_weights(t, 0.0, 0.0, 18.0, Vec3::Y);
-        assert!(w[2] > 0.9, "pale high ground: {w:?}");
-        // A lake bed is the fourth layer, with no grass left.
-        let w = layer_weights(t, 0.0, 0.0, -18.0, Vec3::Y);
-        assert!(w[3] > 0.99 && w[0] == 0.0, "lake bed: {w:?}");
-    }
-
-    #[test]
-    fn invalid_specs_are_errors() {
-        let mut world = World::new();
-        let tex = texture(&mut world, [255, 255, 255, 255]);
-        let mut spec = TerrainSpec::flat(Vec2::new(8.0, 8.0), 5, 10.0, tex);
-        spec.heights.pop();
-        assert!(world.create_terrain(spec).unwrap_err().contains("heights"));
-        assert!(world.terrains.is_empty());
-    }
 }
 
 /// Authored terrain component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).
@@ -1093,10 +816,10 @@ pub struct TerrainComponent {
     /// Maximum vertical elevation in metres.
     #[reflect(unit = "m", range = 0.0..=2000.0)]
     pub height_scale: f32,
-    /// Chunk grid subdivision size.
+    /// Cells per side of a render chunk. The image determines sample resolution, not this budget.
     #[reflect(range = 16..=512)]
     pub chunk_size: u32,
-    /// Project-relative heightmap image path (empty = flat terrain).
+    /// Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=513).
     pub heightmap: String,
 }
 

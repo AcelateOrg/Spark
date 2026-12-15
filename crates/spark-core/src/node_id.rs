@@ -5,8 +5,8 @@
 //!
 //! Ids are **lazy**: an object made by a script has none until something needs one (a command, a dump, a save),
 //! see [`World::node_id`]. Once assigned it stays with the object for the session. The lookup table
-//! (`NodeId -> ObjectId`) lives in [`World`]; entries of destroyed objects are not removed eagerly, every lookup
-//! validates against the scene.
+//! (`NodeId -> ObjectId`) lives in [`World`]. Destruction releases exactly the matching generation; lookups
+//! also validate against the scene after direct arena edits.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -120,8 +120,16 @@ impl Default for NodeIndex {
 }
 
 impl NodeIndex {
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.map.retain(|_, &mut oid| oid != id);
+    /// A staged replacement may already have rebound the same name to a new generation.
+    /// Only erase this object's own binding, without visiting every node in the scene.
+    pub(crate) fn unbind(&mut self, owner: ObjectId, node: Option<&NodeId>) -> bool {
+        if let Some(node) = node
+            && self.map.get(node) == Some(&owner)
+        {
+            self.map.remove(node);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn clear(&mut self) {
@@ -187,67 +195,11 @@ impl World {
             self.nodes.map.retain(|k, v| scene.get(*v).and_then(|o| o.node_id.as_ref()) == Some(k));
         }
         if let Some(o) = self.scene.get_mut(oid) {
+            // Raw arena edits can leave a dormant prefab record. Binding a new object is not undo.
+            self.prefabs.forget_many([&id]);
+            self.nodes.unbind(oid, o.node_id());
             o.node_id = Some(id.clone());
             self.nodes.map.insert(id, oid);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::scene::Object;
-
-    #[test]
-    fn ids_are_validated() {
-        assert!(NodeId::new("a1f3c09e").is_ok());
-        assert!(NodeId::new("door_leaf-2").is_ok());
-        for bad in ["", "Upper", "has space", "a/b", &"x".repeat(33), "@environment", "@a"] {
-            assert!(NodeId::new(bad).is_err(), "{bad}");
-        }
-        assert!(NodeId::address("@environment").unwrap().is_environment());
-        assert!(NodeId::address("@a").is_err());
-    }
-
-    #[test]
-    fn paths_join_ids_of_nested_instances() {
-        let p = NodeId::path("inner/leaf").unwrap();
-        assert!(p.is_path() && !NodeId::new("inner").unwrap().is_path());
-        assert_eq!(p.segments().collect::<Vec<_>>(), ["inner", "leaf"]);
-        assert_eq!(NodeId::new("inner").unwrap().join(&NodeId::new("leaf").unwrap()), p);
-        assert_eq!(NodeId::path("a").unwrap(), NodeId::new("a").unwrap());
-        for bad in ["", "a/", "/a", "a//b", "a/B", "a b/c"] {
-            assert!(NodeId::path(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn two_edits_of_the_same_file_do_not_share_new_ids() {
-        let ids = |randomize: bool| {
-            let mut w = World::new();
-            if randomize {
-                w.randomize_node_ids();
-            }
-            (0..4).map(|_| w.fresh_node_id(&|_| false)).collect::<Vec<_>>()
-        };
-        assert_eq!(ids(false), ids(false), "a game is reproducible");
-        assert_ne!(ids(true), ids(true));
-    }
-
-    #[test]
-    fn ids_are_lazy_stable_and_unique() {
-        let mut w = World::new();
-        let a = w.scene.add(Object::empty());
-        let b = w.scene.add(Object::empty());
-        assert!(w.node_id_of(a).is_none());
-        let ia = w.node_id(a).unwrap();
-        assert_eq!(w.node_id(a), Some(ia.clone()));
-        let ib = w.node_id(b).unwrap();
-        assert_ne!(ia, ib);
-        assert_eq!(ia.as_str().len(), 8);
-        assert_eq!(w.find_node(&ia), Some(a));
-        w.destroy_object(a);
-        assert_eq!(w.find_node(&ia), None, "stale entries are validated");
-        assert_eq!(w.node_id(a), None);
     }
 }

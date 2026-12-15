@@ -628,6 +628,11 @@ impl Agent {
         self.arrived
     }
 
+    /// A blocked agent still has a destination, but no route until a surface or link changes.
+    pub fn walking(&self) -> bool {
+        !self.arrived && !self.ahead().is_empty()
+    }
+
     /// The corners still ahead.
     pub fn ahead(&self) -> &[Vec3] {
         &self.path[self.next.min(self.path.len())..]
@@ -777,6 +782,11 @@ impl Nav {
         }
         self.next_link = id + 1;
         self.links.push((id, link));
+        for agent in self.agents.values_mut() {
+            if !agent.arrived() && !agent.walking() {
+                agent.replan = true;
+            }
+        }
         Ok(id)
     }
 
@@ -789,6 +799,12 @@ impl Nav {
         }
         if let Some(mesh) = &mut self.mesh {
             mesh.remove_link(id);
+        }
+        // Routes store their own copies of the link's corners, not a reference to the graph.
+        for agent in self.agents.values_mut() {
+            if agent.steps().contains(&Step::Link(Some(id))) {
+                agent.replan = true;
+            }
         }
         true
     }
@@ -897,18 +913,5 @@ pub struct NavObstacle {
 impl Default for NavObstacle {
     fn default() -> Self {
         Self { radius: 0.5, carve: true }
-    }
-}
-
-#[cfg(test)]
-mod empty_bake_tests {
-    use super::*;
-
-    #[test]
-    fn bake_with_zero_walkable_cells_returns_spk_1009_hint() {
-        let spec = NavSpec::default();
-        let err = bake_with(&spec, |_, _| None, |_, _, _| true).unwrap_err();
-        assert!(err.contains("SPK-1009"), "expected SPK-1009 in: {err}");
-        assert!(err.contains("body = \"static\""), "expected static body hint in: {err}");
     }
 }

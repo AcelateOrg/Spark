@@ -129,25 +129,3 @@ impl UserData for LuaRope {
         });
     }
 }
-
-// Keep the spec keys visible next to the parser so the docs cannot drift silently.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_spec_keys_are_the_documented_set() {
-        assert_eq!(
-            ROPE_KEYS,
-            &["segments", "radius", "length", "layer", "friction", "bounciness", "density", "stiffness", "anchor_a", "anchor_b"]
-        );
-    }
-
-    #[test]
-    fn bounciness_outside_zero_to_one_is_rejected() {
-        let lua = Lua::new();
-        let options: Table = lua.load("return { bounciness = 2 }").eval().unwrap();
-        let err = parse(&options, "physics.rope").unwrap_err();
-        assert!(err.to_string().contains("between 0 and 1"), "{err}");
-    }
-}

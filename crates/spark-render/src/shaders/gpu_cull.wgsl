@@ -2,7 +2,7 @@
 // for an opaque one, a record the previous frame's Hi-Z pyramid proves hidden, then appends the survivors to their
 // batch's compacted list and bumps that batch's indirect instance count.
 //
-// The CPU builds the records and the identity list; this pass only decides what the color pass draws. Every decision
+// The CPU maintains the records and shadow addresses; this pass only decides what the color pass draws. Every decision
 // mirrors `culling.rs` (phase 1) and `occlusion.rs::hidden` (phase 2) so the GPU and CPU paths draw the same objects.
 // The pyramid is the CPU-decoded level 0 (eye distances along the camera axis), uploaded as a plain array: the GPU
 // never decodes depth and can never disagree with the CPU about a tile's distance.
@@ -18,8 +18,8 @@ struct CullParams {
 };
 
 // One instance record the pass may draw. `min` / `max` are the object's local bounds; the model matrix comes from the
-// object buffer at `info.z`. `info`: x = batch index, y = flags (1 = opaque, so phase 2 may reject it), z = object
-// record index, w = the batch's first record (its compacted list base).
+// object buffer at `info.z`. `info`: x = batch index, y = flags (1 = opaque), z = object slot,
+// w = opaque list base or depth-ordered blended destination (0xffffffff when clipped).
 struct CullRecord {
     min: vec4<f32>,
     max: vec4<f32>,
@@ -170,19 +170,31 @@ fn hidden(p: CullParams, model: mat4x4<f32>, r: CullRecord) -> bool {
 }
 
 @compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= params.counters.x) {
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    // Tall scenes can exceed a device's one-dimensional dispatch limit.
+    let index = gid.x + gid.y * groups.x * 64u;
+    if (index >= params.counters.x) {
         return;
     }
-    let r = records[gid.x];
+    let r = records[index];
+    let batch = r.info.x;
+    if (r.info.y & 1u) == 0u {
+        // Transparent objects are never Hi-Z culled. Use the already computed CPU
+        // frustum mask and compacted rank. Count atomically, never order atomically.
+        if r.info.w == 0xffffffffu {
+            atomicAdd(&counts[params.counters.y + 1u], 1u);
+            return;
+        }
+        visible[r.info.w] = r.info.z;
+        atomicAdd(&args[batch * ARGS_WORDS + 1u], 1u);
+        atomicAdd(&counts[params.counters.y], 1u);
+        return;
+    }
     let model = objects[r.info.z].model;
-    // Phase 1 (every record) and phase 2 (opaque records only, exactly like `occlusion.rs`): a transparent object is
-    // never rejected by the Hi-Z pyramid, because a blended surface can legitimately draw over what it covers.
-    if (outside_frustum(params.view_proj, model, r) || ((r.info.y & 1u) != 0u && hidden(params, model, r))) {
+    if outside_frustum(params.view_proj, model, r) || hidden(params, model, r) {
         atomicAdd(&counts[params.counters.y + 1u], 1u);
         return;
     }
-    let batch = r.info.x;
     let slot = atomicAdd(&counts[batch], 1u);
     visible[r.info.w + slot] = r.info.z;
     atomicMax(&args[batch * ARGS_WORDS + 1u], slot + 1u);

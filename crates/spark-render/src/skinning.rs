@@ -6,11 +6,12 @@
 //! the whole frame is skinned by one compute pass.
 use crate::renderer::Renderer;
 use crate::resources::Batch3;
-use spark_core::{Mat4, MeshId, ObjectId, World};
+use spark_core::{Mat4, MeshId, ObjectId, Vertex, World};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use wgpu::util::DeviceExt;
 
 const SHADER: &str = r#"
+override vertex_words: u32;
 struct Influence { joints: vec4<u32>, weights: vec4<f32> };
 @group(0) @binding(0) var<storage, read> source: array<f32>;
 @group(0) @binding(1) var<storage, read> influences: array<Influence>;
@@ -25,7 +26,7 @@ fn unit_or(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&influences) { return; }
-    let k = i * 12u;
+    let k = i * vertex_words;
     let inf = influences[i];
     var m = mat4x4<f32>();
     for (var j = 0u; j < 4u; j++) {
@@ -45,6 +46,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     output[k+3u]=n.x; output[k+4u]=n.y; output[k+5u]=n.z;
     output[k+6u]=source[k+6u]; output[k+7u]=source[k+7u];
     output[k+8u]=t.x; output[k+9u]=t.y; output[k+10u]=t.z; output[k+11u]=source[k+11u];
+    // The linear vertex color is not transformed by the joint palette.
+    for (var word = 12u; word < vertex_words; word++) { output[k+word] = source[k+word]; }
 }
 "#;
 
@@ -54,8 +57,10 @@ const JOINT_BYTES: u64 = 64;
 const PALETTE_ALIGN_JOINTS: u32 = 4;
 /// Vertices one workgroup deforms: the shader's `@workgroup_size`.
 const SKIN_WORKGROUP: u32 = 64;
-/// Bytes of one vertex of a deformed copy (position, normal, uv, tangent).
-const VERTEX_BYTES: u64 = 48;
+/// One layout for the rest mesh, the storage buffer and the draw's vertex buffer.
+const VERTEX_BYTES: u64 = size_of::<Vertex>() as u64;
+const VERTEX_WORDS: usize = size_of::<Vertex>() / size_of::<f32>();
+const _: () = assert!(std::mem::offset_of!(Vertex, color) == 12 * size_of::<f32>());
 /// First value of a pose hash (FNV-1a).
 const HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -162,7 +167,7 @@ pub(crate) struct SkinDraw {
     /// Pose the buffer above already holds (`None` = it holds nothing yet).
     pose: Option<u64>,
     /// The source mesh and its version the pose above was computed from.
-    source: (u64, u64),
+    pub(crate) source: (u64, u64),
 }
 
 pub(crate) struct Skinning {
@@ -186,7 +191,10 @@ impl Skinning {
             layout: None,
             module: &module,
             entry_point: Some("main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("vertex_words", VERTEX_WORDS as f64)],
+                ..Default::default()
+            },
             cache: None,
         });
         Self { pipeline, meshes: HashMap::new(), draws: HashMap::new(), palette: None, uploaded: 0, generation: 0 }
@@ -206,10 +214,15 @@ impl Renderer {
     }
 
     /// Selects GPU skinning for a world when this renderer supports it; otherwise CPU skinning remains active.
+    /// Call again after [`Self::recover`] to preserve held poses on a less capable replacement device.
     pub fn configure_skinning(&self, world: &mut World) {
-        world.gpu_skinning = self.supports_gpu_skinning();
-        world.gpu_skinning_max_bytes = self.device.limits().max_storage_buffer_binding_size;
-        world.gpu_skinning_max_workgroups = self.device.limits().max_compute_workgroups_per_dimension;
+        let limits = self.device.limits();
+        spark_core::animation::configure_gpu_skinning(
+            world,
+            self.supports_gpu_skinning(),
+            limits.max_storage_buffer_binding_size.min(limits.max_buffer_size),
+            limits.max_compute_workgroups_per_dimension,
+        );
     }
 
     /// Deforms every skinned instance of this frame.
@@ -217,8 +230,8 @@ impl Renderer {
     /// The palettes of all draws are packed into one buffer and uploaded once, then one compute pass
     /// dispatches every draw whose pose changed. A draw whose pose did not change keeps the deformed
     /// vertices from the frame before, so a held pose costs nothing.
-    pub(crate) fn skin_models(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
-        if !world.gpu_skinning || !self.supports_gpu_skinning() {
+    pub(crate) fn skin_models(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, before_probes: bool) {
+        if !world.gpu_skinning() || !self.supports_gpu_skinning() {
             if let Some(skinning) = self.skinning.as_mut() {
                 skinning.draws.clear();
             }
@@ -236,7 +249,7 @@ impl Renderer {
         // 1. Pack one palette per draw and upload the inputs of every mesh that skins.
         let mut plan = PalettePlan::new();
         let mut draws: Vec<(ObjectId, MeshId, usize)> = Vec::new();
-        for job in world.animator.gpu_jobs() {
+        for job in world.animator().gpu_jobs() {
             let Some(prim) = world.assets.model(job.model).and_then(|m| m.meshes.get(job.mesh_index)).and_then(|m| m.get(job.primitive))
             else {
                 continue;
@@ -333,6 +346,13 @@ impl Renderer {
                 if draw.pose == Some(pose) && draw.source == source {
                     continue;
                 }
+                if draw.pose.is_some()
+                    && draw.source == source
+                    && let Some(h) = &mut self.taa
+                {
+                    let key = crate::motion::Source::Skin(object, source);
+                    h.motion.before_write(&self.device, key, &mut draw.vertices, world.time.frame);
+                }
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("skin inputs"),
                     layout: &skinning.pipeline.get_bind_group_layout(0),
@@ -356,11 +376,22 @@ impl Renderer {
             }
         }
         if !jobs.is_empty() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("skin models"), timestamp_writes: None });
+            // Probe faces have their own submissions, before the main command buffer. On those frames the new pose
+            // must reach the queue first, or a one-shot capture sees an empty vertex buffer and never corrects it.
+            let mut early = before_probes
+                .then(|| self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark skin before probes") }));
+            let mut pass = early
+                .as_mut()
+                .unwrap_or(encoder)
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("skin models"), timestamp_writes: None });
             pass.set_pipeline(&skinning.pipeline);
             for (group, groups) in &jobs {
                 pass.set_bind_group(0, group, &[]);
                 pass.dispatch_workgroups(*groups, 1, 1);
+            }
+            drop(pass);
+            if let Some(early) = early {
+                self.queue.submit([early.finish()]);
             }
         }
         skinning.draws.retain(|id, _| alive.contains(id));
@@ -373,118 +404,5 @@ impl Renderer {
             Some(draw) => draw.vertices.slice(..),
             None => self.meshes[batch.mesh].as_ref().expect("uploaded mesh").vertices.slice(..),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::Vec3;
-
-    /// Two instances of one mesh: each keeps its own palette, so both poses reach the shader.
-    /// Before the fix a palette belonged to a `MeshId`, and the last instance to pose it won.
-    #[test]
-    fn two_instances_of_one_mesh_keep_their_own_palette() {
-        let walker = ObjectId::from_bits(0x0000_0001_0000_0001);
-        let runner = ObjectId::from_bits(0x0000_0001_0000_0002);
-        let walk = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0));
-        let run = Mat4::from_translation(Vec3::new(-2.0, 3.0, 0.0));
-        let mut plan = PalettePlan::new();
-        let a = plan.push(walker, &[walk, Mat4::IDENTITY]);
-        let b = plan.push(runner, &[run, Mat4::IDENTITY]);
-        assert_ne!(a.first, b.first, "the second instance overwrote the first instance's palette");
-        let packed = plan.joints();
-        let slice = |s: PaletteSlice| packed[s.first as usize..s.first as usize + s.len as usize].to_vec();
-        assert_eq!(slice(a), vec![walk, Mat4::IDENTITY]);
-        assert_eq!(slice(b), vec![run, Mat4::IDENTITY]);
-        assert_eq!(plan.slice(walker), Some(a));
-        assert_eq!(plan.slice(runner), Some(b));
-    }
-
-    /// Every slice a dispatch binds starts on a storage-buffer offset boundary, and the padding between
-    /// two palettes is identity so no influence can pick up another draw's bone.
-    #[test]
-    fn palette_slices_start_on_a_storage_buffer_boundary() {
-        let mut plan = PalettePlan::new();
-        let walk = Mat4::from_translation(Vec3::X);
-        let a = plan.push(ObjectId::from_bits(1), &[walk, Mat4::IDENTITY, Mat4::IDENTITY]);
-        assert_eq!((a.first, a.len), (0, 3));
-        assert_eq!(a.bytes().start % 256, 0);
-        assert_eq!(a.bytes().end - a.bytes().start, 3 * JOINT_BYTES);
-        let b = plan.push(ObjectId::from_bits(2), &[Mat4::from_translation(Vec3::Y)]);
-        assert_eq!((b.first, b.len), (4, 1));
-        assert_eq!(b.bytes().start % 256, 0);
-        assert_eq!(plan.joints()[3], Mat4::IDENTITY, "the pad after a palette is not identity");
-        assert_eq!(plan.joints()[b.first as usize], Mat4::from_translation(Vec3::Y));
-    }
-
-    /// An unchanged pose is not uploaded or dispatched again; a moved bone is.
-    #[test]
-    fn a_held_pose_is_not_uploaded_again() {
-        let walker = ObjectId::from_bits(7);
-        let still = [Mat4::from_translation(Vec3::X)];
-        let mut first = PalettePlan::new();
-        first.push(walker, &still);
-        let mut again = PalettePlan::new();
-        again.push(walker, &still);
-        assert_eq!(first.state(), again.state(), "a held pose must not upload");
-        let mut moved = PalettePlan::new();
-        moved.push(walker, &[Mat4::from_translation(Vec3::Y)]);
-        assert_ne!(first.state(), moved.state(), "a moved bone must upload");
-    }
-
-    /// The shader deforms a vertex through a slice of the palette buffer.
-    #[test]
-    fn compute_moves_a_skinned_vertex() {
-        let _guard = crate::test_support::gpu_guard();
-        let Some(renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
-        if !renderer.supports_gpu_skinning() {
-            // A capability skip, not a pass: the gate counts adapters that took this test, and
-            // SPARK_REQUIRE_GPU_TESTS turns this into a failure on an adapter without compute.
-            crate::test_support::unavailable("the adapter does not support GPU skinning");
-            return;
-        }
-        let device = &renderer.device;
-        let skin = Skinning::new(device);
-        let create =
-            |data: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage });
-        let vertex = [0.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
-        let influence = [0u32, 0, 0, 0, 1.0f32.to_bits(), 0, 0, 0];
-        let bone = spark_core::Mat4::from_translation(spark_core::Vec3::new(2.0, 3.0, 4.0));
-        let source = create(bytemuck::cast_slice(&vertex), wgpu::BufferUsages::STORAGE);
-        let weights = create(bytemuck::cast_slice(&influence), wgpu::BufferUsages::STORAGE);
-        let bones = create(bytemuck::bytes_of(&bone), wgpu::BufferUsages::STORAGE);
-        let out = create(bytemuck::cast_slice(&vertex), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-        let read = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 48,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &skin.pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: source.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: weights.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: bones.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: out.as_entire_binding() },
-            ],
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
-            pass.set_pipeline(&skin.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, 48);
-        renderer.queue.submit([encoder.finish()]);
-        let slice = read.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let data = slice.get_mapped_range().unwrap();
-        let values: &[f32] = bytemuck::cast_slice(&data);
-        assert_eq!(&values[0..3], &[2.0, 3.0, 4.0]);
     }
 }

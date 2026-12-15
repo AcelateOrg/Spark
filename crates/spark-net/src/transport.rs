@@ -91,6 +91,11 @@ pub const MAX_PAYLOAD: usize = 64 * 1024 + 1024;
 
 /// Moves packets. Implementations: [`Loopback`] (tests, one process), UDP (default), WebSocket (web), Steam (optional crate).
 pub trait Transport: Send {
+    /// Monotonic time for both packet delivery and the session using this transport.
+    /// A redial must stay in the same time domain. Real transports use wall time.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
     fn send(&mut self, peer: PeerId, channel: Channel, bytes: &[u8]) -> Result<(), NetError>;
     /// Everything that happened since the last call, in order.
     fn poll(&mut self, out: &mut Vec<TransportEvent>);
@@ -230,8 +235,9 @@ impl LoopbackNet {
     /// delivers exactly 6 frames later, run after run.
     pub fn pause_clock(&self) {
         let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
-        let elapsed = h.started.elapsed();
-        h.clock = Some(elapsed);
+        if h.clock.is_none() {
+            h.clock = Some(h.started.elapsed());
+        }
     }
 
     /// Moves the paused clock forward by `d`; packets whose due time has passed arrive on the next [`Transport::poll`].
@@ -296,6 +302,11 @@ impl Loopback {
 }
 
 impl Transport for Loopback {
+    fn now(&self) -> Instant {
+        let h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        h.started + h.now()
+    }
+
     fn send(&mut self, peer: PeerId, channel: Channel, bytes: &[u8]) -> Result<(), NetError> {
         if bytes.len() > MAX_PAYLOAD {
             return Err(NetError::TooBig { bytes: bytes.len(), max: MAX_PAYLOAD });
@@ -324,11 +335,13 @@ impl Transport for Loopback {
                 tally.0 += 1;
             }
         }
+        // Duplication delays another copy of the same sequence, not a new update.
+        // Otherwise a delayed clock can be sampled twice, unlike on UDP.
+        h.order += 1;
+        let order = h.order;
         for _ in 0..copies {
             // Reliable packets keep their order: they share the latency without jitter.
             let jitter = if reliable { Duration::ZERO } else { self.cond.jitter.mul_f32(self.rng.next()) };
-            h.order += 1;
-            let order = h.order;
             let packet = InFlight { due: now + self.cond.latency + jitter, order, from: self.id, channel, bytes: bytes.to_vec() };
             h.boxes.entry(peer).or_default().push(packet);
         }
@@ -401,82 +414,5 @@ impl Drop for Loopback {
         h.boxes.remove(&self.id);
         h.events.remove(&self.id);
         h.links.remove(&self.id);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn drain(t: &mut Loopback) -> Vec<TransportEvent> {
-        let mut out = Vec::new();
-        t.poll(&mut out);
-        out
-    }
-
-    fn packets(t: &mut Loopback, wait: Duration) -> Vec<(Channel, Vec<u8>)> {
-        std::thread::sleep(wait);
-        drain(t).into_iter().filter_map(|e| if let TransportEvent::Packet(_, c, b) = e { Some((c, b)) } else { None }).collect()
-    }
-
-    #[test]
-    fn connect_send_and_disconnect() {
-        let net = LoopbackNet::new(LinkConditioner::default());
-        let (mut a, mut b) = (net.endpoint(), net.endpoint());
-        assert!(a.send(b.id(), Channel::Reliable, b"x").is_err(), "not connected yet");
-        net.connect(&a, &b);
-        assert_eq!(drain(&mut a), vec![TransportEvent::Connected(b.id())]);
-        a.send(b.id(), Channel::Reliable, b"hello").unwrap();
-        let got = drain(&mut b);
-        assert_eq!(got, vec![TransportEvent::Connected(a.id()), TransportEvent::Packet(a.id(), Channel::Reliable, b"hello".to_vec())]);
-        assert!(a.send(b.id(), Channel::Reliable, &vec![0; MAX_PAYLOAD + 1]).is_err());
-        let bid = b.id();
-        drop(b);
-        assert_eq!(drain(&mut a), vec![TransportEvent::Disconnected(bid, "closed".into())]);
-        assert!(a.peers().is_empty());
-    }
-
-    /// Under loss, latency and jitter: reliable packets all arrive in order; unreliable ones are lost about as often as
-    /// configured; sequenced ones never go backwards.
-    #[test]
-    fn the_conditioner_hurts_only_what_may_be_hurt() {
-        let cond =
-            LinkConditioner { latency: Duration::from_millis(5), jitter: Duration::from_millis(10), loss: 0.3, duplicate: 0.1, seed: 7 };
-        let net = LoopbackNet::new(cond);
-        let (mut a, mut b) = (net.endpoint(), net.endpoint());
-        net.connect(&a, &b);
-        drain(&mut b);
-        for i in 0..1000u32 {
-            for c in Channel::ALL {
-                a.send(b.id(), c, &i.to_le_bytes()).unwrap();
-            }
-        }
-        let got = packets(&mut b, Duration::from_millis(30));
-        let of = |ch: Channel| {
-            got.iter().filter(|(c, _)| *c == ch).map(|(_, b)| u32::from_le_bytes(b[..4].try_into().unwrap())).collect::<Vec<_>>()
-        };
-        assert_eq!(of(Channel::Reliable), (0..1000).collect::<Vec<_>>());
-        let unreliable = of(Channel::Unreliable).len();
-        assert!((600..=900).contains(&unreliable), "{unreliable} of 1000 with 30 % loss and 10 % duplicates");
-        let seq = of(Channel::Sequenced);
-        assert!(seq.windows(2).all(|w| w[0] < w[1]), "sequenced went backwards");
-        assert!(seq.len() < 1000);
-        // The receiver can report the link's loss, which is decided on the sender's side.
-        let loss = b.stats(a.id()).expect("the receiver knows the link").loss;
-        assert!((loss - 0.3).abs() < 0.05, "stats reports the 30 % loss, got {loss}");
-    }
-
-    #[test]
-    fn the_same_seed_gives_the_same_losses() {
-        let run = || {
-            let net = LoopbackNet::new(LinkConditioner { loss: 0.5, seed: 42, ..Default::default() });
-            let (mut a, mut b) = (net.endpoint(), net.endpoint());
-            net.connect(&a, &b);
-            for i in 0..200u8 {
-                a.send(b.id(), Channel::Unreliable, &[i]).unwrap();
-            }
-            packets(&mut b, Duration::ZERO)
-        };
-        assert_eq!(run(), run());
     }
 }

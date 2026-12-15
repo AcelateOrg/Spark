@@ -206,7 +206,7 @@ fn replace_instances(world: &mut World, update: &mut PrefabUpdate<'_>) -> Result
     let mut objects = Vec::new();
     let mut stack: Vec<_> = world.scene.roots().into_iter().rev().collect();
     while let Some(oid) = stack.pop() {
-        if world.node_id_of(oid).is_some_and(|id| update.affects(id)) {
+        if world.node_id_of(oid).is_some_and(|id| update.affects(id) && world.prefab_instance(id).is_some()) {
             objects.push(oid);
         } else {
             stack.extend(world.scene[oid].child_ids().iter().rev().copied());

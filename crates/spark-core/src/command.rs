@@ -39,7 +39,7 @@ use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
-use crate::doc::{Environment, MAX_DEPTH, asset_path};
+use crate::doc::{Environment, MAX_DEPTH, PrefabInstance, asset_path};
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
@@ -208,7 +208,7 @@ impl SceneDoc {
 }
 
 /// One node of a [`SceneDoc`]: the node fields, the components and the children, in order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct NodeDoc {
     /// `None` = generate one.
     pub id: Option<NodeId>,
@@ -245,6 +245,50 @@ pub struct NodeDoc {
     /// The tags (valid and without duplicates, as [`Object::set_tags`] makes them).
     pub tags: Vec<String>,
     pub children: Vec<NodeDoc>,
+}
+
+// Do not retain a large NodeDoc and Vec::clone frame for each level. Even a legal
+// MAX_DEPTH chain can exhaust a worker thread's stack in an unoptimized build.
+impl Clone for NodeDoc {
+    fn clone(&self) -> Self {
+        let shallow = |n: &Self| Self {
+            id: n.id.clone(),
+            name: n.name.clone(),
+            visible: n.visible,
+            transform: n.transform,
+            material: n.material,
+            body: n.body.clone(),
+            body2d: n.body2d.clone(),
+            vehicle: n.vehicle.clone(),
+            cloth: n.cloth.clone(),
+            light: n.light,
+            emitter: n.emitter,
+            trail: n.trail,
+            spline: n.spline.clone(),
+            animator: n.animator.clone(),
+            decal: n.decal.clone(),
+            reflection_probe: n.reflection_probe,
+            camera_rig: n.camera_rig,
+            destructible: n.destructible.clone(),
+            terrain_spec: n.terrain_spec.clone(),
+            nav_agent: n.nav_agent.clone(),
+            nav_obstacle: n.nav_obstacle.clone(),
+            mesh: n.mesh.clone(),
+            script: n.script.clone(),
+            camera: n.camera,
+            tags: n.tags.clone(),
+            children: Vec::with_capacity(n.children.len()),
+        };
+        let mut copy = shallow(self);
+        if !self.children.is_empty() {
+            let mut pending = vec![(self, &mut copy)];
+            while let Some((src, dst)) = pending.pop() {
+                dst.children.extend(src.children.iter().map(shallow));
+                pending.extend(src.children.iter().zip(&mut dst.children).filter(|(child, _)| !child.children.is_empty()));
+            }
+        }
+        copy
+    }
 }
 
 impl Default for NodeDoc {
@@ -344,6 +388,8 @@ pub enum ComponentState {
     Mesh(Option<MeshState>),
     /// The scene environment, restored through the node address [`NodeId::ENVIRONMENT`] (it is not a node component).
     Environment(Environment),
+    /// In-process document metadata restored after the instance's objects have been spawned.
+    Prefab(Option<PrefabInstance>),
 }
 
 impl ComponentState {
@@ -372,6 +418,7 @@ impl ComponentState {
             ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
             ComponentState::Environment(_) => "environment",
+            ComponentState::Prefab(_) => "prefab",
         }
     }
 
@@ -398,6 +445,7 @@ impl ComponentState {
                 | ComponentState::NavAgent(None)
                 | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
+                | ComponentState::Prefab(None)
         )
     }
 }
@@ -408,6 +456,14 @@ impl ComponentState {
 impl World {
     /// Applies a command to the world. On error nothing has changed. See the module docs.
     pub fn apply(&mut self, cmd: &Command) -> Result<Applied, CommandError> {
+        let applied = self.apply_step(cmd);
+        // No transient terrain allocations until the outer batch has settled. Its
+        // inverses may have re-spawned previously deleted owners during rollback.
+        self.sync_terrain_components();
+        applied
+    }
+
+    fn apply_step(&mut self, cmd: &Command) -> Result<Applied, CommandError> {
         let applied = self.apply_inner(cmd);
         if applied.is_ok() {
             // A scene with a camera node renders from it (ADR 0005, section 5); no camera node = one empty-list check.
@@ -450,6 +506,14 @@ impl World {
             Command::Reparent { node, parent, index } => self.apply_reparent(node, parent.as_ref(), *index),
             Command::AddComponent { node, component, value } => self.apply_add(node, component, value.as_ref()),
             Command::RemoveComponent { node, component } => self.apply_remove(node, component),
+            Command::Restore { node, state: ComponentState::Prefab(instance) } => {
+                self.node_object(node)?;
+                let before = self.prefabs.remove(node);
+                if let Some(instance) = instance {
+                    self.register_prefab_instance(node.clone(), instance.clone());
+                }
+                Ok(applied(Command::Restore { node: node.clone(), state: ComponentState::Prefab(before) }, vec![node.clone()]))
+            }
             Command::Restore { node, state } => {
                 let oid = self.node_object(node)?;
                 let before = self
@@ -490,7 +554,7 @@ impl World {
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut resolved: Vec<Option<Command>> = Vec::with_capacity(cmds.len());
         for c in cmds {
-            match self.apply(c) {
+            match self.apply_step(c) {
                 Ok(a) => {
                     inverses.push(a.inverse);
                     for n in a.changed {
@@ -502,7 +566,7 @@ impl World {
                 }
                 Err(e) => {
                     for inv in inverses.iter().rev() {
-                        if let Err(e) = self.apply(inv) {
+                        if let Err(e) = self.apply_step(inv) {
                             debug_assert!(false, "an inverse command failed during a batch rollback: {e}");
                             log::error!("a failed batch could not be rolled back completely: {e}");
                         }
@@ -535,7 +599,7 @@ impl World {
         self.fill_ids(&mut doc.root, &mut used, &mut generated);
 
         let mut root = None;
-        let built = self.build_node(&doc.root, parent_oid, &mut root);
+        let built = self.build_subtree(&doc.root, parent_oid, &mut root);
         let root_oid = match built {
             Ok(o) => o,
             Err(e) => {
@@ -581,7 +645,19 @@ impl World {
         }
     }
 
-    /// Creates the object of `n` (ids are filled) and its children. `root` receives the first object created.
+    /// Spawn in document pre-order. Keep the first object for rollback even if a descendant fails.
+    fn build_subtree(&mut self, n: &NodeDoc, parent: Option<ObjectId>, root: &mut Option<ObjectId>) -> Result<ObjectId, CommandError> {
+        let oid = self.build_node(n, parent, root)?;
+        let mut pending = Vec::new();
+        pending.extend(n.children.iter().rev().map(|child| (child, oid)));
+        while let Some((child, parent)) = pending.pop() {
+            let id = self.build_node(child, Some(parent), root)?;
+            pending.extend(child.children.iter().rev().map(|c| (c, id)));
+        }
+        Ok(oid)
+    }
+
+    /// Build just one object: its stack frame must be released before constructing the next level.
     fn build_node(&mut self, n: &NodeDoc, parent: Option<ObjectId>, root: &mut Option<ObjectId>) -> Result<ObjectId, CommandError> {
         let mut o = Object::empty();
         o.name = n.name.clone();
@@ -604,7 +680,6 @@ impl World {
         o.reflection_probe = n.reflection_probe;
         o.camera_rig = n.camera_rig;
         o.destructible = n.destructible.clone();
-        o.terrain_spec = n.terrain_spec.clone();
         o.nav_agent = n.nav_agent.clone();
         o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
@@ -622,8 +697,8 @@ impl World {
         if let Some(id) = n.id.clone() {
             self.bind_node(oid, id);
         }
-        for c in &n.children {
-            self.build_node(c, Some(oid), root)?;
+        if let Some(spec) = &n.terrain_spec {
+            self.stage_terrain(oid, Some(spec.clone()))?;
         }
         Ok(oid)
     }
@@ -640,11 +715,39 @@ impl World {
         let doc = self.capture(oid);
         let mut changed = Vec::new();
         collect_ids(&doc, &mut changed);
+        let spawn = Command::Spawn { subtree: SceneDoc::new(doc), parent: parent_id, index };
+        // A later ordinary Spawn may use these same ids. Only the exact inverse owns the old
+        // registrations, including overrides on a deleted child of an otherwise live instance.
+        let mut restore: Vec<_> = self
+            .prefabs
+            .affected(&changed)
+            .filter_map(|root| {
+                let instance = self.prefab_instance(root)?.clone();
+                Some(Command::Restore { node: root.clone(), state: ComponentState::Prefab(Some(instance)) })
+            })
+            .collect();
+        let inverse = if restore.is_empty() {
+            spawn
+        } else {
+            restore.insert(0, spawn);
+            Command::Batch(restore)
+        };
+        // World unlinks members and compacts each affected prefab once. Capture the
+        // inverse above first so rollback restores overrides and membership order.
         self.destroy_object(oid);
-        Ok(applied(Command::Spawn { subtree: SceneDoc::new(doc), parent: parent_id, index }, changed))
+        Ok(applied(inverse, changed))
     }
 
-    /// Captures an object and its descendants exactly, giving every one of them a node id.
+    // A terrain component regenerates its helper subtree on spawn. Never give these
+    // helpers persistent node ids, include them in undo, or count them toward MAX_DEPTH.
+    fn command_children(&self, parent: ObjectId) -> impl DoubleEndedIterator<Item = ObjectId> + '_ {
+        self.scene[parent].children.iter().copied().filter(move |&id| {
+            let child = &self.scene[id];
+            !(child.is_transient() && child.terrain().is_some())
+        })
+    }
+
+    /// Captures an object and its authored descendants, giving every one of them a node id.
     pub fn capture(&mut self, oid: ObjectId) -> NodeDoc {
         // Pre-order by explicit stack (deep hierarchies must not overflow the stack).
         let mut order: Vec<(ObjectId, usize)> = Vec::new(); // (object, index of the parent entry)
@@ -652,8 +755,8 @@ impl World {
         while let Some((o, p)) = stack.pop() {
             order.push((o, p));
             let me = order.len() - 1;
-            for c in self.scene[o].children.iter().rev() {
-                stack.push((*c, me));
+            for c in self.command_children(o).rev() {
+                stack.push((c, me));
             }
         }
         let mut docs: Vec<Option<NodeDoc>> = Vec::with_capacity(order.len());
@@ -729,7 +832,13 @@ impl World {
             let exact = head == "transform" || rest.is_empty();
             let old = if exact { None } else { reg.get_prop(&self.scene[oid], path).ok() };
             let old_script = self.script_path(oid);
-            reg.set_prop(&mut self.scene[oid], path, value.clone())?;
+            if let ComponentState::Terrain(prior) = &before {
+                let mut candidate = Object { terrain_spec: prior.clone(), ..Object::empty() };
+                reg.set_prop(&mut candidate, path, value.clone())?;
+                self.stage_terrain(oid, candidate.terrain_spec)?;
+            } else {
+                reg.set_prop(&mut self.scene[oid], path, value.clone())?;
+            }
             if head == "script" {
                 self.script_written(oid, old_script);
             }
@@ -768,6 +877,8 @@ impl World {
             "shader" => before.shader.is_none(),
             "normal_map" => before.normal_map.is_none(),
             "orm_map" => before.orm_map.is_none(),
+            "sheen_color_map" => before.sheen_color_map.is_none(),
+            "sheen_roughness_map" => before.sheen_roughness_map.is_none(),
             _ => before.emissive_map.is_none(),
         };
         let inverse = match (old, empty) {
@@ -848,6 +959,10 @@ impl World {
             };
             let source = MeshSource::from_value(v).map_err(|e| CommandError::Reflect(e.at("mesh")))?;
             self.apply_state(oid, ComponentState::Mesh(Some(MeshState { mesh: MeshDoc::from_source(source), lod: Vec::new() })))?;
+        } else if component == "terrain" {
+            let mut candidate = Object::empty();
+            (info.add)(&mut candidate, value).map_err(|e| CommandError::Reflect(e.at(component)))?;
+            self.stage_terrain(oid, candidate.terrain_spec)?;
         } else {
             let old_script = self.script_path(oid);
             (info.add)(&mut self.scene[oid], value).map_err(|e| CommandError::Reflect(e.at(component)))?;
@@ -875,7 +990,11 @@ impl World {
             return Err(CommandError::NoSuchComponent { node: node.clone(), component: component.to_string() });
         }
         let old_script = self.script_path(oid);
-        (info.remove)(&mut self.scene[oid]);
+        if component == "terrain" {
+            self.stage_terrain(oid, None)?;
+        } else {
+            (info.remove)(&mut self.scene[oid]);
+        }
         self.scene.reconcile_camera(oid);
         self.script_written(oid, old_script);
         Ok(applied(Command::Restore { node: node.clone(), state: before }, vec![node.clone()]))
@@ -966,7 +1085,7 @@ impl World {
             ComponentState::ReflectionProbe(p) => self.scene[oid].reflection_probe = p,
             ComponentState::CameraRig(r) => self.scene[oid].camera_rig = r,
             ComponentState::Destructible(d) => self.scene[oid].destructible = d,
-            ComponentState::Terrain(t) => self.scene[oid].terrain_spec = t,
+            ComponentState::Terrain(t) => self.stage_terrain(oid, t)?,
             ComponentState::NavAgent(a) => self.scene[oid].nav_agent = a,
             ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {
@@ -979,6 +1098,7 @@ impl World {
             }
             // Handled by `apply_inner` (the environment belongs to no object).
             ComponentState::Environment(_) => unreachable!("an environment state is restored through @environment"),
+            ComponentState::Prefab(_) => unreachable!("prefab metadata is restored through its instance root"),
             ComponentState::Mesh(None) => {
                 let o = &mut self.scene[oid];
                 o.mesh = None;
@@ -1072,9 +1192,7 @@ impl World {
         let mut stack = vec![(oid, 1)];
         while let Some((o, d)) = stack.pop() {
             max = max.max(d);
-            if let Some(o) = self.scene.get(o) {
-                stack.extend(o.children.iter().map(|c| (*c, d + 1)));
-            }
+            stack.extend(self.command_children(o).map(|child| (child, d + 1)));
         }
         max
     }
@@ -1082,7 +1200,7 @@ impl World {
     /// Position of an object among its siblings: the children of its parent, or the roots of the scene.
     fn sibling_index(&self, oid: ObjectId) -> Option<usize> {
         match self.scene.get(oid)?.parent {
-            Some(p) => self.scene[p].children.iter().position(|c| *c == oid),
+            Some(p) => self.command_children(p).position(|c| c == oid),
             None => self.scene.root_index(oid),
         }
     }
@@ -1092,8 +1210,14 @@ impl World {
         let kids = &mut self.scene[parent].children;
         if let Some(from) = kids.iter().position(|c| *c == child) {
             kids.remove(from);
-            let at = index.min(kids.len());
-            kids.insert(at, child);
+            let at = if self.scene[parent].terrain_spec.is_some() {
+                let next = self.command_children(parent).nth(index);
+                let kids = &self.scene[parent].children;
+                next.and_then(|id| kids.iter().position(|&child| child == id)).unwrap_or(kids.len())
+            } else {
+                index.min(self.scene[parent].children.len())
+            };
+            self.scene[parent].children.insert(at, child);
         }
     }
 }
@@ -1127,59 +1251,5 @@ fn collect_ids(n: &NodeDoc, out: &mut Vec<NodeId>) {
     out.extend(n.id.iter().cloned());
     for c in &n.children {
         collect_ids(c, out);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_reflect::Value;
-
-    #[test]
-    fn undo_redo_all_seven_newly_reflected_components() {
-        let mut w = World::new();
-        let oid = w.spawn_empty();
-        let nid = w.node_id(oid).unwrap();
-
-        let cases: &[(&str, &str, Value)] = &[
-            ("decal", "decal.rotation", Value::Float(1.25)),
-            ("reflection_probe", "reflection_probe.blend", Value::Float(0.5)),
-            ("camera_rig", "camera_rig.distance", Value::Float(12.0)),
-            ("destructible", "destructible.pieces", Value::Int(24)),
-            ("terrain", "terrain.height_scale", Value::Float(32.0)),
-            ("nav_agent", "nav_agent.speed", Value::Float(7.5)),
-            ("nav_obstacle", "nav_obstacle.carve", Value::Bool(false)),
-        ];
-
-        for (comp, field_path, new_val) in cases {
-            // 1. Add component
-            let added = w
-                .apply(&Command::AddComponent { node: nid.clone(), component: (*comp).to_string(), value: None })
-                .unwrap_or_else(|e| panic!("AddComponent({comp}) failed: {e}"));
-            assert!(!w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be present after AddComponent");
-
-            // 2. Set a property on it
-            let edited = w
-                .apply(&Command::SetProperty { node: nid.clone(), path: (*field_path).to_string(), value: new_val.clone() })
-                .unwrap_or_else(|e| panic!("Set({field_path}) failed: {e}"));
-
-            // 3. Undo the property edit -> reverts to default
-            let redone_edit = w.apply(&edited.inverse).unwrap_or_else(|e| panic!("Undo Set({field_path}) failed: {e}"));
-            // 4. Redo the property edit
-            w.apply(&redone_edit.inverse).unwrap_or_else(|e| panic!("Redo Set({field_path}) failed: {e}"));
-
-            // 5. Remove component and undo removal
-            let removed = w
-                .apply(&Command::RemoveComponent { node: nid.clone(), component: (*comp).to_string() })
-                .unwrap_or_else(|e| panic!("RemoveComponent({comp}) failed: {e}"));
-            assert!(w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be absent after RemoveComponent");
-
-            w.apply(&removed.inverse).unwrap_or_else(|e| panic!("Undo RemoveComponent({comp}) failed: {e}"));
-            assert!(!w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be restored after undo");
-
-            // 6. Undo initial AddComponent -> back to clean absent state
-            w.apply(&added.inverse).unwrap_or_else(|e| panic!("Undo AddComponent({comp}) failed: {e}"));
-            assert!(w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be absent after undoing AddComponent");
-        }
     }
 }

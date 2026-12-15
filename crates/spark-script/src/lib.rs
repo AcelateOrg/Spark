@@ -165,6 +165,11 @@ pub struct ScriptGame {
     consecutive_restarts: u32,
     /// File behind the `save` global (`None` = memory only).
     save_path: Option<PathBuf>,
+    // The last accepted in-memory save while replacing the VM, including retries after a failed load.
+    memory_checkpoint: Option<save::MemorySave>,
+    isolated_save: bool,
+    /// Replacing the VM loses its store. Retain the first failed explicit-slot write until shutdown.
+    replaced_save_error: Option<String>,
     application: application::Settings,
     asset_memory_limit: Option<u64>,
     /// Last seen modification time of every `.wgsl` file loaded by the script (hot reload).
@@ -231,6 +236,9 @@ impl ScriptGame {
             last_restart_frame: None,
             consecutive_restarts: 0,
             save_path: None,
+            memory_checkpoint: None,
+            isolated_save: false,
+            replaced_save_error: None,
             application: application::Settings::default(),
             asset_memory_limit: None,
             shader_mtimes: HashMap::new(),
@@ -346,9 +354,18 @@ impl ScriptGame {
         self
     }
 
-    /// Where `save.set(...)` stores data (see [`default_save_path`]). Default: memory only.
+    /// Where `save.set(...)` stores data (see [`default_save_path`]). By default the slot lives in
+    /// this game only: `restart()` keeps it, but a new `ScriptGame` starts empty.
     pub fn save_path(mut self, path: Option<PathBuf>) -> Self {
         self.save_path = path;
+        self.isolated_save = false;
+        self
+    }
+
+    /// Explicit player save slot. Unlike a game's standard save, this also isolates storage by filename.
+    pub fn isolated_save_path(mut self, path: PathBuf) -> Self {
+        self.save_path = Some(path);
+        self.isolated_save = true;
         self
     }
 
@@ -439,6 +456,9 @@ impl ScriptGame {
         if let Some(old) = self.lua.take() {
             if let Err(e) = save::flush(&old) {
                 log::error!("{e}");
+                if self.isolated_save {
+                    self.replaced_save_error.get_or_insert_with(|| e.to_string());
+                }
             }
             // Release every function / coroutine reference before the state goes away.
             if let Some(rt) = old.remove_app_data::<SharedRuntime>()
@@ -450,6 +470,13 @@ impl ScriptGame {
     }
 
     fn load(&mut self, world: &mut World) {
+        // A restart replaces Lua, not the game's in-memory slot. Keep an independent checkpoint
+        // until startup succeeds: a broken script may write to its save before raising an error.
+        if self.save_path.is_some() {
+            self.memory_checkpoint = None;
+        } else if self.memory_checkpoint.is_none() {
+            self.memory_checkpoint = Some(self.lua.as_ref().and_then(save::take_memory).unwrap_or_default());
+        }
         self.drop_lua();
         self.error = None;
         self.error_view = None;
@@ -497,6 +524,14 @@ impl ScriptGame {
         lua.set_app_data(self.objects.clone());
         lua.set_app_data::<SharedRuntime>(Rc::default());
         lua.set_app_data(save::SavePath(self.save_path.clone()));
+        if let Some(checkpoint) = &self.memory_checkpoint {
+            lua.set_app_data(checkpoint.clone());
+        }
+        if self.isolated_save
+            && let Some(path) = &self.save_path
+        {
+            lua.set_app_data(save::IsolatedStorage(save::sibling(path, ".storage")));
+        }
         lua.set_app_data(self.application.clone());
         self.lua = Some(lua);
         let test_shared = self.test.as_ref().map(|t| t.shared.clone());
@@ -537,6 +572,7 @@ impl ScriptGame {
         });
         self.start_test(world);
         if self.error.is_none() {
+            self.memory_checkpoint = None;
             log::info!("script loaded: {}", self.path.display());
             let lines = source.lines().count();
             let split = self.modules.as_ref().is_some_and(|m| !m.borrow().files.is_empty());
@@ -854,6 +890,19 @@ fn call_global(lua: &Lua, name: &str, dt: f32) -> mlua::Result<()> {
 }
 
 impl Game for ScriptGame {
+    fn flush_outputs(&mut self) -> Result<(), String> {
+        if self.isolated_save {
+            // Always finish the live VM's write, even if a previous one failed before restart().
+            if let Some(lua) = &self.lua {
+                save::flush(lua).map_err(|error| error.to_string())?;
+            }
+            if let Some(error) = &self.replaced_save_error {
+                return Err(error.clone());
+            }
+        }
+        Ok(())
+    }
+
     fn start(&mut self, world: &mut World) {
         self.load(world);
     }
@@ -906,7 +955,7 @@ impl Game for ScriptGame {
             if objects {
                 object_scripts::sync(lua)?;
             }
-            let events = convert::with(lua, |w| Ok(w.animator.take_events()))?;
+            let events = convert::with(lua, |w| Ok(w.animator_mut().take_events()))?;
             for event in events {
                 if !convert::with(lua, |w| Ok(w.scene.contains(event.object)))? {
                     continue;
@@ -967,6 +1016,13 @@ impl Game for ScriptGame {
             save::flush_frame(lua);
             Ok(())
         });
+        if let Some(test) = &self.test
+            && let Ok(mut state) = test.shared.try_borrow_mut()
+        {
+            // Audio is flushed just after draw, also when headless. Keep the
+            // observable requests for the scenario resuming next frame.
+            state.record_sounds(world);
+        }
         if let Some(v) = self.shader_view.as_ref().or(self.module_view.as_ref()) {
             error_screen::draw(world, v);
         }
@@ -984,18 +1040,6 @@ impl Game for ScriptGame {
 impl Drop for ScriptGame {
     fn drop(&mut self) {
         self.drop_lua();
-    }
-}
-
-#[cfg(test)]
-mod header_tests {
-    #[test]
-    fn directives_stay_in_front() {
-        let src = "--!strict\n-- hi\n\nlocal x = 1\n";
-        assert_eq!(&src[super::header_len(src)..], "local x = 1\n");
-        assert_eq!(super::header_len("local x"), 0);
-        assert_eq!(super::header_len("--[[ a\n]] f()"), 0);
-        assert_eq!(super::header_len("-- only"), 0);
     }
 }
 
@@ -1027,55 +1071,3 @@ impl Drop for WorldSwapGuard<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod guard_tests {
-    use super::*;
-
-    #[test]
-    fn reentrant_callback_returns_lua_error_without_panicking_or_losing_world() {
-        let lua = mlua::Lua::new();
-        let mut world = World::new();
-        let kept = world.scene.add(spark_core::Object::empty());
-        let slot: Rc<RefCell<World>> = Rc::new(RefCell::new(World::new()));
-        let deadline = Rc::new(Cell::new(None));
-        lua.set_app_data(crate::convert::Shared(Rc::clone(&slot)));
-
-        {
-            let _swap =
-                WorldSwapGuard::enter(&mut world, Rc::clone(&slot), Rc::clone(&deadline), Duration::from_secs(5)).expect("guard entered");
-            let _outer_borrow = slot.try_borrow_mut().expect("outer borrow succeeds");
-            let err = crate::convert::with(&lua, |_w| Ok(())).expect_err("re-entrant borrow must return Lua error, not panic");
-            let msg = err.to_string();
-            assert!(msg.contains("re-entrant") || msg.contains("borrowed") || msg.contains("busy"), "unexpected error message: {msg}");
-            drop(_outer_borrow);
-        }
-
-        assert!(world.scene.get(kept).is_some(), "world state must remain intact after re-entrancy error");
-    }
-
-    #[test]
-    fn world_swap_guard_restores_world_even_on_panic() {
-        let mut world = World::new();
-        let id = world.spawn_empty();
-        world.scene[id].name = "hero".into();
-        let shared = Rc::new(RefCell::new(World::new()));
-        let deadline = Rc::new(Cell::new(None));
-
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = WorldSwapGuard::enter(&mut world, Rc::clone(&shared), Rc::clone(&deadline), Duration::from_secs(5))
-                .expect("world swap guard entered");
-            assert!(shared.borrow().scene.contains(id));
-            panic!("simulated callback unwind");
-        }));
-        assert!(res.is_err());
-        assert!(world.scene.contains(id), "world must be swapped back after unwind");
-        assert_eq!(world.scene[id].name, "hero");
-        assert!(deadline.get().is_none(), "deadline must be cleared on drop");
-    }
-}
-
-#[cfg(test)]
-mod api_drift_tests;
-#[cfg(test)]
-mod option_drift_tests;

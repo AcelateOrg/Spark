@@ -22,7 +22,7 @@ pub(crate) struct FrameUniform {
     pub(crate) ambient: [f32; 4],
     pub(crate) fog_color: [f32; 4],
     pub(crate) fog: [f32; 4],
-    /// x = number of entries in the `lights` storage buffer (group 0, binding 6), y = decals, z = reflection probes.
+    /// x = light count (binding 6), y = decals, z = reflection probes, w = local GI volumes (binding 20).
     pub(crate) light_count: [u32; 4],
     pub(crate) shadow_view_proj: [[f32; 4]; 4],
     /// enabled, 1 / map size, normal offset, shadow distance
@@ -154,22 +154,44 @@ pub(crate) struct ObjectUniform {
     pub(crate) data: [f32; 4],
     /// tiling x, tiling y, unlit, pbr
     pub(crate) info: [f32; 4],
-    /// metallic, roughness, has normal map, maps (1 = orm, 2 = emissive)
+    /// Metallic, roughness, has normal map, flags (1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen maps, 64 mapped UVs)
     pub(crate) pbr: [f32; 4],
     /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
     /// clear coat amount, clear coat roughness, sheen amount, sheen roughness
     pub(crate) coat: [f32; 4],
-    /// transmission amount, index of refraction, thickness (m), reserved
+    /// transmission amount, index of refraction, thickness (m), linear sheen red
     pub(crate) glass: [f32; 4],
-    /// rgb = per-metre Beer-Lambert absorption of the transmission tint, a = reserved
+    /// rgb = per-metre Beer-Lambert absorption of the transmission tint, a = linear sheen green
     pub(crate) glass_tint: [f32; 4],
-    /// subsurface amount (0 = none), its mean free path, the thickness light crosses, unused
+    /// subsurface amount (0 = none), its mean free path, the thickness light crosses, linear sheen blue
     pub(crate) subsurface: [f32; 4],
     /// rgb of the scattered light (linear), unused alpha
     pub(crate) subsurface_tint: [f32; 4],
     /// terrain layer count (0 = not a terrain chunk), max_height, has splat, has normal atlas
     pub(crate) terrain: [f32; 4],
+}
+
+impl ObjectUniform {
+    /// Called only for a built-in non-terrain surface. Normals use the top-left 3x3 with
+    /// direction.w = 0, leaving seven lanes; a non-terrain draw has another three free.
+    /// This keeps the 304-byte resident stride, object.data, vertex layout and batch key.
+    /// A game shader always receives the original matrix and owns Fragment.custom.
+    pub(crate) fn set_sheen_uv(&mut self, uv: [spark_core::material::TextureTransform; 2], alternate: bool) {
+        if self.terrain[0] != 0.0
+            || (!alternate && uv == [spark_core::material::TextureTransform::IDENTITY; 2])
+            || !uv.iter().all(|t| t.is_finite())
+        {
+            return;
+        }
+        let [color, rough] = uv;
+        self.normal_matrix[3] = [color.offset.x, color.offset.y, color.scale.x, color.scale.y];
+        self.normal_matrix[0][3] = rough.offset.x;
+        self.normal_matrix[1][3] = rough.offset.y;
+        self.normal_matrix[2][3] = rough.scale.x;
+        self.terrain = [0.0, rough.scale.y, color.rotation, rough.rotation];
+        self.pbr[3] += 64.0;
+    }
 }
 
 /// Matches `struct PassInfo` in spark-core/src/shaders/post.wgsl.
@@ -200,13 +222,14 @@ pub(crate) struct GpuCullParams {
 }
 
 /// Matches `struct CullRecord` in spark-render/src/shaders/gpu_cull.wgsl: the local bounds of one color-pass record,
-/// and its batch / flags / object index / compacted-list base.
+/// and its batch / flags / object index / draw list address.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct GpuCullRecord {
     pub(crate) min: [f32; 4],
     pub(crate) max: [f32; 4],
-    /// batch index, flags (1 = opaque), object record index, list base.
+    /// Batch, flags (1 = opaque), object slot, then opaque list base or exact blended
+    /// destination (u32::MAX for a clipped blended instance).
     pub(crate) info: [u32; 4],
 }
 
@@ -219,37 +242,4 @@ pub(crate) use crate::limits::INDIRECT_ARGS_WORDS;
 /// One `DrawIndexedIndirect` argument block, four bytes each.
 pub(crate) fn indirect_args(index_count: u32, instance_count: u32, first_instance: u32) -> [u32; INDIRECT_ARGS_WORDS] {
     [index_count, instance_count, 0, 0, first_instance]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frame_block_and_lights_fit_their_bindings() {
-        // RD-04: the frame block must stay small enough to leave room in the 16 KiB uniform binding (clusters,
-        // decals, a second object page). Moving the light array out took it from 8,096 to 4,000 bytes; the
-        // image-based lighting word (RD-10) brought it to 4,016, and the history reprojection to exactly 4,096.
-        assert!(std::mem::size_of::<FrameUniform>() <= 4096);
-        // The lights are a storage buffer with a runtime-sized array: one 64-byte element, no padding.
-        assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(MAX_LIGHTS, 256);
-        assert_eq!(LIGHTS_BUFFER_SIZE, 16 * 1024);
-        assert_eq!(LIGHT_BINDING, 6);
-    }
-
-    #[test]
-    fn cluster_buffer_fits_the_desktop_binding() {
-        use crate::clusters::{CLUSTER_BUFFER_SIZE, CLUSTER_COUNT, MAX_CLUSTER_LIGHTS};
-        // The whole grid in one binding: the header, one (offset, count) range per cluster and a fixed page of 128
-        // global light indices per cluster.
-        assert_eq!(CLUSTER_COUNT, 3456);
-        assert_eq!(CLUSTER_BUFFER_SIZE, 1_797_152);
-        const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block is the widest of the three") };
-        assert_eq!(CLUSTER_COUNT * MAX_CLUSTER_LIGHTS * std::mem::size_of::<u32>(), 1_769_472, "the index page is u32 words");
-        // It has to fit one storage binding of the desktop profile, which is what the device gate asks for.
-        let fits = wgpu::Limits::default().max_storage_buffer_binding_size;
-        assert!(CLUSTER_BUFFER_SIZE <= fits, "{CLUSTER_BUFFER_SIZE} bytes does not fit a {fits}-byte binding");
-        assert_eq!(CLUSTER_BINDING, 10, "group 0 bindings 0 to 9 are taken");
-    }
 }

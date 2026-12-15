@@ -1,0 +1,7 @@
+title = "Moonwake"
+build_name = "Moonwake"
+spark = "1.0"
+width = 1152
+height = 648
+splash = false
+exclude = ["README.md", "tests"]

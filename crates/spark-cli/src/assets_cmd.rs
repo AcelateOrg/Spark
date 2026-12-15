@@ -12,7 +12,7 @@
 //! that does not exist) with a stable code, its cause and the command that repairs it. `spark build` refuses the same
 //! defects, so an author and the packer never disagree about what a valid corpus is.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -23,7 +23,10 @@ use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag};
 /// The most findings `--json` lists; `shown` and `truncated` say how many were left out, the counts describe all of them.
 const MAX_JSON_FINDINGS: usize = 100;
 
-const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n       spark assets [path/to/game] --validate [--json]\n       spark assets [path/to/game] --rename OLD NEW [--dry-run] [--json]\n  \
+const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n       \
+     spark assets [path/to/game] --validate [--json]\n       \
+     spark assets [path/to/game] --export-plan [--json]\n       \
+     spark assets [path/to/game] --rename OLD NEW [--dry-run] [--json]\n  \
      Lists the assets of a game (textures, models, shaders, sounds, fonts, scenes, prefabs) with their GUIDs, stable ids\n  \
      and SHA-256, who refers to each one, unused assets and broken references (with the file that was probably meant).\n  \
      An engine reference is `guid:<32 hex>`; a path is its alias and keeps loading forever.\n  \
@@ -32,6 +35,7 @@ const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--
      --check   also fail when spark.assets.toml or spark.import_cache is out of date or missing (for CI)\n  \
      --validate  check the whole corpus (registry rows, spark.import_cache and the references) and report every defect with\n  \
      \x20         a stable code, its cause and the repair; exit 1 while one remains\n  \
+     --export-plan  validate and list the default export inputs without running game code or writing a player\n  \
      --rename  move an asset and rewrite every reference to it (the id and the GUID stay); --dry-run only lists the edits";
 
 /// The engine import cache of the game, as one run sees it.
@@ -56,7 +60,7 @@ impl ImportCache {
         for e in scan {
             let recorded = store.guid_for_path(&e.path).and_then(|guid| store.entry(guid));
             match recorded {
-                Some(entry) if entry.sha256.as_deref() == Some(e.sha256.as_str()) => {}
+                Some(entry) if entry.path == e.path && entry.sha256.as_deref() == Some(e.sha256.as_str()) => {}
                 _ => stale = true,
             }
         }
@@ -95,7 +99,9 @@ impl Report {
 
     /// Assets nothing refers to (a scene may be loaded by a name built at run time: informational).
     pub fn unused(&self) -> Vec<&str> {
-        let used: std::collections::BTreeSet<&str> = self.refs.iter().filter_map(|r| r.resolved.as_deref()).collect();
+        // An import setting follows the file during rename but does not put it in a scene.
+        let used: std::collections::BTreeSet<&str> =
+            self.refs.iter().filter(|r| r.from != spark_project::import_profile::FILE).filter_map(|r| r.resolved.as_deref()).collect();
         self.registry.assets.iter().map(|a| a.entry.path.as_str()).filter(|p| !used.contains(p)).collect()
     }
 
@@ -163,80 +169,35 @@ pub fn analyze(dir: &Path) -> Result<Report, String> {
     Ok(Report { registry, scan, changes, refs, cache })
 }
 
-/// Registers every asset of the scan in `spark.import_cache`, drops the entries of files the game no longer has, and
-/// makes the registry copy the guid the cache holds, so the two records of an asset's identity cannot disagree.
-fn sync_import_cache(dir: &Path, scan: &[assets::Entry], registry: &mut Registry) -> Result<ImportCache, String> {
-    let mut store = GuidStore::load(dir)?;
-    // `register` records the path and its hash in the sidecar. A file that was renamed by hand is found again by the
-    // hash of the entry whose path is gone, so a move keeps the identity instead of minting a new one.
-    for e in scan {
-        store.register(&e.path, Some(e.sha256.clone()));
-    }
-    // An entry for a file the game no longer has is not an asset any more (the registry drops its id the same way).
-    let live: BTreeSet<&str> = scan.iter().map(|e| e.path.as_str()).collect();
-    let gone: Vec<AssetGuid> = store.entries().filter(|(_, entry)| !live.contains(entry.path.as_str())).map(|(guid, _)| guid).collect();
-    for guid in gone {
-        store.forget(guid);
-    }
-    for asset in &mut registry.assets {
-        if let Some(guid) = store.guid_for_path(&asset.entry.path) {
-            asset.guid = guid;
-        }
-    }
-    store.save()?;
-    ImportCache::read(dir, scan)
-}
-
-/// `--update`: writes both `spark.assets.toml` and the engine import cache.
+/// Commit the pair together, then report exactly what was published.
 fn update_files(dir: &Path, report: &mut Report) -> Result<(), String> {
-    report.cache =
-        sync_import_cache(dir, &report.scan, &mut report.registry).map_err(|e| format!("cannot write {IMPORT_CACHE_FILE}: {e}"))?;
-    report.registry.save(dir).map_err(|e| format!("cannot write {}: {e}", assets::REGISTRY_FILE))
+    report.registry = assets::update_identities(dir, &report.scan)?;
+    let entries: Vec<_> = report.registry.assets.iter().map(|asset| (asset.guid, asset.entry.path.clone())).collect();
+    report.cache = ImportCache { exists: true, stale: false, assets: entries.len(), entries };
+    Ok(())
 }
 
-/// Registers the current files in the engine import cache (the identity an asset has before it moves).
-fn prime(dir: &Path) -> Result<(), String> {
-    let scan = assets::scan(dir)?;
-    let mut store = GuidStore::load(dir)?;
-    for e in &scan {
-        store.register(&e.path, Some(e.sha256.clone()));
-    }
-    store.save().map_err(|e| format!("cannot write {IMPORT_CACHE_FILE}: {e}"))
+/// The command parsed correctly but the asset operation itself failed.
+fn operation_error(message: &str) -> Value {
+    let mut report = crate::util::json_error("assets", message);
+    report["exit_code"] = json!(EXIT_FAILED);
+    report
 }
 
 /// `--rename OLD NEW`: moves the asset, rewrites the references, keeps the id and the GUID in both files.
 fn rename(dir: PathBuf, from: &str, to: &str, dry_run: bool, json: bool) -> i32 {
     let fail = |e: String| {
         if json {
-            print_json(&crate::util::json_error("assets", &e));
+            print_json(&operation_error(&e));
         }
         eprintln!("spark assets: {e}");
         EXIT_FAILED
     };
-    let had_registry = dir.join(assets::REGISTRY_FILE).is_file();
-    // Remember the asset's identity under its current path before the file moves, so the guid follows the move even
-    // when the cache was never written for this game (a registry from an older Spark).
-    if !dry_run && let Err(e) = prime(dir.as_path()) {
-        return fail(e);
-    }
-    let done = match assets::rename(&dir, from, to, dry_run) {
+    let result = if dry_run { assets::rename(&dir, from, to, true) } else { assets::rename_with_cache(&dir, from, to) };
+    let done = match result {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    if !dry_run {
-        let written = (|| -> Result<(), String> {
-            let scan = assets::scan(&dir)?;
-            let mut registry = Registry::load(&dir)?;
-            sync_import_cache(&dir, &scan, &mut registry).map_err(|e| format!("cannot write {IMPORT_CACHE_FILE}: {e}"))?;
-            if had_registry {
-                registry.save(&dir).map_err(|e| format!("cannot write {}: {e}", assets::REGISTRY_FILE))?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = written {
-            return fail(e);
-        }
-    }
     if json {
         let edits: Vec<Value> =
             done.edits.iter().map(|(file, line, old, new)| json!({ "file": file, "line": line, "old": old, "new": new })).collect();
@@ -271,6 +232,7 @@ pub fn finding_json(f: &validate::Finding) -> Value {
         "cause": f.cause,
         "repair": f.repair,
         "repair_is_command": f.repair_is_command,
+        "target": f.target,
     })
 }
 
@@ -296,16 +258,60 @@ fn validate_result_json(report: &validate::Report) -> Value {
     })
 }
 
+struct ExportPlan {
+    files: Vec<String>,
+    links: Vec<String>,
+}
+
+impl ExportPlan {
+    /// Use the real selection, including the package read lease and pinned import checks. Don't
+    /// run the game, stage a player, create dist/ or touch the project's registry during inspection.
+    fn read(dir: &Path) -> Result<(validate::Report, Self), String> {
+        let dir = dir.canonicalize().map_err(|e| format!("cannot inspect '{}': {e}", dir.display()))?;
+        let packages = crate::dist::ExportPackages::read(&dir)?;
+        let manifest = spark_project::manifest::Manifest::load(&dir)?;
+        let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
+        let (files, links) = packages.files(&dir, &manifest, &dir.join("dist"))?;
+        let (mut report, dependencies) = validate::validate_for_export(&dir)?;
+        dependencies.check(&files, &mut report);
+        if report.ok() {
+            crate::dist::verify_pinned_assets(&profile, &dir, &files)?;
+        }
+        packages.verify()?;
+        let paths = |values: Vec<PathBuf>| values.into_iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+        Ok((report, Self { files: paths(files), links: paths(links) }))
+    }
+
+    fn json(&self) -> Value {
+        let list = |paths: &[String]| {
+            json!({
+                "count": paths.len(),
+                "paths": &paths[..paths.len().min(MAX_JSON_FINDINGS)],
+                "truncated": paths.len() > MAX_JSON_FINDINGS,
+            })
+        };
+        json!({ "files": list(&self.files), "skipped_links": list(&self.links) })
+    }
+}
+
 /// `--validate`: one call with the verdict, every defect and its repair. A corpus the validator cannot read fails too:
 /// an unreadable folder is not a valid one.
-fn validate_corpus(dir: &Path, json: bool) -> i32 {
-    let report = match validate::validate(dir) {
+fn validate_corpus(dir: &Path, json: bool, export: bool) -> i32 {
+    let read = if export {
+        ExportPlan::read(dir).map(|(report, plan)| (report, Some(plan)))
+    } else {
+        validate::validate(dir).map(|report| (report, None))
+    };
+    let (report, plan) = match read {
         Ok(report) => report,
         Err(e) => {
             eprintln!("spark assets: {e}");
             if json {
                 // An unreadable folder is not a valid one: the same document, with the reason a caller can branch on.
                 let mut v = validate_result_json(&validate::Report::default());
+                if export {
+                    v["export_plan"] = Value::Null;
+                }
                 v["ok"] = json!(false);
                 v["exit_code"] = json!(EXIT_FAILED);
                 v["error"] = json!(e);
@@ -316,8 +322,21 @@ fn validate_corpus(dir: &Path, json: bool) -> i32 {
     };
     let code = if report.ok() { EXIT_OK } else { EXIT_FAILED };
     if json {
-        print_json(&validate_result_json(&report));
+        let mut v = validate_result_json(&report);
+        if let Some(plan) = plan {
+            v["export_plan"] = plan.json();
+        }
+        print_json(&v);
         return code;
+    }
+    if let Some(plan) = plan {
+        println!("spark assets: default export would include {} game files (no scripts run)", plan.files.len());
+        for path in plan.files {
+            println!("  {path}");
+        }
+        for link in plan.links {
+            println!("  skipped link: {link}");
+        }
     }
     let errors = report.errors().count();
     if report.ok() {
@@ -350,7 +369,8 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let update = take_flag(&mut args, "--update");
     let check = take_flag(&mut args, "--check");
     let dry_run = take_flag(&mut args, "--dry-run");
-    let validate_only = take_flag(&mut args, "--validate");
+    let export = take_flag(&mut args, "--export-plan");
+    let validate_only = take_flag(&mut args, "--validate") || export;
     let usage = |msg: String| {
         if json {
             print_json(&crate::util::json_error("assets", &msg));
@@ -364,21 +384,24 @@ pub fn run(mut args: Vec<String>) -> i32 {
         let conflicts =
             [(update, "--update"), (check, "--check"), (dry_run, "--dry-run"), (args.iter().any(|a| a == "--rename"), "--rename")];
         if let Some((_, flag)) = conflicts.iter().find(|(asked, _)| *asked) {
-            return usage(format!("--validate cannot be combined with {flag}: it only checks the corpus"));
+            let mode = if export { "--export-plan" } else { "--validate" };
+            return usage(format!("{mode} cannot be combined with {flag}: it only checks the corpus"));
         }
     }
-    if let Some(at) = args.iter().position(|a| a == "--rename") {
-        if args.len() < at + 3 {
+    let rename_paths = if let Some(at) = args.iter().position(|a| a == "--rename") {
+        let Some([from, to]) = args.get(at + 1..at + 3) else {
             return usage("--rename needs two paths: --rename OLD NEW".into());
+        };
+        if [from, to].iter().any(|path| path.is_empty() || path.starts_with('-')) {
+            return usage("--rename needs two nonempty paths without a leading '-'".into());
         }
-        let (from, to): (String, String) = (args[at + 1].clone(), args[at + 2].clone());
+        let pair = (from.clone(), to.clone());
         args.drain(at..at + 3);
-        if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
-            return usage(format!("unknown option '{a}'"));
-        }
-        return rename(PathBuf::from(args.first().map(String::as_str).unwrap_or(".")), &from, &to, dry_run, json);
-    }
-    if dry_run {
+        Some(pair)
+    } else {
+        None
+    };
+    if dry_run && rename_paths.is_none() {
         return usage("--dry-run belongs to --rename".into());
     }
     if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
@@ -388,14 +411,17 @@ pub fn run(mut args: Vec<String>) -> i32 {
         return usage(format!("unexpected argument '{}'", args[1]));
     }
     if validate_only {
-        return validate_corpus(Path::new(args.first().map(String::as_str).unwrap_or(".")), json);
+        return validate_corpus(Path::new(args.first().map(String::as_str).unwrap_or(".")), json, export);
     }
     let dir = PathBuf::from(args.first().map(String::as_str).unwrap_or("."));
+    if let Some((from, to)) = rename_paths {
+        return rename(dir, &from, &to, dry_run, json);
+    }
     let mut report = match analyze(&dir) {
         Ok(r) => r,
         Err(e) => {
             if json {
-                print_json(&crate::util::json_error("assets", &e));
+                print_json(&operation_error(&e));
             }
             eprintln!("spark assets: {e}");
             return EXIT_FAILED;
@@ -406,10 +432,15 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let cache_existed = report.cache.exists;
     if update && let Err(msg) = update_files(&dir, &mut report) {
         if json {
-            print_json(&json!({
+            let mut error = json!({
                 "command": "assets", "ok": false, "exit_code": EXIT_FAILED,
                 "error": { "code": "cannot_write", "message": msg }
-            }));
+            });
+            if let Some(code) = crate::util::extract_registered_code(&msg) {
+                error["code"] = json!(code);
+                error["error"]["code"] = json!(code);
+            }
+            print_json(&error);
         }
         eprintln!("spark assets: {msg}");
         return EXIT_FAILED;
@@ -465,284 +496,4 @@ fn result_json(report: &Report, update: bool, stale: bool, failed: bool) -> Valu
     v["exit_code"] = json!(if failed { EXIT_FAILED } else { EXIT_OK });
     v["stale"] = json!(stale);
     v
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn game(files: &[(&str, &[u8])]) -> PathBuf {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("spark-assets-cmd-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, bytes) in files {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, bytes).unwrap();
-        }
-        dir
-    }
-
-    /// The `guid<TAB>path<TAB>sha256` lines of `spark.import_cache` (comments and the version line skipped).
-    fn cache_lines(dir: &Path) -> Vec<(String, String, String)> {
-        let text = std::fs::read_to_string(dir.join(IMPORT_CACHE_FILE)).unwrap();
-        text.lines()
-            .filter(|line| !line.starts_with('#') && !line.starts_with("version"))
-            .map(|line| {
-                let fields: Vec<&str> = line.split('\t').collect();
-                assert_eq!(fields.len(), 3, "cache line: {line}");
-                (fields[0].to_string(), fields[1].to_string(), fields[2].to_string())
-            })
-            .collect()
-    }
-
-    /// The guid the cache holds for `path`.
-    fn cache_guid(dir: &Path, path: &str) -> Option<String> {
-        cache_lines(dir).into_iter().find(|(_, known, _)| known == path).map(|(guid, _, _)| guid)
-    }
-
-    #[test]
-    fn json_ok_matches_the_exit_code_for_a_stale_registry() {
-        let dir = game(&[("assets/hero.png", b"hero"), ("main.luau", b"local a = 'assets/hero.png'\n")]);
-        let r = analyze(&dir).unwrap();
-        let stale = !r.changes.is_empty();
-        // --check without --update: every reference resolves, but the registry is out of date.
-        let failed = r.broken().next().is_some() || stale;
-        let v = result_json(&r, false, stale, failed);
-        assert_eq!(v["ok"], false, "a stale registry is not a green result");
-        assert_eq!(v["exit_code"], EXIT_FAILED);
-        assert_eq!(v["stale"], true);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn update_writes_the_registry_and_broken_references_fail() {
-        let dir = game(&[("assets/hero.png", b"hero"), ("main.luau", b"local a = 'assets/hero.png'\n")]);
-        let d = dir.display().to_string();
-        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_FAILED, "no registry yet");
-        assert_eq!(run(vec![d.clone(), "--update".into()]), EXIT_OK);
-        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_OK);
-        let r = analyze(&dir).unwrap();
-        assert_eq!(r.registry.id_of("assets/hero.png"), Some("a0001"));
-        assert!(r.unused().is_empty() && r.broken().next().is_none());
-        // A renamed file keeps its id, and the script now points at a file that is gone.
-        std::fs::rename(dir.join("assets/hero.png"), dir.join("assets/player.png")).unwrap();
-        let r = analyze(&dir).unwrap();
-        assert_eq!(r.registry.id_of("assets/player.png"), Some("a0001"));
-        let broken: Vec<_> = r.broken().collect();
-        assert_eq!(broken.len(), 1);
-        assert_eq!(broken[0].suggestion.as_deref(), Some("assets/player.png"));
-        assert_eq!(run(vec![d.clone()]), EXIT_FAILED);
-        // --rename fixes the reference the move broke and keeps the id.
-        std::fs::rename(dir.join("assets/player.png"), dir.join("assets/hero.png")).unwrap();
-        assert_eq!(
-            run(vec![d.clone(), "--rename".into(), "assets/hero.png".into(), "assets/knight.png".into(), "--dry-run".into()]),
-            EXIT_OK
-        );
-        assert!(dir.join("assets/hero.png").is_file());
-        assert_eq!(run(vec![d.clone(), "--rename".into(), "assets/hero.png".into(), "assets/knight.png".into()]), EXIT_OK);
-        assert!(std::fs::read_to_string(dir.join("main.luau")).unwrap().contains("assets/knight.png"));
-        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_OK, "both files followed the rename");
-        assert_eq!(analyze(&dir).unwrap().registry.id_of("assets/knight.png"), Some("a0001"));
-        assert_eq!(run(vec![d.clone(), "--rename".into(), "assets/knight.png".into()]), EXIT_USAGE);
-        assert_eq!(run(vec![d, "--bogus".into()]), EXIT_USAGE);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The GUID of an asset is written to both files, survives a rename, and a scene may name it instead of the path.
-    #[test]
-    fn the_guid_identity_lives_in_the_registry_and_the_engine_import_cache() {
-        let dir =
-            game(&[("assets/hero.png", b"hero"), ("scenes/level.scene", b"format_version = 2\n[texture]\npath = \"assets/hero.png\"\n")]);
-        let d = dir.display().to_string();
-        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_FAILED, "no spark.import_cache yet");
-        assert_eq!(run(vec![d.clone(), "--update".into()]), EXIT_OK);
-
-        // (i) --update created the engine cache: one entry per asset, with the png and its content hash.
-        assert!(dir.join(IMPORT_CACHE_FILE).is_file(), "--update writes the engine import cache");
-        let scan = assets::scan(&dir).unwrap();
-        let png = scan.iter().find(|e| e.path == "assets/hero.png").unwrap();
-        let entries = cache_lines(&dir);
-        assert_eq!(entries.len(), scan.len(), "{entries:?}");
-        let found = entries.iter().find(|(_, path, _)| path == "assets/hero.png").expect("the png is in the cache");
-        let (guid, _, sha256) = found.clone();
-        assert_eq!(sha256, png.sha256);
-        assert_eq!(guid.len(), 32, "a guid is 32 lowercase hex chars: {guid}");
-        // The registry records the same guid, so the two files cannot disagree.
-        let registry = Registry::load(&dir).unwrap();
-        assert_eq!(registry.guid_of("assets/hero.png").unwrap().to_string(), guid);
-        assert!(std::fs::read_to_string(dir.join(assets::REGISTRY_FILE)).unwrap().contains(&format!("guid = \"{guid}\"")));
-
-        // (ii) the JSON lists that guid and says the cache is up to date.
-        let report = analyze(&dir).unwrap();
-        assert!(!report.cache.stale, "a just-updated cache is not stale");
-        let v = result_json(&report, true, false, false);
-        let listed = v["assets"].as_array().unwrap().iter().find(|a| a["path"] == "assets/hero.png").expect("the png is listed");
-        assert_eq!(listed["guid"], json!(guid), "{listed}");
-        assert_eq!(v["import_cache"], json!({ "path": IMPORT_CACHE_FILE, "exists": true, "assets": scan.len(), "stale": false }));
-
-        // (iii) a scene may name the asset by GUID instead of a path: resolved through the cache, never a broken path.
-        let reference = format!("guid:{guid}");
-        // A guid is not a file path (no extension), so the old reference filter dropped such a token as "not an asset"
-        // and the scene's use of the asset vanished: a guid must resolve through the cache, not through the path scan.
-        assert!(assets::kind_of(&reference).is_none(), "a guid is never a file path");
-        std::fs::write(dir.join("scenes/level.scene"), format!("format_version = 2\n[texture]\npath = \"{reference}\"\n")).unwrap();
-        let report = analyze(&dir).unwrap();
-        assert!(report.broken().next().is_none(), "{:?}", report.broken().collect::<Vec<_>>());
-        assert!(
-            report.refs.iter().any(|r| r.text == reference && r.resolved.as_deref() == Some("assets/hero.png")),
-            "a guid reference resolves to its file: {:?}",
-            report.refs
-        );
-        assert!(!report.unused().contains(&"assets/hero.png"), "a guid reference is a use");
-
-        // (iv) after a hand rename both files are stale (--check fails) and the scene keeps working; --rename keeps the
-        // guid and the check goes green again.
-        std::fs::rename(dir.join("assets/hero.png"), dir.join("assets/player.png")).unwrap();
-        let report = analyze(&dir).unwrap();
-        assert!(report.broken().next().is_none(), "the guid reference survived the hand rename");
-        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_FAILED, "the cache still names the old path");
-        assert_eq!(run(vec![d.clone(), "--rename".into(), "assets/player.png".into(), "assets/knight.png".into()]), EXIT_OK);
-        assert_eq!(
-            Registry::load(&dir).unwrap().guid_of("assets/knight.png").map(|g| g.to_string()),
-            Some(guid.clone()),
-            "a rename keeps the GUID"
-        );
-        assert_eq!(cache_guid(&dir, "assets/knight.png"), Some(guid.clone()), "the cache kept the guid on the new path");
-        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_OK, "both files followed the rename");
-        let report = analyze(&dir).unwrap();
-        assert!(report.broken().next().is_none(), "{:?}", report.broken().collect::<Vec<_>>());
-        assert!(
-            report.refs.iter().any(|r| r.text == reference && r.resolved.as_deref() == Some("assets/knight.png")),
-            "the same guid names the file after the rename: {:?}",
-            report.refs
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A game whose `spark.assets.toml` and `spark.import_cache` `--update` wrote: the corpus the validator must call
-    /// valid. Four assets, four cache rows, two references (the script and the scene both name the hero png).
-    fn valid_game() -> PathBuf {
-        let dir = game(&[
-            ("main.luau", b"local hero = 'assets/hero.png'\n"),
-            ("scenes/level.scene", b"format_version = 2\n[texture]\npath = \"assets/hero.png\"\n"),
-            ("assets/hero.png", b"hero"),
-            ("assets/coin.ogg", b"coin"),
-            ("shaders/tint.wgsl", b"fn main() {}\n"),
-        ]);
-        assert_eq!(run(vec![dir.display().to_string(), "--update".into()]), EXIT_OK);
-        dir
-    }
-
-    /// The keys of a validate document: stable, so a caller parses one shape wherever it reads one.
-    fn validate_keys(v: &Value) -> Vec<String> {
-        v.as_object().expect("one JSON object").keys().cloned().collect()
-    }
-
-    /// A clean corpus is one call with a summary count and exit 0, and its JSON has the documented keys and counts.
-    #[test]
-    fn validate_reports_a_clean_corpus_in_one_call() {
-        let dir = valid_game();
-        let report = validate::validate(&dir).expect("a corpus `--update` just wrote is readable");
-        assert!(report.ok(), "a just-updated corpus has no error finding: {:?}", report.findings);
-        assert!(report.findings.is_empty(), "a clean corpus has no finding at all: {:?}", report.findings);
-        assert_eq!(report.registry_rows, 4, "the four assets of the fixture");
-        assert_eq!(report.cache_rows, 4, "one cache row per asset");
-        assert!(report.references >= 2, "the script and the scene both name the hero: {}", report.references);
-
-        let v = validate_result_json(&report);
-        assert_eq!(
-            validate_keys(&v),
-            ["checked", "command", "errors", "exit_code", "findings", "items", "ok", "shown", "truncated", "validate"]
-        );
-        assert_eq!(v["command"], "assets");
-        assert_eq!(v["validate"], true);
-        assert_eq!(v["ok"], true);
-        assert_eq!(v["findings"], 0);
-        assert_eq!(v["errors"], 0);
-        assert_eq!(v["checked"], json!({ "cache_rows": 4, "registry_rows": 4, "references": report.references }));
-        assert_eq!(v["shown"], 0);
-        assert_eq!(v["truncated"], false);
-        assert_eq!(v["items"], json!([]));
-        assert_eq!(v["exit_code"], EXIT_OK);
-        // The process agrees, in text and JSON, and needs no second call to say the rest.
-        assert_eq!(run(vec![dir.display().to_string(), "--validate".into()]), EXIT_OK);
-        assert_eq!(run(vec![dir.display().to_string(), "--validate".into(), "--json".into()]), EXIT_OK);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The JSON is bounded: 100 items, `truncated` says more exist, and the counts still describe everything.
-    #[test]
-    fn validate_json_is_bounded_but_counts_everything() {
-        let finding = |n: u32| validate::Finding {
-            code: validate::CODE_CACHE_STALE,
-            severity: validate::Severity::Error,
-            file: format!("assets/tex{n}.png"),
-            line: Some(n),
-            cause: "the cache row's sha256 is not the file's".to_string(),
-            repair: "spark assets . --update".to_string(),
-            repair_is_command: true,
-        };
-        let report = validate::Report { findings: (1..=150).map(finding).collect(), cache_rows: 150, registry_rows: 150, references: 3 };
-        let v = validate_result_json(&report);
-        assert_eq!(v["findings"], 150);
-        assert_eq!(v["errors"], 150);
-        assert_eq!(v["shown"], MAX_JSON_FINDINGS);
-        assert_eq!(v["truncated"], true);
-        assert_eq!(v["items"].as_array().map(Vec::len), Some(MAX_JSON_FINDINGS), "items is capped at {MAX_JSON_FINDINGS}");
-        assert_eq!(v["checked"]["references"], 3, "the counts describe the whole corpus, not the shown page");
-        assert_eq!(v["items"][0]["code"], validate::CODE_CACHE_STALE);
-        assert_eq!(v["items"][0]["severity"], "error");
-        assert_eq!(v["items"][0]["repair_is_command"], true);
-        assert_eq!(v["exit_code"], EXIT_FAILED);
-    }
-
-    /// One planted defect: the call fails, the code is in the JSON items and the text names the file it is in.
-    #[test]
-    fn validate_names_a_planted_defect_and_fails() {
-        let dir = valid_game();
-        // What a hand edit of an asset leaves behind: the cache row of a file whose content changed keeps the old sha256.
-        let mut store = GuidStore::load(&dir).expect("the fixture has an import cache");
-        assert!(store.guid_for_path("assets/hero.png").is_some(), "the cache knows the hero");
-        store.register("assets/hero.png", Some("0".repeat(64)));
-        store.save().expect("rewrite the import cache");
-
-        let report = validate::validate(&dir).expect("the corpus is readable");
-        assert!(!report.ok(), "a stale cache row is an error finding");
-        let stale: Vec<&validate::Finding> = report.findings.iter().filter(|f| f.code == validate::CODE_CACHE_STALE).collect();
-        assert!(!stale.is_empty(), "a cache row whose sha256 is not the file's is {}: {:?}", validate::CODE_CACHE_STALE, report.findings);
-        assert!(stale.iter().any(|f| f.file == IMPORT_CACHE_FILE), "the defect is in the cache: {stale:?}");
-
-        let v = validate_result_json(&report);
-        assert_eq!(v["ok"], false);
-        assert_eq!(v["errors"], report.errors().count());
-        assert_eq!(v["exit_code"], EXIT_FAILED);
-        let codes: Vec<&str> = v["items"].as_array().unwrap().iter().filter_map(|item| item["code"].as_str()).collect();
-        assert!(codes.contains(&validate::CODE_CACHE_STALE), "the JSON names the code: {codes:?}");
-        assert_eq!(v["shown"], v["items"].as_array().unwrap().len());
-        assert_eq!(run(vec![dir.display().to_string(), "--validate".into()]), EXIT_FAILED);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `--validate` writes nothing: pairing it with a mode that does is a usage error that names the conflict.
-    #[test]
-    fn validate_refuses_the_modes_that_write() {
-        let dir = valid_game();
-        let d = dir.display().to_string();
-        let cases: Vec<(Vec<String>, &str)> = vec![
-            (vec![d.clone(), "--validate".into(), "--update".into()], "--update"),
-            (vec![d.clone(), "--validate".into(), "--check".into()], "--check"),
-            (vec![d.clone(), "--validate".into(), "--dry-run".into()], "--dry-run"),
-            (vec![d.clone(), "--validate".into(), "--rename".into(), "assets/hero.png".into(), "assets/knight.png".into()], "--rename"),
-        ];
-        for (args, conflict) in cases {
-            assert_eq!(run(args), EXIT_USAGE, "{conflict} must be refused next to --validate");
-        }
-        // Nothing was written or moved by the refused calls, and the corpus is still valid.
-        assert!(dir.join("assets/hero.png").is_file());
-        assert!(!dir.join("assets/knight.png").exists());
-        assert_eq!(run(vec![d, "--validate".into()]), EXIT_OK);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

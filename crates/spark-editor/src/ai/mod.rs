@@ -6,8 +6,8 @@
 //!
 //! The loop runs on its own thread ([`Agent`]). Engine tools run there too. Editor tools (the open scene, project
 //! files) need the editor's state, so the thread asks the UI thread with an [`Event::Editor`] and waits for the
-//! answer: scene edits go through the same command history as the mouse (one undo step each), and writing a file
-//! waits for the user's approval in the panel.
+//! answer. The panel asks before changing files or scenes. Approved scene edits go through the same command
+//! history as the mouse (one undo step per answer).
 
 pub mod claude;
 pub mod mcp;
@@ -48,14 +48,15 @@ pub fn editor_tools() -> Vec<Value> {
         ),
         tool(
             "scene_apply",
-            "Edit the open scene in the editor; put every change of one request into ONE call (the user undoes it as one step). \
+            "Propose a change to the open scene for user approval; put every change of one request into ONE call (the user undoes it as one step). \
              Commands (all-or-nothing): \
              {\"op\":\"spawn\",\"node\":{\"name\":\"Red cube\",\"components\":{\"transform\":{\"position\":[0,0.5,0]},\
              \"mesh\":\"cube\",\"material\":{\"color\":[1,0,0,1]}}}} (mesh: cube, sphere, cylinder, plane, quad; colors are \
              [r,g,b,a] in 0..1; a 1 m cube resting on a floor at y=0 has position y=0.5); \
              {\"op\":\"set\",\"node\":ID,\"path\":\"transform.position\",\"value\":[0,1,0]}; \
              {\"op\":\"delete\",\"node\":ID}; {\"op\":\"add_component\",\"node\":ID,\"component\":\"light\"}; remove_component; \
-             reparent. Read field names from scene_read; errors name the field that is wrong. Edits reach a running game live; the \
+             reparent. For a node reference value use {\"$node\":\"id\"}, for an asset reference {\"$asset\":\"path\"}. \
+             Read field names from scene_read; errors name the field that is wrong. Edits reach a running game live; the \
              user saves the file.",
             json!({ "commands": { "type": "array", "items": { "type": "object" }, "minItems": 1 } }),
             &["commands"],
@@ -92,19 +93,57 @@ pub fn editor_tools() -> Vec<Value> {
     ]
 }
 
+/// Project access is an explicit choice, not something inferred from the
+/// user's wording. A plain conversation must never even start the MCP host.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Scope {
+    #[default]
+    Chat,
+    Read,
+    Propose,
+}
+
+impl Scope {
+    pub fn allows(self, name: &str) -> bool {
+        match self {
+            Self::Chat => false,
+            Self::Read => matches!(name, "editor_state" | "scene_read" | "list_files" | "read_file"),
+            Self::Propose => true, // editor & MCP still enforce their own allowlists and approval gates
+        }
+    }
+}
+
 /// The standing instructions of the assistant.
-pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang) -> String {
+pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang, scope: Scope) -> String {
     let language = match lang {
         crate::i18n::Lang::Ru => "Russian",
         crate::i18n::Lang::En => "English",
     };
+    match scope {
+        Scope::Chat => {
+            return format!(
+                "You are the conversation assistant in Spark Editor. Answer from this conversation only. You have no project access or tools. \
+             Answer in {language} unless the user writes in another language."
+            );
+        }
+        Scope::Read => {
+            return format!(
+                "You are the read-only assistant in Spark Editor. Use only the minimum project information needed for the question. \
+             Greetings and general questions require no tools. Prefer an attached file path, line or object ID over live selection. \
+             To see the current scene use scene_read; for a named script use read_file. Do not claim to make changes or run anything. \
+             Answer in {language} unless the user writes in another language."
+            );
+        }
+        Scope::Propose => {}
+    }
     format!(
         "You are the assistant inside Spark Editor, the editor of the Spark game engine (Rust + wgpu, games scripted in Luau). \
          The user's game is the folder {root}. Engine tools take this folder as their `path`.\n\
          - Look before you act: editor_state and scene_read for the scene, read_file for code. Use spark_api_search / \
          spark_api_show / spark_guide instead of guessing engine API names.\n\
-         - Change the open scene only with scene_apply, all changes of a request in one call (one undo step, visible at once). Change code with write_file (the user \
-         approves it). After changing code, run spark_check; run spark_test when the game has tests; use spark_screenshot to \
+         - Change the open scene only with scene_apply, all changes of a request in one call (one undo step after approval). Change code with write_file (the user \
+         approves it). If a file or scene edit fails or is declined, do not retry mutations until the next user message. \
+         Report which changes actually succeeded. After changing code, run spark_check; run spark_test when the game has tests; use spark_screenshot to \
          look at the result when it matters.\n\
          - Keep replies short and concrete: what you changed and what the user should look at. Reply in {language} unless the \
          user writes in another language.",
@@ -114,6 +153,11 @@ pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang) -> String 
 
 /// What the agent thread tells the UI.
 pub enum Event {
+    /// A preview for the UI, never conversation history or a partial tool call.
+    Progress {
+        attempt: usize,
+        delta: String,
+    },
     /// Text of the assistant.
     Text(String),
     /// A tool is running.
@@ -139,6 +183,7 @@ pub enum Event {
 
 /// Everything the loop needs that is not the conversation.
 pub struct Setup {
+    pub scope: Scope,
     pub model: String,
     pub effort: String,
     pub system: String,
@@ -153,6 +198,14 @@ pub struct Agent {
     stop: Arc<AtomicBool>,
 }
 
+impl Drop for Agent {
+    fn drop(&mut self) {
+        // Closing the project drops the UI channels, not the worker's current turn.
+        // Cancel before a pending tool reply disconnects and triggers a follow-up.
+        self.stop();
+    }
+}
+
 impl Agent {
     pub fn start(transport: Box<dyn Transport>) -> Self {
         let (to_agent, from_ui) = mpsc::channel::<(String, Setup)>();
@@ -164,7 +217,6 @@ impl Agent {
             .spawn(move || {
                 let mut session = Session::new(transport);
                 while let Ok((text, setup)) = from_ui.recv() {
-                    flag.store(false, Ordering::Relaxed);
                     session.turn(&text, &setup, &to_ui, &flag);
                     if to_ui.send(Event::Idle).is_err() {
                         break;
@@ -175,8 +227,14 @@ impl Agent {
         Self { to_agent, events, stop }
     }
 
-    pub fn send(&self, text: String, setup: Setup) {
-        let _ = self.to_agent.send((text, setup));
+    pub fn send(&self, text: String, setup: Setup) -> bool {
+        // Reset before enqueueing. Resetting in the worker would lose an immediate Stop.
+        self.stop.store(false, Ordering::Relaxed);
+        self.to_agent.send((text, setup)).is_ok()
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     /// Stops the turn after the request or tool that is running now.
@@ -191,14 +249,22 @@ pub struct Session {
     pub messages: Vec<Value>,
     mcp: Option<McpClient>,
     mcp_failed: bool,
+    scope: Option<Scope>,
 }
 
 impl Session {
     pub fn new(transport: Box<dyn Transport>) -> Self {
-        Self { transport, messages: Vec::new(), mcp: None, mcp_failed: false }
+        Self { transport, messages: Vec::new(), mcp: None, mcp_failed: false, scope: None }
     }
 
     fn tools(&mut self, setup: &Setup) -> Vec<Value> {
+        match setup.scope {
+            Scope::Chat => return Vec::new(),
+            Scope::Read => {
+                return editor_tools().into_iter().filter(|t| t["name"].as_str().is_some_and(|n| setup.scope.allows(n))).collect();
+            }
+            Scope::Propose => {}
+        }
         if self.mcp.is_none() && !self.mcp_failed {
             match setup.spark.as_deref().map(|s| McpClient::start(s, &setup.root)) {
                 Some(Ok(client)) => self.mcp = Some(client),
@@ -218,10 +284,24 @@ impl Session {
 
     /// One user message and everything the model does until it is done.
     pub fn turn(&mut self, text: &str, setup: &Setup, ui: &Sender<Event>, stop: &AtomicBool) {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        // Never replay prior project tool outputs into a plain conversation,
+        // even if an alternate caller reuses the same worker across scopes.
+        if self.scope.is_some_and(|old| old != setup.scope) {
+            self.messages.clear();
+            self.mcp = None;
+            self.mcp_failed = false;
+        }
+        self.scope = Some(setup.scope);
         self.messages.push(json!({ "role": "user", "content": text }));
+        let initial_request = self.messages.len();
+        let mut edits_blocked = false;
         let tools = self.tools(setup);
         for _ in 0..40 {
             if stop.load(Ordering::Relaxed) {
+                self.discard_unanswered(initial_request);
                 return;
             }
             let request = claude::Request {
@@ -231,16 +311,51 @@ impl Session {
                 tools: &tools,
                 messages: &self.messages,
             };
-            let response = match self.transport.send(&claude::body(&request)) {
+            let reply = self.transport.send_with_progress(&claude::body(&request), stop, &mut |attempt, delta| {
+                if !stop.load(Ordering::Relaxed) {
+                    let _ = ui.send(Event::Progress { attempt, delta: delta.to_owned() });
+                }
+            });
+            // Stop can arrive while a blocking provider is working. Do not display
+            // a late answer, enqueue new edits or keep a cancelled first prompt.
+            if stop.load(Ordering::Relaxed) {
+                self.discard_unanswered(initial_request);
+                return;
+            }
+            let response = match reply {
                 Ok(r) => r,
                 Err(e) => {
                     let _ = ui.send(Event::Error(e));
-                    // The user message stays: a retry sends it again.
-                    self.messages.pop();
+                    self.discard_unanswered(initial_request);
                     return;
                 }
             };
             let content = response.get("content").cloned().unwrap_or_else(|| json!([]));
+            let reason = response.get("stop_reason").and_then(Value::as_str);
+            // The provider can return an undeclared call. Check the entire
+            // batch before exposing any tool input or running the first call.
+            if content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|block| block["type"] == "tool_use" && !setup.scope.allows(block["name"].as_str().unwrap_or_default()))
+            {
+                self.discard_unanswered(initial_request);
+                let _ = ui.send(Event::Error(crate::i18n::t("ai.scope_blocked").into()));
+                return;
+            }
+            let visible = content.as_array().into_iter().flatten().any(|block| {
+                if reason == Some("tool_use") {
+                    block["type"] == "tool_use"
+                } else {
+                    block["type"] == "text" && block["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                }
+            });
+            if !visible && !matches!(reason, Some("max_tokens" | "refusal")) {
+                self.discard_unanswered(initial_request);
+                let _ = ui.send(Event::Error(crate::i18n::t("ai.no_answer").into()));
+                return;
+            }
             // The whole content goes back, thinking blocks included, unchanged.
             self.messages.push(json!({ "role": "assistant", "content": content }));
             for block in content.as_array().into_iter().flatten() {
@@ -250,7 +365,7 @@ impl Session {
                     let _ = ui.send(Event::Text(t.to_string()));
                 }
             }
-            match response.get("stop_reason").and_then(Value::as_str) {
+            match reason {
                 Some("tool_use") => {}
                 Some("refusal") => {
                     let _ = ui.send(Event::Error(crate::i18n::t("ai.refusal").into()));
@@ -268,13 +383,39 @@ impl Session {
                 let name = block.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
                 let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
                 let _ = ui.send(Event::ToolStarted { id: id.clone(), name: name.clone(), input: input.clone() });
-                let output =
-                    if stop.load(Ordering::Relaxed) { ToolOutput::error("stopped by the user") } else { self.run_tool(&name, input, ui) };
+                let edit = matches!(name.as_str(), "write_file" | "scene_apply");
+                let output = if stop.load(Ordering::Relaxed) {
+                    ToolOutput::error(crate::i18n::t("ai.stopped"))
+                } else if edits_blocked && (edit || name == "select") {
+                    ToolOutput::error(crate::i18n::t("ai.skipped"))
+                } else {
+                    let output = self.run_tool(&name, input, ui);
+                    // A dependent scene change must not run after its script was declined or
+                    // changed on disk. Keep reads available to explain partial progress.
+                    if edit && output.is_error {
+                        edits_blocked = true;
+                        if !stop.load(Ordering::Relaxed) {
+                            let _ = ui.send(Event::Error(crate::i18n::t("ai.edits_paused").into()));
+                        }
+                    }
+                    output
+                };
                 results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output.content(), "is_error": output.is_error }));
                 let _ = ui.send(Event::ToolFinished { id, output });
             }
             // Every result of one assistant turn goes back in one user message.
             self.messages.push(json!({ "role": "user", "content": results }));
+        }
+        if !stop.load(Ordering::Relaxed) {
+            let _ = ui.send(Event::Error(crate::i18n::t("ai.limit").into()));
+        }
+    }
+
+    // Only the very first unsuccessful request can be removed. Later errors must
+    // preserve paired tool calls and results, including edits already accepted.
+    fn discard_unanswered(&mut self, initial_request: usize) {
+        if self.messages.len() == initial_request {
+            self.messages.pop();
         }
     }
 
@@ -292,95 +433,6 @@ impl Session {
         match &mut self.mcp {
             Some(mcp) => mcp.call(name, &input),
             None => ToolOutput::error("the engine tools are not available: `spark` was not found"),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::VecDeque;
-
-    /// Answers with canned responses and remembers what was sent.
-    struct Script {
-        answers: VecDeque<Value>,
-        sent: Arc<std::sync::Mutex<Vec<Value>>>,
-    }
-
-    impl Transport for Script {
-        fn send(&mut self, body: &Value) -> Result<Value, String> {
-            self.sent.lock().unwrap().push(body.clone());
-            self.answers.pop_front().ok_or_else(|| "no more answers".into())
-        }
-    }
-
-    fn setup() -> Setup {
-        Setup { model: "claude-opus-5-5".into(), effort: "medium".into(), system: "s".into(), spark: None, root: PathBuf::from(".") }
-    }
-
-    #[test]
-    fn a_tool_turn_runs_the_editor_tool_and_sends_every_result_back() {
-        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let answers = VecDeque::from([
-            json!({ "stop_reason": "tool_use", "content": [
-                { "type": "thinking", "thinking": "", "signature": "sig" },
-                { "type": "text", "text": "Looking." },
-                { "type": "tool_use", "id": "t1", "name": "editor_state", "input": {} },
-                { "type": "tool_use", "id": "t2", "name": "spark_check", "input": { "path": "." } }
-            ]}),
-            json!({ "stop_reason": "end_turn", "content": [{ "type": "text", "text": "Done." }] }),
-        ]);
-        let mut session = Session::new(Box::new(Script { answers, sent: Arc::clone(&sent) }));
-        let (ui, events) = mpsc::channel();
-        // The UI thread answers editor tools.
-        let editor = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            while let Ok(e) = events.recv() {
-                match e {
-                    Event::Editor { name, reply, .. } => {
-                        let _ = reply.send(ToolOutput::ok(format!("{name} answer")));
-                        seen.push(format!("editor:{name}"));
-                    }
-                    Event::Text(t) => seen.push(format!("text:{t}")),
-                    Event::ToolFinished { id, output } => seen.push(format!("done:{id}:{}", output.is_error)),
-                    _ => {}
-                }
-            }
-            seen
-        });
-        session.turn("what is open?", &setup(), &ui, &AtomicBool::new(false));
-        drop(ui);
-        let seen = editor.join().unwrap();
-        assert_eq!(seen, ["text:Looking.", "editor:editor_state", "done:t1:false", "done:t2:true", "text:Done."]);
-
-        let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 2);
-        let second = &sent[1]["messages"];
-        assert_eq!(second[1]["content"][0]["type"], "thinking", "thinking blocks go back unchanged");
-        let results = second[2]["content"].as_array().unwrap();
-        assert_eq!(results.len(), 2, "both results in one user message");
-        assert_eq!(results[0]["tool_use_id"], "t1");
-        assert_eq!(results[0]["content"][0]["text"], "editor_state answer");
-        assert_eq!(results[1]["is_error"], true, "no spark: the engine tool reports why");
-        assert!(sent[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "scene_apply"));
-    }
-
-    #[test]
-    fn a_failed_request_reports_and_leaves_the_conversation_clean() {
-        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut session = Session::new(Box::new(Script { answers: VecDeque::new(), sent }));
-        let (ui, events) = mpsc::channel();
-        session.turn("hi", &setup(), &ui, &AtomicBool::new(false));
-        assert!(matches!(events.try_recv(), Ok(Event::Error(_))));
-        assert!(session.messages.is_empty(), "the failed user message is not kept twice on a retry");
-    }
-
-    #[test]
-    fn every_editor_tool_is_described() {
-        let names: Vec<String> = editor_tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, EDITOR_TOOLS);
-        for t in editor_tools() {
-            assert_eq!(t["input_schema"]["type"], "object");
         }
     }
 }

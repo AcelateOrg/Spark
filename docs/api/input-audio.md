@@ -10,7 +10,7 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 - `input.down(key)`, `input.pressed(key)` (this frame), `input.released(key)`
 - `input.repeated(key)` - went down **or auto-repeated** this frame (key held, OS repeat rate): menus, text fields, held Backspace
-- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"С‘"`, `"ж—Ґжњ¬"`; no control
+- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"ё"`, `"日本"`; no control
   characters - check `"enter"` / `"backspace"` with `input.pressed` / `input.repeated`). `""` when nothing was typed.
   ```lua
   name ..= input.text()
@@ -46,19 +46,34 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 ### Actions (rebindable input)
 
-Name what the player does and ask for the action, not for the key:
+Use WASD or the left stick to move the sphere. Hold the left mouse button to go faster.
+Press Space or the gamepad's A button to return to the center.
 
-```lua
-input.bind({
-    jump = { "space", "pad:a" }, fire = "mouse:left",
+In strict Luau, give the bindings table a type before passing it to `input.bind`.
+This lets actions with a single binding and actions with a list share the same table.
+
+```luau
+--!strict
+local controls: {[string]: string | {string}} = {
+    reset = { "space", "pad:a" }, boost = "mouse:left",
     left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" },
     down = { "s", "pad:left_y-" }, up = { "w", "pad:left_y+" },
-})
-function update(dt)
-    local move = input.vector("left", "right", "down", "up")   -- length <= 1: a diagonal is not faster
-    hero.x += move.x * 5 * dt
-    hero.z += move.y * 5 * dt
-    if input.action_pressed("jump") then jump() end
+}
+local hero: Object
+
+function start()
+    input.bind(controls)
+    hero = spawn(Mesh.sphere(0.35), "#74e9cf", { name = "Hero" })
+    camera.position = vec3(0, 5, 8)
+    camera:look_at(hero.position)
+end
+
+function update(dt: number)
+    local move = input.vector("left", "right", "down", "up")
+    local speed = if input.action("boost") then 8 else 4
+    hero.x = math.clamp(hero.x + move.x * speed * dt, -3, 3)
+    hero.z = math.clamp(hero.z - move.y * speed * dt, -3, 3) -- forward is -Z
+    if input.action_pressed("reset") then hero.position = vec3(0, 0, 0) end
 end
 ```
 
@@ -89,6 +104,7 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 - `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
   in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
   sonic boom.
+- `s:pause(fade=0)` and `s:resume(fade=0)` affect just this voice, not its bus.
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
@@ -112,17 +128,19 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
-A mid-session device loss (a headset unplugged, a driver reset, the default output switched) does not stop the game: the
-engine detects the failed stream, reopens the new default device, re-sends the mixer the game configured - bus volumes,
-effects and pause state survive - and resumes each playing playlist on the track it was on, so a device change is not a
-track skip. The silence in between is a bounded gap and the event is logged with a stable slug. `spark report --json`'s
-`audio` member prints it, and it is always there - a run that never opened a device says so instead of going quiet:
-`status` is `active`, `lost`, `recovered` or `unavailable`; `event` is `opened`, `stream-error`, `lost`, `reopened`,
-`reopen-failed`, `gave-up`, `no-device`, `open-failed` or `unreported`; with the device name, `recoveries`,
-`last_gap_ms`, the buses the game configured and `active_streams`. `spark report --audio` opens the real default output
-device for the run (opt-in, since CI has no sound card); a device that will not open is `open-failed` with an empty name.
-A host with no output device is that coded `unavailable` / `no-device` state, never a panic: `sound.enabled()` is false
-and calls do nothing.
+If the output stream fails, the game keeps running and Spark tries to open the current default output.
+Changing the OS default alone need not interrupt a working stream. After 20 failed attempts Spark reports
+`unavailable` / `gave-up` but keeps probing every five seconds while the mixer is updated. There is no
+guaranteed time to recovery. Reopening restores the mixer (bus volumes, effects and pause state) and resumes
+playlists on the same track. One-shot and 3D sounds are not replayed.
+
+`spark report --json` always includes `audio`. Without `--audio` it reports `unavailable` / `no-device`; with
+`--audio` it tries to open the default output, reporting `open-failed` if that fails. Check `status`, not just
+`device`: an `active` or `recovered` stream can have an empty name if the OS could not provide one. During an
+outage the status is `lost` or `unavailable`. The `event` values are `opened`, `stream-error`, `lost`, `reopened`,
+`reopen-failed`, `gave-up`, `no-device`, `open-failed` and `unreported`. The report also includes `recoveries`,
+`last_gap_ms` (last completed outage, capped at 60,000 ms), the buses and `active_streams`. These numbers
+describe the backend, not a measured audible interruption. With no backend, `sound.enabled()` is false.
 
 ```lua
 -- layered music: all layers loop in sync, the mix follows the action
@@ -217,6 +235,8 @@ sound.enabled() -> boolean
 
 ```luau
 sound.playing: boolean
+sound:pause(fade: number?)
+sound:resume(fade: number?)
 sound:stop(fade: number?)
 sound:set_volume(volume: number, fade: number?)
 sound:set_pitch(pitch: number, fade: number?)
@@ -224,6 +244,7 @@ sound:set_pan(pan: number)
 sound:set_position(at: vector | Object)
 ```
 
+- `pause`: Pause or resume this voice without touching the rest of its mixer bus.
 - `set_position`: Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error.
 
 ### `ReverbZone` (class)

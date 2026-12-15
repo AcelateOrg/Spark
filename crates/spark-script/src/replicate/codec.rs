@@ -124,7 +124,7 @@ pub(super) fn encode_transform(e: &mut Vec<u8>, mask: u8, pos: [i32; 3], rot: [i
 /// An acknowledgement entry: number, incarnation, parts (always POS | ROT), the host's pose of the object and the
 /// newest move of its owner the host applied (0: none yet).
 pub(super) fn encode_ack(e: &mut Vec<u8>, s: &Sent) {
-    encode_entry_header(e, s.index, s.incarnation, POS | ROT);
+    encode_entry_header(e, s.index, s.owner_epoch, POS | ROT);
     encode_transform(e, POS | ROT, s.pos, s.rot, Vec3::ONE);
     e.extend_from_slice(&s.last_owned_sequence.unwrap_or(0).to_le_bytes());
 }

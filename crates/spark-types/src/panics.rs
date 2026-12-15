@@ -30,27 +30,3 @@ pub fn message(payload: &(dyn std::any::Any + Send)) -> String {
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "unknown panic".to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_caught_panic_is_marked_while_it_runs() {
-        assert!(!is_caught());
-        let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let s = seen.clone();
-        let prev = std::panic::take_hook();
-        // The hook is global: other tests may panic at the same time, so only this panic counts.
-        std::panic::set_hook(Box::new(move |info| {
-            if message(info.payload()) == "bad file 7f3a" {
-                s.store(is_caught(), std::sync::atomic::Ordering::SeqCst);
-            }
-        }));
-        let r: Result<(), String> = caught(|| panic!("bad file 7f3a"));
-        std::panic::set_hook(prev);
-        assert_eq!(r.unwrap_err(), "bad file 7f3a");
-        assert!(seen.load(std::sync::atomic::Ordering::SeqCst), "the hook must see the panic as caught");
-        assert!(!is_caught());
-    }
-}

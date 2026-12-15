@@ -14,10 +14,34 @@ spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profi
 ```
 
 `spark bench` runs the game headless, draws every frame and reports `update_ms`, `record_ms`, `gpu_ms` and `frame_ms`
-(`p50`, `p95`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
+(`p50`, `p95`, `p99`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
 last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
 `all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+`gpu_ms` is wall time from submission to completion, not a hardware timestamp. `warmup_frames` gives the excluded count;
+`steady_frames_over_60hz_budget` excludes those frames, while `frames_over_60hz_budget` includes them.
+`warmup_frame_ms` measures only the excluded draws (null if none). `draw_samples.first`, `.worst` and
+`.worst_steady` each preserve one actual draw: its one-based `draw` in the capture, `warmup` flag,
+`frame_ms`, `update_ms`, `record_ms` and `submit_wait_ms`. Ties select the earliest draw; no draw means null.
+These timings exclude process startup. `bench.resources.gpu_profile` identifies the renderer's desktop or
+limited path, not the debug/release build or a user-selected graphics preset.
+`bench.timing_mode` is `offscreen_cpu_submit_wait`, not presented FPS. `bench.adapter` separates the device name,
+backend, type and driver so a fallback device cannot be mistaken for another run's hardware.
+`bench.resources.wgpu_allocator` is a single snapshot after the last frame: live `allocated_bytes` and block
+`reserved_bytes`, or `null` if unsupported. Neither is peak VRAM. They may include host-visible memory and overlap
+the mesh, texture, particle and `bench.scene_residency` buffer counts. Do not sum those fields. The four
+`*_upload_bytes` fields of `scene_residency` count CPU writes on the last draw, not GPU-internal copies.
+`bench.diffuse_gi` and `render.diffuse_gi` describe the last draw: active volumes and probes, live
+traces, remaining live work, request attempts, streamed cells and atlas upload bytes. Normal updates
+write only changed 40,960-byte pages. A layout repack can write the entire 1,310,720-byte atlas.
+`bench.gi_budget` compares the run's peaks (including startup) to the per-frame trace, request and
+streamed-cell limits. Its `cpu_ms` measures frame-thread GI preparation and upload enqueue time
+within `record_ms`, not disk worker or GPU time. Only active draws after warmup count; with no such
+samples the distribution is null. The atlas byte count excludes the small box uniform.
+`bench.probe_refresh` counts submitted, completed, stale, failed and blocking captures and reports whether one is still
+pending. Only successful asynchronous refreshes started after warmup contribute to `latency_ms` and `latency_frames`
+(capture start to publication). The latest 1024 completions are retained. Check `samples` and `truncated`;
+both distributions are null without samples, not a measurement of zero latency.
 `bench.stream` is what `world.stream` did during the run (`cells_loaded`, `loads`, `unloads`, `errors`,
 `max_cells_per_frame`); `active` is false and every count is 0 when the game streamed no world.
 

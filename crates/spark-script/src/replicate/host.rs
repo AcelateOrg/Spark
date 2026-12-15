@@ -73,19 +73,17 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
     rep.next_incarnation = incarnation.wrapping_add(1);
     let (node, mut msg) = spawn_message(lua, oid, index, incarnation)?;
     msg["owner"] = json!(owner);
+    let validate = validate.map(|f| lua.create_registry_value(f)).transpose()?;
     for peer in rep.clients.keys().copied().collect::<Vec<_>>() {
         net.send(spark_net::Target::Peer(peer), SPAWN, &msg, spark_net::Channel::Reliable)
             .map_err(|e| rt(format!("net.replicate: {e}")))?;
     }
-    for c in rep.clients.values_mut() {
-        c.dirty.insert(index, ALL);
-    }
-    let validate = validate.map(|f| lua.create_registry_value(f)).transpose()?;
-    rep.sent.push(Sent {
+    let sent = Sent {
         node,
         oid,
         index,
         incarnation,
+        owner_epoch: incarnation,
         last_owned_sequence: None,
         sync,
         owner,
@@ -95,8 +93,23 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         rot: [0; 4],
         scale: Vec3::NAN,
         fields: initial_fields,
-    });
+    };
+    track_spawn(rep, sent);
     Ok(())
+}
+
+/// SPAWN already replaces a client's previous copy of this node. When a game
+/// recreates it between host frames, retire the old registration now: a later
+/// node-only DESPAWN for that object would destroy the replacement as well.
+pub(super) fn track_spawn(rep: &mut Replication, object: Sent) {
+    let replaced = rep.sent.iter().position(|old| old.node == object.node).map(|i| rep.sent.remove(i).index);
+    for client in rep.clients.values_mut() {
+        if let Some(index) = replaced {
+            client.dirty.remove(&index);
+        }
+        client.dirty.insert(object.index, PendingState::FULL);
+    }
+    rep.sent.push(object);
 }
 
 /// The spawn message of a subtree: its node id, its parent's node id, its number and the scene document.
@@ -155,7 +168,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             with(lua, |w| Ok(w.scene.get(s.oid).map(|o| (mm(o.transform.position), quat16(o.transform.rotation), o.transform.scale))))?;
         snapshots.push((transform, fields));
     }
-    let mut changes: Vec<(u16, u8)> = Vec::new();
+    let mut changes = Vec::new();
     for (s, (transform, fields)) in rep.sent.iter_mut().zip(snapshots) {
         let Some((pos, rot, scale)) = transform else { continue };
         let mut mask = 0;
@@ -172,9 +185,11 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         if fields != s.fields {
             mask |= FIELDS;
         }
+        // The uninitialised cache (NaN scale) is a spawn, not motion.
+        let moved = mask & POS != 0 && s.scale.is_finite();
         (s.pos, s.rot, s.scale, s.fields) = (pos, rot, scale, fields);
         if mask != 0 {
-            changes.push((s.index, mask));
+            changes.push((s.index, mask, moved));
         }
     }
     let replenishment = rep.bandwidth * elapsed;
@@ -197,13 +212,13 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
     // Record changes for every client before attempting any sends. A failure for one
     // peer must not make later peers miss updates after the host's cache advances.
     for c in rep.clients.values_mut() {
-        for &(index, mask) in &changes {
-            *c.dirty.entry(index).or_insert(0) |= mask;
+        for &(index, mask, moved) in &changes {
+            c.changed(index, mask, moved);
         }
         if c.last_key.is_none_or(|t| now - t >= KEY_FRAME.as_secs_f64()) {
             c.last_key = Some(now);
             for s in &rep.sent {
-                c.dirty.insert(s.index, ALL);
+                c.changed(s.index, ALL, false);
             }
         }
     }
@@ -215,15 +230,15 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         let mut spent = 0usize;
         let mut done = Vec::new();
         let mut cursor = c.cursor;
-        for (&index, &mask) in c.ordered_dirty() {
+        for (&index, mask) in c.ordered_dirty() {
             let Some(&i) = by_index.get(&index) else {
-                done.push(index);
+                done.push((index, false));
                 continue;
             };
             let s = &rep.sent[i];
             // The owner moves it itself: it gets no states of it (corrections go apart).
             if s.owner == peer {
-                done.push(index);
+                done.push((index, false));
                 continue;
             }
             // Too far from this player: it waits (dirty) until it comes near.
@@ -251,7 +266,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             cursor = index.wrapping_add(1);
             message.extend_from_slice(&entry);
             count += 1;
-            done.push(index);
+            done.push((index, true));
         }
         if count > 0 {
             finish_state(&mut message, count);
@@ -263,8 +278,8 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         acknowledge_owned(net, &rep.sent, peer, tick, rep.next_sequence)?;
         c.cursor = cursor;
         c.credit -= spent as f64;
-        for i in done {
-            c.dirty.remove(&i);
+        for (i, sent) in done {
+            c.sent_or_skipped(i, sent);
         }
     }
     Ok(())
@@ -272,12 +287,15 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
 
 /// Tag, tick (f64), sequence (u32), count (u16, filled in by [`finish_state`]).
 fn acknowledge_owned(net: &mut spark_net::Net, sent: &[Sent], peer: u32, tick: f64, sequence: u32) -> LuaResult<()> {
-    if !sent.iter().any(|s| s.owner == peer) {
+    // Until the first post-correction move there is no new prediction to acknowledge.
+    let mut ready =
+        sent.iter().filter(|s| s.owner == peer && (s.owner_epoch == s.incarnation || s.last_owned_sequence.is_some())).peekable();
+    if ready.peek().is_none() {
         return Ok(());
     }
     let mut message = state_header(ACK_TAG, tick, sequence);
     let mut count = 0u16;
-    for s in sent.iter().filter(|s| s.owner == peer) {
+    for s in ready {
         if count > 0 && message.len() + ACK_ENTRY_BYTES > STATE_BYTES {
             finish_state(&mut message, count);
             net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
@@ -291,13 +309,13 @@ fn acknowledge_owned(net: &mut spark_net::Net, sent: &[Sent], peer: u32, tick: f
     net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))
 }
 
-/// Client: an engine message from the host (spawn, despawn).
+/// Host: apply owner input only to the same body and move epoch.
 pub(crate) fn host_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net, from: u32, bytes: &[u8]) -> LuaResult<()> {
     let Some(StateChunk { tag: OWNED_TAG, sequence, entries, .. }) = read_state(bytes) else { return Ok(()) };
     let epoch = crate::net::session_epoch(lua)?;
     for StateEntry { index, incarnation, pos, rot, .. } in entries {
         let (Some(pos), Some(rot)) = (pos, rot) else { continue };
-        let Some(s) = rep.sent.iter_mut().find(|s| s.index == index && s.incarnation == incarnation && s.owner == from) else { continue };
+        let Some(s) = rep.sent.iter_mut().find(|s| s.index == index && s.owner_epoch == incarnation && s.owner == from) else { continue };
         if !advance_sequence(&mut s.last_owned_sequence, sequence) {
             continue;
         }
@@ -350,9 +368,25 @@ pub(crate) fn correct(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net
         return Ok(());
     };
     let s = &rep.sent[i];
-    let mut m = state_header(CORRECTION_TAG, net.tick(), 0);
-    encode_entry_header(&mut m, s.index, s.incarnation, POS | ROT | SCALE);
+    // Before the initial spawn, the new owner has no copy yet. Its first SPAWN
+    // will already contain the corrected transform and original incarnation.
+    if !rep.clients.contains_key(&owner) && net.peers().contains(&owner) {
+        return Ok(());
+    }
+    // A previous absolute position can still be in flight in both directions.
+    // Allocate from the spawn namespace so a reused object number cannot match.
+    let epoch = if net.supports_owner_epochs(owner) { rep.next_incarnation.max(1) } else { 0 };
+    let mut m = state_header(CORRECTION_TAG, net.tick(), epoch);
+    encode_entry_header(&mut m, s.index, s.owner_epoch, POS | ROT | SCALE);
     encode_transform(&mut m, POS | ROT | SCALE, pos, rot, scale);
     finish_state(&mut m, 1);
-    net.send_raw(owner, &m, spark_net::Channel::Reliable).map_err(|e| rt(format!("net: {e}")))
+    net.send_raw(owner, &m, spark_net::Channel::Reliable).map_err(|e| rt(format!("net: {e}")))?;
+    // Advance only after successful enqueue. Corrections are reliable and ordered;
+    // a second one sent before the first arrives simply chains from this epoch.
+    if epoch != 0 {
+        rep.next_incarnation = epoch.wrapping_add(1);
+        rep.sent[i].owner_epoch = epoch;
+        rep.sent[i].last_owned_sequence = None;
+    }
+    Ok(())
 }

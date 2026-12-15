@@ -11,15 +11,18 @@
 //! Each cell's nodes live under one invisible root object, so unloading a cell is one subtree (and one `Scene::destroy`).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::Range;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, Table, Value};
-use spark_core::doc::{Environment, FileKind, FileNode, SceneFile, asset_path, instantiate};
+use spark_core::assets::LevelAssets;
+use spark_core::doc::{Environment, FileKind, FileNode, SceneFile, asset_path, instantiate, textures_in_use};
 use spark_core::texture_import::{self, TextureMips};
+use spark_core::vfs;
 use spark_core::{CubemapId, ImageData, ModelId, ObjectId, StreamStats, TextureId, World};
 use spark_scene::{CellGrid, FsLoader, WorldManifest, expand, load_scene};
 
@@ -32,10 +35,12 @@ pub(crate) const DEFAULT_FOLDER: &str = "world";
 pub(crate) const DEFAULT_RADIUS: i32 = 2;
 /// Cells instantiated per frame when `world.stream` names no `budget`.
 pub(crate) const DEFAULT_BUDGET: usize = 1;
-/// Cells read on background threads at once. More would only queue behind the frame thread's one instantiate per frame.
+/// Outstanding requests for the current area. One background worker services them in order.
 const MAX_INFLIGHT: usize = 2;
 /// Finished cells waiting for the frame thread; beyond this the stream stops asking for more.
 const MAX_READY: usize = 16;
+/// Cap synchronous directory lookups too: radius 64 spans 16,641 possible files.
+const MAX_LOOKUPS_PER_FRAME: usize = 64;
 /// A cell stays loaded until it is this many cells beyond the radius (hysteresis).
 const UNLOAD_MARGIN: i32 = 1;
 /// Largest radius a script may ask for (a 129x129 square is already 16k cells).
@@ -63,41 +68,55 @@ struct LoadedCell {
 /// two cells survives the first unload and goes when the last user does.
 #[derive(Default)]
 struct Owned {
-    textures: BTreeSet<u32>,
-    models: BTreeSet<u32>,
-    cubemaps: BTreeSet<u32>,
+    // A freed texture slot can be reused by an unrelated asset before the next sweep.
+    textures: BTreeMap<TextureId, u64>,
+    models: BTreeSet<ModelId>,
+    cubemaps: BTreeSet<CubemapId>,
 }
 
 impl Owned {
-    fn add(&mut self, created: Created) {
-        self.textures.extend(created.textures);
+    fn add(&mut self, created: LevelAssets, assets: &spark_core::Assets) {
+        self.textures.extend(created.textures.into_iter().map(|id| (id, assets.texture_uid(id))));
         self.models.extend(created.models);
         self.cubemaps.extend(created.cubemaps);
     }
 
-    fn clear(&mut self) {
-        self.textures.clear();
-        self.models.clear();
-        self.cubemaps.clear();
+    fn return_to_level(&mut self, world: &mut World) {
+        let surviving = std::mem::take(self);
+        world.assets.keep_for_level(LevelAssets {
+            textures: surviving.textures.into_iter().filter_map(|(id, uid)| (world.assets.texture_uid(id) == uid).then_some(id)).collect(),
+            models: surviving.models.into_iter().collect(),
+            cubemaps: surviving.cubemaps.into_iter().collect(),
+        });
     }
 }
 
-/// Asset ids a cell appended, by index range (deduplicated assets are already owned by an older cell).
-struct Created {
-    textures: Range<u32>,
-    models: Range<u32>,
-    cubemaps: Range<u32>,
-}
-
+// Do not put an unbounded history of teleports in a FIFO. The worker takes one task at a time
+// from this small, replaceable queue; notifications coalesce into a single wake-up.
 struct Worker {
-    jobs: Sender<JobMsg>,
-    results: Receiver<Msg>,
+    jobs: Arc<Mutex<VecDeque<Task>>>,
+    wake: SyncSender<()>,
 }
 
-impl Drop for Worker {
+impl Worker {
+    fn mailbox() -> (Self, Receiver<()>) {
+        let (wake, rx) = mpsc::sync_channel(1);
+        (Self { jobs: Arc::default(), wake }, rx)
+    }
+}
+
+type CellResult = Result<Box<CellPayload>, String>;
+
+// Every request owns a separate reply channel. Dropping A before a teleport both asks the
+// decoder to stop and disconnects its reply, even if a new request for A already exists.
+struct Request {
+    cancelled: Arc<AtomicBool>,
+    result: Receiver<CellResult>,
+}
+
+impl Drop for Request {
     fn drop(&mut self) {
-        // The worker sees the channel close after the job it is running and exits.
-        let _ = self.jobs.send(JobMsg::Shutdown);
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -109,20 +128,29 @@ struct Job {
     root: PathBuf,
 }
 
-enum JobMsg {
-    Cell(Box<Job>),
-    Shutdown,
+struct Task {
+    job: Job,
+    cancelled: Arc<AtomicBool>,
+    reply: SyncSender<CellResult>,
 }
 
-enum Msg {
-    Loaded { cell: (i32, i32), payload: Box<CellPayload> },
-    Failed { cell: (i32, i32), error: String },
+impl Task {
+    fn run(self) {
+        let cancelled = || self.cancelled.load(Ordering::Relaxed);
+        if cancelled() {
+            return;
+        }
+        let result = load_cell(&self.job, &cancelled).map(Box::new);
+        if !cancelled() {
+            let _ = self.reply.try_send(result);
+        }
+    }
 }
 
 /// Textures decoded off the frame thread, by game-relative path.
 type PreparedTextures = Vec<(String, ImageData, Option<TextureMips>)>;
 /// Models decoded off the frame thread, by game-relative path.
-type PreparedModels = Vec<(String, spark_core::assets::PreparedModel)>;
+type PreparedModels = Vec<(String, spark_core::assets::PreparedModelWithStreams)>;
 
 /// A parsed cell, ready for the frame thread.
 struct CellPayload {
@@ -131,18 +159,38 @@ struct CellPayload {
     models: PreparedModels,
 }
 
+struct CellPlan {
+    center: (i32, i32),
+    radius: i32,
+    ordered: Arc<[(i32, i32)]>,
+}
+
 #[derive(Default)]
 struct WorldStream {
     config: Option<Config>,
     loaded: BTreeMap<(i32, i32), LoadedCell>,
     /// Cells whose worker has not answered yet.
-    requested: BTreeSet<(i32, i32)>,
+    requested: BTreeMap<(i32, i32), Request>,
     /// Finished cells waiting for an instantiate slot.
     ready: BTreeMap<(i32, i32), CellPayload>,
-    /// Cells that are absent or failed: not asked for again while this stream lives.
-    seen: BTreeSet<(i32, i32)>,
+    /// Only actual parse/instantiate failures last for the lifetime of the stream.
+    failed: BTreeSet<(i32, i32)>,
+    /// Missing coordinates in an open, sparse world are unbounded. Only cache nearby ones.
+    empty: BTreeSet<(i32, i32)>,
+    plan: Option<CellPlan>,
     worker: Option<Worker>,
     owned: Owned,
+    // Inspect only the detached owners tracked during an unload, not the entire scene each frame.
+    fading: Vec<ObjectId>,
+}
+
+// The stream is discovered by directory and coordinate, not by an authored reference to each cell.
+// Missing packed cells must stay empty, even when a loose world from another game sits beside the executable.
+fn has_stream_file(root: &Path, path: &str) -> bool {
+    if let Some(pack) = vfs::mounted_pack(root) {
+        return pack.contains(path);
+    }
+    vfs::jail(root, path).is_ok_and(|full| vfs::is_file(&full))
 }
 
 impl WorldStream {
@@ -163,12 +211,25 @@ impl WorldStream {
             return Err(format!("world.stream: folder must stay inside the game folder, got '{folder}'"));
         }
         let folder = folder.to_string();
-        let dir = spark_core::vfs::jail(&world.assets.root, &folder).map_err(|e| format!("world.stream: {e}"))?;
-        if !dir.is_dir() {
+        let root = &world.assets.root;
+        let dir = vfs::jail(root, &folder).map_err(|e| format!("world.stream: {e}"))?;
+        if cfg!(target_arch = "wasm32") {
+            return Err("world.stream: background cell loading requires a desktop player".into());
+        }
+        let packed = vfs::mounted_pack(root);
+        if !packed.map_or_else(|| dir.is_dir(), |pack| pack.contains_dir(&folder)) {
             return Err(format!("world.stream: '{folder}' is not a folder in the game"));
         }
-        let manifest = WorldManifest::load(&dir).map_err(|e| format!("world.stream: {e}"))?;
+        let manifest = if packed.is_some_and(|pack| !pack.contains(&format!("{folder}/{}", spark_scene::WORLD_MANIFEST_FILE))) {
+            WorldManifest::default()
+        } else {
+            WorldManifest::load(&dir).map_err(|e| format!("world.stream: {e}"))?
+        };
         let grid = manifest.grid();
+        // Each job owns its input path. Switching folders can reuse the same thread.
+        if self.worker.is_none() {
+            self.worker = Some(spawn_worker()?);
+        }
         if let Some(current) = &self.config
             && current.folder == folder
             && current.grid == grid
@@ -177,16 +238,18 @@ impl WorldStream {
             self.update_stats(world);
             return Ok(());
         }
-        self.unload_all(world);
-        self.owned.clear();
-        self.seen.clear();
-        self.ready.clear();
         self.requested.clear();
-        self.worker = Some(spawn_worker());
+        self.unload_all(world);
+        if self.fading.is_empty() {
+            self.owned.return_to_level(world);
+        }
+        self.failed.clear();
+        self.empty.clear();
+        self.plan = None;
+        self.ready.clear();
         self.config = Some(Config { folder: folder.clone(), grid, radius, budget, target });
         if let Err(error) = self.load_persistent(world, &folder) {
             self.config = None;
-            self.worker = None;
             world.stream = StreamStats::default();
             return Err(error);
         }
@@ -197,8 +260,7 @@ impl WorldStream {
 
     fn load_persistent(&mut self, world: &mut World, folder: &str) -> Result<(), String> {
         let path = format!("{folder}/{}", spark_scene::PERSISTENT_SCENE);
-        let full = spark_core::vfs::jail(&world.assets.root, &path).map_err(|e| format!("world.stream: {e}"))?;
-        if !spark_core::vfs::is_file(&full) {
+        if !has_stream_file(&world.assets.root, &path) {
             return Ok(());
         }
         let mut files = FsLoader::new(world.assets.root.clone(), true);
@@ -214,13 +276,18 @@ impl WorldStream {
     }
 
     fn stop(&mut self, world: &mut World) {
+        // Cancel reads now. Keep this Lua host's one worker idle until restart or host drop:
+        // stop/start loops must not leave one detached decoder per trip.
+        self.requested.clear();
         self.unload_all(world);
         self.config = None;
-        self.worker = None;
-        self.requested.clear();
         self.ready.clear();
-        self.seen.clear();
-        self.owned.clear();
+        self.failed.clear();
+        self.empty.clear();
+        self.plan = None;
+        if self.fading.is_empty() {
+            self.owned.return_to_level(world);
+        }
         world.stream = StreamStats::default();
     }
 
@@ -250,7 +317,15 @@ impl WorldStream {
     }
 
     /// Cells that should be loaded now, nearest first (distance, then X, then Z: deterministic).
-    fn wanted(config: &Config, center: (i32, i32)) -> Vec<(i32, i32)> {
+    fn wanted(&mut self, config: &Config, center: (i32, i32)) -> Arc<[(i32, i32)]> {
+        if let Some(plan) = &self.plan
+            && plan.center == center
+            && plan.radius == config.radius
+        {
+            return Arc::clone(&plan.ordered);
+        }
+        let keep = config.radius + UNLOAD_MARGIN;
+        self.empty.retain(|cell| config.grid.within(center, *cell, keep));
         let mut cells = Vec::new();
         for dx in -config.radius..=config.radius {
             for dz in -config.radius..=config.radius {
@@ -259,29 +334,67 @@ impl WorldStream {
             }
         }
         cells.sort_unstable();
-        cells.into_iter().map(|(_, x, z)| (x, z)).collect()
+        cells.dedup(); // Extreme coordinates saturate at the i32 boundaries.
+        let ordered: Arc<[_]> = cells.into_iter().map(|(_, x, z)| (x, z)).collect();
+        self.plan = Some(CellPlan { center, radius: config.radius, ordered: Arc::clone(&ordered) });
+        ordered
+    }
+
+    fn request_cell(&mut self, job: Job) -> bool {
+        let Some(worker) = &self.worker else { return false };
+        // Neither the decoder nor a full wake-up channel may stall the frame. On contention
+        // leave this cell pending until the next pump, still ahead of more distant cells.
+        let Ok(mut jobs) = worker.jobs.try_lock() else { return false };
+        jobs.retain(|task| !task.cancelled.load(Ordering::Relaxed));
+        if jobs.len() >= MAX_INFLIGHT {
+            return false;
+        }
+        let cell = job.cell;
+        let (reply, result) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        jobs.push_back(Task { job, cancelled: Arc::clone(&cancelled), reply });
+        drop(jobs);
+        if matches!(worker.wake.try_send(()), Err(TrySendError::Disconnected(_))) {
+            self.worker = None;
+            return false;
+        }
+        self.requested.insert(cell, Request { cancelled, result });
+        true
     }
 
     fn pump(&mut self, world: &mut World, events: &mut Vec<(String, (i32, i32))>) {
-        let Some(config) = self.config.clone() else { return };
-        if let Some(worker) = &self.worker {
-            while let Ok(msg) = worker.results.try_recv() {
-                match msg {
-                    Msg::Loaded { cell, payload } => {
-                        self.requested.remove(&cell);
-                        self.ready.insert(cell, *payload);
-                    }
-                    Msg::Failed { cell, error } => {
-                        self.requested.remove(&cell);
-                        self.seen.insert(cell);
-                        log::warn!("world.stream: cell ({}, {}): {error}", cell.0, cell.1);
-                        world.stream.errors += 1;
-                    }
-                }
+        // This runs even after world.stop(). A final sweep releases the old image once
+        // its last tail is gone; still shared assets pass to the level on shutdown.
+        if self.fading.iter().any(|id| world.particles().get(*id).is_none_or(|e| e.count() == 0)) {
+            self.free_assets(world);
+            if self.config.is_none() && self.fading.is_empty() {
+                self.owned.return_to_level(world);
             }
         }
+        let Some(config) = self.config.clone() else { return };
         let center = self.center(world);
-        let wanted = Self::wanted(&config, center);
+        let wanted_now = |cell| config.grid.within(center, cell, config.radius);
+        // Decide what is relevant before accepting either payloads or errors. A superseded
+        // request must not mark the coordinate as failed on a future trip back.
+        self.requested.retain(|&cell, request| {
+            if !wanted_now(cell) {
+                return false;
+            }
+            let error = match request.result.try_recv() {
+                Ok(Ok(payload)) => {
+                    self.ready.insert(cell, *payload);
+                    return false;
+                }
+                Ok(Err(error)) => error,
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => "the loading thread stopped".into(),
+            };
+            self.failed.insert(cell);
+            log::warn!("world.stream: cell ({}, {}): {error}", cell.0, cell.1);
+            world.stream.errors += 1;
+            false
+        });
+        let wanted = self.wanted(&config, center);
         let keep = config.radius + UNLOAD_MARGIN;
         // A `scene.load` or a script can destroy a cell root behind the stream's back: forget such cells (and their
         // assets) instead of counting objects that are gone; the cell is requested again if it is still wanted.
@@ -307,28 +420,29 @@ impl WorldStream {
             self.free_assets(world);
         }
         // Finished cells that are no longer wanted are dropped (their textures were never installed).
-        let wanted_set: BTreeSet<(i32, i32)> = wanted.iter().copied().collect();
-        self.ready.retain(|cell, _| wanted_set.contains(cell));
+        self.ready.retain(|&cell, _| wanted_now(cell));
         // Install at most `budget` cells this frame.
         let mut installed = 0usize;
-        for &cell in &wanted {
-            if installed >= config.budget {
+        let mut remaining = config.budget;
+        for &cell in wanted.iter() {
+            if remaining == 0 {
                 break;
             }
             let Some(payload) = self.ready.remove(&cell) else { continue };
+            remaining -= 1; // A failed instantiate and its rollback cost work too.
             match instantiate_cell(world, cell, payload) {
                 Ok((root, created, warnings)) => {
                     for warning in warnings {
                         log::warn!("world.stream: cell ({}, {}): {warning}", cell.0, cell.1);
                     }
-                    self.owned.add(created);
+                    self.owned.add(created, &world.assets);
                     self.loaded.insert(cell, LoadedCell { root });
                     world.stream.loads += 1;
                     installed += 1;
                     events.push(("cell_loaded".into(), cell));
                 }
                 Err(error) => {
-                    self.seen.insert(cell);
+                    self.failed.insert(cell);
                     log::warn!("world.stream: cell ({}, {}): {error}", cell.0, cell.1);
                     world.stream.errors += 1;
                 }
@@ -338,46 +452,43 @@ impl WorldStream {
             world.stream.max_cells_per_frame = world.stream.max_cells_per_frame.max(installed);
         }
         // Ask for what is missing, nearest first, but do not queue more than the frame thread can install.
-        let mut inflight = self.requested.len();
-        for &cell in &wanted {
-            if inflight >= MAX_INFLIGHT || self.ready.len() >= MAX_READY {
+        let mut lookups = 0;
+        for &cell in wanted.iter() {
+            if lookups >= MAX_LOOKUPS_PER_FRAME
+                || self.requested.len() >= MAX_INFLIGHT
+                || self.ready.len() + self.requested.len() >= MAX_READY
+            {
                 break;
             }
             if self.loaded.contains_key(&cell)
-                || self.seen.contains(&cell)
-                || self.requested.contains(&cell)
+                || self.failed.contains(&cell)
+                || self.empty.contains(&cell)
+                || self.requested.contains_key(&cell)
                 || self.ready.contains_key(&cell)
             {
                 continue;
             }
+            lookups += 1;
             let path = format!("{}/{}", config.folder, config.grid.file_name(cell));
-            let Ok(full) = spark_core::vfs::jail(&world.assets.root, &path) else {
-                self.seen.insert(cell);
-                continue;
-            };
-            if !spark_core::vfs::is_file(&full) {
+            if !has_stream_file(&world.assets.root, &path) {
                 // An empty cell is legal: a world need not be a full rectangle.
-                self.seen.insert(cell);
+                self.empty.insert(cell);
                 continue;
             }
-            let Some(worker) = &self.worker else { break };
-            if worker.jobs.send(JobMsg::Cell(Box::new(Job { cell, path, root: world.assets.root.clone() }))).is_err() {
-                self.worker = None;
+            if !self.request_cell(Job { cell, path, root: world.assets.root.clone() }) {
                 break;
             }
-            self.requested.insert(cell);
-            inflight += 1;
         }
         self.update_stats_from(world, &config, &wanted);
     }
 
-    fn update_stats(&self, world: &mut World) {
+    fn update_stats(&mut self, world: &mut World) {
         let Some(config) = self.config.clone() else {
             world.stream = StreamStats::default();
             return;
         };
         let center = self.center(world);
-        let wanted = Self::wanted(&config, center);
+        let wanted = self.wanted(&config, center);
         self.update_stats_from(world, &config, &wanted);
     }
 
@@ -385,7 +496,11 @@ impl WorldStream {
         let pending = wanted
             .iter()
             .filter(|c| {
-                !self.loaded.contains_key(c) && !self.requested.contains(c) && !self.ready.contains_key(c) && !self.seen.contains(c)
+                !self.loaded.contains_key(c)
+                    && !self.requested.contains_key(c)
+                    && !self.ready.contains_key(c)
+                    && !self.failed.contains(c)
+                    && !self.empty.contains(c)
             })
             .count();
         let old = world.stream.clone();
@@ -407,91 +522,84 @@ impl WorldStream {
 
     /// Drops owned assets that no remaining object, sky or pinned handle uses.
     fn free_assets(&mut self, world: &mut World) {
-        let mut used_textures: HashSet<TextureId> = HashSet::new();
-        let mut used_cubemaps: HashSet<CubemapId> = HashSet::new();
-        for (_, object) in world.scene.iter() {
-            let m = &object.material;
-            used_textures.extend([m.texture, m.normal_map, m.orm_map, m.emissive_map].into_iter().flatten());
-            if let Some(texture) = object.emitter.and_then(|e| e.texture) {
-                used_textures.insert(texture);
+        let mut used = textures_in_use(&world.scene);
+        self.fading.clear();
+        for (owner, texture) in world.particles().tail_textures(&world.scene) {
+            if self.owned.textures.contains_key(&texture) || (!self.owned.models.is_empty() && world.assets.texture_is_embedded(texture)) {
+                used.insert(texture);
+                self.fading.push(owner);
             }
         }
-        if let Some(cube) = world.scene.sky.and_then(|s| s.cubemap) {
-            used_cubemaps.insert(cube);
-        }
-        let models: Vec<u32> = self.owned.models.iter().copied().collect();
-        for index in models {
-            let id = ModelId(index);
-            if world.assets.model(id).is_none() {
-                self.owned.models.remove(&index);
-                continue;
+        let sky = world.scene.sky.and_then(|s| s.cubemap);
+        self.owned.models.retain(|&id| {
+            world.assets.model(id).is_some()
+                && (world.assets.model_is_pinned(id)
+                    || world.assets.model_texture_in_use(id, &used)
+                    || spark_core::animation::free_model(world, id).is_err())
+        });
+        self.owned.textures.retain(|&id, uid| {
+            if world.assets.texture_uid(id) != *uid {
+                return false;
             }
-            if world.assets.model_is_pinned(id) {
-                continue;
+            if used.contains(&id) || world.assets.texture_is_pinned(id) || world.assets.texture_is_embedded(id) {
+                return true;
             }
-            // Refused while a scene object still animates it; the next unload that drops the user frees it then.
-            if spark_core::animation::free_model(world, id).is_ok() {
-                self.owned.models.remove(&index);
+            world.assets.free_texture(id);
+            false
+        });
+        self.owned.cubemaps.retain(|&id| {
+            if sky == Some(id) || world.assets.cubemap_is_pinned(id) {
+                return true;
             }
-        }
-        let textures: Vec<u32> = self.owned.textures.iter().copied().collect();
-        for index in textures {
-            let id = TextureId(index);
-            if used_textures.contains(&id) || world.assets.texture_is_pinned(id) || world.assets.texture_is_embedded(id) {
-                continue;
-            }
-            let _ = world.assets.free_texture(id);
-            self.owned.textures.remove(&index);
-        }
-        let cubemaps: Vec<u32> = self.owned.cubemaps.iter().copied().collect();
-        for index in cubemaps {
-            let id = CubemapId(index);
-            if used_cubemaps.contains(&id) || world.assets.cubemap_is_pinned(id) {
-                continue;
-            }
-            let _ = world.assets.free_cubemap(id);
-            self.owned.cubemaps.remove(&index);
-        }
+            world.assets.free_cubemap(id);
+            false
+        });
     }
 }
 
-fn spawn_worker() -> Worker {
-    let (jobs, job_rx) = mpsc::channel::<JobMsg>();
-    let (result_tx, results) = mpsc::channel::<Msg>();
+fn spawn_worker() -> Result<Worker, String> {
+    let (worker, wake) = Worker::mailbox();
+    let jobs = Arc::clone(&worker.jobs);
     let spawned = std::thread::Builder::new().name("spark-world-stream".into()).spawn(move || {
-        while let Ok(msg) = job_rx.recv() {
-            let JobMsg::Cell(job) = msg else { break };
-            let result = match load_cell(&job) {
-                Ok(payload) => Msg::Loaded { cell: job.cell, payload: Box::new(payload) },
-                Err(error) => Msg::Failed { cell: job.cell, error },
-            };
-            if result_tx.send(result).is_err() {
-                break;
+        // Dropping the last sender wakes the idle worker on shutdown. No join on the frame thread.
+        while wake.recv().is_ok() {
+            loop {
+                // Release the queue lock before any file access, decode or reply.
+                let task = jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front();
+                let Some(task) = task else { break };
+                task.run();
             }
         }
     });
-    if let Err(error) = spawned {
-        log::warn!("world.stream: could not start the loading thread: {error}");
-    }
-    Worker { jobs, results }
+    spawned.map_err(|error| format!("world.stream: could not start the loading thread: {error}"))?;
+    Ok(worker)
 }
 
-fn load_cell(job: &Job) -> Result<CellPayload, String> {
-    let full = spark_core::vfs::jail(&job.root, &job.path)?;
-    let text = spark_core::vfs::read_string(&full)?;
+fn load_cell(job: &Job, cancelled: &dyn Fn() -> bool) -> Result<CellPayload, String> {
+    let full = vfs::jail(&job.root, &job.path)?;
+    let text = vfs::read_string(&full)?;
+    if cancelled() {
+        return Err("cell read cancelled".into());
+    }
     let file = spark_scene::parse(&text).map_err(|e| e.to_string())?.file;
+    if cancelled() {
+        return Err("cell parse cancelled".into());
+    }
     let mut files = FsLoader::new(job.root.clone(), true);
     let doc = expand(&file, &mut files, &|_| false).map_err(|e| e.to_string())?;
-    let (textures, models) = decode_assets(&job.root, &doc);
+    let (textures, models) = decode_assets(&job.root, &doc, cancelled);
     Ok(CellPayload { doc, textures, models })
 }
 
 /// Best-effort asset decode off the frame thread: every plain material / emitter texture and every model a cell names.
 /// A `guid:` reference is left for the instantiate step (resolving it needs the live asset cache).
-fn decode_assets(root: &Path, doc: &SceneFile) -> (PreparedTextures, PreparedModels) {
+fn decode_assets(root: &Path, doc: &SceneFile, cancelled: &dyn Fn() -> bool) -> (PreparedTextures, PreparedModels) {
     let mut texture_paths: BTreeSet<String> = BTreeSet::new();
     let mut model_paths: BTreeSet<String> = BTreeSet::new();
     for node in &doc.nodes {
+        if cancelled() {
+            break;
+        }
         for (name, value) in &node.components {
             match name.as_str() {
                 "material" => {
@@ -525,26 +633,36 @@ fn decode_assets(root: &Path, doc: &SceneFile) -> (PreparedTextures, PreparedMod
     }
     let mut textures = Vec::new();
     for path in texture_paths {
-        let Ok(full) = spark_core::vfs::jail(root, &path) else { continue };
-        let Ok(bytes) = spark_core::vfs::read(&full) else { continue };
+        if cancelled() {
+            break;
+        }
+        let Ok(full) = vfs::jail(root, &path) else { continue };
+        let Ok(bytes) = vfs::read(&full) else { continue };
+        if cancelled() {
+            break;
+        }
         if let Ok((image, mips)) = texture_import::load(root, &full, &bytes) {
             textures.push((path, image, mips));
         }
     }
     let mut models = Vec::new();
     for path in model_paths {
-        let Ok(full) = spark_core::vfs::jail(root, &path) else { continue };
-        let Ok(bytes) = spark_core::vfs::read(&full) else { continue };
-        let stamp = spark_core::vfs::modified(&full);
-        if let Ok(prepared) = spark_core::assets::PreparedModel::from_bytes(full, stamp, &bytes) {
+        if cancelled() {
+            break;
+        }
+        let Ok(full) = vfs::jail(root, &path) else { continue };
+        let stamp = vfs::modified(&full);
+        let Ok(bytes) = vfs::read(&full) else { continue };
+        // The first cell can populate the shared model cache. Use the same VFS layer, dependency checks and
+        // raw fallback as Model.load_async so subsequent spawns also see baked tangents and imported LODs.
+        if let Ok(prepared) = spark_core::model_import::load_with_streams(root, full, stamp, &bytes, cancelled) {
             models.push((path, prepared));
         }
     }
     (textures, models)
 }
 
-fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -> Result<(ObjectId, Created, Vec<String>), String> {
-    let before = (world.assets.texture_count(), world.assets.model_count(), world.assets.cubemap_count());
+fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -> Result<(ObjectId, LevelAssets, Vec<String>), String> {
     let mark = world.assets.mark();
     // Install the prepared images and models first: the instantiate step then finds them by path and does no decoding.
     for (path, image, mips) in payload.textures {
@@ -552,7 +670,7 @@ fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -
     }
     for (path, prepared) in payload.models {
         // A model file that changed after the worker read it fails here; instantiate then loads it on the frame thread.
-        let _ = world.assets.insert_prepared_model(&path, prepared);
+        let _ = world.assets.insert_prepared_model_with_streams(&path, prepared);
     }
     let root_id = world.fresh_node_id(&|_| false);
     let mut root = FileNode::new(root_id.clone());
@@ -571,11 +689,7 @@ fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -
     match instantiate(&doc, world) {
         Ok(done) => {
             let root = world.find_node(&root_id).ok_or_else(|| format!("the cell root '{root_id}' was not created"))?;
-            let created = Created {
-                textures: before.0 as u32..world.assets.texture_count() as u32,
-                models: before.1 as u32..world.assets.model_count() as u32,
-                cubemaps: before.2 as u32..world.assets.cubemap_count() as u32,
-            };
+            let created = world.assets.additions_since(mark);
             Ok((root, created, done.warnings))
         }
         Err(error) => {

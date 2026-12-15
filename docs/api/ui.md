@@ -69,8 +69,8 @@ styles that do exist; `ui.mount` raises it while the tree is mounted, so a typo 
 
 ### Focus order
 
-With `ui.navigation(true)` the focus starts at the first focusable widget in drawing order that `ui.focus_skip(id)` did
-not skip; `ui.initial_focus(false)` turns that automatic start off and `ui.focus_first()` jumps to it. A direction key
+Enable `ui.navigation(true)` for focus navigation. With `ui.initial_focus(true)`, focus starts at the first eligible
+widget in drawing order. `ui.focus_skip(id)` leaves a widget out of that order, and `ui.focus_first()` jumps to its start. A direction key
 picks the nearest widget ahead along that axis, counting sideways distance three times, and ties by drawing order; with
 nothing ahead it wraps to the farthest widget behind, nearest sideways first. Tab and Shift + Tab walk drawing order and
 wrap. The d-pad and a left-stick push are the same steps as the arrow keys, and the stick moves once per push.

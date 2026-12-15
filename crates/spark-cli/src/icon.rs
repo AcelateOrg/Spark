@@ -149,29 +149,3 @@ fn create_temp_exe() -> Result<(std::path::PathBuf, std::fs::File), String> {
 pub fn set_exe_icon(exe: &[u8], _img: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(exe.to_vec())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn temp_files_are_unique_and_new() {
-        let (a, fa) = create_temp_exe().unwrap();
-        let (b, fb) = create_temp_exe().unwrap();
-        assert_ne!(a, b);
-        drop((fa, fb));
-        let _ = std::fs::remove_file(a);
-        let _ = std::fs::remove_file(b);
-        assert_eq!(make_int_resource(2) as usize, 2);
-    }
-
-    #[test]
-    fn icns_layout() {
-        let img = RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]));
-        let d = icns(&img).unwrap();
-        assert_eq!(&d[0..4], b"icns");
-        assert_eq!(u32::from_be_bytes(d[4..8].try_into().unwrap()) as usize, d.len());
-        assert_eq!(&d[8..12], b"ic07");
-    }
-}

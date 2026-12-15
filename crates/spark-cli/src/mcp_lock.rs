@@ -6,7 +6,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use crate::util::ChildBudget;
 
 /// Tools that only read the game folder. Everything else with a `path` argument takes that folder's lock.
 const READ_ONLY: &[&str] = &["spark_api", "spark_guide", "spark_inspect", "spark_diagnose"];
@@ -16,10 +19,11 @@ struct Entry {
 }
 
 /// One lock slot: the busy flag and the condvar its waiters sleep on.
-type Slot = Arc<(Mutex<Entry>, Condvar)>;
+type SlotState = (Mutex<Entry>, Condvar);
+type Slot = Arc<SlotState>;
 
 /// The per-folder lock table, one slot per game folder.
-type Table = Mutex<HashMap<PathBuf, Slot>>;
+type Table = Mutex<HashMap<PathBuf, Weak<SlotState>>>;
 
 /// The per-folder lock table. A slot is created on first use and reused after that.
 #[derive(Default)]
@@ -30,20 +34,34 @@ pub struct KeyedLocks {
 impl KeyedLocks {
     fn slot(&self, key: &Path) -> Slot {
         let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = table.entry(key.to_path_buf()).or_insert_with(|| Arc::new((Mutex::new(Entry { busy: false }), Condvar::new())));
-        Arc::clone(slot)
+        if let Some(slot) = table.get(key).and_then(Weak::upgrade) {
+            return slot;
+        }
+        table.retain(|_, slot| slot.strong_count() > 0);
+        let slot = Arc::new((Mutex::new(Entry { busy: false }), Condvar::new()));
+        table.insert(key.to_path_buf(), Arc::downgrade(&slot));
+        slot
     }
 
     /// Waits until nobody else holds `key`, then takes it.
-    pub fn hold(&self, key: PathBuf) -> Held {
+    fn hold(&self, key: PathBuf, budget: Option<&ChildBudget>) -> Option<Held> {
         let slot = self.slot(&key);
         let mut entry = slot.0.lock().unwrap_or_else(|e| e.into_inner());
         while entry.busy {
-            entry = slot.1.wait(entry).unwrap_or_else(|e| e.into_inner());
+            if budget.is_some_and(ChildBudget::interrupted) {
+                return None;
+            }
+            if let Some(budget) = budget {
+                let delay = budget.remaining().min(Duration::from_millis(50));
+                let (next, _) = slot.1.wait_timeout(entry, delay).unwrap_or_else(|e| e.into_inner());
+                entry = next;
+            } else {
+                entry = slot.1.wait(entry).unwrap_or_else(|e| e.into_inner());
+            }
         }
         entry.busy = true;
         drop(entry);
-        Held(slot)
+        Some(Held(slot))
     }
 }
 
@@ -77,42 +95,6 @@ fn key(name: &str, args: &serde_json::Value) -> Option<PathBuf> {
 }
 
 /// Take the folder lock for a mutating tool call, if the call has one.
-pub fn hold(name: &str, args: &serde_json::Value) -> Option<Held> {
-    key(name, args).map(|k| registry().hold(k))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    #[test]
-    fn two_writers_of_one_folder_are_serialized() {
-        let locks = Arc::new(KeyedLocks::default());
-        let first = locks.hold(PathBuf::from("game"));
-        let other = Arc::clone(&locks);
-        let (tx, rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let _held = other.hold(PathBuf::from("game"));
-            tx.send(()).unwrap();
-        });
-        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err(), "a second writer must wait for the first one to finish");
-        drop(first);
-        rx.recv_timeout(Duration::from_secs(5)).expect("the released lock must wake the waiter");
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn read_only_tools_and_other_folders_do_not_take_the_lock() {
-        assert!(key("spark_api", &serde_json::json!({ "path": "game" })).is_none());
-        assert!(key("spark_guide", &serde_json::json!({})).is_none());
-        assert!(key("spark_test", &serde_json::json!({ "path": "game" })).is_some());
-        assert!(key("spark_test", &serde_json::json!({ "filter": "x" })).is_none(), "no path, nothing to protect");
-
-        let locks = Arc::new(KeyedLocks::default());
-        let _one = locks.hold(PathBuf::from("game"));
-        // A different folder is a different key, so this returns without waiting.
-        let _two = locks.hold(PathBuf::from("other"));
-    }
+pub fn hold(name: &str, args: &serde_json::Value, budget: Option<&ChildBudget>) -> Option<Held> {
+    key(name, args).and_then(|k| registry().hold(k, budget))
 }

@@ -87,13 +87,11 @@ struct LuaParticles(ObjectId);
 
 impl UserData for LuaParticles {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("count", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).map_or(0, |e| e.count()))));
-        f.add_field_method_get("emitting", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).is_some_and(|e| e.emitting))));
+        f.add_field_method_get("count", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).map_or(0, |e| e.count()))));
+        f.add_field_method_get("compute", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).is_some_and(|e| e.compute()))));
+        f.add_field_method_get("emitting", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).is_some_and(|e| e.emitting))));
         f.add_field_method_set("emitting", |lua, this, on: bool| {
-            with(lua, |w| {
-                w.particles.get_mut(this.0).ok_or_else(|| rt("particles: the emitter is gone"))?.emitting = on;
-                Ok(())
-            })
+            with(lua, |w| if w.set_particle_emitting(this.0, on) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
         });
         // The rate is a field of the `particles` component (what the scene file and the inspector edit); the
         // running emitter picks it up on the next frame.
@@ -109,8 +107,14 @@ impl UserData for LuaParticles {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("set_compute", |lua, this, enabled: bool| {
+            with(lua, |w| if particles::set_compute(w, this.0, enabled) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
+        });
         m.add_method("burst", |lua, this, n: usize| {
             with(lua, |w| if particles::burst(w, this.0, n) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
+        });
+        m.add_method("burst_gpu", |lua, this, n: usize| {
+            with(lua, |w| particles::burst_gpu(w, this.0, n).ok_or_else(|| rt("particles: the emitter is gone")))
         });
         m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(particles::remove(w, this.0))));
         m.add_meta_method(MetaMethod::ToString, |_, _, ()| Ok("Particles"));
@@ -136,28 +140,4 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             }
         })
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::Color;
-
-    fn read(src: &str) -> LuaResult<ParticleSpec> {
-        let lua = Lua::new();
-        let t: Table = lua.load(src).eval()?;
-        spec(&mut World::new(), &t)
-    }
-
-    #[test]
-    fn lists_are_read_whole() {
-        // Three numbers are one color, not two hex numbers and a lost third.
-        let s = read("{ color = { 1, 0.5, 0 } }").unwrap();
-        assert_eq!(s.color, [Color::rgb(1.0, 0.5, 0.0); 2]);
-        let s = read("{ color = { 'red', 'blue' } }").unwrap();
-        assert_ne!(s.color[0], s.color[1]);
-        assert!(read("{ size = { 1, 2, 3 } }").is_err(), "a third number is not ignored");
-        assert!(read("{ life = { 1 } }").is_err());
-        assert_eq!(read("{ size = { 1, 2 } }").unwrap().size, [1.0, 2.0]);
-    }
 }

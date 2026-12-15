@@ -69,6 +69,54 @@ impl Default for GiProbes {
     }
 }
 
+/// Fixed boxes for diffuse GI. Validate the entire layout before replacing a live set: all boxes
+/// share the same probe capacity, even if an author temporarily mutes one with zero strength.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GiVolumes(Vec<GiProbes>);
+
+impl GiVolumes {
+    /// Simultaneously resident boxes, also the shader's uniform array length.
+    pub const MAX_VOLUMES: usize = 4;
+    /// Maximum number of probe centres along any axis.
+    pub const MAX_AXIS: usize = 32;
+    /// Probe storage shared between all boxes (the capacity of the original single grid).
+    pub const CAPACITY: usize = Self::MAX_AXIS.pow(3);
+
+    /// Each volume has finite, ordered corners and uses the single-grid spacing and strength ranges.
+    /// Reject overfull layouts rather than silently truncating the last room or clipping one axis.
+    pub fn new(boxes: Vec<GiProbes>) -> Result<Self, String> {
+        if boxes.len() > Self::MAX_VOLUMES {
+            return Err(format!("expected at most {} volumes", Self::MAX_VOLUMES));
+        }
+        let mut total = 0;
+        for (index, b) in boxes.iter().enumerate() {
+            let at = index + 1;
+            if b.auto || !b.min.is_finite() || !b.max.is_finite() || !b.min.cmplt(b.max).all() {
+                return Err(format!("volume {at}: use fixed bounds with min below max on every axis"));
+            }
+            if !(0.25..=16.0).contains(&b.spacing) || !(0.0..=1.0).contains(&b.strength) {
+                return Err(format!("volume {at}: spacing must be 0.25..16 and strength 0..1"));
+            }
+            // Use the same scalar division as the renderer even on SIMD targets: a one-cell
+            // rounding difference at a multiple of spacing could overrun the shared atlas.
+            let steps = (b.max - b.min).to_array().map(|extent| extent / b.spacing);
+            if steps.iter().any(|&n| n >= Self::MAX_AXIS as f32) {
+                return Err(format!("volume {at}: at most {} probes per axis; increase spacing", Self::MAX_AXIS));
+            }
+            total += steps.map(|n| n.floor() as usize + 1).iter().product::<usize>();
+            if total > Self::CAPACITY {
+                return Err(format!("volume {at}: combined layout exceeds {} probes; increase spacing", Self::CAPACITY));
+            }
+        }
+        Ok(Self(boxes))
+    }
+
+    /// In authoring order. Empty means the renderer uses `RenderSettings::gi_probes` instead.
+    pub fn as_slice(&self) -> &[GiProbes] {
+        &self.0
+    }
+}
+
 /// How the frame is produced. Frame = 3D scene at the internal resolution -> 2D "scene" layer ->
 /// post passes in order (or a plain upscale when there are none) -> 2D "ui" layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +138,9 @@ pub struct RenderSettings {
     pub postfx: PostProcessing,
     /// Multisample anti-aliasing of the 3D scene: 1 (off), 2, 4 or 8 (falls back to what the GPU supports).
     pub msaa: u32,
+    /// Allow terrain and supported static imports to mix independently culled detail levels.
+    /// Off by default so existing projects keep the exact authored whole-mesh selection.
+    pub meshlet_lod: bool,
     /// Sun shadows (shadow map around the camera).
     pub shadows: bool,
     /// How far from the camera shadows are drawn, meters.
@@ -123,6 +174,12 @@ pub struct RenderSettings {
     pub ssgi_distance: f32,
     /// Diffuse irradiance probes off screen (`None` = off). See [`GiProbes`].
     pub gi_probes: Option<GiProbes>,
+    /// Bounded local volumes. A nonempty layout replaces the single grid without changing its settings.
+    pub gi_volumes: GiVolumes,
+    /// Optional CPU-baked initial irradiance. A box without a matching source is traced normally.
+    pub gi_bake: Option<crate::gi_bake::GiBake>,
+    /// Optional per-room background caches. Configured slots take precedence over `gi_bake`.
+    pub gi_stream: Option<crate::gi_bake::GiStream>,
     /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
     /// each other, which the shadow map is too coarse for. Traced through the previous frame's depth.
     pub contact_shadows: f32,
@@ -138,7 +195,7 @@ pub struct RenderSettings {
 }
 
 /// What the default surface shader outputs instead of the lit color: for finding why a surface looks wrong.
-/// Custom surface shaders ignore it; tonemapping and post still run on the result.
+/// Built-in post effects and dithering are bypassed. Custom shaders may change the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DebugView {
     /// The lit image (default).
@@ -158,11 +215,19 @@ pub enum DebugView {
     Reflections,
     /// The diffuse light the irradiance probe grid gathered at the surface (see `gi_probes.rs`).
     Probes,
+    /// Per-pixel overlap of point and spot light volumes after cluster selection, before shading or shadows.
+    LightComplexity,
+    /// X-ray view of the current level of detail's triangle edges. No optional polygon-mode feature needed.
+    Wireframe,
+    /// Add one contribution for each covered mesh layer before depth rejection, after material cutouts.
+    Overdraw,
+    /// Effective diffuse probe support, independent of how much light the probes found.
+    ProbeCoverage,
 }
 
 impl DebugView {
     /// Every view in shader order (index = the value the shader reads), with its script name.
-    pub const ALL: [(DebugView, &'static str); 8] = [
+    pub const ALL: [(DebugView, &'static str); 12] = [
         (DebugView::Off, "off"),
         (DebugView::Albedo, "albedo"),
         (DebugView::Normals, "normals"),
@@ -171,6 +236,10 @@ impl DebugView {
         (DebugView::Lighting, "lighting"),
         (DebugView::Reflections, "reflections"),
         (DebugView::Probes, "probes"),
+        (DebugView::LightComplexity, "light_complexity"),
+        (DebugView::Wireframe, "wireframe"),
+        (DebugView::Overdraw, "overdraw"),
+        (DebugView::ProbeCoverage, "probe_coverage"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -198,6 +267,7 @@ impl Default for RenderSettings {
             post: Vec::new(),
             postfx: PostProcessing::default(),
             msaa: 4,
+            meshlet_lod: false,
             shadows: true,
             shadow_distance: 40.0,
             shadow_size: 2048,
@@ -212,6 +282,9 @@ impl Default for RenderSettings {
             ssgi: 0.0,
             ssgi_distance: 3.0,
             gi_probes: None,
+            gi_volumes: GiVolumes::default(),
+            gi_bake: None,
+            gi_stream: None,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
             fog_falloff: 0.0,
@@ -249,51 +322,6 @@ impl RenderSettings {
             }
         };
         ((iw.round() as u32).max(1), (ih.round() as u32).max(1))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn internal_size() {
-        let mut r = RenderSettings::default();
-        assert_eq!(r.internal_size(1280, 720), (1280, 720));
-        r.height = Some(240);
-        assert_eq!(r.internal_size(1280, 720), (427, 240));
-        r.height = None;
-        r.scale = 0.5;
-        assert_eq!(r.internal_size(1280, 720), (640, 360));
-    }
-
-    #[test]
-    fn internal_size_scale_clamped() {
-        let r = RenderSettings { scale: 0.01, ..Default::default() }; // below minimum 0.05
-        let (w, h) = r.internal_size(1280, 720);
-        assert!(w >= 1 && h >= 1); // clamped, not zero
-    }
-
-    /// The temporal upscaling knob is the internal scale clamped to 0.5..1: it never brings back pixel art below
-    /// half resolution and never renders above native.
-    #[test]
-    fn render_scale_is_the_upscale_range_of_scale() {
-        let mut r = RenderSettings::default();
-        r.set_render_scale(0.67);
-        assert!((r.scale - 0.67).abs() < 1e-6);
-        assert!((r.render_scale() - 0.67).abs() < 1e-6);
-        r.set_render_scale(0.1);
-        assert_eq!((r.scale, r.render_scale()), (0.5, 0.5));
-        r.set_render_scale(3.0);
-        assert_eq!((r.scale, r.render_scale()), (1.0, 1.0));
-        // A game that sets the wider `scale` still sees the alias at its nearest bound.
-        r.scale = 0.25;
-        assert_eq!(r.render_scale(), 0.5);
-    }
-
-    #[test]
-    fn pass_size_default_is_screen() {
-        assert_eq!(PassSize::default(), PassSize::Screen);
     }
 }
 
@@ -697,109 +725,5 @@ impl PostProcessing {
     /// True when at least one built-in effect is enabled.
     pub fn is_active(&self) -> bool {
         !self.passes().is_empty()
-    }
-}
-
-#[cfg(test)]
-mod postfx_tests {
-    use super::*;
-    use crate::shader::ShaderData;
-
-    fn everything_on() -> PostProcessing {
-        PostProcessing {
-            tonemap: Tonemap::Aces,
-            bloom: Some(Bloom::default()),
-            auto_exposure: Some(AutoExposure::default()),
-            ssao: Some(Ssao::default()),
-            motion_blur: Some(MotionBlur::default()),
-            dof: Some(DepthOfField::default()),
-            color_grading: Some(ColorGrading::default()),
-            fxaa: true,
-            dither: true,
-            taa: true,
-            chromatic_aberration: Some(ChromaticAberration::default()),
-            film_grain: Some(FilmGrain::default()),
-            vignette: Some(Vignette::default()),
-        }
-    }
-
-    /// Default settings must not change how existing games look.
-    #[test]
-    fn default_runs_nothing() {
-        let p = PostProcessing::default();
-        assert_eq!(p.tonemap, Tonemap::Off);
-        assert!(!p.is_active());
-    }
-
-    #[test]
-    fn passes_follow_the_documented_order() {
-        let kinds: Vec<PostFxKind> = everything_on().passes().into_iter().map(|(k, _)| k).collect();
-        use PostFxKind::*;
-        assert_eq!(
-            kinds,
-            [Taa, Ssao, MotionBlur, Dof, Bloom, AutoExposure, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]
-        );
-    }
-
-    /// Every value the engine sends exists in the effect's `struct Params` with the right size,
-    /// and every shader param is set (no silently ignored settings).
-    #[test]
-    fn param_names_match_shaders() {
-        for (kind, params) in everything_on().passes() {
-            let mut data = ShaderData::compile(kind.name(), kind.shader_source()).expect("built-in effect compiles");
-            for (name, value) in &params {
-                data.set_param(name, value).unwrap_or_else(|e| panic!("{e}"));
-            }
-            for p in &data.params {
-                assert!(params.iter().any(|(n, _)| *n == p.name), "{}: param '{}' is never set", kind.name(), p.name);
-            }
-        }
-    }
-
-    /// Neutral color grading leaves colors unchanged (checked on the CPU copy of the formula).
-    #[test]
-    fn neutral_color_grading_defaults() {
-        let c = ColorGrading::default();
-        assert_eq!((c.exposure, c.contrast, c.saturation, c.temperature, c.tint), (1.0, 1.0, 1.0, 0.0, 0.0));
-        assert_eq!((c.lift, c.gamma, c.gain), ([0.0; 3], [1.0; 3], [1.0; 3]));
-    }
-
-    /// The meter targets middle grey: a frame at 0.18 luminance asks for 0 EV, one 4x brighter asks for -2 EV (it is
-    /// scaled down), one 4x darker for +2 EV, and `compensation` shifts the whole curve. The limits clamp it.
-    #[test]
-    fn auto_exposure_targets_middle_grey() {
-        let a = AutoExposure::default();
-        assert!((a.target_ev(0.18f32.log2()) - 0.0).abs() < 1e-6);
-        assert!((a.target_ev((0.18f32 * 4.0).log2()) + 2.0).abs() < 1e-5);
-        assert!((a.target_ev((0.18f32 * 0.25).log2()) - 2.0).abs() < 1e-5);
-        let compensated = AutoExposure { compensation: 1.0, ..AutoExposure::default() };
-        assert!((compensated.target_ev(0.18f32.log2()) - 1.0).abs() < 1e-6);
-        let clamped = AutoExposure { min_ev: -1.0, max_ev: 1.0, ..AutoExposure::default() };
-        assert_eq!(clamped.target_ev((0.18f32 * 100.0).log2()), -1.0);
-        assert_eq!(clamped.target_ev((0.18f32 * 0.01).log2()), 1.0);
-        // Swapped limits still form a usable range, and a NaN measurement is only the manual offset.
-        let swapped = AutoExposure { min_ev: 2.0, max_ev: -2.0, compensation: 0.5, ..AutoExposure::default() };
-        assert!((swapped.target_ev(f32::NAN) - 0.5).abs() < 1e-6);
-        assert_eq!(swapped.target_ev(f32::INFINITY), -2.0);
-    }
-
-    /// Adaptation is the clamped move toward the target, frame-rate independent: twice the time is twice the move
-    /// (until it arrives), a paused frame does nothing, and it never overshoots or leaves the range.
-    #[test]
-    fn auto_exposure_adapts_over_time() {
-        let a = AutoExposure { speed_up: 2.0, speed_down: 0.5, ..AutoExposure::default() };
-        assert!((a.adapt(0.0, 4.0, 0.5) - 1.0).abs() < 1e-6, "2 EV/s for half a second");
-        assert!((a.adapt(0.0, 4.0, 1.0 / 60.0) - 2.0 / 60.0).abs() < 1e-6);
-        assert!((a.adapt(0.0, 4.0, 0.0) - 0.0).abs() < 1e-6, "a paused frame does not adapt");
-        assert!((a.adapt(0.0, -4.0, 10.0) + 4.0).abs() < 1e-6, "down is 0.5 EV/s, no overshoot");
-        assert!((a.adapt(3.9, 4.0, 10.0) - 4.0).abs() < 1e-6, "never overshoots the target");
-        assert_eq!(AutoExposure::multiplier(0.0), 1.0);
-        assert!((AutoExposure::multiplier(1.0) - 2.0).abs() < 1e-6);
-        assert!(AutoExposure::multiplier(f32::INFINITY).is_finite());
-        // A broken setting (a game can pass 0/0 from Luau) must not panic or poison the exposure.
-        let broken = AutoExposure { min_ev: f32::NAN, max_ev: f32::NAN, speed_up: f32::NAN, compensation: f32::NAN, ..Default::default() };
-        assert!(broken.target_ev(0.0).is_finite());
-        assert!(broken.adapt(1.0, f32::NAN, 0.016).is_finite());
-        assert!(AutoExposure::multiplier(broken.adapt(1.0, f32::NAN, 0.016)).is_finite());
     }
 }

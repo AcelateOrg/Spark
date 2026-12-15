@@ -37,11 +37,11 @@ pub struct Renderer {
     pub(crate) frame_bind_group: wgpu::BindGroup,
     pub(crate) object_layout: wgpu::BindGroupLayout,
     pub(crate) object_buffer: wgpu::Buffer,
-    /// One u32 per instance record: the visible-index list group 1 binding 1 (see `gpu_cull.rs`).
+    /// One u32 per draw reference, not per object (group 1 binding 1).
     pub(crate) object_visible_buffer: wgpu::Buffer,
     pub(crate) object_bind_group: wgpu::BindGroup,
-    /// Object buffer size in bytes.
-    pub(crate) object_capacity: usize,
+    /// One object allocation and its whole-buffer storage binding must both fit the device.
+    pub(crate) instance_binding_limit: u64,
     pub(crate) frame_layout: wgpu::BindGroupLayout,
     pub(crate) adapter_formats: HashMap<wgpu::TextureFormat, wgpu::TextureFormatFeatureFlags>,
     pub(crate) shadow_sampler: wgpu::Sampler,
@@ -84,6 +84,7 @@ pub struct Renderer {
     pub(crate) light_shadow_stride: u64,
     pub(crate) light_shadow_bind_group: wgpu::BindGroup,
     pub(crate) light_shadow_pipeline: wgpu::RenderPipeline,
+    pub(crate) masked_shadow_pipeline: wgpu::RenderPipeline,
     pub(crate) light_batches: Vec<Batch3>,
     /// Which rendered light (index into this frame's render list) each of `light_batches` belongs to.
     pub(crate) light_batch_owner: Vec<usize>,
@@ -116,10 +117,13 @@ pub struct Renderer {
     pub(crate) shaders: Vec<GpuShader>,
     pub(crate) post_targets: Vec<PostTarget>,
     pub(crate) pass_buffers: Vec<wgpu::Buffer>,
+    /// Result of this scene's TAA preflight. Both post encodes (display and F12) use the same decision.
+    pub(crate) taa_output_size: Option<(u32, u32)>,
     pub(crate) taa: Option<TaaHistory>,
     /// Draws the mip chains of uploaded textures (see `mips.rs`).
     pub(crate) mip_gen: crate::mips::MipGen,
     pub(crate) skinning: Option<crate::skinning::Skinning>,
+    pub(crate) particle_compute: Option<crate::particle_compute::ParticleCompute>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     /// Occluder segments as `vec4` (ax, ay, bx, by), read by the canvas shadow compute shader.
@@ -146,7 +150,10 @@ pub struct Renderer {
     pub(crate) exposure: crate::exposure::Exposure,
     /// GPU-driven culling: the compute pass, its indirect arguments and the compacted visible lists (see `gpu_cull.rs`).
     pub(crate) gpu_cull: crate::gpu_cull::GpuCull,
+    pub(crate) meshlets: crate::meshlet_lod::Meshlets,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
+    /// Only while the wireframe view is active; keyed by the selected LOD mesh, not by instance.
+    pub(crate) wire_edges: HashMap<usize, crate::diagnostics::WireEdges>,
     pub(crate) textures: Vec<GpuTexture>,
     /// `Assets::*_uid` of the entries above and of `cubemaps` (what a reload keeps).
     pub(crate) mesh_uids: Vec<u64>,
@@ -161,9 +168,12 @@ pub struct Renderer {
     pub(crate) flat_normal: crate::resources::FlatMaps,
     /// Texture bind groups of normal-mapped materials: (base texture, normal map, nearest).
     pub(crate) normal_mapped_groups: HashMap<MaterialMapsKey, wgpu::BindGroup>,
-    /// Linear copies of textures used as data, by texture uid and role (the plain copy is sRGB with color mips).
+    /// Optional group 3 for the built-in surface, only when either sheen texture is present.
+    pub(crate) sheen_groups: HashMap<SheenMaps, wgpu::BindGroup>,
+    /// Textures with special mips, by texture uid and role (the plain copy is sRGB with color mips).
     pub(crate) data_textures: HashMap<(u64, MapRole), wgpu::TextureView>,
-    pub(crate) assets_generation: u64,
+    /// Last (asset generation, binding rollback) seen by sync_assets.
+    pub(crate) asset_binding_key: (u64, u64),
     /// `Assets::mesh_edits` already applied.
     pub(crate) mesh_edits: u64,
     /// `Assets::texture_edits` already applied.
@@ -174,9 +184,11 @@ pub struct Renderer {
     pub(crate) shadow_batches: Vec<Batch3>,
     /// Which of `shadow_batches` belong to each cascade.
     pub(crate) cascade_batches: Vec<(usize, usize)>,
-    pub(crate) scratch: Vec<u8>,
-    /// Identity list uploaded to group 1 binding 1 before the GPU cull pass overwrites the color records it keeps.
-    pub(crate) visible_scratch: Vec<u32>,
+    pub(crate) object_slots: crate::residency::ObjectSlots,
+    pub(crate) object_mirror: Vec<u8>,
+    pub(crate) index_mirror: Vec<u8>,
+    /// Bytes at the start of the visible list the last GPU dispatch might have overwritten.
+    pub(crate) compacted_bytes: usize,
     pub(crate) world_matrices: Vec<Mat4>,
     pub(crate) world_visible: Vec<bool>,
     pub(crate) device_lost: Arc<AtomicBool>,
@@ -187,8 +199,8 @@ pub struct Renderer {
     pub(crate) prev_view_proj: Mat4,
     /// The view-projection the previous frame's image and depth were rendered with (jitter included).
     pub(crate) history_view_proj: Mat4,
-    /// `World::level().generation` the shadow slots and the temporal history belong to.
-    pub(crate) seen_level: u64,
+    /// Collection epoch and level generation the shadow slots, probes and temporal history belong to.
+    pub(crate) seen_level: (u64, u64),
     /// Position and direction of the camera last drawn (camera cuts).
     pub(crate) last_camera: Option<(spark_core::Vec3, spark_core::Vec3)>,
     /// Numbers about the last frame drawn by [`Renderer::render`] (shown by the debug overlay).
@@ -347,18 +359,41 @@ impl Renderer {
 
     /// Draws the world into any texture view of `format` (sized like [`Self::size`]).
     pub fn render_to_view(&mut self, world: &World, view: &wgpu::TextureView, format: wgpu::TextureFormat) -> Result<FrameStats, String> {
+        self.render_profiled_to_view(world, view, format, None).map(|(stats, _)| stats)
+    }
+
+    /// As render_to_view, optionally returning one earlier view's timestamp sample without a GPU wait.
+    /// No sample is taken on an unsupported device; check pass_timings_supported to distinguish that from warmup.
+    pub fn render_profiled_to_view(
+        &mut self,
+        world: &World,
+        view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        profiler: Option<&mut crate::ViewProfiler>,
+    ) -> Result<(FrameStats, crate::ViewGpuSample), String> {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
         self.ensure_canvas_pipeline(format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark view") });
-        let mut stats = self.draw_scene(&mut encoder, world)?;
-        stats.post_passes = self.draw_post(&mut encoder, view, format, world);
-        self.resolve_pass_timings(&mut encoder);
+        let profiler = profiler.filter(|_| self.pass_timings_supported());
+        self.pass_clock.profiling_view = profiler.is_some();
+        let frame = self.draw_scene(&mut encoder, world, false).map(|mut stats| {
+            stats.post_passes = self.draw_post(&mut encoder, view, format, world);
+            stats
+        });
+        self.pass_clock.profiling_view = false;
+        let mut stats = frame?;
         self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
-        self.queue.submit([encoder.finish()]);
-        Ok(stats)
+        let sample = if let Some(profiler) = profiler {
+            profiler.submit(self, encoder)
+        } else {
+            self.resolve_pass_timings(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+            crate::ViewGpuSample::default()
+        };
+        Ok((stats, sample))
     }
 
     pub fn info(&self) -> &GpuInfo {
@@ -381,6 +416,9 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
+        }
+        if self.size() != (width, height) {
+            self.forget_history();
         }
         self.width = width;
         self.height = height;
@@ -462,7 +500,7 @@ impl Renderer {
             s.surface.configure(&new.device, &s.config);
         }
 
-        self.device_lost.store(false, std::sync::atomic::Ordering::SeqCst);
+        // The replacement already watches its own device. Peers still bound to the old one must stay lost.
         *self = new;
         Ok(())
     }
@@ -520,7 +558,7 @@ impl Renderer {
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
         self.ensure_canvas_pipeline(view_format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark frame") });
-        let mut stats = self.draw_scene(&mut encoder, world)?;
+        let mut stats = self.draw_scene(&mut encoder, world, false)?;
         stats.post_passes = self.draw_post(&mut encoder, &view, view_format, world);
         self.resolve_pass_timings(&mut encoder);
         self.finish_pass_stats(&mut stats);

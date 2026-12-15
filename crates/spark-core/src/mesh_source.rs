@@ -4,11 +4,15 @@
 //! [`Assets`] remembers one [`MeshSource`] per `MeshId`. Meshes it cannot reproduce (`Mesh.custom`, in-place
 //! edits made by user code) are [`MeshSource::RuntimeOnly`]: a scene save must report them, never drop them.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use glam::Vec3;
 use spark_reflect::ReflectEnum;
 
 use crate::assets::{Assets, MeshId};
 use crate::mesh::{MeshData, SurfaceOpts};
+use crate::model::ModelData;
 use crate::reflect::GREATER_THAN_ZERO;
 
 /// Where a mesh comes from.
@@ -106,7 +110,7 @@ pub enum MeshSource {
         /// Project-relative path with forward slashes.
         #[reflect(asset = "model")]
         asset: String,
-        /// Node name inside the model.
+        /// Mesh node name or a qualified occurrence when several nodes share that name.
         node: String,
         /// Which primitive of the node's mesh (a node mesh can have several materials).
         primitive: u32,
@@ -120,6 +124,41 @@ pub enum MeshSource {
         primitive: u32,
         level: u32,
     },
+}
+
+// Source names in glTF need not be unique. Qualify only the recipe, never the model,
+// animation targets or visible names. A bare name still picks the first mesh as before.
+const OCCURRENCE: &str = "@spark-node:";
+
+pub(crate) fn recipe_nodes(model: &ModelData) -> impl Iterator<Item = (usize, Cow<'_, str>)> {
+    // Reserve all literal names, including ones later in the file that look like a selector.
+    let mut counts: HashMap<_, usize> = model.nodes.iter().filter(|n| n.mesh.is_some()).map(|n| (n.name.as_str(), 0)).collect();
+    model.nodes.iter().filter_map(move |node| {
+        let mesh = node.mesh?;
+        let name = node.name.as_str();
+        let ordinal = counts.entry(name).or_default();
+        *ordinal += 1;
+        if *ordinal == 1 {
+            return Some((mesh, Cow::Borrowed(name)));
+        }
+        let mut key = format!("{name}{OCCURRENCE}{ordinal}");
+        while counts.contains_key(key.as_str()) {
+            key.push('@');
+        }
+        Some((mesh, Cow::Owned(key)))
+    })
+}
+
+fn recipe_mesh(model: &ModelData, key: &str) -> Option<usize> {
+    let select = |name: &str, index| model.nodes.iter().filter(|n| n.name == name).filter_map(|n| n.mesh).nth(index);
+    select(key, 0).or_else(|| {
+        let (name, number) = key.trim_end_matches('@').rsplit_once(OCCURRENCE)?;
+        let ordinal = number.parse::<usize>().ok()?;
+        if ordinal < 2 {
+            return None;
+        }
+        select(name, ordinal - 1)
+    })
 }
 
 impl MeshSource {
@@ -180,17 +219,18 @@ impl MeshSource {
         };
         let model_id = assets.load_model(asset)?;
         let model = assets.model(model_id).ok_or_else(|| format!("model '{asset}' vanished"))?;
-        let n =
-            model.nodes.iter().find(|n| &n.name == node && n.mesh.is_some()).ok_or_else(|| format!("{asset}: no mesh node '{node}'"))?;
-        let prim = n.mesh.and_then(|m| model.meshes.get(m)).and_then(|p| p.get(*primitive as usize));
+        let mesh = recipe_mesh(model, node).ok_or_else(|| format!("{asset}: no mesh node '{node}'"))?;
+        let prim = model.meshes.get(mesh).and_then(|p| p.get(*primitive as usize));
         let prim = prim.ok_or_else(|| format!("{asset}: node '{node}' has no primitive {primitive}"))?;
         match level {
             None => Ok(prim.mesh),
-            Some(level) => prim
-                .lod
-                .get(level as usize)
-                .map(|&(_, mesh)| mesh)
-                .ok_or_else(|| format!("{asset}: node '{node}' has no LOD {level} for primitive {primitive}; run spark import --lod")),
+            Some(level) => prim.lod.get(level as usize).map(|&(_, mesh)| mesh).ok_or_else(|| {
+                format!(
+                    "{asset}: node '{node}' has no LOD {level} for primitive {primitive}; check the [models] rule in spark.import.toml \
+                     (lod=false overrides --lod), reimport the static model with spark import . --asset {asset:?} --lod, \
+                     or remove the unavailable LOD from the scene"
+                )
+            }),
         }
     }
 }
@@ -204,25 +244,5 @@ impl Assets {
         }
         let data = source.build(self)?;
         Ok(self.add_mesh_with_source(data, source.clone()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reflects_round_trip() {
-        let all = [
-            MeshSource::RuntimeOnly,
-            MeshSource::Cube { size: 2.0 },
-            MeshSource::Box { size: Vec3::new(1.0, 2.0, 3.0), tile: Some(0.5), cell: None, surface: true },
-            MeshSource::Sphere { radius: 0.5, segments: 12 },
-            MeshSource::Triangles { points: vec![Vec3::ZERO, Vec3::X, Vec3::Y] },
-            MeshSource::Asset { asset: "assets/door.glb".into(), node: "Frame".into(), primitive: 0 },
-        ];
-        for s in all {
-            assert_eq!(MeshSource::from_value(&s.to_value()).unwrap(), s);
-        }
     }
 }

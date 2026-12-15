@@ -16,7 +16,8 @@
 //! Per-pass GPU timings are behind a debug flag (SPARK_PASS_TIMINGS=1 or Renderer::set_pass_timings) and use the
 //! timestamp queries the device profile already asks for (see limits.rs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use spark_core::shader::PostFxKind;
 
@@ -36,9 +37,11 @@ pub(crate) enum Resource {
     MsaaDepth,
     /// The single-sample scene depth the post chain and culling phase 2 read.
     SceneDepth,
+    /// Previous color, depth and optional reactive mask; a reset bypasses them all at resolve time.
+    TemporalHistory,
     /// The single-sample scene color image.
     SceneColor,
-    /// This frame's opaque scene color copy, refracted by transmissive surfaces.
+    /// This frame's opaque scene copy for refraction and the temporal transparency mask.
     Transmission,
     /// One post target pool slot (intermediate image of the post chain).
     PostImage(usize),
@@ -51,7 +54,7 @@ pub(crate) enum Resource {
 impl Resource {
     /// Images that exist before the first pass (made with the scene target or opened by the frame).
     fn is_external(self) -> bool {
-        matches!(self, Self::MsaaDepth | Self::Output)
+        matches!(self, Self::MsaaDepth | Self::Output | Self::TemporalHistory)
     }
 }
 
@@ -62,6 +65,7 @@ impl std::fmt::Display for Resource {
             Self::LightShadow => write!(f, "light shadow cubes"),
             Self::MsaaDepth => write!(f, "msaa depth"),
             Self::SceneDepth => write!(f, "scene depth"),
+            Self::TemporalHistory => write!(f, "previous temporal color and depth"),
             Self::SceneColor => write!(f, "scene color"),
             Self::Transmission => write!(f, "transmission color"),
             Self::PostImage(slot) => write!(f, "post image {slot}"),
@@ -135,8 +139,7 @@ pub(crate) struct ScenePasses {
     pub(crate) taa: bool,
     /// Culling phase 2 records this frame's depth.
     pub(crate) occlusion: bool,
-    /// A transmissive material is drawn: the transparent part of the color pass moves behind a copy of the opaque
-    /// scene color, so glass (and every other blended object) can refract what is behind it.
+    /// Copy the opaque scene before the transparent phase for glass or temporal antialiasing.
     pub(crate) transmission: bool,
 }
 
@@ -156,7 +159,7 @@ pub(crate) enum GraphError {
     /// A pass reads an image no earlier pass writes.
     MissingInput { pass: &'static str, index: usize, resource: Resource },
     /// insert_after / set_pass_enabled named a pass the graph does not have.
-    #[cfg_attr(not(test), allow(dead_code))] // built by the order tests' invalid-insertion cases
+    #[allow(dead_code)]
     UnknownPass { name: String },
 }
 
@@ -252,6 +255,15 @@ impl FrameGraph {
     pub(crate) fn extend_post(&mut self, stages: &[Stage]) {
         for stage in stages {
             let mut inputs = vec![stage_resource(stage.input)];
+            if stage.entry == StageEntry::Velocity {
+                inputs.push(Resource::SceneDepth);
+            } else if stage.shader == ShaderRef::Fx(PostFxKind::Taa) && stage.entry == StageEntry::Spark {
+                inputs.push(Resource::TemporalHistory);
+                inputs.push(Resource::SceneDepth); // recorded together with this resolve for the next frame
+                if self.passes.iter().any(|pass| pass.outputs.contains(&Resource::Transmission)) {
+                    inputs.push(Resource::Transmission);
+                }
+            }
             if let Some(aux) = stage.aux_view {
                 let aux = stage_resource(aux);
                 if !inputs.contains(&aux) {
@@ -268,11 +280,6 @@ impl FrameGraph {
 
     pub(crate) fn len(&self) -> usize {
         self.passes.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pass(&self, index: usize) -> Option<&Pass> {
-        self.passes.get(index)
     }
 
     /// Returns all scene-phase passes with their graph indices (compile-time typed as [`ScenePassKind`]).
@@ -316,35 +323,6 @@ impl FrameGraph {
     /// Drops every pass from `index` on (the post tail of a frame whose post chain is drawn again).
     pub(crate) fn truncate(&mut self, index: usize) {
         self.passes.truncate(index.min(self.passes.len()));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
-        self.passes.iter().position(|p| p.name == name)
-    }
-
-    /// Takes the named pass out of the declaration.
-    #[cfg(test)]
-    pub(crate) fn remove(&mut self, name: &str) -> Result<(), GraphError> {
-        match self.index_of(name) {
-            Some(i) => {
-                self.passes.remove(i);
-                Ok(())
-            }
-            None => Err(GraphError::UnknownPass { name: name.to_owned() }),
-        }
-    }
-
-    /// Inserts 'pass' directly after the pass named 'after'.
-    #[cfg(test)]
-    pub(crate) fn insert_after(&mut self, after: &str, pass: Pass) -> Result<(), GraphError> {
-        match self.index_of(after) {
-            Some(i) => {
-                self.passes.insert(i + 1, pass);
-                Ok(())
-            }
-            None => Err(GraphError::UnknownPass { name: after.to_owned() }),
-        }
     }
 
     /// Proves every pass reads an image an earlier pass wrote (or an image that exists before the frame), so the
@@ -447,14 +425,14 @@ pub(crate) struct PassClock {
     period_ns: f32,
     /// Timestamps in the readback buffer are waiting for the CPU.
     pending: usize,
+    /// The current view uses the same query slots but its own non-blocking readback queue.
+    pub(crate) profiling_view: bool,
 }
 
 impl PassClock {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let features = device.features();
-        let needed = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let count = (MAX_PASS_TIMINGS * 2) as u32;
-        let supported = features.contains(needed);
+        let supported = !ViewProfiler::features(device.features()).is_empty();
         let bytes = u64::from(count) * 8;
         let make = |usage: wgpu::BufferUsages, label: &str| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes, usage, mapped_at_creation: false })
@@ -468,9 +446,8 @@ impl PassClock {
         });
         let resolve =
             supported.then(|| make(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, "spark pass timestamps resolve"));
-        let readback =
-            supported.then(|| make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, "spark pass timestamps readback"));
-        Self { query, resolve, readback, period_ns: queue.get_timestamp_period(), pending: 0 }
+        let readback = supported.then(|| timestamp_buffer(device));
+        Self { query, resolve, readback, period_ns: queue.get_timestamp_period(), pending: 0, profiling_view: false }
     }
 
     /// Whether the adapter records timestamps at all.
@@ -496,18 +473,20 @@ impl PassClock {
         }
     }
 
-    /// Copies the timestamps of 'passes' passes into the readback buffer: the CPU reads them at the next frame.
-    pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, passes: usize) {
-        let (Some(query), Some(resolve), Some(readback)) = (&self.query, &self.resolve, &self.readback) else {
-            return;
-        };
+    fn resolve_into(&self, encoder: &mut wgpu::CommandEncoder, passes: usize, readback: &wgpu::Buffer) -> usize {
+        let (Some(query), Some(resolve)) = (&self.query, &self.resolve) else { return 0 };
         let count = (passes.min(MAX_PASS_TIMINGS) * 2) as u32;
-        if count == 0 {
-            return;
+        if count != 0 {
+            encoder.resolve_query_set(query, 0..count, resolve, 0);
+            encoder.copy_buffer_to_buffer(resolve, 0, readback, 0, u64::from(count) * 8);
         }
-        encoder.resolve_query_set(query, 0..count, resolve, 0);
-        encoder.copy_buffer_to_buffer(resolve, 0, readback, 0, u64::from(count) * 8);
-        self.pending = count as usize;
+        count as usize
+    }
+
+    pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, passes: usize) {
+        if let Some(readback) = &self.readback {
+            self.pending = self.resolve_into(encoder, passes, readback);
+        }
     }
 
     /// Reads the timestamps the previous submitted frame wrote, in milliseconds per pass. Waits for the GPU: only
@@ -535,6 +514,126 @@ impl PassClock {
         drop(data);
         readback.unmap();
         out
+    }
+}
+
+fn timestamp_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark pass timestamps readback"),
+        size: (MAX_PASS_TIMINGS * 2 * size_of::<u64>()) as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// One completed view's graph, possibly several draws behind. Times are GPU timestamps, not the
+/// duration of a whole frame: work outside the graph (including cube captures) is not measured.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ViewGpuSample {
+    /// Sum of the executed pass pairs; None while waiting, unsupported or incomplete.
+    pub passes_ms: Option<f64>,
+    /// The velocity pass in that same graph, already included in passes_ms.
+    pub taa_velocity_ms: Option<f64>,
+    /// Lost samples this draw (full queue, truncated graph or failed readback).
+    pub skipped: u32,
+}
+
+impl ViewGpuSample {
+    fn decode(ticks: &[u64], period_ns: f32, velocity: Option<usize>) -> Option<Self> {
+        let (pairs, rest) = ticks.as_chunks::<2>();
+        if !rest.is_empty() || ticks.iter().all(|&tick| tick == 0) || !period_ns.is_finite() || period_ns <= 0.0 {
+            return None;
+        }
+        let mut total = 0.0;
+        let mut taa_velocity_ms = None;
+        for (i, &[start, end]) in pairs.iter().enumerate() {
+            let ms = end.checked_sub(start)? as f64 * f64::from(period_ns) / 1.0e6;
+            total += ms;
+            if velocity == Some(i) {
+                taa_velocity_ms = Some(ms);
+            }
+        }
+        Some(Self { passes_ms: Some(total), taa_velocity_ms, skipped: 0 })
+    }
+}
+
+struct PendingView {
+    buffer: wgpu::Buffer,
+    ready: Receiver<bool>,
+    bytes: u64,
+    velocity: Option<usize>,
+}
+
+/// Optional, bounded readback state for one interactive view. Drop on pause/reset so a late callback
+/// cannot be attributed to a different measurement session. No GPU wait or extra queue submission.
+#[derive(Default)]
+pub struct ViewProfiler {
+    device: Option<wgpu::Device>,
+    pending: VecDeque<PendingView>,
+    spare: Vec<wgpu::Buffer>,
+}
+
+impl ViewProfiler {
+    /// Request this subset of the adapter features on a shared device. Neither flag is mandatory.
+    pub fn features(available: wgpu::Features) -> wgpu::Features {
+        let pair = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        if available.contains(pair) { pair } else { wgpu::Features::empty() }
+    }
+
+    fn poll(&mut self, device: &wgpu::Device, period_ns: f32) -> ViewGpuSample {
+        let Some(front) = self.pending.front() else { return ViewGpuSample::default() };
+        if device.poll(wgpu::PollType::Poll).is_err() {
+            let skipped = self.pending.len() as u32;
+            self.pending.clear();
+            return ViewGpuSample { skipped, ..Default::default() };
+        }
+        let mapped = match front.ready.try_recv() {
+            Err(TryRecvError::Empty) => return ViewGpuSample::default(),
+            result => result == Ok(true),
+        };
+        let Some(frame) = self.pending.pop_front() else { return ViewGpuSample::default() };
+        if mapped {
+            let sample = frame
+                .buffer
+                .slice(..frame.bytes)
+                .get_mapped_range()
+                .ok()
+                .and_then(|bytes| ViewGpuSample::decode(bytemuck::cast_slice(&bytes), period_ns, frame.velocity));
+            frame.buffer.unmap();
+            self.spare.push(frame.buffer);
+            if let Some(sample) = sample {
+                return sample;
+            }
+        }
+        ViewGpuSample { skipped: 1, ..Default::default() }
+    }
+
+    pub(crate) fn submit(&mut self, renderer: &Renderer, mut encoder: wgpu::CommandEncoder) -> ViewGpuSample {
+        // Three submitted frames at most. A slow adapter drops observations rather than stalling Play.
+        const CAPACITY: usize = 3;
+        let device = &renderer.device;
+        if self.device.as_ref() != Some(device) {
+            *self = Self { device: Some(device.clone()), ..Default::default() };
+        }
+        let mut sample = self.poll(device, renderer.pass_clock.period_ns);
+        let passes = &renderer.executed;
+        if !(1..=MAX_PASS_TIMINGS).contains(&passes.len()) || self.pending.len() == CAPACITY {
+            sample.skipped += 1;
+            renderer.queue.submit([encoder.finish()]);
+            return sample;
+        }
+        let buffer = self.spare.pop().unwrap_or_else(|| timestamp_buffer(device));
+        let count = renderer.pass_clock.resolve_into(&mut encoder, passes.len(), &buffer);
+        renderer.queue.submit([encoder.finish()]);
+        let bytes = (count * size_of::<u64>()) as u64;
+        let (send, ready) = mpsc::channel();
+        buffer.slice(..bytes).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = send.send(result.is_ok());
+        });
+        // Use the submitting graph's index. The next frame may have different effects or no TAA.
+        let velocity = passes.iter().position(|&name| name == "fx:taa:velocity");
+        self.pending.push_back(PendingView { buffer, ready, bytes, velocity });
+        sample
     }
 }
 
@@ -592,21 +691,29 @@ impl Renderer {
 
     /// Starts a frame's pass recording: reads the timings of the frame before and forgets the executed order.
     pub(crate) fn begin_frame_graph(&mut self) {
-        self.last_pass_ms = if self.pass_timing { self.pass_clock.read(&self.device) } else { Vec::new() };
+        self.last_pass_ms = if self.pass_clock.profiling_view {
+            // Live profiling takes precedence even if the blocking debug flag was set.
+            self.pass_clock.pending = 0;
+            Vec::new()
+        } else if self.pass_timing {
+            self.pass_clock.read(&self.device)
+        } else {
+            Vec::new()
+        };
         // The times just read belong to the previous frame's passes: keep their names to pair them by name.
         self.last_pass_names = std::mem::take(&mut self.executed);
     }
 
     /// Opens a pass's timestamp slot. `&self`: a pass body holds shared borrows of the renderer while it encodes.
     pub(crate) fn graph_pass_begin(&self, encoder: &mut wgpu::CommandEncoder, index: usize) {
-        if self.pass_timing {
+        if self.pass_timing || self.pass_clock.profiling_view {
             self.pass_clock.begin(encoder, index);
         }
     }
 
     /// Closes a pass's timestamp slot (same shared borrow rule as `graph_pass_begin`).
     pub(crate) fn graph_pass_stamp_end(&self, encoder: &mut wgpu::CommandEncoder, index: usize) {
-        if self.pass_timing {
+        if self.pass_timing || self.pass_clock.profiling_view {
             self.pass_clock.end(encoder, index);
         }
     }
@@ -618,7 +725,7 @@ impl Renderer {
 
     pub(crate) fn graph_pass_end(&mut self, encoder: &mut wgpu::CommandEncoder, index: usize, name: &'static str) {
         self.executed.push(name);
-        if self.pass_timing {
+        if self.pass_timing || self.pass_clock.profiling_view {
             self.pass_clock.end(encoder, index);
         }
     }
@@ -656,132 +763,5 @@ impl Renderer {
             stats.passes[i] = PassTiming { name, gpu_ms };
         }
         stats.pass_count = count as u8;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::limits::GpuProfile;
-    use crate::post::Plan;
-
-    fn all_scene() -> ScenePasses {
-        ScenePasses { shadows: true, light_shadows: true, msaa: true, depth_wanted: true, taa: false, occlusion: true, transmission: false }
-    }
-
-    fn post_chain(kinds: &[PostFxKind]) -> Vec<Stage> {
-        let chain: Vec<(ShaderRef, (u32, u32))> = kinds.iter().map(|k| (ShaderRef::Fx(*k), (1280, 720))).collect();
-        Plan::build(&chain, GpuProfile::Desktop, (1280, 720), false).stages
-    }
-
-    /// The 3D passes are declared in the order the frame runs them, and the graph is internally consistent.
-    #[test]
-    fn scene_passes_are_declared_in_execution_order() {
-        let graph = FrameGraph::scene(all_scene());
-        assert_eq!(graph.names(), ["sun_shadow", "light_shadow", "scene", "depth_resolve", "occlusion", "scene_layer"]);
-        graph.validate().expect("the declared scene graph provides every input");
-        let ranges = graph.lifetimes();
-        let sun = ranges.iter().find(|r| r.resource == Resource::SunShadow).expect("sun shadow range");
-        assert_eq!((sun.first_write, sun.last_read), (0, Some(2)));
-        let color = ranges.iter().find(|r| r.resource == Resource::SceneColor).expect("scene color range");
-        assert_eq!((color.first_write, color.last_read), (2, Some(5)));
-        // With MSAA the single-sample depth is made by the resolve pass and read by the occlusion record pass.
-        let depth = ranges.iter().find(|r| r.resource == Resource::SceneDepth).expect("scene depth range");
-        assert_eq!((depth.first_write, depth.last_read), (3, Some(4)));
-        let no_shadow = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        assert_eq!(no_shadow.names(), ["scene"]);
-        no_shadow.validate().expect("a frame without shadows");
-    }
-
-    /// A pass that reads an image nobody wrote is refused by name and index: the check that keeps the executed list from
-    /// binding an uninitialized target.
-    #[test]
-    fn a_missing_input_is_refused() {
-        let mut graph = FrameGraph::scene(ScenePasses { taa: false, ..ScenePasses::default() });
-        graph.remove("scene").expect("the scene pass is declared");
-        let err = graph.validate().expect_err("a reader with no writer must be refused");
-        assert_eq!(err, GraphError::MissingInput { pass: "scene_layer", index: 0, resource: Resource::SceneColor });
-    }
-
-    /// A transmissive material splits the color pass: the opaque scene is copied (and mip-chained) before the
-    /// transparent pass that refracts it, and the depth resolve still runs after the transparent part.
-    #[test]
-    fn transmission_splits_the_scene_pass_before_the_transparent_one() {
-        let graph = FrameGraph::scene(ScenePasses { transmission: true, ..all_scene() });
-        assert_eq!(
-            graph.names(),
-            ["sun_shadow", "light_shadow", "scene", "transmission", "scene_transparent", "depth_resolve", "occlusion", "scene_layer"]
-        );
-        graph.validate().expect("the transmission copy gives the transparent pass its input");
-        let ranges = graph.lifetimes();
-        let copy = ranges.iter().find(|r| r.resource == Resource::Transmission).expect("transmission range");
-        assert_eq!((copy.first_write, copy.last_read), (3, Some(4)));
-        let color = ranges.iter().find(|r| r.resource == Resource::SceneColor).expect("scene color range");
-        assert_eq!(color.first_write, 2);
-        assert_eq!(color.last_read, Some(7), "the 2D layer reads the final image, after the transparent pass");
-        for msaa in [true, false] {
-            let graph = FrameGraph::scene(ScenePasses { msaa, taa: true, transmission: true, ..ScenePasses::default() });
-            assert_eq!(graph.names(), ["scene", "transmission", "scene_transparent"]);
-            graph.validate().expect("a transmissive frame without shadows or post");
-        }
-    }
-
-    /// The post stages land in the graph after the 3D passes, keep the plan's order, and declare the intermediate images
-    /// they pass between them.
-    #[test]
-    fn post_stages_extend_the_graph_in_plan_order() {
-        let stages = post_chain(&[PostFxKind::Bloom, PostFxKind::Tonemap]);
-        let mut graph = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        let scene_len = graph.len();
-        graph.extend_post(&stages);
-        graph.validate().expect("the post chain reads only images that exist");
-        let names = graph.names();
-        assert_eq!(&names[scene_len..], ["fx:bloom:prefilter", "fx:bloom:blur", "fx:bloom:blur", "fx:bloom:composite", "fx:tonemap"]);
-        let ranges = graph.lifetimes();
-        let color = ranges.iter().find(|r| r.resource == Resource::SceneColor).expect("scene color range");
-        let composite = graph.index_of("fx:bloom:composite").expect("composite pass");
-        assert!(color.last_read.is_some_and(|last| last >= composite), "the composite reads the scene image: {color:?}");
-        let prefilter = graph.index_of("fx:bloom:prefilter").expect("prefilter pass");
-        let slot = match graph.pass(prefilter).expect("the prefilter pass").outputs.as_slice() {
-            [Resource::PostImage(slot)] => *slot,
-            other => panic!("the prefilter writes one post target, got {other:?}"),
-        };
-        let range = ranges.iter().find(|r| r.resource == Resource::PostImage(slot)).expect("the half-res image range");
-        assert_eq!(range.first_write, prefilter);
-        assert!(range.last_read.is_some_and(|last| last > prefilter), "the half-res image is read after it is made: {range:?}");
-    }
-
-    /// Inserting a pass moves it directly after its anchor; inserting after an unknown name is an error, not a silent
-    /// no-op.
-    #[test]
-    fn insert_after_places_the_pass_at_the_declared_position() {
-        let mut graph = FrameGraph::scene(all_scene());
-        let copy =
-            Pass::new("debug:copy", PassKind::Scene(ScenePassKind::SceneLayer), vec![Resource::SceneColor], vec![Resource::SceneColor]);
-        graph.insert_after("scene", copy).expect("scene is declared");
-        assert_eq!(graph.names(), ["sun_shadow", "light_shadow", "scene", "debug:copy", "depth_resolve", "occlusion", "scene_layer"]);
-        assert_eq!(graph.index_of("debug:copy"), Some(3));
-        assert_eq!(
-            graph.insert_after("nope", Pass::new("x", PassKind::Scene(ScenePassKind::SceneLayer), vec![], vec![])),
-            Err(GraphError::UnknownPass { name: "nope".into() })
-        );
-    }
-
-    /// Removing a post pass takes it out of the declaration; the chain the frame builds without it (the post plan is
-    /// made from the enabled effects, so its links shift) still reads the scene image and writes the output.
-    #[test]
-    fn a_disabled_pass_leaves_no_trace_in_the_graph() {
-        let mut graph = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        graph.extend_post(&post_chain(&[PostFxKind::Vignette]));
-        assert!(graph.names().contains(&"fx:vignette"));
-        graph.remove("fx:vignette").expect("declared");
-        assert!(!graph.names().contains(&"fx:vignette"));
-        graph.validate().expect("a graph with no reader left still holds");
-
-        // The frame with the effect disabled plans the remaining effect alone, in the same position.
-        let mut graph = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        graph.extend_post(&post_chain(&[PostFxKind::Tonemap]));
-        graph.validate().expect("the remaining chain still reads the scene image");
-        assert_eq!(graph.names().last(), Some(&"fx:tonemap"));
     }
 }

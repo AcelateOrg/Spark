@@ -12,7 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::file_tx::{self, Revision};
 use crate::sha256::{Sha256, hex};
+use crate::vfs;
 
 /// Name of the import cache inside a game folder.
 pub const IMPORT_CACHE_FILE: &str = "spark.import_cache";
@@ -47,6 +49,20 @@ impl AssetGuid {
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest[..16]);
         AssetGuid(bytes)
+    }
+
+    /// The original path-derived id may still belong to a file moved elsewhere.
+    /// Keep that identity and choose a deterministic unused id for this new file.
+    pub fn available_for_path(path: &str, occupied: impl Fn(AssetGuid) -> bool) -> Self {
+        let path = normalize_path(path);
+        let mut guid = Self::from_path(&path);
+        let mut attempt = 0u64;
+        while occupied(guid) {
+            attempt += 1;
+            // A NUL cannot occur in a real project path.
+            guid = Self::from_path(&format!("{path}\0{attempt}"));
+        }
+        guid
     }
 
     pub fn from_bytes(bytes: [u8; 16]) -> AssetGuid {
@@ -173,14 +189,14 @@ pub struct GuidStore {
     entries: BTreeMap<AssetGuid, GuidEntry>,
     /// The entries the sidecar file knows: the only ones a writer may emit as `guid:` references.
     persisted: BTreeSet<AssetGuid>,
-    /// The sidecar this came from ([`None`] when there was none), for error messages.
-    file: Option<PathBuf>,
+    /// The exact bytes read from disk; never overwrite another writer's cache.
+    revision: Option<Revision>,
 }
 
 impl GuidStore {
     /// An empty store for `root` that reads nothing (see [`GuidStore::load`]).
     pub fn new(root: impl AsRef<Path>) -> GuidStore {
-        GuidStore { root: root.as_ref().to_path_buf(), entries: BTreeMap::new(), persisted: BTreeSet::new(), file: None }
+        GuidStore { root: root.as_ref().to_path_buf(), entries: BTreeMap::new(), persisted: BTreeSet::new(), revision: None }
     }
 
     /// Reads `<root>/spark.import_cache`. A missing file is an empty store; a malformed line is an error that names it.
@@ -191,14 +207,20 @@ impl GuidStore {
             return Ok(store);
         }
         let path = store.file_path();
-        // Through the VFS, not the disk: a packed build (`spark build`) has the cache inside the executable, where
-        // `Path::exists` is false and every `guid:` reference would stop resolving.
-        if !crate::vfs::is_file(&path) {
-            return Ok(store);
-        }
-        let text = crate::vfs::read_string(&path)?;
-        store.parse(&text, &path)?;
-        store.file = Some(path);
+        // A packed game's identity index and all its rename candidates must come
+        // from the same pack, even if a stale loose copy is next to the player.
+        let bytes = if let Some(pack) = vfs::mounted_pack(&store.root) {
+            let Some(contents) = pack.read(IMPORT_CACHE_FILE) else { return Ok(store) };
+            contents?
+        } else {
+            if !vfs::is_file(&path) {
+                return Ok(store);
+            }
+            vfs::read(&path)?
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|_| format!("'{}' is not UTF-8 text", path.display()))?;
+        store.parse(text.trim_start_matches('\u{feff}'), &path)?;
+        store.revision = Some(Revision::of(&bytes));
         Ok(store)
     }
 
@@ -206,8 +228,8 @@ impl GuidStore {
     pub fn from_text(root: impl AsRef<Path>, text: &str) -> Result<GuidStore, String> {
         let mut store = GuidStore::new(root);
         let path = store.file_path();
-        store.parse(text, &path)?;
-        store.file = Some(path);
+        store.parse(text.trim_start_matches('\u{feff}'), &path)?;
+        store.revision = Some(Revision::of(text.as_bytes()));
         Ok(store)
     }
 
@@ -217,7 +239,8 @@ impl GuidStore {
 
     /// True when the store was loaded for `root` (an [`Assets`](crate::Assets) compares it before trusting the paths).
     pub fn matches_root(&self, root: &Path) -> bool {
-        normalize_path(&self.root.to_string_lossy()) == normalize_path(&root.to_string_lossy())
+        self.root.is_absolute() == root.is_absolute()
+            && normalize_path(&self.root.to_string_lossy()) == normalize_path(&root.to_string_lossy())
     }
 
     pub fn file_path(&self) -> PathBuf {
@@ -279,32 +302,51 @@ impl GuidStore {
             return guid;
         }
         let sha256 = if self.persisted.is_empty() { None } else { self.sha_of(&path) };
-        self.upsert(&path, sha256)
+        self.upsert(&path, sha256, None)
     }
 
     /// Registers a project path as the sidecar's to keep (`spark assets --update`), with the sha256 it already computed.
     pub fn register(&mut self, path: &str, sha256: Option<String>) -> AssetGuid {
-        let guid = self.upsert(&self.to_relative(path), sha256);
+        self.register_with_hint(path, sha256, None)
+    }
+
+    /// Keep the registry's known identity when rebuilding a missing cache. Existing cache rows
+    /// and recognised moves take precedence over a hint, and no id is assigned twice.
+    pub fn register_with_hint(&mut self, path: &str, sha256: Option<String>, hint: Option<AssetGuid>) -> AssetGuid {
+        let guid = self.upsert(&self.to_relative(path), sha256, hint);
         self.persisted.insert(guid);
         guid
     }
 
     /// Inserts or updates the entry of a path, following a move when the sha256 says the file only changed its name.
-    fn upsert(&mut self, path: &str, sha256: Option<String>) -> AssetGuid {
+    fn upsert(&mut self, path: &str, sha256: Option<String>, hint: Option<AssetGuid>) -> AssetGuid {
         if let Some(entry) = self.entries.values_mut().find(|entry| entry.path == path) {
             if sha256.is_some() {
                 entry.sha256 = sha256;
             }
             return entry.guid;
         }
-        if let Some(guid) = self.guid_of_moved_file(path, sha256.as_deref()) {
+        if let Some(guid) = self.guid_of_moved_file(path, sha256.as_deref(), hint.is_none()) {
             return guid;
         }
-        let guid = AssetGuid::from_path(path);
-        // One path, one id: an entry under this id was made from this path (or moved away from it), so it is the same
-        // asset; do not overwrite a path the cache already moved.
-        self.entries.entry(guid).or_insert(GuidEntry { guid, path: path.to_string(), sha256 });
+        let guid = hint
+            .filter(|guid| !self.entries.contains_key(guid))
+            .unwrap_or_else(|| AssetGuid::available_for_path(path, |id| self.entries.contains_key(&id)));
+        self.entries.insert(guid, GuidEntry { guid, path: path.to_string(), sha256 });
         guid
+    }
+
+    /// Record an explicit move in memory before refreshing hashes. A moved glTF or Tiled file
+    /// can change its own contents when its dependency paths are rewritten.
+    pub fn move_path(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let guid = self.guid_of_path(from).ok_or_else(|| format!("no import cache entry for '{from}'"))?;
+        if self.guid_of_path(to).is_some_and(|other| other != guid) {
+            return Err(format!("'{to}' already has a different asset id"));
+        }
+        let path = self.to_relative(to);
+        let entry = self.entries.get_mut(&guid).ok_or_else(|| format!("no import cache entry for '{from}'"))?;
+        entry.path = path;
+        Ok(())
     }
 
     /// Registers a path *and* writes it to the sidecar on [`GuidStore::save`] (what `spark assets --update` does).
@@ -314,7 +356,7 @@ impl GuidStore {
         let path = self.to_relative(path);
         let sha256 =
             self.sha_of(&path).ok_or_else(|| format!("cannot read '{}' to record its sha256 (root '{}')", path, self.root.display()))?;
-        let guid = self.upsert(&path, Some(sha256));
+        let guid = self.upsert(&path, Some(sha256), None);
         self.persisted.insert(guid);
         Ok(guid)
     }
@@ -335,13 +377,17 @@ impl GuidStore {
             return self.resolve_guid_inner(guid, reference);
         }
         let sha256 = if self.persisted.is_empty() { None } else { self.sha_of(&path) };
-        let guid = self.upsert(&path, sha256);
+        let guid = self.upsert(&path, sha256, None);
         Ok(Resolved { guid, path, moved: false })
     }
 
-    /// Whether the file a project path names is on disk.
+    /// Whether the file exists in the game's identity namespace.
     pub fn exists(&self, path: &str) -> bool {
-        crate::vfs::is_file(&self.absolute(path))
+        let Ok(name) = vfs::game_relative(path) else { return false };
+        match vfs::mounted_pack(&self.root) {
+            Some(pack) => pack.contains(&name),
+            None => vfs::is_file(&self.root.join(name)),
+        }
     }
 
     /// Writes the sidecar canonically: the header, the version, then the persisted entries sorted by guid.
@@ -349,12 +395,8 @@ impl GuidStore {
     /// Saving twice with no change writes the same bytes, so `spark assets --update` does not dirty a tree.
     pub fn save(&mut self) -> Result<(), String> {
         let path = self.file_path();
-        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
-        }
         let text = self.to_text();
-        std::fs::write(&path, text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", path.display()))?;
-        self.file = Some(path);
+        self.revision = Some(file_tx::save(&path, self.revision, text.as_bytes()).map_err(|e| e.to_string())?);
         Ok(())
     }
 
@@ -403,10 +445,7 @@ impl GuidStore {
                 return Err(bad(number, "too many tab separated fields"));
             }
             let guid: AssetGuid = first.parse().map_err(|e: String| bad(number, &e))?;
-            let rel = normalize_path(field_path);
-            if rel.is_empty() {
-                return Err(bad(number, "the path is empty"));
-            }
+            let rel = vfs::game_relative(field_path).map_err(|why| bad(number, &why))?;
             let sha256 = match field_sha.trim() {
                 "-" => None,
                 sha if is_sha256(sha) => Some(sha.to_ascii_lowercase()),
@@ -443,7 +482,9 @@ impl GuidStore {
             return Ok(Resolved { guid, path, moved: false });
         }
         let found = match sha256 {
-            Some(sha) => self.find_by_sha(&sha).ok_or_else(|| {
+            Some(sha) => self.missing_with_sha(&sha).and_then(|_| self.find_by_sha(&sha)).map_err(|why| {
+                format!("asset '{guid}' (reference '{reference}') was at '{path}'; ambiguous rename: {why}")
+            })?.ok_or_else(|| {
                 format!(
                     "asset '{guid}' (reference '{reference}') was at '{path}', which is gone, and no file under '{}' has its sha256 {sha}",
                     self.root.display()
@@ -466,6 +507,11 @@ impl GuidStore {
                     )
                 })?,
         };
+        if let Some(other) = self.guid_of_path(&found)
+            && other != guid
+        {
+            return Err(format!("asset '{guid}': '{found}' is already registered as '{other}'"));
+        }
         if let Some(entry) = self.entries.get_mut(&guid) {
             entry.path = found.clone();
         }
@@ -473,26 +519,58 @@ impl GuidStore {
     }
 
     /// A file with another path whose sha256 is this one (a rename), among the persisted entries whose file is gone.
-    fn guid_of_moved_file(&mut self, path: &str, sha256: Option<&str>) -> Option<AssetGuid> {
+    fn guid_of_moved_file(&mut self, path: &str, sha256: Option<&str>, verify_destination: bool) -> Option<AssetGuid> {
         let sha256 = sha256?;
-        let guid = self.persisted.iter().copied().find(|guid| {
-            self.entries.get(guid).is_some_and(|entry| entry.sha256.as_deref() == Some(sha256) && !self.exists(&entry.path))
-        })?;
+        let guid = self.missing_with_sha(sha256).ok()??;
+        // A path alias may be loaded before the GUID. Do not let load order choose
+        // between two byte-identical copies. Registry reconciliation supplies its
+        // own explicit hints and has already scanned the project.
+        if verify_destination && self.find_by_sha(sha256).ok().flatten().as_deref() != Some(path) {
+            return None;
+        }
         if let Some(entry) = self.entries.get_mut(&guid) {
             entry.path = path.to_string();
         }
         Some(guid)
     }
 
-    fn find_by_sha(&self, sha256: &str) -> Option<String> {
-        files_under(&self.root).into_iter().find(|path| self.sha_of(path).as_deref() == Some(sha256))
+    fn missing_with_sha(&self, sha256: &str) -> Result<Option<AssetGuid>, String> {
+        let mut missing = self.persisted.iter().copied().filter(|guid| {
+            self.entries.get(guid).is_some_and(|entry| entry.sha256.as_deref() == Some(sha256) && !self.exists(&entry.path))
+        });
+        let first = missing.next();
+        if let (Some(a), Some(b)) = (first, missing.next()) {
+            return Err(format!("missing assets '{a}' and '{b}' have the same sha256 {sha256}"));
+        }
+        Ok(first)
+    }
+
+    /// Never reassign a path already owned by a different identity. Most entries
+    /// in a packed project are known, so avoid decompressing and hashing them.
+    fn candidates(&self) -> Vec<String> {
+        let folded = cfg!(windows) || vfs::mounted_pack(&self.root).is_some();
+        let key = |name: &str| if folded { name.to_lowercase() } else { name.to_owned() };
+        let claimed: BTreeSet<_> = self.persisted.iter().filter_map(|guid| self.entries.get(guid)).map(|entry| key(&entry.path)).collect();
+        let mut files = files_under(&self.root);
+        files.retain(|name| !claimed.contains(&key(name)));
+        files
+    }
+
+    fn find_by_sha(&self, sha256: &str) -> Result<Option<String>, String> {
+        let mut matches = self.candidates().into_iter().filter(|path| self.sha_of(path).as_deref() == Some(sha256));
+        let first = matches.next();
+        if let (Some(a), Some(b)) = (&first, matches.next()) {
+            return Err(format!("'{a}' and '{b}' have the same sha256 {sha256}"));
+        }
+        Ok(first)
     }
 
     /// The one file with that name in the game folder, [`None`] when there is none, [`Err(candidates)`] when the name
     /// is ambiguous.
     fn find_by_name(&self, path: &str) -> Result<Option<String>, Vec<String>> {
         let name = Path::new(path).file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-        let found: Vec<String> = files_under(&self.root)
+        let found: Vec<String> = self
+            .candidates()
             .into_iter()
             .filter(|candidate| Path::new(candidate).file_name().is_some_and(|other| other == name.as_str()))
             .collect();
@@ -504,55 +582,74 @@ impl GuidStore {
     }
 
     fn sha_of(&self, path: &str) -> Option<String> {
-        let bytes = crate::vfs::read(&self.absolute(path)).ok()?;
+        let name = vfs::game_relative(path).ok()?;
+        let bytes = match vfs::mounted_pack(&self.root) {
+            Some(pack) => pack.read(&name)?.ok()?,
+            None => vfs::read(&self.root.join(name)).ok()?,
+        };
         let mut hash = Sha256::new();
         hash.update(&bytes);
         Some(hex(&hash.finalize()))
     }
 
-    fn absolute(&self, path: &str) -> PathBuf {
-        let path = Path::new(path);
-        if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) }
-    }
-
-    /// `path` as a project path relative to the root (an absolute path inside the root is shortened to it).
+    /// Relative names are already project-relative, even when the first component matches
+    /// the project folder. Only an absolute input can include the root to strip.
     fn to_relative(&self, path: &str) -> String {
         let normalized = normalize_path(path);
-        if self.root.as_os_str().is_empty() {
+        if !Path::new(path).is_absolute() || self.root.as_os_str().is_empty() {
             return normalized;
         }
-        let root = normalize_path(&self.root.to_string_lossy());
+        let Ok(root) = std::path::absolute(&self.root) else { return normalized };
+        let root = normalize_path(&root.to_string_lossy());
         match strip_root(&normalized, &root) {
-            Some(rest) => rest.trim_start_matches('/').to_string(),
+            Some(rest) => rest.to_owned(),
             None => normalized,
         }
     }
 }
 
-/// The part of `path` after `root` (ASCII case insensitive, so a Windows path keeps working), if it is under it.
+/// Compare complete path components, including canonical and ordinary Windows spellings.
 fn strip_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
-    if root.is_empty() {
-        return None;
+    fn comparable(s: &str) -> &str {
+        if cfg!(windows) { s.strip_prefix("?/UNC/").or_else(|| s.strip_prefix("?/")).unwrap_or(s) } else { s }
     }
-    if let Some(rest) = path.strip_prefix(root) {
-        return Some(rest);
-    }
-    let (lower_path, lower_root) = (path.to_ascii_lowercase(), root.to_ascii_lowercase());
-    if lower_path.starts_with(&lower_root) {
-        return path.get(lower_root.len()..);
-    }
-    None
+    let root = comparable(root);
+    let (prefix, rest) = comparable(path).split_at_checked(root.len())?;
+    if prefix == root || cfg!(windows) && prefix.eq_ignore_ascii_case(root) { rest.strip_prefix('/') } else { None }
 }
 
 /// Every file under `root` as a project path (sorted, so a search finds the same file every time).
 fn files_under(root: &Path) -> Vec<String> {
+    if let Some(pack) = vfs::mounted_pack(root) {
+        let mut names: Vec<_> = pack
+            .names()
+            .iter()
+            .filter(|name| vfs::game_relative(name).is_ok_and(|clean| clean == name.as_str()))
+            .filter(|name| !name.rsplit('/').skip(1).any(|folder| SKIP_DIRS.contains(&folder)))
+            .cloned()
+            .collect();
+        names.sort();
+        return names;
+    }
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else { continue };
         for entry in read.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if name.contains([':', '\\']) {
+                continue;
+            }
             let Ok(kind) = entry.file_type() else { continue };
+            // Do not descend into directory junctions or other reparse points.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.file_attributes() & 0x400 != 0 {
+                    continue;
+                }
+            }
             let relative = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             if kind.is_dir() {
                 if SKIP_DIRS.contains(&name.as_str()) {

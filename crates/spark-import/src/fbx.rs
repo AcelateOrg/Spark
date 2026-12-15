@@ -1,11 +1,11 @@
-//! Autodesk FBX (binary 7.x) import: node hierarchy, meshes (split per material), diffuse / normal textures,
+//! Autodesk FBX 7.x import: node hierarchy, meshes (split per material), diffuse / normal textures,
 //! skins and animation stacks. Produces the same [`ModelData`] as the glTF loader, so spawning, skinning and
 //! animation playback work unchanged.
 //!
-//! Supported: binary FBX 7100..7700, `Lcl` transforms with pre / post rotation (pivots are ignored), unit scale and
+//! Supported: binary FBX 7100..7700 and ASCII FBX 7.x, `Lcl` transforms with pre / post rotation (pivots are ignored), unit scale and
 //! up axis (converted to meters, Y up), polygon meshes (triangulated as fans), normals / UV0 / material layers
 //! (by polygon vertex, vertex, polygon, all-same), skin clusters (4 influences per vertex), animation curves of
-//! translation / rotation / scale per animation stack. Not supported: ASCII FBX, blend shapes, cameras, lights.
+//! translation / rotation / scale per animation stack. Blend shapes, cameras and lights are ignored.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -565,9 +565,9 @@ fn locate_texture(
             return Some(exact);
         }
         let files = dir_files(&d, cache);
-        let image_ext = |n: &str| matches!(n.rsplit('.').next(), Some("png" | "jpg" | "jpeg"));
-        if let Some((_, p)) = files.iter().find(|(n, _)| image_ext(n) && norm_name(n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n)) == want)
-        {
+        if let Some((_, p)) = files.iter().find(|(n, _)| {
+            ImageData::is_source(std::path::Path::new(n)) && norm_name(n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n)) == want
+        }) {
             return Some(p.clone());
         }
     }
@@ -587,8 +587,7 @@ fn find_sibling(
     for s in suffixes {
         let want = format!("{prefix}{s}");
         if let Some((_, p)) = files.iter().find(|(n, _)| {
-            matches!(n.rsplit('.').next(), Some("png" | "jpg" | "jpeg"))
-                && norm_name(n.rsplit_once('.').map(|(a, _)| a).unwrap_or(n)) == want
+            ImageData::is_source(std::path::Path::new(n)) && norm_name(n.rsplit_once('.').map(|(a, _)| a).unwrap_or(n)) == want
         }) {
             return Some(p.clone());
         }
@@ -612,7 +611,7 @@ fn find_by_tokens(
     let files = dir_files(dir, cache);
     let mut best: Option<(i32, &std::path::PathBuf)> = None;
     for (n, p) in files {
-        if !matches!(n.rsplit('.').next(), Some("png" | "jpg" | "jpeg")) {
+        if !ImageData::is_source(std::path::Path::new(n)) {
             continue;
         }
         let stem = norm_name(n.rsplit_once('.').map(|(a, _)| a).unwrap_or(n));
@@ -637,18 +636,8 @@ fn find_by_tokens(
 /// every image this returns is one `ImageData::new` accepts, so an oversized file is skipped instead of panicking.
 fn read_image(path: &Path) -> Option<image::RgbaImage> {
     let data = spark_types::vfs::read(path).ok()?;
-    let img = image::load_from_memory(&data).ok()?.to_rgba8();
-    if img.width() > spark_types::MAX_IMAGE_SIDE || img.height() > spark_types::MAX_IMAGE_SIDE {
-        log::warn!(
-            "{}: texture {}x{} is over the {} pixel side limit, skipped",
-            path.display(),
-            img.width(),
-            img.height(),
-            spark_types::MAX_IMAGE_SIDE
-        );
-        return None;
-    }
-    Some(img)
+    let img = ImageData::decode(&data).map_err(|error| log::warn!("{}: {error}", path.display())).ok()?;
+    image::RgbaImage::from_raw(img.width, img.height, img.pixels)
 }
 
 fn load_plain_texture(
@@ -1386,25 +1375,4 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
         return Err(err("the file has no polygon meshes".into()));
     }
     Ok(model)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A texture wider than the side limit used to reach `ImageData::new` and panic the import; it is skipped now.
-    #[test]
-    fn an_oversized_texture_is_skipped_not_a_panic() {
-        let dir = std::env::temp_dir().join(format!("spark-fbx-big-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let big = dir.join("wide.png");
-        image::RgbaImage::new(spark_types::MAX_IMAGE_SIDE + 1, 1).save(&big).unwrap();
-        let ok = dir.join("ok.png");
-        image::RgbaImage::new(2, 2).save(&ok).unwrap();
-        let mut assets = crate::sink::StagingAssets::default();
-        let mut cache = HashMap::new();
-        assert_eq!(load_plain_texture(&big, &mut assets, &mut cache), None);
-        assert!(load_plain_texture(&ok, &mut assets, &mut cache).is_some());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

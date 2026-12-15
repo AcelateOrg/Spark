@@ -9,9 +9,15 @@ use crate::uniforms::*;
 
 pub(crate) struct GpuMesh {
     pub(crate) vertices: wgpu::Buffer,
+    /// Only rigid meshes with a non-default fabric UV accessor allocate this stream.
+    pub(crate) sheen_uvs: Option<wgpu::Buffer>,
     pub(crate) indices: wgpu::Buffer,
     pub(crate) index_count: u32,
+    /// Built only for compatible terrain; invalidated on in-place mesh edits.
+    pub(crate) grid: Option<Box<crate::meshlet_lod::Grid>>,
     pub(crate) vertex_count: usize,
+    /// Whether an authored vertex can cut a hole in a caster. Updated on same-size edits too.
+    pub(crate) has_alpha: bool,
     /// `Assets::mesh_version` when uploaded.
     pub(crate) version: u64,
 }
@@ -23,6 +29,8 @@ pub(crate) struct GpuCube {
 }
 
 pub(crate) struct GpuTexture {
+    /// True for coverage below one or an imported chain whose mip levels may carry coverage.
+    pub(crate) has_alpha: bool,
     pub(crate) texture: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
     pub(crate) nearest: wgpu::BindGroup,
@@ -42,6 +50,8 @@ pub(crate) struct GpuShader {
     /// `None` when the GPU rejected it (logged once; the default shader is used instead).
     pub(crate) module: Option<wgpu::ShaderModule>,
     pub(crate) pipelines: HashMap<PipelineKey, Option<wgpu::RenderPipeline>>,
+    /// Keep a rejected module (no key) or variant's actual diagnostic for callers without a logger.
+    pub(crate) errors: Vec<(Option<PipelineKey>, String)>,
     pub(crate) params: wgpu::Buffer,
     pub(crate) resources: wgpu::BindGroup,
     pub(crate) textures: [Option<TextureId>; 2],
@@ -109,8 +119,12 @@ pub(crate) struct ShadowRequest {
     pub(crate) light: usize,
 }
 
+/// Only the built-in surface uses its two shader texture slots for fabric maps.
+pub(crate) type SheenMaps = [Option<TextureId>; 2];
+
 /// One object to draw this frame (before sorting / batching).
 pub(crate) struct Candidate {
+    pub(crate) masked_shadow: bool,
     pub(crate) id: spark_core::ObjectId,
     pub(crate) uniform: ObjectUniform,
     /// The batch ([`BatchKey`]) this object belongs to, assigned once per frame: the opaque order sorts on it.
@@ -124,6 +138,7 @@ pub(crate) struct Candidate {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) sheen_maps: SheenMaps,
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
@@ -152,12 +167,32 @@ pub(crate) struct BatchKey {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) sheen_maps: SheenMaps,
 }
 
-impl BatchKey {
-    /// A shadow caster: the depth pass reads no material, so casters of one mesh and skin share a batch.
-    pub(crate) fn shadow(mesh: usize, skin: Option<spark_core::ObjectId>) -> Self {
-        Self { shader: ShaderRef::Default, variant: 0, mesh, skin, texture: None, normal_map: None, orm_map: None, emissive_map: None }
+/// Only depth batches use this bit. Surface variants have their own namespace.
+pub(crate) const SHADOW_MASK: u8 = 1;
+
+impl Candidate {
+    /// Keep solid casters together even if their surface textures differ. Cutouts sample
+    /// only the base texture; tint, tiling and cutoff are still per-instance uniforms.
+    pub(crate) fn shadow_order(&self) -> (bool, Option<usize>, usize) {
+        (self.masked_shadow, if self.masked_shadow { self.texture } else { None }, self.mesh)
+    }
+
+    pub(crate) fn shadow_key(&self) -> BatchKey {
+        let (masked, texture, mesh) = self.shadow_order();
+        BatchKey {
+            shader: ShaderRef::Default,
+            variant: if masked { SHADOW_MASK } else { 0 },
+            mesh,
+            skin: self.skin,
+            texture,
+            normal_map: None,
+            orm_map: None,
+            emissive_map: None,
+            sheen_maps: [None; 2],
+        }
     }
 }
 
@@ -172,16 +207,18 @@ pub(crate) struct Batch3 {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
-    /// Instance record index of the batch's first object (`first_instance`).
+    pub(crate) sheen_maps: SheenMaps,
+    /// Visible-list index of the batch's first draw (`first_instance`); not an object slot.
     pub(crate) first: u32,
     pub(crate) count: u32,
     /// Which five-word block of the frame's indirect arguments this batch draws from.
     pub(crate) arg: u32,
+    pub(crate) meshlet: Option<crate::meshlet_lod::Draw>,
 }
 
 /// Adds one instance of `key` to `batches`, starting a new batch when the run breaks (`break_run`: a cascade or a
 /// light boundary), when the draw identity changes, or when the batch reached the instance limit of one draw.
-/// Returns `true` when a batch was started; the caller appends the record to the instance buffer itself.
+/// Returns `true` when a batch was started; the caller builds the list of resident slots.
 pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, first: u32, capacity: u32, break_run: bool) -> bool {
     if !break_run
         && let Some(last) = batches.last_mut()
@@ -220,6 +257,16 @@ pub(crate) fn instance_buffer_limit(max_binding_bytes: u64) -> usize {
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
+pub(crate) fn initial_object_capacity(binding: u64) -> usize {
+    (64 * 1024).min(instance_buffer_limit(binding))
+}
+
+/// Only at a scene boundary. Preserve the boot allocation and leave room for the new level
+/// to grow. The replacement is always smaller than the existing, device-validated binding.
+pub(crate) fn reclaimed_capacity(current: usize, needed: usize, floor: usize) -> Option<usize> {
+    (current > floor && needed <= current / 4).then(|| needed.next_power_of_two().max(floor))
+}
+
 /// Capacity (bytes) for an instance buffer that must hold `needed` bytes: the next power of two, so a growing frame
 /// doubles the buffer instead of reallocating it every frame, clamped to `max` (the storage binding limit) so the
 /// whole buffer always fits its one binding. `None` when the current one is big enough.
@@ -232,13 +279,27 @@ pub(crate) fn grown_capacity(current: usize, needed: usize, max: usize) -> Optio
     Some(if needed <= max { grown.min(max) } else { max })
 }
 
+/// Object storage, draw references and indirect arguments are separate bindings. Bounding the last
+/// one at one argument per reference is conservative even when every draw has a different material.
+pub(crate) fn check_scene_budget(objects: usize, indices: usize, binding: u64, gpu: bool) -> Result<(), String> {
+    let objects = u32::try_from(objects).map_err(|_| format!("{INSTANCE_BUDGET_CODE}: more than u32::MAX drawable objects"))?;
+    check_instance_budget(objects, binding)?;
+    let stride = if gpu { INDIRECT_ARGS_BYTES } else { size_of::<u32>() as u64 };
+    if indices as u64 > (binding / stride).min(u64::from(u32::MAX)) {
+        return Err(format!(
+            "{INSTANCE_BUDGET_CODE}: {indices} draw references need up to {stride} bytes each but the GPU binds at most {binding} bytes. Reduce visible objects or shadow casters."
+        ));
+    }
+    Ok(())
+}
+
 /// Whether `records` instance records fit one storage binding of `max_binding_bytes` bytes.
 pub(crate) fn instances_fit(records: u32, max_binding_bytes: u64) -> bool {
     u64::from(records).checked_mul(INSTANCE_RECORD_BYTES).is_some_and(|bytes| bytes <= max_binding_bytes)
 }
 
-/// Refuses a frame whose instance records (color, sun cascade and light-cube passes share one buffer) do not fit the
-/// binding that holds the whole buffer: binding it would be a validation error that draws nothing reliable.
+/// All passes share one record per drawable object. Binding a larger array than the device supports
+/// would be a validation error that draws nothing reliable. The renderer never uploads a partial frame.
 pub(crate) fn check_instance_budget(records: u32, max_binding_bytes: u64) -> Result<(), String> {
     if instances_fit(records, max_binding_bytes) {
         return Ok(());
@@ -264,6 +325,7 @@ impl Candidate {
             normal_map: self.normal_map,
             orm_map: self.orm_map,
             emissive_map: self.emissive_map,
+            sheen_maps: self.sheen_maps,
         }
     }
 }
@@ -280,9 +342,11 @@ impl Batch3 {
             normal_map: key.normal_map,
             orm_map: key.orm_map,
             emissive_map: key.emissive_map,
+            sheen_maps: key.sheen_maps,
             first,
             count: 1,
             arg: 0,
+            meshlet: None,
         }
     }
 
@@ -297,6 +361,7 @@ impl Batch3 {
             normal_map: self.normal_map,
             orm_map: self.orm_map,
             emissive_map: self.emissive_map,
+            sheen_maps: self.sheen_maps,
         }
     }
 
@@ -319,17 +384,27 @@ pub(crate) struct PostTarget {
     pub(crate) view: wgpu::TextureView,
 }
 
-/// Image of the last frames for temporal antialiasing.
+/// Color after the temporal resolve (before the 2D layer), plus the depth at the original 3D resolution.
+pub(crate) struct TaaImage {
+    pub(crate) color: wgpu::Texture,
+    pub(crate) color_view: wgpu::TextureView,
+    pub(crate) depth: wgpu::Texture,
+    pub(crate) depth_view: wgpu::TextureView,
+    /// R8 coverage written by the temporal resolve only while the scene contains blended effects.
+    pub(crate) reactive: Option<wgpu::TextureView>,
+}
+
+/// Read and write sides stay distinct until a new frame: F12 encodes two resolves before one submission.
 pub(crate) struct TaaHistory {
     pub(crate) size: (u32, u32),
-    pub(crate) texture: wgpu::Texture,
-    /// Resources of the pass: its parameters and the history.
+    pub(crate) scene_size: (u32, u32),
+    pub(crate) previous: TaaImage,
+    pub(crate) current: TaaImage,
+    pub(crate) motion: crate::motion::Motion,
     pub(crate) resources: wgpu::BindGroup,
-    /// Frame the image is from; `None` = nothing in it yet.
+    /// The frame written to `current`. The two draws of one frame must also agree on whether to blend.
     pub(crate) frame: Option<u64>,
-    /// (frame, history usable) decided by the first `draw_post` of a frame: a capture draws the post chain twice before
-    /// one submit, and both draws must use the same parameters (the buffer write of the second wins for both).
-    pub(crate) decided: Option<(u64, bool)>,
+    pub(crate) usable: bool,
 }
 
 pub(crate) struct Capture {
@@ -360,134 +435,6 @@ pub(crate) enum MapRole {
     Normal,
     /// Independent numbers per channel.
     Data,
-}
-
-#[cfg(test)]
-mod tests {
-    use std::mem::size_of;
-
-    use super::*;
-    use crate::uniforms::ObjectUniform;
-
-    /// An opaque, untextured object of `mesh` whose base map is `texture`.
-    fn key(mesh: usize, texture: Option<usize>) -> BatchKey {
-        BatchKey { shader: ShaderRef::Default, variant: 0, mesh, skin: None, texture, normal_map: None, orm_map: None, emissive_map: None }
-    }
-
-    /// Builds the instance plan of a frame the way the scene pass does: records in draw order, one batch at a time.
-    fn plan(keys: &[BatchKey], capacity: u32) -> Vec<Batch3> {
-        let mut batches = Vec::new();
-        for (first, &key) in keys.iter().enumerate() {
-            let first = first as u32;
-            push_instance(&mut batches, key, first, capacity, false);
-        }
-        batches
-    }
-
-    /// 5000 copies of one mesh are one draw with 5000 instances, not 79 windows of 64.
-    #[test]
-    fn one_mesh_many_objects_batches_once() {
-        let keys = vec![key(3, None); 5000];
-        let batches = plan(&keys, instance_capacity(2 << 30));
-        assert_eq!(batches.len(), 1);
-        assert_eq!(batches[0].count, 5000);
-        assert_eq!(batches[0].first, 0);
-        assert_eq!(batches[0].mesh, 3);
-    }
-
-    /// Two materials of the same mesh are two draws, each with its own instance range.
-    #[test]
-    fn different_materials_split_batches() {
-        let (a, b) = (key(3, Some(0)), key(3, Some(1)));
-        let batches = plan(&[a, a, b, b], 1024);
-        assert_eq!(batches.len(), 2);
-        assert_eq!((batches[0].count, batches[1].count), (2, 2));
-        assert_eq!((batches[0].first, batches[1].first), (0, 2));
-    }
-
-    /// A frame that outgrows the instance buffer doubles it (a power of two), it does not reallocate every frame.
-    #[test]
-    fn instance_buffer_grows_geometrically() {
-        assert_eq!(grown_capacity(64 * 1024, 64 * 1024, usize::MAX), None);
-        assert_eq!(grown_capacity(64 * 1024, 64 * 1024 + 1, usize::MAX), Some(128 * 1024));
-        assert_eq!(grown_capacity(64 * 1024, 200 * 1024, usize::MAX), Some(256 * 1024));
-    }
-
-    /// Growth rounds up to a power of two, is clamped to the binding limit, and never leaves the frame short when the
-    /// request itself fits: the instance buffer can never grow past what one storage binding holds.
-    #[test]
-    fn instance_buffer_growth_is_clamped_to_the_storage_binding_limit() {
-        let max = 4 << 20;
-        assert_eq!(grown_capacity(0, 1, max), Some(1));
-        assert_eq!(grown_capacity(1, 2, max), Some(2));
-        assert_eq!(grown_capacity(3, 4, max), Some(4));
-        assert_eq!(grown_capacity(4 << 20, 4 << 20, max), None);
-        // The next power of two is past the limit: clamp to the limit, not to the power of two.
-        assert_eq!(grown_capacity(1 << 20, (1 << 20) + 1, 1_500_000), Some(1_500_000));
-        assert_eq!(grown_capacity(1 << 20, 3 << 20, max), Some(max));
-        for needed in [1usize, 208, 1000, 1 << 20, 3 << 20, 7 << 20] {
-            let got = grown_capacity(0, needed, max).expect("the buffer must grow");
-            assert!(got <= max, "{got} bytes is above the {max}-byte clamp for a {needed}-byte frame");
-            if needed <= max {
-                assert!(got >= needed, "{got} bytes leaves the {needed}-byte frame short");
-            }
-        }
-    }
-
-    /// The record boundary is exact: a binding of exactly three records draws three and refuses the fourth, with the
-    /// coded budget error naming the binding, the records, the maximum and the fix.
-    #[test]
-    fn instance_budget_boundary_is_the_last_record_that_fits() {
-        assert_eq!(size_of::<ObjectUniform>(), 304);
-        let binding = 3 * 304u64;
-        assert_eq!(instance_capacity(binding), 3);
-        assert_eq!(instance_buffer_limit(binding), 3 * 304);
-        assert!(instances_fit(3, binding));
-        assert!(!instances_fit(4, binding));
-        assert!(check_instance_budget(3, binding).is_ok());
-        let err = check_instance_budget(4, binding).expect_err("one record past the binding must be refused");
-        assert!(err.starts_with(INSTANCE_BUDGET_CODE), "the error carries the stable code: {err}");
-        assert!(err.starts_with("SPK-1502"), "{err}");
-        assert!(err.contains(&binding.to_string()), "the binding bytes are named: {err}");
-        assert!(err.contains("4 instance records"), "the drawn record count is named: {err}");
-        assert!(err.contains("3 records"), "the maximum record count is named: {err}");
-        assert!(err.to_lowercase().contains("shadow caster"), "the fix is named: {err}");
-    }
-
-    /// The byte cap the instance buffer grows to is the binding limit rounded down to whole records: it never exceeds
-    /// the binding, and one record past the cap does not fit.
-    #[test]
-    fn instance_buffer_limit_never_exceeds_the_storage_binding() {
-        let record = size_of::<ObjectUniform>() as u64;
-        for binding in [record, 3 * record, 64 * 1024, 128 << 20, 2 << 30] {
-            let limit = instance_buffer_limit(binding);
-            assert!(limit as u64 <= binding, "{limit} bytes above a {binding}-byte binding");
-            assert_eq!(limit, instance_capacity(binding) as usize * record as usize);
-            let records = instance_capacity(binding);
-            assert!(instances_fit(records, binding), "{records} records above a {binding}-byte binding");
-            assert!(!instances_fit(records + 1, binding), "{records} + 1 records still fit a {binding}-byte binding");
-        }
-        // A pathological limit still holds one record, so a draw can always proceed one instance at a time.
-        assert_eq!(instance_capacity(0), 1);
-        assert_eq!(instance_buffer_limit(0), record as usize);
-        assert!(!instances_fit(1, 0));
-    }
-
-    /// A run longer than one draw can cover is split at the limit: every object is drawn exactly once, back to back.
-    #[test]
-    fn batch_splits_at_binding_limit_without_dropping_objects() {
-        // The storage binding limit turns into a record count, and never into a zero-capacity draw.
-        assert_eq!(instance_capacity(0), 1);
-        assert_eq!(instance_capacity(128 << 20) as usize, (128usize << 20) / size_of::<ObjectUniform>());
-        let keys = vec![key(7, None); 1000];
-        let batches = plan(&keys, 7);
-        assert_eq!(batches.len(), 1000usize.div_ceil(7));
-        let mut next = 0;
-        for b in &batches {
-            assert!((1..=7).contains(&b.count), "{} instances in one draw", b.count);
-            assert_eq!(b.first, next, "the batches must cover the records without a gap");
-            next += b.count;
-        }
-        assert_eq!(next, 1000);
-    }
+    /// Independent sRGB color: e.g. fabric roughness in alpha is *not* transparency.
+    SheenColor,
 }

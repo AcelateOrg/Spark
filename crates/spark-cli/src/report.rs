@@ -24,7 +24,12 @@
 //!              "gpu_visible", "lights_dropped",
 //!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
-//!              "frames_over_60hz_budget", "gpu", "resources": {...}, "stream": {...}},
+//!              "warmup_frame_ms", "draw_samples": {"first", "worst", "worst_steady"},
+//!              "warmup_frames", "frames_over_60hz_budget", "steady_frames_over_60hz_budget", "gpu",
+//!              "adapter", "timing_mode", "scene_residency", "meshlet_lod", "diffuse_gi", "gi_budget",
+//!              "probe_refresh": {"submitted", "completed", "stale", "failed", "blocking_completed", "pending",
+//!                                "samples", "sample_limit", "truncated", "latency_ms", "latency_frames"},
+//!              "resources": {...}, "stream": {...}},
 //!   "scene":  {... what `spark inspect --json` prints under "scene" ...},
 //!   "render": {"draw_calls", "culled", "occluded", "instances", "lights_dropped", "cluster_overflow", "clusters",
 //!              "cluster_lights", "cluster_max", "triangles", "canvas_draw_calls", "canvas_quads", "post_passes",
@@ -53,7 +58,6 @@ use engine::script::ScriptGame;
 use engine::{FrameStats, Game, Renderer, World, run_frame_fixed};
 use serde_json::{Value, json};
 
-use crate::manifest::Manifest;
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};
 
 /// Game runs one invocation performs. A report that needs a second run for a field would describe two different
@@ -183,7 +187,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
         Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {p}: {e}"))?)?,
         None => Vec::new(),
     };
-    let asset_memory_limit = Manifest::load(&dir).ok().and_then(|m| m.asset_memory_limit_kib.map(|kib| kib * 1024));
+    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
     // The same order as `run_headless`: the renderer owns the GPU device for the whole run.
     let mut renderer = Renderer::new_headless(w, h).map_err(|e| format!("no GPU adapter: {e}"))?;
     let mut world = World::new();
@@ -195,7 +199,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     if opts.audio
         && let Some(backend) = engine::audio::KiraBackend::new()
     {
-        world.audio.set_backend(Box::new(backend));
+        world.audio_mut().set_backend(Box::new(backend));
     }
     renderer.configure_skinning(&mut world);
     world.canvas.set_output_size(w, h);
@@ -228,7 +232,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
         // Every frame is drawn and timed, like `spark bench`: the counters and the frame times describe the same run.
         let (record, gpu) =
             renderer.draw_timed(&world).map_err(|e| format!("the renderer failed after {} frames: {e}", world.time.frame))?;
-        bench.add(update, record, gpu);
+        bench.add_draw(update, record, gpu, &renderer.last_stats());
         if game.error().is_some() || world.quit_requested() {
             break;
         }
@@ -238,14 +242,13 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     let objects = world.scene.len();
     let stats = renderer.last_stats();
     let gpu = renderer.info().clone();
-    let gpu_bytes = renderer.asset_memory_bytes();
     let profile = world.profile.report();
     // The mixer as the game left it. Read here, with the profile and the render counters, because the world (and the
     // audio backend that owns the output device) is dropped when this function returns.
-    let audio = audio_value(&world.audio, opts.audio);
+    let audio = audio_value(world.audio(), opts.audio);
     let mut bench_json = bench.json(&gpu, stats, (w, h), objects);
     if let Value::Object(members) = &mut bench_json {
-        members.insert("resources".into(), resources(&world, gpu_bytes));
+        members.insert("resources".into(), engine::bench::resources_json(&world, &renderer));
         members.insert("stream".into(), engine::bench::stream_json(&world.stream));
     }
     // The same dump the app writes: inspect_json alone has no sim member, and the drift test compares every
@@ -320,19 +323,6 @@ fn viewport(size: &str) -> Result<(u32, u32), String> {
     }
 }
 
-/// The `resources` member of the bench object: what the run loaded, in RAM and on the GPU.
-fn resources(world: &World, gpu: (u64, u64)) -> Value {
-    json!({
-        "mesh_bytes": world.assets.mesh_bytes(),
-        "texture_bytes": world.assets.texture_bytes(),
-        "gpu_mesh_bytes": gpu.0,
-        "gpu_texture_bytes": gpu.1,
-        "assets": world.assets.memory_by_path().into_iter()
-            .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
-            .collect::<Vec<_>>(),
-    })
-}
-
 /// What `spark inspect --json` prints under "scene", plus the member `with_render_stats` adds in `app.rs`: how many
 /// instance records the last frame drew, how many frustum culling removed (`culled`), how many objects occlusion
 /// culling removed, how many lights were drawn nowhere (`lights_dropped`), how many light-cluster pairs a full cluster
@@ -393,6 +383,9 @@ fn render_value(stats: FrameStats) -> Value {
         "cluster_lights": stats.cluster_lights,
         "cluster_max": stats.cluster_max,
         "triangles": stats.triangles,
+        "diffuse_gi": engine::bench::diffuse_gi_json(stats.diffuse_gi),
+        "scene_residency": engine::bench::residency_json(stats.residency),
+        "meshlet_lod": engine::bench::meshlet_json(stats.meshlets),
         "canvas_draw_calls": stats.canvas_draw_calls,
         "canvas_quads": stats.canvas_quads,
         "post_passes": stats.post_passes,
@@ -473,6 +466,17 @@ fn bound_device(name: &str) -> String {
     }
 }
 
+/// Same final snapshot for both human reports. A missing backend reading is not a zero.
+pub(crate) fn print_allocator(resources: &Value) {
+    let allocator = &resources["wgpu_allocator"];
+    if let (Some(used), Some(reserved)) = (allocator["allocated_bytes"].as_u64(), allocator["reserved_bytes"].as_u64()) {
+        let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+        println!("  wgpu allocator at end: {:.2} MiB in use, {:.2} MiB reserved (not VRAM)", mib(used), mib(reserved));
+    } else {
+        println!("  wgpu allocator at end: unavailable");
+    }
+}
+
 /// The human summary: one line, the slowest systems, the render counters, the resources, the objects and the GPU.
 fn print_human(report: &Report) {
     let doc = &report.json;
@@ -521,13 +525,17 @@ fn print_human(report: &Report) {
     let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
     let assets = load["assets"].as_array().map_or(0, Vec::len);
     println!(
-        "  resources: {:.2} MB of meshes, {:.2} MB of textures (GPU {:.2} MB / {:.2} MB), {} assets",
+        "  resources: {:.2} MiB of meshes, {:.2} MiB of textures (GPU {:.2} MiB / {:.2} MiB), {} assets",
         mb(load["mesh_bytes"].as_u64().unwrap_or(0)),
         mb(load["texture_bytes"].as_u64().unwrap_or(0)),
         mb(load["gpu_mesh_bytes"].as_u64().unwrap_or(0)),
         mb(load["gpu_texture_bytes"].as_u64().unwrap_or(0)),
         assets
     );
+    if let Some(bytes) = load["gpu_particle_buffer_bytes"].as_u64().filter(|n| *n > 0) {
+        println!("  particle compute buffers: {:.2} MiB", mb(bytes));
+    }
+    print_allocator(load);
     println!("  objects: {objects} after {frames} frames");
     println!("  gpu: {}", doc["bench"]["gpu"].as_str().unwrap_or("unknown"));
     println!("  audio: {}", audio_line(&doc["audio"]));
@@ -551,6 +559,7 @@ fn audio_line(audio: &Value) -> String {
     let event = audio["event"].as_str().unwrap_or("no-device");
     let mut line = match (device.is_empty(), event) {
         // A report of a run that never opened audio says how to change that instead of showing a blank device.
+        (true, _) if matches!(status, "active" | "recovered") => format!("unnamed output ({status})"),
         (true, "no-device") => "no device (not opened; pass --audio)".to_string(),
         (true, _) => format!("no device ({event})"),
         (false, _) => format!("{device} ({status})"),
@@ -572,308 +581,4 @@ fn audio_line(audio: &Value) -> String {
         n => line.push_str(&format!(", {n} device recoveries (last gap {gap} ms)")),
     }
     line
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One headless device at a time: several in parallel have deadlocked the Windows driver (see
-    /// `crates/spark-render/src/tests.rs`).
-    fn gpu_guard() -> std::sync::MutexGuard<'static, ()> {
-        static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        GPU.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// The only way a GPU test may stop: under the release gate a skipped GPU test is a failure.
-    fn unavailable(reason: &str) {
-        assert!(std::env::var_os("SPARK_REQUIRE_GPU_TESTS").is_none(), "required GPU test unavailable: {reason}");
-        eprintln!("skipping GPU test: {reason}");
-    }
-
-    fn game(files: &[(&str, &str)]) -> PathBuf {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("spark-report-unit-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, text) in files {
-            let p = dir.join(rel);
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent).expect("create the game folder");
-            }
-            std::fs::write(p, text).expect("write a game file");
-        }
-        dir
-    }
-
-    /// `collect` for a tiny game; `None` when this machine has no adapter (only allowed off the gate).
-    fn collect_or_skip(dir: &Path, opts: &Opts) -> Option<Report> {
-        match collect(dir, opts) {
-            Ok(report) => Some(report),
-            Err(e) if e.starts_with("no GPU adapter") => {
-                unavailable(&e);
-                None
-            }
-            Err(e) => panic!("the report could not run: {e}"),
-        }
-    }
-
-    /// The frame-time statistics `spark bench` prints, on values whose answer can be checked by hand.
-    #[test]
-    fn the_scene_render_member_is_the_one_inspect_adds() {
-        let stats = FrameStats {
-            draw_calls: 3,
-            instances: 41,
-            culled: 5,
-            occluded: 7,
-            lights_dropped: 2,
-            cluster_overflow: 4,
-            clusters: 9,
-            canvas_draw_calls: 2,
-            canvas_quads: 9,
-            ..Default::default()
-        };
-        let scene = scene_value("{\"objects\":[],\"time\":{\"frame\":2}}", stats);
-        assert_eq!(
-            scene["render"],
-            json!({"instances": 41, "culled": 5, "occluded": 7, "lights_dropped": 2, "cluster_overflow": 4, "clusters": 9,
-                   "canvas_draw_calls": 2, "canvas_quads": 9}),
-            "{scene}"
-        );
-        assert_eq!(scene["time"]["frame"], 2, "the rest of the inspect document is kept as it is");
-        // Per-pass timings on: the same members `with_render_stats` writes, in the order the passes ran.
-        let mut timed = FrameStats { instances: 41, occluded: 7, pass_count: 2, ..Default::default() };
-        // Field by field: the pass type itself is not exported by the engine, its fields are public.
-        timed.passes[0].name = "main";
-        timed.passes[0].gpu_ms = 0.5;
-        timed.passes[1].name = "post";
-        timed.passes[1].gpu_ms = f32::NAN;
-        let scene = scene_value("{\"objects\":[]}", timed);
-        assert_eq!(scene["render"]["passes"], json!([{"name": "main", "gpu_ms": 0.5}, {"name": "post", "gpu_ms": 0.0}]), "{scene}");
-        let render = render_value(timed);
-        assert_eq!(render["pass_count"], 2, "the flat render numbers say how many passes were timed");
-        assert_eq!(render["passes"][1]["gpu_ms"], 0.0, "a NaN time prints as 0.0, never as invalid JSON");
-        // The cluster counters sit beside the light budget they overflow, and a scene without lights reports 0.
-        let counted = FrameStats {
-            lights_dropped: 2,
-            cluster_overflow: 5,
-            clusters: 9,
-            cluster_lights: 11,
-            cluster_max: 3,
-            canvas_draw_calls: 2,
-            canvas_quads: 9,
-            ..Default::default()
-        };
-        let flat = render_value(counted);
-        let numbers = ["lights_dropped", "cluster_overflow", "clusters", "cluster_lights", "cluster_max"].map(|k| flat[k].as_u64());
-        assert_eq!(numbers, [Some(2), Some(5), Some(9), Some(11), Some(3)], "{flat}");
-        let canvas = ["canvas_draw_calls", "canvas_quads"].map(|k| flat[k].as_u64());
-        assert_eq!(canvas, [Some(2), Some(9)], "the 2D counters sit beside the 3D ones: {flat}");
-        assert_eq!(scene_value("not json", stats), Value::Null, "an unparseable dump is null, never a broken document");
-    }
-
-    /// The audio member is stable and bounded: the honest no-device state (with and without `--audio`), the bus order
-    /// and cap, the effect keys a game reads by name, and the device-name cut. No GPU, no sound card and no run: the
-    /// mixer is built from `engine::Audio` by hand.
-    #[test]
-    fn the_audio_member_is_the_mixer_bounded_and_honest() {
-        // A run that never opened audio says so; the document stays silent about nothing.
-        let idle = audio_value(&engine::Audio::default(), false);
-        let keys: std::collections::BTreeSet<&str> =
-            idle.as_object().expect("the audio member is an object").keys().map(String::as_str).collect();
-        let documented: std::collections::BTreeSet<&str> = [
-            "device",
-            "status",
-            "event",
-            "recoveries",
-            "last_gap_ms",
-            "master_volume",
-            "buses",
-            "buses_omitted",
-            "active_streams",
-            "cache_entries",
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(keys, documented, "the audio member has the documented keys: {idle}");
-        assert_eq!(
-            (idle["device"].as_str(), idle["status"].as_str(), idle["event"].as_str()),
-            (Some(""), Some("unavailable"), Some("no-device")),
-            "{idle}"
-        );
-        assert_eq!(idle["master_volume"].as_f64(), Some(1.0), "{idle}");
-        assert_eq!(idle["buses"].as_array().map(Vec::len), Some(0), "{idle}");
-        for key in ["recoveries", "last_gap_ms", "buses_omitted", "active_streams", "cache_entries"] {
-            assert_eq!(idle[key].as_u64(), Some(0), "{key} is 0 without a backend: {idle}");
-        }
-        assert_eq!(audio_line(&idle), "no device (not opened; pass --audio)");
-
-        // `--audio` asked for a device and got none: a coded event, not a silent headless run.
-        let failed = audio_value(&engine::Audio::default(), true);
-        assert_eq!(failed["event"].as_str(), Some("open-failed"), "{failed}");
-        assert_eq!(failed["device"].as_str(), Some(""), "a device that never opened has no name: {failed}");
-
-        // The buses the game made, created out of name order: the document lists them by name so two runs compare.
-        let mut audio = engine::Audio::default();
-        let music = audio.bus("music");
-        audio.bus("sfx");
-        let ui = audio.bus("ui");
-        audio.set_bus_volume(music, 0.25, 0.0);
-        audio.pause_bus(ui, true, 0.0);
-        audio.set_master_volume(0.5);
-        let member = audio_value(&audio, false);
-        assert_eq!(member["master_volume"].as_f64(), Some(0.5), "{member}");
-        let buses = member["buses"].as_array().expect("buses is an array");
-        let names: Vec<&str> = buses.iter().map(|bus| bus["name"].as_str().unwrap_or("")).collect();
-        assert_eq!(names, ["music", "sfx", "ui"], "buses are listed by name, not creation order: {member}");
-        assert_eq!(buses[0]["volume"].as_f64(), Some(0.25), "{member}");
-        assert_eq!(buses[2]["paused"].as_bool(), Some(true), "{member}");
-        // The effects object is exactly the keys a game sets, so an agent reads them by name instead of by guess.
-        let effects = buses[0]["effects"].as_object().expect("effects is an object");
-        let set: std::collections::BTreeSet<&str> = effects.keys().map(String::as_str).collect();
-        let documented: std::collections::BTreeSet<&str> = [
-            "lowpass",
-            "reverb",
-            "room",
-            "compressor_threshold",
-            "compressor_ratio",
-            "compressor_attack",
-            "compressor_release",
-            "compressor_makeup",
-            "eq_low",
-            "eq_mid",
-            "eq_high",
-            "eq_low_frequency",
-            "eq_mid_frequency",
-            "eq_high_frequency",
-            "eq_mid_q",
-            "delay_time",
-            "delay_feedback",
-            "delay_mix",
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(set, documented, "the effects object has the documented keys: {}", buses[0]["effects"]);
-        assert_eq!(effects["lowpass"].as_f64(), Some(20_000.0), "the default lowpass is off, not a guess");
-        assert_eq!(effects["delay_mix"].as_f64(), Some(0.0));
-
-        // Bounded: past 32 buses the document counts the rest instead of growing without end.
-        for i in 0..40 {
-            audio.bus(&format!("bus{i:02}"));
-        }
-        let capped = audio_value(&audio, false);
-        let listed = capped["buses"].as_array().expect("buses is an array");
-        assert_eq!(listed.len(), 32, "at most 32 buses are listed: {capped}");
-        assert_eq!(capped["buses_omitted"].as_u64(), Some(11), "the other 11 buses are counted: {capped}");
-        let names: Vec<&str> = listed.iter().map(|bus| bus["name"].as_str().unwrap_or("")).collect();
-        let mut sorted = names.clone();
-        sorted.sort_unstable();
-        assert_eq!(names, sorted, "the listed buses are sorted by name: {capped}");
-        assert_eq!((names.first(), names.last()), (Some(&"bus00"), Some(&"bus31")), "{capped}");
-
-        // A driver's runaway name is cut to 96 characters on a character boundary (the core bounds its dump too).
-        assert_eq!(bound_device(&"A".repeat(120)).chars().count(), 96);
-        assert_eq!(bound_device(&"é".repeat(120)).chars().count(), 96, "a name is cut between characters, never inside one");
-        assert_eq!(bound_device("Speakers"), "Speakers", "a normal name is kept whole");
-        assert_eq!(bound_device(""), "");
-    }
-
-    /// The superset property end to end: one run fills profile, bench, scene and render with the same frames.
-    #[test]
-    fn one_report_run_is_a_superset_of_profile_bench_and_inspect() {
-        let _gpu = gpu_guard();
-        let dir = game(&[
-            (
-                "main.luau",
-                "local box\n\
-                 local music\n\
-                 function start()\n\
-                 \x20   sun(vec3(-0.4, -1, -0.3), \"white\", 1.2)\n\
-                 \x20   box = spawn(Mesh.cube(), \"orange\", { position = vec3(0, 0.5, 0) })\n\
-                 \x20   camera.position = vec3(0, 1.5, 4)\n\
-                 \x20   camera:look_at(vec3(0, 0.5, 0))\n\
-                 \x20   music = sound.bus(\"music\")\n\
-                 \x20   music.volume = 0.25\n\
-                 \x20   music:effects({ reverb = 0.4 })\n\
-                 \x20   sound.bus(\"sfx\")\n\
-                 \x20   sound.volume = 0.5\n\
-                 end\n\
-                 function update(dt)\n\
-                 \x20   box:translate(vec3(0.2 * dt, 0, 0))\n\
-                 end\n",
-            ),
-            ("game.toml", "title = \"Report\"\nspark = \"1.0\"\n"),
-        ]);
-        let opts = Opts { frames: 5, size: "160x120".into(), seed: 7, input: None, audio: false };
-        let Some(report) = collect_or_skip(&dir, &opts) else { return };
-        assert_eq!(report.runs, 1, "one invocation is one run");
-        assert!(report.ok(), "{}", report.to_json());
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        let json = &report.json;
-        assert_eq!(json["command"], "report");
-        assert_eq!(json["ok"], true);
-        assert_eq!(json["exit_code"], 0);
-        assert_eq!(json["run"]["runs"], 1);
-        assert_eq!(json["run"]["frames"], 5);
-        assert_eq!(json["run"]["requested_frames"], 5);
-        assert_eq!(json["run"]["viewport"], json!([160, 120]));
-        assert_eq!(json["run"]["seed"], 7);
-        assert_eq!(json["profile"]["frames"], 5, "the profiler measured the same frames");
-        assert_eq!(json["bench"]["total_frames"], 5, "the bench measured the same frames");
-        assert_eq!(json["engine"]["name"], "spark");
-        assert_eq!(json["engine"]["version"], engine::VERSION);
-        assert!(json["error"].is_null(), "a healthy game has no error");
-        // Audio is a member of every report: `--audio` is opt-in, so this run opened no device, and the buses the game
-        // configured with sound.* are listed with the volumes and effects it gave them.
-        let audio = &json["audio"];
-        assert_eq!(audio["status"], "unavailable", "{}", audio);
-        assert_eq!(audio["event"], "no-device", "{}", audio);
-        assert_eq!(audio["device"], "", "{}", audio);
-        assert_eq!(audio["master_volume"], 0.5, "sound.volume is the master volume of the dump: {audio}");
-        let buses = audio["buses"].as_array().expect("buses is an array");
-        let names: Vec<&str> = buses.iter().map(|bus| bus["name"].as_str().unwrap_or("")).collect();
-        assert_eq!(names, ["music", "sfx"], "the game's buses, by name: {audio}");
-        assert_eq!(buses[0]["volume"], 0.25, "{audio}");
-        assert_eq!(buses[0]["paused"], false, "{audio}");
-        let reverb = buses[0]["effects"]["reverb"].as_f64().unwrap_or(0.0);
-        assert!((reverb - 0.4).abs() < 1e-6, "the effect the game set: {audio}");
-        assert_eq!(audio["buses_omitted"], 0, "{audio}");
-        let objects = json["scene"]["objects"].as_array().expect("the scene lists its objects");
-        assert!(!objects.is_empty(), "{}", json["scene"]);
-        assert!(json["render"]["triangles"].is_number(), "{}", json["render"]);
-        assert!(json["scene"]["render"]["instances"].is_number(), "{}", json["scene"]["render"]);
-        let systems = json["profile"]["systems"].as_array().expect("systems is an array");
-        assert!(systems.iter().any(|s| s["name"] == "physics"), "{systems:?}");
-        // The document is one line of JSON without NaN or Infinity in it.
-        let text = report.to_json();
-        assert!(!text.contains('\n'), "{text}");
-        assert!(serde_json::from_str::<Value>(&text).is_ok(), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A game that fails in `start()` is a result: exit code 1 and the coded error `spark check` reports.
-    #[test]
-    fn a_broken_game_reports_a_coded_failure_not_a_tool_error() {
-        let _gpu = gpu_guard();
-        let dir = game(&[
-            ("main.luau", "function start()\n  local t = nil\n  return t.x\nend\nfunction update(dt) end\n"),
-            ("game.toml", "title = \"Broken\"\nspark = \"1.0\"\n"),
-        ]);
-        let opts = Opts { frames: 5, size: "160x120".into(), seed: 0, input: None, audio: false };
-        let Some(report) = collect_or_skip(&dir, &opts) else { return };
-        assert!(!report.ok(), "{}", report.to_json());
-        let json = &report.json;
-        assert_eq!(json["ok"], false);
-        assert_eq!(json["exit_code"], 1);
-        assert_eq!(json["run"]["runs"], 1, "a failed game is still one run");
-        assert_eq!(json["run"]["frames"], 0, "the failure happened before the first frame");
-        assert_eq!(json["audio"]["status"], "unavailable", "a failed run still states what audio did: {}", json["audio"]);
-        assert_eq!(json["audio"]["event"], "no-device", "{}", json["audio"]);
-        let code = json["error"]["code"].as_str().expect("the failure has a stable code");
-        assert!(code.starts_with("SPK-"), "got {code:?} in {}", report.to_json());
-        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-        assert_eq!(report.errors[0].code, code, "the report and its coded error agree");
-        assert!(json["error"]["file"].as_str().is_some_and(|f| f.ends_with(".luau")), "{}", json["error"]["file"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

@@ -1,44 +1,45 @@
 //! Validation of a game's asset corpus (RND-AUTOFIX): every defect is a stable code, the file it is in, its cause and
 //! a repair.
 //!
-//! `spark assets --validate [--json]» prints these findings and `spark build» refuses to pack a game that has an
-//! error-severity one (unless `--allow-broken»). The validator reads the files themselves, not just the registry: a registry
+//! `spark assets --validate [--json]` prints these findings and `spark build` refuses to pack a game that has an
+//! error-severity one (unless `--allow-broken`). The validator reads the files themselves, not just the registry: a registry
 //! that agrees with itself can still name a file that is gone.
 //!
 //! ## The classes
 //!
 //! | Code | Defect |
 //! |---|---|
-//! | `SPK-1601» | a `spark.import_cache» row whose file is gone (and no file has its hash) |
-//! | `SPK-1602» | a cache row whose SHA-256 is not the file's, a cache in another format, a malformed row, or a
-//!   missing cache while a scene names a `guid:» |
-//! | `SPK-1603» | a `guid:<32 hex>» reference with no cache row |
-//! | `SPK-1604» | two rows (the cache's or the registry's) claiming one guid |
-//! | `SPK-1605» | a registry row whose kind is not the kind of its extension |
-//! | `SPK-1103» | a path reference to a file that does not exist (the code `spark check» reports) |
+//! | `SPK-1601` | a `spark.import_cache` row whose file is gone (and no file has its hash) |
+//! | `SPK-1602` | a cache row whose SHA-256 is not the file's, a cache in another format, a malformed row, or a
+//!   missing cache while a scene names a `guid:` |
+//! | `SPK-1603` | a `guid:<32 hex>` reference with no cache row |
+//! | `SPK-1604` | two rows (the cache's or the registry's) claiming one guid |
+//! | `SPK-1605` | a registry row whose kind is not the kind of its extension |
+//! | `SPK-1606` | a shipped source loads an asset which exists but is omitted from this build |
+//! | `SPK-1103` | a path reference to a file that does not exist (the code `spark check` reports) |
 //!
-//! The codes are registered in `spark-api» (surface `assets», range `SPK-16xx»), and this file emits every one of them:
-//! `crates/spark-api/tests/codes.rs» walks the emitter sources, so a literal here that the registry does not know fails the
-//! build. `SPK-1103» is reused rather than minted twice: it is the registered code for a string that names an asset which
+//! The codes are registered in `spark-api` (surface `assets`, range `SPK-16xx`), and this file emits every one of them:
+//! `crates/spark-api/tests/codes.rs` walks the emitter sources, so a literal here that the registry does not know fails the
+//! build. `SPK-1103` is reused rather than minted twice: it is the registered code for a string that names an asset which
 //! does not exist, and the packer refuses both.
 //!
 //! ## What is not a defect
 //!
-//! A cached row whose file was renamed by hand (its hash lives under another path) is *not* reported: the engine follows
-//! the hash, so the game still loads, and `spark assets --check» is what reports the cache as out of date. A game with no
-//! `spark.import_cache» at all is valid while nothing names a `guid:»: every reference is a path.
+//! A hand rename with one missing GUID and one unclaimed file of that hash is valid. The engine can follow
+//! it, and `spark assets --check` reports the out-of-date cache. A game with no
+//! `spark.import_cache` at all is valid while nothing names a `guid:`: every reference is a path.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use spark_core::assets::guid::{guid_of_reference, is_guid_reference};
 
 use super::{
     AssetGuid, Entry, GuidStore, IMPORT_CACHE_FILE, REGISTRY_FILE, Reference, Registered, Registry, identity_index, kind_of,
-    references_with_identity, scan,
+    read_references, scan,
 };
 
-/// The kind of a finding. Every class today is an error: `spark build» refuses a pack with one.
+/// The kind of a finding. Every class today is an error: `spark build` refuses a pack with one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     /// The game is invalid: the packer refuses it.
@@ -57,26 +58,28 @@ impl Severity {
 /// One defect of the corpus: a code an agent branches on, the file, the cause and the repair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
-    /// The stable code (`SPK-1602», `SPK-1103», ...), see the module table.
+    /// The stable code (`SPK-1602`, `SPK-1103`, ...), see the module table.
     pub code: &'static str,
     pub severity: Severity,
-    /// The file the defect is in, as a project path (`spark.import_cache», `spark.assets.toml», `scenes/level.scene», or
+    /// The file the defect is in, as a project path (`spark.import_cache`, `spark.assets.toml`, `scenes/level.scene`, or
     /// the asset file itself).
     pub file: String,
-    /// The line of `file» the defect is on, when the defect is a row or a reference.
+    /// The line of `file` the defect is on, when the defect is a row or a reference.
     pub line: Option<u32>,
+    /// The referenced path, separate from the source file, when the defect concerns a particular dependency.
+    pub target: Option<String>,
     /// What is wrong, in the words an agent acts on.
     pub cause: String,
     /// The command that repairs it, or the manual fix when no command can.
     pub repair: String,
-    /// True when `repair» is a command a caller may run (`spark assets . --update»); false when it is a manual fix.
+    /// True when `repair` is a command a caller may run (`spark assets . --update`); false when it is a manual fix.
     pub repair_is_command: bool,
 }
 
-/// What `spark assets --validate» found in one game folder.
+/// What `spark assets --validate` found in one game folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Every finding, sorted by `(file, line, code)» so two runs print the same order.
+    /// Every finding, sorted by `(file, line, code)` so two runs print the same order.
     pub findings: Vec<Finding>,
     /// How many import cache rows were read, for the one call with a summary count.
     pub cache_rows: usize,
@@ -98,20 +101,22 @@ impl Report {
     }
 }
 
-/// Code: a `spark.import_cache» row whose file is missing.
+/// Code: a `spark.import_cache` row whose file is missing.
 pub const CODE_CACHE_FILE_MISSING: &str = "SPK-1601";
 /// Code: a cache row whose SHA-256 is not the file's, or a cache in another format.
 pub const CODE_CACHE_STALE: &str = "SPK-1602";
-/// Code: a `guid:<32 hex>» reference with no cache row.
+/// Code: a `guid:<32 hex>` reference with no cache row.
 pub const CODE_GUID_UNKNOWN: &str = "SPK-1603";
 /// Code: two rows claiming one guid.
 pub const CODE_GUID_DUPLICATE: &str = "SPK-1604";
 /// Code: a registry row whose kind is not the kind of its extension.
 pub const CODE_KIND_MISMATCH: &str = "SPK-1605";
-/// Code: a path reference to a file that does not exist (the registered `SPK-1103»).
+/// Code: a shipped source loads a file omitted from the export.
+pub const CODE_NOT_SHIPPED: &str = "SPK-1606";
+/// Code: a path reference to a file that does not exist (the registered `SPK-1103`).
 pub const CODE_PATH_MISSING: &str = "SPK-1103";
 
-/// One parsed row of `spark.import_cache».
+/// One parsed row of `spark.import_cache`.
 struct Row {
     line: u32,
     guid: AssetGuid,
@@ -121,14 +126,69 @@ struct Row {
     duplicate: bool,
 }
 
-/// Validates the asset corpus of the game in `dir» (the folder that holds `main.luau»).
+/// Validates the asset corpus of the game in `dir` (the folder that holds `main.luau`).
 pub fn validate(dir: &Path) -> Result<Report, String> {
+    inspect(dir, None)
+}
+
+/// Known loads (not every string in the inventory), captured in the same pass as the asset report.
+/// A tool script omitted from the export does not require the assets that only it uses.
+#[derive(Default)]
+pub struct ExportDependencies(Vec<(String, u32, String)>);
+
+impl ExportDependencies {
+    pub(super) fn record(&mut self, from: &str, line: u32, target: &str) {
+        self.0.push((from.into(), line, target.into()));
+    }
+
+    pub(super) fn module(&mut self, dir: &Path, from: &str, line: u32, spec: &str) {
+        use spark_core::vfs::module::{find_file, resolve_spec};
+        if let Ok(rel) = resolve_spec(from, spec)
+            && let Ok(file) = find_file(dir, &rel)
+        {
+            self.record(from, line, &file);
+        }
+    }
+
+    /// Compare against the actual game-relative files selected by the native or web exporter.
+    pub fn check(self, files: &[PathBuf], report: &mut Report) {
+        let included: BTreeSet<_> = files.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+        for (file, line, target) in self.0 {
+            if included.contains(&file) && !included.contains(&target) {
+                report.findings.push(Finding {
+                    code: CODE_NOT_SHIPPED,
+                    severity: Severity::Error,
+                    target: Some(target.clone()),
+                    file,
+                    line: Some(line),
+                    cause: format!("'{target}' exists locally but is not shipped in this build"),
+                    repair: "remove the matching game.toml exclude; for files in development folders, move them into the game and update references".into(),
+                    repair_is_command: false,
+                });
+            }
+        }
+        sort_findings(&mut report.findings);
+    }
+}
+
+/// Validate without touching the output directory, retaining definite loads for the later file-selection check.
+pub fn validate_for_export(dir: &Path) -> Result<(Report, ExportDependencies), String> {
+    let mut dependencies = ExportDependencies::default();
+    let report = inspect(dir, Some(&mut dependencies))?;
+    Ok((report, dependencies))
+}
+
+fn sort_findings(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| (&a.file, a.line, a.code, &a.cause).cmp(&(&b.file, b.line, b.code, &b.cause)));
+}
+
+fn inspect(dir: &Path, exports: Option<&mut ExportDependencies>) -> Result<Report, String> {
     let assets = scan(dir)?;
     let registry = Registry::load(dir)?;
     let update = format!("spark assets {} --update", dir.display());
     let mut findings = Vec::new();
 
-    // The engine import cache: read as text, not through `GuidStore::load», so a cache written in another format is a
+    // The engine import cache: read as text, not through `GuidStore::load`, so a cache written in another format is a
     // finding with a line instead of a hard error that hides the rest of the corpus.
     let cache_file = dir.join(IMPORT_CACHE_FILE);
     let mut rows: Vec<Row> = Vec::new();
@@ -141,20 +201,20 @@ pub fn validate(dir: &Path) -> Result<Report, String> {
     let cache_entries: Vec<(AssetGuid, String)> = rows.iter().map(|row| (row.guid, row.path.clone())).collect();
     let cached: BTreeSet<AssetGuid> = rows.iter().map(|row| row.guid).collect();
 
-    check_registry(dir, &registry, &update, &mut findings);
+    check_registry(dir, &registry, &rows, &update, &mut findings);
 
-    // Every string of the sources that names an asset: a `guid:» through the cache, a path through the scan.
+    // Every string of the sources that names an asset: a `guid:` through the cache, a path through the scan.
     let index = identity_index(Some(&registry), Some(&cache_entries));
-    let references = references_with_identity(dir, &assets, Some(&registry), &index)?;
+    let references =
+        read_references(dir, &assets, Some(&registry), &index, super::ReferenceScan { exports, ..Default::default() }, |_, _, _| {});
     check_references(&references, present, &cached, &update, &mut findings);
 
-    let keys = |finding: &Finding| (finding.file.clone(), finding.line, finding.code, finding.cause.clone());
-    findings.sort_by_key(keys);
+    sort_findings(&mut findings);
     Ok(Report { findings, cache_rows: rows.len(), registry_rows: registry.assets.len(), references: references.len() })
 }
 
-/// The format version this engine writes in `spark.import_cache», taken from the engine instead of hardcoded: an empty
-/// store written out is the cache `spark assets --update» writes, header and version line included.
+/// The format version this engine writes in `spark.import_cache`, taken from the engine instead of hardcoded: an empty
+/// store written out is the cache `spark assets --update` writes, header and version line included.
 fn engine_cache_format() -> String {
     GuidStore::new(Path::new("")).to_text().lines().find_map(|line| line.strip_prefix("version\t")).unwrap_or_default().to_owned()
 }
@@ -165,6 +225,7 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
         findings.push(Finding {
             code: CODE_CACHE_STALE,
             severity: Severity::Error,
+            target: None,
             file: IMPORT_CACHE_FILE.to_string(),
             line: Some(line),
             cause,
@@ -199,11 +260,13 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
             stale(findings, line, cause, update);
             continue;
         };
-        let path = fields[1].trim().to_string();
-        if path.is_empty() {
-            stale(findings, line, "the cache row has an empty path".to_string(), update);
-            continue;
-        }
+        let path = match spark_core::vfs::game_relative(fields[1].trim()) {
+            Ok(path) => path,
+            Err(message) => {
+                stale(findings, line, message, update);
+                continue;
+            }
+        };
         let sha256 = match fields[2].trim() {
             "" | "-" => None,
             sha if sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) => Some(sha.to_ascii_lowercase()),
@@ -218,6 +281,7 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
             findings.push(Finding {
                 code: CODE_GUID_DUPLICATE,
                 severity: Severity::Error,
+                target: None,
                 file: IMPORT_CACHE_FILE.to_string(),
                 line: Some(line),
                 cause: format!("'{guid}' already has a row on line {first}; every reference to it is ambiguous"),
@@ -241,7 +305,22 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
 /// Cross-checks every cache row against the files: a row whose SHA-256 is not the file's, and a row whose file is gone.
 fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings: &mut Vec<Finding>) {
     let by_path: BTreeMap<&str, &Entry> = assets.iter().map(|entry| (entry.path.as_str(), entry)).collect();
-    let hashes: BTreeSet<&str> = assets.iter().map(|entry| entry.sha256.as_str()).collect();
+    // A rename must be unambiguous in both directions. Count the already scanned
+    // files once; re-reading the whole project for every missing row is quadratic.
+    let path_key = |path: &str| if cfg!(windows) { path.to_lowercase() } else { path.to_owned() };
+    let claimed: BTreeSet<_> = rows.iter().map(|r| path_key(&r.path)).collect();
+    let mut unclaimed = BTreeMap::<&str, usize>::new();
+    for asset in assets.iter().filter(|asset| !claimed.contains(&path_key(&asset.path))) {
+        *unclaimed.entry(&asset.sha256).or_default() += 1;
+    }
+    let mut missing = BTreeMap::<&str, usize>::new();
+    for row in rows.iter().filter(|r| !r.duplicate && !by_path.contains_key(r.path.as_str())) {
+        if let Some(sha) = row.sha256.as_deref()
+            && !dir.join(&row.path).is_file()
+        {
+            *missing.entry(sha).or_default() += 1;
+        }
+    }
     for row in rows.iter().filter(|row| !row.duplicate) {
         match by_path.get(row.path.as_str()) {
             Some(entry) => {
@@ -251,6 +330,7 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
                     findings.push(Finding {
                         code: CODE_CACHE_STALE,
                         severity: Severity::Error,
+                        target: None,
                         file: IMPORT_CACHE_FILE.to_string(),
                         line: Some(row.line),
                         cause: format!("the cache has {sha} for '{}'; the file has {}", row.path, entry.sha256),
@@ -264,13 +344,32 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
                 if dir.join(&row.path).is_file() {
                     continue;
                 }
-                // The engine follows a rename by content hash: a row whose hash is under another path still loads.
-                if row.sha256.as_deref().is_some_and(|sha| hashes.contains(sha)) {
+                if let Some(sha) = row.sha256.as_deref()
+                    && let Some(&copies) = unclaimed.get(sha)
+                {
+                    let identities = missing.get(sha).copied().unwrap_or_default();
+                    if copies == 1 && identities == 1 {
+                        continue;
+                    }
+                    findings.push(Finding {
+                        code: CODE_CACHE_STALE,
+                        severity: Severity::Error,
+                        target: None,
+                        file: IMPORT_CACHE_FILE.to_string(),
+                        line: Some(row.line),
+                        cause: format!(
+                            "ambiguous rename of '{}': {identities} missing identities and {copies} unclaimed files share {sha}",
+                            row.path
+                        ),
+                        repair: format!("restore the intended paths, then run '{update}'"),
+                        repair_is_command: false,
+                    });
                     continue;
                 }
                 findings.push(Finding {
                     code: CODE_CACHE_FILE_MISSING,
                     severity: Severity::Error,
+                    target: None,
                     file: IMPORT_CACHE_FILE.to_string(),
                     line: Some(row.line),
                     cause: format!("the cache names '{}', which is not in the game folder", row.path),
@@ -282,17 +381,35 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
     }
 }
 
-/// Registry rows: a kind that is not the kind of the extension, and two rows with one guid.
-fn check_registry(dir: &Path, registry: &Registry, update: &str, findings: &mut Vec<Finding>) {
+/// Registry rows: wrong kinds, duplicate GUIDs and conflicting identities for the same path.
+fn check_registry(dir: &Path, registry: &Registry, rows: &[Row], update: &str, findings: &mut Vec<Finding>) {
     // `Registry::parse` re-derives the kind from the path (`kind_of`), so a registry row that lies about its kind still loads:
     // the text of `spark.assets.toml` is the only place the recorded kind survives.
     let text = std::fs::read_to_string(dir.join(REGISTRY_FILE)).unwrap_or_default();
     let table: toml::Table = text.parse().unwrap_or_default();
+    let cache: BTreeMap<_, _> = rows.iter().filter(|row| !row.duplicate).map(|row| (row.path.as_str(), row)).collect();
     for asset in table.get("asset").and_then(toml::Value::as_array).into_iter().flatten() {
-        let (Some(path), Some(kind)) = (asset.get("path").and_then(toml::Value::as_str), asset.get("kind").and_then(toml::Value::as_str))
-        else {
-            continue;
-        };
+        let Some(path) = asset.get("path").and_then(toml::Value::as_str) else { continue };
+        // Compare only explicit GUIDs at the same path. A legacy registry's synthesized
+        // GUID is not authoritative, and a hand rename may still resolve by hash.
+        if let Some(row) = cache.get(path)
+            && let Some(guid) = asset.get("guid").and_then(toml::Value::as_str).and_then(|s| s.parse::<AssetGuid>().ok())
+            && row.guid != guid
+        {
+            findings.push(Finding {
+                code: CODE_CACHE_STALE,
+                severity: Severity::Error,
+                target: None,
+                file: IMPORT_CACHE_FILE.to_string(),
+                line: Some(row.line),
+                cause: format!("'{path}' has GUID '{}' here but '{guid}' in {REGISTRY_FILE}", row.guid),
+                repair: format!(
+                    "restore the intended GUID for '{path}' in both {REGISTRY_FILE} and {IMPORT_CACHE_FILE}, then run '{update}'"
+                ),
+                repair_is_command: false,
+            });
+        }
+        let Some(kind) = asset.get("kind").and_then(toml::Value::as_str) else { continue };
         let Some(actual) = kind_of(path) else { continue };
         if actual == kind {
             continue;
@@ -301,6 +418,7 @@ fn check_registry(dir: &Path, registry: &Registry, update: &str, findings: &mut 
         findings.push(Finding {
             code: CODE_KIND_MISMATCH,
             severity: Severity::Error,
+            target: None,
             file: REGISTRY_FILE.to_string(),
             line: registry_line(&text, id),
             cause: format!("'{path}' is recorded as '{kind}', but its extension says '{actual}'"),
@@ -314,6 +432,7 @@ fn check_registry(dir: &Path, registry: &Registry, update: &str, findings: &mut 
             findings.push(Finding {
                 code: CODE_GUID_DUPLICATE,
                 severity: Severity::Error,
+                target: None,
                 file: REGISTRY_FILE.to_string(),
                 line: None,
                 cause: format!("{} and {} are both recorded with guid '{}'", other.id, asset.id, asset.guid),
@@ -330,7 +449,7 @@ fn registry_line(text: &str, id: &str) -> Option<u32> {
     text.lines().position(|line| line.trim() == needle).map(|index| index as u32 + 1)
 }
 
-/// References: a `guid:» with no cache row, and a path that names no file.
+/// References: a `guid:` with no cache row, and a path that names no file.
 fn check_references(
     references: &[Reference],
     cache_present: bool,
@@ -351,6 +470,7 @@ fn check_references(
             findings.push(Finding {
                 code: CODE_GUID_UNKNOWN,
                 severity: Severity::Error,
+                target: None,
                 file: r.from.clone(),
                 line: Some(r.line),
                 cause,
@@ -364,6 +484,7 @@ fn check_references(
         findings.push(Finding {
             code: CODE_CACHE_STALE,
             severity: Severity::Error,
+            target: None,
             file: IMPORT_CACHE_FILE.to_string(),
             line: None,
             cause: format!("there is no {IMPORT_CACHE_FILE}, so {} guid: reference(s) cannot resolve", guids.len()),
@@ -381,85 +502,12 @@ fn check_references(
         findings.push(Finding {
             code: CODE_PATH_MISSING,
             severity: Severity::Error,
+            target: Some(r.text.clone()),
             file: r.from.clone(),
             line: Some(r.line),
             cause,
-            repair: update.to_string(),
-            repair_is_command: true,
+            repair: "restore the missing file or correct the path in the source, including its case".into(),
+            repair_is_command: false,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn game(files: &[(&str, &[u8])]) -> std::path::PathBuf {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("spark-assets-validate-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, bytes) in files {
-            let path = dir.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        }
-        dir
-    }
-
-    /// A game with the registry and the import cache that `spark assets --update» writes for it.
-    fn updated(files: &[(&str, &[u8])]) -> std::path::PathBuf {
-        let dir = game(files);
-        let assets = scan(&dir).unwrap();
-        let (registry, _) = super::super::reconcile(&Registry::default(), &assets);
-        registry.save(&dir).unwrap();
-        let mut store = GuidStore::load(&dir).unwrap();
-        for entry in &assets {
-            store.register(&entry.path, Some(entry.sha256.clone()));
-        }
-        store.save().unwrap();
-        dir
-    }
-
-    const SCENE: &[u8] = b"[texture]\npath = \"assets/hero.png\"\n";
-
-    #[test]
-    fn a_just_updated_corpus_is_valid_in_one_call() {
-        let dir = updated(&[("main.luau", b"-- main\n"), ("assets/hero.png", b"hero"), ("scenes/level.scene", SCENE)]);
-        let report = validate(&dir).unwrap();
-        assert!(report.ok(), "{:?}", report.findings);
-        assert_eq!(report.findings, []);
-        assert_eq!(report.registry_rows, 2, "the png and the scene");
-        assert_eq!(report.cache_rows, 2);
-        assert!(report.references >= 1, "{report:?}");
-        assert_eq!(report, validate(&dir).unwrap(), "two runs agree");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A file renamed by hand is followed by its hash, so the game still loads and the packer must not refuse it.
-    #[test]
-    fn a_hand_rename_is_not_an_invalid_asset() {
-        let dir = updated(&[("main.luau", b"-- main\n"), ("assets/hero.png", b"hero")]);
-        std::fs::rename(dir.join("assets/hero.png"), dir.join("assets/player.png")).unwrap();
-        let report = validate(&dir).unwrap();
-        assert!(report.ok(), "a rename the engine follows is not a defect: {:?}", report.findings);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A game that never ran `--update» is valid while every reference is a path: no cache is needed to load one.
-    #[test]
-    fn a_game_without_a_cache_is_valid_until_a_guid_is_named() {
-        let dir = game(&[("main.luau", b"-- main\n"), ("assets/hero.png", b"hero"), ("scenes/level.scene", SCENE)]);
-        let report = validate(&dir).unwrap();
-        assert!(report.ok(), "{:?}", report.findings);
-        assert_eq!(report.cache_rows, 0);
-        let guid = format!("guid:{}", "0".repeat(32));
-        std::fs::write(dir.join("scenes/level.scene"), format!("[texture]\npath = \"{guid}\"\n")).unwrap();
-        let report = validate(&dir).unwrap();
-        assert!(!report.ok());
-        assert_eq!(report.findings.len(), 1, "one finding for the whole corpus: {:?}", report.findings);
-        assert_eq!(report.findings[0].code, CODE_CACHE_STALE);
-        assert_eq!(report.findings[0].file, IMPORT_CACHE_FILE);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

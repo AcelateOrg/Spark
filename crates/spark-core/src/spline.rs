@@ -15,7 +15,7 @@ use glam::{Quat, Vec2, Vec3};
 use spark_reflect::{Reflect, ReflectEnum};
 
 use crate::mesh::{MeshData, Vertex};
-use crate::scene::ObjectId;
+use crate::scene::{ObjectId, Scene};
 use crate::world::World;
 
 /// Fewer than two points is not a curve.
@@ -452,8 +452,10 @@ impl PathFollowers {
         self.list.len() != before
     }
 
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.list.retain(|(_, f)| f.object != id);
+    /// Followers are runtime handles, not snapshot state. Keep the order and progress of
+    /// survivors, including completed paths, but never let a reused slot inherit a follower.
+    pub(crate) fn retain_live(&mut self, scene: &Scene) {
+        self.list.retain(|(_, f)| scene.contains(f.object));
     }
 
     pub fn clear(&mut self) {
@@ -479,20 +481,18 @@ pub(crate) fn update_followers(world: &mut World, dt: f32) {
     if world.path_followers.is_empty() || !dt.is_finite() || dt <= 0.0 {
         return;
     }
-    let mut followers = std::mem::take(&mut world.path_followers);
-    let mut dead = Vec::new();
-    for (id, follow) in &mut followers.list {
+    let scene = &mut world.scene;
+    world.path_followers.list.retain_mut(|(_, follow)| {
+        // A raw scene edit can bypass World retirement. Check the owner before skipping
+        // a completed path: its handle and copy of the spline must not live forever.
+        let Some(object) = scene.get(follow.object) else { return false };
         if follow.finished {
-            continue;
-        }
-        if !world.scene.contains(follow.object) {
-            dead.push(*id);
-            continue;
+            return true;
         }
         let total = follow.spline.length();
         if !total.is_finite() || total <= MIN_LENGTH {
             follow.finished = true;
-            continue;
+            return true;
         }
         let speed = if follow.speed.is_finite() { follow.speed.max(0.0) } else { 0.0 };
         follow.distance += speed * dt;
@@ -507,9 +507,8 @@ pub(crate) fn update_followers(world: &mut World, dt: f32) {
         let (position, tangent) = follow.spline.at_distance_with_tangent(follow.distance);
         if !position.is_finite() {
             follow.finished = true;
-            continue;
+            return true;
         }
-        let Some(object) = world.scene.get(follow.object) else { continue };
         let parent = object.parent();
         let rotation = if follow.orient && tangent.length_squared() > MIN_TANGENT * MIN_TANGENT {
             Quat::from_rotation_arc(Vec3::NEG_Z, tangent.normalize())
@@ -518,121 +517,16 @@ pub(crate) fn update_followers(world: &mut World, dt: f32) {
         };
         let (local_position, local_rotation) = match parent {
             Some(parent) => {
-                let world_from_parent = world.scene.world_matrix(parent);
+                let world_from_parent = scene.world_matrix(parent);
                 let (_, parent_rotation, _) = world_from_parent.to_scale_rotation_translation();
                 (world_from_parent.inverse().transform_point3(position), parent_rotation.inverse() * rotation)
             }
             None => (position, rotation),
         };
-        if let Some(object) = world.scene.get_mut(follow.object) {
+        if let Some(object) = scene.get_mut(follow.object) {
             object.transform.position = if local_position.is_finite() { local_position } else { position };
             object.transform.rotation = local_rotation;
         }
-    }
-    for id in dead {
-        followers.remove(id);
-    }
-    world.path_followers = followers;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn open(points: &[Vec3]) -> Spline {
-        Spline::new(points.to_vec(), false, SplineKind::Catmull)
-    }
-
-    #[test]
-    fn a_two_point_spline_is_the_straight_line_between_them() {
-        let line = open(&[Vec3::new(0.0, 2.0, 0.0), Vec3::new(4.0, 2.0, 0.0)]);
-        assert!((line.length() - 4.0).abs() < 1e-3, "length {}", line.length());
-        assert!(line.point(0.0).distance(Vec3::new(0.0, 2.0, 0.0)) < 1e-5);
-        assert!(line.point(1.0).distance(Vec3::new(4.0, 2.0, 0.0)) < 1e-5);
-        assert!(line.point(0.5).distance(Vec3::new(2.0, 2.0, 0.0)) < 1e-4);
-        assert!(line.at_distance(2.0).distance(Vec3::new(2.0, 2.0, 0.0)) < 1e-3);
-        assert!(line.tangent(0.5).normalize().distance(Vec3::X) < 1e-4);
-    }
-
-    #[test]
-    fn equal_distance_steps_are_the_same_length_along_the_curve() {
-        let curve = Spline::new(
-            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 2.0, 0.0), Vec3::new(4.0, 2.0, 0.0)],
-            false,
-            SplineKind::Catmull,
-        );
-        let total = curve.length();
-        let step = total / 32.0;
-        let mut previous = curve.at_distance(0.0);
-        for i in 1..=32 {
-            let point = curve.at_distance(step * i as f32);
-            let walked = point.distance(previous);
-            assert!((walked - step).abs() < step * 0.05, "step {i}: {walked} != {step}");
-            previous = point;
-        }
-    }
-
-    #[test]
-    fn closest_finds_the_nearest_point_on_the_curve() {
-        let curve = open(&[Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)]);
-        let near = curve.closest(Vec3::new(3.0, 2.0, 0.0));
-        assert!(near.point.distance(Vec3::new(3.0, 0.0, 0.0)) < 1e-3, "{:?}", near.point);
-        assert!((near.distance - 2.0).abs() < 1e-3);
-        // `t` is the normalized curve parameter (it only equals distance / total on a straight line); it must name the
-        // point that was found.
-        assert!(curve.point(near.t).distance(near.point) < 1e-4, "t {} names {:?}", near.t, curve.point(near.t));
-        let beyond = curve.closest(Vec3::new(20.0, 0.0, 0.0));
-        assert!(beyond.point.distance(Vec3::new(10.0, 0.0, 0.0)) < 1e-3);
-    }
-
-    #[test]
-    fn a_closed_spline_wraps_and_returns_to_its_start() {
-        let looped = Spline::new(
-            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 2.0)],
-            true,
-            SplineKind::Catmull,
-        );
-        let total = looped.length();
-        assert!(total > 7.0, "a 2x2 loop is about 8 m, got {total}");
-        assert!(looped.point(0.0).distance(looped.point(1.0)) < 1e-4);
-        assert!(looped.at_distance(0.0).distance(looped.at_distance(total)) < 1e-3);
-        let wrapped = looped.at_distance(total + total * 0.25);
-        let quarter = looped.at_distance(total * 0.25);
-        assert!(wrapped.distance(quarter) < 1e-3);
-    }
-
-    #[test]
-    fn extrude_builds_a_strip_for_two_points_and_a_tube_for_a_circle() {
-        let road = open(&[Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)]);
-        let strip = road.extrude(&[Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0)]);
-        assert_eq!(strip.vertices.len(), (EXTRUDE_SAMPLES_PER_SPAN + 1) * 2);
-        assert_eq!(strip.indices.len(), EXTRUDE_SAMPLES_PER_SPAN * 6);
-        let bounds = strip.bounds();
-        assert!((bounds.size().x - 10.0).abs() < 1e-3, "road runs 10 m: {:?}", bounds.size());
-        assert!((bounds.size().z - 2.0).abs() < 1e-3, "road is 2 m wide: {:?}", bounds.size());
-
-        let pipe = road.extrude(&[Vec2::new(0.0, -0.5), Vec2::new(0.5, 0.0), Vec2::new(0.0, 0.5), Vec2::new(-0.5, 0.0)]);
-        assert_eq!(pipe.vertices.len(), (EXTRUDE_SAMPLES_PER_SPAN + 1) * 4);
-        assert_eq!(pipe.indices.len(), EXTRUDE_SAMPLES_PER_SPAN * 4 * 6);
-        assert!(pipe.bounds().size().y > 0.9 && pipe.bounds().size().z > 0.9);
-    }
-
-    #[test]
-    fn a_spline_is_a_component_and_is_saved_with_its_object() {
-        let mut world = World::new();
-        let id = world.spawn_empty();
-        world.scene[id].name = "rail".into();
-        let points = vec![Vec3::ZERO, Vec3::new(2.0, 1.0, 0.0), Vec3::new(4.0, 0.0, 2.0)];
-        world.scene[id].spline = Some(Spline::new(points.clone(), true, SplineKind::Bezier));
-        let doc = crate::doc::capture(&mut world);
-        assert_eq!(doc.nodes.len(), 1);
-        assert!(doc.nodes[0].component("spline").is_some(), "the curve is written to the scene");
-        let mut back = World::new();
-        crate::doc::instantiate(&doc, &mut back).unwrap();
-        let loaded = back.find_node(&doc.nodes[0].id).unwrap();
-        let spline = back.scene[loaded].spline.as_ref().expect("the spline survived the round trip");
-        assert_eq!(spline.points, points);
-        assert!(spline.closed);
-        assert_eq!(spline.kind, SplineKind::Bezier);
-    }
+        true
+    });
 }

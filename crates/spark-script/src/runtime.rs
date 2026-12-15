@@ -114,37 +114,35 @@ impl Runtime {
         }
         id
     }
-
-    fn is_live(&self, what: Owned) -> bool {
-        match what {
-            Owned::Listener(l) => self.bus.is_active(l),
-            Owned::Timer(t) => self.sched.exists(t),
-        }
-    }
 }
 
 /// Removes the listeners and timers of destroyed objects (once per frame), and forgets the ones already gone.
 pub(crate) fn drop_dead_owners(lua: &Lua) -> LuaResult<()> {
     let rtc = runtime(lua)?;
-    let owned = std::mem::take(&mut crate::convert::try_mut(&rtc, "runtime")?.owned);
-    if owned.is_empty() {
+    let mut r = crate::convert::try_mut(&rtc, "runtime")?;
+    if r.owned.is_empty() {
         return Ok(());
     }
-    let (keep, dead): (Vec<_>, Vec<_>) = with(lua, |w| Ok(owned.into_iter().partition(|(o, _)| w.scene.contains(*o))))?;
-    let mut r = crate::convert::try_mut(&rtc, "runtime")?;
-    for (_, what) in dead {
-        match what {
-            Owned::Listener(l) => {
-                r.bus.off(l);
+    // Acquire the world before touching the list: a failed nested borrow must leave it
+    // intact for the next cleanup. Full handles also cover off-frame edits and restores.
+    with(lua, |w| {
+        let Runtime { sched, bus, owned, .. } = &mut *r;
+        let mut retired = Vec::new();
+        owned.retain(|&(owner, token)| match (w.scene.contains(owner), token) {
+            (true, Owned::Listener(id)) => bus.is_active(id),
+            (true, Owned::Timer(id)) => sched.exists(id),
+            (false, Owned::Listener(id)) => {
+                retired.push(id);
+                false
             }
-            Owned::Timer(t) => {
-                r.sched.cancel(t);
+            (false, Owned::Timer(id)) => {
+                sched.cancel(id);
+                false
             }
-        }
-    }
-    let keep = keep.into_iter().filter(|(_, what)| r.is_live(*what)).collect();
-    r.owned = keep;
-    Ok(())
+        });
+        bus.off_many(&retired);
+        Ok(())
+    })
 }
 
 pub(crate) type SharedRuntime = Rc<RefCell<Runtime>>;
@@ -417,10 +415,19 @@ pub(crate) fn flush_deferred(lua: &Lua) -> LuaResult<()> {
 
 /// Immediate emit. Returns true if a handler consumed the event (returned `true`).
 pub(crate) fn emit(lua: &Lua, name: &str, args: MultiValue) -> LuaResult<bool> {
+    emit_while(lua, name, args, || Ok(true))
+}
+
+/// A handler can invalidate the payload for the rest of the dispatch. Check before claiming a
+/// one-shot listener (including a waiting task), so it stays armed for the next valid event.
+pub(crate) fn emit_while(lua: &Lua, name: &str, args: MultiValue, valid: impl Fn() -> LuaResult<bool>) -> LuaResult<bool> {
     let rtc = runtime(lua)?;
     let dispatch = crate::convert::try_mut(&rtc, "runtime")?.bus.begin_emit(name).map_err(rt)?;
     let result = (|| -> LuaResult<bool> {
         for (id, handler) in dispatch.listeners {
+            if !valid()? {
+                break;
+            }
             if !crate::convert::try_mut(&rtc, "runtime")?.bus.claim(id) {
                 continue;
             }

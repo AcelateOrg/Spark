@@ -22,6 +22,11 @@ nav.go(enemy, player, { speed = 3 })
   there is no way. `max_speed` is another name for `speed`. The object walks in `fixed_update`, keeps away from other
   walkers; 0 gives way, 1 keeps its line. With a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
   `nav.arrived(obj)`, `nav.stop(obj)`. Call `nav.go` again for a target that moves (a few times per second).
+  If a new obstacle or removed link blocks the only path, both `walking` and `arrived` are false. The saved
+  goal is retried when the route reopens. Call `nav.stop(obj)` to abandon it.
+  For objects with `[node.nav_agent]` or `[node.nav_obstacle]`, `nav.go` and `nav.obstacle` use the component for
+  omitted options (`priority` maps to `avoidance_priority`). An explicit option, even false or zero, overrides only
+  that call. Adding a component alone does not start walking or register an obstacle.
 
 `nav.bake_mesh(opts)` uses the same bounds, clearance, slope, layers and vertical step settings, but returns a
 polygon count. It merges equal-height walkable samples and tests clearance between cells before connecting them.

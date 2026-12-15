@@ -69,7 +69,7 @@ The engine also has assumptions that only hold on a desktop:
 
 ## Consequences
 
-- The 3D scene draws in Chrome with WebGPU and needs at least two storage buffers per shader stage, exactly like the
+- The 3D scene draws in Chrome with WebGPU and needs at least three storage buffers per shader stage, exactly like the
   desktop path. A browser without WebGPU shows the bootstrap's message on the page instead of a blank canvas; a WebGPU
   device that cannot grant the storage buffers fails with `SPK-1501`, the same refusal as the desktop.
 - The wasm module is about 32 MB (debug). `--initial-memory=268435456` is not a memory *limit*: it reserves 256 MiB so
@@ -79,7 +79,7 @@ The engine also has assumptions that only hold on a desktop:
 - `spark build` (desktop) and the editor are untouched; every web-only code path sits behind
   `cfg(target_arch = "wasm32")` or in `crates/spark-web`, which the desktop workspace does not link.
 - The web target is not a release promise: no assets, audio formats, gamepads or device recovery matrix is tested
-  beyond `examples/01-hello` and the headless Chrome check.
+  beyond `tests/fixtures/games/beginner/01-hello` and the headless Chrome check.
 
 ## What would make it a supported target
 

@@ -26,6 +26,7 @@ impl Color {
     pub const PINK: Color = Color::rgb(1.0, 0.5, 0.75);
     pub const BROWN: Color = Color::rgb(0.55, 0.36, 0.2);
     pub const SKY: Color = Color::rgb(0.53, 0.75, 0.95);
+    pub const CYAN: Color = Color::rgb(0.0, 1.0, 1.0);
 
     /// Named colors available to scripts.
     pub const NAMED: &'static [(&'static str, Color)] = &[
@@ -42,6 +43,7 @@ impl Color {
         ("pink", Color::PINK),
         ("brown", Color::BROWN),
         ("sky", Color::SKY),
+        ("cyan", Color::CYAN),
     ];
 
     pub const fn rgb(r: f32, g: f32, b: f32) -> Self {

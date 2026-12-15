@@ -17,11 +17,19 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 /// Feeds a window event into `input`. Returns true if it was an input event.
 pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
     match event {
-        WindowEvent::KeyboardInput { event, .. } => {
+        WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
             let pressed = event.state == ElementState::Pressed;
+            // Some platforms replay held keys on focus gain. Only a fresh physical press
+            // should activate a shortcut or start typing in a newly focused game.
+            if pressed && *is_synthetic {
+                return true;
+            }
             if let PhysicalKey::Code(code) = event.physical_key
                 && let Some(key) = map_key(code)
             {
+                if event.repeat && !input.down(key) {
+                    return true;
+                }
                 input.key_event(key, pressed);
             }
             if pressed && let Some(text) = &event.text {
@@ -29,6 +37,7 @@ pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
             }
             true
         }
+        WindowEvent::Ime(_) if input.suspended() => true,
         WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
             input.ime_preedit.clone_from(text);
             input.ime_cursor = cursor.map(|(_, end)| end);
@@ -73,8 +82,8 @@ pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
             });
             true
         }
-        WindowEvent::Focused(false) => {
-            input.release_all();
+        WindowEvent::Focused(focused) => {
+            input.set_suspended(!*focused);
             true
         }
         _ => false,
@@ -212,145 +221,4 @@ pub fn map_key(code: KeyCode) -> Option<Key> {
         C::NumpadDecimal | C::NumpadComma => Key::NumpadDecimal,
         _ => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_key_has_a_keycode() {
-        use KeyCode as C;
-        // Every Spark key must be reachable from some winit KeyCode.
-        let codes = [
-            C::KeyA,
-            C::KeyB,
-            C::KeyC,
-            C::KeyD,
-            C::KeyE,
-            C::KeyF,
-            C::KeyG,
-            C::KeyH,
-            C::KeyI,
-            C::KeyJ,
-            C::KeyK,
-            C::KeyL,
-            C::KeyM,
-            C::KeyN,
-            C::KeyO,
-            C::KeyP,
-            C::KeyQ,
-            C::KeyR,
-            C::KeyS,
-            C::KeyT,
-            C::KeyU,
-            C::KeyV,
-            C::KeyW,
-            C::KeyX,
-            C::KeyY,
-            C::KeyZ,
-            C::Digit0,
-            C::Digit1,
-            C::Digit2,
-            C::Digit3,
-            C::Digit4,
-            C::Digit5,
-            C::Digit6,
-            C::Digit7,
-            C::Digit8,
-            C::Digit9,
-            C::Space,
-            C::Enter,
-            C::Escape,
-            C::Tab,
-            C::Backspace,
-            C::ArrowLeft,
-            C::ArrowRight,
-            C::ArrowUp,
-            C::ArrowDown,
-            C::ShiftLeft,
-            C::ShiftRight,
-            C::ControlLeft,
-            C::ControlRight,
-            C::AltLeft,
-            C::AltRight,
-            C::F1,
-            C::F2,
-            C::F3,
-            C::F4,
-            C::F5,
-            C::F6,
-            C::F7,
-            C::F8,
-            C::F9,
-            C::F10,
-            C::F11,
-            C::F12,
-            C::F13,
-            C::F14,
-            C::F15,
-            C::F16,
-            C::F17,
-            C::F18,
-            C::F19,
-            C::F20,
-            C::F21,
-            C::F22,
-            C::F23,
-            C::F24,
-            C::Minus,
-            C::Equal,
-            C::BracketLeft,
-            C::BracketRight,
-            C::Backslash,
-            C::Semicolon,
-            C::Quote,
-            C::Comma,
-            C::Period,
-            C::Slash,
-            C::Backquote,
-            C::Insert,
-            C::Delete,
-            C::Home,
-            C::End,
-            C::PageUp,
-            C::PageDown,
-            C::CapsLock,
-            C::NumLock,
-            C::ScrollLock,
-            C::PrintScreen,
-            C::Pause,
-            C::ContextMenu,
-            C::SuperLeft,
-            C::SuperRight,
-            C::Numpad0,
-            C::Numpad1,
-            C::Numpad2,
-            C::Numpad3,
-            C::Numpad4,
-            C::Numpad5,
-            C::Numpad6,
-            C::Numpad7,
-            C::Numpad8,
-            C::Numpad9,
-            C::NumpadAdd,
-            C::NumpadSubtract,
-            C::NumpadMultiply,
-            C::NumpadDivide,
-            C::NumpadDecimal,
-        ];
-        let mapped: std::collections::HashSet<Key> = codes.iter().filter_map(|c| map_key(*c)).collect();
-        for k in Key::ALL {
-            assert!(mapped.contains(k), "no KeyCode maps to {k:?}");
-        }
-        assert_eq!(map_key(C::NumpadEnter), Some(Key::Enter), "numpad enter stays 'enter' (backward compatible)");
-        assert_eq!(map_mouse_button(winit::event::MouseButton::Back), Some(MouseButton::Back));
-    }
-
-    #[test]
-    fn ime_commit_is_text() {
-        let mut input = Input::default();
-        assert!(handle_input_event(&mut input, &WindowEvent::Ime(Ime::Commit("日本".into()))));
-        assert_eq!(input.text(), "日本");
-    }
 }

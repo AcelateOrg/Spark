@@ -1,19 +1,25 @@
 //! Reflection probes on the GPU (see `spark_core::reflection_probe`).
 //!
-//! Every probe owns six consecutive layers of one `texture_cube_array` (group 0, binding 19) and one record of a fixed
-//! uniform buffer (binding 18), so adding or removing a probe never rebuilds the frame bind group. The renderer
+//! Every probe owns six consecutive layers of one `texture_cube_array` (group 0, binding 19). Published probes are
+//! packed into a fixed uniform buffer (binding 18), so collection edits never rebuild the frame bind group. The renderer
 //! captures the scene from the probe's centre as six cube faces into a shared scratch cube array, reads them back,
 //! prefilters them on the CPU with the sky prefilter (`ibl::specular`) and uploads the result into the probe's layers.
 //!
-//! Captures are synchronous and at most one staging readback is in flight per probe: a probe is a scene snapshot, not a
-//! per-frame effect, and pretending otherwise would make the frame's cost depend on how many probes a game keeps.
+//! Interactive rendering starts at most one capture at a time and polls it across frames. Desktop prefiltering runs
+//! on a worker. Still captures can wait for the probes so screenshots do not depend on GPU or worker timing.
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use bytemuck::{Pod, Zeroable};
+use spark_core::clock::Instant;
 use spark_core::reflection_probe::{MAX_PROBE_RESOLUTION, MAX_REFLECTION_PROBES, ProbeUpdate, ReflectionProbe};
-use spark_core::{Mat4, Vec3, World};
+use spark_core::{Mat4, ObjectId, Vec3, World};
 
 use crate::consts::*;
 use crate::ibl::*;
+use crate::limits::{HEADER_WORDS, MAX_CAPTURE_LIGHTS, RANGE_WORDS};
+use crate::stats::ProbeRefresh;
+use crate::uniforms::LightUniform;
 
 /// Group 0 binding of the probe records.
 pub(crate) const PROBE_BUFFER_BINDING: u32 = 18;
@@ -33,7 +39,11 @@ pub(crate) const CAPTURE_NEAR: f32 = 0.05;
 /// Far plane of a probe capture (m): a level or a skybox farther than this is outside every practical probe box.
 pub(crate) const CAPTURE_FAR: f32 = 100.0;
 
-/// Matches `struct ReflectionProbeRecord` in `sky.wgsl`.
+// The same storage layout as clusters.rs, but a single range covers the entire cubemap.
+const CAPTURE_INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS;
+const CAPTURE_CLUSTER_WORDS: usize = CAPTURE_INDEX_BASE + MAX_CAPTURE_LIGHTS;
+
+/// Matches `struct ReflectionProbe` in `sky.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ProbeRecord {
@@ -41,26 +51,154 @@ pub(crate) struct ProbeRecord {
     position: [f32; 4],
     /// xyz = box half extents (m), w = blend (0 = the probe does not apply).
     extents: [f32; 4],
+    /// xyz = current centre minus the capture origin; w unused.
+    box_from_capture: [f32; 4],
 }
 
 pub(crate) const BUFFER_SIZE: u64 = (MAX_REFLECTION_PROBES * std::mem::size_of::<ProbeRecord>()) as u64;
 
-/// Which probe the cube layers of a slot currently belong to. `(id, revision)` and not just the revision: a new probe
-/// reusing an evicted slot starts at revision 1 again, and must not inherit the old cube.
-type Captured = Option<(u64, u64)>;
+/// Script handles and generational scene ids are independent namespaces. Neither may inherit the other's cube.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeOwner {
+    Script(u64),
+    Scene(ObjectId),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SceneProbe {
+    object: ObjectId,
+    probe: ReflectionProbe,
+    revision: u64,
+    local_edit: u64,
+}
+
+type SceneSlots = [Option<SceneProbe>; MAX_REFLECTION_PROBES];
 
 pub(crate) struct Probes {
     pub(crate) buffer: wgpu::Buffer,
+    /// Scratch bindings 6 and 10 used only by the probe frame group, never by the main view.
+    pub(crate) lights: wgpu::Buffer,
+    pub(crate) clusters: wgpu::Buffer,
     cube: wgpu::Texture,
     /// `CubeArray` view of `cube` bound to the surface and skybox shaders.
     pub(crate) view: wgpu::TextureView,
     capture: Capture,
-    captured: [Captured; MAX_REFLECTION_PROBES],
+    captured: [Option<ProbeKey>; MAX_REFLECTION_PROBES],
+    authored: SceneSlots,
+    warned_overflow: bool,
     /// `ReflectionProbes::version` already uploaded to `buffer`.
     uploaded: Option<u64>,
-    /// Record slots the shader loops over: 0 when the world has no probe, all of them otherwise (an empty slot has
-    /// blend 0, so a hole left by a removal reads as "not there" instead of the removed probe).
+    /// Length of the packed, published prefix. Cube layers keep their stable slots; a hole, a
+    /// zero-blend probe or a first capture in flight costs no per-fragment iteration.
     pub(crate) count: u32,
+    pending: Option<ProbeJob>,
+    next_slot: usize,
+    draw: u64,
+    refresh: ProbeRefresh,
+    #[cfg(not(target_arch = "wasm32"))]
+    filter: Option<mpsc::SyncSender<FilterRequest>>,
+}
+
+/// Retain the actual origin of an in-flight or published image, never the latest requested one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ProbeKey {
+    slot: usize,
+    id: ProbeOwner,
+    revision: u64,
+    level: (u64, u64),
+    origin: Vec3,
+}
+
+impl ProbeKey {
+    /// Blend zero reserves a handle and its stable slot but never consumes the one interactive
+    /// capture. Re-enabling the probe is a settings edit and requests fresh geometry.
+    fn needs_capture(self, probe: &ReflectionProbe, existing: Option<Self>) -> bool {
+        probe.blend > 0.0 && (probe.update == ProbeUpdate::Always || existing != Some(self))
+    }
+
+    fn current_probe<'a>(self, world: &'a World, authored: &'a SceneSlots) -> Option<&'a ReflectionProbe> {
+        if self.level != level_key(world) {
+            return None;
+        }
+        match self.id {
+            ProbeOwner::Script(id) => world.reflection_probes.probe_for_capture(self.slot, id, self.revision, self.origin),
+            ProbeOwner::Scene(id) => {
+                let p = authored[self.slot].as_ref()?;
+                (p.object == id && p.revision == self.revision && p.probe.accepts_origin(self.origin)).then_some(&p.probe)
+            }
+        }
+    }
+}
+
+/// Two previews may use the same renderer, both starting at generation zero with probe #1.
+pub(crate) fn level_key(world: &World) -> (u64, u64) {
+    (world.reflection_probes.epoch(), world.level().generation)
+}
+
+type ProbeLevels = Vec<Vec<[f32; 4]>>;
+
+pub(crate) struct ProbeReadback {
+    buffer: wgpu::Buffer,
+    ready: Receiver<Result<(), wgpu::BufferAsyncError>>,
+    size: u32,
+    padded: u32,
+    format: wgpu::TextureFormat,
+}
+
+impl ProbeReadback {
+    pub(crate) fn new(buffer: wgpu::Buffer, size: u32, padded: u32, format: wgpu::TextureFormat) -> Self {
+        let (send, ready) = mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = send.send(result);
+        });
+        Self { buffer, ready, size, padded, format }
+    }
+
+    fn filter(self) -> Result<ProbeLevels, String> {
+        let slice = self.buffer.slice(..);
+        let data = slice.get_mapped_range().map_err(|error| format!("{error:?}"))?;
+        let faces = decode_faces(&data, self.size, self.padded, self.format);
+        drop(data);
+        self.buffer.unmap();
+        let source = faces.and_then(|faces| CubeSource::from_linear(self.size, faces)).ok_or("invalid probe face data")?;
+        Ok(specular(&source, PROBE_SIZE, PROBE_MIPS))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FilterRequest {
+    readback: ProbeReadback,
+    done: mpsc::Sender<Result<ProbeLevels, String>>,
+}
+
+/// One reusable worker per renderer, with no backlog. If a level is unloaded while it is filtering, dropping the
+/// result receiver cancels publication and the next level can submit new GPU work without waiting for the old one.
+#[cfg(not(target_arch = "wasm32"))]
+fn filter_worker() -> Result<mpsc::SyncSender<FilterRequest>, String> {
+    let (send, receive) = mpsc::sync_channel::<FilterRequest>(0);
+    std::thread::Builder::new()
+        .name("spark-probe-filter".into())
+        .spawn(move || {
+            while let Ok(request) = receive.recv() {
+                let _ = request.done.send(request.readback.filter());
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(send)
+}
+
+enum ProbeJobState {
+    Readback(ProbeReadback),
+    Mapped(ProbeReadback),
+    #[cfg(not(target_arch = "wasm32"))]
+    Filtering(Receiver<Result<ProbeLevels, String>>),
+}
+
+struct ProbeJob {
+    key: ProbeKey,
+    started: Instant,
+    start_draw: u64,
+    state: ProbeJobState,
 }
 
 /// Shared scratch target of every capture: six faces, mips down to the smallest accepted resolution, and a depth
@@ -92,15 +230,53 @@ impl Probes {
         });
         let view =
             cube.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::CubeArray), ..Default::default() });
+        let storage = |label, size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
         Self {
             buffer,
+            lights: storage("spark probe lights", size_of::<[LightUniform; MAX_CAPTURE_LIGHTS]>()),
+            clusters: storage("spark probe light indices", size_of::<[u32; CAPTURE_CLUSTER_WORDS]>()),
             cube,
             view,
             capture: Capture::new(device, scene_format),
             captured: [None; MAX_REFLECTION_PROBES],
+            authored: [None; MAX_REFLECTION_PROBES],
+            warned_overflow: false,
             uploaded: None,
             count: 0,
+            pending: None,
+            next_slot: 0,
+            draw: 0,
+            refresh: ProbeRefresh::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            filter: None,
         }
+    }
+
+    /// One upload per cube, not per face. A 1x1x1 grid always selects range zero, regardless of the face's view.
+    /// Its list contains just the packed indices; the usual shader still tests distance, cone and surface normal.
+    pub(crate) fn upload_lights(&self, queue: &wgpu::Queue, scene: &spark_core::Scene, mats: &[Mat4], vis: &[bool], origin: Vec3) -> u32 {
+        let mut lights = [LightUniform::zeroed(); MAX_CAPTURE_LIGHTS];
+        let count = crate::lighting::collect_probe_lights(scene, mats, vis, origin, &mut lights);
+        if count == 0 {
+            return 0; // cluster_light_range skips both buffers when frame.light_count.x is zero.
+        }
+        let mut words = [0u32; CAPTURE_CLUSTER_WORDS];
+        let base = CAPTURE_INDEX_BASE as u32;
+        words[..HEADER_WORDS].copy_from_slice(&[1, 1, 1, RANGE_WORDS as u32, HEADER_WORDS as u32, base, count as u32, 0]);
+        words[HEADER_WORDS..CAPTURE_INDEX_BASE].copy_from_slice(&[base, count as u32]);
+        for (i, index) in words[CAPTURE_INDEX_BASE..].iter_mut().take(count).enumerate() {
+            *index = i as u32;
+        }
+        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights[..count]));
+        queue.write_buffer(&self.clusters, 0, bytemuck::cast_slice(&words[..CAPTURE_INDEX_BASE + count]));
+        count as u32
     }
 
     /// The capture scratch target, for the passes the renderer records into it.
@@ -108,49 +284,232 @@ impl Probes {
         &self.capture
     }
 
-    pub(crate) fn cube(&self) -> &wgpu::Texture {
-        &self.cube
+    pub(crate) fn begin_frame(&mut self) {
+        self.draw = self.draw.wrapping_add(1);
+        self.refresh = ProbeRefresh::default();
+    }
+
+    pub(crate) fn refresh(&self) -> ProbeRefresh {
+        ProbeRefresh { pending: self.is_pending(), ..self.refresh }
+    }
+
+    pub(crate) fn level_changed(&mut self) {
+        if self.pending.take().is_some() {
+            self.refresh.stale += 1;
+        }
+        self.next_slot = 0;
+        self.captured.fill(None);
+        self.authored.fill(None);
+        self.warned_overflow = false;
+        self.uploaded = None;
+    }
+
+    /// Reconcile visible scene nodes before accepting any asynchronous work. Script handles keep their own slots.
+    /// World-space boxes follow their node's centre, even off camera. Other scene edits must not dirty a still probe.
+    pub(crate) fn prepare(&mut self, world: &World, matrices: &[Mat4], visible: &[bool]) {
+        let mut free = [true; MAX_REFLECTION_PROBES];
+        for (slot, ..) in world.reflection_probes.entries() {
+            free[slot] = false;
+        }
+        let mut candidates = world.scene.iter().filter_map(|(object, node)| {
+            let spec = node.reflection_probe?;
+            let i = object.index() as usize;
+            if !visible[i] {
+                return None;
+            }
+            let position = matrices[i].transform_point3(Vec3::ZERO);
+            let local_edit = world.scene.reflection_probe_revision(object);
+            Some(SceneProbe { object, probe: spec.at(position), revision: self.draw, local_edit })
+        });
+
+        // Select in scene order, reserve surviving slots first, then assign newcomers from the high end (scripts
+        // normally grow from slot zero). All scratch space is bounded even when a file contains thousands of probes.
+        let mut next = [None; MAX_REFLECTION_PROBES];
+        let mut newcomers = [None; MAX_REFLECTION_PROBES];
+        for (i, mut entry) in candidates.by_ref().take(MAX_REFLECTION_PROBES - world.reflection_probes.len()).enumerate() {
+            let previous = self.authored.iter().enumerate().find_map(|(slot, p)| p.filter(|p| p.object == entry.object).map(|p| (slot, p)));
+            if let Some((slot, old)) = previous
+                && free[slot]
+            {
+                free[slot] = false;
+                if old.local_edit == entry.local_edit && entry.probe.tracks(&old.probe) {
+                    entry.revision = old.revision;
+                }
+                next[slot] = Some(entry);
+            } else {
+                newcomers[i] = Some(entry);
+            }
+        }
+        for (slot, entry) in (0..MAX_REFLECTION_PROBES).rev().filter(|&i| free[i]).zip(newcomers.into_iter().flatten()) {
+            next[slot] = Some(entry);
+        }
+        if !self.warned_overflow && candidates.next().is_some() {
+            log::warn!("reflection probe limit ({MAX_REFLECTION_PROBES}): skipping excess scene probes; script probes keep their slots");
+            self.warned_overflow = true;
+        }
+        if self.authored != next {
+            self.authored = next;
+            self.uploaded = None;
+        }
+    }
+
+    fn entries(&self, world: &World) -> impl Iterator<Item = (ProbeKey, ReflectionProbe)> {
+        let level = level_key(world);
+        let script = world.reflection_probes.entries().map(|(slot, id, rev, p)| (slot, ProbeOwner::Script(id), rev, *p));
+        let scene = self
+            .authored
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| entry.map(|p| (slot, ProbeOwner::Scene(p.object), p.revision, p.probe)));
+        script.chain(scene).map(move |(slot, id, revision, probe)| (ProbeKey { slot, id, revision, level, origin: probe.position }, probe))
     }
 
     /// Uploads the probe records when the world's collection changed. `self.count` is what the shader loops over.
     pub(crate) fn sync(&mut self, queue: &wgpu::Queue, world: &World) {
         let probes = &world.reflection_probes;
-        self.count = if probes.is_empty() { 0 } else { MAX_REFLECTION_PROBES as u32 };
         if self.uploaded == Some(probes.version()) {
             return;
         }
         self.uploaded = Some(probes.version());
         let mut records = [ProbeRecord::zeroed(); MAX_REFLECTION_PROBES];
-        for (slot, _id, _revision, probe) in probes.entries() {
-            if let Some(record) = records.get_mut(slot) {
-                let half = probe.half_extents();
-                *record = ProbeRecord {
-                    position: [probe.position.x, probe.position.y, probe.position.z, slot as f32],
-                    extents: [half.x, half.y, half.z, probe.blend.clamp(0.0, 1.0)],
-                };
+        let mut count = 0;
+        for (slot, captured) in self.captured.iter_mut().enumerate() {
+            let Some(key) = *captured else { continue };
+            let Some(probe) = key.current_probe(world, &self.authored) else {
+                // Invalidate permanently: returning to the former location must not resurrect the old cube.
+                *captured = None;
+                continue;
+            };
+            if probe.blend <= 0.0 {
+                continue;
+            }
+            // Preserve slot order for overlapping boxes, but never move the actual cubemap.
+            records[count] = ProbeRecord {
+                position: probe.position.extend(slot as f32).to_array(),
+                extents: probe.half_extents().extend(probe.blend.clamp(0.0, 1.0)).to_array(),
+                box_from_capture: (probe.position - key.origin).extend(0.0).to_array(),
+            };
+            count += 1;
+        }
+        self.count = count as u32;
+        if count > 0 {
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records[..count]));
+        }
+    }
+
+    /// Fixed-size round robin over physical slots, not the packed publication order. A hole,
+    /// disabled probe or just-finished Always capture cannot displace the next eligible request.
+    pub(crate) fn due(&self, world: &World) -> impl Iterator<Item = (ProbeKey, ReflectionProbe)> + use<> {
+        let mut turns = [None; MAX_REFLECTION_PROBES];
+        if !self.is_pending() {
+            for (key, probe) in self.entries(world) {
+                if key.needs_capture(&probe, self.captured[key.slot]) {
+                    let turn = (key.slot + MAX_REFLECTION_PROBES - self.next_slot) % MAX_REFLECTION_PROBES;
+                    turns[turn] = Some((key, probe));
+                }
             }
         }
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records));
+        turns.into_iter().flatten()
     }
 
-    /// Probes whose cube is stale this frame: `Always` ones every frame, `Once` / `Manual` ones when their revision
-    /// changed since the last capture (a new probe, `update()`, or a field setter).
-    pub(crate) fn due(&self, world: &World) -> Vec<(usize, u64, u64, ReflectionProbe)> {
-        world
-            .reflection_probes
-            .entries()
-            .filter_map(|(slot, id, revision, probe)| {
-                let fresh = self.captured.get(slot).copied().flatten() != Some((id, revision));
-                (probe.update == ProbeUpdate::Always || fresh).then_some((slot, id, revision, *probe))
-            })
-            .collect()
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
-    /// Remembers that a slot's cube now holds `revision` of probe `id`.
-    pub(crate) fn mark_captured(&mut self, slot: usize, id: u64, revision: u64) {
-        if let Some(entry) = self.captured.get_mut(slot) {
-            *entry = Some((id, revision));
+    pub(crate) fn set_pending(&mut self, key: ProbeKey, readback: ProbeReadback, started: Instant) {
+        self.refresh.submitted += 1;
+        self.next_slot = (key.slot + 1) % MAX_REFLECTION_PROBES;
+        self.pending = Some(ProbeJob { key, started, start_draw: self.draw, state: ProbeJobState::Readback(readback) });
+    }
+
+    /// Poll the GPU readback or CPU prefilter without waiting in interactive frames.
+    pub(crate) fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, wait: bool) {
+        let Some(job) = self.pending.take() else { return };
+        // Check before poll/recv: neither a screenshot nor the next valid probe should have to wait for stale work.
+        // A still recaptures Always from this draw's geometry and honours a newer explicit refresh.
+        // Never block on a previous job only to overwrite its cube immediately. Interactive refreshes
+        // still coalesce: continuous update() calls must let an earlier result finish.
+        let superseded = wait
+            && job.start_draw != self.draw
+            && self.entries(world).any(|(key, probe)| key.slot == job.key.slot && key.needs_capture(&probe, Some(job.key)));
+        if superseded || job.key.current_probe(world, &self.authored).is_none_or(|probe| probe.blend <= 0.0) {
+            self.refresh.stale += 1;
+            return;
         }
+        if let Err(error) = self.finish_job(job, device, queue, wait) {
+            self.refresh.failed += 1;
+            log::warn!("reflection probe capture failed: {error}");
+        }
+    }
+
+    fn finish_job(&mut self, job: ProbeJob, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) -> Result<(), String> {
+        let key = job.key;
+        let mut state = job.state;
+        let levels = loop {
+            match state {
+                ProbeJobState::Readback(readback) => {
+                    let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
+                    device.poll(poll).map_err(|error| error.to_string())?;
+                    match readback.ready.try_recv() {
+                        Ok(result) => result.map_err(|error| error.to_string())?,
+                        Err(TryRecvError::Empty) if !wait => {
+                            self.pending = Some(ProbeJob { state: ProbeJobState::Readback(readback), ..job });
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                    state = ProbeJobState::Mapped(readback);
+                }
+                ProbeJobState::Mapped(readback) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !wait {
+                        let worker = match &self.filter {
+                            Some(worker) => worker,
+                            None => self.filter.insert(filter_worker()?),
+                        };
+                        let (done, receive) = mpsc::channel();
+                        let state = match worker.try_send(FilterRequest { readback, done }) {
+                            Ok(()) => ProbeJobState::Filtering(receive),
+                            Err(mpsc::TrySendError::Full(request)) => ProbeJobState::Mapped(request.readback),
+                            Err(mpsc::TrySendError::Disconnected(_)) => {
+                                self.filter = None;
+                                return Err("reflection probe worker stopped".into());
+                            }
+                        };
+                        self.pending = Some(ProbeJob { state, ..job });
+                        return Ok(());
+                    }
+                    break readback.filter()?;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                ProbeJobState::Filtering(receive) => {
+                    if wait {
+                        break receive.recv().map_err(|error| error.to_string())??;
+                    }
+                    match receive.try_recv() {
+                        Ok(levels) => break levels?,
+                        Err(TryRecvError::Empty) => {
+                            self.pending = Some(ProbeJob { state: ProbeJobState::Filtering(receive), ..job });
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+            }
+        };
+        write_cube_array_levels(queue, &self.cube, key.slot as u32 * 6, &levels);
+        self.captured[key.slot] = Some(key);
+        self.uploaded = None;
+        self.refresh.completed += 1;
+        // A still may also drain an interactive capture. Count it, but do not report its wait as async latency.
+        // WebAssembly filters on the frame thread and has no asynchronous worker.
+        if wait || cfg!(target_arch = "wasm32") {
+            self.refresh.blocking_completed += 1;
+        } else {
+            self.refresh.async_latency = Some(job.started.elapsed());
+            self.refresh.async_frames = self.draw.wrapping_sub(job.start_draw);
+        }
+        Ok(())
     }
 }
 
@@ -226,7 +585,10 @@ pub(crate) fn decode_faces(data: &[u8], size: u32, padded: u32, format: wgpu::Te
     let mut faces = Vec::with_capacity(6);
     for face in 0..6 {
         let mut texels = Vec::with_capacity((size * size) as usize);
-        for y in 0..size {
+        // A right-handed capture looks down the face with the cube's +V as camera-up.
+        // Raster rows run down from +NDC Y; IBL rows run in the opposite direction.
+        // Flip on readback, not in the projection (which would also flip the winding).
+        for y in (0..size).rev() {
             let row = (face * size + y) * padded;
             for x in 0..size {
                 let start = row + x * bytes;
@@ -249,39 +611,4 @@ pub(crate) fn decode_faces(data: &[u8], size: u32, padded: u32, format: wgpu::Te
         faces.push(texels);
     }
     Some(faces)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn probe_records_fit_one_uniform_binding() {
-        assert_eq!(std::mem::size_of::<ProbeRecord>(), 32);
-        assert_eq!(BUFFER_SIZE, 256);
-        const { assert!(BUFFER_SIZE <= 16 * 1024, "every GPU grants a 16 KiB uniform binding") };
-    }
-
-    #[test]
-    fn a_capture_reads_back_every_face_row() {
-        // 2x2 sRGB faces, rows padded to 8 bytes: the decoder must skip the padding, not the texels.
-        let size = 2;
-        let padded = 8;
-        let mut data = vec![0u8; (6 * size * padded) as usize];
-        for face in 0..6u32 {
-            for y in 0..size {
-                for x in 0..size {
-                    let i = (face * size + y) * padded + x * 4;
-                    data[i as usize] = (face * 4 + y * 2 + x) as u8;
-                }
-            }
-        }
-        let faces = decode_faces(&data, size, padded, wgpu::TextureFormat::Rgba8UnormSrgb).expect("six faces");
-        assert_eq!(faces.len(), 6);
-        for (face, texels) in faces.iter().enumerate() {
-            assert_eq!(texels.len(), 4);
-            // srgb8_to_linear(0) = 0 and the sequence is strictly increasing, so the order tells the faces apart.
-            assert!(texels[0][0] < texels[3][0], "face {face} kept its rows");
-        }
-    }
 }

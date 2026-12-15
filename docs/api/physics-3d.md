@@ -26,7 +26,10 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
+  Without a 3D body, `obj.mass`, `obj.gravity_scale` and `obj.layer` are `nil`. Even with a body, `obj.mass` reads as
+  `nil` when mass is computed automatically; it reports the explicit override, not the simulated mass.
 - Object methods: `obj:add_body(spec?)`, `obj:remove_body()`, `obj:impulse(v)` (instant), `obj:force(v)` (this step), `obj:torque(v)`
+  Omit the spec or pass `true` for a dynamic body. Use `obj:remove_body()` to remove it, not `obj:add_body(false)`.
 - Setting `obj.position` on a body teleports it.
 - Character controller: `local moved, grounded = obj:move(delta, opts)` moves an object with a kinematic body by `delta`
   (world space, this frame - multiply by `dt`), sliding along walls, climbing steps up to 0.35 m and slopes up to 50 degrees,
@@ -41,7 +44,9 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   end
   ```
 - Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
-  `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
+  `info.speed` is the magnitude of the relative linear velocity (m/s) before the contact solver, including this
+  step's impulses and kinematic motion. It is zero on `collision_end`. `info.sensor` is true for sensors, which
+  detect overlap without pushing.
 - `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
   `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
@@ -148,7 +153,7 @@ type ColliderPart = { shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder"
 - `shape`: `("auto" | "box" | "sphere" | "capsule" | "cylinder")?` - Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh. Default "box".
 - `size`: `(number | vector)?` - Full size (width, height, depth). Default vec3(1, 1, 1). Used by "box".
 - `radius`: `number?` - Radius. Greater than 0. Default 0.5. Used by "sphere", "capsule", "cylinder".
-- `height`: `number?` - Total height including the caps. Greater than 0. Default 2. Used by "capsule", "cylinder".
+- `height`: `number?` - "capsule": Total height including the caps. Greater than 0. Default 2. "cylinder": Height. Greater than 0. Default 1.
 - `position`: `vector?` - Offset from the body origin before the object's scale is applied. Unit: m. Default vec3(0, 0, 0).
 - `rotation`: `vector?` - Local pitch, yaw and roll relative to the body. Scene files use degrees; Luau uses radians.
 
@@ -162,9 +167,9 @@ type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule"
 - `shape`: `("auto" | "box" | "sphere" | "capsule" | "cylinder")?` - Collision shape in the object's local space. Default "auto".
 - `size`: `(number | vector)?` - Full size (width, height, depth). Default vec3(1, 1, 1). Used by "box".
 - `radius`: `number?` - Radius. Greater than 0. Default 0.5. Used by "sphere", "capsule", "cylinder".
-- `height`: `number?` - Total height including the caps. Greater than 0. Default 2. Used by "capsule", "cylinder".
+- `height`: `number?` - "capsule": Total height including the caps. Greater than 0. Default 2. "cylinder": Height. Greater than 0. Default 1.
 - `colliders`: `{ ColliderPart }?` - A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
-- `mass`: `number?` - Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1). Greater than 0.
+- `mass`: `number?` - Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1). Greater than 0.
 - `friction`: `number?` - Surface friction (0 = ice). At least 0. Default 0.5.
 - `bounciness`: `number?` - 0 = no bounce, 1 = perfectly elastic. Default 0.
 - `layer`: `string?` - Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.

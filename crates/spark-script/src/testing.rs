@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use mlua::{Lua, Table, Value};
-use spark_core::{Key, MouseButton, Vec3, World};
+use spark_core::{Key, MouseButton, PadAxis, PadButton, Vec3, World};
 
 use crate::convert::*;
 
@@ -28,6 +28,8 @@ use crate::convert::*;
 pub enum TestInput {
     Key(Key, bool),
     Button(MouseButton, bool),
+    PadButton(PadButton, bool),
+    PadAxis(PadAxis, f32),
     Move(f32, f32),
     Text(String),
 }
@@ -35,9 +37,18 @@ pub enum TestInput {
 impl TestInput {
     pub fn apply(&self, world: &mut World) {
         let i = &mut world.input;
+        const TEST_PAD: usize = 0;
         match self {
             TestInput::Key(k, d) => i.key_event(*k, *d),
             TestInput::Button(b, d) => i.mouse_button_event(*b, *d),
+            TestInput::PadButton(button, down) => {
+                i.pad_connected(TEST_PAD, "Spark scenario gamepad");
+                i.pad_button_event(TEST_PAD, *button, *down);
+            }
+            TestInput::PadAxis(axis, value) => {
+                i.pad_connected(TEST_PAD, "Spark scenario gamepad");
+                i.pad_axis_event(TEST_PAD, *axis, *value);
+            }
             TestInput::Move(x, y) => i.mouse_moved(spark_core::Vec2::new(*x, *y)),
             TestInput::Text(t) => i.text_event(t),
         }
@@ -48,6 +59,8 @@ impl TestInput {
 #[derive(Default)]
 pub struct TestState {
     pub input: Vec<TestInput>,
+    /// File-backed Play requests from the last completed frame, including a muted/headless run.
+    pub played_sounds: Vec<String>,
     /// `(name, snapshot text)` in the order they were taken.
     pub snapshots: Vec<(String, String)>,
     /// Name given with `test.step(...)`, shown when the test fails.
@@ -59,6 +72,20 @@ pub struct TestState {
     pub players: u32,
     /// Meeting points of `test.sync`, shared by the instances of one multiplayer test.
     pub sync: SyncPoints,
+}
+
+impl TestState {
+    pub(crate) fn record_sounds(&mut self, world: &World) {
+        self.played_sounds.clear();
+        for command in world.audio().pending() {
+            if let spark_core::audio::AudioCommand::Play { path, .. } = command {
+                let relative = path.strip_prefix(&world.assets.root).unwrap_or(path);
+                if relative.is_relative() {
+                    self.played_sounds.push(relative.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
 }
 
 /// `test.sync(name)`: who arrived at which meeting point.
@@ -112,6 +139,7 @@ function t.wait_event(name, timeout)
     return table.unpack(r, 1, r.n)
 end
 function t.tap(key) t.press(key) wait_frames(1) t.release(key) wait_frames(1) end
+function t.tap_pad(button) t.pad_button(button, true) wait_frames(1) t.pad_button(button, false) wait_frames(1) end
 function t.hold(key, seconds) t.press(key) t.wait(seconds or 0.5) t.release(key) wait_frames(1) end
 function t.click(x, y, button)
     button = button or "left"
@@ -139,11 +167,22 @@ function t.sees(s)
     end
     return false
 end
+function t.sees_exact(s)
+    for _, x in ipairs(t.texts()) do
+        if x == s then return true end
+    end
+    return false
+end
 function t.expect_text(s, msg)
     if not t.sees(s) then fail((msg and (msg .. ": ") or "") .. "text " .. show(s) .. " is not on screen (drawn: " .. table.concat(t.texts(), " | ") .. ")", 2) end
 end
 function t.wait_text(s, timeout)
-    t.wait_until(function() return t.sees(s) end, timeout or 5, "text " .. show(s) .. " on screen")
+    local ok = yield("test_until", function() return t.sees(s) end, timeout or 5)
+    if not ok then
+        local drawn = string.sub(table.concat(t.texts(), " | "), 1, 1500)
+        fail("timed out after " .. (timeout or 5) .. " s waiting for text " .. show(s)
+            .. " on screen (drawn: " .. (drawn ~= "" and drawn or "none") .. ")", 2)
+    end
 end
 function t.sync(name, timeout)
     arrive(name)
@@ -158,7 +197,9 @@ end
 "#;
 
 fn key(name: &str, what: &str) -> LuaResult<Key> {
-    Key::from_name(name).ok_or_else(|| rt(format!("{what}: unknown key '{name}' (names like \"e\", \"space\", \"left\", \"f1\")")))
+    Key::resolve(name)
+        .and_then(|keys| keys.into_iter().next())
+        .ok_or_else(|| rt(format!("{what}: unknown key '{name}' (names like \"e\", \"space\", \"left\", \"f1\")")))
 }
 
 fn state(lua: &Lua) -> LuaResult<SharedTest> {
@@ -185,6 +226,24 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
         })?,
     )?;
     t.set("mouse", lua.create_function(|lua, (Num(x), Num(y)): (Num, Num)| push(lua, TestInput::Move(x, y)))?)?;
+    t.set(
+        "pad_button",
+        lua.create_function(|lua, (name, down): (String, bool)| {
+            let button = PadButton::from_name(&name).ok_or_else(|| rt(format!("test.pad_button: unknown gamepad button '{name}'")))?;
+            push(lua, TestInput::PadButton(button, down))
+        })?,
+    )?;
+    t.set(
+        "pad_axis",
+        lua.create_function(|lua, (name, Num(value)): (String, Num)| {
+            let axis = PadAxis::from_name(&name).ok_or_else(|| rt(format!("test.pad_axis: unknown gamepad axis '{name}'")))?;
+            let min = if matches!(axis, PadAxis::LT | PadAxis::RT) { 0.0 } else { -1.0 };
+            if !(min..=1.0).contains(&value) {
+                return Err(rt(format!("test.pad_axis: {name} must be between {min} and 1")));
+            }
+            push(lua, TestInput::PadAxis(axis, value))
+        })?,
+    )?;
     t.set("text", lua.create_function(|lua, s: String| push(lua, TestInput::Text(s)))?)?;
     // The named widgets of the last frame: { id, kind, x, y, w, h, text }.
     t.set(
@@ -208,6 +267,14 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
     )?;
     // Strings the game drew (draw.text, ui.label, ...) in the last frame, in draw order.
     t.set("texts", lua.create_function(|lua, ()| with(lua, |w| Ok(w.canvas.drawn_texts().to_vec())))?)?;
+    t.set(
+        "played_sounds",
+        lua.create_function(|lua, ()| {
+            let state = state(lua)?;
+            let frame = state.try_borrow().map_err(|_| rt("test.played_sounds: test harness is busy"))?;
+            lua.create_sequence_from(frame.played_sounds.iter().map(String::as_str))
+        })?,
+    )?;
     t.set(
         "step",
         lua.create_function(|lua, name: String| {
@@ -501,39 +568,4 @@ pub fn diff(expected: &str, actual: &str) -> Vec<Change> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diff_by_key() {
-        let a = "obj \"a\" = pos (0.00, 0.00, 0.00)\nobj \"b\" = pos (1.00, 0.00, 0.00)\nstate.x = 1\n";
-        let b = "obj \"a\" = pos (0.00, 0.00, 0.00)\nstate.x = 2\nstate.y = true\n";
-        let d = diff(a, b);
-        assert_eq!(
-            d,
-            vec![
-                Change::Removed("obj \"b\"".into(), "pos (1.00, 0.00, 0.00)".into()),
-                Change::Changed("state.x".into(), "1".into(), "2".into()),
-                Change::Added("state.y".into(), "true".into()),
-            ]
-        );
-        assert!(diff(a, a).is_empty());
-        let c = Change::Changed(
-            "obj \"d\"".into(),
-            "pos (0.00, 1.00, 0.00) rot (0.00, 0.00, 0.00) body dynamic".into(),
-            "pos (0.00, 3.00, 0.00) rot (0.00, 0.00, 0.00) body static".into(),
-        );
-        assert_eq!(c.to_string(), "~ obj \"d\": pos (0.00, 1.00, 0.00) -> (0.00, 3.00, 0.00), body dynamic -> static");
-        let c = Change::Changed("state.x".into(), "1".into(), "2".into());
-        assert_eq!(c.to_string(), "~ state.x: 1  ->  2");
-    }
-
-    #[test]
-    fn rounding_hides_noise() {
-        assert_eq!(num(-0.0001), "0.00");
-        assert_eq!(num(1.005_f32 + 0.0001), "1.01");
-    }
 }

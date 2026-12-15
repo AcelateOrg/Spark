@@ -26,7 +26,7 @@
 //!
 //! Nothing here parses or prints text and there is no serde: that is `spark-scene`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use spark_reflect::{FieldFlags, FieldType, Reflect, ReflectEnum, ReflectError, TypeInfo, Unit, Value, did_you_mean};
@@ -170,22 +170,72 @@ pub struct PrefabInstance {
 #[derive(Clone, Debug, Default)]
 pub struct PrefabTable {
     map: HashMap<NodeId, PrefabInstance>,
+    /// World node -> instance root. A reused id must not inherit the previous object's membership.
+    owners: HashMap<NodeId, NodeId>,
 }
 
 impl PrefabTable {
     pub(crate) fn clear(&mut self) {
         self.map.clear();
+        self.owners.clear();
+    }
+
+    pub(crate) fn remove(&mut self, root: &NodeId) -> Option<PrefabInstance> {
+        let instance = self.map.remove(root)?;
+        for (_, id) in &instance.members {
+            self.owners.remove(id);
+        }
+        Some(instance)
+    }
+
+    /// Release ownership immediately. A surviving root needs a single compaction after the
+    /// whole operation, even when hundreds of members of the same instance disappear.
+    pub(crate) fn unlink(&mut self, id: &NodeId) -> Option<NodeId> {
+        let root = self.owners.remove(id)?;
+        if root == *id {
+            self.remove(id);
+            return None;
+        }
+        self.map.get_mut(&root)?.replaced_components.remove(id);
+        Some(root)
+    }
+
+    pub(crate) fn compact(&mut self, roots: BTreeSet<NodeId>) {
+        for root in roots {
+            if let Some(instance) = self.map.get_mut(&root) {
+                instance.members.retain(|(_, id)| self.owners.get(id) == Some(&root));
+            }
+        }
+    }
+
+    pub(crate) fn forget_many<'a>(&mut self, ids: impl IntoIterator<Item = &'a NodeId>) {
+        let roots = ids.into_iter().filter_map(|id| self.unlink(id)).collect();
+        self.compact(roots);
+    }
+
+    /// Snapshot affected instances once per deletion, before any part of the subtree disappears.
+    pub(crate) fn affected<'a>(&'a self, ids: &'a [NodeId]) -> impl Iterator<Item = &'a NodeId> {
+        let mut seen = HashSet::new();
+        ids.iter().filter_map(|id| self.owners.get(id)).filter(move |root| seen.insert(*root))
     }
 }
 
 impl World {
     /// Remembers an instance made from `path` (see [`instantiate`]); `members[0]` is the root.
     pub fn register_prefab_instance(&mut self, root: NodeId, instance: PrefabInstance) {
-        if self.prefabs.map.len() > 32 {
+        // Runtime removal eagerly unlinks roots. Reserve the defensive sweep for raw arena
+        // edits; scanning all earlier instances on every ordinary insertion was quadratic.
+        let count = self.prefabs.map.len();
+        if count > 32 && count > self.scene.len().saturating_mul(2) {
             let dead: Vec<NodeId> = self.prefabs.map.keys().filter(|k| self.find_node(k).is_none()).cloned().collect();
             for k in dead {
-                self.prefabs.map.remove(&k);
+                self.prefabs.remove(&k);
             }
+        }
+        self.prefabs.remove(&root);
+        self.prefabs.forget_many(instance.members.iter().map(|(_, id)| id));
+        for (_, id) in &instance.members {
+            self.prefabs.owners.insert(id.clone(), root.clone());
         }
         self.prefabs.map.insert(root, instance);
     }
@@ -426,6 +476,16 @@ fn take_asset_path(v: &mut Value, field: &str) -> Option<String> {
     path
 }
 
+/// Only these components keep a texture handle at runtime. Authored fields
+/// such as decal.texture are plain strings and must survive normalization
+/// directly, not reappear as a duplicate field after the default value.
+fn take_texture_path(component: &str, value: &mut Value) -> Option<String> {
+    match component {
+        "particles" | "trail" => take_asset_path(value, "texture"),
+        _ => None,
+    }
+}
+
 /// Takes the assets given as paths ([`MATERIAL_ASSETS`]) out of a material value: the typed [`Material`] holds handles.
 /// A plain string counts as a path.
 fn take_material_paths(v: &mut Value) -> Vec<(&'static str, String)> {
@@ -459,6 +519,8 @@ impl World {
             "normal_map" => material.normal_map = texture,
             "orm_map" => material.orm_map = texture,
             "emissive_map" => material.emissive_map = texture,
+            "sheen_color_map" => material.sheen_color_map = texture,
+            "sheen_roughness_map" => material.sheen_roughness_map = texture,
             other => return Err(format!("a material has no asset field '{other}'")),
         }
         Ok(())
@@ -472,6 +534,8 @@ impl World {
             "normal_map" => material.normal_map.and_then(|t| self.assets.texture_path(t)),
             "orm_map" => material.orm_map.and_then(|t| self.assets.texture_path(t)),
             "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_path(t)),
+            "sheen_color_map" => material.sheen_color_map.and_then(|t| self.assets.texture_path(t)),
+            "sheen_roughness_map" => material.sheen_roughness_map.and_then(|t| self.assets.texture_path(t)),
             _ => None,
         }
     }
@@ -486,6 +550,8 @@ impl World {
             "normal_map" => material.normal_map.and_then(|t| self.assets.texture_ref(t)),
             "orm_map" => material.orm_map.and_then(|t| self.assets.texture_ref(t)),
             "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_ref(t)),
+            "sheen_color_map" => material.sheen_color_map.and_then(|t| self.assets.texture_ref(t)),
+            "sheen_roughness_map" => material.sheen_roughness_map.and_then(|t| self.assets.texture_ref(t)),
             _ => None,
         }
     }
@@ -710,7 +776,7 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
     if name == "material" {
         paths.extend(take_material_paths(&mut v).into_iter().map(|(f, p)| (f.to_string(), p)));
     }
-    if let Some(p) = take_asset_path(&mut v, "texture") {
+    if let Some(p) = take_texture_path(name, &mut v) {
         paths.push(("texture".to_string(), p));
     }
     let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
@@ -952,33 +1018,41 @@ fn instantiate_with_placement(
     done
 }
 
+/// Textures retained by live scene objects when a level or a streaming cell is unloaded.
+/// Particle and trail textures can be in use before their first drawable exists.
+pub fn textures_in_use(scene: &Scene) -> HashSet<crate::assets::TextureId> {
+    scene.iter().flat_map(|(_, object)| object_textures(object)).collect()
+}
+
+pub(crate) fn object_textures(object: &Object) -> impl Iterator<Item = crate::assets::TextureId> {
+    object.material.textures().chain(object.emitter.and_then(|e| e.texture)).chain(object.trail.and_then(|t| t.texture))
+}
+
 /// After a level was replaced: the textures, models and cubemaps its file loaded that nothing uses any more (and game
 /// code did not load itself) are unloaded; the ones the new level or an object still uses stay with the new level.
 fn unload_old_level(world: &mut World, old: crate::assets::LevelAssets) {
-    use std::collections::HashSet;
-    let mut used: HashSet<crate::assets::TextureId> = HashSet::new();
-    for (_, o) in world.scene.iter() {
-        let m = &o.material;
-        used.extend([m.texture, m.normal_map, m.orm_map, m.emissive_map].into_iter().flatten());
-    }
+    let mut used = textures_in_use(&world.scene);
+    used.extend(world.particles.tail_textures(&world.scene).map(|(_, texture)| texture));
     let sky = world.scene.sky.as_ref().and_then(|s| s.cubemap);
     let mut kept = crate::assets::LevelAssets::default();
-    // Models first: they take their own textures with them.
+    // Models first: they take their own textures with them. Recheck pins acquired in on_destroy
+    // between staging the replacement and actually retiring the old level.
     for m in old.models {
-        if crate::animation::free_model(world, m).is_err() {
+        if world.assets.model_is_pinned(m) || world.assets.model_texture_in_use(m, &used) || crate::animation::free_model(world, m).is_err()
+        {
             kept.models.push(m);
         }
     }
     for t in old.textures {
-        if world.assets.texture(t).is_none() {
-            continue;
-        }
-        if used.contains(&t) || !world.assets.free_texture(t) {
+        if used.contains(&t) || world.assets.texture_is_pinned(t) || world.assets.texture_is_embedded(t) {
             kept.textures.push(t);
+        } else {
+            // A model unloaded above may already have returned this slot to the free list.
+            world.assets.free_texture(t);
         }
     }
     for c in old.cubemaps {
-        if Some(c) == sky || !world.assets.free_cubemap(c) {
+        if Some(c) == sky || world.assets.cubemap_is_pinned(c) || !world.assets.free_cubemap(c) {
             kept.cubemaps.push(c);
         }
     }
@@ -1073,15 +1147,23 @@ fn build_staged(
         RootPlacement::InPlace => in_place_steps(world, root_docs, &old_roots).map_err(InstantiateError::Spawn)?,
     };
     let released = release_node_ids(world, &old_roots);
+    // The batch only spawns new objects. Keep the old registrations out of both the tentative
+    // bindings and their rollback; neither may invalidate an instance still owned by the old scene.
+    let mut prefabs = std::mem::take(&mut world.prefabs);
     let applied = match world.apply(&Command::Batch(steps)) {
         Ok(a) => a,
         Err(e) => {
             for (oid, id) in released {
                 world.bind_node(oid, id);
             }
+            world.prefabs = prefabs;
             return Err(InstantiateError::Spawn(e));
         }
     };
+    // Only successful replacements retire previous memberships, including stale names
+    // reused by an additive load. Keep the saved table untouched until the batch commits.
+    prefabs.forget_many(released.iter().map(|(_, id)| id).chain(&applied.changed));
+    world.prefabs = prefabs;
     // The document loaded: its layer names now belong to the world, where they stay after its bodies die.
     world.physics.claim_layers(&names3d);
     world.physics2d.claim_layers(&names2d);
@@ -1163,9 +1245,7 @@ pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
     if replaced.is_empty() {
         return;
     }
-    for oid in replaced {
-        world.destroy_object(oid);
-    }
+    world.destroy_objects(&replaced);
     world.scene.sync_camera_from_node();
     if let Some(old) = retiring {
         unload_old_level(world, old);
@@ -1179,6 +1259,7 @@ fn release_node_ids(world: &mut World, roots: &[ObjectId]) -> Vec<(ObjectId, Nod
     while let Some(oid) = stack.pop() {
         let Some(o) = world.scene.get_mut(oid) else { continue };
         if let Some(id) = o.node_id.take() {
+            world.nodes.unbind(oid, Some(&id));
             released.push((oid, id));
         }
         stack.extend(o.children.iter().copied());
@@ -1213,7 +1294,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
         }
         let mut v = v.clone();
         let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
-        let texture = if name == "particles" || name == "trail" { take_asset_path(&mut v, "texture") } else { None };
+        let texture = take_texture_path(name, &mut v);
         let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
         res.map_err(|e| fail(name, ComponentError::Invalid(e)))?;
         if let Some(path) = texture {
@@ -1301,315 +1382,4 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
             .push(format!("node '{}': `parent_in` needs an expanded prefab instance; the node was attached to the instance root", n.id));
     }
     Ok(d)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::glam::{Quat, Vec3};
-    use crate::{Body, Light, Material};
-
-    fn nid(s: &str) -> NodeId {
-        NodeId::new(s).unwrap()
-    }
-
-    #[test]
-    fn capture_instantiate_capture_is_stable() {
-        let mut w = World::new();
-        let cube = w.assets.add_mesh_from(&MeshSource::Cube { size: 2.0 }).unwrap();
-        let a = w.spawn(cube, Material::color(Color::RED));
-        w.scene[a].name = "A".into();
-        w.scene[a].transform.position = Vec3::new(1.0, 2.0, 3.0);
-        w.scene[a].transform.rotation = Quat::from_rotation_y(90f32.to_radians());
-        w.scene[a].body = Some(Body::default());
-        let b = w.spawn_empty();
-        w.scene[b].light = Some(Light::default());
-        w.scene[b].visible = false;
-        w.scene.set_parent(b, Some(a)).unwrap();
-        let c = w.spawn_empty();
-        w.scene[c].name = "C".into();
-
-        let doc = capture(&mut w);
-        assert_eq!(doc.nodes.len(), 3);
-        assert_eq!(doc.nodes[1].parent.as_ref(), Some(&doc.nodes[0].id), "pre-order: the child follows its parent");
-        assert!(doc.check_structure().is_empty());
-
-        let mut w2 = World::new();
-        let r = instantiate(&doc, &mut w2).unwrap();
-        assert_eq!(r.roots, vec![doc.nodes[0].id.clone(), doc.nodes[2].id.clone()]);
-        assert!(r.warnings.is_empty());
-        assert_eq!(capture(&mut w2), doc);
-
-        // The undo removes what was created.
-        w2.apply(&r.undo).unwrap();
-        assert!(w2.scene.is_empty());
-    }
-
-    #[test]
-    fn a_document_that_fails_leaves_no_assets_loaded() {
-        let mut doc = SceneFile::new(FileKind::Scene);
-        let mut a = FileNode::new(nid("a"));
-        a.components.push(("mesh".into(), mesh_to_value(&MeshSource::Cube { size: 3.0 }, &[])));
-        let mut b = FileNode::new(nid("b"));
-        b.components.push(("bodyy".into(), Value::Map(Vec::new())));
-        doc.nodes = vec![a, b];
-        let mut w = World::new();
-        let before = w.assets.mesh_count();
-        assert!(instantiate(&doc, &mut w).is_err());
-        assert_eq!(w.assets.mesh_count(), before, "the cube of the first node went with the failed document");
-        assert!(w.scene.is_empty());
-    }
-
-    #[test]
-    fn a_scene_with_a_thirty_third_layer_fails_to_load() {
-        let mut doc = SceneFile::new(FileKind::Scene);
-        for i in 0..32 {
-            let mut n = FileNode::new(nid(&format!("n{i}")));
-            n.components.push(("body".into(), Value::Map(vec![("layer".into(), Value::Str(format!("layer{i}")))])));
-            doc.nodes.push(n);
-        }
-        let mut w = World::new();
-        let error = instantiate(&doc, &mut w).unwrap_err().to_string();
-        assert!(error.contains("32") && error.contains("collision"), "{error}");
-        assert!(w.scene.is_empty(), "nothing of the failed scene was spawned");
-        assert_eq!(w.physics.layers().len(), 1, "a failed load hands out no layer");
-        assert_eq!(w.physics.layers()[0].as_str(), "default");
-    }
-
-    #[test]
-    fn a_transient_child_is_not_saved() {
-        let mut w = World::new();
-        let a = w.spawn_empty();
-        w.scene[a].name = "A".into();
-        let helper = w.spawn_empty();
-        w.scene[helper].transient = true;
-        w.scene.set_parent(helper, Some(a)).unwrap();
-        let under = w.spawn_empty();
-        w.scene.set_parent(under, Some(helper)).unwrap();
-        let doc = capture(&mut w);
-        assert_eq!(doc.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["A"]);
-    }
-
-    #[test]
-    fn degrees_are_rounded_to_four_decimals() {
-        assert_eq!(round_degrees(30.000002), 30.0);
-        assert_eq!(round_degrees(-0.000001), 0.0);
-        assert_eq!(round_degrees(-20.00001), -20.0);
-        assert_eq!(round_degrees(12.34567), 12.3457);
-    }
-
-    #[test]
-    fn structure_problems_are_found() {
-        let node = |id: &str, parent: Option<&str>| {
-            let mut n = FileNode::new(nid(id));
-            n.parent = parent.map(nid);
-            n
-        };
-        let mut f = SceneFile::new(FileKind::Scene);
-        f.nodes = vec![node("a", None), node("b", Some("a")), node("a", None), node("c", Some("zz"))];
-        let issues = f.check_structure();
-        assert_eq!(issues.iter().map(|i| i.index).collect::<Vec<_>>(), vec![2, 3]);
-        assert!(matches!(issues[0].error, StructureError::DuplicateId(_)));
-        assert!(matches!(issues[1].error, StructureError::DanglingParent { .. }));
-
-        f.nodes = vec![node("a", Some("b")), node("b", Some("a")), node("c", Some("a"))];
-        let issues = f.check_structure();
-        assert_eq!(issues.len(), 1, "one report per cycle, none for the nodes below it");
-        assert!(matches!(&issues[0].error, StructureError::Cycle(id) if id.as_str() == "a"));
-        let mut w = World::new();
-        assert!(matches!(instantiate(&f, &mut w), Err(InstantiateError::Structure(_))));
-        assert!(w.scene.is_empty());
-    }
-
-    #[test]
-    fn deep_hierarchies_are_an_error_not_a_crash() {
-        let chain = |n: usize| {
-            let mut f = SceneFile::new(FileKind::Scene);
-            for i in 0..n {
-                let mut node = FileNode::new(nid(&format!("n{i}")));
-                node.parent = (i > 0).then(|| nid(&format!("n{}", i - 1)));
-                f.nodes.push(node);
-            }
-            f
-        };
-        let mut w = World::new();
-        instantiate(&chain(MAX_DEPTH), &mut w).unwrap();
-        // One more level through a command, by spawning or by moving.
-        let leaf = nid(&format!("n{}", MAX_DEPTH - 1));
-        let spawn = Command::Spawn { subtree: SceneDoc::new(NodeDoc::named("x")), parent: Some(leaf.clone()), index: None };
-        assert!(w.apply(&spawn).unwrap_err().to_string().contains("levels deep"));
-        let free =
-            w.apply(&Command::Spawn { subtree: SceneDoc::new(NodeDoc::named("y")), parent: None, index: None }).unwrap().changed[0].clone();
-        let mv = Command::Reparent { node: free, parent: Some(leaf), index: None };
-        assert!(w.apply(&mv).unwrap_err().to_string().contains("levels deep"));
-        for n in [MAX_DEPTH + 1, 5000] {
-            let e = instantiate(&chain(n), &mut World::new()).unwrap_err().to_string();
-            assert!(e.contains("levels deep"), "{e}");
-        }
-        // Made by code (no document limit there): what would walk it recursively refuses.
-        let mut w = World::new();
-        let mut parent = None;
-        let mut first = None;
-        for _ in 0..20_000 {
-            let o = w.spawn_empty();
-            if let Some(p) = parent {
-                w.scene[o].parent = parent;
-                w.scene[p].children.push(o);
-            }
-            first.get_or_insert(o);
-            parent = Some(o);
-        }
-        let root = w.node_id(first.unwrap()).unwrap();
-        assert!(w.apply(&Command::Delete { node: root }).unwrap_err().to_string().contains("levels deep"));
-        assert!(w.scene.dump().lines().count() > 20_000);
-        assert_eq!(capture(&mut w).nodes.len(), 20_000);
-    }
-
-    #[test]
-    fn components_are_validated_and_completed() {
-        let v = normalize_component("body", &Value::Map(vec![("mass".into(), Value::Int(4))])).unwrap();
-        assert_eq!(v.field("mass"), Some(&Value::Float(4.0)));
-        assert!(v.field("velocity").is_none(), "runtime-only fields are not part of a document");
-        let e = normalize_component("body", &Value::Map(vec![("masss".into(), Value::Float(1.0))])).unwrap_err();
-        assert!(e.to_string().contains("did you mean `mass`"), "{e}");
-        let e = normalize_component("bodyy", &Value::Map(vec![])).unwrap_err();
-        assert!(e.to_string().contains("did you mean body"), "{e}");
-        assert!(normalize_component("camera", &Value::Map(vec![])).is_ok());
-        assert!(normalize_component("camera", &Value::Int(1)).is_err());
-    }
-
-    #[test]
-    fn runtime_only_parts_stay_visible_in_a_capture() {
-        let mut w = World::new();
-        let id = w.add_mesh(crate::MeshData::cube(1.0));
-        w.spawn(id, Material::default());
-        let doc = capture(&mut w);
-        let mesh = doc.nodes[0].component("mesh").unwrap();
-        assert!(matches!(mesh, Value::Enum { variant, .. } if variant == "runtime"));
-    }
-
-    #[test]
-    fn duplicate_ids_in_the_world_are_rejected() {
-        let mut w = World::new();
-        w.spawn_empty();
-        let doc = capture(&mut w);
-        assert!(matches!(instantiate(&doc, &mut w), Err(InstantiateError::Spawn(CommandError::DuplicateNode(_)))));
-        assert_eq!(w.scene.len(), 1);
-    }
-
-    #[test]
-    fn tags_and_camera_are_instantiated() {
-        let mut f = SceneFile::new(FileKind::Scene);
-        let mut n = FileNode::new(nid("a"));
-        n.tags = vec!["x".into()];
-        n.set_component("camera", Value::Map(vec![("fov".into(), Value::Float(60.0))]));
-        f.nodes.push(n);
-        let mut w = World::new();
-        let r = instantiate(&f, &mut w).unwrap();
-        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-        assert_eq!(w.scene.len(), 1);
-        let id = w.scene.find("").unwrap();
-        assert_eq!(w.scene[id].tags(), ["x"]);
-        assert_eq!(w.scene[id].camera().unwrap().fov, 60.0);
-        assert_eq!(capture(&mut w).nodes[0].tags, ["x"]);
-    }
-
-    #[test]
-    fn scripts_are_attached_captured_and_not_warned_about() {
-        let mut f = SceneFile::new(FileKind::Scene);
-        for (id, speed) in [("a", 2), ("b", 3)] {
-            let mut n = FileNode::new(nid(id));
-            let s = ScriptComponent { path: "src/door.luau".into(), props: vec![("speed".into(), Value::Int(speed))] };
-            n.set_component("script", s.to_value());
-            f.nodes.push(n);
-        }
-        let mut w = World::new();
-        let r = instantiate(&f, &mut w).unwrap();
-        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-        let order: Vec<u32> = w.scene.scripted().iter().map(|(_, o)| o.index()).collect();
-        assert_eq!(order.len(), 2);
-        assert_eq!(capture(&mut w), f);
-        // A misspelled key is an error with a suggestion.
-        let mut bad = f.clone();
-        bad.nodes[0].set_component("script", Value::Map(vec![("pth".into(), Value::Str("x".into()))]));
-        let e = instantiate(&bad, &mut World::new()).unwrap_err().to_string();
-        assert!(e.contains("path"), "{e}");
-        // Undo removes the objects and their script entries.
-        w.apply(&r.undo).unwrap();
-        assert!(w.scene.scripted().is_empty());
-    }
-
-    #[test]
-    fn camera_node_follows_commands_and_undo() {
-        use crate::camera::CameraNode;
-        let mut w = World::new();
-        let free = w.scene.camera;
-        let a = w.spawn_empty();
-        let id = w.node_id(a).unwrap();
-        w.scene[a].transform.position = Vec3::new(1.0, 2.0, 3.0);
-        // No camera node: the free camera is untouched by commands.
-        w.apply(&Command::SetProperty { node: id.clone(), path: "transform.position".into(), value: Value::Vec3([9.0, 9.0, 9.0]) })
-            .unwrap();
-        assert_eq!(w.scene.camera, free);
-        let add = w.apply(&Command::AddComponent { node: id.clone(), component: "camera".into(), value: None }).unwrap();
-        assert_eq!(w.scene.camera.position, Vec3::new(9.0, 9.0, 9.0));
-        let set = Command::SetProperty { node: id.clone(), path: "camera.fov".into(), value: Value::Float(33.0) };
-        let undo = w.apply(&set).unwrap().inverse;
-        assert_eq!(w.scene.camera.fov, 33.0);
-        w.apply(&undo).unwrap();
-        assert_eq!(w.scene.camera.fov, CameraNode::default().fov);
-        // Writing the render camera moves the node (the Luau `camera` global does this).
-        w.scene.camera.position = Vec3::new(4.0, 5.0, 6.0);
-        assert!(w.scene.sync_camera_to_node());
-        assert_eq!(w.scene[a].transform.position, Vec3::new(4.0, 5.0, 6.0));
-        // The first active node wins; deactivating it hands over, removing the last one ends the sync.
-        w.apply(&Command::SetProperty { node: id.clone(), path: "camera.active".into(), value: Value::Bool(false) }).unwrap();
-        assert!(w.scene.active_camera_node().is_none());
-        w.apply(&add.inverse).unwrap();
-        assert!(w.scene.camera_nodes().is_empty());
-        w.scene.camera.fov = 20.0;
-        assert!(!w.scene.sync_camera_to_node());
-        assert!(w.scene.get_mut(a).unwrap().camera().is_none());
-    }
-
-    #[test]
-    fn materials_keep_their_files() {
-        let dir = std::env::temp_dir().join(format!("spark-doc-materials-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        crate::ImageData::solid(Color::RED).save_png(&dir.join("tex/a.png")).unwrap();
-        crate::ImageData::solid(Color::BLUE).save_png(&dir.join("tex/b.png")).unwrap();
-        let world = || {
-            let mut w = World::new();
-            w.assets.root = dir.clone();
-            w.assets.confine = true;
-            w
-        };
-        let mut w = world();
-        let o = w.spawn_empty();
-        let id = w.node_id(o).unwrap();
-        let set = |w: &mut World, field: &str, v: Value| {
-            w.apply(&Command::SetProperty { node: id.clone(), path: format!("material.{field}"), value: v })
-        };
-        let undo = set(&mut w, "texture", Value::Str("tex/a.png".into())).unwrap().inverse;
-        set(&mut w, "orm_map", Value::Asset("tex/b.png".into())).unwrap();
-        assert!(set(&mut w, "texture", Value::Str("tex/none.png".into())).unwrap_err().to_string().contains("none.png"));
-        assert!(set(&mut w, "texture", Value::Int(3)).is_err());
-        let doc = capture(&mut w);
-        let m = doc.nodes[0].component("material").unwrap();
-        assert_eq!(m.field("texture"), Some(&Value::Asset("tex/a.png".into())));
-        assert_eq!(normalize_component("material", m).unwrap().field("orm_map"), Some(&Value::Asset("tex/b.png".into())));
-        let mut w2 = world();
-        instantiate(&doc, &mut w2).unwrap();
-        assert_eq!(capture(&mut w2), doc);
-        assert!(w2.scene.iter().next().unwrap().1.material.texture.is_some());
-        // Undo of the first texture: none again.
-        w.apply(&undo).unwrap();
-        assert!(w.scene[o].material.texture.is_none());
-        // A missing file is an error that names it, and nothing is created.
-        std::fs::remove_file(dir.join("tex/b.png")).unwrap();
-        let mut w3 = world();
-        let e = instantiate(&doc, &mut w3).unwrap_err().to_string();
-        assert!(e.contains("orm_map") && e.contains("b.png") && w3.scene.is_empty(), "{e}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

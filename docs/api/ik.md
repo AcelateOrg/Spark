@@ -1,6 +1,6 @@
 # IK and foot placement
 
-> Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+> Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -16,6 +16,12 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
   filter), the foot moves there (`foot_height` above, default 0.08 m) and tilts to the slope, and the pelvis lowers so the
   far leg reaches. A foot with no ground within `max_step` (0.5 m) stays as animated; changes ease in at any frame rate.
   `hero:foot_ik(nil)` removes it.
+- `hero:full_body_ik({root = "hips", targets = {{bone = "hand.R", target = grip}, {bone = "foot.L", target = planted}}, max_shift = 0.1})`
+  solves hands, feet and their shared ancestors together after limb IK. Each world-space target (vector or object position
+  sampled at the call) may have a `weight` from 0 to 1. Call again for moving goals. Supply 1..16 distinct descendants
+  of the root (up to 128 bones total); `iterations` is 1..24 (default 12). The optional `limit` is each joint's maximum
+  turn from the animated pose, in radians (default pi). Only the root bone may translate, by at most `max_shift` metres
+  (default 0); the game object never moves. Unreachable goals keep the best bounded pose. `hero:full_body_ik(nil)` releases it.
 
 ## API reference
 
@@ -37,6 +43,28 @@ type IkSpec = { target: vector | Object, weight: number?, upper: string?, lower:
 - `bone`: `string?`
 - `axis`: `vector?`
 - `limit`: `number?`
+
+### `BodyIkTarget` (type)
+
+```luau
+type BodyIkTarget = { bone: string, target: vector | Object, weight: number? }
+```
+
+- `bone`: `string`
+- `target`: `vector | Object`
+- `weight`: `number?`
+
+### `FullBodyIkSpec` (type)
+
+```luau
+type FullBodyIkSpec = { root: string, targets: { BodyIkTarget }, max_shift: number?, limit: number?, iterations: number?, }
+```
+
+- `root`: `string`
+- `targets`: `{ BodyIkTarget }`
+- `max_shift`: `number?`
+- `limit`: `number?`
+- `iterations`: `number?`
 
 ### `FootIkSpec` (type)
 

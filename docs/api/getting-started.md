@@ -11,18 +11,21 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
                               #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
-spark docs path/to/game       # refreshes the game's bundled documentation and creates missing instructions
+spark docs path/to/game       # replaces bundled docs and definitions; compare an existing game's definitions first
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark lint path/to/game       # static warnings for traps that compile but do nothing (see "Lint"; --json, never fails)
 spark api search WORD         # find API names and signatures; a search with no hit exits 1 (`--json`: ok false)
+spark api compat approved/spark.d.luau --json  # compare embedded declarations with an approved file; exit 1 for breaking or review, not a type/runtime check
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)
-spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
+spark editor [path/to/game]   # opens Spark Editor (a separate program installed next to spark)
+spark editor mygame/assets/terrain/valley.tmj  # open this project directly on a map, scene, script or asset
+spark editor --version --json # check the installed editor's version and revision without opening it
 spark update [v0.2.0]         # self-update is disabled in the preview; install the release manually
-spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
+spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public, --input FILE)
 spark add NAME[@version]      # adds a package from the registry (shared Luau code), see "Packages"
 spark search WORD             # find packages in the registry by name or description
 spark update [NAME]           # update every registry package, or one, to the newest compatible version
@@ -74,9 +77,10 @@ ui-kit = { path = "../shared/ui-kit" }
 
 Unknown keys are errors (typos do not pass silently).
 
-`spark`: before 1.0 every minor version (0.1 -> 0.2) may change the API, so Spark 0.2 warns on a game made for
-0.1 (and an older Spark warns on a newer game). From 1.0 only the major version has to match. After updating the
-engine: `spark docs .` (new reference), adapt the code, then raise `spark` in game.toml.
+`spark` in `game.toml` sets a minimum engine version. Spark warns if it is older than requested, if the major
+version differs, or if the minor version differs for 0.x. Two 1.0 previews can have the same version but different
+Luau definitions. Before running `spark docs .`, back up the game and use the new CLI in the game folder to run
+`spark api compat docs/spark.d.luau` against the old definitions. See "Type checking" for the upgrade steps.
 
 ### Sharing a game: spark build
 
@@ -92,10 +96,14 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
-A build validates the game first, with `spark check` and the asset corpus check of `spark assets --validate`: a game that
-fails either is refused before anything is written, with the code and the file. `--allow-broken` packages it anyway and
+A build runs `spark check` and `spark assets --validate`, then compares known loads with its selected game files.
+A missing export dependency (`SPK-1606`) stops the build before publication. Native `--allow-broken` packages it anyway and
 says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
-`--check-frames N` also runs N frames of the game.
+`--check-frames N` also runs N frames of the game. Locked packages and explicitly pinned export caches are still enforced.
+
+You can keep editing while a build runs. A normal export checks the packaged Luau scripts against the versions
+that passed validation. If a checked `.luau` file changes, appears or disappears, `SPK-1607` stops publication.
+Save your changes, then rebuild. This also applies to `--loose` and `--web`. It is not a lock on the editor or on assets.
 
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
@@ -156,7 +164,7 @@ The CLI tools carry their own codes, so a command-line failure can be branched o
 | `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
 | `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
 | `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
-| `SPK-1404` | `spark state-diff --restore` | the snapshot was taken by another engine version; re-take it with this build |
+| `SPK-1404` | `spark state-diff --restore` | the engine version or checkpoint format differs; use the build that wrote it or retake it |
 | `SPK-1405` | `spark state-diff --restore` | the snapshot file is unreadable, truncated or not a snapshot |
 | `SPK-1700` | `spark mcp` tool | the call's arguments cannot be used: a missing or empty argument, a path starting with `-`, an unknown tool or guide page |
 | `SPK-1701` | `spark mcp` tool | the game folder has no `main.luau`, or the `.scene` file does not exist |
@@ -170,7 +178,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | this GPU cannot run Spark: it grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid; at least 1797152 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback. Fix: update the driver, run on a desktop GPU (DirectX 12 or Vulkan), or `spark diagnose` to see what this machine offers |
+| `SPK-1501` | The 3D pass needs 3 storage buffers per shader stage, a 1,797,152-byte storage binding and 19 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions
@@ -182,7 +190,7 @@ same text is the error the game prints, the error the editor shows in place of t
   `math.rad(30)`; a spot `angle` outside 1 .. 179 degrees is an error too.
 - Rotation as a vector is Euler `vec3(pitch, yaw, roll)` = rotation around X, Y, Z (applied Y, then X, then Z).
 - Colors are sRGB 0..1. Anywhere a color is expected you can pass: `"red"`, `"#ff8800"`, `"#f80"`, `0xff8800`,
-  `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky.
+  `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky cyan.
 - Vectors are native Luau vectors: `+ - * /` work (`v * 2`, `a + b`), components `v.x v.y v.z` are read-only
   (create a new one instead: `obj.position = vec3(obj.x, 5, obj.z)` or `obj.y = 5`).
 - The rules behind the first API areas (units, coordinate spaces, lifetime, defaults and errors) are in

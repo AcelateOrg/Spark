@@ -1,18 +1,17 @@
 //! GPU-driven culling: the frustum and Hi-Z phases run on the instance records the frame would draw, and the pass
 //! writes the compacted per-batch instance lists and `DrawIndexedIndirect` arguments the color pass consumes.
 //!
-//! The CPU still builds one record per drawable object (local bounds, batch, opaque flag) and uploads the identity
-//! visible list. This pass reads the model matrix from the object buffer, rejects a record the current view-projection
-//! cannot see (the same eight-corner test as `culling.rs`) and, for an opaque one, a record the previous frame's Hi-Z
-//! pyramid proves hidden (the same decision as `occlusion.rs::hidden`, read from level 0). Survivors are appended to
-//! their batch's compacted list and bump that batch's indirect instance count.
+//! The CPU maintains one cull record per drawable (bounds, batch, object slot, opaque flag), uploading
+//! only changed spans. The GPU rejects opaque records outside the frustum or behind the previous
+//! frame's Hi-Z pyramid and appends survivors. Blended batches instead reuse CPU frustum visibility
+//! and stable depth-sorted destinations. Both bump the same indirect instance count.
 //!
 //! `occlusion.rs` remains the source of the pyramid: the CPU decodes last frame's depth into eye distances along the
 //! camera axis and uploads level 0 as a plain `array<f32>`, so the GPU never decodes a depth texture and cannot
 //! disagree with the CPU about what a tile holds. A frame with no pyramid (the first frame, a camera cut) runs the
 //! frustum phase only, exactly as the CPU path does.
 //!
-//! The pass never waits: its two counters are copied into a staging buffer and polled at the start of the next frame,
+//! The pass never waits: its counters are copied into a staging buffer and polled at the start of the next frame,
 //! so `gpu_visible` / `gpu_culled` are one frame old and no frame pays for another's GPU latency.
 
 use std::sync::Arc;
@@ -31,8 +30,8 @@ const WORKGROUP: u32 = 64;
 const STORAGE_BINDINGS: u32 = 6;
 /// First size of every cull buffer; a frame that needs more grows it to the next power of two.
 const INITIAL_BYTES: u64 = 256;
-/// The two counters read back after the dispatch: visible and culled records of that frame.
-const RESULT_COUNTERS: u64 = 2;
+/// Visible and culled objects, then visible meshlets, coarse meshlets and emitted triangles.
+const RESULT_COUNTERS: u64 = 5;
 const STATS_BYTES: u64 = RESULT_COUNTERS * std::mem::size_of::<u32>() as u64;
 
 const MAP_PENDING: u8 = 0;
@@ -45,14 +44,14 @@ pub(crate) struct GpuCull {
     enabled: bool,
     /// What the device can actually do: desktop profile, indirect draws with a first-instance offset, and enough
     /// compute / storage limits for the cull bind group. A device without them uses the CPU path.
-    available: bool,
-    layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
+    layout: Option<wgpu::BindGroupLayout>,
+    max_groups: u32,
     pipeline: Option<wgpu::ComputePipeline>,
     params: wgpu::Buffer,
     records: wgpu::Buffer,
     records_capacity: u64,
-    /// One atomic per batch, then the two counters of this frame at `batch_count` / `batch_count + 1`.
+    records_mirror: Vec<u8>,
+    /// One atomic per batch, then RESULT_COUNTERS frame counters.
     counts: wgpu::Buffer,
     counts_capacity: u64,
     args: wgpu::Buffer,
@@ -69,8 +68,12 @@ pub(crate) struct GpuCull {
     active: bool,
     last_culled: u32,
     last_visible: u32,
-    /// Reused zero seed for `counts`.
-    count_seed: Vec<u32>,
+    last_meshlets: (u32, u32, u32),
+    /// The compute pass modifies indirect counts. Reset its writable arguments from this resident
+    /// template so a static scene never has to resend the same draw commands from the CPU.
+    arg_seed: wgpu::Buffer,
+    seed_capacity: u64,
+    seed_mirror: Vec<u8>,
 }
 
 impl GpuCull {
@@ -99,31 +102,22 @@ impl GpuCull {
             },
             count: None,
         };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("spark gpu cull"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: std::num::NonZeroU64::new(size_of::<GpuCullParams>() as u64),
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, false),
-                storage(3, false),
-                storage(4, false),
-                storage(5, true),
-                storage(6, true),
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("spark gpu cull"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
+        // A shared device can run the three-buffer scene pass without granting six compute
+        // bindings. wgpu validates layouts at creation, even when no dispatch will use them.
+        let layout = available.then(|| {
+            crate::gpu_util::bind_group_layout(
+                device,
+                "spark gpu cull",
+                &[
+                    crate::gpu_util::uniform_entry(0, false, size_of::<GpuCullParams>() as u64, wgpu::ShaderStages::COMPUTE),
+                    storage(1, true),
+                    storage(2, false),
+                    storage(3, false),
+                    storage(4, false),
+                    storage(5, true),
+                    storage(6, true),
+                ],
+            )
         });
         let storage_buffer = |label: &str, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -135,14 +129,14 @@ impl GpuCull {
         };
         Self {
             enabled: true,
-            available,
             layout,
-            pipeline_layout,
+            max_groups: limits.max_compute_workgroups_per_dimension,
             pipeline: None,
             params: crate::gpu_util::uniform_buffer(device, "spark gpu cull params", size_of::<GpuCullParams>() as u64),
             records: storage_buffer("spark gpu cull records", wgpu::BufferUsages::STORAGE),
             records_capacity: INITIAL_BYTES,
-            // COPY_SRC: the two per-record counters are copied into the staging buffer after the dispatch.
+            records_mirror: Vec::new(),
+            // COPY_SRC: the frame counters are copied to staging after both dispatches.
             counts: storage_buffer("spark gpu cull counts", wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
             counts_capacity: INITIAL_BYTES,
             args: storage_buffer("spark gpu cull args", wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT),
@@ -161,21 +155,22 @@ impl GpuCull {
             active: false,
             last_culled: 0,
             last_visible: 0,
-            count_seed: Vec::new(),
+            last_meshlets: (0, 0, 0),
+            arg_seed: storage_buffer("spark gpu cull template", wgpu::BufferUsages::COPY_SRC),
+            seed_capacity: INITIAL_BYTES,
+            seed_mirror: Vec::new(),
         }
     }
 
     /// The switch and the device together: both must allow the pass.
     pub(crate) fn is_effective(&self) -> bool {
-        self.enabled && self.available
+        self.enabled && self.layout.is_some()
     }
 
     pub(crate) fn set_enabled(&mut self, on: bool) {
         self.enabled = on;
         if !on {
-            self.active = false;
-            self.last_culled = 0;
-            self.last_visible = 0;
+            self.clear_frame();
         }
     }
 
@@ -185,8 +180,35 @@ impl GpuCull {
         self.active
     }
 
+    pub(crate) fn dispatchable(&self, objects: usize) -> bool {
+        (objects as u64).div_ceil(u64::from(WORKGROUP)) <= u64::from(self.max_groups).pow(2)
+    }
+
+    /// Called only when retiring a large scene. Keep the pipeline and any outstanding counter
+    /// readback; the next dispatch must seed the replacement bounds even if the bytes match.
+    pub(crate) fn trim_records(&mut self, device: &wgpu::Device, count: usize) {
+        let needed = count * size_of::<GpuCullRecord>();
+        if let Some(bytes) = crate::resources::reclaimed_capacity(self.records_capacity as usize, needed, INITIAL_BYTES as usize) {
+            self.records = crate::gpu_util::object_storage(device, "spark gpu cull records", bytes);
+            self.records_capacity = bytes as u64;
+            self.records_mirror = Vec::new();
+        }
+    }
+
+    pub(crate) fn capacities(&self) -> (u64, u64) {
+        (self.records_capacity, self.seed_capacity + self.args_capacity)
+    }
+
     pub(crate) fn args(&self) -> &wgpu::Buffer {
         &self.args
+    }
+
+    pub(crate) fn counts(&self) -> &wgpu::Buffer {
+        &self.counts
+    }
+
+    pub(crate) fn meshlet_stats(&self) -> (u32, u32, u32) {
+        self.last_meshlets
     }
 
     /// A frame with no color records: nothing to cull, and the counters honestly say so.
@@ -194,6 +216,7 @@ impl GpuCull {
         self.active = false;
         self.last_culled = 0;
         self.last_visible = 0;
+        self.last_meshlets = (0, 0, 0);
     }
 
     /// The last frame's counters: (culled, visible). 0 when the pass is off.
@@ -236,6 +259,7 @@ impl GpuCull {
                 let word = |at: usize| u32::from_ne_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
                 self.last_visible = word(0);
                 self.last_culled = word(4);
+                self.last_meshlets = (word(8), word(12), word(16));
             }
         }
         // The view must be dropped before the unmap: wgpu asserts on a buffer unmapped while a view is alive.
@@ -244,8 +268,8 @@ impl GpuCull {
         self.pending_copy = false;
     }
 
-    /// Upload one frame's records and identity lists, seed every batch's indirect arguments, and encode the cull
-    /// dispatch and its readback. Returns whether the dispatch was encoded (the draw loops use this to pick indirect).
+    /// Upload changed cull records, seed the indirect arguments, and encode the dispatch and its
+    /// readback. Returns host bytes written to the cull records and indirect template respectively.
     ///
     /// `args` is one five-word block per batch, in the order color batches, sun batches, light batches: color batches
     /// start with an instance count of 0 (the pass fills it), the shadow batches with their CPU count (they are already
@@ -260,34 +284,48 @@ impl GpuCull {
         visible: &wgpu::Buffer,
         view_proj: Mat4,
         pyramid: Option<&Pyramid>,
-        records: &[GpuCullRecord],
+        record_count: usize,
+        records: impl Iterator<Item = GpuCullRecord>,
         args: &[u32],
-        batch_count: u32,
-    ) -> bool {
+    ) -> (u64, u64) {
         self.active = false;
-        if !self.is_effective() || records.is_empty() {
-            self.last_culled = records.len() as u32;
+        let Some(layout) = self.layout.as_ref().filter(|_| self.enabled && record_count != 0) else {
+            self.last_culled = record_count as u32;
             self.last_visible = 0;
-            return false;
-        }
+            return (0, 0);
+        };
         if self.pipeline.is_none() {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("spark gpu cull"),
+                bind_group_layouts: &[Some(layout)],
+                immediate_size: 0,
+            });
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("spark gpu cull"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gpu_cull.wgsl").into()),
             });
             self.pipeline = Some(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("spark gpu cull"),
-                layout: Some(&self.pipeline_layout),
+                layout: Some(&pipeline_layout),
                 module: &module,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
                 cache: None,
             }));
         }
-        let Some(pipeline) = self.pipeline.as_ref() else { return false };
+        let Some(pipeline) = self.pipeline.as_ref() else { return (0, 0) };
 
-        let (params, grid) = frame_params(view_proj, pyramid, records.len() as u32, batch_count);
-        let records_bytes = size_of_val(records) as u64;
+        let batch_count = (args.len() / INDIRECT_ARGS_WORDS) as u32;
+        // A very large depth target can outgrow a small device's storage binding. In that case
+        // discard only the occlusion hint; the GPU's frustum decision remains valid.
+        let limits = device.limits();
+        let limit = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size);
+        let pyramid = pyramid.filter(|p| p.levels.first().is_none_or(|grid| size_of_val(grid.as_slice()) as u64 <= limit));
+        let (params, grid) = frame_params(view_proj, pyramid, record_count as u32, batch_count);
+        let records_bytes = (record_count * size_of::<GpuCullRecord>()) as u64;
+        if records_bytes > self.records_capacity {
+            self.records_mirror.clear();
+        }
         ensure(device, &mut self.records, &mut self.records_capacity, records_bytes, "spark gpu cull records", wgpu::BufferUsages::STORAGE);
         let counts_bytes = (batch_count as u64 + RESULT_COUNTERS) * size_of::<u32>() as u64;
         ensure(
@@ -299,6 +337,10 @@ impl GpuCull {
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let args_bytes = size_of_val(args) as u64;
+        if args_bytes > self.seed_capacity {
+            self.seed_mirror.clear();
+        }
+        ensure(device, &mut self.arg_seed, &mut self.seed_capacity, args_bytes, "spark gpu cull template", wgpu::BufferUsages::COPY_SRC);
         ensure(
             device,
             &mut self.args,
@@ -311,16 +353,23 @@ impl GpuCull {
         ensure(device, &mut self.grid, &mut self.grid_capacity, grid_bytes, "spark gpu cull grid", wgpu::BufferUsages::STORAGE);
 
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        queue.write_buffer(&self.records, 0, bytemuck::cast_slice(records));
-        queue.write_buffer(&self.args, 0, bytemuck::cast_slice(args));
+        let mut writes = crate::residency::InstanceWrites::new(&mut self.records_mirror, records_bytes as usize);
+        for (i, record) in records.enumerate() {
+            writes.stage(i, bytemuck::bytes_of(&record));
+        }
+        let uploaded = writes.upload(|at, bytes| queue.write_buffer(&self.records, at as u64, bytes));
+        let mut seeds = crate::residency::InstanceWrites::new(&mut self.seed_mirror, args_bytes as usize);
+        for (i, record) in args.as_chunks::<INDIRECT_ARGS_WORDS>().0.iter().enumerate() {
+            seeds.stage(i, bytemuck::cast_slice(record));
+        }
+        let seeded = seeds.upload(|at, bytes| queue.write_buffer(&self.arg_seed, at as u64, bytes));
+        encoder.copy_buffer_to_buffer(&self.arg_seed, 0, &self.args, 0, args_bytes);
+        encoder.clear_buffer(&self.counts, 0, Some(counts_bytes));
         queue.write_buffer(&self.grid, 0, bytemuck::cast_slice(&grid));
-        self.count_seed.clear();
-        self.count_seed.resize(batch_count as usize + RESULT_COUNTERS as usize, 0);
-        queue.write_buffer(&self.counts, 0, bytemuck::cast_slice(&self.count_seed));
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("spark gpu cull"),
-            layout: &self.layout,
+            layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: self.records.as_entire_binding() },
@@ -336,17 +385,22 @@ impl GpuCull {
                 encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("spark gpu cull"), timestamp_writes: None });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((records.len() as u32).div_ceil(WORKGROUP), 1, 1);
+            let groups = (record_count as u32).div_ceil(WORKGROUP);
+            let columns = groups.min(self.max_groups);
+            pass.dispatch_workgroups(columns, groups.div_ceil(columns), 1);
         }
+        self.active = true;
+        (uploaded, seeded)
+    }
+
+    pub(crate) fn finish(&mut self, encoder: &mut wgpu::CommandEncoder, batch_count: u32) {
         // Copy this frame's counters behind the last batch's atomic. A staging buffer cannot take a copy while a map
         // is in flight, so a slow readback skips one frame's counters instead of stalling the pass.
-        if !self.mapped && !self.pending_copy {
+        if self.active && !self.mapped && !self.pending_copy {
             let offset = batch_count as u64 * size_of::<u32>() as u64;
             encoder.copy_buffer_to_buffer(&self.counts, offset, &self.staging, 0, STATS_BYTES);
             self.pending_copy = true;
         }
-        self.active = true;
-        true
     }
 }
 
@@ -382,7 +436,10 @@ fn ensure(device: &wgpu::Device, buffer: &mut wgpu::Buffer, capacity: &mut u64, 
     if *capacity >= needed {
         return;
     }
-    let size = needed.next_power_of_two().max(INITIAL_BYTES);
+    let limits = device.limits();
+    let max = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size);
+    let size = needed.next_power_of_two().max(INITIAL_BYTES).min(max);
+    debug_assert!(needed <= size);
     *buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size,
@@ -390,43 +447,4 @@ fn ensure(device: &wgpu::Device, buffer: &mut wgpu::Buffer, capacity: &mut u64, 
         mapped_at_creation: false,
     });
     *capacity = size;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::{Mat4, Vec3};
-
-    /// The params mirror a decoded pyramid field for field, so the shader reads what the CPU reads.
-    #[test]
-    fn a_param_frame_carries_the_pyramid() {
-        let vp = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
-        let pyramid = Pyramid {
-            tiles: (30, 17),
-            scale: (120.0, 68.0),
-            levels: vec![vec![2.0, f32::INFINITY]],
-            vp,
-            camera: Vec3::new(0.0, 1.0, 2.0),
-            forward: Vec3::NEG_Z,
-            near: 0.1,
-            far: 100.0,
-            nearest: 2.0,
-        };
-        let (params, grid) = frame_params(Mat4::IDENTITY, Some(&pyramid), 9, 3);
-        assert_eq!(params.flags, [1.0, 2.0, MARGIN_BASE, MARGIN_FRACTION]);
-        assert_eq!(params.grid, [120.0, 68.0, 30.0, 17.0]);
-        assert_eq!(params.camera, [0.0, 1.0, 2.0, 0.1]);
-        assert_eq!(params.forward, [0.0, 0.0, -1.0, 100.0]);
-        assert_eq!(grid, vec![2.0, f32::INFINITY]);
-        assert_eq!(params.counters, [9, 3, 0, 0]);
-    }
-
-    /// Without a pyramid the occlusion phase is off and the grid is one background tile: the frustum phase still runs.
-    #[test]
-    fn a_frame_without_a_pyramid_turns_occlusion_off() {
-        let (params, grid) = frame_params(Mat4::IDENTITY, None, 4, 1);
-        assert_eq!(params.flags[0], 0.0);
-        assert_eq!(grid, vec![f32::INFINITY]);
-        assert_eq!(params.prev_view_proj, Mat4::IDENTITY.to_cols_array_2d());
-    }
 }

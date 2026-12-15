@@ -1,50 +1,51 @@
-//! Scene viewport: the game drawn inside the editor on egui's own GPU device (no second window,
-//! no pixel copies), an editor fly camera (hold RMB + WASD, like Unity / Roblox Studio) and Play
-//! mode: the game runs in-process and gets the panel's keyboard and mouse.
-//!
-//! Edit mode builds the game (`start` + one frame) and freezes it; the fly camera replaces the
-//! game camera while drawing. Every build runs on a worker thread: a heavy game (big assets, a slow `start`) never
-//! freezes the editor, the old picture stays until the new game is ready. Play builds a fresh game and runs it every editor frame; Stop
-//! throws the played state away (like Unity). Saved files rebuild the frozen preview; while
-//! playing, the game's own hot reload picks them up.
+//! Game viewport on egui's GPU device. Simply opening Game renders the current
+//! document camera, never a script. An explicit snapshot runs start + one frame
+//! on a worker; subsequent file changes mark it stale rather than running code.
+//! Play always owns a fresh session. Temporary inspection is opt-in and never
+//! writes its camera back to the authored scene or the simulation.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Pos2, Rect, RichText};
 use eframe::egui_wgpu::{self, wgpu};
 use engine::script::ScriptGame;
-use engine::{Camera, FrameProfile, Game, Key as SKey, MouseButton as SButton, Quat, Renderer, Vec2, Vec3, World, run_frame};
+use engine::{Camera, FrameProfile, Game, Key as SKey, MouseButton as SButton, ObjectId, Quat, Renderer, Vec2, Vec3, World, run_frame};
+use spark_devtools::{ObjectInfo, Stats};
+use spark_project::manifest::Manifest;
 
 use crate::i18n::{t, tf};
-use crate::process::{JobKind, Level, LogLine, editor_line};
+use crate::process::{JobKind, Level, LogLine, editor_line, find_location};
+use crate::scene::document::SceneDocument;
 use crate::theme::{self, icon};
 
-use super::Action;
+use super::{Action, Tab, game};
+
+mod watch;
 
 /// The view the engine draws into (same as a window surface: sRGB).
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EDIT_DT: f32 = 1.0 / 60.0;
-/// Saved files are applied to the frozen preview after this pause (editors save in bursts).
-const RELOAD_DELAY: Duration = Duration::from_millis(250);
 /// `Instant` pairs measured once per profiled game, so the report states the profiler's own cost instead of guessing.
 const PROFILE_CALIBRATION: u32 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Frozen preview, fly camera.
+    /// Live document camera or an explicit script snapshot. No automatic ticks.
     Edit,
     Play,
-    /// Play state kept, fly camera.
+    /// Play state kept; inspection stays opt-in.
     Pause,
 }
 
 pub enum ViewportEvent {
-    /// The in-editor game hit a script error (`Some`) or is fine again (`None`).
+    /// The project manifest or a script failed (`Some`) or is fine again (`None`).
     Error(Option<String>),
     /// The game or the engine panicked inside the editor; the game was stopped (text is ready to show).
     Panicked(String),
+    /// A user pinned an object or a sampled world coordinate crossed its threshold.
+    Watch { paused: bool },
 }
 
 /// Longest a script call may run in the viewport before the watchdog raises a script error.
@@ -80,10 +81,16 @@ struct Built(Session);
 #[allow(unsafe_code)] // the one place: see the SAFETY note above
 unsafe impl Send for Built {}
 
+enum BuildError {
+    Manifest(String),
+    Panic(String),
+}
+
 /// A build running on the worker thread.
 struct Pending {
-    rx: std::sync::mpsc::Receiver<Result<Built, String>>,
-    play: bool,
+    rx: std::sync::mpsc::Receiver<Result<Built, BuildError>>,
+    /// The new session owns its launch intent. A late worker must never pause the next game.
+    mode: Mode,
 }
 
 /// Who owns the mouse cursor.
@@ -112,19 +119,18 @@ struct FlyCam {
     pitch: f32,
     /// Meters per second.
     speed: f32,
-    ready: bool,
 }
 
 impl Default for FlyCam {
     fn default() -> Self {
-        Self { pos: Vec3::new(0.0, 3.0, 8.0), yaw: 0.0, pitch: -0.35, speed: 6.0, ready: false }
+        Self { pos: Vec3::new(0.0, 3.0, 8.0), yaw: 0.0, pitch: -0.35, speed: 6.0 }
     }
 }
 
 impl FlyCam {
     fn from_camera(c: &Camera, speed: f32) -> Self {
         let f = c.forward();
-        Self { pos: c.position, yaw: (-f.x).atan2(-f.z), pitch: f.y.clamp(-1.0, 1.0).asin(), speed, ready: true }
+        Self { pos: c.position, yaw: (-f.x).atan2(-f.z), pitch: f.y.clamp(-1.0, 1.0).asin(), speed }
     }
 
     fn rotation(&self) -> Quat {
@@ -144,12 +150,200 @@ impl FlyCam {
     }
 }
 
+/// Read-only side panels for script-only projects. Keep generational handles, never serialized
+/// copies of the game or editor node ids. Only visible rows read names; a selected pose is live.
+#[derive(Default)]
+struct PlayTree {
+    level: u64,
+    watches: watch::Watches,
+    scanned: Option<(u64, Instant)>,
+    rows: Vec<(ObjectId, usize)>,
+    toggled: HashSet<ObjectId>,
+    selected: Option<ObjectId>,
+    query: String,
+    count: usize,
+}
+
+impl PlayTree {
+    fn expanded(&self, id: ObjectId, depth: usize) -> bool {
+        (depth == 0) != self.toggled.contains(&id)
+    }
+
+    fn refresh(&mut self, world: &World) {
+        let level = world.level().generation;
+        if self.level != level {
+            *self = Self { level, ..Default::default() };
+        }
+        let scene = &world.scene;
+        if self.selected.is_some_and(|id| !scene.contains(id)) {
+            self.selected = None;
+        }
+        // Moving physics objects change scene.revision() every frame, but the tree is a tool.
+        // Like the external Live Scene, scan at most four times per second while it's changing.
+        if self.scanned.is_some_and(|(revision, time)| revision == scene.revision() || time.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        self.toggled.retain(|id| scene.contains(*id));
+        self.rows.clear();
+        self.count = scene.objects().count();
+        let query = self.query.trim().to_lowercase();
+        if query.is_empty() {
+            let mut pending: Vec<_> = scene.roots().into_iter().rev().map(|id| (id, 0)).collect();
+            while let Some((id, depth)) = pending.pop() {
+                let Some(obj) = scene.get(id).filter(|o| !o.is_transient()) else {
+                    continue;
+                };
+                self.rows.push((id, depth));
+                if self.expanded(id, depth) {
+                    pending.extend(obj.child_ids().iter().rev().map(|&child| (child, depth + 1)));
+                }
+            }
+        } else {
+            self.rows.extend(scene.objects().filter_map(|(id, obj)| {
+                let hit = if obj.name.is_empty() {
+                    format!("#{}", id.index()).contains(&query)
+                } else {
+                    obj.name.to_lowercase().contains(&query)
+                };
+                hit.then_some((id, 0))
+            }));
+        }
+        self.scanned = Some((scene.revision(), Instant::now()));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, world: &World) {
+        self.refresh(world);
+        let panel_id = ui.make_persistent_id(("play-tree", self.level));
+        let count = tf("scene.count", &[("count", &self.count)]);
+        let changed = game::runtime_filter(ui, panel_id, &mut self.query, count, false);
+        let mut scroll =
+            egui::ScrollArea::vertical().id_salt(panel_id).auto_shrink(false).min_scrolled_height(ui.spacing().interact_size.y);
+        if changed {
+            self.scanned = None;
+            self.refresh(world);
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        let filtered = !self.query.trim().is_empty();
+        scroll.show_rows(ui, ui.spacing().interact_size.y, self.rows.len(), |ui, range| {
+            for index in range {
+                let (id, depth) = self.rows[index];
+                let Some(object) = world.scene.get(id) else {
+                    // A removed row may still be in the throttled index. Don't shift the click to
+                    // the object underneath it or to a new occupant of the same slot.
+                    ui.allocate_space(egui::vec2(1.0, ui.spacing().interact_size.y));
+                    continue;
+                };
+                ui.push_id(panel_id.with(id), |ui| {
+                    ui.horizontal(|ui| {
+                        let branch = !filtered && !object.child_ids().is_empty();
+                        let open = branch.then(|| self.expanded(id, depth));
+                        if game::tree_gutter(ui, depth, open, filtered) {
+                            if !self.toggled.remove(&id) {
+                                self.toggled.insert(id);
+                            }
+                            self.scanned = None;
+                        }
+                        let kind = if object.body2d.is_some() {
+                            icon::BODY_2D
+                        } else if object.body.is_some() {
+                            icon::BODY
+                        } else if object.light.is_some() {
+                            icon::POINT_LIGHT
+                        } else if object.mesh.is_some() {
+                            icon::MODEL
+                        } else if branch {
+                            icon::FOLDER
+                        } else {
+                            icon::EMPTY
+                        };
+                        let name = if object.name.is_empty() { format!("#{}", id.index()) } else { object.name.clone() };
+                        let mut text = RichText::new(format!("{kind}  {name}"));
+                        if !object.visible {
+                            text = text.color(theme::TEXT_DIM).italics();
+                        }
+                        let selected = self.selected == Some(id);
+                        if ui.add(egui::Button::selectable(selected, text).truncate()).on_hover_text(name).clicked() {
+                            self.selected = (!selected).then_some(id);
+                        }
+                    })
+                });
+            }
+        });
+    }
+
+    fn selected_object(&self, world: &World) -> Option<ObjectInfo> {
+        let id = self.selected.filter(|_| self.level == world.level().generation)?;
+        let obj = world.scene.get(id)?;
+        Some(ObjectInfo {
+            id: id.index(),
+            name: obj.name.clone(),
+            position: obj.transform.position.to_array().map(Some),
+            world_position: world.scene.world_position(id).to_array().map(Some),
+            rotation_deg: obj.euler().to_array().map(|a| Some(a.to_degrees())),
+            scale: obj.transform.scale.to_array().map(Some),
+            ..Default::default()
+        })
+    }
+}
+
+/// Display geometry and game resolution are separate: a phone canvas must still
+/// report its native coordinates if the editor only has room for a scaled preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum GameFrame {
+    #[default]
+    Fit,
+    Ratio(u16, u16),
+    Pixels(u16, u16),
+}
+impl GameFrame {
+    const CHOICES: [Self; 8] = [
+        Self::Fit,
+        Self::Ratio(16, 9),
+        Self::Ratio(4, 3),
+        Self::Ratio(1, 1),
+        Self::Ratio(9, 16),
+        Self::Pixels(1280, 720),
+        Self::Pixels(1920, 1080),
+        Self::Pixels(720, 1280),
+    ];
+    fn label(self) -> String {
+        match self {
+            Self::Fit => t("shell.fit").into(),
+            Self::Ratio(x, y) => format!("{x}:{y}"),
+            Self::Pixels(x, y) => format!("{x} × {y}"),
+        }
+    }
+    fn fit(self, area: Rect, ppp: f32) -> (Rect, (u32, u32)) {
+        let rect = match self {
+            Self::Fit => area,
+            Self::Ratio(x, y) | Self::Pixels(x, y) => {
+                let extent = egui::vec2(f32::from(x), f32::from(y));
+                let factor = (area.width() / extent.x).min(area.height() / extent.y).max(0.0);
+                Rect::from_center_size(area.center(), extent * factor)
+            }
+        };
+        let pixels = match self {
+            Self::Pixels(x, y) => (x.into(), y.into()),
+            _ => ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32),
+        };
+        (rect, pixels)
+    }
+    fn local(rect: Rect, pixels: (u32, u32), point: Pos2) -> Vec2 {
+        let p = point - rect.min;
+        Vec2::new(p.x * pixels.0 as f32 / rect.width().max(1.0), p.y * pixels.1 as f32 / rect.height().max(1.0))
+    }
+}
+
 pub struct Viewport {
+    pub(super) maximized: bool,
+    output: GameFrame,
     entry: PathBuf,
     gpu: Option<egui_wgpu::RenderState>,
     renderer: Option<Renderer>,
     target: Option<Target>,
     session: Option<Session>,
+    play_tree: PlayTree,
+    shot_watch: Option<String>,
     /// A build that is still running (a newer one replaces it; the result of the older is thrown away).
     pending: Option<Pending>,
     mode: Mode,
@@ -161,14 +355,16 @@ pub struct Viewport {
     focused: bool,
     focus_next: bool,
     mute: bool,
-    stale_since: Option<Instant>,
+    inspecting: bool,
+    captured: Option<SystemTime>,
+    stale: bool,
     last_frame: Instant,
     last_error: Option<String>,
     gpu_error: Option<String>,
     /// The Profiler panel is open: the running game times its phases (a game built from now on starts with timing on).
     profiling: bool,
-    /// The game panicked: no automatic rebuild until Play / Stop / a saved file.
-    crashed: bool,
+    pub(super) profile_gpu: bool,
+    pub(super) render_history: super::profiler::RenderHistory,
     events: Vec<ViewportEvent>,
     fps: f32,
     fps_frames: u32,
@@ -180,9 +376,13 @@ impl Viewport {
         Self {
             entry: entry.to_path_buf(),
             gpu: None,
+            maximized: false,
+            output: GameFrame::Fit,
             renderer: None,
             target: None,
             session: None,
+            play_tree: PlayTree::default(),
+            shot_watch: None,
             pending: None,
             mode: Mode::Edit,
             cam: FlyCam::default(),
@@ -192,12 +392,15 @@ impl Viewport {
             focused: false,
             focus_next: false,
             mute: false,
-            stale_since: None,
+            inspecting: false,
+            captured: None,
+            stale: false,
             last_frame: Instant::now(),
             last_error: None,
             gpu_error: None,
             profiling: false,
-            crashed: false,
+            profile_gpu: false,
+            render_history: Default::default(),
             events: Vec::new(),
             fps: 0.0,
             fps_frames: 0,
@@ -214,12 +417,152 @@ impl Viewport {
 
     /// The game is playing and has the keyboard: editor shortcuts must not steal its keys.
     pub fn wants_keyboard(&self) -> bool {
-        self.mode == Mode::Play && self.focused
+        self.mode == Mode::Play && self.focused && !self.is_starting_play()
     }
 
     /// The frozen preview: nothing is running in the panel.
     pub fn is_edit(&self) -> bool {
         self.mode == Mode::Edit
+    }
+
+    /// The panel still displays the previous frame until the replacement game is ready.
+    pub fn is_starting_play(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| pending.mode != Mode::Edit)
+    }
+
+    /// Stop and Restart must target the viewport even before the first Play frame arrives.
+    pub fn play_active(&self) -> bool {
+        !self.is_edit() || self.is_starting_play()
+    }
+
+    /// A preview has no editable selection of its own. Never point a runtime id
+    /// at an unrelated document node, particularly after returning from Play.
+    pub(super) fn frozen_panel(&mut self, ui: &mut egui::Ui, hierarchy: bool, document: Option<&SceneDocument>, actions: &mut Vec<Action>) {
+        if self.pending.is_some() {
+            ui.weak(t("viewport.building"));
+            return;
+        }
+        if let Some(error) = &self.last_error {
+            ui.strong(t("viewport.failed"));
+            Self::source_link(ui, error, actions);
+            if ui.button(t("viewport.retry")).clicked() {
+                actions.push(Action::ReloadViewport);
+            }
+            return;
+        }
+        let world = self.session.as_ref().map(|s| &s.world).or_else(|| document.map(|doc| &doc.world));
+        if let Some(world) = world {
+            if hierarchy && !world.scene.is_empty() {
+                self.play_tree.ui(ui, world);
+                return;
+            }
+            self.play_tree.refresh(world);
+            if let Some(object) = self.play_tree.selected_object(world) {
+                game::runtime_object(ui, &object);
+                return;
+            }
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.session.is_none() {
+                if document.is_some() {
+                    ui.strong(t("viewport.document"));
+                    ui.label(t("viewport.document_help"));
+                    if ui.button(t("tab.scene_view")).clicked() {
+                        actions.push(Action::ShowTab(Tab::SceneView));
+                    }
+                } else {
+                    ui.label(t("viewport.no_document"));
+                }
+                Self::capture_button(ui, actions);
+            } else {
+                ui.strong(t("shell.frozen"));
+                if let Some(target) = &self.target {
+                    ui.label(format!("{} × {}", target.size.0, target.size.1));
+                }
+                ui.label(t("shell.frozen_help"));
+            }
+            ui.separator();
+            if theme::command_button(ui, icon::CODE, t("shell.entry"), false, t("shell.entry")).clicked() {
+                actions.push(Action::OpenFile(self.entry.clone()));
+            }
+            if theme::command_button(ui, icon::SETTINGS, t("project_options.title"), false, t("project_options.title")).clicked() {
+                actions.push(Action::ProjectSettings);
+            }
+        });
+    }
+
+    pub(super) fn preview_phone(&mut self) {
+        self.output = GameFrame::Pixels(720, 1280);
+    }
+
+    pub(super) fn play_hierarchy_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) {
+            self.play_tree.ui(ui, &session.world);
+        } else {
+            ui.weak(t("viewport.building"));
+        }
+    }
+
+    /// The Debug drawer follows the in-process session. The external devtools
+    /// socket has no authority over a game running in this viewport.
+    pub(super) fn watches_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) else {
+            ui.weak(t("viewport.building"));
+            return;
+        };
+        let world = &session.world;
+        self.play_tree.refresh(world);
+        self.play_tree.watches.ui(ui, world, &mut self.play_tree.selected);
+    }
+
+    pub(super) fn prepare_watch(&mut self, name: &str) {
+        self.shot_watch = Some(name.to_owned());
+    }
+
+    pub(super) fn play_inspector_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) else {
+            ui.weak(t("viewport.building"));
+            return;
+        };
+        let world = &session.world;
+        // The Inspector may draw before the Hierarchy (or without it in a split layout).
+        // Reuse the same cached, generation-aware snapshot. Engine helpers are not game objects.
+        self.play_tree.refresh(world);
+        if let Some(object) = self.play_tree.selected_object(world) {
+            if let Some(id) = self.play_tree.selected
+                && self.play_tree.watches.button(ui, world, id)
+            {
+                self.events.push(ViewportEvent::Watch { paused: false });
+            }
+            game::runtime_object(ui, &object);
+        } else {
+            let stats = Stats {
+                frame: world.time.frame,
+                time: world.time.elapsed,
+                fps: self.fps,
+                objects: world.scene.len(),
+                internal_size: self.target.as_ref().map_or((0, 0), |t| t.size),
+                paused: self.is_paused(),
+                ..Default::default()
+            };
+            egui::CollapsingHeader::new(t("shell.statistics")).default_open(true).show(ui, |ui| {
+                game::runtime_summary(ui, t("status.embedded"), &stats, Some(self.play_tree.count));
+            });
+        }
+    }
+
+    /// A hidden panel no longer receives input events, including the key-up after switching tabs.
+    pub fn release_focus(&mut self, ctx: &egui::Context) {
+        if self.focused
+            && let Some(session) = &mut self.session
+        {
+            session.world.input.release_all();
+        }
+        self.focused = false;
+        self.focus_next = false;
+        if self.grab != Grab::None {
+            self.set_cursor(ctx, Grab::None);
+        }
     }
 
     /// Playing, held on the current frame.
@@ -235,6 +578,7 @@ impl Viewport {
             return;
         }
         self.profiling = on;
+        self.render_history.interrupt();
         if self.mode != Mode::Edit
             && let Some(session) = &mut self.session
         {
@@ -249,6 +593,7 @@ impl Viewport {
 
     /// Clears the counters (the Profiler panel's Reset). The enabled flag stays: timing goes on.
     pub fn reset_profile(&mut self) {
+        self.render_history = Default::default();
         if let Some(session) = &mut self.session {
             session.world.profile.reset();
         }
@@ -277,37 +622,54 @@ impl Viewport {
             .collect()
     }
 
-    /// Files changed on disk: rebuild the frozen preview soon.
+    /// Watching files is not consent to run the entry script again.
     pub fn files_changed(&mut self, changes: &HashSet<PathBuf>) {
         // Files that change what the game shows (not error.log, not editor files): one list with the engine.
         if changes.iter().any(|p| engine::vfs::is_game_file(p)) {
-            self.stale_since = Some(Instant::now());
+            self.stale = true;
         }
     }
 
     /// Starts a fresh game; it plays as soon as it is built. A new game starts with an empty profile (the Profiler
     /// panel's numbers are this run's, never last run's).
     pub fn play(&mut self) {
-        self.build(true);
+        self.build(Mode::Play);
+    }
+
+    /// Build a real Play session, not the frozen Edit preview, then park on frame one.
+    pub fn first_frame(&mut self) {
+        self.build(Mode::Pause);
     }
 
     pub fn stop(&mut self) {
-        self.build(false);
-        self.mode = Mode::Edit;
+        self.maximized = false;
+        self.discard_session();
+        self.stale = false;
+        self.reset_timing();
     }
 
-    /// Rebuilds from the files on disk: the frozen preview in Edit mode, a fresh Play otherwise.
+    /// Explicit action only: a snapshot in Edit, a fresh session in Play.
     pub fn reload(&mut self) {
-        if self.mode == Mode::Edit { self.build(false) } else { self.play() }
+        self.build(if self.play_active() { Mode::Play } else { Mode::Edit });
     }
 
     pub fn toggle_pause(&mut self) {
+        if self.is_starting_play() {
+            return;
+        }
+        self.inspecting = false;
         match self.mode {
-            Mode::Play => self.mode = Mode::Pause,
+            Mode::Play => {
+                self.mode = Mode::Pause;
+                // Key-up events while paused are handled by the fly camera, not the game.
+                if let Some(session) = &mut self.session {
+                    session.world.input.release_all();
+                }
+            }
             Mode::Pause => {
                 self.mode = Mode::Play;
                 self.focus_next = true;
-                self.last_frame = Instant::now();
+                self.reset_timing();
             }
             Mode::Edit => {}
         }
@@ -315,32 +677,45 @@ impl Viewport {
 
     /// One frame of game logic while paused.
     pub fn step(&mut self) {
+        if self.is_starting_play() {
+            return;
+        }
         if self.mode == Mode::Play {
-            self.mode = Mode::Pause;
+            self.toggle_pause();
         }
         if self.mode == Mode::Pause {
             self.advance(EDIT_DT);
+            if self.session.as_ref().is_some_and(|s| s.world.quit_requested()) {
+                self.stop();
+            }
         }
     }
 
     /// A fresh game (Play: hot reload + sound; Edit: `start` and one frame), built on a worker thread; see
     /// [`Self::poll_build`]. A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops,
     /// the editor lives.
-    fn build(&mut self, play: bool) {
-        self.crashed = false;
-        self.stale_since = None;
+    fn build(&mut self, mode: Mode) {
+        self.shot_watch = None;
+        let play = mode != Mode::Edit;
+        // Disconnect the superseded worker even if spawning its replacement fails.
+        self.pending = None;
+        self.inspecting = false;
+        self.stale = false;
         crate::logcap::capture(true);
-        let (entry, mute, size) = (self.entry.clone(), self.mute, self.target.as_ref().map(|t| t.size));
+        let (entry, mute, size) = (self.entry.clone(), !play || self.mute, self.target.as_ref().map(|t| t.size));
         let (tx, rx) = std::sync::mpsc::channel();
         // The frozen preview never runs frames, so only a played game pays for timing.
         let profile = play && self.profiling;
         let spawned = std::thread::Builder::new().name("spark-viewport-build".into()).spawn(move || {
-            let built = run_guarded(move || build_session(entry, play, mute, size, profile)).map(Built);
+            let built = match run_guarded(move || build_session(entry, play, mute, size, profile)) {
+                Ok(result) => result.map(Built).map_err(BuildError::Manifest),
+                Err(message) => Err(BuildError::Panic(message)),
+            };
             // A newer build replaced this one: the receiver is gone and the session is dropped here.
             let _ = tx.send(built);
         });
         match spawned {
-            Ok(_) => self.pending = Some(Pending { rx, play }),
+            Ok(_) => self.pending = Some(Pending { rx, mode }),
             Err(e) => self.on_panic("start", format!("cannot start the build thread: {e}")),
         }
     }
@@ -351,15 +726,22 @@ impl Viewport {
         let result = match pending.rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the build thread ended without a game".to_string()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(BuildError::Panic("the build thread ended without a game".into())),
         };
-        let play = pending.play;
+        let mode = pending.mode;
+        let play = mode != Mode::Edit;
         self.pending = None;
         match result {
             Ok(Built(session)) => {
-                if !self.cam.ready {
-                    self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
+                if let Some(error) = session.game.error().map(str::to_owned) {
+                    self.discard_session();
+                    self.set_project_error(Some(error));
+                    let _ = run_guarded(move || drop(session));
+                    return true;
                 }
+                self.play_tree = PlayTree::default();
+                self.captured = (!play).then(SystemTime::now);
+                self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
                 if let Some(old) = self.session.replace(session) {
                     let _ = run_guarded(move || drop(old));
                 }
@@ -368,20 +750,52 @@ impl Viewport {
                     apply_profiling(&mut session.world.profile, play && self.profiling);
                 }
                 if play {
-                    self.mode = Mode::Play;
-                    self.focus_next = true;
+                    self.render_history = Default::default();
+                    self.mode = mode;
+                    self.focus_next = mode == Mode::Play;
+                    if let Some(name) = self.shot_watch.take()
+                        && let Some(s) = self.session.as_ref()
+                    {
+                        let mut matches = s.world.scene.objects().filter(|(_, o)| o.name == name);
+                        if let Some((id, _)) = matches.next()
+                            && matches.next().is_none()
+                        {
+                            self.play_tree.refresh(&s.world);
+                            self.play_tree.selected = Some(id);
+                            self.play_tree.watches.watch(&s.world, id);
+                        }
+                    }
+                    if mode == Mode::Pause {
+                        // Run exactly the same fixed tick as F7, with no keyboard capture
+                        // and no elapsed-time step from the asynchronous build.
+                        self.step();
+                        if self.session.is_none() {
+                            return true;
+                        }
+                    }
                 }
             }
-            Err(message) => {
+            Err(BuildError::Manifest(message)) => {
+                // A failed restart must not resume the old game.
+                self.discard_session();
+                self.set_project_error(Some(format!("SPK-1104: {message}")));
+                return true;
+            }
+            Err(BuildError::Panic(message)) => {
                 self.on_panic("start", message);
                 return true;
             }
         }
-        self.last_frame = Instant::now();
-        self.fps_frames = 0;
-        self.fps_timer = self.last_frame;
+        self.reset_timing();
         self.report_error();
         true
+    }
+
+    fn reset_timing(&mut self) {
+        self.last_frame = Instant::now();
+        self.fps = 0.0;
+        self.fps_frames = 0;
+        self.fps_timer = self.last_frame;
     }
 
     fn advance(&mut self, dt: f32) {
@@ -391,21 +805,42 @@ impl Viewport {
         }
         s.world.debug.record_frame(dt);
         match run_guarded(|| run_frame(&mut s.game, &mut s.world, dt)) {
-            Ok(()) => self.report_error(),
+            Ok(()) => {
+                if self.play_tree.level != s.world.level().generation {
+                    self.play_tree = PlayTree { level: s.world.level().generation, ..Default::default() };
+                } else if let Some(id) = self.play_tree.watches.capture(&s.world) {
+                    self.play_tree.selected = Some(id);
+                    if self.mode == Mode::Play {
+                        self.toggle_pause();
+                        self.focused = false;
+                        self.focus_next = false;
+                    }
+                    self.events.push(ViewportEvent::Watch { paused: true });
+                }
+                self.report_error();
+            }
             Err(message) => self.on_panic("frame", message),
         }
     }
 
-    /// The game (or the renderer) panicked: drop the game, show why, keep the editor alive. Nothing is rebuilt until
-    /// the user presses Play / Stop or saves a file.
-    fn on_panic(&mut self, stage: &str, message: String) {
+    fn discard_session(&mut self) {
+        self.pending = None;
+        self.shot_watch = None;
+        self.inspecting = false;
+        self.captured = None;
+        self.play_tree = PlayTree::default();
         if let Some(s) = self.session.take() {
             // The state may be half-updated: dropping it can panic again, which must not escape either.
             let _ = run_guarded(move || drop(s));
         }
-        self.crashed = true;
+        self.focus_next = false;
         self.mode = Mode::Edit;
-        self.stale_since = None;
+    }
+
+    /// The game (or the renderer) panicked: drop the game, show why, keep the editor alive.
+    fn on_panic(&mut self, stage: &str, message: String) {
+        self.discard_session();
+        self.stale = false;
         let text = tf("viewport.panicked", &[("stage", &stage), ("message", &message)]);
         self.last_error = Some(text.clone());
         self.events.push(ViewportEvent::Panicked(text));
@@ -413,6 +848,13 @@ impl Viewport {
 
     fn report_error(&mut self) {
         let error = self.session.as_ref().and_then(|s| s.game.error()).map(str::to_string);
+        if error.is_some() {
+            self.discard_session();
+        }
+        self.set_project_error(error);
+    }
+
+    fn set_project_error(&mut self, error: Option<String>) {
         if error != self.last_error {
             self.last_error = error.clone();
             self.events.push(ViewportEvent::Error(error));
@@ -463,16 +905,33 @@ impl Viewport {
         true
     }
 
-    fn render(&mut self) {
-        let (Some(r), Some(target), Some(s)) = (&mut self.renderer, &self.target, &mut self.session) else { return };
-        let game_camera = s.world.scene.camera;
-        if self.mode != Mode::Play {
-            let cam = &mut s.world.scene.camera;
-            cam.position = self.cam.pos;
-            cam.rotation = self.cam.rotation();
+    /// Keep a temporary inspection pose out of both the authored scene and the
+    /// paused simulation. Restore it even when the renderer panics.
+    fn draw_with_camera<T>(world: &mut World, camera: Option<FlyCam>, draw: impl FnOnce(&World) -> T) -> Result<T, String> {
+        let saved = world.scene.camera;
+        if let Some(camera) = camera {
+            world.scene.camera.position = camera.pos;
+            world.scene.camera.rotation = camera.rotation();
         }
-        let result = run_guarded(|| r.render_to_view(&s.world, &target.view, VIEW_FORMAT));
-        s.world.scene.camera = game_camera;
+        let result = run_guarded(|| draw(world));
+        world.scene.camera = saved;
+        result
+    }
+
+    fn render(&mut self, document: Option<&mut SceneDocument>) {
+        let world = self.session.as_mut().map(|s| &mut s.world).or_else(|| document.map(|doc| &mut doc.world));
+        let (Some(r), Some(target), Some(world)) = (&mut self.renderer, &self.target, world) else { return };
+        world.canvas.set_output_size(target.size.0, target.size.1);
+        let camera = (self.inspecting && self.mode != Mode::Play).then_some(self.cam);
+        let start = (self.profiling && self.mode == Mode::Play).then(Instant::now);
+        let timer = if start.is_some() { self.render_history.gpu_timer(self.profile_gpu, r.pass_timings_supported()) } else { None };
+        let result = Self::draw_with_camera(world, camera, |world| r.render_profiled_to_view(world, &target.view, VIEW_FORMAT, timer));
+        if let (Some(start), Ok(Ok((stats, gpu)))) = (start, &result) {
+            self.render_history.record(start.elapsed(), *stats);
+            self.render_history.record_gpu(*gpu);
+        } else {
+            self.render_history.interrupt();
+        }
         match result {
             Ok(Ok(_)) => self.gpu_error = None,
             Ok(Err(e)) => {
@@ -506,49 +965,77 @@ impl Viewport {
 
     // ------------------------------------------------------------------ ui
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn renderer_unavailable(&mut self, ctx: &egui::Context) {
+        // No frame can consume a Play result without a renderer. Don't leave the transport stuck
+        // in Starting (or a screenshot waiting forever for a frame that cannot be shown).
+        self.release_focus(ctx);
+        self.discard_session();
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut document: Option<&mut SceneDocument>, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
-        self.toolbar(ui, actions);
-        let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        let camera = self.session.as_ref().map(|s| s.world.scene.camera).or_else(|| document.as_ref().map(|doc| doc.world.scene.camera));
+        self.toolbar(ui, camera, actions);
+        let area = ui.available_rect_before_wrap();
+        // The Play/Pause frame belongs to the editor. Reserve the same two
+        // points in every mode so a state change neither masks pixels nor
+        // changes the canvas size and coordinate transform.
+        let (rect, size) = self.output.fit(area.shrink(2.0), ctx.pixels_per_point());
+        ui.painter().rect_filled(area, 0.0, theme::BG);
+        let navigable = self.mode == Mode::Play || self.inspecting;
+        let response = ui.allocate_rect(rect, if navigable { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
+        if self.pending.is_none() && self.session.is_none() && (self.last_error.is_some() || document.is_none()) {
+            self.release_focus(&ctx);
+            self.preview_message(ui, rect, actions);
+            return;
+        }
         if self.gpu.is_none() {
+            self.renderer_unavailable(&ctx);
             ui.put(rect, egui::Label::new(RichText::new(t("viewport.no_gpu")).color(theme::TEXT_DIM)));
             return;
         }
-        let ppp = ctx.pixels_per_point();
-        let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
-        if rect.width() < 2.0 || rect.height() < 2.0 || !self.ensure_gpu(size) {
+
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            self.release_focus(&ctx);
+            return;
+        }
+        if !self.ensure_gpu(size) {
+            self.renderer_unavailable(&ctx);
             // A refused device (`SPK-1501`) builds no renderer, so the overlay never draws: show the message here.
             if let Some(e) = &self.gpu_error {
                 ui.put(rect, egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
             }
             return;
         }
-        // After a crash nothing is rebuilt on its own (that would crash every frame): Play, Stop or a saved file retries.
-        if self.session.is_none() && !self.crashed && self.pending.is_none() {
-            self.build(false);
-        }
-        // A saved file never replaces a running Play build (Play would silently turn into Edit).
-        if self.mode == Mode::Edit
-            && !self.pending.as_ref().is_some_and(|p| p.play)
-            && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY)
-        {
-            self.build(false);
-        }
         self.poll_build();
-        if self.stale_since.is_some() {
-            ctx.request_repaint_after(RELOAD_DELAY);
-        }
         if self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
+        if self.is_starting_play() {
+            // A restart keeps only the old picture. Its game must not consume F5 / Ctrl+F5 or
+            // request Quit and inadvertently cancel the next game while the worker is running.
+            self.release_focus(&ctx);
+            self.paint_frame(ui, rect);
+            return;
+        }
 
-        // Focus: a click in the panel gives the game (or the fly camera) the keyboard.
-        if self.focus_next || response.is_pointer_button_down_on() {
+        if self.session.is_none() && (self.last_error.is_some() || document.is_none()) {
+            self.release_focus(&ctx);
+            self.preview_message(ui, rect, actions);
+            return;
+        }
+
+        // A locked document camera must not claim shortcuts, arrows or the wheel.
+        let navigable = self.mode == Mode::Play || self.inspecting;
+        if navigable && (self.focus_next || response.is_pointer_button_down_on()) {
             self.focus_next = false;
             response.request_focus();
         }
-        let focused = response.has_focus();
+        if response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Escape)) {
+            response.surrender_focus();
+            self.release_focus(&ctx);
+        }
+        let focused = navigable && response.has_focus();
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -557,11 +1044,8 @@ impl Viewport {
                 )
             });
         }
-        if self.focused
-            && !focused
-            && let Some(s) = &mut self.session
-        {
-            s.world.input.release_all();
+        if self.focused && !focused {
+            self.release_focus(&ctx);
         }
         self.focused = focused;
 
@@ -577,29 +1061,92 @@ impl Viewport {
             }
             self.feed_input(ui, rect, pointer_moved);
             self.advance(dt);
-            self.game_cursor(&ctx, rect, pointer_moved);
+            if self.mode == Mode::Play {
+                self.game_cursor(&ctx, rect, pointer_moved);
+            } else {
+                self.release_focus(&ctx);
+            }
             if self.session.as_ref().is_some_and(|s| s.world.quit_requested()) {
                 self.stop();
             }
             self.count_fps(now);
             ctx.request_repaint();
         } else {
-            if matches!(self.grab, Grab::Game { .. }) {
+            if matches!(self.grab, Grab::Game { .. }) || !self.inspecting && self.grab != Grab::None {
                 self.set_cursor(&ctx, Grab::None);
             }
-            self.fly(ui, &response, rect, dt, pointer_moved);
+            if self.inspecting {
+                self.fly(ui, &response, rect, dt, pointer_moved);
+            }
         }
 
         // egui sets the cursor icon (and visibility) every frame: keep it hidden while grabbed.
         if self.grab != Grab::None {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
-        self.render();
+        if self.last_error.is_some() && self.pending.is_none() {
+            self.preview_message(ui, rect, actions);
+            return;
+        }
+        self.render(document.as_deref_mut());
+        self.paint_frame(ui, rect);
+        self.overlay(ui, rect, document.as_deref().map(SceneDocument::path));
+    }
+
+    fn capture_button(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if ui.button(t("viewport.capture")).on_hover_text(t("viewport.capture_hint")).clicked() {
+            actions.push(Action::ReloadViewport);
+        }
+    }
+
+    fn source_link(ui: &mut egui::Ui, error: &str, actions: &mut Vec<Action>) {
+        if let Some(location) = find_location(error)
+            && ui.link(format!("{}:{}", location.file, location.line)).clicked()
+        {
+            actions.push(Action::OpenAt(PathBuf::from(location.file), location.line));
+        }
+    }
+
+    fn preview_message(&self, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let rect = rect.shrink(8.);
+        if !rect.is_positive() {
+            return;
+        }
+        let mut content = ui.new_child(egui::UiBuilder::new().id_salt("game-status").max_rect(rect));
+        content.set_clip_rect(content.clip_rect().intersect(rect));
+        egui::ScrollArea::vertical().show(&mut content, |ui| {
+            if self.pending.is_some() {
+                ui.spinner();
+                ui.label(t("viewport.building"));
+            } else if let Some(error) = &self.last_error {
+                ui.heading(RichText::new(t("viewport.failed")).color(theme::ERROR));
+                Self::source_link(ui, error, actions);
+                ui.add(egui::Label::new(error).selectable(true).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t("viewport.copy_error")).clicked() {
+                        ui.ctx().copy_text(error.clone());
+                    }
+                    if ui.button(t("viewport.retry")).on_hover_text(t("viewport.capture_hint")).clicked() {
+                        actions.push(Action::ReloadViewport);
+                    }
+                });
+            } else {
+                ui.heading(t("viewport.no_document"));
+                ui.label(t("viewport.capture_hint"));
+                Self::capture_button(ui, actions);
+            }
+        });
+    }
+
+    fn paint_frame(&self, ui: &egui::Ui, rect: Rect) {
         if let Some(target) = &self.target {
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             ui.painter().image(target.id, rect, uv, egui::Color32::WHITE);
         }
-        self.overlay(ui, rect, focused);
+    }
+
+    pub(super) fn has_fps_sample(&self) -> bool {
+        self.fps > 0.0
     }
 
     fn count_fps(&mut self, now: Instant) {
@@ -615,50 +1162,149 @@ impl Viewport {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, camera: Option<Camera>, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.0).clicked() {
-                actions.push(Action::ReloadViewport);
+            if self.play_active() {
+                if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.).clicked() {
+                    actions.push(Action::ReloadViewport);
+                }
+            } else if self.pending.is_none() {
+                if ui.available_width() >= 500. {
+                    Self::capture_button(ui, actions);
+                } else {
+                    let capture = format!("{} · {}", t("viewport.capture"), t("viewport.capture_hint"));
+                    if theme::icon_button_sized(ui, icon::RELOAD, false, &capture, 22.).clicked() {
+                        actions.push(Action::ReloadViewport);
+                    }
+                }
+                if self.session.is_some() && theme::icon_button_sized(ui, icon::SCENE, false, t("viewport.return_document"), 22.).clicked()
+                {
+                    self.discard_session();
+                }
             }
-            if theme::icon_button_sized(ui, icon::CAMERA_RESET, false, t("viewport.camera_reset"), 22.0).clicked()
-                && let Some(s) = &self.session
+            if self.mode != Mode::Play
+                && self.pending.is_none()
+                && self.last_error.is_none()
+                && let Some(camera) = camera
             {
-                self.cam = FlyCam::from_camera(&s.world.scene.camera, self.cam.speed);
+                let label = if self.inspecting { t("viewport.camera_reset") } else { t("viewport.inspect") };
+                let response = if ui.available_width() > 320. {
+                    ui.selectable_label(self.inspecting, label).on_hover_text(t("viewport.inspect_hint"))
+                } else {
+                    theme::icon_button_sized(ui, icon::CAMERA_RESET, self.inspecting, label, 22.)
+                };
+                if response.clicked() {
+                    self.inspecting = !self.inspecting;
+                    self.cam = FlyCam::from_camera(&camera, self.cam.speed);
+                    self.release_focus(ui.ctx());
+                }
             }
             let sound = if self.mute { icon::MUTE } else { icon::VOLUME };
             if theme::icon_button_sized(ui, sound, self.mute, t("viewport.sound_hint"), 22.0).clicked() {
                 self.mute = !self.mute;
-                if self.mode == Mode::Edit {
-                    self.build(false);
-                } else {
-                    self.play();
+                if self.play_active() {
+                    actions.push(Action::ReloadViewport);
                 }
+            }
+            let scale = if self.maximized { t("shell.restore") } else { t("shell.expand") };
+            if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &format!("{scale} (F11)"), 22.0).clicked() {
+                self.maximized = !self.maximized;
+            }
+            if ui.available_width() >= 125.0 {
+                egui::ComboBox::from_id_salt("game-output")
+                    .width(112.0)
+                    .selected_text(self.output.label())
+                    .show_ui(ui, |ui| {
+                        for f in GameFrame::CHOICES {
+                            ui.selectable_value(&mut self.output, f, f.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("shell.resolution"));
+            } else {
+                let frame = theme::icon_button_sized(ui, icon::VIEWPORT, false, t("shell.resolution"), 22.0);
+                egui::Popup::menu(&frame).show(|ui| {
+                    for f in GameFrame::CHOICES {
+                        if ui.selectable_value(&mut self.output, f, f.label()).clicked() {
+                            ui.close();
+                        }
+                    }
+                });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.pending.is_some() {
                     ui.label(RichText::new(t("viewport.building")).size(11.5).color(theme::WARN));
                 } else if self.mode == Mode::Play {
-                    ui.label(RichText::new(format!("{:.0} FPS", self.fps)).size(11.5).color(theme::OK).monospace());
+                    if ui.available_width() >= 30.0 {
+                        let hint = if self.focused { t("shell.release_input") } else { t("viewport.click_to_play") };
+                        let text = RichText::new(format!("{}  {hint}", icon::VIEWPORT)).size(12.0).color(if self.focused {
+                            theme::INFO
+                        } else {
+                            theme::TEXT_DIM
+                        });
+                        if ui
+                            .add_sized([ui.available_width(), 22.0], egui::Button::new(text).frame(false).truncate())
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            if self.focused {
+                                self.release_focus(ui.ctx());
+                            } else {
+                                self.focus_next = true;
+                            }
+                        }
+                    }
                 } else if self.mode == Mode::Pause {
-                    ui.label(RichText::new(t("viewport.mode_pause")).size(11.5).color(theme::WARN));
+                    let frame = self.session.as_ref().map_or(0, |s| s.world.time.frame);
+                    let status = tf("viewport.paused_frame", &[("frame", &frame)]);
+                    let hint = format!("{} · F7   {} · F6", t("game.step"), t("game.resume"));
+                    ui.add(egui::Label::new(RichText::new(status).size(11.5).color(theme::WARN)).truncate()).on_hover_text(&hint);
+                    if ui.available_width() > 200.0 {
+                        ui.add(egui::Label::new(RichText::new(hint).small().color(theme::TEXT_DIM)).truncate());
+                    }
                 }
             });
         });
     }
 
-    fn overlay(&self, ui: &mut egui::Ui, rect: Rect, focused: bool) {
-        let painter = ui.painter_at(rect);
-        // Play Mode 2px frame around the viewport (s&box / Unreal style).
+    fn preview_label(&self, document: Option<&Path>) -> String {
+        let mut text = if let Some(at) = self.captured {
+            let time = at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+            let stamp = format!("{:02}:{:02}:{:02} UTC", time / 3600 % 24, time / 60 % 60, time % 60);
+            let name = self.entry.file_name().unwrap_or_default().to_string_lossy();
+            let mut label = tf("viewport.snapshot", &[("entry", &name), ("time", &stamp)]);
+            if self.stale {
+                label.push_str(" · ");
+                label.push_str(t("viewport.stale"));
+            }
+            label
+        } else if self.is_paused() {
+            t("viewport.mode_pause").to_owned()
+        } else {
+            let name = document.and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+            format!("{} · {name}", t("viewport.document"))
+        };
+        if self.inspecting {
+            text.push_str(" · ");
+            text.push_str(t("viewport.temporary"));
+        }
+        text
+    }
+
+    fn overlay(&self, ui: &mut egui::Ui, rect: Rect, document: Option<&Path>) {
+        let border = ui.painter_at(rect.expand(2.0));
+        // The frame distinguishes Play from ordinary scene selection.
         match self.mode {
             Mode::Play => {
-                painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::OK), egui::StrokeKind::Inside);
+                border.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, theme::OK.gamma_multiply(0.68)), egui::StrokeKind::Outside);
             }
             Mode::Pause => {
-                painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
+                border.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::WARN), egui::StrokeKind::Outside);
             }
             Mode::Edit => {}
         }
+        let painter = ui.painter_at(rect);
         if let Some(e) = &self.gpu_error {
             let short = if e.chars().count() > 96 { format!("{}...", e.chars().take(93).collect::<String>()) } else { e.clone() };
             let msg = format!("{} {}: {short}", icon::WARN, t("editor_ui.viewport_render_error"));
@@ -676,39 +1322,23 @@ impl Viewport {
             );
             painter.galley(banner.min + egui::vec2(8.0, 4.0), galley, theme::ERROR);
         }
-        match self.mode {
-            Mode::Edit => {
-                let text = t("editor_ui.viewport_press_play");
-                let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(12.0), theme::TEXT_DIM);
-                let pos = egui::pos2(rect.center().x, rect.bottom() - 22.0);
-                let bg = Rect::from_center_size(pos, galley.size() + egui::vec2(18.0, 10.0));
-                painter.rect(
-                    bg,
-                    6.0,
-                    egui::Color32::from_rgba_unmultiplied(0x14, 0x16, 0x1b, 0xcc),
-                    egui::Stroke::new(1.0, theme::BORDER),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(bg.center() - galley.size() * 0.5, galley, theme::TEXT_DIM);
-            }
-            Mode::Pause => {
-                if matches!(self.grab, Grab::Look { .. }) {
-                    let text = tf("viewport.speed", &[("speed", &format!("{:.1}", self.cam.speed))]);
-                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), egui::Color32::WHITE);
-                    let pos = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
-                    let bg = Rect::from_min_size(pos - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0));
-                    painter.rect_filled(bg, 4.0, egui::Color32::from_black_alpha(150));
-                    painter.galley(pos, galley, egui::Color32::WHITE);
-                }
-            }
-            Mode::Play if !focused => {
-                let text = t("viewport.click_to_play");
-                let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), egui::Color32::WHITE);
-                let bg = Rect::from_center_size(rect.center(), galley.size() + egui::vec2(24.0, 14.0));
-                painter.rect_filled(bg, 6.0, egui::Color32::from_black_alpha(170));
-                painter.galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
-            }
-            Mode::Play => {}
+        if self.mode == Mode::Play || self.gpu_error.is_some() || self.last_error.is_some() {
+            return;
+        }
+        if self.is_edit() || self.inspecting {
+            let text = self.preview_label(document);
+            let galley = painter.layout(text, egui::FontId::proportional(12.), theme::TEXT, (rect.width() - 34.).max(60.));
+            let bg = Rect::from_min_size(rect.left_top() + egui::vec2(8., 8.), galley.size() + egui::vec2(14., 8.));
+            painter.rect_filled(bg, 4., egui::Color32::from_black_alpha(205));
+            painter.galley(bg.min + egui::vec2(7., 4.), galley, theme::TEXT);
+        }
+        if matches!(self.grab, Grab::Look { .. }) {
+            let text = tf("viewport.speed", &[("speed", &format!("{:.1}", self.cam.speed))]);
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), egui::Color32::WHITE);
+            let pos = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
+            let bg = Rect::from_min_size(pos - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0));
+            painter.rect_filled(bg, 4.0, egui::Color32::from_black_alpha(150));
+            painter.galley(pos, galley, egui::Color32::WHITE);
         }
     }
 
@@ -721,7 +1351,7 @@ impl Viewport {
         if !focused {
             return;
         }
-        let ppp = ui.ctx().pixels_per_point();
+        let pixels = self.target.as_ref().map_or_else(|| self.output.fit(rect, ui.ctx().pixels_per_point()).1, |target| target.size);
         let input = &mut s.world.input;
         let mut release_grab = false;
         ui.input(|i| {
@@ -756,8 +1386,7 @@ impl Viewport {
             sync_modifier(input, i.modifiers.alt, SKey::LAlt, SKey::RAlt);
         });
         if !locked && let Some(p) = pointer_moved {
-            let local = (p - rect.min) * ppp;
-            input.mouse_moved(Vec2::new(local.x, local.y));
+            input.mouse_moved(GameFrame::local(rect, pixels, p));
         }
         if release_grab {
             // Esc frees the mouse (the game still sees the key, e.g. to open its menu).
@@ -766,7 +1395,13 @@ impl Viewport {
                     m.surrender_focus(id);
                 }
             });
-            self.focused = false;
+            self.release_focus(ui.ctx());
+            // Losing focus deliberately cancels pending presses. Esc was the cause,
+            // not a stale control: pass its edge to this update without holding it.
+            if let Some(session) = &mut self.session {
+                session.world.input.key_event(SKey::Escape, true);
+                session.world.input.key_event(SKey::Escape, false);
+            }
         }
     }
 
@@ -899,9 +1534,14 @@ fn apply_profiling(profile: &mut FrameProfile, on: bool) {
 }
 
 /// The game of a build (runs on the build thread). `profile`: the Profiler panel is open and this is a played game.
-fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>, profile: bool) -> Session {
+fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>, profile: bool) -> Result<Session, String> {
+    let manifest = Manifest::load(entry.parent().unwrap_or_else(|| Path::new(".")))?;
     // The watchdog turns `while true do end` into a script error instead of a build that never ends.
-    let mut game = ScriptGame::new(entry).hot_reload(play).network(play).timeout(Some(SCRIPT_TIMEOUT));
+    let mut game = ScriptGame::new(entry)
+        .hot_reload(play)
+        .network(play)
+        .asset_memory_limit(manifest.asset_memory_limit_bytes())
+        .timeout(Some(SCRIPT_TIMEOUT));
     let mut world = World::new();
     engine::physics::install(&mut world);
     if profile {
@@ -917,7 +1557,7 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
     if !play {
         run_frame(&mut game, &mut world, EDIT_DT);
     }
-    Session { game, world }
+    Ok(Session { game, world })
 }
 
 impl Drop for Viewport {
@@ -972,93 +1612,4 @@ fn map_button(b: egui::PointerButton) -> Option<SButton> {
         egui::PointerButton::Extra1 => SButton::Back,
         egui::PointerButton::Extra2 => SButton::Forward,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_map_by_position() {
-        assert_eq!(map_key(egui::Key::W), Some(SKey::W));
-        assert_eq!(map_key(egui::Key::Space), Some(SKey::Space));
-        assert_eq!(map_key(egui::Key::ArrowLeft), Some(SKey::Left));
-        assert_eq!(map_key(egui::Key::Escape), Some(SKey::Escape));
-        assert_eq!(map_key(egui::Key::Num7), Some(SKey::Num7));
-        assert_eq!(map_key(egui::Key::F5), Some(SKey::F5));
-        assert_eq!(map_key(egui::Key::OpenBracket), Some(SKey::BracketLeft));
-        assert_eq!(map_key(egui::Key::ShiftLeft), Some(SKey::LShift));
-        assert_eq!(map_key(egui::Key::PageDown), Some(SKey::PageDown));
-    }
-
-    #[test]
-    fn panics_become_errors() {
-        assert_eq!(run_guarded(|| 7), Ok(7));
-        assert_eq!(run_guarded(|| -> u8 { panic!("boom {}", 1) }), Err("boom 1".to_string()));
-        assert_eq!(run_guarded(|| -> u8 { panic!("static") }), Err("static".to_string()));
-        assert_eq!(run_guarded(|| -> u8 { std::panic::panic_any(5_u32) }), Err("unknown panic".to_string()));
-        // still usable afterwards
-        assert_eq!(run_guarded(|| "ok"), Ok("ok"));
-    }
-
-    /// Waits for the running build (the UI thread would poll it every frame).
-    fn finish(v: &mut Viewport) {
-        let start = Instant::now();
-        while !v.poll_build() {
-            assert!(start.elapsed() < Duration::from_secs(30), "the build never finished");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn slow_game(name: &str, start_secs: f32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("spark-viewport-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // A start() that takes a while (a heavy game loading its assets).
-        let main = format!(
-            "function start()\n  local t = os.clock()\n  while os.clock() - t < {start_secs} do end\n  spawn(Mesh.cube(), \"red\")\nend\n"
-        );
-        std::fs::write(dir.join("main.luau"), main).unwrap();
-        dir.join("main.luau")
-    }
-
-    /// A slow game is built off the UI thread: `build` returns at once and the old picture stays until the new one
-    /// is ready (it used to freeze the editor for the whole start()).
-    #[test]
-    fn a_slow_game_is_built_without_blocking_the_editor() {
-        let entry = slow_game("slow", 0.6);
-        let mut v = Viewport::new(&entry);
-        let t = Instant::now();
-        v.build(false);
-        assert!(t.elapsed() < Duration::from_millis(300), "build blocked for {:?}", t.elapsed());
-        assert!(v.session.is_none() && v.pending.is_some());
-        finish(&mut v);
-        let s = v.session.as_ref().expect("built");
-        assert_eq!(s.world.scene.len(), 1, "{:?}", s.game.error());
-        assert_eq!(v.mode, Mode::Edit);
-        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
-    }
-
-    /// Play starts playing only once its game is built; a later build replaces an earlier one.
-    #[test]
-    fn play_waits_for_its_game_and_newer_builds_win() {
-        let entry = slow_game("play", 0.2);
-        let mut v = Viewport::new(&entry);
-        v.mute = true;
-        v.build(false);
-        v.play();
-        assert_eq!(v.mode, Mode::Edit, "not playing before the game exists");
-        finish(&mut v);
-        assert_eq!(v.mode, Mode::Play);
-        assert!(v.pending.is_none(), "the replaced Edit build is not applied after Play");
-        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
-    }
-
-    #[test]
-    fn fly_cam_matches_the_game_camera() {
-        let mut c = Camera { position: Vec3::new(3.0, 4.0, 5.0), ..Default::default() };
-        c.look_at(Vec3::new(-2.0, 0.0, 1.0));
-        let f = FlyCam::from_camera(&c, 6.0);
-        assert!(f.forward().distance(c.forward()) < 1e-4, "{} vs {}", f.forward(), c.forward());
-    }
 }

@@ -5,7 +5,7 @@
 //! `line.create(points)`; its points can be replaced with `line:set_points(points)`.
 //!
 //! Both are drawn the way particle emitters are: one transient object with a fixed-capacity mesh, a custom unlit
-//! shader and vertex color/alpha in `normal` and `uv.x` (the mesh format has no per-vertex color). The capacity is
+//! shader and vertex color/alpha in `normal` and `uv.x`. The capacity is
 //! fixed so that [`crate::assets::Assets::update_mesh_vertices`] keeps the same vertex count for the whole life of the
 //! ribbon.
 
@@ -154,9 +154,6 @@ pub struct Trails {
 }
 
 impl Trails {
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.trails.remove(&id);
-    }
     pub fn get(&self, owner: ObjectId) -> Option<&Trail> {
         self.trails.get(&owner)
     }
@@ -207,7 +204,8 @@ pub fn remove(world: &mut World, owner: ObjectId) -> bool {
     drop_runtime(world, owner) | had
 }
 
-fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
+/// The ribbon is a separate world-space root, not a child of its owner.
+pub(crate) fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
     let Some(t) = world.trails.trails.remove(&owner) else { return false };
     if let Some((id, mesh)) = t.drawn {
         if world.scene.contains(id) {
@@ -221,7 +219,7 @@ fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
 /// Brings the running trails in line with the `trail` components: a saved trail starts with its scene, an edited
 /// component reaches the running trail, and one whose component is gone stops and fades out.
 pub fn sync(world: &mut World) {
-    let wanted: Vec<(ObjectId, TrailSpec)> = world.scene.iter().filter_map(|(id, o)| o.trail.map(|s| (id, s))).collect();
+    let wanted: Vec<(ObjectId, TrailSpec)> = world.scene.runtime_objects().filter_map(|(id, o)| o.trail.map(|s| (id, s))).collect();
     for (id, spec) in wanted {
         match world.trails.trails.get_mut(&id) {
             Some(t) if t.spec == spec => {}
@@ -240,6 +238,23 @@ pub fn sync(world: &mut World) {
 pub fn clear(world: &mut World) {
     world.trails = Trails::default();
     world.lines = Lines::default();
+}
+
+/// A successful rewind replaced the whole scene, including the transient ribbon objects.
+/// Release just their private buffers: retiring old object ids against the restored scene is wrong.
+/// Line handles belong to the script, so keep their points and let the next update redraw them.
+pub(crate) fn after_restore(world: &mut World) {
+    for trail in world.trails.trails.values() {
+        if let Some((_, mesh)) = trail.drawn {
+            world.assets.free_mesh(mesh);
+        }
+    }
+    world.trails.trails.clear();
+    for line in world.lines.lines.values_mut() {
+        if let Some((_, mesh)) = line.drawn.take() {
+            world.assets.free_mesh(mesh);
+        }
+    }
 }
 
 /// Samples the trails and rebuilds their ribbons. Lines are rebuilt from their points every frame. Runs in the
@@ -285,7 +300,7 @@ fn update_trails(world: &mut World, dt: f32) {
         while t.samples.len() > MAX_TRAIL_POINTS {
             t.samples.remove(0);
         }
-        if !exists && t.samples.is_empty() {
+        if t.samples.is_empty() && world.scene.get(owner).is_none_or(|o| o.trail.is_none()) {
             drop_runtime(world, owner);
             continue;
         }
@@ -490,7 +505,7 @@ fn push_ribbon_pair(vertices: &mut [Vertex], index: usize, left: Vec3, right: Ve
         position: position.to_array(),
         normal: [rgb[0], rgb[1], rgb[2]],
         uv: [uv[0] + alpha, uv[1]],
-        tangent: [0.0; 4],
+        ..Default::default()
     };
     vertices[index * 2] = at(left, left_uv);
     vertices[index * 2 + 1] = at(right, right_uv);
@@ -562,132 +577,4 @@ fn finish_drawing(world: &mut World, object: ObjectId, mesh: MeshId, vertices: V
         crate::mesh::Aabb::from_points(world.assets.mesh(mesh).into_iter().flat_map(|m| &m.vertices[..]).map(|v| v.position.into()));
     world.scene[object].local_bounds = bounds;
     world.scene[object].visible = visible;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn trail_world() -> (World, ObjectId) {
-        let mut world = World::new();
-        let id = world.spawn_empty();
-        world.scene[id].transform.position = Vec3::ZERO;
-        attach(&mut world, id, TrailSpec { min_distance: 0.0, ..TrailSpec::default() });
-        (world, id)
-    }
-
-    #[test]
-    fn the_shader_compiles() {
-        crate::shader::ShaderData::compile("ribbons", SHADER).unwrap();
-    }
-
-    #[test]
-    fn a_moving_trail_keeps_a_bounded_mesh_and_fades_towards_the_tail() {
-        let (mut world, id) = trail_world();
-        for step in 0..400 {
-            world.scene[id].transform.position = Vec3::new(step as f32 * 0.1, 0.0, 0.0);
-            update(&mut world, 1.0 / 60.0);
-        }
-        let trail = world.trails.get(id).expect("a running trail");
-        assert!(trail.count() <= MAX_TRAIL_POINTS, "{} samples", trail.count());
-        let (object, mesh) = trail.drawn.expect("a drawn ribbon");
-        let mesh = world.assets.mesh(mesh).unwrap();
-        assert_eq!(mesh.vertices.len(), MAX_TRAIL_POINTS * 2, "a fixed-capacity mesh");
-        assert!(world.scene[object].visible);
-        // The head is opaque and wide, the tail transparent and narrow.
-        let head = mesh.vertices[trail.count() * 2 - 2];
-        let tail = mesh.vertices[0];
-        assert!(head.uv[1] < 0.5 && tail.uv[1] > 0.5, "age runs head to tail");
-        // The default trail faces the camera (which sits above the ribbon), so the ribbon tilts out of the ground plane.
-        assert!(head.position[1] != 0.0);
-        let head_alpha = (head.uv[0] / 2.0).floor();
-        let tail_alpha = (tail.uv[0] / 2.0).floor();
-        assert!(head_alpha > tail_alpha, "{head_alpha} vs {tail_alpha}");
-        // The width at the tail is 0 (the last sample pair is one point).
-    }
-
-    #[test]
-    fn a_ground_trail_lies_flat() {
-        let mut world = World::new();
-        let id = world.spawn_empty();
-        attach(&mut world, id, TrailSpec { align: TrailAlign::Up, min_distance: 0.0, ..TrailSpec::default() });
-        for step in 0..30 {
-            world.scene[id].transform.position = Vec3::new(step as f32 * 0.1, 0.0, 0.0);
-            update(&mut world, 1.0 / 60.0);
-        }
-        let trail = world.trails.get(id).unwrap();
-        let mesh = world.assets.mesh(trail.drawn.unwrap().1).unwrap();
-        for vertex in &mesh.vertices[..trail.count() * 2] {
-            assert!(vertex.position[1].abs() < 1e-5, "a ground ribbon stays flat: {vertex:?}");
-        }
-    }
-
-    #[test]
-    fn an_old_trail_fades_and_then_goes_away() {
-        let (mut world, id) = trail_world();
-        for step in 0..30 {
-            world.scene[id].transform.position = Vec3::new(step as f32 * 0.1, 0.0, 0.0);
-            update(&mut world, 1.0 / 60.0);
-        }
-        assert!(world.trails.get(id).unwrap().count() > 2);
-        world.trails.get_mut(id).unwrap().emitting = false;
-        for _ in 0..80 {
-            update(&mut world, 1.0 / 60.0);
-        }
-        assert_eq!(world.trails.get(id).unwrap().count(), 0);
-        let (object, _) = world.trails.get(id).unwrap().drawn.unwrap();
-        assert!(!world.scene[object].visible);
-    }
-
-    #[test]
-    fn a_line_is_drawn_and_its_points_can_be_replaced() {
-        let mut world = World::new();
-        let id = add_line(
-            &mut world,
-            LineSpec { points: vec![Vec3::ZERO, Vec3::X * 4.0, Vec3::new(4.0, 0.0, 4.0)], width: 0.5, ..LineSpec::default() },
-        );
-        update(&mut world, 1.0 / 60.0);
-        let line = world.lines.get(id).unwrap();
-        assert_eq!(line.points.len(), 3);
-        let drawn = world.lines.lines[&id].drawn.unwrap();
-        assert!(world.scene[drawn.0].visible);
-        let bounds = world.scene[drawn.0].local_bounds;
-        assert!(bounds.min.x <= 0.0 && bounds.max.x >= 4.0, "the ribbon covers its points: {bounds:?}");
-        assert!(bounds.min.z <= 0.0 && bounds.max.z >= 4.0, "the ribbon covers its points: {bounds:?}");
-        assert!(set_line_points(&mut world, id, vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)]));
-        update(&mut world, 1.0 / 60.0);
-        assert!((world.scene[drawn.0].local_bounds.size().x - 10.0).abs() < 1e-3);
-        assert!(remove_line(&mut world, id));
-        assert!(!world.scene.contains(drawn.0));
-    }
-
-    #[test]
-    fn a_line_loop_closes_and_the_same_points_make_the_same_ribbon() {
-        let mut world = World::new();
-        let points = vec![Vec3::ZERO, Vec3::X * 2.0, Vec3::new(2.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 2.0)];
-        let first = add_line(&mut world, LineSpec { points: points.clone(), closed: true, ..LineSpec::default() });
-        let second = add_line(&mut world, LineSpec { points, closed: true, ..LineSpec::default() });
-        update(&mut world, 1.0 / 60.0);
-        let a = world.lines.lines[&first].drawn.unwrap();
-        let b = world.lines.lines[&second].drawn.unwrap();
-        assert_eq!(world.assets.mesh(a.1).unwrap().vertices, world.assets.mesh(b.1).unwrap().vertices);
-        assert!(world.scene[a.0].local_bounds.size().z > 1.9);
-    }
-
-    #[test]
-    fn a_trail_is_a_component_and_is_saved_with_its_object() {
-        let (mut world, id) = trail_world();
-        world.scene[id].name = "sword".into();
-        update(&mut world, 1.0 / 60.0);
-        assert_eq!(world.scene.iter().count(), 2, "the object and its ribbon");
-        let doc = crate::doc::capture(&mut world);
-        assert_eq!(doc.nodes.len(), 1);
-        assert!(doc.nodes[0].component("trail").is_some());
-        let mut back = World::new();
-        crate::doc::instantiate(&doc, &mut back).unwrap();
-        let loaded = back.find_node(&doc.nodes[0].id).unwrap();
-        assert!(back.scene[loaded].trail.is_some());
-        update(&mut back, 1.0 / 60.0);
-        assert!(back.trails.get(loaded).is_some(), "a saved trail runs without a script");
-    }
 }

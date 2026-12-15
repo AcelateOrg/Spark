@@ -59,6 +59,23 @@ impl UserData for LuaModel {
                 })
             },
         );
+        m.add_method(
+            "retarget_humanoid",
+            |lua, this, (source, clip, name, overrides): (mlua::UserDataRef<LuaModel>, String, String, Option<Table>)| {
+                let mut mapping = std::collections::BTreeMap::new();
+                if let Some(overrides) = overrides {
+                    for pair in overrides.pairs::<String, String>() {
+                        let (from, to) = pair?;
+                        mapping.insert(from, to);
+                    }
+                }
+                with(lua, |w| {
+                    w.assets
+                        .retarget_humanoid(this.0, source.0, &clip, &name, &mapping)
+                        .map_err(|why| rt(format!("retarget_humanoid: {why}")))
+                })
+            },
+        );
         m.add_method("duration", |lua, this, name: String| {
             with(lua, |w| {
                 let model = w.assets.model(this.0).ok_or_else(|| rt("model was unloaded"))?;
@@ -94,11 +111,7 @@ pub(crate) fn to_model(w: &mut World, v: &Value, what: &str) -> LuaResult<Option
 
 /// `spawn(model, [material], [props])`.
 pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Option<Table>) -> LuaResult<Obj> {
-    let (material, props) = match second {
-        Value::Nil => (None, third),
-        Value::Table(t) => (None, Some(t)),
-        other => (Some(to_material(&other, "spawn")?), third),
-    };
+    let (material, props) = crate::api::spawn_args(second, third)?;
     // `node` is read here, the rest are object properties. The caller's table stays as it was (it is often reused for
     // several spawns), so the properties go on in a copy without `node`.
     let (only, props): (Option<String>, Option<Table>) = match props {
@@ -134,32 +147,32 @@ pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Optio
     })
 }
 
-fn find_in(w: &World, id: ObjectId, name: &str, depth: u32) -> Option<ObjectId> {
-    if depth > 64 {
-        return None;
+fn find_in(w: &World, id: ObjectId, name: &str) -> Option<ObjectId> {
+    let mut pending = vec![id];
+    while let Some(node) = pending.pop() {
+        let Some(object) = w.scene.get(node) else { continue };
+        let children = object.child_ids();
+        if let Some(&child) = children.iter().find(|&&c| w.scene.get(c).is_some_and(|o| o.name == name)) {
+            return Some(child);
+        }
+        // Check immediate children before descendants, in the same order as the scene tree.
+        pending.extend(children.iter().rev().copied());
     }
-    let children = w.scene.children(id);
-    if let Some(&c) = children.iter().find(|&&c| w.scene.get(c).is_some_and(|o| o.name == name)) {
-        return Some(c);
-    }
-    children.into_iter().find_map(|c| find_in(w, c, name, depth + 1))
+    None
 }
 
-fn paint(w: &mut World, id: ObjectId, m: Material, depth: u32) {
-    if depth > 64 {
-        return;
-    }
-    if let Some(o) = w.scene.get_mut(id)
-        && o.mesh.is_some()
-    {
-        o.material = m;
-    }
-    for c in w.scene.children(id) {
-        paint(w, c, m, depth + 1);
+fn paint(w: &mut World, id: ObjectId, m: Material) {
+    let mut pending = vec![id];
+    while let Some(node) = pending.pop() {
+        let Some(object) = w.scene.get_mut(node) else { continue };
+        if object.mesh.is_some() {
+            object.material = m;
+        }
+        pending.extend(object.child_ids().iter().copied());
     }
 }
 
-fn anim_params(opts: Option<Table>) -> LuaResult<AnimParams> {
+pub(crate) fn anim_params(opts: Option<Table>) -> LuaResult<AnimParams> {
     let mut p = AnimParams::default();
     let Some(t) = opts else { return Ok(p) };
     for pair in t.pairs::<String, Value>() {
@@ -347,6 +360,58 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
         (None, Some(upper), Some(lower), Some(end)) => Ok(Ik::TwoBone { upper, lower, end, target, pole, weight }),
         _ => Err(rt("ik: name upper, lower and tip (a limb), or bone (look at)")),
     }
+}
+
+fn full_body_spec(w: &mut World, root: ObjectId, table: &Table) -> LuaResult<animation::FullBodyIk> {
+    let mut spec = animation::FullBodyIk::default();
+    let mut origin = None;
+    let bone = |w: &mut World, v: &Value, at: &str| {
+        let name = to_str(v, at)?;
+        animation::bone(w, root, &name).map_err(|why| rt(format!("{at}: {why}")))
+    };
+    for entry in table.pairs::<String, Value>() {
+        let (key, value) = entry?;
+        let at = format!("full_body_ik: {key}");
+        match key.as_str() {
+            "root" => origin = Some(bone(w, &value, &at)?),
+            "max_shift" => spec.max_shift = non_negative(to_num(&value, &at)?, &at)?,
+            "limit" => spec.limit = radians(to_num(&value, &at)?, std::f32::consts::PI, &at)?,
+            "iterations" => {
+                let count = to_num(&value, &at)?;
+                if count.fract() != 0.0 {
+                    return Err(rt("full_body_ik: iterations must be an integer"));
+                }
+                spec.iterations = count as usize;
+            }
+            "targets" => {
+                let Value::Table(list) = value else { return Err(rt("full_body_ik: targets must be a list")) };
+                for (i, entry) in list.sequence_values::<Table>().enumerate() {
+                    if i >= animation::MAX_TARGETS {
+                        return Err(rt(format!("full_body_ik: at most {} targets", animation::MAX_TARGETS)));
+                    }
+                    let (mut tip, mut target, mut weight) = (None, None, 1.0);
+                    for pair in entry?.pairs::<String, Value>() {
+                        let (key, value) = pair?;
+                        let at = format!("full_body_ik: targets[{}].{key}", i + 1);
+                        match key.as_str() {
+                            "bone" => tip = Some(bone(w, &value, &at)?),
+                            "target" => target = Some(to_point(w, &value, &at)?),
+                            "weight" => weight = to_num(&value, &at)?,
+                            _ => return Err(unknown_key("full_body_ik target", &key, "bone, target, weight")),
+                        }
+                    }
+                    spec.targets.push(animation::BodyTarget {
+                        bone: tip.ok_or_else(|| rt("full_body_ik: each target needs a bone"))?,
+                        target: target.ok_or_else(|| rt("full_body_ik: each target needs a target point"))?,
+                        weight,
+                    });
+                }
+            }
+            _ => return Err(unknown_key("full_body_ik", &key, "root, targets, max_shift, limit, iterations")),
+        }
+    }
+    spec.root = origin.ok_or_else(|| rt("full_body_ik: needs a root bone"))?;
+    Ok(spec)
 }
 
 /// `{ upper, lower, tip }`: the three bones of one foot.
@@ -623,7 +688,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         with(lua, |w| animation::set_param(w, this.0, &name, 1.0).map_err(|e| rt(format!("trigger: {e}"))))
     });
     m.add_method("animation_state", |lua, this, ()| {
-        with(lua, |w| Ok(w.animator.instance(this.0).and_then(|i| i.machine()).map(|m| m.states[m.current].name.clone())))
+        with(lua, |w| Ok(w.animator().instance(this.0).and_then(|i| i.machine()).map(|m| m.states[m.current].name.clone())))
     });
     m.add_method("root_motion", |lua, this, (node, apply): (Option<String>, Option<bool>)| {
         with(lua, |w| {
@@ -634,6 +699,13 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             animation::set_root_motion(w, this.0, node, apply.unwrap_or(true)).map_err(|e| rt(format!("root_motion: {e}")))
         })
     });
+    m.add_method("motion_warp", |lua, this, (target, ONum(seconds)): (Option<Value>, ONum)| {
+        let warp = match target {
+            Some(target) => Some((to_vec3(&target, "motion_warp: target")?, seconds.ok_or_else(|| rt("motion_warp: needs seconds"))?)),
+            None => None,
+        };
+        with(lua, |w| animation::set_motion_warp(w, this.0, warp).map_err(|why| rt(format!("motion_warp: {why}"))))
+    });
     m.add_method("root_motion_delta", |lua, this, ()| with(lua, |w| Ok(vv(animation::root_motion_delta(w, this.0)))));
     m.add_method("ik", |lua, this, (name, spec): (String, Option<Table>)| {
         with(lua, |w| {
@@ -642,6 +714,12 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                 None => None,
             };
             animation::set_ik(w, this.0, &name, ik).map_err(|e| rt(format!("ik: {e}")))
+        })
+    });
+    m.add_method("full_body_ik", |lua, this, spec: Option<Table>| {
+        with(lua, |w| {
+            let spec = spec.as_ref().map(|t| full_body_spec(w, this.0, t)).transpose()?;
+            animation::set_full_body_ik(w, this.0, spec).map_err(|e| rt(format!("full_body_ik: {e}")))
         })
     });
     m.add_method("foot_ik", |lua, this, spec: Option<Table>| {
@@ -674,19 +752,19 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::attach(w, this.0);
-            let names = w.animator.instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
+            let names = w.animator().instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
             Ok(names.unwrap_or_default())
         })
     });
     m.add_method("find", |lua, this, name: String| {
         must_exist(lua, this.0)?;
-        with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj)))
+        with(lua, |w| Ok(find_in(w, this.0, &name).map(Obj)))
     });
     m.add_method("paint", |lua, this, v: Value| {
         must_exist(lua, this.0)?;
         let mat = to_material(&v, "paint")?;
         with(lua, |w| {
-            paint(w, this.0, mat, 0);
+            paint(w, this.0, mat);
             Ok(())
         })
     });

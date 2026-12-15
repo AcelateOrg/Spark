@@ -385,8 +385,10 @@ impl Reader {
     fn recipe(&self, entries: &[Entry], at: &N, skip: &[&str]) -> R<Value> {
         let prim = entries.iter().find(|e| e.key == "primitive");
         let enum_info = MeshSource::enum_info();
-        let shapes: Vec<&'static str> = enum_info.variant_names().filter(|n| *n != "asset" && *n != "runtime").collect();
+        let shapes: Vec<&'static str> = enum_info.variant_names().filter(|n| !matches!(*n, "asset" | "asset_lod" | "runtime")).collect();
         let variant = match (prim, entries.iter().any(|e| e.key == "asset")) {
+            // Older hand-written recipes may still use the explicit discriminator.
+            (Some(p), true) if p.val.as_str() == Some("asset_lod") => "asset_lod",
             (Some(p), true) if p.val.as_str().is_none() => {
                 return Err(self.err(&p.key_span, ErrorKind::Invalid, "a model mesh picks its primitive with `part = N`, not `primitive`"));
             }
@@ -411,6 +413,7 @@ impl Reader {
                 }
                 name
             }
+            (None, true) if entries.iter().any(|e| e.key == "level") => "asset_lod",
             (None, true) => "asset",
             (None, false) => {
                 return Err(self.err(
@@ -421,15 +424,16 @@ impl Reader {
             }
         };
         let vinfo = enum_info.variant(variant).expect("checked above");
+        let model = matches!(variant, "asset" | "asset_lod");
         // Candidates for did-you-mean: the variant's fields (the model's `primitive` index is `part` in files).
         let mut known: Vec<&'static str> =
-            vinfo.fields.iter().map(|f| if variant == "asset" && f.name == "primitive" { "part" } else { f.name }).collect();
+            vinfo.fields.iter().map(|f| if model && f.name == "primitive" { "part" } else { f.name }).collect();
         for extra in ["lod", "distance"] {
             if skip.contains(&extra) {
                 known.push(extra);
             }
         }
-        if variant != "asset" {
+        if !model {
             known.push("primitive");
         }
         let mut fields = Vec::new();
@@ -437,7 +441,7 @@ impl Reader {
             if skip.contains(&e.key.as_str()) || (e.key == "primitive" && variant != "asset") {
                 continue;
             }
-            let name = if variant == "asset" && e.key == "part" { "primitive" } else { e.key.as_str() };
+            let name = if model && e.key == "part" { "primitive" } else { e.key.as_str() };
             if variant == "asset" && e.key == "primitive" {
                 return Err(self.err(&e.key_span, ErrorKind::Invalid, "a model mesh picks its primitive with `part = N`, not `primitive`"));
             }

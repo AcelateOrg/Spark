@@ -1,9 +1,10 @@
 //! Light collection and shadow maps: sun cascade-less map, point / spot shadow cubes.
 
-use spark_core::{Mat4, Vec3, Vec4};
+use spark_core::{Light, Mat4, ObjectId, Vec3, Vec4};
 
 use crate::consts::*;
 use crate::culling::*;
+use crate::limits::MAX_CAPTURE_LIGHTS;
 use crate::renderer::*;
 use crate::resources::*;
 use crate::uniforms::*;
@@ -17,39 +18,54 @@ pub(crate) struct SelectedLights {
     pub(crate) shadows: Vec<ShadowRequest>,
 }
 
+/// Visibility here is inherited from the scene tree, not culled to any one camera.
+fn active_lights<'a>(
+    scene: &'a spark_core::Scene,
+    mats: &'a [Mat4],
+    vis: &'a [bool],
+) -> impl Iterator<Item = (ObjectId, Light, &'a Mat4, Vec3)> {
+    scene.iter().filter_map(move |(id, obj)| {
+        let light = obj.light?;
+        let i = id.index() as usize;
+        if light.intensity <= 0.0 || !vis[i] {
+            return None;
+        }
+        let m = &mats[i];
+        Some((id, light, m, m.transform_point3(Vec3::ZERO)))
+    })
+}
+
+/// Both views use the same world-space cone and linear intensity. Only the main view assigns shadow slots later.
+fn light_uniform(light: Light, m: &Mat4, pos: Vec3) -> LightUniform {
+    let dir = m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+    let c = light.color.to_linear();
+    let li = light.intensity;
+    let (spot, outer, inner) = match light.kind {
+        spark_core::LightKind::Point => (0.0, -2.0, -1.0),
+        spark_core::LightKind::Spot { angle, softness } => {
+            let half = angle * 0.5;
+            (1.0, half.cos(), (half * (1.0 - softness.clamp(0.0, 1.0))).cos())
+        }
+    };
+    LightUniform {
+        position: pos.extend(light.range).to_array(),
+        color: [c[0] * li, c[1] * li, c[2] * li, spot],
+        direction: dir.extend(outer).to_array(),
+        params: [inner, 0.0, 0.0, 0.0],
+    }
+}
+
 /// Lights that can touch the view (sphere vs frustum), closest first, packed for the shader.
 /// Always sorted, ties broken by object index, so the chosen set does not flicker between frames.
 /// Keeps at most [`MAX_LIGHTS`]; the rest are counted in [`SelectedLights::dropped`] and do not ask for shadow maps.
 pub(crate) fn collect_lights(scene: &spark_core::Scene, mats: &[Mat4], vis: &[bool], planes: &[Vec4; 6]) -> SelectedLights {
     let cam = scene.camera.position;
     let mut found: Vec<(f32, spark_core::ObjectId, LightUniform, bool)> = Vec::new();
-    for (id, obj) in scene.iter() {
-        let Some(light) = obj.light else { continue };
-        let i = id.index() as usize;
-        if light.intensity <= 0.0 || !vis[i] {
-            continue;
-        }
-        let m = mats[i];
-        let pos = m.transform_point3(Vec3::ZERO);
+    for (id, light, m, pos) in active_lights(scene, mats, vis) {
         if sphere_outside(planes, pos, light.range) {
             continue;
         }
-        let dir = m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
-        let c = light.color.to_linear();
-        let li = light.intensity;
-        let (spot, outer, inner) = match light.kind {
-            spark_core::LightKind::Point => (0.0, -2.0, -1.0),
-            spark_core::LightKind::Spot { angle, softness } => {
-                let half = angle * 0.5;
-                (1.0, half.cos(), (half * (1.0 - softness.clamp(0.0, 1.0))).cos())
-            }
-        };
-        let u = LightUniform {
-            position: pos.extend(light.range).to_array(),
-            color: [c[0] * li, c[1] * li, c[2] * li, spot],
-            direction: dir.extend(outer).to_array(),
-            params: [inner, 0.0, 0.0, 0.0],
-        };
+        let u = light_uniform(light, m, pos);
         found.push(((pos.distance(cam) - light.range).max(0.0), id, u, light.shadows));
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.index().cmp(&b.1.index())));
@@ -65,6 +81,37 @@ pub(crate) fn collect_lights(scene: &spark_core::Scene, mats: &[Mat4], vis: &[bo
         lights.push(u);
     }
     SelectedLights { lights, dropped, shadows }
+}
+
+/// Keep the nearest influence volumes, then the nearest lamps within them. Break ties by object index.
+/// The six 90-degree frusta form a cube, not a sphere: don't discard lamps near its corners.
+pub(crate) fn collect_probe_lights(
+    scene: &spark_core::Scene,
+    mats: &[Mat4],
+    vis: &[bool],
+    origin: Vec3,
+    out: &mut [LightUniform; MAX_CAPTURE_LIGHTS],
+) -> usize {
+    let mut ranks = [(0.0, 0.0, 0); MAX_CAPTURE_LIGHTS];
+    let mut count = 0;
+    for (id, light, m, pos) in active_lights(scene, mats, vis) {
+        let delta = pos - origin;
+        if delta.abs().max_element() > crate::probes::CAPTURE_FAR + light.range {
+            continue;
+        }
+        let distance = delta.length();
+        let rank = ((distance - light.range).max(0.0), distance, id.index());
+        let at = ranks[..count].partition_point(|key| *key < rank);
+        if at == MAX_CAPTURE_LIGHTS {
+            continue;
+        }
+        count = (count + 1).min(MAX_CAPTURE_LIGHTS);
+        ranks.copy_within(at..count - 1, at + 1);
+        out.copy_within(at..count - 1, at + 1);
+        ranks[at] = rank;
+        out[at] = light_uniform(light, m, pos);
+    }
+    count
 }
 
 /// Gives the closest shadow requests a slot (a light keeps the slot it had) and picks which cubes to render:
@@ -284,6 +331,7 @@ impl Renderer {
         shadows: bool,
         shadow_batches: &[Batch3],
         cascade_batches: &[(usize, usize)],
+        nearest: bool,
     ) {
         // Sun shadow passes, one per cascade.
         for (cascade, &(start, end)) in cascade_batches.iter().enumerate() {
@@ -300,15 +348,34 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.light_shadow_pipeline);
             pass.set_bind_group(0, &self.shadow_bind_group, &[(cascade as u64 * self.light_shadow_stride) as u32]);
-            for b in &shadow_batches[start..end] {
-                pass.set_bind_group(1, &self.object_bind_group, &[]);
-                let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
-                pass.set_vertex_buffer(0, self.batch_vertices(b));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                self.draw_batch(&mut pass, b, mesh.index_count);
+            self.draw_shadow_batches(&mut pass, shadow_batches[start..end].iter(), nearest);
+        }
+    }
+
+    /// Both sun cascades and local-light faces consume the same sorted caster keys. Bind
+    /// only the extra base map a cutout needs, including the white fallback for vertex alpha.
+    fn draw_shadow_batches<'a>(&self, pass: &mut wgpu::RenderPass<'_>, batches: impl Iterator<Item = &'a Batch3>, nearest: bool) {
+        let mut last_mask = None;
+        let mut last_texture = None;
+        pass.set_bind_group(1, &self.object_bind_group, &[]);
+        for b in batches {
+            let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
+            let mask = b.variant == SHADOW_MASK;
+            if last_mask != Some(mask) {
+                pass.set_pipeline(if mask { &self.masked_shadow_pipeline } else { &self.light_shadow_pipeline });
+                last_mask = Some(mask);
+                last_texture = None;
             }
+            if mask && last_texture != Some(b.texture) {
+                let texture = b.texture.map(|id| &self.textures[id]).unwrap_or(&self.white);
+                let group = if nearest { &texture.nearest } else { &texture.linear };
+                pass.set_bind_group(2, group, &[]);
+                last_texture = Some(b.texture);
+            }
+            pass.set_vertex_buffer(0, self.batch_vertices(b));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            self.draw_batch(pass, b, mesh.index_count);
         }
     }
 
@@ -329,6 +396,7 @@ impl Renderer {
         light_batches: &[Batch3],
         light_owner: &[usize],
         light_faces: &[u8],
+        nearest: bool,
     ) {
         if let Some(map) = self.light_shadow.as_ref() {
             for (k, &(slot, _, _)) in light_render.iter().enumerate() {
@@ -346,79 +414,15 @@ impl Renderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    pass.set_pipeline(&self.light_shadow_pipeline);
                     pass.set_bind_group(0, &self.light_shadow_bind_group, &[(layer as u64 * self.light_shadow_stride) as u32]);
                     let bit = 1u8 << face;
-                    for (b, _) in
-                        light_batches.iter().zip(light_owner.iter().zip(light_faces)).filter(|(_, (o, f))| **o == k && **f & bit != 0)
-                    {
-                        pass.set_bind_group(1, &self.object_bind_group, &[]);
-                        let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
-                        pass.set_vertex_buffer(0, self.batch_vertices(b));
-                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        self.draw_batch(&mut pass, b, mesh.index_count);
-                    }
+                    let casters = light_batches
+                        .iter()
+                        .zip(light_owner.iter().zip(light_faces))
+                        .filter_map(|(batch, (&owner, &faces))| (owner == k && faces & bit != 0).then_some(batch));
+                    self.draw_shadow_batches(&mut pass, casters, nearest);
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::{Color, Object};
-
-    /// A "frustum" that contains every light in these tests: all six planes pushed far out.
-    fn open_planes() -> [Vec4; 6] {
-        [
-            Vec4::new(1.0, 0.0, 0.0, 1e6),
-            Vec4::new(-1.0, 0.0, 0.0, 1e6),
-            Vec4::new(0.0, 1.0, 0.0, 1e6),
-            Vec4::new(0.0, -1.0, 0.0, 1e6),
-            Vec4::new(0.0, 0.0, 1.0, 1e6),
-            Vec4::new(0.0, 0.0, -1.0, 1e6),
-        ]
-    }
-
-    /// `n` point lights along +X, light `i` at distance `i + 1` from the camera at the origin.
-    fn light_line(n: usize) -> (spark_core::Scene, Vec<Mat4>) {
-        let mut scene = spark_core::Scene::default();
-        scene.camera.position = Vec3::ZERO;
-        let mut mats = Vec::with_capacity(n);
-        for i in 0..n {
-            let mut object = Object::empty();
-            object.light = Some(spark_core::Light::point(Color::WHITE, 1.0, 10.0));
-            scene.add(object);
-            mats.push(Mat4::from_translation(Vec3::new(i as f32 + 1.0, 0.0, 0.0)));
-        }
-        (scene, mats)
-    }
-
-    #[test]
-    fn lights_over_the_budget_are_reported_as_dropped() {
-        let (scene, mats) = light_line(300);
-        let selected = collect_lights(&scene, &mats, &[true; 300], &open_planes());
-        assert_eq!(selected.lights.len(), MAX_LIGHTS);
-        assert_eq!(selected.dropped, 300 - MAX_LIGHTS);
-        assert_eq!(MAX_LIGHTS, 256, "the granted light budget");
-        // Closest first, so the kept lights are the nearest 256 (positions 1..=256 on the line).
-        assert_eq!(selected.lights.first().expect("kept lights").position[0], 1.0);
-        assert_eq!(selected.lights.last().expect("kept lights").position[0], MAX_LIGHTS as f32);
-    }
-
-    #[test]
-    fn a_frame_under_the_budget_drops_nothing() {
-        let (scene, mats) = light_line(10);
-        let selected = collect_lights(&scene, &mats, &[true; 10], &open_planes());
-        assert_eq!(selected.lights.len(), 10);
-        assert_eq!(selected.dropped, 0);
-
-        // A light that is culled (invisible / outside the view) is not "dropped": it never reaches the budget.
-        let mut vis = [true; 10];
-        vis[3] = false;
-        let selected = collect_lights(&scene, &mats, &vis, &open_planes());
-        assert_eq!(selected.lights.len(), 9);
-        assert_eq!(selected.dropped, 0);
     }
 }

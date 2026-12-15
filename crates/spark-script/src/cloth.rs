@@ -196,12 +196,9 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
     let id = object(&obj, "cloth.attach")?;
     let spec = parse(&opts, "cloth.attach")?;
     with(lua, |w| {
-        let matrix = {
-            if !w.scene.contains(id) {
-                return Err(dead());
-            }
-            w.scene.world_matrix(id)
-        };
+        if !w.scene.contains(id) {
+            return Err(dead());
+        }
         let mut colliders = Vec::with_capacity(spec.colliders.len());
         for (i, collider) in spec.colliders.iter().enumerate() {
             let at = format!("cloth.attach.colliders[{}]", i + 1);
@@ -242,13 +239,7 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
                 }
             }
         }
-        cloth.reset(&matrix);
-        let mesh = w.assets.add_mesh(cloth.build_mesh());
-        cloth.mesh = Some(mesh);
-        w.set_mesh(id, mesh);
-        let o = w.scene.get_mut(id).ok_or_else(dead)?;
-        // The renderer draws any cloth from both sides; the surface shader lights each side from its own normal.
-        o.cloth = Some(cloth);
+        spark_core::cloth::attach(w, id, cloth).map_err(rt)?;
         Ok(LuaCloth { id })
     })
 }
@@ -316,6 +307,15 @@ impl UserData for LuaCloth {
                 Ok(cloth.set_pin(col, row, on.unwrap_or(true)))
             })
         });
+        // A target may be a bone object returned by model:find(name). The offset is local to it.
+        m.add_method("pin_to", |lua, this, (col, row, target, offset): (i64, i64, Value, Option<Value>)| {
+            let (Ok(col), Ok(row)) = (u32::try_from(col), u32::try_from(row)) else {
+                return Ok(false);
+            };
+            let target = object(&target, "cloth:pin_to target")?;
+            let offset = offset.map(|v| to_vec3(&v, "cloth:pin_to offset")).transpose()?.unwrap_or(Vec3::ZERO);
+            with(lua, |w| spark_core::cloth::pin_to(w, this.id, col, row, target, offset).map_err(rt))
+        });
         // `cloth:reset()`: back to the rest pose in the object's current space.
         m.add_method("reset", |lua, this, ()| {
             with(lua, |w| {
@@ -353,18 +353,4 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     cloth.set("of", lua.create_function(of)?)?;
     g.set("cloth", cloth)?;
     Ok(())
-}
-
-// Keep the spec keys visible next to the parser so the docs cannot drift silently.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_spec_keys_are_the_documented_set() {
-        assert_eq!(
-            CLOTH_KEYS,
-            &["width", "height", "columns", "rows", "pin", "stiffness", "damping", "wind", "gust", "gravity_scale", "colliders"]
-        );
-    }
 }

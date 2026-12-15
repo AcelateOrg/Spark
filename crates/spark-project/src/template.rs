@@ -116,7 +116,8 @@ height = 720
 # icon = "assets/icon.png"
 # splash = false          # "Powered by Spark" intro
 # build_name = "MyGame"   # exe name of `spark build`
-exclude = ["AGENTS.md", "docs"]  # not packed into the build
+# Authoring files stay in the project. Remove a path here to ship it.
+exclude = {EXCLUDE}
 "##;
 
 /// The starter scenario test of the 2D template: a 2D game is tested through what it draws.
@@ -124,9 +125,12 @@ const TEST_2D: &str = r##"-- Scenario test: plays the game headless and checks w
 
 test.step("the HUD shows the score")
 test.wait_text("Coins: 0")
-test.step("the player moves right")
-test.hold("d", 0.5)
-test.expect_text("Coins:")
+test.step("move left, then up to collect the first coin")
+-- From (640, 560) to the coin's column at x = 300, at 420 pixels/s.
+test.hold("a", 0.8)
+test.press("w")
+test.wait_until(function() return test.sees_exact("Coins: 1") end, 1, "the first coin should increase the score")
+test.release("w")
 "##;
 
 /// The starter scenario test of the 3D template (`spark test .`): shows an agent what a test looks like.
@@ -155,12 +159,15 @@ Read [the short game guide](docs/AI_GUIDE.md) for the workflow. Start from the g
 2. Make the smallest complete change to the mechanic and run `spark check . --json`.
 3. Drive the behavior with a scenario in `tests/*.luau` and run `spark test . --json`.
 4. For visual changes, render and inspect an image with `spark screenshot . --out shot.png`.
-5. Read the whole scene before restructuring it with `spark map . --json`: every object with its id, script and
-   prefab, grouped by role. `spark diagnose . --json` explains an object that is invisible, still or broken.
+5. Start with `spark map . --summary --json` for counts or `spark map . --json` for objects, scripts and prefabs.
+   These read the saved game, not pending editor changes. For one object run `spark diagnose . --why --object NAME --json`.
+6. If shipping, run the actual exported game outside the project. For persistence restart it with the same disposable
+   `--save-file PATH`. A green template scenario or a headless check alone is not acceptance of a new feature.
 
 For existing patterns, use the [recipes](docs/GAME_RECIPES.md). The [game API router](docs/SPARK_API.md)
-links one page per system under `docs/api/`; open only the page you need. Keep type definitions and
-engine docs in sync with the installed version using `spark docs .`.
+links one page per system under `docs/api/`; open only the page you need. When upgrading, back up the game
+and compare the old definitions with `spark api compat docs/spark.d.luau` before `spark docs .` replaces them.
+Review changes, run `spark check . --types` with the refreshed definitions and play the affected scenes.
 "#;
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.
@@ -307,28 +314,36 @@ pub enum Template {
     ThirdPerson,
 }
 
-impl Template {
-    /// The values of spark new --template.
-    pub const NAMES: &[&str] =
-        &["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app", "racing", "thirdperson"];
+// Discovery and parsing use exactly the same spellings, in the same public order.
+macro_rules! template_names {
+    ($($kind:ident => $name:literal),+ $(,)?) => {
+        /// The values of `spark new --template`.
+        pub const NAMES: &[&str] = &[$($name),+];
 
-    /// A template name of `spark new --template` (see [`Template::NAMES`]).
-    pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "3d" => Ok(Self::D3),
-            "2d" => Ok(Self::D2),
-            "empty" => Ok(Self::Empty),
-            "scene" => Ok(Self::Scene),
-            "platformer" => Ok(Self::Platformer),
-            "topdown" => Ok(Self::TopDown),
-            "puzzle" => Ok(Self::Puzzle),
-            "fps" => Ok(Self::Fps),
-            "multiplayer" => Ok(Self::Multiplayer),
-            "app" => Ok(Self::App),
-            "racing" => Ok(Self::Racing),
-            "thirdperson" => Ok(Self::ThirdPerson),
-            other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
+        /// A template name of `spark new --template` (see [`Template::NAMES`]).
+        pub fn parse(name: &str) -> Result<Self, String> {
+            match name {
+                $($name => Ok(Self::$kind),)+
+                other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
+            }
         }
+    };
+}
+
+impl Template {
+    template_names! {
+        D3 => "3d",
+        D2 => "2d",
+        Empty => "empty",
+        Scene => "scene",
+        Platformer => "platformer",
+        TopDown => "topdown",
+        Puzzle => "puzzle",
+        Fps => "fps",
+        Multiplayer => "multiplayer",
+        App => "app",
+        Racing => "racing",
+        ThirdPerson => "thirdperson",
     }
 }
 
@@ -487,45 +502,116 @@ pub fn write_template(dir: &Path, title: &str) -> Result<(), String> {
     write_template_kind(dir, title, Template::D3)
 }
 
-pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<(), String> {
-    let t = title.replace('"', "'");
-    let toml = TOML.replace("{TITLE}", &t).replace("{SPARK}", &engine_minor());
-    let mut files: Vec<(&str, String)> = match kind {
+fn starter_sources(kind: Template) -> crate::genres::Files {
+    match kind {
         Template::D3 => vec![
-            ("main.luau", MAIN.replace("{TITLE}", &t)),
-            ("game.toml", toml),
-            ("src/level.luau", LEVEL.into()),
-            ("src/player.luau", PLAYER.into()),
-            ("src/hud.luau", HUD.into()),
-            ("tests/template_smoke.luau", TEST_3D.into()),
+            ("main.luau", MAIN),
+            ("src/level.luau", LEVEL),
+            ("src/player.luau", PLAYER),
+            ("src/hud.luau", HUD),
+            ("tests/template_smoke.luau", TEST_3D),
         ],
-        Template::D2 => {
-            vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/template_smoke.luau", TEST_2D.into())]
-        }
-        Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml)],
+        Template::D2 => vec![("main.luau", MAIN_2D), ("tests/template_smoke.luau", TEST_2D)],
+        Template::Empty => vec![("main.luau", MAIN_EMPTY)],
         Template::Scene => vec![
-            ("main.luau", MAIN_SCENE.replace("{TITLE}", &t)),
-            ("game.toml", toml),
-            ("scenes/main.scene", MAIN_SCENE_FILE.into()),
-            ("src/spinner.luau", SPINNER.into()),
-            ("tests/template_smoke.luau", TEST_SCENE.into()),
+            ("main.luau", MAIN_SCENE),
+            ("scenes/main.scene", MAIN_SCENE_FILE),
+            ("src/spinner.luau", SPINNER),
+            ("tests/template_smoke.luau", TEST_SCENE),
         ],
-        genre => {
-            let genre_files = match genre {
-                Template::Platformer => crate::genres::platformer(),
-                Template::TopDown => crate::genres::topdown(),
-                Template::Puzzle => crate::genres::puzzle(),
-                Template::Fps => crate::genres::fps(),
-                Template::Multiplayer => crate::genres::multiplayer(),
-                Template::Racing => crate::genres::racing(),
-                Template::ThirdPerson => crate::genres::thirdperson(),
-                _ => crate::genres::app(),
-            };
-            let mut v: Vec<(&str, String)> = genre_files.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
-            v.push(("game.toml", toml));
-            v
-        }
+        Template::Platformer => crate::genres::platformer(),
+        Template::TopDown => crate::genres::topdown(),
+        Template::Puzzle => crate::genres::puzzle(),
+        Template::Fps => crate::genres::fps(),
+        Template::Multiplayer => crate::genres::multiplayer(),
+        Template::App => crate::genres::app(),
+        Template::Racing => crate::genres::racing(),
+        Template::ThirdPerson => crate::genres::thirdperson(),
+    }
+}
+
+/// Only exact starter paths, never a global ban on tests/, Markdown or Luau.
+/// A manifest is the single source of truth for native, web and the export plan.
+fn authoring_file(path: &str) -> bool {
+    matches!(path, "tests/template_smoke.luau" | "tests/duel.luau" | "README.md")
+}
+
+/// Inspect the entry itself. Reject symlinks and other Windows reparse points, including junctions.
+fn plain(path: &Path) -> Option<std::fs::Metadata> {
+    let meta = path.symlink_metadata().ok()?;
+    #[cfg(windows)]
+    let link = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
     };
+    #[cfg(not(windows))]
+    let link = meta.is_symlink();
+    (!link).then_some(meta)
+}
+
+/// Exact generator-owned files still present in an older player's export.
+/// Advisory only: never change a manifest on open, infer ownership by filename
+/// alone, or inspect a symlink / junction to a file outside the project.
+pub fn starter_export_hints(dir: &Path, manifest: &crate::Manifest) -> Vec<(&'static str, spark_core::file_tx::Revision)> {
+    use std::collections::BTreeMap;
+    if !plain(dir).is_some_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let mut known: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
+    known.insert("AGENTS.md", vec![AGENTS]);
+    known.insert("CLAUDE.md", vec![CLAUDE]);
+    for &(path, text) in DOCS {
+        if path == "llms.txt" {
+            known.insert(path, vec![text]);
+        }
+    }
+    for kind in Template::NAMES.iter().filter_map(|name| Template::parse(name).ok()) {
+        for (path, text) in starter_sources(kind) {
+            if authoring_file(path) {
+                known.entry(path).or_default().push(text);
+            }
+        }
+    }
+    let title = manifest.display_title(dir);
+    let mut hints = Vec::new();
+    for (name, variants) in known {
+        if manifest.exclude.iter().any(|entry| {
+            let path = entry.trim_matches('/');
+            name == path || name.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            continue;
+        }
+        let path = dir.join(name);
+        if name.starts_with("tests/") && !plain(&dir.join("tests")).is_some_and(|m| m.is_dir()) {
+            continue;
+        }
+        // No arbitrary large reads on Settings open. Compare only small, plain
+        // text candidates, treating a Git CRLF checkout as the same template.
+        if !plain(&path).is_some_and(|m| m.is_file() && m.len() <= 64 * 1024) {
+            continue;
+        }
+        let Ok(current) = std::fs::read_to_string(path) else { continue };
+        let text = current.replace("\r\n", "\n");
+        if variants.iter().any(|v| v.replace("{TITLE}", &title).replace("\r\n", "\n") == text) {
+            hints.push((name, spark_core::file_tx::Revision::of(current.as_bytes())));
+        }
+    }
+    hints
+}
+
+pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<(), String> {
+    let title = title.replace('"', "'");
+    let sources = starter_sources(kind);
+    // CLI creation can also target a partially populated folder. Do not start
+    // excluding an author's own readme or test just because its name matches.
+    let generated = ["CLAUDE.md", "llms.txt"]
+        .into_iter()
+        .chain(sources.iter().map(|(name, _)| *name).filter(|name| authoring_file(name)))
+        .filter(|name| dir.join(name).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+    let excluded: toml_edit::Array = ["AGENTS.md", "docs"].into_iter().chain(generated).collect();
+    let toml = TOML.replace("{EXCLUDE}", &excluded.to_string()).replace("{SPARK}", &engine_minor()).replace("{TITLE}", &title);
+    let mut files: Vec<_> = sources.into_iter().map(|(path, text)| (path, text.replace("{TITLE}", &title))).collect();
+    files.push(("game.toml", toml));
     files.extend([(".gitignore", GITIGNORE.into()), (".gitattributes", GITATTRIBUTES.into())]);
     for (rel, text) in files {
         let p = dir.join(rel);

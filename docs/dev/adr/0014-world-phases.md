@@ -1,7 +1,45 @@
 # 0014 World update phases
 
-Status: accepted; the first slice (frame phases) and slice 2 (the 3D physics field) are done. Date: 2026-12-08.
-Roadmap: W3-WORLD (`docs/dev/ROADMAP.md:75`).
+Status: accepted. Adopted 2026-12-08; frame retirement and subsystem boundaries updated 2026-12-13.
+Roadmap: [W3-WORLD](../ROADMAP.md).
+
+## Current ownership and retirement contract
+
+The tables and migration plan below record the original design and earlier slices. Current behavior supersedes
+their historical file offsets, cleanup scans and field visibility:
+
+- `World::destroy_object` and `World::destroy_objects` retire one or more subtrees immediately. Commands and staged
+  replacement use the same path. A repeated root, an overlapping subtree or an old generation is skipped. A
+  standalone `Scene` has no runtime owners; its arena operations are not a substitute for destroying game objects.
+- Each removal appends full handles to the same frame buffer. The operation processes just its own range before
+  returning to the caller, including on paused frames. Nested helper removal appends a different range. A batch
+  ends at a subtree owning a separate ribbon or terrain helper so it retires before the next root, preserving
+  the free-list order of sequential destruction. Frame recording survives a mid-frame scene swap. Readers
+  inspect `World::destroyed_this_frame()` without taking another reader's events. The opening cleanup clears the
+  previous frame's range. A reset or successful restore discards old handles; out-of-frame edits use scratch space
+  but do not accumulate a log. This is derived state, not part of saves, hashes or the wire format.
+- The subtree walk carries the final transform for fading particles and positional sound. Audio indexes voices by
+  owner and reindexes on compaction. Node removal checks both the name and generation, so a staged rebind survives.
+  Prefab ownership is released on that same match. Each affected instance compacts its ordered members once
+  per batch; command undo captures membership before removal and staged loads touch it only on commit. A
+  defensive sweep for raw arena edits runs only when the root table is disproportionately large.
+  Script and camera indices, parent child lists and joints are compacted once per batch. Animation, navigation,
+  destruction, followers, ragdolls, skeletons, ribbons and authored terrain dispatch by the same retired IDs.
+  Collision histories stay events. Both backends and layer lookups read `Scene::body_objects()` in physical
+  slot order. Its derived bit index includes fixed bodies, helpers and mutable edits. Every read resolves the
+  current generation and checks actual components, even before a tick. The interpolation pass drops plain
+  decorations from the index. Destroy clears the bit; snapshot restore rebuilds it. This replaces discovery
+  scans, not backend reconciliation: body components can change without a retirement event.
+- At frame start the script host retains owner records in place and compacts each affected listener list once.
+  It checks full handles against the live scene because out-of-frame edits and restores need not have entries
+  in this frame's journal. Immediate dispatch still checks liveness just before invoking a timer or listener.
+- Fixed-step interpolation visits moving bodies and slots exposed for edits, not every decoration. A reused slot is
+  reclassified against its current occupant. Restore rebuilds the derived list. Planar queries cache a successful
+  sync by scene revision until an edit, mutable solver access, backend reset or step. Failed syncs always retry.
+- From other crates use `World::physics2d()` / `physics2d_mut()` and `nav()` / `nav_mut()`, like the existing 3D
+  accessors. Use `gpu_skinning()` to read compute support and `animation::configure_gpu_skinning` to change device
+  limits together. Prefer `animator()` / `animator_mut()` and `audio()` / `audio_mut()`; their fields remain public for
+  legacy editor and web consumers. This is a Rust migration, not a change to Luau bindings or scene data.
 
 ## Context
 
@@ -24,7 +62,7 @@ covers.
 
 ## The frame's phases
 
-Eleven phases in the canonical model order (`FramePhase::ALL`, `phases.rs:115-127`);
+Twelve phases in the canonical model order (`FramePhase::ALL`, `phases.rs:115-127`);
 `frame_phases()` returns that order (`:193-195`). `FramePhase::owner` (`:150-155`) says
 who runs the body: only `deferred_commands` and `replication` belong to the script host.
 `FramePhase::profile_systems` (`:159-172`) says which `spark profile` system times it.
@@ -36,7 +74,8 @@ who runs the body: only `deferred_commands` and `replication` belong to the scri
 | `fixed_simulation` | core | `scene.begin_interp_step` `game.rs:102`, `nav::update` `game.rs:109`, `physics::step` `game.rs:110`, `physics2d::step` `game.rs:113`, `scene.end_interp_step` `game.rs:118` | `physics`, `scene` |
 | `deferred_commands` | script host | no call in `run_frame`: a boundary. The host flushes the callbacks queued during `update` at `crates/spark-script/src/lib.rs:838` (`runtime::flush_deferred`) | - |
 | `animation` | core | `animation::update` `game.rs:145` | `animation` |
-| `particles` | core | `scene.sync_camera_from_node` `game.rs:153`, then `particles::update` `game.rs:154` | `other` |
+| `camera_rig` | core | Camera node re-sync after `late_update`, active rig, atmosphere | `other` |
+| `particles` | core | Particle emitters, ribbons and 2D effects | `other` |
 | `audio` | core | `audio::flush` `game.rs:171`; 3D sounds are recomputed inside it (`crates/spark-core/src/audio.rs:951`, `:965`) | `audio` |
 | `replication` | script host | no call in `run_frame`: a boundary. The host dispatches the network messages once per frame at the frame's first script stage (`ensure_frame_started` `crates/spark-script/src/lib.rs:659-692`, `net::dispatch` `:690`) | - |
 | `ui` | core | `ui.begin(&world.canvas, &world.input)` `game.rs:130`; `ui.end()` `game.rs:162` | `other` |
@@ -62,7 +101,8 @@ deferred_commands    boundary
 render_preparation   camera node -> render camera (game.rs:141)
 animation            animation::update (game.rs:145)
 object_scripts       game.late_update (game.rs:149)
-particles            camera re-sync, particles::update (game.rs:153-154)
+camera_rig           camera re-sync, rig and atmosphere update
+particles            particles, ribbons and 2D emitters
 object_scripts       game.draw (game.rs:158)
 ui                   ui.end (game.rs:162)
 cleanup              input.end_frame, input.drop_carried (game.rs:164, 166)
@@ -74,7 +114,7 @@ For one fixed step the list is exactly:
 ```text
 render_preparation, cleanup, replication, input, object_scripts, fixed_simulation, input,
 ui, object_scripts, deferred_commands, render_preparation, animation,
-object_scripts, particles, object_scripts, ui, cleanup, audio
+object_scripts, camera_rig, particles, object_scripts, ui, cleanup, audio
 ```
 
 For no fixed step it is the same list without the `input` / `object_scripts` /
@@ -93,7 +133,7 @@ Three places make the executed order differ from the model order, and each is de
    the end of the frame (`game.rs:162`); the model order lists `ui` after `audio`.
 3. The camera node is synced to the render camera twice: after `update` (`game.rs:141`, the second
    `render_preparation` entry) and again after `late_update` before particles (`game.rs:153`,
-   inside the `particles` entry), because either callback can move the node. The model lists one sync.
+   inside the `camera_rig` entry), because either callback can move the node. The model lists one sync.
 
 The executed list must equal the declaration, and a test says so. `PhaseLog::begin_frame`
 (`phases.rs:245-251`) records the frame's fixed-step count, `run_frame` records each entry in order, and
@@ -115,7 +155,7 @@ triggered it stays whole, `matches_declared` still holds, and the next `begin_fr
 (`crates/spark-core/src/game.rs:277-308`, the test `a_mid_frame_reset_keeps_the_frames_phase_log`).
 `PhaseLog::clear` (`phases.rs:305-307`) is for tools and tests, not for the frame path.
 
-## Side tables keyed by ObjectId
+## Original side-table inventory (historical)
 
 The destroy paths are `Scene::destroy` (`crates/spark-core/src/scene.rs:880-905`, the child object),
 `doc::finish_replacing` `crates/spark-core/src/doc.rs:1121-1128` (a staged scene replace) and
@@ -173,7 +213,7 @@ Two references are not tables and are covered by the rows above: a sound's `Soun
 (`audio.rs:16`) and a queued timer or listener's owner (`crates/spark-script/src/runtime.rs:17`,
 `:34`).
 
-## Migration plan for the remaining slices
+## Original migration plan (historical)
 
 One subsystem per slice, in this order. Each slice keeps the public Luau API and the existing scenario tests unchanged;
 the acceptance of W3-WORLD (no behavior change) applies to every one of them. Each slice ends with private fields on
@@ -185,10 +225,12 @@ the acceptance of W3-WORLD (no behavior change) applies to every one of them. Ea
    stay the public path. Table: `Animator::instances` and `gpu_jobs` stay private. Cleanup: the frame hands
    `animation::update` the ids destroyed since the last frame (`Scene::take_destroyed`, added by
    slice 7) and the scan at `animation.rs:596` goes away.
-2. **Particles.** Field `World.particles` (`world.rs:91`). API: `World::particles()`. Table:
-   `Particles::emitters` stays private. Cleanup: `particles::sync` and `update` receive the
-   destroyed ids instead of reading `emitter` components off the scene (`particles.rs:456-476`) and the
-   emitter's draw object goes with them (`:540-542`).
+2. **Particles (ownership implemented).** Read `World::particles()`. Start or pause births with
+   `World::set_particle_emitting`; use `particles::attach`, `burst` and `remove` for the other controls.
+   `World::destroy_object` passes the final transform down the removed subtree once. The existing update
+   loop drains detached effects without a separate stop pass, preserving their last transform and retaining
+   any streamed sprite until the effect expires. Explicit `sync` after commands and restores still reconciles
+   components through the sparse runtime index. A frame-wide destruction list for other systems remains open.
 3. **Nav.** Field `World.nav` (`world.rs:93`). API: `World::nav()`; `nav::go`,
    `nav::stop`, `nav::update` stay. Table: `Nav::agents` stays private. Cleanup: the destroyed
    ids replace the scene check in `nav::update` (`nav.rs:484`).
@@ -295,13 +337,13 @@ What remains of W3-WORLD is untouched by this slice: every other field in "What 
 stays public, plan items 1-4 and 6-10 stand as written, and the cleanup half of item 5 (destroyed ids instead of
 the scene scans) is not here.
 
-## Consequences
+## Consequences at adoption (historical)
 
 - The frame's order is now data and is enforced. `PhaseLog::matches_declared` compares what
   `run_frame` entered with `frame_schedule(fixed_steps())`, order-sensitively, for a windowed frame,
   a headless frame, a `check` frame and a `test` frame, and for a frame of several fixed steps. A phase
   added to or reordered in `run_frame` without being added to the declaration fails a test. The canonical
-  order and the eleven indices are pinned (`phases.rs:325-357`), so inserting a phase cannot silently renumber
+  order and the twelve indices are pinned (`phases.rs:325-357`), so inserting a phase cannot silently renumber
   the log arrays.
 - The boundaries are visible. `worked()` reports false for `replication` and
   `deferred_commands` in a CPU run: the host does their work, so a reader of the log cannot mistake a boundary

@@ -1,6 +1,6 @@
 # Networking and Discord
 
-> Host/join multiplayer, named messages, the dedicated server and Discord presence.
+> Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -38,6 +38,11 @@ end
   `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
   `net.peers()` lists the other side only: on the host its clients, on a client just `{ 1 }` (the host); it is empty while
   joining or closed and never includes `net.id`.
+  `net.id` is nil until the welcome and after close. During a transient reconnect it stays the same: the host
+  keeps the player's slot for up to 10 seconds. New reliable corrections and messages wait in order during recovery;
+  a replaceable state update is dropped. A deliberate leave and rejoin gets a new number. Remove the old character
+  in `net.on("leave", ...)`. For local host/client processes with the same game title use a different `--save-file`
+  path for each process if both write saves: two players should not overwrite each other's progress.
 - `max_players` counts **clients**, not the host: `net.host({ max_players = 8 })` seats 8 clients plus the host, and the
   host is always `1`.
 - **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
@@ -81,6 +86,8 @@ crate:destroy()                                 -- gone on every client too
 - The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
   overwritten. Scripts on replicated objects run everywhere: check `net.is_host`. `net.replicated(obj)` tells whether an
   object is replicated (on the host or a client).
+- When motion stops, up to two position-only follow-ups tell observers to stop extrapolating. They share the
+  normal state budget and carry the latest position, never a saved old pose. A periodic key frame still covers longer losses.
 - Closing or losing a client session destroys its replicated copies. A subsequent session recreates its own copies.
 - Message names that start with `spark:` belong to the engine.
 
@@ -98,7 +105,9 @@ The host stays authoritative and the owner is corrected without a visible snap:
   back, not jitter.
 - A refused move, or a gap bigger than `net.snap_distance`, puts the body at the host's pose at once and forgets the moves
   the host never applied, so a refused move is never replayed. `net.correct(obj)` on the host does exactly that (a
-  teleport, a respawn).
+  teleport, a respawn). With a current host and owner, a correction starts a new move stream:
+  moves and acknowledgements already in flight cannot undo the respawn. A legacy protocol-5 peer
+  still connects, but does not support this extra ordering guarantee.
 - `net.prediction(obj)` reports `sequence` (the last acknowledged move number), `pending` (moves not confirmed yet),
   `error` (metres of the last measured disagreement) and `position` (the host's pose at that acknowledgement); nil for an
   object this client does not own.
@@ -114,13 +123,33 @@ first owned object (they wait and are sent when they come near). The object itse
 every `net.replicate` spawn are sent to a joining client whatever the distance, and `always = true` keeps its states
 coming too.
 
-**Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
-GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
-`--public`, on every address. A packed game does the same with `game.exe --serve --port 7777 --public`. A script error
-ends the server with exit code 1 (let a supervisor restart it).
+**Dedicated server:** `spark serve path/to/game --port 7777` or `game.exe --serve --port 7777` runs the game in
+real time without a window, GPU or sound. It does not start a match on its own. The read-only `net.dedicated`
+is true from `start()`, even before `net.host`. It is false in a normal `--headless` run, editor Play and
+`spark test`. Use `net.is_host` to ask whether a session is actually hosting.
 
-Testing a multiplayer game on one machine: `spark serve server_game --port 7777` and the client in a window (or a second
-`spark serve` that calls `quit()` when it is done).
+For a repeatable local input sequence, add `--input controls.txt --frames 180` to either command.
+For example, put `1 key down right` and `61 key up right` on separate lines. Events run once before
+the numbered logic frame, starting at 1. Each process reads its own file. This scripts local controls,
+not packet timing or remote input. Leave `--public` off for loopback testing.
+
+```lua
+function start()
+    if net.dedicated then net.host({ port = 7777 }) end
+end
+```
+
+`--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
+`public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
+Call `quit()` to stop. A script error exits with code 1.
+
+Try the shipped game: `spark new Duel --template multiplayer`, then `spark serve Duel` in one terminal and
+`spark Duel` in another. In the client press J with a blank address. A dedicated host has no player cube.
+For two local players, open two windows instead: H hosts on this PC and J joins. For different PCs, copy
+the same game, choose **Host LAN** on one and enter its IPv4 address and optional port in the other.
+Move with WASD. Press L to leave, then join again: a new player number gets a free starting pad, not
+another player's cube. A short automatic reconnect keeps the original peer number. `spark test Duel duel`
+uses a simulated network; it does not prove that the two machines can reach each other.
 
 ## Discord Rich Presence
 
@@ -160,6 +189,7 @@ Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers ru
 
 ```luau
 net.id: number?
+net.dedicated: boolean
 net.is_host: boolean
 net.connected: boolean
 net.joining: boolean
@@ -188,7 +218,8 @@ net.replicated(obj: Object) -> boolean
 net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?
 ```
 
-- `id`: This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+- `id`: Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect.
+- `dedicated`: Read-only: true when launched by `spark serve` or `--serve`, even before net.host; false in ordinary headless runs.
 - `joining`: A client that sent its hello and waits for the host's answer
 - `reconnecting`: A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
 - `tick`: Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected

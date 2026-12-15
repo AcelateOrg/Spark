@@ -89,6 +89,10 @@ impl UserData for LuaVideo {
 pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
     let ended = with(lua, |w| Ok(w.video.take_ended()))?;
     for id in ended {
+        // An earlier handler may have destroyed a clip that ended in the same frame.
+        if !with(lua, |w| Ok(w.video.get(id).is_some()))? {
+            continue;
+        }
         let video = lua.create_userdata(LuaVideo(id))?;
         runtime::emit(lua, "video_ended", MultiValue::from_vec(vec![Value::UserData(video)]))?;
     }

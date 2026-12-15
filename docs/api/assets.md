@@ -1,6 +1,6 @@
 # Assets, scenes and localization
 
-> Asset ids, scenes and prefabs, localization and loading.
+> Asset ids, texture import profiles, scenes and prefabs, localization and loading.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -43,21 +43,65 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 
 ## Assets and their ids
 
-`spark assets` lists the files of a game (textures, models, shaders, sounds, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
+**Use your own model.** Put a skinned GLB in `assets/character.glb` inside your game. Run:
+
+```text
+spark assets . --update
+spark import . --json
+```
+
+The first command registers the files. The second prepares import caches and lists each model's
+`import.animations` with clip names and durations in seconds. `import.clips` is the count.
+Replace `idle` below with a clip name from your file. For a static model, omit the `play` call.
+
+```lua
+function start()
+    local character = spawn("assets/character.glb")
+    character:play("idle")
+    camera.position = vec3(2, 1.8, 4)
+    camera:look_at(vec3(0, 0.9, 0))
+end
+```
+
+`spark assets` lists the files of a game (textures, models, shaders, sounds, videos, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
 (`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every
  reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
  that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
  id. The registry file is packed into builds like any other game file.
 
+When you move a file outside Spark, the updater reuses its identity only for a unique match. If multiple
+new or missing copies have the same bytes, the preview shows removals and additions. `SPK-1609` stops
+the update rather than assigning a referenced ID to an arbitrary copy. Restore the original paths,
+move each intended file with `spark assets . --rename OLD NEW`, then add any additional copies.
+
 **Validation.** `spark assets --validate [--json]` reads the files, `spark.assets.toml` and `spark.import_cache` and reports every
-defect with a stable code, the file (and line), the cause and a repair command, in one call with a summary count:
+defect with a stable code, the file (and line), the cause and a repair, in one call with a summary count:
 `SPK-1601` (an import cache row whose file is gone), `SPK-1602` (a row whose SHA-256 is not the file's, a cache in another
 format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<32 hex>` reference with no cache row),
 `SPK-1604` (two rows claiming one GUID), `SPK-1605` (a registry row whose kind is not the kind of its extension) and
 `SPK-1103` (a path reference to a file that does not exist). `spark assets . --update` is the repair for the
-cache classes; a wrong kind or a duplicate GUID is a manual row edit. A `--json` report is bounded: `items` stops at 100 findings,
+cache classes; a wrong kind or a duplicate GUID is a manual row edit. For missing or excluded dependencies, `target` is the referenced path;
+`file` and `line` identify its source. For other findings `target` is null. A `--json` report is bounded: `items` stops at 100 findings,
 `shown` and `truncated` say so, and `findings`, `errors` and `checked` always count everything. `spark build` refuses to pack a game
 with an error-severity finding (it names the code and the file and exits non-zero); `--allow-broken` packs it anyway and says so.
+
+Asset calls use the **game root**, even in a module. In `src/hud.luau`, `sound.play("./assets/bell.wav")` loads
+`assets/bell.wav`. By contrast `require("./helper")` looks next to `src/hud.luau`. Rename can update a literal
+asset path but cannot safely rewrite a computed expression. Inspect `--dry-run` before moving a file.
+
+**Export.** Before running the game, use `spark assets . --export-plan` to list the inputs to a default
+build. It does not evaluate Luau, create `dist/` or write a registry. It checks the asset corpus, selected
+files and locked packages, then checks required import caches if those inputs are valid. Add `--json` for
+`export_plan.files` and `export_plan.skipped_links`, each with `count`, `paths` (at most 100) and `truncated`.
+The plain listing is complete. A custom build destination can change the selection, and this preview does
+not check player launch, execution or output permissions. Run `spark build` and exercise the actual player.
+
+`SPK-1606` means a file exists locally but a shipped source will not find it. For example, a sound in
+`tools/` may play locally but that folder is left out of the player. Move it into `assets/` and update the call,
+or fix the corresponding `exclude` entry in `game.toml`. Updating the registry alone cannot change what ships.
+Native and web builds check direct literal loads, `require` and `:attach_script` calls, model buffers, images, Tiled sheets,
+and recognized scene fields against the selected files. Dynamic paths and indirect calls need a scenario:
+copy the exported game away from the project and exercise the action that loads the file.
 
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 
@@ -80,18 +124,67 @@ registered textures and models. Model totals include decoded embedded textures. 
 the initial frames included, counts frames over the 60 Hz budget and reports GPU mesh and texture payload bytes.
 Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
 
-Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
+Run `spark import . --bc3 --lod` to bake PNG, JPEG, BMP and WebP mip chains and glTF/GLB geometry, tangent frames and animation data into
 `spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs; normal maps (a file whose name ends in one of the words
-`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are stored as BC5 then, which keeps only x and y and lets the shader rebuild z,
-so they cost half the bytes of a four-channel codec. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
+`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are then stored as BC5.
+BC5 stores x and y and the shader rebuilds z. BC3, BC5 and BC7 each use 16 bytes per 4×4 block. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
 to the source). `--no-bc5` leaves normal maps uncompressed, `--bc5` compresses them on their own. The cache records the
 codec it holds: `spark import` prints the choice per file (`imported (bc5)`), a second run reports `current`, and a re-run
 with other flags rebuilds the entry. A GPU without BC texture support, and an image whose size is not a multiple of 4,
 load the uncompressed chain (the second one is printed as `(none: size not a multiple of 4)`). `--lod` simplifies eligible
 static meshes.
 `--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
+Select one cache with `spark import . --asset "art/green stone.png" --bc7` or
+`spark import . --asset models/bridge.glb --lod --check --json`. Give a path relative to the game, matching
+the case from `spark assets`. The importer validates the entire import profile before writing and only reads
+the selected asset and its dependencies. A missing, unsupported or wrongly cased selector fails; it never
+falls back to reimporting everything. Repeat the same codec and LOD options when checking a cache.
 The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
-cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
+cache entry is missing or stale. A packed source never borrows a cache from the host directory.
+`spark build` emits stable archive order, timestamps and permissions.
+
+Put `spark.import.toml` next to `game.toml` to override 2D texture roles, formats or glTF level-of-detail settings.
+This optional file is UTF-8 TOML (at most 1 MiB), not executable plugin code. Tools can read `import_profile` in
+`spark schema --json` or MCP `spark_schema` for the version, accepted keys, extensions and `textures.codecs_by_role`.
+Use the exact case and slash-separated paths from `spark assets .`:
+
+```toml
+format_version = 1
+require_on_export = true
+
+[textures]
+"art/hull.png" = { role = "normal", codec = "bc5" }
+"ui/banner_n.png" = { role = "color", codec = "none" }
+"art/rock.png" = { role = "normal" }
+
+[models]
+"models/bridge.glb" = { lod = true }
+"models/sign.gltf" = { lod = false }
+```
+
+A role without a codec follows the import flags. Pin `none` for uncompressed pixels, `bc3` or `bc7` for color,
+or `bc5` for normals. A BC5 pin conflicts with `--no-bc5`. The importer checks spelling, roles and all paths before
+writing. `spark import . --json` reports `role`, `role_source`, `requested_format` and `codec_source` for texture overrides.
+
+Preview changes with `spark import . --check --json` and the same flags you plan to use for import. The top-level
+`import_profile` reports the effective version and export policy. On a rule's asset, `required_on_export` distinguishes
+a required cache from a role-only override. A rejected profile yields `SPK-1608`, `file` and `fix` before any cache
+writes, even with `--asset`. A valid rule with an out-of-date cache instead reports an error on the asset: reimport it.
+
+For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
+even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
+skinned or morph-target geometry. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
+for the actual result: a small mesh may need no extra levels. After changing a rule, refresh just that model
+with `spark import . --asset models/bridge.glb` and verify with the same command plus `--check`.
+
+Run `spark import .` after saving the profile. `require_on_export` defaults to false. When true, a build checks the
+source and current cache of every **pinned codec and model** in the staged player, even with `--skip-check`.
+This includes the uncompressed fallback for images not divisible by four. External glTF buffers and images
+must match what was packed, not just the author's local files. Missing, stale or excluded pins stop export;
+the profile itself stays in the project. This controls import settings, not the material slots that use the texture.
+Model material images (including external URIs) and cubemap strips do not use the 2D import cache. Streamed
+cells use the same validated `.spmdl` as a direct model load. A missing or stale cache falls back to the source;
+if a saved scene requires a specific simplified mesh, reimport before loading that scene.
 
 ## Localization
 

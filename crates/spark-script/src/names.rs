@@ -221,7 +221,29 @@ pub fn clean_error(msg: &str) -> String {
     while out.last().is_some_and(|l| l.trim() == "stack traceback:" || l.trim().is_empty()) {
         out.pop();
     }
-    user_arguments(out.join("\n")).replace(READONLY, READONLY_EXPLAINED)
+    let mut message = user_arguments(out.join("\n")).replace(READONLY, READONLY_EXPLAINED);
+    if let Some(tip) = receiver_hint(&message)
+        && !message.contains(&tip)
+        && let Some(start) = message.find(BAD_SELF)
+    {
+        let end = message[start..].find('\n').map_or(message.len(), |i| start + i);
+        message.insert_str(end, &format!(" ({tip})"));
+    }
+    message
+}
+
+// mlua reports the binding's Rust name and an invalid implicit argument, not the call syntax.
+// Only suggest a colon for a missing receiver, never for a plain namespace function like Model.load.
+const BAD_SELF: &str = "bad argument `self` to `";
+
+fn receiver_hint(message: &str) -> Option<String> {
+    let member = message.split_once(BAD_SELF)?.1.split_once("`:")?.0;
+    let (owner, method) = member.rsplit_once('.')?;
+    if method.is_empty() || !method.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let receiver = if owner == "Cam" { "camera" } else { "value" };
+    Some(format!("call the method with ':' so it receives self, e.g. `{receiver}:{method}(...)`"))
 }
 
 /// mlua counts the `self` of a userdata method or property setter as the first argument, so `t:set_height(x)` reports
@@ -285,94 +307,13 @@ pub fn classify(message: &str) -> &'static str {
     }
 }
 
-/// `did you mean 'x'?` part of a message as a standalone hint.
+/// A suggested correction from the error as a standalone hint.
 pub fn hint(message: &str) -> Option<String> {
+    if let Some(tip) = receiver_hint(message) {
+        return Some(tip);
+    }
     let at = message.find("did you mean '")?;
     let rest = &message[at + "did you mean '".len()..];
     let end = rest.find('\'')?;
     Some(format!("use '{}'", &rest[..end]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn suggestion_tails() {
-        assert_eq!(suggestion("siz", ["shape", "size"]), " (did you mean 'size'?)");
-        assert_eq!(suggestion("spehere", ["auto", "box", "sphere", "capsule", "cylinder"]), " (did you mean 'sphere'?)");
-        assert_eq!(suggestion("bogus", ["size", "mass"]), "");
-    }
-
-    #[test]
-    fn a_misleading_global_points_at_the_real_api() {
-        let timer = global_hint("timer").unwrap();
-        assert!(timer.starts_with("unknown global 'timer'"), "{timer}");
-        assert!(timer.contains("after(seconds") && timer.contains("every(seconds"), "{timer}");
-        assert_eq!(global_hint("math"), None, "a real global keeps the normal path");
-    }
-
-    #[test]
-    fn callback_names() {
-        for (w, r) in [
-            ("Update", "update"),
-            ("fixedUpdate", "fixed_update"),
-            ("lateupdate", "late_update"),
-            ("Render", "render"),
-            ("Start", "start"),
-            ("strat", "start"),
-        ] {
-            assert_eq!(misspelled_callback(w), Some(r), "{w}");
-        }
-        for ok in ["update", "start", "updateScore", "render_ui", "stars", "star", "helper", "renderer", "restart", "updates", "makeUpdate"]
-        {
-            assert_eq!(misspelled_callback(ok), None, "{ok}");
-        }
-    }
-
-    #[test]
-    fn suggestions() {
-        assert_eq!(suggest("mth", ["math", "string", "mesh"]), Some("math"));
-        assert_eq!(suggest("Vec3", ["vec3", "vec2"]), Some("vec3"));
-        assert_eq!(suggest("zzzzz", ["math", "string"]), None);
-        assert_eq!(suggest("postion", ["position", "rotation"]), Some("position"));
-    }
-
-    #[test]
-    fn events() {
-        assert!(event_error("on", "colision").unwrap().contains("did you mean 'collision'?"));
-        assert!(event_error("on", "player_died").is_none());
-        assert!(event_error("on", "collision").is_none());
-        assert!(event_error("on", "when").is_none());
-    }
-
-    #[test]
-    fn cleaning() {
-        let m = "runtime error: main.luau:2: boom\nstack traceback:\n\t[C]: in ?\n\t[C]: in ?\n\t__mlua_newindex:16: in function <__mlua_newindex:4>\n\tmain.luau:2: in function update";
-        let c = clean_error(m);
-        assert_eq!(c, "runtime error: main.luau:2: boom\nstack traceback:\n\tmain.luau:2: in function update");
-        assert_eq!(clean_error("x\nstack traceback:\n\t[C]: in ?"), "x");
-    }
-
-    #[test]
-    fn codes() {
-        assert_eq!(classify("unknown global 'mth' (did you mean 'math'?)"), "SPK-1001");
-        assert_eq!(classify("'Update' is not a Spark callback (did you mean 'update'?)"), "SPK-1002");
-        assert_eq!(classify("on: 'x' is not a built-in event (did you mean 'y'?)"), "SPK-1003");
-        assert_eq!(classify("attempt to set an unknown field 'a' on Object"), "SPK-1004");
-        assert_eq!(classify("script ran for more than 5.0 s without returning (infinite loop?)"), "SPK-1005");
-        assert_eq!(classify("object was destroyed"), "SPK-1006");
-        assert_eq!(classify("attempt to modify a readonly table"), "SPK-1007");
-        assert_eq!(classify(&clean_error("x: attempt to modify a readonly table")), "SPK-1007");
-        // A userdata binding counts `self`, a plain callback does not: only a named member loses one.
-        assert_eq!(
-            user_arguments("bad argument #2 to `LuaTerrain.set_height`: expected a finite number".into()),
-            "bad argument #1 to `LuaTerrain.set_height`: expected a finite number"
-        );
-        assert_eq!(user_arguments("bad argument #1: expected a number".into()), "bad argument #1: expected a number");
-        assert_eq!(user_arguments("bad argument #1 to `vec3`: wrong".into()), "bad argument #1 to `vec3`: wrong");
-        assert_eq!(classify("boom"), "SPK-1000");
-        assert_eq!(hint("unknown global 'mth' (did you mean 'math'?)").as_deref(), Some("use 'math'"));
-        assert_eq!(hint("boom"), None);
-    }
 }

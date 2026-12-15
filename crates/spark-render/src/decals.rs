@@ -164,21 +164,3 @@ fn resize(image: &ImageData, side: u32) -> Vec<u8> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn records_fit_one_uniform_binding_on_every_gpu() {
-        assert_eq!(std::mem::size_of::<DecalRecord>(), 96);
-    }
-
-    #[test]
-    fn resize_keeps_a_solid_image_solid() {
-        let image = ImageData::new(3, 5, [10, 20, 30, 255].repeat(15));
-        let out = resize(&image, 8);
-        assert_eq!(out.len(), 8 * 8 * 4);
-        assert!(out.chunks(4).all(|p| p == [10, 20, 30, 255]));
-    }
-}

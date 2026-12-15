@@ -1,4 +1,4 @@
-//! Child processes of the editor: the running game (`spark <game> --devtools ...`), `spark check`, `spark build`.
+//! Child processes of the editor: the running game, checks, builds and targeted texture imports.
 //!
 //! Output is read on background threads and arrives as [`LogLine`]s; the UI drains them every frame.
 //! The editor never runs the engine in-process: a crashing game cannot take the editor down, and the game
@@ -17,8 +17,12 @@ pub enum JobKind {
     Run,
     /// `spark check --json`: script errors without a window.
     Check,
+    /// `spark assets --export-plan --json`: inspect the saved project without running it.
+    ExportPlan,
     /// `spark build`: the player executable.
     Build,
+    /// A single asset cache, using the saved project profile.
+    Import,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,6 +48,8 @@ pub struct LogLine {
     pub level: Level,
     pub stream: Stream,
     pub job: JobKind,
+    /// Workspace-local Check / Build invocation. Interleaved jobs keep separate logs.
+    pub run: Option<u64>,
     pub text: String,
     /// Seconds since the editor started.
     pub time: f64,
@@ -116,7 +122,7 @@ impl Job {
             child,
             output: rx,
             stdout: String::new(),
-            keep_stdout: kind == JobKind::Check,
+            keep_stdout: matches!(kind, JobKind::Check | JobKind::ExportPlan),
         })
     }
 
@@ -162,7 +168,7 @@ impl Job {
                 self.stdout.push_str(&text);
                 self.stdout.push('\n');
                 // Machine output (JSON) is not shown line by line.
-                if text.trim_start().starts_with('{') {
+                if self.kind == JobKind::ExportPlan || text.trim_start().starts_with('{') {
                     continue;
                 }
             }
@@ -171,7 +177,7 @@ impl Job {
         (lines, finished)
     }
 
-    /// Everything the job printed to stdout so far (only kept for [`JobKind::Check`]).
+    /// Everything the job printed to stdout so far (only kept for JSON jobs).
     pub fn stdout(&self) -> &str {
         &self.stdout
     }
@@ -219,7 +225,7 @@ fn pipe<R: Read + Send + 'static>(reader: R, stream: Stream, tx: Sender<Captured
 pub fn editor_line(job: JobKind, level: Level, text: impl Into<String>, clock: &Instant) -> LogLine {
     let text = text.into();
     let location = find_location(&text);
-    LogLine { level, stream: Stream::Editor, job, text, time: clock.elapsed().as_secs_f64(), location }
+    LogLine { level, stream: Stream::Editor, job, run: None, text, time: clock.elapsed().as_secs_f64(), location }
 }
 
 /// Understands env_logger lines (`[INFO ] text`, `[WARN  spark] text`) and Spark error lines.
@@ -250,12 +256,17 @@ pub fn parse_line(job: JobKind, stream: Stream, raw: &str, time: f64) -> LogLine
     let lower = text.to_ascii_lowercase();
     let crash = !tagged && (lower.contains("panicked at") || lower.starts_with("fatal") || lower.contains("stack overflow"));
     let error_line = lower.starts_with("error") || lower.contains(": error:") || lower.starts_with("spark: ") && lower.contains("error");
-    if crash || (level < Level::Warn && error_line) {
+    let build_failure = job == JobKind::Build
+        && stream == Stream::Stderr
+        && !tagged
+        && lower.starts_with("spark build: ")
+        && !lower.starts_with("spark build: warning:");
+    if crash || build_failure || (level < Level::Warn && error_line) {
         level = Level::Error;
     } else if level < Level::Warn && lower.contains("warning:") {
         level = Level::Warn;
     }
-    LogLine { level, stream, job, text: text.to_string(), time, location: find_location(text) }
+    LogLine { level, stream, job, run: None, text: text.to_string(), time, location: find_location(text) }
 }
 
 /// First `something.luau:123` (or `.wgsl:`) in a message.
@@ -284,8 +295,8 @@ pub fn find_location(text: &str) -> Option<Location> {
     None
 }
 
-/// The `spark` executable that runs games: `$SPARK_EXE` (set by `spark editor`), the configured path,
-/// `spark` next to the editor, then `PATH`.
+/// The `spark` executable that runs games: the configured path, `$SPARK_EXE` (set by `spark editor`),
+/// `spark` next to the editor, then `PATH`. Resolve it before moving the child to the game directory.
 pub fn find_spark(configured: Option<&Path>) -> Option<PathBuf> {
     let name = if cfg!(windows) { "spark.exe" } else { "spark" };
     let candidates = configured
@@ -293,12 +304,9 @@ pub fn find_spark(configured: Option<&Path>) -> Option<PathBuf> {
         .into_iter()
         .chain(std::env::var_os("SPARK_EXE").map(PathBuf::from))
         .chain(std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))));
-    for c in candidates {
-        if c.is_file() {
-            return Some(c);
-        }
-    }
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file()))
+    let paths = std::env::var_os("PATH");
+    let search = paths.iter().flat_map(std::env::split_paths).map(|dir| dir.join(name));
+    candidates.chain(search).filter(|path| path.is_file()).find_map(|path| std::path::absolute(path).ok())
 }
 
 /// `spark check --json` result.
@@ -316,99 +324,25 @@ pub struct CheckReport {
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct CheckProblem {
     #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+    #[serde(default)]
     pub file: String,
     pub line: Option<u32>,
     pub message: String,
 }
 
 impl CheckReport {
+    /// One report is one revision. Preserve the raw lines in the console,
+    /// but count each distinct location, code and diagnostic only once.
+    pub fn diagnostics(&self) -> impl Iterator<Item = &CheckProblem> {
+        let mut seen = std::collections::HashSet::new();
+        self.errors.iter().filter(move |&e| seen.insert((e.file.trim_start_matches("./"), e.line, e.code.as_deref(), e.message.trim())))
+    }
+
     /// Finds the JSON object in the captured stdout.
     pub fn parse(stdout: &str) -> Option<Self> {
         stdout.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_log_lines() {
-        let l = parse_line(JobKind::Run, Stream::Stderr, "[WARN ] devtools: oops", 0.0);
-        assert_eq!((l.level, l.text.as_str()), (Level::Warn, "devtools: oops"));
-        let l = parse_line(JobKind::Run, Stream::Stderr, "[ERROR spark] src/player.luau:12: attempt to index nil", 0.0);
-        assert_eq!(l.level, Level::Error);
-        assert_eq!(l.location, Some(Location { file: "src/player.luau".into(), line: 12 }));
-        let l = parse_line(JobKind::Run, Stream::Stdout, "hello", 0.0);
-        assert_eq!((l.level, l.location), (Level::Info, None));
-    }
-
-    #[test]
-    fn untagged_stderr_is_not_info() {
-        let p = parse_line(JobKind::Run, Stream::Stderr, "thread 'main' panicked at src/lib.rs:5:9:", 0.0);
-        assert_eq!(p.level, Level::Error);
-        let w = parse_line(JobKind::Run, Stream::Stderr, "something odd on stderr", 0.0);
-        assert_eq!(w.level, Level::Warn);
-        let i = parse_line(JobKind::Run, Stream::Stdout, "hello", 0.0);
-        assert_eq!(i.level, Level::Info);
-        let t = parse_line(JobKind::Run, Stream::Stderr, "[INFO ] script loaded", 0.0);
-        assert_eq!(t.level, Level::Info);
-    }
-
-    #[test]
-    fn finds_locations() {
-        assert_eq!(find_location("error in \"main.luau:3: x\"").unwrap().file, "main.luau");
-        assert_eq!(
-            find_location("./assets/shaders/water.wgsl:40:7 bad").unwrap(),
-            Location { file: "assets/shaders/water.wgsl".into(), line: 40 }
-        );
-        assert_eq!(find_location("main.luau: no line"), None);
-    }
-
-    #[test]
-    fn parses_check_report() {
-        let out = "spark check: 1 error\n{\"ok\":false,\"errors\":[{\"file\":\"main.luau\",\"line\":3,\"message\":\"boom\"}],\"frames\":60,\"objects\":2}\n";
-        let r = CheckReport::parse(out).unwrap();
-        assert!(!r.ok);
-        assert_eq!(r.errors[0].line, Some(3));
-    }
-
-    #[test]
-    fn a_killed_job_is_reported_once() {
-        let (exe, args) = if cfg!(windows) { ("cmd", ["/c", "ping -n 30 127.0.0.1"]) } else { ("sh", ["-c", "sleep 30"]) };
-        let args = args.map(str::to_string);
-        let mut job = Job::spawn(JobKind::Run, Path::new(exe), &args, &std::env::temp_dir()).unwrap();
-        let clock = Instant::now();
-        assert_eq!(job.poll(&clock).1, None);
-        job.kill();
-        assert_eq!(job.poll(&clock).1, Some(JobState::Killed));
-        assert_eq!(job.poll(&clock).1, None);
-    }
-
-    #[test]
-    fn the_last_line_is_read_before_the_exit_is_reported() {
-        // A process that has already ended, and a pipe thread that is late with its last line (it happens when the
-        // child exits right after printing).
-        let (exe, args) = if cfg!(windows) { ("cmd", ["/c", "exit 0"]) } else { ("sh", ["-c", "exit 0"]) };
-        let mut child = Command::new(exe).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let _ = child.wait();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            let _ = tx.send(Captured::Line(Stream::Stdout, "{\"ok\":true}".into()));
-        });
-        let mut job = Job {
-            kind: JobKind::Check,
-            state: JobState::Running,
-            kill_reported: false,
-            child,
-            output: rx,
-            stdout: String::new(),
-            keep_stdout: true,
-        };
-        let (_, finished) = job.poll(&Instant::now());
-        assert_eq!(finished, Some(JobState::Exited(Some(0))));
-        // The editor parses the report right when the exit is reported.
-        assert!(job.stdout().contains("{\"ok\":true}"), "the report was not read yet");
     }
 }

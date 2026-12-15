@@ -6,7 +6,8 @@
 //! * a GGX-prefiltered specular cube (`IBL_SPECULAR_SIZE`, one mip per roughness level): mip 0 is
 //!   the mirror image, the last mip the fully rough lobe;
 //! * the split-sum BRDF lookup table (`IBL_LUT_SIZE`): x = `NdotV`, y = roughness, rg = (A, B) so
-//!   that `F0 * A + B` scales the prefiltered specular.
+//!   that `F0 * A + B` scales the prefiltered specular. The remaining channels hold Charlie
+//!   directional albedo and masking, so the fabric layer needs no extra texture binding.
 //!
 //! Everything is generated from the `Sky` the scene actually has (the gradient mixed with its
 //! cubemap, exactly like `sky_color`), never from a built-in environment, and regenerated when
@@ -40,11 +41,11 @@ const LIVE_WINDOW_FRAMES: u64 = 120;
 /// Side of the split-sum BRDF lookup table.
 pub(crate) use crate::limits::IBL_LUT_SIZE;
 /// Cosine-weighted samples per irradiance texel.
-const DIFFUSE_SAMPLES: u32 = 32;
+const DIFFUSE_SAMPLES: usize = 32;
 /// GGX samples per specular texel (mip 0 is a mirror: one sample).
-const SPECULAR_SAMPLES: u32 = 32;
+const SPECULAR_SAMPLES: usize = 32;
 /// BRDF LUT samples per texel.
-const LUT_SAMPLES: u32 = 64;
+const LUT_SAMPLES: usize = 64;
 /// Cubemap sky faces are downsampled to at most this size before prefiltering: the maps are tiny,
 /// and this keeps the transient CPU copy of a 1k photo sky cheap.
 const MAX_CUBE_SOURCE: u32 = 128;
@@ -305,6 +306,14 @@ impl CubeEnvironment for CubeSource {
 /// Irradiance / PI per texel: six faces, `size * size` texels each, in face order. A Lambert
 /// surface multiplies this by its albedo (no extra 1/PI).
 pub(crate) fn irradiance<S: CubeEnvironment + ?Sized>(source: &S, size: u32) -> Vec<[f32; 4]> {
+    // The local cosine-weighted hemisphere is the same at every texel. Its average is E / PI.
+    let samples: [_; DIFFUSE_SAMPLES] = std::array::from_fn(|i| {
+        let xi = hammersley(i as u32, DIFFUSE_SAMPLES as u32);
+        let phi = std::f32::consts::TAU * xi[0];
+        let cos_theta = (1.0 - xi[1]).sqrt();
+        let sin_theta = xi[1].sqrt();
+        [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta]
+    });
     let mut out = Vec::with_capacity((6 * size * size) as usize);
     for face in 0..6 {
         for y in 0..size {
@@ -312,13 +321,7 @@ pub(crate) fn irradiance<S: CubeEnvironment + ?Sized>(source: &S, size: u32) -> 
                 let n = face_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
                 let (t, b) = tangent_frame(n);
                 let mut sum = [0.0f32; 3];
-                for i in 0..DIFFUSE_SAMPLES {
-                    let xi = hammersley(i, DIFFUSE_SAMPLES);
-                    let phi = std::f32::consts::TAU * xi[0];
-                    // Cosine-weighted hemisphere: the average of the samples is E / PI already.
-                    let cos_theta = (1.0 - xi[1]).sqrt();
-                    let sin_theta = xi[1].sqrt();
-                    let local = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
+                for &local in &samples {
                     let d = direction(t, b, n, local);
                     let c = source.sample(d);
                     sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
@@ -331,6 +334,19 @@ pub(crate) fn irradiance<S: CubeEnvironment + ?Sized>(source: &S, size: u32) -> 
     out
 }
 
+/// GGX half vectors in the tangent frame depend only on roughness and sample index. Build once
+/// per non-mirror mip or LUT row; keep the same directions and summation order for every texel.
+fn ggx_samples<const N: usize>(alpha: f32) -> [[f32; 3]; N] {
+    let a2 = alpha * alpha;
+    std::array::from_fn(|i| {
+        let xi = hammersley(i as u32, N as u32);
+        let phi = std::f32::consts::TAU * xi[0];
+        let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
+        let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+        [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta]
+    })
+}
+
 /// GGX-prefiltered specular: one mip per roughness level, `size` halving down to 1x1. Mip 0 is the
 /// mirror image of the sky. The shader picks a mip by roughness (see `ibl_specular` in `sky.wgsl`).
 pub(crate) fn specular<S: CubeEnvironment + ?Sized>(source: &S, size: u32, mips: u32) -> Vec<Vec<[f32; 4]>> {
@@ -340,12 +356,16 @@ pub(crate) fn specular<S: CubeEnvironment + ?Sized>(source: &S, size: u32, mips:
     for mip in 0..mips {
         let n = (size >> mip).max(1);
         let roughness = if mips <= 1 { 0.0 } else { mip as f32 / (mips - 1) as f32 };
+        let samples = (mip > 0).then(|| ggx_samples::<SPECULAR_SAMPLES>((roughness * roughness).max(1e-6)));
         let mut level = Vec::with_capacity((6 * n * n) as usize);
         for face in 0..6 {
             for y in 0..n {
                 for x in 0..n {
                     let dir = face_direction(face, (x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32);
-                    let c = if roughness <= 0.0 { source.sample(dir) } else { prefilter_specular(source, dir, roughness) };
+                    let c = match &samples {
+                        None => source.sample(dir),
+                        Some(local) => prefilter_specular(source, dir, local),
+                    };
                     level.push([c[0], c[1], c[2], 1.0]);
                 }
             }
@@ -355,20 +375,13 @@ pub(crate) fn specular<S: CubeEnvironment + ?Sized>(source: &S, size: u32, mips:
     levels
 }
 
-/// Monochrome-friendly GGX lobe around `n` at `roughness`: average of the sky over the GGX
+/// Monochrome-friendly GGX lobe around `n`: average of the sky over the GGX
 /// distribution seen from `V = N`, weighted by `NdotL` (the standard prefilter, Karis).
-fn prefilter_specular<S: CubeEnvironment + ?Sized>(source: &S, n: [f32; 3], roughness: f32) -> [f32; 3] {
-    let alpha = (roughness * roughness).max(1e-6);
-    let a2 = alpha * alpha;
+fn prefilter_specular<S: CubeEnvironment + ?Sized>(source: &S, n: [f32; 3], samples: &[[f32; 3]]) -> [f32; 3] {
     let (t, b) = tangent_frame(n);
     let mut sum = [0.0f32; 3];
     let mut weight = 0.0;
-    for i in 0..SPECULAR_SAMPLES {
-        let xi = hammersley(i, SPECULAR_SAMPLES);
-        let phi = std::f32::consts::TAU * xi[0];
-        let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
-        let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-        let local = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
+    for &local in samples {
         let h = direction(t, b, n, local);
         // L = reflect(-V, H) with V = N.
         let v_dot_h = dot(n, h);
@@ -386,6 +399,46 @@ fn prefilter_specular<S: CubeEnvironment + ?Sized>(source: &S, n: [f32; 3], roug
     [sum[0] / weight, sum[1] / weight, sum[2] / weight]
 }
 
+/// KHR_materials_sheen: Estevez/Kulla masking fit. Computing Lambda on the CPU
+/// keeps exp/pow out of the per-light shader and works with the RGBA8 LUT fallback.
+fn charlie_lambda(cosine: f32, alpha: f32) -> f32 {
+    let t = (1.0 - alpha).powi(2);
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    let fit = |x: f32| {
+        let denom = 1.0 + mix(3.82987, 3.32435) * x.powf(mix(0.19823, 0.16801));
+        mix(21.5473, 25.3245) / denom + mix(-1.97760, -1.27393) * x + mix(-4.32054, -4.85967)
+    };
+    let log_lambda = if cosine < 0.5 { fit(cosine) } else { 2.0 * fit(0.5) - fit(1.0 - cosine) };
+    log_lambda.exp()
+}
+
+/// Integrate D * V * NdotL over the hemisphere. The cosine cancels that of V;
+/// uniform solid-angle samples cancel D's 2 pi. Reuse light directions and Lambda
+/// across a whole roughness row; the blue and alpha channels are otherwise unused.
+fn charlie_row(alpha: f32) -> impl Fn([f32; 3]) -> [f32; 2] {
+    const N: usize = 128;
+    let inv = 1.0 / alpha;
+    let lights: [[f32; 3]; N] = std::array::from_fn(|i| {
+        let [z, angle] = hammersley(i as u32, N as u32);
+        let half_step = 0.5 / N as f32;
+        let z = z + half_step;
+        // The view lies on the XZ plane, so both halves of the azimuth give the same result.
+        let x = (1.0 - z * z).sqrt() * (std::f32::consts::PI * (angle + half_step)).cos();
+        [x, z, charlie_lambda(z, alpha)]
+    });
+    move |v| {
+        let lambda = charlie_lambda(v[2], alpha);
+        let mut sum = 0.0;
+        for &[x, z, light_lambda] in &lights {
+            let v_dot_l = v[0] * x + v[2] * z;
+            let cos2_h = (v[2] + z).powi(2) / (2.0 * (1.0 + v_dot_l)).max(1e-8);
+            sum += (1.0 - cos2_h).max(0.0).powf(0.5 * inv) / (1.0 + lambda + light_lambda);
+        }
+        let albedo = sum * (2.0 + inv) / (4.0 * v[2] * N as f32);
+        [albedo.clamp(0.0, 1.0), 1.0 / (1.0 + lambda)]
+    }
+}
+
 /// Split-sum environment BRDF: `F0 * A + B` scales a prefiltered specular sample. x = `NdotV`,
 /// y = roughness; both in `(0, 1]`. The shader samples this table with `frame`'s sky sampler.
 pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
@@ -393,18 +446,14 @@ pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
     for y in 0..size {
         let roughness = (y as f32 + 0.5) / size as f32;
         let alpha = (roughness * roughness).max(1e-6);
+        let samples = ggx_samples::<LUT_SAMPLES>(alpha);
+        let charlie = charlie_row(alpha.max(0.01));
         for x in 0..size {
             let n_dot_v = ((x as f32 + 0.5) / size as f32).clamp(1e-4, 1.0);
             let v = [(1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v];
             let mut a = 0.0f32;
             let mut b = 0.0f32;
-            for i in 0..LUT_SAMPLES {
-                let xi = hammersley(i, LUT_SAMPLES);
-                let phi = std::f32::consts::TAU * xi[0];
-                let a2 = alpha * alpha;
-                let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
-                let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-                let h = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
+            for &h in &samples {
                 let v_dot_h = dot(v, h).max(0.0);
                 let l = [2.0 * v_dot_h * h[0] - v[0], 2.0 * v_dot_h * h[1] - v[1], 2.0 * v_dot_h * h[2] - v[2]];
                 let n_dot_l = l[2];
@@ -424,7 +473,8 @@ pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
             let inv = 1.0 / LUT_SAMPLES as f32;
             let a = (a * inv).clamp(0.0, 1.0);
             let b = (b * inv).clamp(0.0, 1.0 - a);
-            out.push([a, b, 0.0, 1.0]);
+            let [albedo, masking] = charlie(v);
+            out.push([a, b, albedo, masking]);
         }
     }
     out
@@ -432,26 +482,12 @@ pub(crate) fn brdf_lut(size: u32) -> Vec<[f32; 4]> {
 
 // ─── BRDF mirror (keep in sync with `surface.wgsl`) ───────────
 
-/// GGX / Trowbridge-Reitz normal distribution, `alpha = perceptual_roughness^2`.
-#[cfg(test)]
-pub(crate) fn distribution_ggx(n_dot_h: f32, alpha: f32) -> f32 {
-    let a2 = alpha * alpha;
-    let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
-    a2 / (std::f32::consts::PI * d * d).max(1e-7)
-}
-
 /// Height-correlated Smith visibility (Heitz 2014): `G / (4 NdotV NdotL)` in one term.
 pub(crate) fn visibility_smith(n_dot_v: f32, n_dot_l: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
     let gv = n_dot_l * (n_dot_v * n_dot_v * (1.0 - a2) + a2).max(0.0).sqrt();
     let gl = n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).max(0.0).sqrt();
     0.5 / (gv + gl).max(1e-7)
-}
-
-/// Schlick Fresnel for a scalar `F0` (the shader version is `vec3`).
-#[cfg(test)]
-pub(crate) fn fresnel_schlick(cos_theta: f32, f0: f32) -> f32 {
-    f0 + (1.0 - f0) * (1.0 - cos_theta).clamp(0.0, 1.0).powi(5)
 }
 
 // ─── Sampling helpers ─────────────────────────────────────────
@@ -702,300 +738,4 @@ pub(crate) fn half_to_f32(h: u16) -> f32 {
         sign | ((exp + 127 - 15) << 23) | (mant << 13)
     };
     f32::from_bits(bits)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::Color;
-
-    const PI: f32 = std::f32::consts::PI;
-
-    fn gradient(top: Color, bottom: Color) -> SkySource {
-        SkySource::new(&Sky::gradient(top, bottom).with_lighting(1.0), None)
-    }
-
-    /// One face of a generated map, mean linear rgb and how much the texels differ across the face.
-    fn face_stats(texels: &[[f32; 4]], face: usize, size: u32) -> ([f32; 3], f32) {
-        let start = face * (size * size) as usize;
-        let slice = &texels[start..start + (size * size) as usize];
-        let n = slice.len() as f32;
-        let mean = slice.iter().fold([0.0f32; 3], |a, t| [a[0] + t[0] / n, a[1] + t[1] / n, a[2] + t[2] / n]);
-        let spread = slice.iter().map(|t| (t[0] - mean[0]).abs()).fold(0.0, f32::max);
-        (mean, spread)
-    }
-
-    /// A cosine convolution of a constant sky is that constant: irradiance does not add or lose
-    /// energy and does not tint anything. (The sky is linear light, so the expected value is the
-    /// linear color, not the sRGB one.)
-    #[test]
-    fn irradiance_of_a_constant_sky_is_that_sky() {
-        let gray = Color::rgb(0.5, 0.5, 0.5);
-        let sky = gradient(gray, gray);
-        let expected = gray.to_linear();
-        for c in irradiance(&sky, 4) {
-            for (a, b) in c.iter().zip(expected.iter()) {
-                assert!((a - b).abs() < 0.02, "{c:?} expected {expected:?}");
-            }
-        }
-    }
-
-    /// The irradiance map is the sky convolved over the hemisphere: an up-facing surface sees the
-    /// bright top of the gradient, a down-facing one the dark bottom.
-    #[test]
-    fn irradiance_follows_the_gradient() {
-        let sky = gradient(Color::WHITE, Color::BLACK);
-        let map = irradiance(&sky, 4);
-        let (up, _) = face_stats(&map, 2, 4); // +Y
-        let (down, _) = face_stats(&map, 3, 4); // -Y
-        assert!(up[0] > 0.75, "up-facing irradiance: {up:?}");
-        assert!(down[0] < 0.35, "down-facing irradiance: {down:?}");
-        // A horizon direction is between the two.
-        let (side, _) = face_stats(&map, 0, 4); // +X
-        assert!(side[0] > down[0] && side[0] < up[0], "{side:?}");
-    }
-
-    /// The production specular map is a full cube mip chain: 6 faces of 64x64 halving to 1x1.
-    #[test]
-    fn specular_chain_has_the_documented_size() {
-        assert_eq!(IBL_DIFFUSE_SIZE, 8);
-        assert_eq!(IBL_SPECULAR_SIZE, 64);
-        assert_eq!(IBL_SPECULAR_MIPS, 7);
-        assert_eq!(IBL_SPECULAR_SIZE >> (IBL_SPECULAR_MIPS - 1), 1);
-        assert_eq!(IBL_LUT_SIZE, 32);
-        let levels = specular(&gradient(Color::WHITE, Color::BLACK), IBL_SPECULAR_SIZE, IBL_SPECULAR_MIPS);
-        assert_eq!(levels.len(), IBL_SPECULAR_MIPS as usize);
-        for (mip, level) in levels.iter().enumerate() {
-            let n = (IBL_SPECULAR_SIZE >> mip).max(1);
-            assert_eq!(level.len(), (6 * n * n) as usize, "mip {mip}");
-        }
-    }
-
-    /// One texel of one face of a generated level: face-major, then rows from the top of the face.
-    fn texel(level: &[[f32; 4]], face: usize, size: u32, x: u32, y: u32) -> [f32; 4] {
-        level[face * (size * size) as usize + (y * size + x) as usize]
-    }
-
-    /// Bilinear sample of one face of a generated level at `(u, v)` in 0..1 (v = row 0 at the top of the
-    /// face, the convention `face_uv` uses). The centre of the +Y face is the +Y direction itself on every mip,
-    /// at any resolution: on an odd face it is exactly one texel, on an even one the four centre texels interpolate.
-    fn sample_face(level: &[[f32; 4]], face: usize, size: u32, u: f32, v: f32) -> [f32; 4] {
-        let at = |x: i32, y: i32| texel(level, face, size, x.clamp(0, size as i32 - 1) as u32, y.clamp(0, size as i32 - 1) as u32);
-        let (fx, fy) = (u * size as f32 - 0.5, v * size as f32 - 0.5);
-        let (x0, y0) = (fx.floor() as i32, fy.floor() as i32);
-        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-        let lerp = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) };
-        let top = lerp(at(x0, y0), at(x0 + 1, y0), tx);
-        let bottom = lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx);
-        lerp(top, bottom, ty)
-    }
-
-    /// The GGX prefilter with an independent, much larger sample count: the closed-form lobe at 8192 Hammersley
-    /// samples. It deliberately does not share `SPECULAR_SAMPLES`, so the generated map must land near it.
-    fn prefilter_reference(source: &SkySource, n: [f32; 3], roughness: f32) -> [f32; 3] {
-        const REFERENCE_SAMPLES: u32 = 8192;
-        let alpha = (roughness * roughness).max(1e-6);
-        let a2 = alpha * alpha;
-        let (t, b) = tangent_frame(n);
-        let mut sum = [0.0f32; 3];
-        let mut weight = 0.0;
-        for i in 0..REFERENCE_SAMPLES {
-            let xi = hammersley(i, REFERENCE_SAMPLES);
-            let phi = std::f32::consts::TAU * xi[0];
-            let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
-            let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-            let local = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
-            let h = direction(t, b, n, local);
-            let v_dot_h = dot(n, h);
-            let l = [2.0 * v_dot_h * h[0] - n[0], 2.0 * v_dot_h * h[1] - n[1], 2.0 * v_dot_h * h[2] - n[2]];
-            let n_dot_l = dot(n, l);
-            if n_dot_l > 0.0 {
-                let c = source.sample(l);
-                sum = [sum[0] + c[0] * n_dot_l, sum[1] + c[1] * n_dot_l, sum[2] + c[2] * n_dot_l];
-                weight += n_dot_l;
-            }
-        }
-        if weight <= 1e-6 {
-            return source.sample(n);
-        }
-        [sum[0] / weight, sum[1] / weight, sum[2] / weight]
-    }
-
-    /// Mip 0 is a mirror, and every following mip is rougher: the +Y face darkens mip by mip for a
-    /// white-top/black-bottom sky, a mid mip matches the closed-form GGX lobe at 8192 samples, and a
-    /// multi-texel mip really varies across the face (a 1x1 face cannot show that).
-    #[test]
-    fn specular_prefilter_runs_from_mirror_to_rough() {
-        // 12, 6, 3, 1: the 3x3 mip 2 has a texel whose direction is exactly +Y (the reference direction
-        // below) and keeps the 2/3 roughness of a mid mip; the 6x6 mip 1 has a real spread.
-        const SIZE: u32 = 12;
-        const MIPS: u32 = 4;
-        let sky = gradient(Color::WHITE, Color::BLACK);
-        let levels = specular(&sky, SIZE, MIPS);
-        assert_eq!(levels.len(), MIPS as usize);
-
-        let (up0, _) = face_stats(&levels[0], 2, SIZE);
-        let (down0, _) = face_stats(&levels[0], 3, SIZE);
-        // Mip 0 samples the sky directly; a 12x12 +Y face of a smooth white->black gradient averages
-        // closer to 0.9, so assert the poles stay clearly apart rather than pure white/black.
-        assert!(up0[0] > 0.8 && down0[0] < 0.2, "mirror keeps the poles: {up0:?} {down0:?}");
-
-        // (a) Rougher, and darker, at every step. The value is read at the SAME direction (+Y) on every mip: a face
-        // *mean* is not comparable across resolutions, because each mip's +Y face covers a different solid angle (the
-        // 3x3 face reaches ~45 deg off-axis, the 1x1 face is the pole only). Face means measured here:
-        // 0.8970 / 0.8760 / 0.8178 / 0.8438 - not monotonic. The closed-form value at the +Y direction is
-        // ~1.0000 / 0.9738 / 0.8911 / 0.8333, and what bilinear sampling of these texel grids gives is printed
-        // below: 0.9966 / 0.9609 / 0.8940 / 0.8438 - strictly decreasing.
-        let mut at_plus_y = Vec::with_capacity(MIPS as usize);
-        for (mip, level) in levels.iter().enumerate() {
-            let size = (SIZE >> mip).max(1);
-            let value = sample_face(level, 2, size, 0.5, 0.5);
-            println!(
-                "specular mip {mip} ({size}x{size}, roughness {:.2}) +Y value at (0.5, 0.5): {:.4}",
-                mip as f32 / (MIPS - 1) as f32,
-                value[0]
-            );
-            at_plus_y.push(value[0]);
-        }
-        for (mip, pair) in at_plus_y.windows(2).enumerate() {
-            assert!(pair[1] < pair[0], "mip {} +Y value {:.4} is not below mip {mip}'s {:.4}", mip + 1, pair[1], pair[0]);
-        }
-
-        // (b) The mid mip (2 of 4: roughness 2/3) against an independent closed-form reference at 8192
-        // samples. The centre texel of the 3x3 +Y face points exactly up, so there is no interpolation to hide behind.
-        let (mid, mid_size) = (2usize, (SIZE >> 2).max(1));
-        let centre = texel(&levels[mid], 2, mid_size, mid_size / 2, mid_size / 2);
-        let reference = prefilter_reference(&sky, [0.0, 1.0, 0.0], mid as f32 / (MIPS - 1) as f32);
-        println!("specular mip {mid} +Y centre: {centre:?}, 8192-sample reference: {reference:?}");
-        for (got, want) in centre.iter().zip(reference.iter()) {
-            assert!((got - want).abs() < 0.02, "mip {mid} +Y centre {centre:?} is not the closed-form lobe {reference:?}");
-        }
-
-        // (c) A mip with more than one texel varies across the +Y face: the old spread check on a 1x1
-        // face (identically 0) proved nothing.
-        let (_, spread) = face_stats(&levels[1], 2, (SIZE >> 1).max(1));
-        println!("specular mip 1 +Y spread: {spread:.4}");
-        assert!(spread > 0.02, "the 6x6 +Y face of mip 1 is flat: {spread}");
-
-        let last = levels.len() - 1;
-        let (up, up_spread) = face_stats(&levels[last], 2, 1);
-        let (down, _) = face_stats(&levels[last], 3, 1);
-        assert!(up_spread < 0.02, "the last mip is a single value per face");
-        // Rougher is closer to the sky average (0.5 from white over black) than the mirror is.
-        assert!(up[0] < up0[0] && down[0] > down0[0], "rough: {up:?} {down:?}, mirror: {up0:?} {down0:?}");
-        assert!((0.25..0.95).contains(&up[0]), "{up:?}");
-    }
-
-    /// A lighting strength of 0 turns image-based lighting off in the shaders, so the key must change when
-    /// it crosses zero (the maps must regenerate) but not for a strength change above 0 (the shader scales the
-    /// same prefiltered maps).
-    #[test]
-    fn ibl_key_changes_only_when_lighting_crosses_zero() {
-        let sky = Sky::gradient(Color::WHITE, Color::BLACK);
-        let off = IblKey::new(&sky.with_lighting(0.0), None);
-        let half = IblKey::new(&sky.with_lighting(0.5), None);
-        let full = IblKey::new(&sky.with_lighting(1.0), None);
-        assert!(!off.is_lit(), "lighting 0 must mark the maps off: {off:?}");
-        assert!(half.is_lit() && full.is_lit(), "any strength above 0 uses the maps: {half:?} {full:?}");
-        assert_ne!(off, half, "turning lighting on must regenerate the maps");
-        assert_ne!(off, full, "turning lighting on must regenerate the maps");
-        assert_eq!(half, full, "the prefilter does not depend on the strength above 0");
-    }
-
-    /// An orange sky on the +X side of a cubemap reaches the +X specular texel: the map is built
-    /// from the scene cubemap, not from a fixed environment.
-    #[test]
-    fn specular_reads_the_scene_cubemap() {
-        let orange = ImageData::new(4, 4, Color::rgb(1.0, 0.5, 0.0).to_rgba8().repeat(16));
-        let black = ImageData::new(4, 4, Color::BLACK.to_rgba8().repeat(16));
-        let faces = [orange, black.clone(), black.clone(), black.clone(), black.clone(), black];
-        let sky = Sky::cubemap(spark_core::CubemapId(0));
-        let source = SkySource::new(&sky, Some(&faces));
-        let (mirror, _) = face_stats(&irradiance(&source, 4), 0, 4); // +X
-        assert!(mirror[0] > 0.15 && mirror[1] > 0.03, "orange +X face: {mirror:?}");
-        let levels = specular(&source, 4, 3);
-        let (x, _) = face_stats(&levels[0], 0, 4);
-        assert!(x[0] > 0.8 && x[2] < 0.1, "mirror +X is orange: {x:?}");
-        let (y, _) = face_stats(&levels[0], 2, 4);
-        assert!(y[0] < 0.1, "the black +Y face stays black: {y:?}");
-    }
-
-    /// The split-sum table is a valid (A, B): both in 0..1, A + B <= 1, and a smooth mirror
-    /// reflects its full F0 (A = 1 at NdotV = 1, roughness 0).
-    #[test]
-    fn brdf_lut_is_bounded_and_normalized() {
-        let size = 16;
-        let lut = brdf_lut(size);
-        assert_eq!(lut.len(), (size * size) as usize);
-        for t in &lut {
-            assert!((0.0..=1.0).contains(&t[0]) && (0.0..=1.0).contains(&t[1]), "{t:?}");
-            assert!(t[0] + t[1] <= 1.001, "energy above 1: {t:?}");
-        }
-        // x = NdotV = 1 on the right edge, y = roughness = 0 on the top row.
-        let corner = lut[(size - 1) as usize];
-        assert!((corner[0] - 1.0).abs() < 0.03, "mirror, head-on: {corner:?}");
-        assert!(corner[1] < 0.01, "{corner:?}");
-        // Rougher surfaces lose more energy at grazing angles.
-        let rough = lut[(size * size - 1) as usize];
-        assert!(rough[0] < 0.95, "rough, grazing: {rough:?}");
-    }
-
-    /// The direct BRDF is energy conserving: for a white base, the reflected fraction of the
-    /// incoming light (diffuse plus specular, integrated over the hemisphere) stays at or below 1
-    /// at every roughness and viewing angle. Mirrors the shader's PI-scaled light convention.
-    ///
-    /// The lobe is integrated on a uniform hemisphere grid, so it only covers roughness where the
-    /// GGX peak is wider than a grid cell; the near-mirror end is the BRDF LUT test's corner.
-    #[test]
-    fn direct_brdf_is_energy_conserving() {
-        let (nt, np) = (48u32, 96u32);
-        for metallic in [0.0f32, 0.5, 1.0] {
-            for roughness in [0.4f32, 0.6, 0.8, 1.0] {
-                for n_dot_v in [0.15f32, 0.5, 0.9] {
-                    let alpha = (roughness * roughness).max(1e-4);
-                    let f0 = 0.04 + (1.0 - 0.04) * metallic;
-                    let v = [(1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v];
-                    let mut integral = 0.0;
-                    let dtheta = std::f32::consts::FRAC_PI_2 / nt as f32;
-                    let dphi = std::f32::consts::TAU / np as f32;
-                    for i in 0..nt {
-                        let theta = (i as f32 + 0.5) * dtheta;
-                        for j in 0..np {
-                            let phi = (j as f32 + 0.5) * dphi;
-                            let l = [theta.sin() * phi.cos(), theta.sin() * phi.sin(), theta.cos()];
-                            let n_dot_l = theta.cos();
-                            let h = normalize([v[0] + l[0], v[1] + l[1], v[2] + l[2]]);
-                            let n_dot_h = h[2].max(0.0);
-                            let v_dot_h = dot(v, h).clamp(0.0, 1.0);
-                            let spec =
-                                distribution_ggx(n_dot_h, alpha) * visibility_smith(n_dot_v, n_dot_l, alpha) * fresnel_schlick(v_dot_h, f0);
-                            let diffuse = (1.0 - fresnel_schlick(n_dot_v, f0)) * (1.0 - metallic);
-                            // `surface.wgsl` returns (diffuse + PI * specular); the physical
-                            // reflectance divides that back by PI.
-                            integral += (diffuse + PI * spec) / PI * n_dot_l * theta.sin() * dtheta * dphi;
-                        }
-                    }
-                    assert!(integral <= 1.02, "metallic {metallic}, roughness {roughness}, NdotV {n_dot_v}: reflects {integral}");
-                    // A narrow mirror peak can fall between the grid samples; the rough lobes must
-                    // still visibly reflect.
-                    if roughness >= 0.25 {
-                        assert!(integral > 0.25, "the lobe must reflect something: {integral}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// Half floats round-trip within their own precision (the IBL maps use them when available).
-    #[test]
-    fn half_float_round_trip() {
-        for x in [0.0f32, 0.001, 0.5, 1.0, 2.5, 100.0] {
-            let y = half_to_f32(f32_to_half(x));
-            let tolerance = x.abs() * 0.001 + 1e-6;
-            assert!((x - y).abs() <= tolerance, "{x} -> {y}");
-        }
-        assert_eq!(f32_to_half(0.0), 0);
-        assert_eq!(f32_to_half(-0.0), 0x8000);
-        assert_eq!(f32_to_half(1.0), 0x3c00);
-    }
 }

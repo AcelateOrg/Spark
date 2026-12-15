@@ -14,12 +14,13 @@ and types, and the [recipes](GAME_RECIPES.md) for complete examples.
 - [Luau definitions](spark.d.luau) for editor and static analysis tooling.
 - [JSON API registry](api.json) for programs that consume the API.
 
-[llms.txt](../llms.txt) is the complete index: one line per shipped file, including the 17 topic pages under `api/`.
+[llms.txt](../llms.txt) is the complete index: one line per shipped file, including the 38 topic pages under `api/`.
 
 `spark new` and `spark docs` install version-matched documentation inside a game. The generated index,
-reference and registry come from the API sources. Regenerate them with `SPARK_BLESS=1 cargo test -p spark-api`.
+reference and registry come from the API sources. Follow the [reference regeneration steps](dev/RELEASING.md#regenerate-luau-reference) in the external QA workspace.
 
 ## Work on the engine
 
-Start with the [engine instructions](../AGENTS.md). Use the [engineering index](dev/README.md)
-to find current status, bugs, the roadmap, architecture and the release process.
+Read the [engine instructions](../AGENTS.md). Use the [architecture](dev/ARCHITECTURE.md)
+for runtime contracts and limits, the [roadmap](dev/ROADMAP.md) for priorities and risks, and the
+[release checklist](dev/RELEASING.md) for the release process.

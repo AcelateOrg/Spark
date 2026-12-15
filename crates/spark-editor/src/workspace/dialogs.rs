@@ -8,81 +8,140 @@ use crate::app::AppAction;
 use crate::i18n::{t, tf};
 use crate::scene::document::{SceneDocument, is_scene_file};
 use crate::settings::Settings;
-use crate::theme;
-use crate::toasts::Toasts;
+use crate::theme::dialog::{self, Actions, Choice, Sheet};
+use crate::theme::{self, icon};
 
 use super::{Action, Dialog, Tab, Workspace, dismissable};
 
+fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
+    let relative = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
+    let folder = |dir: &Path| tf("dialog.in_folder", &[("path", &format!("/{}", relative(dir)))]);
+    let changes = |title: &str| Sheet::new(icon::WARN, title, 480.0).warning();
+    match dialog {
+        Dialog::Launch(review) => Sheet::new(icon::RUN, review.title(), 480.).context(project),
+        Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
+            .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
+        Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
+        Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),
+        Dialog::NewFile { dir, .. } => Sheet::new(icon::FILE_PLUS, t("dialog.new_file"), 448.0).context(folder(dir)),
+        Dialog::NewFolder { dir, .. } => Sheet::new(icon::FOLDER_PLUS, t("dialog.new_folder"), 448.0).context(folder(dir)),
+        Dialog::NewScene { dir, .. } => Sheet::new(icon::SCENE, t("scene.new"), 448.0).context(folder(dir)),
+        Dialog::Rename { path, .. } => Sheet::new(icon::FILE, t("dialog.rename"), 448.0).context(relative(path)),
+        Dialog::Delete { .. } => Sheet::new(icon::TRASH, t("dialog.delete"), 480.0).warning().context(project),
+        Dialog::CloseUnsaved { path } => changes(t("dialog.unsaved_title")).context(relative(path)),
+        Dialog::SwitchScene { .. } => changes(t("dialog.unsaved_title")).context(project),
+        Dialog::CloseProject => changes(t("app.unsaved_title")).context(project),
+        Dialog::MakePrefab { .. } => Sheet::new(icon::PREFAB, t("dialog.make_prefab"), 480.0).context(scene),
+        Dialog::SceneDraft { .. } => changes(&tf("draft.scene_title", &[("name", &scene)])).context(project),
+        Dialog::SceneConflict => changes(&tf("scene.conflict_title", &[("name", &scene)])).context(project),
+        Dialog::Layouts(form) => form.sheet(),
+        Dialog::Settings(_) => Sheet::new(icon::SETTINGS, t("preferences.title"), 620.0),
+        Dialog::ProjectSettings(_) => Sheet::new(icon::SETTINGS, t("project_options.title"), 620.0).context(project),
+    }
+    .mandatory(!dismissable(dialog))
+}
+
+fn name_form(ui: &mut egui::Ui, name: &mut String, error: Option<&str>, focus: bool, keep_extension: bool, action: &str) -> Choice {
+    let enter = dialog::body(ui, 190.0, |ui| {
+        let label = ui.label(t("welcome.name"));
+        let field = name_field(ui, name, focus, keep_extension).labelled_by(label.id);
+        if let Some(message) = error {
+            ui.add(egui::Label::new(RichText::new(message).color(theme::ERROR)).wrap());
+        }
+        field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+    });
+    let enabled = !name.trim().is_empty();
+    match Actions::new(action).enabled(enabled).show(ui) {
+        Choice::None if enabled && enter => Choice::Primary,
+        choice => choice,
+    }
+}
+
+// One event translates into at most one action. No Enter-to-discard shortcut.
+fn decide(
+    ui: &mut egui::Ui,
+    message: &str,
+    buttons: Actions<'_>,
+    actions: &mut Vec<Action>,
+    primary: impl FnOnce() -> Action,
+    other: impl FnOnce() -> Action,
+) -> bool {
+    dialog::body(ui, 220.0, |ui| {
+        ui.add(egui::Label::new(message).wrap());
+    });
+    match buttons.show(ui) {
+        Choice::Primary => actions.push(primary()),
+        Choice::Secondary => actions.push(other()),
+        Choice::Cancel => {}
+        Choice::None => return false,
+    }
+    true
+}
 impl Workspace {
-    pub(super) fn dialogs(
-        &mut self,
-        ctx: &egui::Context,
-        settings: &mut Settings,
-        toasts: &mut Toasts,
-        actions: &mut Vec<Action>,
-    ) -> Option<AppAction> {
+    pub(super) fn dialogs(&mut self, ctx: &egui::Context, settings: &mut Settings, actions: &mut Vec<Action>) -> Option<AppAction> {
         let is_file = matches!(self.dialog, Some(Dialog::NewFile { .. }));
         let scene_name = self.scene.as_ref().map(SceneDocument::file_name).unwrap_or_default();
         let dialog = self.dialog.as_mut()?;
         let mut close = false;
         let mut result = None;
         let focus = std::mem::take(&mut self.focus_dialog);
-        let modal = egui::Modal::new(egui::Id::new("workspace-dialog")).show(ctx, |ui| {
-            ui.set_width(440.0);
+        let id = egui::Id::new(("workspace-dialog", std::mem::discriminant(&*dialog)));
+        let modal = sheet(dialog, &self.project.title, &self.project.root, &scene_name).show(ctx, id, |ui| {
             match dialog {
+                Dialog::Launch(review) => close = review.ui(ui, &self.project.root, actions),
+                Dialog::TerrainBrush(brush) => {
+                    let saved = brush.saved();
+                    let scene = self.scene.as_mut().map(|doc| (&self.inspector, doc));
+                    close = brush.ui(ui, &self.project.root, &self.docs, self.game.write_blocker(), actions, scene);
+                    if !saved && brush.saved() {
+                        self.explorer.invalidate();
+                    }
+                }
+                Dialog::ExportPlan(preview) => {
+                    close = preview.ui(ui, &self.clock, &self.project.root, actions);
+                }
+                Dialog::ImportAssets(batch) => {
+                    let running = batch.running();
+                    close = batch.ui(ui, &self.docs, self.game.write_blocker(), actions);
+                    if running && close {
+                        self.explorer.invalidate();
+                        self.explorer.focus_files();
+                    }
+                }
                 Dialog::NewFile { dir, name, error } | Dialog::NewFolder { dir, name, error } => {
-                    ui.heading(if is_file { t("dialog.new_file") } else { t("dialog.new_folder") });
-                    let rel = dir.strip_prefix(&self.project.root).unwrap_or(dir);
-                    ui.label(
-                        RichText::new(tf("dialog.in_folder", &[("path", &format!("/{}", rel.display()))])).small().color(theme::TEXT_DIM),
-                    );
-                    ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                    if focus {
-                        r.request_focus();
-                    }
-                    if let Some(e) = error {
-                        ui.colored_label(theme::ERROR, e.as_str());
-                    }
-                    ui.add_space(8.0);
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    let (ok, cancel) = buttons(ui, t("dialog.create"));
-                    if ok || enter {
+                    let choice = name_form(ui, name, error.as_deref(), focus, is_file, t("dialog.create"));
+                    if choice == Choice::Primary {
                         let target = dir.join(name.trim());
-                        match create_entry(&target, name.trim(), is_file) {
+                        match create_entry(&self.project.root, &target, name.trim(), is_file) {
                             Ok(()) => {
                                 self.explorer.invalidate();
-                                self.explorer.reveal(&target);
-                                if is_file {
+                                self.explorer.locate(&target);
+                                actions.push(Action::ShowTab(Tab::Explorer));
+                                if is_file && super::explorer::is_text_file(&target) {
                                     actions.push(Action::OpenFile(target));
+                                } else {
+                                    self.explorer.focus_files();
                                 }
                                 close = true;
                             }
                             Err(e) => *error = Some(e),
                         }
                     }
-                    close |= cancel;
+                    close |= choice == Choice::Cancel;
                 }
                 Dialog::Rename { path, name, error } => {
-                    ui.heading(t("dialog.rename"));
-                    ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                    if focus {
-                        r.request_focus();
-                    }
-                    if let Some(e) = error {
-                        ui.colored_label(theme::ERROR, e.as_str());
-                    }
-                    ui.add_space(8.0);
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    let (ok, cancel) = buttons(ui, t("dialog.rename_ok"));
-                    if ok || enter {
+                    let choice = name_form(ui, name, error.as_deref(), focus, focus && path.is_file(), t("dialog.rename_ok"));
+                    if choice == Choice::Primary {
                         let target = path.with_file_name(name.trim());
                         if !valid_file_name(name.trim()) {
                             *error = Some(t("dialog.bad_name").into());
                         } else if target == *path {
                             close = true;
-                        } else if name_taken(path, &target) {
+                        } else if name_taken(path, &target)
+                            // A removed file can still be open. Do not rename another document over its buffer.
+                            || self.docs.iter().any(|doc| doc.path.starts_with(&target))
+                            || self.scene.as_ref().is_some_and(|doc| doc.path().starts_with(&target))
+                        {
                             *error = Some(tf("dialog.exists", &[("name", &name.trim())]));
                         } else {
                             let root = &self.project.root;
@@ -93,10 +152,13 @@ impl Workspace {
                                     let preview = spark_project::assets::rename(root, &old, &new, true)?;
                                     for (file, _, _, _) in &preview.edits {
                                         let full = root.join(file);
-                                        let changed = self.docs.get(&full).is_some_and(|doc| doc.is_dirty())
-                                            || self.scene.as_ref().is_some_and(|doc| doc.path() == full && doc.is_dirty());
+                                        let changed = self.docs.get(&full).is_some_and(|doc| doc.requires_review())
+                                            || self
+                                                .scene
+                                                .as_ref()
+                                                .is_some_and(|doc| doc.path() == full && (doc.is_dirty() || doc.conflict));
                                         if changed {
-                                            return Err(format!("Save changes in '{file}' before renaming this asset."));
+                                            return Err(tf("intake.dirty", &[("name", file)]));
                                         }
                                     }
                                     spark_project::assets::rename(root, &old, &new, false)?;
@@ -121,104 +183,61 @@ impl Workspace {
                                     if let Some(a) = &mut self.active_doc {
                                         *a = moved(a, path, &target);
                                     }
+                                    if let Some(Tab::Doc(p) | Tab::Asset(p)) = &mut self.before_play {
+                                        *p = moved(p, path, &target);
+                                    }
                                     self.explorer.invalidate();
-                                    self.explorer.reveal(&target);
+                                    self.explorer.locate(&target);
+                                    self.explorer.focus_files();
                                     close = true;
                                 }
                                 Err(e) => *error = Some(e),
                             }
                         }
                     }
-                    close |= cancel;
+                    close |= choice == Choice::Cancel;
                 }
                 Dialog::Delete { path } => {
-                    ui.heading(t("dialog.delete"));
                     let rel = path.strip_prefix(&self.project.root).unwrap_or(path);
-                    ui.label(tf("dialog.delete_body", &[("name", &rel.display())]));
-                    ui.add_space(8.0);
-                    let (ok, cancel) = buttons(ui, t("dialog.delete_ok"));
-                    if ok {
-                        match trash::delete(&*path) {
-                            Ok(()) => {
-                                let mut gone: Vec<PathBuf> =
-                                    self.docs.iter().map(|d| d.path.clone()).filter(|p| p.starts_with(&*path)).collect();
-                                gone.extend(self.dock.iter_all_tabs().filter_map(|(_, t)| match t {
-                                    Tab::Asset(p) if p.starts_with(&*path) => Some(p.clone()),
-                                    _ => None,
-                                }));
-                                for p in gone {
-                                    actions.push(Action::ForceClose(p));
-                                }
-                                self.explorer.invalidate();
-                                toasts.info(tf("dialog.deleted", &[("name", &rel.display())]));
-                            }
-                            Err(e) => toasts.error(tf("dialog.delete_failed", &[("error", &e)])),
-                        }
-                        close = true;
+                    dialog::body(ui, 240.0, |ui| {
+                        ui.add(egui::Label::new(tf("dialog.delete_body", &[("name", &rel.display())])).wrap().selectable(true));
+                    });
+                    let choice = Actions::new(t("dialog.delete_ok")).destructive().show(ui);
+                    if choice == Choice::Primary {
+                        actions.push(Action::MoveToTrash(path.clone()));
                     }
-                    close |= cancel;
+                    close = choice != Choice::None;
                 }
                 Dialog::CloseUnsaved { path } => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    ui.heading(t("dialog.unsaved_title"));
-                    ui.label(tf("dialog.unsaved_body", &[("name", &name)]));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button(t("dialog.save"))).clicked() {
-                            actions.push(Action::SaveAndClose(path.clone()));
-                            close = true;
-                        }
-                        if ui.button(t("dialog.discard")).clicked() {
-                            actions.push(Action::ForceClose(path.clone()));
-                            close = true;
-                        }
-                        if ui.button(t("common.cancel")).clicked() {
-                            close = true;
-                        }
-                    });
+                    close = decide(
+                        ui,
+                        &tf("dialog.unsaved_body", &[("name", &name)]),
+                        Actions::new(t("dialog.save")).discard(t("dialog.discard")),
+                        actions,
+                        || Action::SaveAndClose(path.clone()),
+                        || Action::ForceClose(path.clone()),
+                    );
                 }
                 Dialog::CloseProject => {
-                    ui.heading(t("app.unsaved_title"));
-                    ui.label(t("dialog.close_project_body"));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button(t("dialog.save_all"))).clicked() {
-                            actions.push(Action::SaveAllAndCloseProject);
-                            close = true;
-                        }
-                        if ui.button(t("dialog.discard")).clicked() {
-                            actions.push(Action::DiscardAndCloseProject);
-                            close = true;
-                        }
-                        if ui.button(t("common.cancel")).clicked() {
-                            close = true;
-                        }
-                    });
+                    close = decide(
+                        ui,
+                        t("dialog.close_project_body"),
+                        Actions::new(t("dialog.save_all")).discard(t("dialog.discard")),
+                        actions,
+                        || Action::SaveAllAndCloseProject,
+                        || Action::DiscardAndCloseProject,
+                    );
                 }
                 Dialog::NewScene { dir, name, error } => {
-                    ui.heading(t("scene.new"));
-                    let rel = dir.strip_prefix(&self.project.root).unwrap_or(dir);
-                    ui.label(
-                        RichText::new(tf("dialog.in_folder", &[("path", &format!("/{}", rel.display()))])).small().color(theme::TEXT_DIM),
-                    );
-                    ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                    if focus {
-                        r.request_focus();
-                    }
-                    if let Some(e) = error {
-                        ui.colored_label(theme::ERROR, e.as_str());
-                    }
-                    ui.add_space(8.0);
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    let (ok, cancel) = buttons(ui, t("dialog.create"));
-                    if ok || enter {
+                    let choice = name_form(ui, name, error.as_deref(), focus, true, t("dialog.create"));
+                    if choice == Choice::Primary {
                         let mut file = name.trim().to_string();
                         if !file.ends_with(".scene") && !file.ends_with(".prefab") {
                             file.push_str(".scene");
                         }
                         let target = dir.join(&file);
-                        if !valid_file_name(&file) {
+                        if matches!(file.as_str(), ".scene" | ".prefab") || !valid_file_name(&file) {
                             *error = Some(t("dialog.bad_name").into());
                         } else if target.exists() {
                             *error = Some(tf("dialog.exists", &[("name", &file)]));
@@ -227,7 +246,7 @@ impl Workspace {
                             match doc.save() {
                                 Ok(()) => {
                                     self.explorer.invalidate();
-                                    self.explorer.reveal(&target);
+                                    self.explorer.locate(&target);
                                     actions.push(Action::OpenFile(target));
                                     close = true;
                                 }
@@ -235,23 +254,23 @@ impl Workspace {
                             }
                         }
                     }
-                    close |= cancel;
+                    close |= choice == Choice::Cancel;
                 }
                 Dialog::MakePrefab { node, path, error } => {
-                    ui.heading(t("dialog.make_prefab"));
-                    ui.label(RichText::new(t("dialog.make_prefab_body")).small().color(theme::TEXT_DIM));
-                    ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY));
-                    if focus {
-                        r.request_focus();
-                    }
-                    if let Some(e) = error {
-                        ui.colored_label(theme::ERROR, e.as_str());
-                    }
-                    ui.add_space(8.0);
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    let (ok, cancel) = buttons(ui, t("dialog.create"));
-                    if ok || enter {
+                    let enter = dialog::body(ui, 216.0, |ui| {
+                        let label = ui.add(egui::Label::new(t("dialog.make_prefab_body")).wrap());
+                        let r = ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY)).labelled_by(label.id);
+                        if focus {
+                            r.request_focus();
+                        }
+                        if let Some(e) = error {
+                            ui.add(egui::Label::new(RichText::new(e.as_str()).color(theme::ERROR)).wrap());
+                        }
+                        r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+                    });
+                    let enabled = !path.trim().is_empty();
+                    let choice = Actions::new(t("dialog.create")).enabled(enabled).show(ui);
+                    if enabled && (choice == Choice::Primary || (enter && choice == Choice::None)) {
                         match prefab_game_path(&self.project.root, path.as_str()) {
                             Ok(game_path) => {
                                 actions.push(Action::CreatePrefab(node.clone(), game_path));
@@ -260,73 +279,52 @@ impl Workspace {
                             Err(e) => *error = Some(e),
                         }
                     }
-                    close |= cancel;
+                    close |= choice == Choice::Cancel;
                 }
                 Dialog::SwitchScene { path } => {
-                    ui.heading(t("dialog.unsaved_title"));
-                    ui.label(tf("dialog.unsaved_body", &[("name", &scene_name)]));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button(t("dialog.save"))).clicked() {
-                            actions.push(Action::SaveAndOpenScene(path.clone()));
-                            close = true;
-                        }
-                        if ui.button(t("dialog.discard")).clicked() {
-                            actions.push(Action::ForceOpenScene(path.clone()));
-                            close = true;
-                        }
-                        if ui.button(t("common.cancel")).clicked() {
-                            close = true;
-                        }
-                    });
+                    close = decide(
+                        ui,
+                        &tf("dialog.unsaved_body", &[("name", &scene_name)]),
+                        Actions::new(t("dialog.save")).discard(t("dialog.discard")),
+                        actions,
+                        || Action::SaveAndOpenScene(path.clone()),
+                        || Action::ForceOpenScene(path.clone()),
+                    );
                 }
                 Dialog::SceneDraft { draft } => {
-                    ui.heading(tf("draft.scene_title", &[("name", &scene_name)]));
-                    ui.label(t("draft.found"));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button(t("draft.restore"))).clicked() {
-                            actions.push(Action::RestoreSceneDraft(draft.clone()));
-                            close = true;
-                        }
-                        if ui.button(t("draft.discard")).clicked() {
-                            actions.push(Action::DiscardSceneDraft(draft.clone()));
-                            close = true;
-                        }
-                    });
+                    close = decide(
+                        ui,
+                        t("draft.found"),
+                        Actions::new(t("draft.restore")).discard(t("draft.discard")).required(),
+                        actions,
+                        || Action::RestoreSceneDraft(draft.clone()),
+                        || Action::DiscardSceneDraft(draft.clone()),
+                    );
                 }
                 Dialog::SceneConflict => {
-                    ui.heading(tf("scene.conflict_title", &[("name", &scene_name)]));
-                    ui.label(t("editor.conflict"));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(t("editor.reload_disk")).clicked() {
-                            actions.push(Action::SceneReload);
-                            close = true;
-                        }
-                        if ui.button(t("editor.keep_mine")).clicked() {
-                            actions.push(Action::SceneKeepMine);
-                            close = true;
-                        }
-                        if ui.button(t("common.cancel")).clicked() {
-                            close = true;
-                        }
-                    });
+                    close = decide(
+                        ui,
+                        t("editor.conflict"),
+                        Actions::new(t("editor.keep_mine")).discard(t("editor.reload_disk")),
+                        actions,
+                        || Action::SceneKeepMine,
+                        || Action::SceneReload,
+                    );
                 }
-                Dialog::Settings => {
-                    egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.75).show(ui, |ui| {
-                        if crate::welcome::settings_page(ui, settings) {
-                            result = Some(AppAction::SettingsChanged);
-                        }
-                    });
-                    ui.add_space(8.0);
-                    if ui.add(theme::primary_button(t("dialog.done"))).clicked() {
-                        close = true;
+                Dialog::Layouts(form) => close = form.ui(ui, settings, actions),
+                Dialog::Settings(form) => {
+                    let decision = form.ui(ui, settings);
+                    if decision == crate::welcome::Decision::Applied {
+                        result = Some(AppAction::SettingsChanged);
                     }
+                    close = decision != crate::welcome::Decision::Editing;
+                }
+                Dialog::ProjectSettings(form) => {
+                    close = form.ui(ui, &self.project, self.game.write_blocker(), actions);
                 }
             }
         });
-        if (modal.should_close() && self.dialog.as_ref().is_none_or(dismissable)) || close {
+        if (modal.is_none() && self.dialog.as_ref().is_none_or(dismissable)) || close {
             self.dialog = None;
         }
         result
@@ -340,14 +338,22 @@ impl Workspace {
     // ------------------------------------------------------------------ actions
 }
 
-/// OK / Cancel row.
-pub(super) fn buttons(ui: &mut egui::Ui, ok: &str) -> (bool, bool) {
-    let mut out = (false, false);
-    ui.horizontal(|ui| {
-        out.0 = ui.add(theme::primary_button(ok)).clicked();
-        out.1 = ui.button(t("common.cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
-    });
-    out
+/// F2 selects the stem only. egui cursor offsets are characters, not UTF-8 bytes.
+pub(super) fn name_field(ui: &mut egui::Ui, name: &mut String, focus: bool, keep_extension: bool) -> egui::Response {
+    let mut field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY).show(ui);
+    if focus {
+        let selection = if keep_extension {
+            Path::new(name.as_str()).file_stem().and_then(|s| s.to_str()).unwrap_or(name.as_str())
+        } else {
+            name.as_str()
+        };
+        let start = egui::text::CCursor::new(0);
+        let end = egui::text::CCursor::new(selection.chars().count());
+        field.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+        field.state.store(ui.ctx(), field.response.id);
+        field.response.request_focus();
+    }
+    field.response.response
 }
 
 pub(super) fn valid_file_name(name: &str) -> bool {
@@ -389,7 +395,7 @@ pub(super) fn prefab_game_path(root: &Path, typed: &str) -> Result<String, Strin
     Ok(path)
 }
 
-pub(super) fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), String> {
+pub(super) fn create_entry(root: &Path, target: &Path, name: &str, file: bool) -> Result<(), String> {
     if !valid_file_name(name) {
         return Err(t("dialog.bad_name").into());
     }
@@ -401,7 +407,8 @@ pub(super) fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), 
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         if is_scene_file(target) {
-            engine::file_tx::save(target, None, b"").map(|_| ()).map_err(|e| e.to_string())
+            // New File and New Scene must produce the same reopenable scene or rooted prefab.
+            SceneDocument::new_scene(root, target).save()
         } else {
             std::fs::OpenOptions::new().write(true).create_new(true).open(target).map(|_| ()).map_err(|e| e.to_string())
         }

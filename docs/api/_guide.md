@@ -9,18 +9,21 @@ Repo-only: this file is not shipped into games. Do not edit the generated pages;
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
                               #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
-spark docs path/to/game       # refreshes the game's bundled documentation and creates missing instructions
+spark docs path/to/game       # replaces bundled docs and definitions; compare an existing game's definitions first
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark lint path/to/game       # static warnings for traps that compile but do nothing (see "Lint"; --json, never fails)
 spark api search WORD         # find API names and signatures; a search with no hit exits 1 (`--json`: ok false)
+spark api compat approved/spark.d.luau --json  # compare embedded declarations with an approved file; exit 1 for breaking or review, not a type/runtime check
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)
-spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
+spark editor [path/to/game]   # opens Spark Editor (a separate program installed next to spark)
+spark editor mygame/assets/terrain/valley.tmj  # open this project directly on a map, scene, script or asset
+spark editor --version --json # check the installed editor's version and revision without opening it
 spark update [v0.2.0]         # self-update is disabled in the preview; install the release manually
-spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
+spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public, --input FILE)
 spark add NAME[@version]      # adds a package from the registry (shared Luau code), see "Packages"
 spark search WORD             # find packages in the registry by name or description
 spark update [NAME]           # update every registry package, or one, to the newest compatible version
@@ -72,9 +75,10 @@ ui-kit = { path = "../shared/ui-kit" }
 
 Unknown keys are errors (typos do not pass silently).
 
-`spark`: before 1.0 every minor version (0.1 -> 0.2) may change the API, so Spark 0.2 warns on a game made for
-0.1 (and an older Spark warns on a newer game). From 1.0 only the major version has to match. After updating the
-engine: `spark docs .` (new reference), adapt the code, then raise `spark` in game.toml.
+`spark` in `game.toml` sets a minimum engine version. Spark warns if it is older than requested, if the major
+version differs, or if the minor version differs for 0.x. Two 1.0 previews can have the same version but different
+Luau definitions. Before running `spark docs .`, back up the game and use the new CLI in the game folder to run
+`spark api compat docs/spark.d.luau` against the old definitions. See "Type checking" for the upgrade steps.
 
 ### Sharing a game: spark build
 
@@ -90,10 +94,14 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
-A build validates the game first, with `spark check` and the asset corpus check of `spark assets --validate`: a game that
-fails either is refused before anything is written, with the code and the file. `--allow-broken` packages it anyway and
+A build runs `spark check` and `spark assets --validate`, then compares known loads with its selected game files.
+A missing export dependency (`SPK-1606`) stops the build before publication. Native `--allow-broken` packages it anyway and
 says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
-`--check-frames N` also runs N frames of the game.
+`--check-frames N` also runs N frames of the game. Locked packages and explicitly pinned export caches are still enforced.
+
+You can keep editing while a build runs. A normal export checks the packaged Luau scripts against the versions
+that passed validation. If a checked `.luau` file changes, appears or disappears, `SPK-1607` stops publication.
+Save your changes, then rebuild. This also applies to `--loose` and `--web`. It is not a lock on the editor or on assets.
 
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
@@ -154,7 +162,7 @@ The CLI tools carry their own codes, so a command-line failure can be branched o
 | `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
 | `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
 | `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
-| `SPK-1404` | `spark state-diff --restore` | the snapshot was taken by another engine version; re-take it with this build |
+| `SPK-1404` | `spark state-diff --restore` | the engine version or checkpoint format differs; use the build that wrote it or retake it |
 | `SPK-1405` | `spark state-diff --restore` | the snapshot file is unreadable, truncated or not a snapshot |
 | `SPK-1700` | `spark mcp` tool | the call's arguments cannot be used: a missing or empty argument, a path starting with `-`, an unknown tool or guide page |
 | `SPK-1701` | `spark mcp` tool | the game folder has no `main.luau`, or the `.scene` file does not exist |
@@ -168,7 +176,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | this GPU cannot run Spark: it grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid; at least 1797152 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback. Fix: update the driver, run on a desktop GPU (DirectX 12 or Vulkan), or `spark diagnose` to see what this machine offers |
+| `SPK-1501` | The 3D pass needs 3 storage buffers per shader stage, a 1,797,152-byte storage binding and 19 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions
@@ -180,11 +188,11 @@ same text is the error the game prints, the error the editor shows in place of t
   `math.rad(30)`; a spot `angle` outside 1 .. 179 degrees is an error too.
 - Rotation as a vector is Euler `vec3(pitch, yaw, roll)` = rotation around X, Y, Z (applied Y, then X, then Z).
 - Colors are sRGB 0..1. Anywhere a color is expected you can pass: `"red"`, `"#ff8800"`, `"#f80"`, `0xff8800`,
-  `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky.
+  `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky cyan.
 - Vectors are native Luau vectors: `+ - * /` work (`v * 2`, `a + b`), components `v.x v.y v.z` are read-only
   (create a new one instead: `obj.position = vec3(obj.x, 5, obj.z)` or `obj.y = 5`).
 - The rules behind the first API areas (units, coordinate spaces, lifetime, defaults and errors) are in
-  [Contracts](CONTRACTS.md). A game may rely on them; the gate runs them in a real game.
+  [Contracts](../CONTRACTS.md). A game may rely on them; the gate runs them in a real game.
 
 ## Script structure
 
@@ -400,7 +408,8 @@ end)
 
 Rules:
 - Listeners run by `priority` (higher first), ties in registration order.
-- A handler that returns `true` consumes the event: lower listeners are skipped.
+- A handler may return nothing. Only a literal `true` as its **first** result consumes the event and skips
+  lower listeners. For example, `return false, true` still lets the next listener run.
 - A listener added during an emit does not get that emit; one removed during an emit is skipped.
 - `once` runs exactly once, even with nested emits.
 - An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
@@ -449,7 +458,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Mesh.cylinder(radius=0.5, height=1, segments=24)` | |
 | `Mesh.triangles({p1, p2, p3, ...})` | counter-clockwise triangles, flat normals |
 | `Mesh.custom(positions, indices, uvs?, normals?)` | indexed mesh: `positions` = `{vector}`, `indices` = 1-based, 3 per triangle, counter-clockwise seen from the side that shows (the back side is culled: a reversed triangle is invisible unless the material is `double_sided`), `uvs` = flat `{u1, v1, u2, v2, ...}`, `normals` = `{vector}` (smooth normals are computed when omitted). For swept tunnels, terrain, any generated geometry |
-| `Texture.load("img.png")` | PNG/JPEG, path relative to the game folder, cached |
+| `Texture.load("img.png")` | PNG, JPEG, BMP or WebP, path relative to the game folder, cached |
 | `Texture.checker(a="white", b="gray", cells=8, size=64)` | |
 | `Texture.solid(color)` | |
 | `texture:free()` | drops the pixels when a level is left; what still uses it is drawn without a texture, `Texture.load` reads the file again |
@@ -465,6 +474,8 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
 | `mat:with_clearcoat(amount, roughness=0.05)`, `mat.clearcoat`, `mat.clearcoat_roughness` | clear lacquer layer over the material (car paint, varnished wood, glazed tiles): its own sharp highlight and reflection on top; 0..1, turns PBR on |
 | `mat:with_sheen(amount, roughness=0.5)`, `mat.sheen`, `mat.sheen_roughness` | fabric sheen: a soft glow at grazing angles tinted by the color (velvet, cotton, felt, dust); 0..1, turns PBR on |
+| `mat:with_sheen_color(c, roughness=0)`, `mat.sheen_color` | independent fabric tint (sRGB like other colors); sets amount to 1 and enables PBR. With no tint, sheen follows the base color. Use `with_sheen` to adjust its strength. |
+| `mat:with_sheen_maps(color, roughness)`, `mat.sheen_color_map`, `mat.sheen_roughness_map` | multiply fabric color by sRGB RGB and fabric roughness by linear alpha. Pass textures, paths or `nil` to clear a slot. The two maps may be the same texture. |
 | `mat:with_transmission(amount, ior=1.5, thickness=0.05, tint="white")`, `mat.transmission`, `mat.ior`, `mat.thickness`, `mat.transmission_tint` | glass, water, ice: `amount` 0..1 of the opaque scene behind shows through, bent by `ior` (1.5 glass, 1.33 water, 2.4 diamond), tinted by `thickness` metres of the volume and by `tint` (the color kept after 5 cm); draws transparent and PBR |
 
 | `mat:with_subsurface(amount, color, radius=0.1)`, `mat:with_subsurface_thickness(metres)`, `mat.subsurface`, `mat.subsurface_color`, `mat.subsurface_radius`, `mat.subsurface_thickness` | subsurface scattering (skin, wax, marble, back-lit leaves): the diffuse wraps past the terminator and thin parts glow through with the light behind them; `amount` 0..1, `color` tints the scattered light, `radius` is its mean free path in metres, `thickness` how much material the light crosses (default 0.05); turns PBR on |
@@ -473,7 +484,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `mat:with_alpha_cutoff(n)`, `mat.alpha_cutoff`, `obj.alpha_cutoff` | opaque surfaces cut out pixels with less alpha (default 0.3; 0 = none); also a `spawn` prop |
 | `mat:with_orm_map(tex_or_path)`, `mat.orm_map`, `obj.orm_map` | packed surface data for PBR: R = ambient occlusion, G = roughness (x `roughness`), B = metallic (x `metallic`); holds data, not colors (also a `spawn` prop `orm_map`) |
 | `mat:with_normal_map(tex_or_path)` | tangent-space normal map (OpenGL convention, green = up); `nil` removes it; works with and without PBR |
-| `mat.pbr`, `mat.metallic`, `mat.roughness`, `mat.emissive`, `mat.normal_map` | read; objects have the same names (read/write, also `spawn` props); setting `obj.metallic` / `obj.roughness` turns PBR on |
+| `mat.pbr`, `mat.metallic`, `mat.roughness`, `mat.emissive`, `mat.normal_map` | read; objects have the same names (read/write, also `spawn` props); setting `obj.metallic` / `obj.roughness` turns PBR on, but an explicit `pbr = false` in the same spawn table takes priority |
 | `obj.lod = { {20, mid}, {60, low} }` | level of detail: from 20 m away draw `mid`, from 60 m `low` (also a `spawn` prop; `{}` = off) |
 | `Color.rgb(r,g,b)`, `Color.rgba(r,g,b,a)`, `Color.hex("#ff8800")`, `Color.lerp(a,b,t)` | |
 | `Color.RED`, `Color.SKY`, ... | uppercase names of the color list above |
@@ -608,11 +619,22 @@ reflection_probe({ position = vec3(0, 2, 0), size = 12, blend = 0.6, update = "a
 The box is `size` (width, height, depth; one number = a cube), centred on `position`. A probe only applies to surface
 points inside its box; the reflection ray is intersected with the box, so the reflection stays anchored to the room as
 the camera moves (parallax correction). `blend` (0 to 1, default 1) mixes between the sky and the probe where several
-overlap. `update` decides when the scene is captured again: `"once"` (default) on first sight and after a field changes,
-`"always"` every frame for moving objects or lamps inside the box, and `"manual"` only after `p:update()`. `resolution`
+overlap. At `blend = 0` the probe keeps its slot but skips captures; raising it again requests a fresh image.
+`update` decides when the scene is captured again. `"once"` (default) captures on first sight and after a field changes.
+`"always"` keeps refreshing as capture capacity permits, including for moving objects or lamps. A continuously
+moving probe can display a recent capture while its original centre remains inside the live box. Projection
+uses the captured origin, not the new centre. A teleport beyond the box, replacement, scene change or a change
+to the probe settings invalidates pending work. This tolerance does not apply to `"once"` or `"manual"`. `"manual"` also
+supports explicit refresh with `p:update()`. Interactive frames rotate between eligible probes, starting at most one
+capture per draw. A screenshot takes a fresh `"always"` capture instead of waiting for a superseded one. `resolution`
 (16 to 128 pixels, default 128) trades detail for capture cost; it is rounded down to a power of two. Probes capture the
-opaque scene without SSR, GI, fog or other probes. At most 8 exist; adding one more drops the oldest, and `alive` turns
-false for a handle pushed out. Probes are not part of the scene file and are cleared on restart. `p.position`, `p.size`,
+opaque scene without SSR, GI, fog or other probes. Each capture uses the sun, diffuse sky light and up to 16 local
+point or spot lights, including lights behind the main camera. Lights whose ranges reach the probe centre come first;
+ties go to nearer lamps. Capture lighting is unshadowed, so it can leak through a wall. Main-view light and shadow
+budgets are unchanged. At most 8 probes exist; adding one more drops the oldest, and `alive` turns
+false for a handle pushed out. Script-created probes are cleared on restart. A scene can also supply a
+[`[node.reflection_probe]` component](../SCENE_FORMAT.md#reflection-probes): scripts have priority within the same
+eight slots. A component does not create a Luau handle. `p.position`, `p.size`,
 `p.blend`, `p.mode` and `p.resolution` read and write the live probe; `p:remove()` drops it.
 
 ## Object scripts
@@ -753,13 +775,18 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
 - `world.stream(opts?)` loads cells around the camera, or around `opts.target` (an object). `radius` 0..64 (default 2),
   `budget` 1..64 cells per frame (default 1).
 - Reading, parsing, prefab expansion and decoding of plain textures and model files happen on a background thread;
-  the frame thread installs them and instantiates at most `budget` cells. A `guid:` asset reference is resolved when
+  the frame thread attempts at most `budget` installations and checks at most 64 new paths per frame. Jumping to
+  another area cancels irrelevant work. Returning to a cell never installs a late result from an earlier visit.
+  A `guid:` asset reference is resolved when
   the cell is instantiated.
 - `world.on("cell_loaded" | "cell_unloaded", fn, opts?)` gives the handler `{ x, z, file }`. Both are ordinary events,
   so priorities, `owner` and `once` work like every other `on`.
 - `world.cells()` lists the loaded cells in X then Z order; `world.stats()` returns the counters
   (`cells_loaded`, `cells_loading`, `cells_pending`, `loads`, `unloads`, `errors`, `max_cells_per_frame`).
 - `world.stop()` unloads every cell (objects of `persistent.scene` stay) and clears the stream.
+- Desktop players can stream directly from a packed executable. Include the world folder in the build. Missing
+  cells, the optional manifest and the persistent scene are not borrowed from loose files beside the executable.
+  Web players cannot run the background cell loader.
 - A cell that is missing is empty; a cell that fails to parse or instantiate is logged, counted in `errors` and not
   retried while the stream lives. Assets only a cell added are freed when it unloads (pinned and still-used ones stay).
 
@@ -770,22 +797,43 @@ local hero = spawn(Model.load("models/hero.glb"), { position = vec3(0, 0, 0) })
 hero:play("walk")                                   -- loops, cross-fades from the previous clip (0.2 s)
 hero:play("attack", { loop = false, fade = 0.1 })
 wait_until(function() return not hero:is_playing("attack") end)
-spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sword follows the hand bone
+local hand = assert(hero:find("hand.R"), "missing hand.R on this rig")
+spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand bone
 ```
 
-- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](api/fbx.md)). Export from Blender: File > Export > glTF 2.0,
+- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)). Export from Blender: File > Export > glTF 2.0,
   "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
 - Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
-  metallic / roughness factors + texture and occlusion (packed into one ORM map; used once you set `pbr = true` on its
-  objects), alpha mask with its cutoff, `KHR_materials_unlit`,
-  skins (up to 4 bones per vertex, CPU skinning), morph targets and animations of translation / rotation / scale / morph
-  weights (step, linear, cubic). Not (yet): vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
+  metallic / roughness factors + texture and occlusion (packed into one ORM map; used when `pbr = true`),
+  alpha mask with its cutoff, `KHR_materials_unlit`,
+  skins (up to 4 bones per vertex, CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
+  weights (step, linear, cubic). Vertex colors (`COLOR_0`, linear RGB or RGBA) multiply the base color factor and texture;
+  RGB defaults to full alpha, and a missing color to white. Masked and blended materials use the interpolated alpha.
+  Not (yet): secondary UV sets for ordinary maps, or cameras / lights in the file. See the fabric exception below.
+- Plain models keep classic shading until you set `obj.pbr = true`. A nonzero `KHR_materials_clearcoat` or
+  `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
+  base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
+  `KHR_materials_volume`. These extensions use factors only; coat, transmission and thickness textures are not read.
+  `KHR_materials_sheen` keeps its independent linear RGB and roughness factors (both default to zero).
+  A nonblack tint turns PBR on. Each built-in sheen map accepts its own `KHR_texture_transform`
+  (scale, rotate about the top left in radians, then translate), even when sharing an image. The inner
+  `texCoord` overrides the outer index. Rigid and skinned glTF/GLB primitives can supply separate dense
+  or sparse `TEXCOORD_n` accessors in a GLB binary chunk, base64 data URI or external buffer.
+  Keep external files beside or below the model in the same asset layer (loose files or pack);
+  loose paths must not use links. These two coordinates travel with the mesh; the
+  base, normal, ORM and emissive maps still use UV0. A custom shader retains its own textures and UV0.
+  Affected primitives stay at full detail rather than using a generated LOD with different vertex order.
+  Skinning preserves these UVs on both CPU and GPU. Morph targets still require UV0. An unsupported
+  optional transform falls back to the outer mapping with a warning; required unsupported mappings are
+  rejected on both direct and cached imports. Press F for separate and packed maps in the example.
+  In the offline check kit’s `tests/fixtures/games/graphics/fabric-lab`, press Space to compare imported sheen with a matte surface.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
 - `spawn(model_or_path, material?, props?)` -> root Object (empty, named after the file); every glTF node becomes a
   child object with the node's name, so bones can be found, moved and used as parents. `spawn("models/x.glb", props)`
-  loads and spawns in one go. A `material` replaces every part's material.
+  loads and spawns in one go. A `material` replaces every part's material. The second argument can be a color table,
+  e.g. `spawn(model, {1, 0, 0}, {name = "Red"})`. As with a mesh, use only one table of object properties.
 - `obj:play(name, { loop = true, speed = 1, fade = 0.2, restart = false })` - starts / cross-fades to a clip.
   Playing the clip that is already playing only changes its options (use `restart = true` to start over).
   A finished one-shot clip (`loop = false`) holds its last frame.
@@ -801,6 +849,11 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
   copies an animation to a loaded model. Unmapped node names must match, and each animated node needs a unique match.
   Translation, rotation and scale are transferred relative to each model's bind pose. `scale` multiplies translation
   offsets. The new clip belongs to the loaded model and is available to its instances until that model is reloaded.
+- `target_model:retarget_humanoid(source_model, "walk", "hero_walk", { Pelvis = "hips" })` is the opt-in humanoid
+  variant. An optional source-to-target map wins over exact names and then common aliases such as `mixamorig:LeftArm`
+  and `upper_arm.L`. It transfers joint turns through the two parent bind frames and scales translation offsets by
+  corresponding bone lengths (median ratio for roots). The rigs need a common facing direction and corresponding
+  animated bones. Supply explicit names for ambiguous matches. This does not invent missing joints or foot contacts.
 - `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
   finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
@@ -845,6 +898,10 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   Samples are mixed by inverse squared distance; an exact sample plays that clip alone. Clips remain synchronized.
 - `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
   `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
+- After enabling root motion, `hero:motion_warp(point, 0.35)` corrects the clip's horizontal displacement so the
+  root meets a world-space point in 0.35 game seconds. It keeps the original vertical animation and continues the clip
+  after the window. With `root_motion(node, false)` apply `root_motion_delta()` yourself each frame; a blocked controller
+  contributes its actual position to the next correction. Pausing the animation freezes the window. Pass `nil` to cancel.
 - IK and foot placement (`obj:ik`, `obj:foot_ik`): see the "IK and foot placement" section.
 
 ## IK and foot placement
@@ -857,6 +914,12 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   filter), the foot moves there (`foot_height` above, default 0.08 m) and tilts to the slope, and the pelvis lowers so the
   far leg reaches. A foot with no ground within `max_step` (0.5 m) stays as animated; changes ease in at any frame rate.
   `hero:foot_ik(nil)` removes it.
+- `hero:full_body_ik({root = "hips", targets = {{bone = "hand.R", target = grip}, {bone = "foot.L", target = planted}}, max_shift = 0.1})`
+  solves hands, feet and their shared ancestors together after limb IK. Each world-space target (vector or object position
+  sampled at the call) may have a `weight` from 0 to 1. Call again for moving goals. Supply 1..16 distinct descendants
+  of the root (up to 128 bones total); `iterations` is 1..24 (default 12). The optional `limit` is each joint's maximum
+  turn from the animated pose, in radians (default pi). Only the root bone may translate, by at most `max_shift` metres
+  (default 0); the game object never moves. Unreachable goals keep the best bounded pose. `hero:full_body_ik(nil)` releases it.
 
 ## Motion matching
 
@@ -925,6 +988,11 @@ events = [
   state by a parameter; `y = "strafe"` with a `y` in every sample gives it two axes, the same points `blend2d` takes.
   A `clip` and a `blend_space` in one state is an error; the machine is checked when the level loads, and an unknown
   clip or state names what the model has.
+- Each state can carry `layers = [{ name = "arm", clip = "reach", mask = ["hand.R"], weight = 0.5, order = 2 }]`.
+  A layer starts on state entry, not on every frame, and ends on exit. Layers accept `speed`, `looping`, `fade`
+  (seconds to fade in), `additive`, `mask` (bone subtrees, empty means the whole rig), `weight` and `order`.
+  Play a script layer with the same name to override it until stopped. Use at most 32 names per state, 256 layers
+  per machine. Scenes and snapshots keep these definitions, not the current playback time.
 - The markers of the component fire exactly like the ones of `obj:animation_events`, so one
   `on("animation_event", function(name, clip, time, payload) ... end)` listener sees both, payload included;
   `obj:animation_state()` reports the state the authored machine runs. `obj:animate` replaces it for that object.
@@ -968,7 +1036,7 @@ seed = 7                                         # the same document makes the s
 - Fields and their defaults: `rate` 20 (particles per second), `life` 1 s, `speed` 1 m/s, `direction` vec3(0, 1, 0) in object
   space, `spread` 0.4 (half angle; radians in Luau, degrees in a file, pi = everywhere), `shape` a radius (sphere) or a vector
   (box size), `gravity` vec3(0, 0, 0) m/s2, `drag` 0 (share of the velocity lost per second), `size` 0.2 m, `color` white
-  fading to transparent, `spin` 0 (turns per second, random in the range), `blend` `alpha` / `additive`, `texture` (a path,
+  fading to transparent, `spin` 0 (radians per second, random in the range), `blend` `alpha` / `additive`, `texture` (a path,
   saved as a project path; no texture draws a soft round sprite generated by the engine) with `grid` 1x1 (columns and
   rows, 1 to 64: the cells play over the life),
   `["local"] = true` moves the particles with the object, `max` 1000 (clamped at 20000), `duration` (s; absent = until
@@ -982,8 +1050,29 @@ seed = 7                                         # the same document makes the s
   `"particles"`. Each edit is undoable, like any other command.
 - `seed` seeds the random numbers of that emitter: the same document makes the same particles in every run.
 - `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
-  the component). When the object is destroyed its particles finish.
-- Simulated on the CPU, the same in every run. A GPU simulation is not implemented.
+  the component). When the object is destroyed its particles finish. Local particles keep the last world transform,
+  including their parents. You can read `p.count` as the effect fades, but not start new bursts or change its rate.
+- The default is CPU simulation. Use `p:set_compute(true)` to run a persistent 3D stream: the GPU advances
+  live particles and writes their billboards. Use `p:burst(n)` as often as needed, including while `p.rate` is
+  positive. Life ranges, drag, gravity, local space, spin and atlas cells work as usual. Alpha keeps a CPU
+  sort per emitter, back-to-front along the camera's view direction. Equal depths keep birth order;
+  additive avoids sorting. The CPU still generates seeded births,
+  counts survivors and keeps the data needed to recover missed frames without a GPU readback.
+  `p:set_compute(false)` resumes CPU simulation without restarting the effect. The choice is runtime-only;
+  `p.compute` reports the request, not device support. A device below the compute or buffer limits uses CPU
+  billboards. The mesh grows in steps as particles need slots, up to 20,000. Raising `max`
+  alone does not allocate those slots; a growth step restores the live stream on the new buffer. In
+  the offline check kit’s `tests/fixtures/games/graphics/particle-bursts`, press **C** for the stream and **Space** to compare CPU and compute.
+- For a single one-shot effect without persistent simulation, use
+  `local p = obj:particles({rate = 0, life = 1.5, blend = "additive", max = 8192, speed = {2, 8}, spread = math.pi})`
+  and call `p:burst_gpu(8192)` **once**. It emits even when it returns false: do not also call `burst`.
+  True means a vertex-shader batch was prepared, not that a headless run displayed a frame.
+  The emitter must be empty with zero rate and drag, one lifetime, additive blending and world-space motion.
+  Otherwise the same call keeps the current mode (false). It also returns false when no particles are born
+  or the shader is unavailable. With compute enabled, use the ordinary `burst` method.
+  The usual seed, cap, gravity, spin and atlas apply. Birth records upload once, then the GPU evaluates each
+  billboard from elapsed game time and the batch's accumulated gravity. An edit or overlapping burst continues
+  on the CPU from the current poses. Counts and lifetimes do not require a GPU readback.
 
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
 `texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
@@ -991,20 +1080,39 @@ sort characters by their feet position when drawing a 2D world.
 
 ## Cut-scene timeline
 
-`timeline(cues)` starts a sequence in game time. Each cue has `at` in seconds and either an `action` callback or a
-`target`, a table of destination properties in `to`, and an optional `duration`. Property tracks interpolate linearly
-from their value at the start of the cue. Callbacks can play sounds, start animations, or trigger game events. Cues at
-the same time run in their input order. The returned handle exposes `active`, `finished`, `paused`, `time`, `duration`,
-and `pause()`, `resume()`, `cancel()`. Cancelling leaves properties where they are. Conflicting tracks on the same
-property are applied in cue order.
+`timeline(cues)` starts a sequence in game time. Mix the four `Cutscene` tracks with direct property moves and
+callbacks. Times are seconds from the start. Cues at the same time run in list order, so put the target's move
+before its camera shot when tracking a moving object.
 
 ```lua
-timeline({
-    { at = 0, target = camera, to = { fov = 40 }, duration = 1 },
-    { at = 0.5, action = function() hero:play("wave") end },
-    { at = 1, action = function() emit("scene_finished") end },
+on("gate", function(message) print(message) return nil end)
+local scene = timeline({
+    Cutscene.camera(0, { position = vec3(0, 2.5, 6), fov = 43, look_at = door }, 1),
+    Cutscene.animation(0.1, latch, "unlock"),
+    Cutscene.audio(0.22, "assets/latch.wav", { at = latch, volume = 0.65 }, 0.8),
+    { at = 1, target = door, to = { position = vec3(0, 6, 0) }, duration = 2 },
+    Cutscene.event(3, "gate", "The door is open"),
 })
 ```
+
+- `Cutscene.camera(at, shot, duration?)` cuts immediately or moves from the current camera over `duration`.
+  Supply any of `position`, `fov` (1..179), and either `rotation` or `look_at`. A point or live object in `look_at`
+  keeps the camera aimed throughout the shot. Stop any active camera rig before taking over the camera.
+- `Cutscene.animation(at, actor, clip, opts?, duration?)` plays a model clip. Takes the options of `actor:play`
+  but defaults to `loop = false, restart = true`. A later call to `actor:play`, even for the same clip, transfers
+  control back to the game.
+- `Cutscene.audio(at, path, opts?, duration?)` starts one voice with the same options as `sound.play`, including
+  a positional source in `opts.at`. The first argument is the cue time, not the sound position.
+- A positive playback `duration` stops that clip or sound at the end of its span and extends the timeline as
+  needed. Loops require a duration. Without one, a one-shot only schedules its start and can play past a natural finish.
+- `Cutscene.event(at, name, ...)` calls `emit(name, ...)` once. For arbitrary script code use `{ at = 1, action = fn }`.
+- `{ at = 1, target = door, to = { y = 6 }, duration = 2 }` moves properties linearly from their values when the
+  cue starts. With no duration, it sets them immediately. Conflicting tracks apply in cue order.
+
+The returned handle exposes `active`, `finished`, `paused`, `time`, and `duration`. Use `scene:pause()` and
+`scene:resume()` to hold or continue the clock, active clips and individual sounds without pausing a whole mixer bus.
+`scene:cancel()` stops owned playback, drops future cues and leaves camera and property values where they are.
+Sounds and animations started in an arbitrary callback remain under your control. Try Space in the offline check kit’s `tests/fixtures/games/gameplay/cutscene`.
 
 ## Tweens
 
@@ -1045,21 +1153,31 @@ t:cancel()
   faces in +X, -X, +Y, -Y, +Z, -Z order (cached by path), drawn over the gradient with `blend` (0..1);
   `lighting` = image-based lighting strength: 0 keeps `ambient()`, above 0 the sky lights objects from every
   direction (blue from above, ground color from below) and PBR metals reflect it (rougher = blurrier)
+- `sky({ clouds = 0.5, stars = 1, moon = true, lighting = 1 })` adds clouds whose lighting follows the sun,
+  stars that fade in after sunset and a moon opposite the sun. Cloud shapes and star positions stay fixed as the
+  sun moves. `clouds` (coverage) and `stars` (brightness) are clamped to 0..1 and default to 0; `moon` defaults to
+  false. Setting any of these options, even to 0 or false, selects the procedural sky. Omit all three when using
+  an image `cubemap`. With `lighting` enabled, the same sky appears in PBR reflections and lights the scene.
 - Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; 8 of them can cast shadows):
-  - `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
+  - `light()` creates a point light with default settings. To place and tune it, use e.g.
+    `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
   - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
   - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
     nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out. The object the light is attached to
     (a bulb mesh around it) never shadows its own light; a *separate* mesh spawned at the same position does, and hides
     the whole light, so attach the bulb with `spawn(..., { light = ... })` or put the light on the bulb object
-  - `spawn(mesh, mat, { light = { type = "point", ... } })` - glowing lamp mesh with its light
-  - `obj.light` -> light ref (`.type .color .intensity .range .angle .softness`, read/write); `obj.light = {...}` / `obj.light = nil`
+  - `spawn(mesh, mat, { position = vec3(0, 3, 0), light = { type = "point" } })` attaches a light to the mesh.
+    The nested `LightOptions` table holds only light settings; put `position`, `rotation`, `parent` and `name` on the object.
+    Standalone `light(...)` takes a `LightSpec` with these object fields at the top level.
+  - `obj.light` is a live handle or `nil`. Read or set `.type .color .intensity .range .shadows`; assign a light with
+    `obj.light = {...}` or remove it with `obj.light = nil`. Range defaults to 10 m for point lights, 15 m for spots.
+    Only spots accept `.angle` (degrees) and `.softness`; both read as `nil` on point lights.
   - Flicker: change `obj.light.intensity` in `update`; flashlight: spot light that follows `camera.position/rotation`
 
 ## Render settings and shaders
 
 Plain lit rendering by default; post effects (below) are off and the rest is your own WGSL. Full shader reference:
-[SPARK_SHADERS.md](SPARK_SHADERS.md).
+[SPARK_SHADERS.md](../SPARK_SHADERS.md).
 
 ```lua
 graphics.height = 240                -- render the 3D scene 240 px tall (width keeps the aspect), nil = native
@@ -1084,6 +1202,18 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   not free: measured at 1280x720 (GTX 1660 SUPER) a shading-bound frame costs 3.62 ms of GPU time at 1.0 and 2.25 ms at
   0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
+- `graphics.meshlet_lod = true` (default false): on GPUs with indirect culling, the color pass can mix detail
+  levels within one draw. Terrain uses 8×8-cell tiles with stitched edges. On Windows and Linux, run
+  `spark import . --lod` to bake whole-mesh levels for static glTF/GLB models. For levels of at least 256
+  triangles, Spark can then prepare smaller patches in the background. The GPU culls individual patches and
+  chooses detail by projected error. Both versions use the same boundary vertices. The first interactive
+  frames keep the ordinary mesh while it loads; a screenshot can wait for preparation.
+  Single, opaque draws with the default shader qualify. Instanced batches, deformed meshes, translucent or
+  masked surfaces, partial terrain grids, probe captures, shadows and unsupported devices keep the ordinary
+  path. The output index stream is capped at 32 MiB and the source index table at 16 MiB; excess draws fall back.
+  In `spark bench --json`, see `meshlet_lod.imports` for active imported draws and `preparing` for those still
+  waiting. Compare stationary frames: `gpu_coarse` is part of `gpu_visible`; both and `gpu_triangles` are
+  asynchronous and can lag the CPU reference by a frame. Fewer triangles need not mean a faster frame.
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
   ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
@@ -1096,8 +1226,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
   haze, 1 strong god rays. Shafts only appear where geometry shadows the sun inside the fog (columns, trees, windows);
   an open scene gets an even glow, and above about 0.5 it washes out. Turn on `graphics.taa` to smooth the march.
-  Point and spot lights scatter in the same fog: halos round street lamps and the cone of a searchlight, against the
-  ground and the sky (the 64 nearest lights, no light shadows in the air).
+  The 64 nearest point and spot lights also scatter in the fog, against both geometry and the sky. Each lights
+  only the part of the view ray inside its range. A lamp with an assigned shadow cube casts shadows in the fog;
+  other lamps still scatter light but cannot darken the air behind an obstacle.
 - `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.4). Reflects what was
   on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
   default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.
@@ -1107,18 +1238,71 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
   `graphics.ssr`). Only what is on screen bounces; pair it with `graphics.taa` for a steady image.
 - `graphics.gi_probes` (`nil` / `false` = off, `true` = defaults, or a table): diffuse irradiance probes, the bounce light
-  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces 64 probes per
-  frame round robin (a fixed budget, so a large volume refreshes over several frames rather than stalling one), then PBR
-  surfaces trilinearly sample the result. A red wall keeps tinting the floor after the camera turns away from it. The
+  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces up to 64 probes
+  per frame. Once the grid reflects the current scene and sunlight, tracing and uploads stop until something changes.
+  PBR surfaces sample the result: a red wall keeps tinting the floor after the camera turns away from it. The
   table: `min` / `max` (volume corners in meters), `spacing` (meters between probes, 0.25..16, default 2), `strength`
   (0..1, how much of the bounce is added to the sky's indirect light, default 1) and `auto` (default false: use
-  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). A value outside those
-  ranges is an error, as is a `min` that is not below `max` on every axis. Each probe also stores
+  `min` / `max`; true ignores them and follows the camera in steps of `spacing`). The automatic grid spans up to
+  32 m, with at most 32 probes per axis. When it moves, overlapping probes retain their values while the newly
+  exposed region fills in first. A value outside those ranges is an error, as is a `min` that is not below
+  `max` on every axis. Each probe also stores
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
+- `graphics.gi_volumes` is an array of up to four local GI boxes. Each needs fixed `min` and `max` corners;
+  `spacing` and `strength` use the same defaults and ranges as `gi_probes`. No `auto`. A nonempty array overrides
+  the single grid without changing it. Assign `nil` or `{}` to restore it. Read back a copy; assign the whole list
+  to edit it. A bad box or an over-budget list leaves the old layout intact.
+  The boxes share 32,768 probes and a round-robin budget of 64 updates per frame. Count
+  `floor((max - min) / spacing) + 1` per axis (at most 32), multiply the three counts for each box, then sum.
+  Outside all boxes the diffuse probe contribution is zero. In overlaps, samples nearer the interior of a box
+  carry more weight; coincident boxes do not double the light. Geometry changes wake only the boxes whose
+  padded voxel bounds they touch. These are live probes, not a saved lightmap.
+  In the offline check kit’s `tests/fixtures/games/graphics/gi-probes`, press **M** for two separate rooms and **P** to see only the gathered
+  light: red and green with a dark strip between them. Press **C** for probe coverage, which shows
+  the uncovered strip in red, or **M** again to return to the single grid.
+- `graphics.gi_bake` (game-relative `.sparkgi` path or `nil`) supplies **initial** lighting for fixed grids.
+  Set your boxes and `graphics.gi_bake = "assets/rooms.sparkgi"` in `start()`, then run
+  `spark bake-gi . --out assets/rooms.sparkgi`. This validates the game and traces every probe on the CPU,
+  without a graphics adapter. A missing file leaves the property `nil`, so a new game can be baked before
+  it has any cache. To bake a level that is not ready at startup, add `--frames N` (fixed 60 Hz, seed 0).
+  For each admitted box the engine checks the positions of its probes, local opaque bounds and materials,
+  and the sun. Matching boxes light up at once; a stale or absent box uses normal live updates. Loading
+  this cache does not freeze lighting: moving an emitter or changing sunlight still triggers live updates.
+  Camera-following grids are not baked. An invalid version, checksum, record or unsafe path is an error,
+  not a silently accepted cache. Remove damaged caches before regenerating them. Assign a new path or
+  reload the game to read a changed file. This is a bounded warm start, not background disk streaming.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
-- `graphics.contact_shadows` (0..1, default 0 = off): the strength of small sun shadows where objects touch the ground
-  and each other, which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). 1 is a full
+- `graphics.gi_stream` loads fixed rooms in the background on desktop. For example, with two boxes in
+  `graphics.gi_volumes`, run `spark bake-gi . --room 1 --out assets/hall.sparkgi` and
+  `spark bake-gi . --room 2 --out assets/study.sparkgi`. In `start()` set
+  `graphics.gi_stream = { "assets/hall.sparkgi", "assets/study.sparkgi" }`. Room numbers start at 1 in the
+  authored list, even for a muted box. A single fixed `gi_probes` grid is room 1. Existing multi-room v1
+  caches also work: specify their path in each applicable slot. Slots with the same path share
+  one background read and validation while the list is active. Each room still checks its own
+  scene key, so a stale room does not invalidate its neighbours. Reassigning the list discards
+  the shared snapshot, including any read error. A configured slot takes precedence over
+  `gi_bake`; other slots keep their usual behaviour. Use `nil` or `{}` to clear the list.
+  Up to four paths are accepted. Invalid names and holes raise an error without changing the old list.
+  The setter never opens a file. One reader per renderer checks the file and unpacks matching probes
+  while the regular live budget continues. Nearer rooms are requested first by distance to their
+  boxes, breaking ties in list order. Camera cuts reprioritize work without evicting valid residents.
+  Each simulation frame allows two request attempts and applies up to 4,096 decoded cells across all
+  rooms, even with multiple views. A validated room stops tracing while its slices land; other rooms
+  still share the normal live budget. Replacing a room uploads only changed atlas pages;
+  rooms that keep their offsets and samples need no repack. Disabled or automatic grids do not
+  request data. Removing a box, replacing its grid or changing its local scene or sunlight
+  prevents obsolete data from landing.
+  Changing a room does not continuously reread its file. After a bake or a failed read, reassign the
+  list (even the same paths) to retry.
+- `graphics.gi_stream_status` is a read-only snapshot in the same order, or `nil` if streaming is off.
+  `idle` means no active fixed grid has been rendered for that slot; `queued` waits for a request
+  budget or queue space, `loading` awaits or applies a result, and `ready` means the entire room is in use. `missing`, `invalid`
+  (unreadable or damaged), `stale` (scene mismatch or later edit) and `unavailable` (no worker)
+  use live lighting. Reads return copies. Do not drive gameplay from these labels: file timing is
+  asynchronous and GPU-free commands such as `spark check` do not start a renderer.
+- `graphics.contact_shadows` (0..1, default 0 = off): adds detail where shadow maps miss small objects.
+  PBR surfaces trace the sun and up to two local lights per pixel. Diffuse surfaces trace up to two local lights. 1 is a full
   shadow where the ray hits, 0.5 a half-dark one. Most visible with a long `shadow_distance` or small objects; where the
   shadow map is already sharp it adds little. Traced on screen through the previous frame's depth;
   `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks; raise it for objects larger than that.
@@ -1128,10 +1312,30 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
-  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered). Values
-  are raw: post effects are off while a view is on, so roughness 0.2 reads 51/255 in a screenshot. Custom surface shaders
-  ignore it. Without touching the game:
-  `spark screenshot . --debug-view normals` (any view name).
+  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered) or
+  `"light_complexity"` (local light overlap). Built-in post effects and dithering are off: roughness 0.2 reads 51/255
+  on an opaque surface. Custom shaders can change these lighting views. The two geometry views below instead use
+  their own fragment shaders and bypass custom post passes. Both keep the current vertex deformation and LOD.
+  To inspect a game without editing it, use `spark screenshot . --debug-view light_complexity --out lights.png`.
+  - `"probe_coverage"`: effective diffuse GI weight, including visibility, box blending and strength.
+    Red means no contribution (outside, disabled, not yet gathered or occluded); green means full
+    coverage. A black surface in `"probes"` can still be green here if the probes found no light.
+    Example: `spark screenshot . --debug-view probe_coverage --out coverage.png`.
+  - `"wireframe"`: cyan triangle edges on black, including hidden edges and the diagonals inside a quad.
+    This is an X-ray view of mesh topology, not a silhouette. It does not need a polygon-line GPU feature.
+    Example: `spark screenshot . --debug-view wireframe --out edges.png`.
+  - `"overdraw"`: mesh coverage before depth rejection, including opaque surfaces behind other objects.
+    Each surviving fragment contributes the same amount, even on blended objects. Normal material back-face
+    culling and alpha cutoffs apply; custom fragment discards do not. Black means no mesh. Linear red, green
+    and blue saturate at 4, 16 and 64 layers respectively, so orange turns yellow and then white as overlap
+    grows. This shows potential overdraw, not measured GPU time. The sky is excluded and 2D layers still draw
+    over both geometry views. Example: `spark screenshot . --debug-view overdraw --out layers.png`.
+  - `graphics.debug_view = "light_complexity"` counts point and spot lights reaching each surface pixel after the
+    renderer's light and cluster limits. **Black** = 0, **blue** = 1, **cyan** = 2–3, **green** = 4–7, **yellow** = 8–15,
+    **red** = 16 or more. Check yellow and red areas for overlapping lights whose range or cone you could narrow.
+  - A light must emit color and the point must be inside its range and, for a spot, inside its outer cone. The map
+    ignores the sun, ambient light, surface orientation, materials and shadow visibility. It measures overlap,
+    not brightness or GPU time. The view adds no shadow samples, but the renderer still prepares normal shadow maps.
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
@@ -1147,7 +1351,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   corrected depth per pixel (snapped / wobbling geometry keeps its true order), which turns off early depth testing for
   everything drawn with it; `false` = the engine's vertex stage and plain depth (faster, e.g. a "PS1 wobble" option)
 - Per material / object: `mat:with_shader(s)`, `mat:with_data(a, b, c, d)`; `obj.shader`, `obj.data` (read/write);
-  spawn props `shader = s`, `data = {a, b, c, d}`. `data` arrives in WGSL as `object.data` (per-object values, e.g. a hit flash).
+  spawn props `shader = s`, `data = {a, b, c, d}`. Reading `obj.data` returns a copy with named fields `.x .y .z .w`, not
+  an array. To edit it, use `local d = obj.data; d.x = 1; obj.data = d`. In WGSL these values are `object.data` (e.g. a hit flash).
 
 ### Built-in post effects
 
@@ -1176,7 +1381,7 @@ graphics.bloom = nil                               -- off again
 | `motion_blur` | `strength` 1 (fraction of the frame the shutter is open), `samples` 8 (1-32); camera motion only |
 | `dof` | `focus` 10 (meters), `aperture` 2, `focal_range` 3 (meters in focus around `focus`), `samples` 16 |
 | `color_grading` | `exposure` 1, `contrast` 1, `saturation` 1, `temperature` 0 (-1 warm .. 1 cool), `tint` 0 (-1 green .. 1 magenta), `lift` vec3(0) / `gamma` vec3(1) / `gain` vec3(1) (per channel, vec3 or `{r, g, b}`) |
-| `taa` | `true` / `false` - temporal antialiasing: mixes the last frames, calms thin lines and shader noise; with or without `msaa` |
+| `taa` | `true` / `false` - temporal antialiasing tracks the camera, moving opaque objects and skinned or CPU-deformed meshes. Newly uncovered pixels reject stale history. Transparent layers have no independent motion vectors. Works with or without `msaa` |
 | `fxaa` | `true` / `false` - smooths edges MSAA misses (shader / alpha edges) |
 | `dither` | `true` (default) / `false` - one 8-bit step of noise on the final image so gradients do not band; turn off for exact pixel-art colours |
 | `chromatic_aberration` | `amount` 2 (pixels at the screen edge), `radial` true (false = horizontal split) |
@@ -1206,7 +1411,10 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
+  Without a 3D body, `obj.mass`, `obj.gravity_scale` and `obj.layer` are `nil`. Even with a body, `obj.mass` reads as
+  `nil` when mass is computed automatically; it reports the explicit override, not the simulated mass.
 - Object methods: `obj:add_body(spec?)`, `obj:remove_body()`, `obj:impulse(v)` (instant), `obj:force(v)` (this step), `obj:torque(v)`
+  Omit the spec or pass `true` for a dynamic body. Use `obj:remove_body()` to remove it, not `obj:add_body(false)`.
 - Setting `obj.position` on a body teleports it.
 - Character controller: `local moved, grounded = obj:move(delta, opts)` moves an object with a kinematic body by `delta`
   (world space, this frame - multiply by `dt`), sliding along walls, climbing steps up to 0.35 m and slopes up to 50 degrees,
@@ -1221,7 +1429,9 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   end
   ```
 - Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
-  `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
+  `info.speed` is the magnitude of the relative linear velocity (m/s) before the contact solver, including this
+  step's impulses and kinematic motion. It is zero on `collision_end`. `info.sensor` is true for sensors, which
+  detect overlap without pushing.
 - `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
   `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
@@ -1278,7 +1488,7 @@ local arch = group({ body = { type = "static", colliders = {
 - All parts have one layer, friction, bounciness and sensor flag. `mass` applies to the whole body; without it the
   parts contribute mass by volume, counting any overlap in each part. Queries and collision events identify the
   body object once, not the individual parts. Reassign the body spec to change the list.
-- Compound bodies work with `obj:move`, joints and [scene files](SCENE_FORMAT.md#compound-bodies).
+- Compound bodies work with `obj:move`, joints and [scene files](../SCENE_FORMAT.md#compound-bodies).
 
 ## Destruction
 
@@ -1389,6 +1599,43 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
 
 ## Terrain
 
+### A heightmap in a scene
+
+Use a `terrain` component for a surface owned by a scene. This is a node excerpt inside
+a `.scene` file (project-relative path, not relative to the scene file):
+
+```toml
+[[node]]
+id = "ridge"
+name = "Ridge"
+[node.terrain]
+width = 64
+depth = 48
+height_scale = 12.75
+chunk_size = 16
+heightmap = "assets/terrain/ridge.png"
+```
+
+Load the scene normally with `scene.load("scenes/main.scene")`. The engine builds the
+visible chunks and static ground together; do not spawn a second collider or a second
+`terrain.create` at that location. A physics hit belongs to the authored node, not to an
+internal mesh. Prefer a square grayscale PNG, 2–513 samples per side. The grid is centered on
+the node: columns run from local X=`-width/2` to `+width/2`, rows from local Z=`-depth/2`
+to `+depth/2`. Black is at the node's local Y=0, white at Y=`height_scale`; the red channel
+is linear data. An empty heightmap means flat ground. Width and depth are 1–10,000 m,
+height scale 0–2,000 m, and chunk size 16–512 cells.
+
+This component has a neutral surface. Use the script API below for a layered material.
+When the image changes outside the editor, reapply the property or reopen the scene.
+Use `scene.snapshot()` or a scene document for authored properties, not for rewinding
+simulation state. In Rust, `Snapshot` and `SnapshotRing` store a terrain node and its
+current sculpted grid, so restoring a checkpoint does not reread the source PNG.
+Authored terrain requires at least checkpoint v2. Animation layers and fabric materials can require a newer format.
+Script-created `terrain.create` surfaces keep their current state in the receiving world.
+They are not serialized or rewound.
+
+### Creating a layered terrain in Luau
+
 `terrain.create` builds a height grid centred on the origin, draws it as chunks with distance LOD and gives it a
 matching rapier heightfield collider. The four layers share one texture atlas per terrain and are blended per pixel by
 the surface shader, so terrain is lit, shadowed and picked like any other mesh.
@@ -1426,14 +1673,14 @@ ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
 - `ground:height(x, z)` and `ground:normal(x, z)` sample the surface in world metres; outside the extent they use the
   nearest edge sample. `ground:set_height(x, z, radius, delta)` raises (or lowers) the surface with a smooth falloff and
   rebuilds the touched chunk meshes and the collider in the same frame.
-- `size`, `resolution` and `max_height` are read-only. The terrain, its chunks and its collider are transient runtime
-  objects: create them in `start` rather than saving them in a scene.
+- `size`, `resolution` and `max_height` are read-only. A ground built by `terrain.create` is a runtime object:
+  recreate it in `start`. To author the surface in a scene, use the heightmap component above.
 
 ## Vehicles
 
 A raycast-wheel car is a component on an object with a dynamic body: describe the wheels, say which ones steer,
 drive and brake, then set the input fields. `vehicle.attach` builds it in one call and returns the handle. A level can
-also author it as a `[node.vehicle]` table (see [scene files](SCENE_FORMAT.md#vehicles)); then `vehicle.of(car)` returns
+also author it as a `[node.vehicle]` table (see [scene files](../SCENE_FORMAT.md#vehicles)); then `vehicle.of(car)` returns
 the handle for the car the file made.
 
 ```luau
@@ -1528,6 +1775,13 @@ local cloth_handle = cloth.attach(flag, {
 - `h:pin(col, row, on)` pins or unpins one particle (false outside the grid), `h:reset()` returns to the rest pose in
   the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
   raises a stale-handle error.
+- To make a cape, attach the cloth to a **separate** object near the shoulders, not to the skin mesh. For example,
+  `h:pin_to(0, 0, assert(actor:find("shoulder.L")), vec3(0, 0, 0.05))` binds the top-left corner to a bone. Bind
+  the other corner to the other shoulder. The target can be any object; the optional offset is in its local space
+  and defaults to zero. Both indices start at zero. An out-of-range index returns false.
+- Bound pins follow the final animation, IK or ragdoll pose on the same frame. Simulation still advances at the
+  fixed rate. `h:pin(col, row, false)` releases a binding; `true` replaces it with an ordinary local pin.
+  Destroying a target restores the particle's previous local pin state. Bindings are runtime-only; rebind on spawn.
 - The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
   NaN or infinite wind, gust or particle write is an error and leaves the value unchanged; a non-finite step resets the
   cloth instead of poisoning later frames. Unknown spec keys are errors.
@@ -1535,6 +1789,8 @@ local cloth_handle = cloth.attach(flag, {
   desktop CPU. Keep one big cloth at 48 x 48 or less for 60 fps; 128 x 128 (the maximum) runs near 16 fps.
 - `cloth.attach` on an object that already has a cloth replaces it, and older handles of that object then point at the
   new cloth. `particles` is a copy: write positions with `pin` / `reset`, not by assigning into the list.
+- The engine reclaims replaced cloth meshes automatically. A detached object keeps displaying its last pose.
+  A saved `obj.mesh` handle, another object or an LOD keeps that geometry alive. Do not call `mesh:free()` on it.
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 
@@ -1569,12 +1825,17 @@ rope.length = 3                    -- winch: the crate comes up
 - `rope:cut(index?)` severs the joint at `index` (0..=`segments`) and destroys everything past it; the default index is
   the load joint, so `b` drops and the rope hangs from `a`. `index = 0` removes the whole rope, as does
   `rope:remove()` (it returns false when the handle is already gone). A cut rope cannot be winched.
-- The joints are articulated: rapier solves the whole chain as one multibody, so a long rope carries a heavy load
+- At `stiffness = 1` the joints are articulated: Rapier solves the whole chain as one multibody, so a long rope carries a heavy load
   without stretching like a spring. Links of one articulation do not collide with each other, but the rope still hits
   the rest of the world. When a pair cannot be articulated (a body already hangs off another chain), that joint falls
   back to a classic impulse joint with the same shape. `physics.joint(..., { multibody = true })` opts a single joint
-  into an articulation, and `softness` (0 rigid .. 1 springy) softens any joint; the rope's `stiffness` is its
-  opposite (1 rigid, 0 springy) and maps to it.
+  into an articulation. A fixed or kinematic second body, coupled rope/spring limits and softened locked axes use
+  the impulse solver instead.
+- With `stiffness < 1` the cable stretches along each link under load, then contracts on unloading. The links bend
+  freely but cannot slide sideways at a joint. Extension is limited to 50% of rest length at stiffness 0, scaled by
+  `1 - stiffness`. The material stiffness is scaled by segment length, so increasing `segments` refines the curve
+  rather than making it softer. The `length` property still reports the unstretched length. Winching updates both
+  capsule sizes and the mass corresponding to the new length.
 - The rope is deterministic: anchors, length and fixed steps alone decide its shape; nothing reads a clock or a random
   source. The tube is rebuilt from the simulated centres every fixed step, so the drawing matches the physics.
 
@@ -1672,7 +1933,9 @@ end
   It defaults to `up = vec3(0, -1, 0)`, sliding on, no step/snap; `step_height`, `step_width`, `snap`, `max_slope`,
   `slide_slope`, `include_dynamic` (for steps), and `slide` work like their 3D counterparts.
 - `obj:on("collision2d", function(other, info) ... end)` and `collision2d_end`; global listeners receive `(a, b, info)`.
-  `info` has `sensor` and relative `speed`. `physics2d.layers_collide(a, b, on?)` reads or sets an independent pair.
+  `info.sensor` is true if either body is a sensor. `info.speed` is the magnitude of the difference between the
+  bodies' linear velocities at their centres of mass before contact resolution, not the speed at the contact point.
+  It is zero on `collision2d_end`. `physics2d.layers_collide(a, b, on?)` reads or sets an independent pair.
 - `physics2d.raycast(origin, dir, max?, opts?)`, `raycast_all`, `overlap(shape, position, opts?)`, and
   `sweep(shape, position, dir, max?, opts?)` see current positions, even before the first tick. Query filters:
   `ignore` (object), `layers` (name or list), `sensors = true`; overlap/sweep also take scalar `rotation` in radians.
@@ -1700,6 +1963,11 @@ nav.go(enemy, player, { speed = 3 })
   there is no way. `max_speed` is another name for `speed`. The object walks in `fixed_update`, keeps away from other
   walkers; 0 gives way, 1 keeps its line. With a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
   `nav.arrived(obj)`, `nav.stop(obj)`. Call `nav.go` again for a target that moves (a few times per second).
+  If a new obstacle or removed link blocks the only path, both `walking` and `arrived` are false. The saved
+  goal is retried when the route reopens. Call `nav.stop(obj)` to abandon it.
+  For objects with `[node.nav_agent]` or `[node.nav_obstacle]`, `nav.go` and `nav.obstacle` use the component for
+  omitted options (`priority` maps to `avoidance_priority`). An explicit option, even false or zero, overrides only
+  that call. Adding a component alone does not start walking or register an obstacle.
 
 `nav.bake_mesh(opts)` uses the same bounds, clearance, slope, layers and vertical step settings, but returns a
 polygon count. It merges equal-height walkable samples and tests clearance between cells before connecting them.
@@ -1813,6 +2081,7 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 - `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
   in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
   sonic boom.
+- `s:pause(fade=0)` and `s:resume(fade=0)` affect just this voice, not its bus.
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
@@ -1836,17 +2105,19 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
-A mid-session device loss (a headset unplugged, a driver reset, the default output switched) does not stop the game: the
-engine detects the failed stream, reopens the new default device, re-sends the mixer the game configured - bus volumes,
-effects and pause state survive - and resumes each playing playlist on the track it was on, so a device change is not a
-track skip. The silence in between is a bounded gap and the event is logged with a stable slug. `spark report --json`'s
-`audio` member prints it, and it is always there - a run that never opened a device says so instead of going quiet:
-`status` is `active`, `lost`, `recovered` or `unavailable`; `event` is `opened`, `stream-error`, `lost`, `reopened`,
-`reopen-failed`, `gave-up`, `no-device`, `open-failed` or `unreported`; with the device name, `recoveries`,
-`last_gap_ms`, the buses the game configured and `active_streams`. `spark report --audio` opens the real default output
-device for the run (opt-in, since CI has no sound card); a device that will not open is `open-failed` with an empty name.
-A host with no output device is that coded `unavailable` / `no-device` state, never a panic: `sound.enabled()` is false
-and calls do nothing.
+If the output stream fails, the game keeps running and Spark tries to open the current default output.
+Changing the OS default alone need not interrupt a working stream. After 20 failed attempts Spark reports
+`unavailable` / `gave-up` but keeps probing every five seconds while the mixer is updated. There is no
+guaranteed time to recovery. Reopening restores the mixer (bus volumes, effects and pause state) and resumes
+playlists on the same track. One-shot and 3D sounds are not replayed.
+
+`spark report --json` always includes `audio`. Without `--audio` it reports `unavailable` / `no-device`; with
+`--audio` it tries to open the default output, reporting `open-failed` if that fails. Check `status`, not just
+`device`: an `active` or `recovered` stream can have an empty name if the OS could not provide one. During an
+outage the status is `lost` or `unavailable`. The `event` values are `opened`, `stream-error`, `lost`, `reopened`,
+`reopen-failed`, `gave-up`, `no-device`, `open-failed` and `unreported`. The report also includes `recoveries`,
+`last_gap_ms` (last completed outage, capped at 60,000 ms), the buses and `active_streams`. These numbers
+describe the backend, not a measured audible interruption. With no backend, `sound.enabled()` is false.
 
 ```lua
 -- layered music: all layers loop in sync, the mix follows the action
@@ -1963,21 +2234,60 @@ function render()
 end
 ```
 
-A complete 2D game with drawing, input and `physics2d` is [the 2D platformer recipe](GAME_RECIPES.md#a-2d-platformer-physics2d).
+A complete 2D game with drawing, input and `physics2d` is [the 2D platformer recipe](../GAME_RECIPES.md#a-2d-platformer-physics2d).
 
 ### Tile maps
 
 Use `Tilemap.load("maps/level.tmj")` or pass its stable asset ID. Export an orthogonal Tiled JSON map with CSV layer
 data (arrays in JSON, no Base64 or compression). Use one atlas image per tileset. A `.tmj` can embed tilesets or point
 to external `.tsj` files. Each image or tileset path is relative to the file that names it, within the game folder.
-The asset registry follows those links when you rename or move a map, a tileset or its image. Tiled object and image
-layers do not become Spark objects or sprites.
+The asset registry follows those links when you rename or move a map, a tileset or its image. Image and object
+layers do not create sprites, scene objects or colliders automatically.
+
+**Place a player and a finish zone.** In Tiled, put a point named `Start` and an unrotated rectangle named
+`Finish` on the `Route` object layer inside the `Port` group. Use the same origin and scale as `draw.tilemap`:
+
+```lua
+local map = Tilemap.load("maps/port.tmj")
+local placement = { origin = {48, 72}, scale = 1.8 }
+local startPoint = assert(map:object("Port/Route", "Start", placement), "Missing Start")
+local finish = assert(map:object("Port/Route", "Finish", placement), "Missing Finish")
+assert(startPoint.shape == "point" and finish.shape == "rectangle")
+local player = { x = startPoint.x, y = startPoint.y }
+
+local function atFinish()
+    return player.x >= finish.x and player.x < finish.x + finish.width
+       and player.y >= finish.y and player.y < finish.y + finish.height
+end
+
+function render()
+    draw.tilemap(map, 48, 72, { scale = placement.scale })
+    draw.rect(finish.x, finish.y, finish.width, finish.height, "#28ab80")
+    draw.circle(player.x, player.y, 8, "#ff9d42")
+    if atFinish() then draw.text("Docked", 48, 24) end
+end
+```
+
+- `map.object_layers` lists full paths; `map.layers` still lists only tile layers. `map:objects("Port/Route")`
+  returns fresh snapshots in source order, including hidden entries (`visible = false`). `map:object(layer, nameOrId)`
+  also accepts a numeric Tiled ID. A missing object returns `nil`; an unknown layer or ambiguous match raises an error.
+- Coordinates are pixels, not one-based cells: `origin + (position + inherited offsets) * scale`. Default origin is
+  `{0, 0}`, default scale is 1. Rectangles start at the top left. Camera and parallax do not affect these queries.
+  Rotated shapes, ellipses, paths, text, templates and tile objects are skipped. A map containing only object layers
+  needs no tileset; a blank starter grid with no tileset is ignored.
+- `entry.type` uses the Tiled class or legacy type. `entry.properties` maps custom names to plain JSON values,
+  including nested class data. File paths stay strings and object references stay IDs. Queries allow up to 16 levels
+  of nested containers and 65,536 objects and property values combined.
 
 - `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 3, data = { 1, 1, 0 }, solid = { 1 } })` builds a grid in
   code. Use `layers = { { name = "ground", data = {...} }, { name = "walls", data = {...} } }` for ordered layers.
 - `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws the visible tiles in map order. Each tileset can have its
   own tile size, margin, spacing and artwork offset. Group layers pass their offset, visibility, tint, opacity and
   parallax to their children. Pass a `group/layer` name to draw or edit just that layer.
+- To paint spawn points or pickups, set the Tiled boolean property `spark.markers = true` on a tile layer or
+  group. Its cells are editable and `map:get` still reads them. They don't appear in an ordinary `draw.tilemap`
+  or contribute to `map:solid`, `map:move` or an unfiltered `map:collide2d`. Selecting the layer explicitly still
+  lets you draw its icons or bake its solid cells as sensors. See the `platformer` starter for a playable example.
 - `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
   a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
   On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.
@@ -1990,8 +2300,8 @@ layers do not become Spark objects or sprites.
   parallax and a tileset's artwork offsets do not move the collision grid. A move of thousands of tiles is an error.
 - `map:collide2d(object, opts?)` bakes the solid cells into a static `body2d` on `object`, merging adjacent cells.
   It returns the number of boxes; zero removes the old XY body. Use an empty object at the map's draw origin and
-  the same positive `scale` as `draw.tilemap`. `layer` limits baking to one named tile layer (by default all layers,
-  including hidden ones); `collision_layer`, `sensor`, and `friction` apply to the whole body. Bake again after
+  the same positive `scale` as `draw.tilemap`. `layer` limits baking to one named tile layer (by default all non-marker
+  layers, including hidden ones); `collision_layer`, `sensor`, and `friction` apply to the whole body. Bake again after
   edits to cells or solid flags. An object with a 3D body is rejected without changing it.
 
 ## UI widgets (ui)
@@ -2057,8 +2367,8 @@ styles that do exist; `ui.mount` raises it while the tree is mounted, so a typo 
 
 ### Focus order
 
-With `ui.navigation(true)` the focus starts at the first focusable widget in drawing order that `ui.focus_skip(id)` did
-not skip; `ui.initial_focus(false)` turns that automatic start off and `ui.focus_first()` jumps to it. A direction key
+Enable `ui.navigation(true)` for focus navigation. With `ui.initial_focus(true)`, focus starts at the first eligible
+widget in drawing order. `ui.focus_skip(id)` leaves a widget out of that order, and `ui.focus_first()` jumps to its start. A direction key
 picks the nearest widget ahead along that axis, counting sideways distance three times, and ties by drawing order; with
 nothing ahead it wraps to the farthest widget behind, nearest sideways first. Tab and Shift + Tab walk drawing order and
 wrap. The d-pad and a left-stick push are the same steps as the arrow keys, and the stick moves once per push.
@@ -2126,7 +2436,7 @@ ui.mount("menu", {
 
 - `input.down(key)`, `input.pressed(key)` (this frame), `input.released(key)`
 - `input.repeated(key)` - went down **or auto-repeated** this frame (key held, OS repeat rate): menus, text fields, held Backspace
-- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"С‘"`, `"ж—Ґжњ¬"`; no control
+- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"ё"`, `"日本"`; no control
   characters - check `"enter"` / `"backspace"` with `input.pressed` / `input.repeated`). `""` when nothing was typed.
   ```lua
   name ..= input.text()
@@ -2162,19 +2472,34 @@ ui.mount("menu", {
 
 ### Actions (rebindable input)
 
-Name what the player does and ask for the action, not for the key:
+Use WASD or the left stick to move the sphere. Hold the left mouse button to go faster.
+Press Space or the gamepad's A button to return to the center.
 
-```lua
-input.bind({
-    jump = { "space", "pad:a" }, fire = "mouse:left",
+In strict Luau, give the bindings table a type before passing it to `input.bind`.
+This lets actions with a single binding and actions with a list share the same table.
+
+```luau
+--!strict
+local controls: {[string]: string | {string}} = {
+    reset = { "space", "pad:a" }, boost = "mouse:left",
     left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" },
     down = { "s", "pad:left_y-" }, up = { "w", "pad:left_y+" },
-})
-function update(dt)
-    local move = input.vector("left", "right", "down", "up")   -- length <= 1: a diagonal is not faster
-    hero.x += move.x * 5 * dt
-    hero.z += move.y * 5 * dt
-    if input.action_pressed("jump") then jump() end
+}
+local hero: Object
+
+function start()
+    input.bind(controls)
+    hero = spawn(Mesh.sphere(0.35), "#74e9cf", { name = "Hero" })
+    camera.position = vec3(0, 5, 8)
+    camera:look_at(hero.position)
+end
+
+function update(dt: number)
+    local move = input.vector("left", "right", "down", "up")
+    local speed = if input.action("boost") then 8 else 4
+    hero.x = math.clamp(hero.x + move.x * speed * dt, -3, 3)
+    hero.z = math.clamp(hero.z - move.y * speed * dt, -3, 3) -- forward is -Z
+    if input.action_pressed("reset") then hero.position = vec3(0, 0, 0) end
 end
 ```
 
@@ -2205,7 +2530,37 @@ object fields and key names, and underlines wrong names and arguments while you 
   `Tween`, `Sound`, `Bus`, `Camera`, and the option aliases `Key`, `MouseButton`, `PadButton`, `ColorLike`,
   `SpawnProps`, `BodySpec`, `ParticleSpec`, ... (`local enemies: { Object } = {}`, `local key: Key = "space"`).
   Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
+- Use `spark api show SpawnProps.body` for one option, or `spark api show SpawnProps` for the whole record.
+  `spark api show Object:rotate_x` and `spark api show Object.rotate_x` both find the instance method.
+  `spark api show Model` lists both constructors and instance members.
 - Add `--!strict` at the top of a file for full type checking of that file.
+- `spark check . --types` uses the game's **local** definitions. If they differ from the installed engine's API,
+  `check` adds a note and `spark doctor .` warns. A passing check still applies to that local copy.
+  Neither command overwrites it.
+- Back up the game, including `docs/spark.d.luau`. Before replacing that file, use the **new** CLI in the game
+  folder to run `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change to review.
+  Exit 2 means the comparison could not run. Exit 0 does not check the game's types or runtime behavior.
+- After reviewing the result, run `spark docs .` to replace the bundled definitions. Adapt the code, run
+  `spark check . --types` and play the affected scenes before updating `spark` in `game.toml`. If the game never
+  had a definitions file, skip the comparison, not the type check or gameplay check.
+- A field typed `number?` can return `nil`. For example, `obj.mass` is absent both without a body and with automatic
+  mass. Guard the read (`local m = obj.mass; if m ~= nil then print(m) end`). Use
+  `local m: number = assert(obj.mass)` only if the game requires an explicit mass. A point light has neither
+  `angle` nor `softness`; these are spot-light properties.
+
+When migrating strict scripts from early 1.0 previews:
+
+- If Luau reports a **missing optional field** on an explicitly typed options table, update its annotation to
+  match the current signature. For `obj:play_layer` add `fade: number?, order: number?`; for `nav.go` add
+  `max_speed: number?, avoidance_priority: number?`. Each `obj:animation_events` marker now includes
+  `payload: ({ [string]: number | string | boolean | vector })?`. You need not supply values for these fields.
+- For a conditional body, use `if enabled then obj:add_body() end`, or set `SpawnProps.body` to `true` when
+  enabled and leave the key out otherwise. Use `obj:remove_body()` for an existing body.
+- `SpawnProps.data` accepts several input shapes. Keep a typed array in its own local if you need to reuse it;
+  read `obj.data` through `x`, `y`, `z`, `w`. Use `LightOptions` inside `SpawnProps.light`, with position,
+  rotation, parent and name on the object, rather than passing a standalone `LightSpec`.
+- `UiViewNode.style` also accepts a style name. Check `type(style) == "table"` before accessing its fields.
+  `save.delete(key)` now returns whether the key existed; calls that ignore the result still work.
 
 What static checking does **not** cover:
 
@@ -2224,6 +2579,7 @@ What static checking does **not** cover:
 
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--types]
+spark bake-gi path/to/game --out assets/rooms.sparkgi [--room 1..4] [--frames N] [--json] # GPU-free; 0 frames means start() only
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every
@@ -2245,7 +2601,9 @@ report can be replayed. A zero-frame check (`--frames 0`) proves startup only: `
 `profile: "startup"` with a note.
 
 `--types` also runs luau-lsp with `docs/spark.d.luau` and reports its type errors the same way: unknown globals,
-misspelled fields, wrong argument types, a `string` passed where a `Key` is expected. Its report names what ran:
+misspelled fields, wrong argument types, a `string` passed where a `Key` is expected. For a type mismatch,
+`expected` and `actual` describe the outer types; `message` keeps the nested causes, including missing fields.
+The report names what ran:
 
 ```json
 {"types":{"requested":true,"ran":true,"tool":"luau-lsp","version":"1.70.1","files":5}}
@@ -2253,7 +2611,7 @@ misspelled fields, wrong argument types, a `string` passed where a `Key` is expe
 
 Without `--types` the field is `null`. Without luau-lsp it is an error, not a note: nothing was type-checked,
 so a green check never hides a missing analyzer. The release gate downloads the pinned luau-lsp (version and
-checksum in `tools/release-matrix.toml`) with `python tools/verify.py --install-tools`, so a clean checkout and a
+checksum in the offline qualification kit) with `python tools/release.py --install-tools`, so a clean checkout and a
 clean game receive the same diagnostics. `spark doctor` reports the analyzer on PATH.
 
 `line` is `null` when the error has no location (e.g. a `game.toml` mistake). Input is empty during the check:
@@ -2290,10 +2648,34 @@ spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profi
 ```
 
 `spark bench` runs the game headless, draws every frame and reports `update_ms`, `record_ms`, `gpu_ms` and `frame_ms`
-(`p50`, `p95`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
+(`p50`, `p95`, `p99`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
 last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
 `all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+`gpu_ms` is wall time from submission to completion, not a hardware timestamp. `warmup_frames` gives the excluded count;
+`steady_frames_over_60hz_budget` excludes those frames, while `frames_over_60hz_budget` includes them.
+`warmup_frame_ms` measures only the excluded draws (null if none). `draw_samples.first`, `.worst` and
+`.worst_steady` each preserve one actual draw: its one-based `draw` in the capture, `warmup` flag,
+`frame_ms`, `update_ms`, `record_ms` and `submit_wait_ms`. Ties select the earliest draw; no draw means null.
+These timings exclude process startup. `bench.resources.gpu_profile` identifies the renderer's desktop or
+limited path, not the debug/release build or a user-selected graphics preset.
+`bench.timing_mode` is `offscreen_cpu_submit_wait`, not presented FPS. `bench.adapter` separates the device name,
+backend, type and driver so a fallback device cannot be mistaken for another run's hardware.
+`bench.resources.wgpu_allocator` is a single snapshot after the last frame: live `allocated_bytes` and block
+`reserved_bytes`, or `null` if unsupported. Neither is peak VRAM. They may include host-visible memory and overlap
+the mesh, texture, particle and `bench.scene_residency` buffer counts. Do not sum those fields. The four
+`*_upload_bytes` fields of `scene_residency` count CPU writes on the last draw, not GPU-internal copies.
+`bench.diffuse_gi` and `render.diffuse_gi` describe the last draw: active volumes and probes, live
+traces, remaining live work, request attempts, streamed cells and atlas upload bytes. Normal updates
+write only changed 40,960-byte pages. A layout repack can write the entire 1,310,720-byte atlas.
+`bench.gi_budget` compares the run's peaks (including startup) to the per-frame trace, request and
+streamed-cell limits. Its `cpu_ms` measures frame-thread GI preparation and upload enqueue time
+within `record_ms`, not disk worker or GPU time. Only active draws after warmup count; with no such
+samples the distribution is null. The atlas byte count excludes the small box uniform.
+`bench.probe_refresh` counts submitted, completed, stale, failed and blocking captures and reports whether one is still
+pending. Only successful asynchronous refreshes started after warmup contribute to `latency_ms` and `latency_frames`
+(capture start to publication). The latest 1024 completions are retained. Check `samples` and `truncated`;
+both distributions are null without samples, not a measurement of zero latency.
 `bench.stream` is what `world.stream` did during the run (`cells_loaded`, `loads`, `unloads`, `errors`,
 `max_cells_per_frame`); `active` is false and every count is 0 when the game streamed no world.
 
@@ -2326,9 +2708,16 @@ material handles, body, light, particles, animator), the camera and lighting of 
 the clock. It is not the world's assets, the sound mixer, the GPU or the Luau VM: restoring rewinds the state a game
 reads through `spark inspect`, not the variables a script holds. `--snapshot-ring N` keeps the state of the last N
 frames (default 8) and evicts the oldest first; `--snapshot-out PATH` writes the newest one at exit, which is "the
-state at the last frame of this run". One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes
-about 6 ms to restore. A snapshot from another engine version or a corrupt file is refused with `SPK-1404` /
-`SPK-1405`, never a crash.
+state at the last frame of this run". The size limit is 8 MiB including the header. If the file or its decoded
+state exceeds the limit, `--snapshot-out` fails with `SPK-1405` and leaves the previous file intact.
+One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes about 6 ms to restore.
+
+The writer uses the oldest format that can preserve the state: v1 for ordinary scenes, v2 for authored terrain,
+v3 for animation layers, v4 for independent fabric colors or maps, and v5 for a non-identity fabric UV transform.
+A scene using several features needs the highest of their versions. This build reads v1–v5 from the same
+engine version. Older builds reject newer formats with `SPK-1404` instead of dropping fields. A different
+engine version also gives `SPK-1404`; damaged data gives `SPK-1405`. These versions do not apply to the
+text returned by Luau `scene.snapshot()` or to test snapshots.
 
 `spark state-diff --restore FILE` puts the snapshot back into a fresh headless run of the game (`--game DIR`, the
 current folder by default) and prints that run's canonical state hash - the same `state_hash` a `spark replay` file
@@ -2345,7 +2734,7 @@ for a bad file or flag.
 
 
 ```
-spark map path/to/game [--frames N] [--json]
+spark map path/to/game [--frames N] [--summary] [--json]
 ```
 
 `spark map` runs the game through the same headless path as `spark check` (seed 0, no window, no GPU) and then
@@ -2366,15 +2755,24 @@ the components it really has, the script attached to it with its props, and the 
 Objects are sorted by their first role in that order, then by name, then by node id. One JSON object is printed:
 
 ```json
-{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1}}
+{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1,"texts":1}}
 ```
 
 A script's `props` are the values the `script` component overrides; a prop still at the default the script declares
 is not listed, so the map stays small. Exit code `0` = the run worked, `1` = the map is complete but a script
 failed (the errors carry their `SPK-` code), `2` = bad usage or no game folder: `SPK-1403` means the folder does
 not exist or has no `main.luau`, so pass the folder that contains `main.luau` or create the game with `spark new NAME`.
-`spark inspect` dumps raw geometry for one frame; `spark map` is the small, grouped picture an agent plans against.
-In the MCP server the same run is `spark_map` (`path`, `frames`).
+`--summary` reports counts by primary role and the scene files loaded from the project. It skips per-object,
+per-script and widget listings. The JSON `state` field identifies the source and mode of the run with or without
+`--summary`. `state.loaded_scenes` only contains scene files; `state.restored` distinguishes a restored snapshot.
+`summary.ui` counts named widgets. A HUD drawn with `draw.text` can have zero widgets: `summary.texts` counts
+strings drawn in that frame, including widget captions and repeated labels but not extra copies for shadows.
+For the strings themselves, read `scene.texts` from `spark inspect . --frames N --json` with the same frame count.
+
+`spark inspect` dumps raw geometry for one frame with visibility at the requested aspect ratio. For a canvas-only
+game read `scene.texts` (ordered HUD strings) and `scene.ui` (widget positions and, for ranges, `value`, `min`, `max`).
+`spark map` is the grouped picture an agent plans against.
+In the MCP server the same run is `spark_map` (`path`, `frames`, `summary`).
 
 ## Diagnosis (spark diagnose)
 
@@ -2480,6 +2878,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.press(key)` / `test.release(key)` | hold / release a key from the next frame on |
 | `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
 | `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
+| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
 | `test.text(s)` / `test.type(s)` | text input |
 | `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
 | `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
@@ -2487,6 +2886,8 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.find(name, timeout?)` | wait for an object by name (default 5 s) |
 | `test.expect(cond, msg?)` / `test.eq(actual, expected, msg?)` / `test.near(a, b, eps?, msg?)` / `test.fail(msg)` | checks (`near` works on numbers and vectors, eps 0.01) |
 | `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
+| `test.sees_exact(s)` | whether one drawn string equals `s` |
+| `test.played_sounds()` | ordered project-relative file paths requested for playback in the last completed frame. Works when headless; it checks requests, not audio output or decoding |
 | `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
 | `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI click is a press and a release in different frames, and the release is reported while `render()` runs; the test task resumes before that render, so the reaction is drawn after it. Use `test.wait_text("Playing")`, or `test.frames(2)` to read the frame the click changed |
@@ -2498,7 +2899,13 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
 They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
 
-**UI tests and frames.** The test task wakes at the start of a frame, before that frame's `render()`. A button reports
+**Checking a sound on key press.** After `test.press("e")`, `test.frames(1)` resumes after the game's next
+`update()` but before `render()`. A score changed in `update()` is already visible, but `test.played_sounds()`
+and `test.texts()` still describe the previous frame. For a single chime, use `test.tap("e")` (it already
+waits two frames) and immediately check `test.eq(test.played_sounds()[1], "assets/chime.wav")`. Another
+frame replaces that list. To keep the key held, use `test.press("e")` then `test.frames(2)` instead.
+
+**UI tests and frames.** The scenario resumes before the current frame's `render()`. A button reports
 its click during the `render()` of the frame after the release (a click is a press and a release in two frames), so a
 reaction that switches a branch at the top of `render()` is drawn one frame later than the task resumed.
 `test.wait_text("Playing")` waits for it and is the shortest reliable check; `test.frames(2)` is the exact wait when
@@ -2619,21 +3026,65 @@ end
 
 ## Assets and their ids
 
-`spark assets` lists the files of a game (textures, models, shaders, sounds, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
+**Use your own model.** Put a skinned GLB in `assets/character.glb` inside your game. Run:
+
+```text
+spark assets . --update
+spark import . --json
+```
+
+The first command registers the files. The second prepares import caches and lists each model's
+`import.animations` with clip names and durations in seconds. `import.clips` is the count.
+Replace `idle` below with a clip name from your file. For a static model, omit the `play` call.
+
+```lua
+function start()
+    local character = spawn("assets/character.glb")
+    character:play("idle")
+    camera.position = vec3(2, 1.8, 4)
+    camera:look_at(vec3(0, 0.9, 0))
+end
+```
+
+`spark assets` lists the files of a game (textures, models, shaders, sounds, videos, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
 (`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every
  reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
  that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
  id. The registry file is packed into builds like any other game file.
 
+When you move a file outside Spark, the updater reuses its identity only for a unique match. If multiple
+new or missing copies have the same bytes, the preview shows removals and additions. `SPK-1609` stops
+the update rather than assigning a referenced ID to an arbitrary copy. Restore the original paths,
+move each intended file with `spark assets . --rename OLD NEW`, then add any additional copies.
+
 **Validation.** `spark assets --validate [--json]` reads the files, `spark.assets.toml` and `spark.import_cache` and reports every
-defect with a stable code, the file (and line), the cause and a repair command, in one call with a summary count:
+defect with a stable code, the file (and line), the cause and a repair, in one call with a summary count:
 `SPK-1601` (an import cache row whose file is gone), `SPK-1602` (a row whose SHA-256 is not the file's, a cache in another
 format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<32 hex>` reference with no cache row),
 `SPK-1604` (two rows claiming one GUID), `SPK-1605` (a registry row whose kind is not the kind of its extension) and
 `SPK-1103` (a path reference to a file that does not exist). `spark assets . --update` is the repair for the
-cache classes; a wrong kind or a duplicate GUID is a manual row edit. A `--json` report is bounded: `items` stops at 100 findings,
+cache classes; a wrong kind or a duplicate GUID is a manual row edit. For missing or excluded dependencies, `target` is the referenced path;
+`file` and `line` identify its source. For other findings `target` is null. A `--json` report is bounded: `items` stops at 100 findings,
 `shown` and `truncated` say so, and `findings`, `errors` and `checked` always count everything. `spark build` refuses to pack a game
 with an error-severity finding (it names the code and the file and exits non-zero); `--allow-broken` packs it anyway and says so.
+
+Asset calls use the **game root**, even in a module. In `src/hud.luau`, `sound.play("./assets/bell.wav")` loads
+`assets/bell.wav`. By contrast `require("./helper")` looks next to `src/hud.luau`. Rename can update a literal
+asset path but cannot safely rewrite a computed expression. Inspect `--dry-run` before moving a file.
+
+**Export.** Before running the game, use `spark assets . --export-plan` to list the inputs to a default
+build. It does not evaluate Luau, create `dist/` or write a registry. It checks the asset corpus, selected
+files and locked packages, then checks required import caches if those inputs are valid. Add `--json` for
+`export_plan.files` and `export_plan.skipped_links`, each with `count`, `paths` (at most 100) and `truncated`.
+The plain listing is complete. A custom build destination can change the selection, and this preview does
+not check player launch, execution or output permissions. Run `spark build` and exercise the actual player.
+
+`SPK-1606` means a file exists locally but a shipped source will not find it. For example, a sound in
+`tools/` may play locally but that folder is left out of the player. Move it into `assets/` and update the call,
+or fix the corresponding `exclude` entry in `game.toml`. Updating the registry alone cannot change what ships.
+Native and web builds check direct literal loads, `require` and `:attach_script` calls, model buffers, images, Tiled sheets,
+and recognized scene fields against the selected files. Dynamic paths and indirect calls need a scenario:
+copy the exported game away from the project and exercise the action that loads the file.
 
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 
@@ -2656,31 +3107,91 @@ registered textures and models. Model totals include decoded embedded textures. 
 the initial frames included, counts frames over the 60 Hz budget and reports GPU mesh and texture payload bytes.
 Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
 
-Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
+Run `spark import . --bc3 --lod` to bake PNG, JPEG, BMP and WebP mip chains and glTF/GLB geometry, tangent frames and animation data into
 `spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs; normal maps (a file whose name ends in one of the words
-`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are stored as BC5 then, which keeps only x and y and lets the shader rebuild z,
-so they cost half the bytes of a four-channel codec. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
+`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are then stored as BC5.
+BC5 stores x and y and the shader rebuilds z. BC3, BC5 and BC7 each use 16 bytes per 4×4 block. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
 to the source). `--no-bc5` leaves normal maps uncompressed, `--bc5` compresses them on their own. The cache records the
 codec it holds: `spark import` prints the choice per file (`imported (bc5)`), a second run reports `current`, and a re-run
 with other flags rebuilds the entry. A GPU without BC texture support, and an image whose size is not a multiple of 4,
 load the uncompressed chain (the second one is printed as `(none: size not a multiple of 4)`). `--lod` simplifies eligible
 static meshes.
 `--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
+Select one cache with `spark import . --asset "art/green stone.png" --bc7` or
+`spark import . --asset models/bridge.glb --lod --check --json`. Give a path relative to the game, matching
+the case from `spark assets`. The importer validates the entire import profile before writing and only reads
+the selected asset and its dependencies. A missing, unsupported or wrongly cased selector fails; it never
+falls back to reimporting everything. Repeat the same codec and LOD options when checking a cache.
 The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
-cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
+cache entry is missing or stale. A packed source never borrows a cache from the host directory.
+`spark build` emits stable archive order, timestamps and permissions.
+
+Put `spark.import.toml` next to `game.toml` to override 2D texture roles, formats or glTF level-of-detail settings.
+This optional file is UTF-8 TOML (at most 1 MiB), not executable plugin code. Tools can read `import_profile` in
+`spark schema --json` or MCP `spark_schema` for the version, accepted keys, extensions and `textures.codecs_by_role`.
+Use the exact case and slash-separated paths from `spark assets .`:
+
+```toml
+format_version = 1
+require_on_export = true
+
+[textures]
+"art/hull.png" = { role = "normal", codec = "bc5" }
+"ui/banner_n.png" = { role = "color", codec = "none" }
+"art/rock.png" = { role = "normal" }
+
+[models]
+"models/bridge.glb" = { lod = true }
+"models/sign.gltf" = { lod = false }
+```
+
+A role without a codec follows the import flags. Pin `none` for uncompressed pixels, `bc3` or `bc7` for color,
+or `bc5` for normals. A BC5 pin conflicts with `--no-bc5`. The importer checks spelling, roles and all paths before
+writing. `spark import . --json` reports `role`, `role_source`, `requested_format` and `codec_source` for texture overrides.
+
+Preview changes with `spark import . --check --json` and the same flags you plan to use for import. The top-level
+`import_profile` reports the effective version and export policy. On a rule's asset, `required_on_export` distinguishes
+a required cache from a role-only override. A rejected profile yields `SPK-1608`, `file` and `fix` before any cache
+writes, even with `--asset`. A valid rule with an out-of-date cache instead reports an error on the asset: reimport it.
+
+For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
+even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
+skinned or morph-target geometry. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
+for the actual result: a small mesh may need no extra levels. After changing a rule, refresh just that model
+with `spark import . --asset models/bridge.glb` and verify with the same command plus `--check`.
+
+Run `spark import .` after saving the profile. `require_on_export` defaults to false. When true, a build checks the
+source and current cache of every **pinned codec and model** in the staged player, even with `--skip-check`.
+This includes the uncompressed fallback for images not divisible by four. External glTF buffers and images
+must match what was packed, not just the author's local files. Missing, stale or excluded pins stop export;
+the profile itself stays in the project. This controls import settings, not the material slots that use the texture.
+Model material images (including external URIs) and cubemap strips do not use the 2D import cache. Streamed
+cells use the same validated `.spmdl` as a direct model load. A missing or stale cache falls back to the source;
+if a saved scene requires a specific simplified mesh, reimport before loading that scene.
 
 ## Saving
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
 `~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
-Headless runs keep it in memory only. Changes are written once at the end of the frame, by a background thread
+In headless runs the default slot lives in memory: `restart()` keeps it, but a new process starts empty.
+Launch a loose or packed Luau game with `--save-file PATH` to test
+persistence across process restarts. Use a disposable path outside the game folder, e.g. `--save-file ../slot.dat`.
+This also isolates `storage` in `../slot.dat.storage`. The player reports an output error if the requested save fails.
+Changes are written once at the end of the frame, by a background thread
 (atomically, so a crash never leaves a half-written file; a slow disk does not stall the game), and on exit;
-`save.flush()` writes immediately and waits for the disk. A damaged file is kept as `save.json.bak`.
+`save.flush()` writes immediately and waits for the disk. A damaged file is backed up as `<path>.bak`,
+then `<path>.bak2`, etc., without overwriting earlier backups.
+
+A running game compares its slot with the revision it loaded or last saved. If another Spark process saves
+first, the stale writer stops replacing that slot. `save.flush()` raises a conflict; this game's edits remain
+in memory only. Reopen the game to load the winning file. Use a different `--save-file` per local player
+when testing multiplayer. This is a conflict check between Spark writers, not a way to merge two saves.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
   numbers (also with gaps) and come back as what they were; NaN and infinity are errors
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
-  `save.clear()` removes the game's keys but keeps `save.version()`: the data is still in the current format, so
+  `save.delete(key)` returns whether the key existed. `save.clear()` removes the game's keys but keeps
+  `save.version()`: the data is still in the current format, so
   `save.migrate` does not run its steps again.
 
 ```lua
@@ -2691,7 +3202,8 @@ save.set("settings", { volume = 0.8, fov = 75 })
 Save format changes between game versions: `save.migrate(version, steps)` at the start of `start()` upgrades an old save
 step by step (`steps[v]` turns version v-1 into v; change `data` in place or return a new table). It runs only the missing
 steps, all or nothing (a failing step leaves the save untouched), and stores the version; `save.version()` reads it. A save
-written by a newer game is an error and is never overwritten.
+written by a newer game is an error and is never overwritten. Only edit the step's `data` table: calling
+`save.set`, `delete`, `clear`, `flush` or `migrate` inside a migration is an error.
 
 ```lua
 save.migrate(2, {
@@ -2700,8 +3212,9 @@ save.migrate(2, {
 })
 ```
 
-Whole scenes: `scene.snapshot()` is the current scene as text (objects, materials, bodies with their velocity, object script
-props, environment), `scene.restore(text)` replaces the scene with it. Unlike `scene.save` this works in a packed game:
+`scene.snapshot()` returns the scene as text: objects, materials, body settings, script properties and environment.
+`scene.restore(text)` replaces the scene. Both work in a packed game. This is not a running-game checkpoint:
+save live velocity, Luau variables and other gameplay state separately.
 
 ```lua
 save.set("slot1", { scene = scene.snapshot(), gold = gold })
@@ -2709,7 +3222,8 @@ local slot = save.get("slot1")
 if slot then scene.restore(slot.scene) gold = slot.gold end
 ```
 
-The same limits as `scene.save` apply (meshes and textures made by code are errors); objects found before are gone, look them up again.
+The same limits as `scene.save` apply (meshes and textures made by code are errors). Look up objects again and
+reconnect event handlers after a restore or a replacing load.
 
 ## Localization
 
@@ -2753,6 +3267,11 @@ end
   `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
   `net.peers()` lists the other side only: on the host its clients, on a client just `{ 1 }` (the host); it is empty while
   joining or closed and never includes `net.id`.
+  `net.id` is nil until the welcome and after close. During a transient reconnect it stays the same: the host
+  keeps the player's slot for up to 10 seconds. New reliable corrections and messages wait in order during recovery;
+  a replaceable state update is dropped. A deliberate leave and rejoin gets a new number. Remove the old character
+  in `net.on("leave", ...)`. For local host/client processes with the same game title use a different `--save-file`
+  path for each process if both write saves: two players should not overwrite each other's progress.
 - `max_players` counts **clients**, not the host: `net.host({ max_players = 8 })` seats 8 clients plus the host, and the
   host is always `1`.
 - **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
@@ -2796,6 +3315,8 @@ crate:destroy()                                 -- gone on every client too
 - The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
   overwritten. Scripts on replicated objects run everywhere: check `net.is_host`. `net.replicated(obj)` tells whether an
   object is replicated (on the host or a client).
+- When motion stops, up to two position-only follow-ups tell observers to stop extrapolating. They share the
+  normal state budget and carry the latest position, never a saved old pose. A periodic key frame still covers longer losses.
 - Closing or losing a client session destroys its replicated copies. A subsequent session recreates its own copies.
 - Message names that start with `spark:` belong to the engine.
 
@@ -2813,7 +3334,9 @@ The host stays authoritative and the owner is corrected without a visible snap:
   back, not jitter.
 - A refused move, or a gap bigger than `net.snap_distance`, puts the body at the host's pose at once and forgets the moves
   the host never applied, so a refused move is never replayed. `net.correct(obj)` on the host does exactly that (a
-  teleport, a respawn).
+  teleport, a respawn). With a current host and owner, a correction starts a new move stream:
+  moves and acknowledgements already in flight cannot undo the respawn. A legacy protocol-5 peer
+  still connects, but does not support this extra ordering guarantee.
 - `net.prediction(obj)` reports `sequence` (the last acknowledged move number), `pending` (moves not confirmed yet),
   `error` (metres of the last measured disagreement) and `position` (the host's pose at that acknowledgement); nil for an
   object this client does not own.
@@ -2829,13 +3352,33 @@ first owned object (they wait and are sent when they come near). The object itse
 every `net.replicate` spawn are sent to a joining client whatever the distance, and `always = true` keeps its states
 coming too.
 
-**Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
-GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
-`--public`, on every address. A packed game does the same with `game.exe --serve --port 7777 --public`. A script error
-ends the server with exit code 1 (let a supervisor restart it).
+**Dedicated server:** `spark serve path/to/game --port 7777` or `game.exe --serve --port 7777` runs the game in
+real time without a window, GPU or sound. It does not start a match on its own. The read-only `net.dedicated`
+is true from `start()`, even before `net.host`. It is false in a normal `--headless` run, editor Play and
+`spark test`. Use `net.is_host` to ask whether a session is actually hosting.
 
-Testing a multiplayer game on one machine: `spark serve server_game --port 7777` and the client in a window (or a second
-`spark serve` that calls `quit()` when it is done).
+For a repeatable local input sequence, add `--input controls.txt --frames 180` to either command.
+For example, put `1 key down right` and `61 key up right` on separate lines. Events run once before
+the numbered logic frame, starting at 1. Each process reads its own file. This scripts local controls,
+not packet timing or remote input. Leave `--public` off for loopback testing.
+
+```lua
+function start()
+    if net.dedicated then net.host({ port = 7777 }) end
+end
+```
+
+`--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
+`public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
+Call `quit()` to stop. A script error exits with code 1.
+
+Try the shipped game: `spark new Duel --template multiplayer`, then `spark serve Duel` in one terminal and
+`spark Duel` in another. In the client press J with a blank address. A dedicated host has no player cube.
+For two local players, open two windows instead: H hosts on this PC and J joins. For different PCs, copy
+the same game, choose **Host LAN** on one and enter its IPv4 address and optional port in the other.
+Move with WASD. Press L to leave, then join again: a new player number gets a free starting pad, not
+another player's cube. A short automatic reconnect keeps the original peer number. `spark test Duel duel`
+uses a simulated network; it does not prove that the two machines can reach each other.
 
 ## Discord Rich Presence
 
@@ -2872,10 +3415,10 @@ discord.set({ details = "Main menu", large_image = "logo", start = true })
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
   Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
-- **API versions.** `spark = "1.0"` in `game.toml` is the API this reference describes. Within 1.x the Luau API stays
-  backward compatible; a breaking change bumps the major version. After installing a new Spark version, run `spark docs .`,
-  read the changes, fix the code, then raise `spark`. `spark check` reports a version mismatch (and a missing `spark` key)
-  under `notes`, not only on stderr.
+- **API versions.** The 1.x Luau compatibility guarantee starts with the first published stable 1.x release,
+  not the 1.0 previews. After that, a breaking change requires a new major version. `spark check` reports a version
+  mismatch or missing `spark` key under `notes`. Even if versions match, back up the game and compare its old
+  definitions with `spark api compat docs/spark.d.luau` **before** `spark docs .`. See "Type checking".
 
 ## Web (experimental)
 

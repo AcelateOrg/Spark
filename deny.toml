@@ -1,4 +1,4 @@
-# The release gate runs `cargo deny check licenses bans sources` and checks RustSec with `cargo audit`.
+# The release gate runs `cargo deny check advisories licenses bans sources` and `cargo audit`.
 #
 # Every license below is permissive or weak copyleft that allows static linking into a closed or open game.
 # Strong copyleft (GPL, LGPL, AGPL) is NOT allowed. A few crates offer one as an `OR` alternative
@@ -6,6 +6,11 @@
 
 [graph]
 all-features = false
+
+[advisories]
+yanked = "deny"
+unmaintained = "workspace"
+unsound = "workspace"
 
 [licenses]
 allow = [

@@ -124,21 +124,41 @@ impl ImageData {
         Self::new(size, size, pixels)
     }
 
-    /// Loads a PNG or JPEG file.
+    /// Runtime formats shared by asset discovery, import, editor Play and installed games.
+    pub const SOURCE_EXTENSIONS: &'static [&'static str] = &["png", "jpg", "jpeg", "bmp", "webp"];
+
+    pub fn is_source(path: &Path) -> bool {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| Self::SOURCE_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known)))
+    }
+
+    /// The editor enables extra codecs for its file browser. Cargo's feature
+    /// unification must not make those formats work only inside embedded Play.
+    pub fn supports_format(format: image::ImageFormat) -> bool {
+        use image::ImageFormat::{Bmp, Jpeg, Png, WebP};
+        matches!(format, Png | Jpeg | Bmp | WebP)
+    }
+
+    /// Loads a PNG, JPEG, BMP or WebP file.
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = crate::vfs::read(path)?;
         let fail = |e: &dyn std::fmt::Display| format!("cannot load image '{}': {e}", path.display());
         Self::decode(&bytes).map_err(|e| fail(&e))
     }
 
-    /// An encoded image (PNG, JPEG) in memory. The size is checked before any pixel memory is allocated.
+    /// An encoded texture in memory. The size is checked before any pixel memory is allocated.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+        let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
+        if !Self::supports_format(format) {
+            return Err(format!("unsupported texture {format:?}; use PNG, JPEG, BMP or WebP"));
+        }
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
         let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
         if Self::byte_len(w, h).is_none() {
             return Err(format!("{w}x{h} is too large (max side {MAX_IMAGE_SIDE})"));
         }
-        let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8();
+        let img = image::load_from_memory_with_format(bytes, format).map_err(|e| e.to_string())?.to_rgba8();
         Self::try_new(img.width(), img.height(), img.into_raw())
     }
 

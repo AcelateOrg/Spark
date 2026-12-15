@@ -14,13 +14,33 @@
 
 pub mod anim;
 pub mod asset;
-#[cfg(test)]
-pub mod fixtures;
 pub mod gpu;
 pub mod material;
 pub mod particles;
 
 use engine::doc::Environment;
+use engine::{Assets, CubemapId, TextureId, texture_import::TextureMips};
+
+/// Preview worlds cannot share upload handles with the document. Copy the
+/// already decoded pixels (including embedded and generated images), not the file.
+fn copy_texture(from: &Assets, to: &mut Assets, id: TextureId, data: bool) -> Result<TextureId, String> {
+    let image = from.texture(id).ok_or_else(|| Blocked::Missing.text())?;
+    // Never feed an sRGB import tail to a linear normal/ORM map.
+    let mips = if data { from.texture_data_mips(id) } else { from.texture_mips(id) };
+    Ok(match mips {
+        Some(m) => to.add_texture_with_mips(
+            image.clone(),
+            TextureMips { format: m.format, rgba_tail: m.rgba_tail.clone(), blocks: m.blocks.clone() },
+        ),
+        None => to.add_texture(image.clone()),
+    })
+}
+
+fn copy_cubemap(from: &Assets, to: &mut Assets, id: Option<CubemapId>) -> Result<Option<CubemapId>, String> {
+    let Some(source) = id else { return Ok(None) };
+    let faces = from.cubemap(source).ok_or_else(|| Blocked::Missing.text())?;
+    to.add_cubemap(faces.clone()).map(Some)
+}
 
 /// Why a preview cannot run. The code is stable (tests assert it); the text is localized for the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]

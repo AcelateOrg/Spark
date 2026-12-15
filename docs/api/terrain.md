@@ -1,12 +1,49 @@
 # Terrain
 
-> `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+> Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
 ## Terrain
+
+### A heightmap in a scene
+
+Use a `terrain` component for a surface owned by a scene. This is a node excerpt inside
+a `.scene` file (project-relative path, not relative to the scene file):
+
+```toml
+[[node]]
+id = "ridge"
+name = "Ridge"
+[node.terrain]
+width = 64
+depth = 48
+height_scale = 12.75
+chunk_size = 16
+heightmap = "assets/terrain/ridge.png"
+```
+
+Load the scene normally with `scene.load("scenes/main.scene")`. The engine builds the
+visible chunks and static ground together; do not spawn a second collider or a second
+`terrain.create` at that location. A physics hit belongs to the authored node, not to an
+internal mesh. Prefer a square grayscale PNG, 2–513 samples per side. The grid is centered on
+the node: columns run from local X=`-width/2` to `+width/2`, rows from local Z=`-depth/2`
+to `+depth/2`. Black is at the node's local Y=0, white at Y=`height_scale`; the red channel
+is linear data. An empty heightmap means flat ground. Width and depth are 1–10,000 m,
+height scale 0–2,000 m, and chunk size 16–512 cells.
+
+This component has a neutral surface. Use the script API below for a layered material.
+When the image changes outside the editor, reapply the property or reopen the scene.
+Use `scene.snapshot()` or a scene document for authored properties, not for rewinding
+simulation state. In Rust, `Snapshot` and `SnapshotRing` store a terrain node and its
+current sculpted grid, so restoring a checkpoint does not reread the source PNG.
+Authored terrain requires at least checkpoint v2. Animation layers and fabric materials can require a newer format.
+Script-created `terrain.create` surfaces keep their current state in the receiving world.
+They are not serialized or rewound.
+
+### Creating a layered terrain in Luau
 
 `terrain.create` builds a height grid centred on the origin, draws it as chunks with distance LOD and gives it a
 matching rapier heightfield collider. The four layers share one texture atlas per terrain and are blended per pixel by
@@ -45,8 +82,8 @@ ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
 - `ground:height(x, z)` and `ground:normal(x, z)` sample the surface in world metres; outside the extent they use the
   nearest edge sample. `ground:set_height(x, z, radius, delta)` raises (or lowers) the surface with a smooth falloff and
   rebuilds the touched chunk meshes and the collider in the same frame.
-- `size`, `resolution` and `max_height` are read-only. The terrain, its chunks and its collider are transient runtime
-  objects: create them in `start` rather than saving them in a scene.
+- `size`, `resolution` and `max_height` are read-only. A ground built by `terrain.create` is a runtime object:
+  recreate it in `start`. To author the surface in a scene, use the heightmap component above.
 
 ## API reference
 

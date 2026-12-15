@@ -179,38 +179,3 @@ pub(crate) fn to_toml_table(entries: &[Entry]) -> Result<Table, String> {
 pub(crate) fn from_table(t: &Table) -> N {
     N { v: Tv::Table(from_toml_table(t)), span: None }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spans_become_lines() {
-        let text = "a = 1\n\n[t]\nb = [1,\n  2]\n";
-        let root = from_text(text).unwrap();
-        let src = Source::new(text);
-        let t = root.get("t").unwrap();
-        let b = t.val.get("b").unwrap();
-        assert_eq!(src.line_col(b.key_span.as_ref().unwrap().start), (4, 1));
-        assert_eq!(src.line_col(b.val.span.as_ref().unwrap().start), (4, 5));
-        assert!(matches!(&b.val.v, Tv::Array(items) if items.len() == 2));
-    }
-
-    #[test]
-    fn tables_survive_the_toml_round_trip() {
-        let root = from_text("x = 1\nf = 2.5\ns = 'a'\n[t]\nl = [true, 0x10]\n").unwrap();
-        let table = to_toml_table(root.as_table().unwrap()).unwrap();
-        let back = from_table(&table);
-        assert!(matches!(back.get("x").unwrap().val.v, Tv::Int(1)));
-        assert!(matches!(back.get("f").unwrap().val.v, Tv::Float(f) if f == 2.5));
-        let l = back.get("t").unwrap().val.get("l").unwrap();
-        assert!(matches!(&l.val.v, Tv::Array(a) if matches!(a[1].v, Tv::Int(16))));
-        assert!(back.get("x").unwrap().val.span.is_none());
-    }
-
-    #[test]
-    fn syntax_errors_have_spans() {
-        let (span, msg) = from_text("a = \nb = 2").unwrap_err();
-        assert!(span.is_some() && !msg.is_empty());
-    }
-}

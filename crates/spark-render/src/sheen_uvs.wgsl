@@ -1,0 +1,15 @@
+// Bind-pose vertex order, including GPU and CPU skinning. This entry is part of the built-in shader, never a game shader.
+// Keep UV0 intact for base, normal, ORM and emissive maps. VertexInput is unchanged.
+@vertex
+fn spark_sheen_vs(v: VertexInput, @location(5) coords: vec4<f32>, @builtin(instance_index) index: u32) -> Fragment {
+    let slot = spark_visible[index];
+    object = spark_objects[slot];
+    var f = default_vertex(v);
+    f.vertex_color = v.color;
+    f.spark_instance = slot;
+    let m = object.normal_matrix;
+    let rough = vec4<f32>(m[0].w, m[1].w, m[2].w, object.terrain.y);
+    let uv = coords * object.info.xyxy;
+    f.custom = vec4<f32>(spark_sheen_uv(uv.xy, m[3], object.terrain.z), spark_sheen_uv(uv.zw, rough, object.terrain.w));
+    return f;
+}

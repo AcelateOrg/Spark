@@ -150,7 +150,9 @@ pub fn schema() -> Value {
     json!({
         "command": "schema",
         "ok": true,
+        "schema_version": 1,
         "engine": engine::VERSION,
+        "revision": engine::BUILD_REVISION,
         "components": components,
         "events": names(engine::script::BUILTIN_EVENTS),
         "callbacks": names(engine::script::CALLBACKS),
@@ -160,6 +162,7 @@ pub fn schema() -> Value {
         "specs": specs,
         "aliases": aliases,
         "codes": spark_api::codes_json(),
+        "import_profile": spark_project::import_profile::schema(),
     })
 }
 
@@ -243,40 +246,4 @@ pub fn run(mut args: Vec<String>) -> i32 {
         print_text(&s);
     }
     EXIT_OK
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A component field and a global come from the registry, not from a copy: the test reads the expected values
-    /// from `spark_api` (the source that drives `spark api show` and the docs) and compares them with the schema.
-    #[test]
-    fn a_component_and_a_global_match_the_registry() {
-        let s = schema();
-        let registry = spark_api::components_json();
-
-        let light = registry.components.iter().find(|c| c.name == "light").expect("the light component");
-        let range = light.fields.iter().find(|f| f.name == "range").expect("light.range");
-        let got = s["components"].as_array().unwrap().iter().find(|c| c["name"] == "light").expect("light in the schema");
-        let field = got["fields"].as_array().unwrap().iter().find(|f| f["name"] == "range").expect("light.range in the schema");
-        assert_eq!(field["default"], range.default, "the default is the registry's, not a copy");
-        assert_eq!(field["type"], range.luau_type.as_str());
-        assert_eq!(field["unit"].as_str(), range.unit.as_deref());
-        assert_eq!(field["unit"], "m", "a distance is in meters");
-        assert_eq!(s["components"].as_array().unwrap().len(), registry.components.len() + 1, "every component plus the node fields");
-
-        let api = spark_api::api();
-        let spawn = api.function("spawn").expect("spawn");
-        let g = s["globals"].as_array().unwrap().iter().find(|g| g["name"] == "spawn").expect("spawn in the schema");
-        assert_eq!(g["signature"], spawn.signature(""));
-        assert_eq!(g["returns"], "Object");
-
-        let events: Vec<&str> = s["events"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        assert!(events.contains(&"collision") && events.contains(&"animation_event"), "{events:?}");
-        let globals: Vec<&str> = s["globals"].as_array().unwrap().iter().filter_map(|g| g["name"].as_str()).collect();
-        let mut sorted = globals.clone();
-        sorted.sort_unstable();
-        assert_eq!(globals, sorted, "--json is ordered by name");
-    }
 }

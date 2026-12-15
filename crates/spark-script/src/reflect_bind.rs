@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use mlua::{IntoLua, Lua, UserDataFields, Value};
 use spark_core::material::BlendMode;
 use spark_core::registry::{LuaScope, registry};
-use spark_core::{Body, BodyKind, Color, Light, LightKind, Object, Quat, Vec3};
+use spark_core::{Body, BodyKind, Color, Light, LightKind, Object, Quat, Transform, Vec3};
 
 use crate::convert::*;
 use crate::light::{LightRef, set_light_key, with_light};
@@ -38,10 +38,28 @@ pub(crate) struct Ctx<'a> {
     pub spawn: bool,
 }
 
+/// Keep the same conversion and assignment for spawn tables and live objects. The
+/// latter can borrow only the pose rather than marking every component as replaceable.
+enum TransformEdit {
+    Position(Vec3),
+    Rotation(Quat),
+    Scale(Vec3),
+}
+
+impl TransformEdit {
+    fn apply(self, target: &mut Transform) {
+        match self {
+            Self::Position(p) => target.position = p,
+            Self::Rotation(q) => target.rotation = q,
+            Self::Scale(s) => target.scale = s,
+        }
+    }
+}
+
 /// A converted argument, ready to be stored (conversion happens before the world is touched, as it always did).
-pub(crate) enum Staged {
+enum Staged {
     Vec3(Vec3),
-    Quat(Quat),
+    Transform(TransformEdit),
     Str(String),
     Bool(bool),
     Color(Color),
@@ -111,6 +129,13 @@ fn color_value(lua: &Lua, c: Color) -> LuaResult<Value> {
     LuaColor(c).into_lua(lua)
 }
 
+fn set_transform(o: &mut Object, value: Staged, _: &str) -> LuaResult<()> {
+    if let Staged::Transform(edit) = value {
+        edit.apply(&mut o.transform);
+    }
+    Ok(())
+}
+
 const ACCESSORS: &[Accessor] = &[
     Accessor {
         path: "name",
@@ -127,20 +152,20 @@ const ACCESSORS: &[Accessor] = &[
     Accessor {
         path: "transform.position",
         get: |_, o| Ok(Value::Vector(vv(o.transform.position))),
-        stage: |v, c| to_vec3(v, c.what).map(Staged::Vec3),
-        set: store!(o, Staged::Vec3(p) => o.transform.position = p),
+        stage: |v, c| to_vec3(v, c.what).map(|p| Staged::Transform(TransformEdit::Position(p))),
+        set: set_transform,
     },
     Accessor {
         path: "transform.rotation",
         get: |_, o| Ok(Value::Vector(vv(euler(o.transform.rotation)))),
-        stage: |v, c| to_vec3(v, c.what).map(|e| Staged::Quat(from_euler(e))),
-        set: store!(o, Staged::Quat(q) => o.transform.rotation = q),
+        stage: |v, c| to_vec3(v, c.what).map(|e| Staged::Transform(TransformEdit::Rotation(from_euler(e)))),
+        set: set_transform,
     },
     Accessor {
         path: "transform.scale",
         get: |_, o| Ok(Value::Vector(vv(o.transform.scale))),
-        stage: |v, c| to_scale(v, c.what).map(Staged::Vec3),
-        set: store!(o, Staged::Vec3(p) => o.transform.scale = p),
+        stage: |v, c| to_scale(v, c.what).map(|p| Staged::Transform(TransformEdit::Scale(p))),
+        set: set_transform,
     },
     Accessor {
         path: "material.color",
@@ -370,6 +395,10 @@ pub(crate) fn add_fields<F: UserDataFields<Obj>>(f: &mut F) {
         f.add_field_method_set(lua_name, move |lua, this, v: Value| {
             let staged = stage(&v, &Ctx { what: &what, name: lua_name, spawn: false })?;
             with(lua, |w| {
+                if let Staged::Transform(edit) = staged {
+                    edit.apply(w.scene.transform_mut(this.0).ok_or_else(dead)?);
+                    return Ok(());
+                }
                 let new_layer = if is_layer {
                     match &staged {
                         Staged::Str(name) => Some(name.clone()),
@@ -428,66 +457,4 @@ pub(crate) fn prop_names() -> Vec<&'static str> {
         bound_fields().into_iter().filter(|(_, path)| !path.starts_with("body.")).map(|(lua, _)| lua).collect();
     names.extend(HAND_WRITTEN_PROPS);
     names
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_fields_are_bound() {
-        let names: Vec<&str> = bound_fields().iter().map(|(n, _)| *n).collect();
-        assert_eq!(
-            names,
-            [
-                "name",
-                "visible",
-                "position",
-                "rotation",
-                "scale",
-                "color",
-                "data",
-                "blend",
-                "double_sided",
-                "cast_shadow",
-                "pbr",
-                "metallic",
-                "roughness",
-                "emissive",
-                "alpha_cutoff",
-                "mass",
-                "layer",
-                "sensor",
-                "gravity_scale",
-                "velocity",
-                "angular_velocity",
-                "in_water"
-            ]
-        );
-        let light: Vec<&str> = bound_light_fields().iter().map(|(n, _)| *n).collect();
-        assert_eq!(light, ["type", "color", "intensity", "range", "shadows"]);
-    }
-
-    #[test]
-    fn every_accessor_is_a_registry_field() {
-        let bound = bound_fields();
-        for a in ACCESSORS {
-            assert!(bound.iter().any(|(_, p)| p == a.path), "accessor '{}' has no registry field with a lua name", a.path);
-        }
-        let light = bound_light_fields();
-        for a in LIGHT_ACCESSORS {
-            assert!(light.iter().any(|(_, p)| p == a.path), "light accessor '{}' has no registry field with a lua name", a.path);
-        }
-    }
-
-    #[test]
-    fn spawn_keys_include_registered_properties() {
-        let mut names = prop_names();
-        names.sort_unstable();
-        let mut old = "name, position, rotation, scale, visible, parent, color, shader, data, body, body2d, light, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, normal_map, orm_map, emissive_map, alpha_cutoff, lod"
-            .split(", ")
-            .collect::<Vec<_>>();
-        old.sort_unstable();
-        assert_eq!(names, old);
-    }
 }

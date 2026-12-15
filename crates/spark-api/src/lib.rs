@@ -7,11 +7,12 @@
 //! The component part of the file (`Object` fields, `SpawnProps`, `BodySpec`, `LightSpec`, `LightRef`) is generated
 //! from the reflection registry between `-- @generated components begin/end` markers; see [`components`].
 //!
-//! The registry is checked against the running engine by `crates/spark-script/tests/api_drift.rs`: a function that exists
-//! in the VM but not in the registry (or the other way round) fails CI. See `docs/adr/0001-api-registry.md`.
+//! The registry is checked against the running engine by `crates/spark-script/src/api_drift_tests.rs`: a function that exists
+//! in the VM but not in the registry (or the other way round) fails CI. See `docs/dev/adr/0001-api-registry.md`.
 #![forbid(unsafe_code)]
 
 pub mod codes;
+pub mod compat;
 pub mod components;
 pub mod guide;
 mod parse;
@@ -170,65 +171,3 @@ impl Function {
         format!("{prefix}{}{generics}({}){ret}", self.name, params.join(", "))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shipped_api_parses_and_has_the_core() {
-        let a = api();
-        assert!(a.functions.len() > 30, "{} functions", a.functions.len());
-        assert!(a.namespaces.len() > 12);
-        assert!(a.classes.len() > 12);
-        let spawn = a.function("spawn").expect("spawn");
-        assert_eq!(spawn.params.len(), 3);
-        assert_eq!(spawn.ret, "Object");
-        assert!(spawn.params[1].optional && spawn.params[2].optional && !spawn.params[0].optional);
-        let cube = match a.namespace("Mesh").unwrap().members.iter().find(|m| m.name() == "cube").unwrap() {
-            Member::Function(f) => f.clone(),
-            m => panic!("{m:?}"),
-        };
-        assert_eq!(cube.signature("Mesh."), "Mesh.cube(size: number?) -> Mesh");
-        assert!(a.namespace("Color").unwrap().members.iter().any(|m| m.name() == "WHITE" && matches!(m, Member::Field(_))));
-        let obj = a.class("Object").unwrap();
-        assert!(obj.methods.iter().any(|m| m.name == "rotate_x"));
-        assert!(obj.fields.iter().any(|f| f.name == "position"));
-        assert!(a.values.iter().any(|v| v.name == "camera" && v.ty == "Camera"));
-        assert!(a.aliases.iter().any(|t| t.name == "Ease"));
-    }
-
-    #[test]
-    fn doc_comments_attach_to_the_next_item() {
-        let a = parse("-- Adds.\n-- Two lines.\ndeclare function add(a: number, b: number): number\n\ndeclare x: {\n    -- the y\n    y: number, -- trailing\n}\n").unwrap();
-        assert_eq!(a.function("add").unwrap().doc, "Adds.\nTwo lines.");
-        let y = &a.namespace("x").unwrap().members[0];
-        assert_eq!(y.doc(), "the y\ntrailing");
-        // A comment after an entry describes the next one, not the one before.
-        let a = parse("declare x: {\n    a: number,\n    -- the b\n    b: () -> (),\n    c: number,\n}\n").unwrap();
-        let docs: Vec<&str> = a.namespace("x").unwrap().members.iter().map(|m| m.doc()).collect();
-        assert_eq!(docs, ["", "the b", ""]);
-    }
-
-    #[test]
-    fn table_aliases_expose_their_keys() {
-        let a = parse("export type Options = {\n    -- doc\n    size: (number | vector)?,\n    mask: { number }?,\n    name: string,\n}\n\nexport type Ease = \"linear\" | \"step\"\n").unwrap();
-        let options = a.aliases.iter().find(|t| t.name == "Options").unwrap();
-        let fields = options.fields().expect("a table alias");
-        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["size", "mask", "name"]);
-        assert_eq!(fields[0].ty, "(number | vector)?");
-        assert_eq!(fields[1].ty, "{ number }?");
-        assert!(a.aliases.iter().find(|t| t.name == "Ease").unwrap().fields().is_none());
-    }
-
-    #[test]
-    fn broken_input_is_an_error_not_a_panic() {
-        assert!(parse("declare function broken(a: number").is_err());
-        assert!(parse("declare ns: {\n a: number,\n").is_err());
-        assert!(parse("declare extern type X with\n field: number\n").is_err());
-    }
-}
-
-#[cfg(test)]
-mod generated_tests;

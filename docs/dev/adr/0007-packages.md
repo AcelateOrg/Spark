@@ -72,8 +72,10 @@ Path sources are mutable: install refreshes their bytes and lock hashes. Git sou
 Use `spark install --locked` to require the exact dependency set, sources, commits, versions and content hashes.
 Package mutations stage changes and record a recovery journal before replacing files. An OS lock serializes current
 versions of the package commands and is released on process termination. `spark install --recover` resolves an
-interrupted journal without touching the sources. Normal mutations recover first and then proceed. Check, test, list
-and build refuse unfinished journals and use shared access to the same guard during their reads. On a fresh checkout,
+interrupted journal without touching the sources. Direct install, remove and add by path or Git recover before editing.
+Registry operations (`search`, `add NAME`, `update`) require a committed manifest before choosing an index or deciding
+there is nothing to update. For a pending journal, run `spark install --recover` first. Check, test, list and build
+also refuse unfinished journals and use shared access to the same guard during their reads. On a fresh checkout,
 readers do not create the guard; if the first writer creates it during a read, the reader refuses success. A game
 started from a project holds shared access for its whole run when the guard exists (every project that has installed a
 package has one), so a cooperating writer cannot replace packages under it. A fresh checkout has no guard until the

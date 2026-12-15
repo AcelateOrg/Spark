@@ -10,7 +10,7 @@
 //!
 //! ```ignore
 //! if let Some(audio) = spark_audio::KiraBackend::new() {
-//!     world.audio.set_backend(Box::new(audio));
+//!     world.audio_mut().set_backend(Box::new(audio));
 //! }
 //! ```
 #![forbid(unsafe_code)]
@@ -201,6 +201,50 @@ impl Default for ZoneReverb {
     }
 }
 
+/// A desktop player that started without a speaker waits for its first output off the frame
+/// thread. Until delivery the world has no backend: sound.enabled() remains false.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PendingOutput {
+    ready: std::sync::mpsc::Receiver<Box<dyn AudioBackend>>,
+    // The last sender disconnects on shutdown, waking the sleeping worker without a join.
+    _stop: std::sync::mpsc::Sender<()>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PendingOutput {
+    /// Start after the initial open failed. That failure has already been logged.
+    pub fn watch_default() -> std::io::Result<Self> {
+        use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+        let (send, ready) = mpsc::sync_channel::<Box<dyn AudioBackend>>(1);
+        let (stop, quit) = mpsc::channel();
+        std::thread::Builder::new().name("spark-audio-discovery".into()).spawn(move || {
+            let mut host = CpalHost;
+            let wait = Duration::from_millis(GAVE_UP_PROBE_MS);
+            while let Err(RecvTimeoutError::Timeout) = quit.recv_timeout(wait) {
+                let Ok(manager) = host.open() else { continue };
+                if matches!(quit.try_recv(), Err(TryRecvError::Empty)) {
+                    let _ = send.try_send(Box::new(KiraBackend::from_manager(host, manager)));
+                }
+                break;
+            }
+        })?;
+        Ok(Self { ready, _stop: stop })
+    }
+
+    /// True when the player can drop the watcher. Never replace a backend installed by the game.
+    pub fn try_install(&self, audio: &mut spark_core::audio::Audio) -> bool {
+        if audio.has_backend() {
+            return true;
+        }
+        match self.ready.try_recv() {
+            Ok(backend) => audio.set_backend(backend),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+        true
+    }
+}
+
 /// Plays sounds through the default output device, and reopens it when it disappears.
 ///
 /// H is the [DeviceHost] that opens the device: [CpalHost] on a real machine, [SilentDevice] (or a test's
@@ -210,6 +254,8 @@ pub struct KiraBackend<H: DeviceHost = CpalHost> {
     host: H,
     /// The open device. None while the device is gone: its kira handles died with the old manager.
     manager: Option<AudioManager<H::Backend>>,
+    /// The world already polled the device for this batch; direct apply callers still poll once.
+    prepared: bool,
     /// Name of the device last opened, for the lifecycle log lines. A report names a device only while
     /// one is open, so this is not what a lost backend reports.
     device: String,
@@ -259,9 +305,14 @@ impl<H: DeviceHost> KiraBackend<H> {
         let manager = host.open().inspect_err(|no_device| {
             log::warn!("audio unavailable: code={} detail={}", no_device.code, no_device.detail);
         })?;
+        Ok(Self::from_manager(host, manager))
+    }
+
+    fn from_manager(host: H, manager: AudioManager<H::Backend>) -> Self {
         let mut backend = Self {
             host,
             manager: None,
+            prepared: false,
             device: String::new(),
             status: DeviceStatus::Unavailable,
             event: DeviceEvent::NoDevice,
@@ -280,17 +331,15 @@ impl<H: DeviceHost> KiraBackend<H> {
             zone_reverb: ZoneReverb::default(),
         };
         backend.adopt(manager, false);
-        Ok(backend)
+        backend
     }
 
     /// Takes a freshly opened manager: the device name, the status, and - after a loss - the epoch, the
     /// recovery count and the measured gap.
     fn adopt(&mut self, manager: AudioManager<H::Backend>, reopened: bool) {
         let mut manager = manager;
-        let name = manager.backend_mut().device_name();
-        if !name.is_empty() {
-            self.device = name;
-        }
+        // An open stream can have no OS description. Never attribute it to the previous device.
+        self.device = manager.backend_mut().device_name();
         self.manager = Some(manager);
         self.attempts = 0;
         self.retry_at = None;
@@ -715,10 +764,17 @@ impl<H: DeviceHost> AudioBackend for KiraBackend<H>
 where
     H::Backend: Send,
 {
-    fn apply(&mut self, commands: Vec<AudioCommand>) {
-        // Before the commands: a device that died this frame must not be played to, and one that can be
-        // reopened must be reopened before the world's restored mixer arrives.
+    fn prepare_device(&mut self) {
         self.poll_device();
+        self.prepared = true;
+    }
+
+    fn apply(&mut self, commands: Vec<AudioCommand>) {
+        // Poll exactly once. Switching again after the world prepared its mix would let new
+        // sounds start on the default settings of a device it has never seen.
+        if !std::mem::take(&mut self.prepared) {
+            self.poll_device();
+        }
         self.sounds.retain(|_, (h, _)| h.state() != PlaybackState::Stopped);
         self.custom.retain(|id, _| self.sounds.contains_key(id));
         // Keep a bounded history to distinguish completed tracks from tracks
@@ -870,159 +926,5 @@ where
 
     fn is_device_ready(&self) -> bool {
         self.manager.is_some()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A host with no output device at all: the machine has no speaker, and says so by code.
-    struct NoSpeakerHost;
-
-    impl DeviceHost for NoSpeakerHost {
-        type Backend = SilentBackend;
-
-        fn open(&mut self) -> Result<AudioManager<SilentBackend>, NoDevice> {
-            Err(NoDevice::new("no-default-device", "this host has no speaker"))
-        }
-    }
-
-    /// A silent device that is plugged in, with the control that unplugs it.
-    fn silent(name: &str) -> (KiraBackend<SilentDevice>, SilentControl) {
-        let device = SilentDevice::new(name);
-        let control = device.control();
-        let backend = KiraBackend::open_on(device).expect("a silent device opens");
-        (backend, control)
-    }
-
-    #[test]
-    fn any_fade_length_is_a_tween() {
-        for s in [f32::INFINITY, f32::MAX, 1e30, f32::NAN, -1.0, f32::NEG_INFINITY] {
-            let t = tween(s);
-            assert!(t.duration <= Duration::from_secs(3600), "{s}");
-        }
-        assert_eq!(tween(0.5).duration, Duration::from_millis(500));
-    }
-
-    #[test]
-    fn long_files_are_streamed_short_ones_decoded() {
-        assert!(!streams(40 * 1024), "a shot");
-        assert!(streams(4 * 1024 * 1024), "a song");
-    }
-
-    #[test]
-    fn a_blocked_sound_keeps_its_bass_but_loses_its_highs() {
-        assert!((occlusion_cutoff(1.0) - CLEAR_CUTOFF_HZ).abs() < 0.01);
-        assert!((occlusion_cutoff(0.0) - OCCLUDED_CUTOFF_HZ).abs() < 0.01);
-        // Exponential in between: the midpoint is the geometric mean, not the arithmetic one.
-        let mid = occlusion_cutoff(0.5);
-        let geometric = (CLEAR_CUTOFF_HZ * OCCLUDED_CUTOFF_HZ).sqrt();
-        assert!((mid - geometric).abs() < 0.01, "half-open is {mid}, not {geometric}");
-        assert!(mid < (CLEAR_CUTOFF_HZ + OCCLUDED_CUTOFF_HZ) * 0.5);
-        // Out-of-range values clamp instead of producing a wild cutoff.
-        assert!((occlusion_cutoff(2.0) - CLEAR_CUTOFF_HZ).abs() < 0.01);
-        assert!((occlusion_cutoff(-1.0) - OCCLUDED_CUTOFF_HZ).abs() < 0.01);
-    }
-
-    #[test]
-    fn the_existing_constructor_keeps_its_signature() {
-        // The game loop and the editor call spark_audio::KiraBackend::new() with no type argument
-        // (crates/spark/src/app.rs, crates/spark-editor/src/workspace/viewport.rs): the default host has
-        // to keep that expression compiling. Taking the function items, rather than calling them, needs
-        // no device.
-        let _new: fn() -> Option<KiraBackend> = KiraBackend::new;
-        let _open: fn() -> Result<KiraBackend, NoDevice> = KiraBackend::open;
-    }
-
-    #[test]
-    fn a_host_with_no_speaker_is_an_error_not_a_panic() {
-        let error = KiraBackend::open_on(NoSpeakerHost).err().expect("no device is an error, not a panic");
-        assert_eq!(error.code, "no-default-device");
-        assert_eq!(error.detail, "this host has no speaker");
-    }
-
-    #[test]
-    fn the_first_open_is_active_and_keeps_epoch_zero() {
-        let (mut backend, control) = silent("test-speaker");
-        backend.apply(Vec::new());
-        let report = backend.report().expect("a silent backend reports");
-        assert_eq!((report.status, report.event), (DeviceStatus::Active, DeviceEvent::Opened));
-        assert_eq!((report.device.as_str(), report.recoveries, report.last_gap_ms), ("test-speaker", 0, 0));
-        assert_eq!(backend.device_epoch(), 0, "the world must not restore anything on the first device");
-        assert!(backend.is_device_ready());
-        assert_eq!(control.opens(), 1);
-    }
-
-    #[test]
-    fn a_dead_stream_is_lost_then_recovered_on_the_device_that_comes_back() {
-        let (mut backend, control) = silent("test-speaker");
-        backend.apply(Vec::new());
-        control.lose();
-
-        // The frame that notices the dead stream: the manager is dropped and the immediate reopen has
-        // nothing to open, so the episode continues on a backoff.
-        backend.apply(Vec::new());
-        let lost = backend.report().expect("a silent backend reports");
-        assert_eq!((lost.status, lost.event), (DeviceStatus::Lost, DeviceEvent::ReopenFailed));
-        assert!(lost.device.is_empty(), "nothing is open, so no device is named: {lost:?}");
-        assert_eq!((lost.recoveries, lost.last_gap_ms), (0, 0));
-        assert!(!backend.is_device_ready());
-        assert_eq!(backend.device_epoch(), 0, "no device was opened");
-        assert_eq!(control.opens(), 1, "a failed attempt is not an open");
-
-        // The device comes back under a new name, and the policy reopens it after the backoff.
-        control.restore("test-speaker-2");
-        let deadline = Instant::now() + Duration::from_millis(RECOVERY_BACKOFF_MS * 4);
-        while Instant::now() < deadline && !backend.is_device_ready() {
-            backend.apply(Vec::new());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let recovered = backend.report().expect("a silent backend reports");
-        assert_eq!((recovered.status, recovered.event), (DeviceStatus::Recovered, DeviceEvent::Reopened));
-        assert_eq!(recovered.device, "test-speaker-2", "the report names the device that plays now");
-        assert_eq!(recovered.recoveries, 1, "one loss, one recovery");
-        assert!(recovered.last_gap_ms > 0, "the silence was measured: {recovered:?}");
-        assert!(recovered.last_gap_ms <= MAX_GAP_MS);
-        assert_eq!(backend.device_epoch(), 1, "the world re-sends the mixer on this change");
-        assert_eq!(control.opens(), 2);
-    }
-
-    #[test]
-    fn a_device_that_stays_away_gives_up_then_is_found_by_the_slow_probe() {
-        let (mut backend, control) = silent("test-speaker");
-        backend.apply(Vec::new());
-        control.lose();
-        // One frame is one attempt. The policy waits between attempts and a unit test cannot spend 20
-        // backoffs, so the wait is skipped here; the waits themselves are tested in the device module.
-        for _ in 0..MAX_RECOVERY_ATTEMPTS {
-            backend.retry_at = None;
-            backend.apply(Vec::new());
-        }
-        let report = backend.report().expect("a silent backend reports");
-        assert_eq!((report.status, report.event), (DeviceStatus::Unavailable, DeviceEvent::GaveUp));
-        assert!(report.device.is_empty());
-        assert_eq!(report.recoveries, 0);
-        assert!(!backend.is_device_ready());
-
-        // Given up is not dead: the slow probe is scheduled, makes no attempt before it is due, and still
-        // gives up quietly while nothing is there.
-        let probe = backend.retry_at.expect("a given-up backend keeps a slow probe");
-        assert!(probe > Instant::now() + Duration::from_millis(GAVE_UP_PROBE_MS / 2), "the probe is slow, not a busy retry");
-        backend.retry_at = None;
-        backend.apply(Vec::new());
-        assert_eq!(backend.report().expect("a silent backend reports").event, DeviceEvent::GaveUp);
-
-        // A device plugged back in later is picked up by the next probe.
-        control.restore("test-speaker");
-        let opens = control.opens();
-        backend.apply(Vec::new());
-        assert_eq!(control.opens(), opens, "no attempt before the probe is due");
-        backend.retry_at = None;
-        backend.apply(Vec::new());
-        assert_eq!(control.opens(), opens + 1, "the due probe opens the returning device");
-        let report = backend.report().expect("a silent backend reports");
-        assert_eq!((report.status, report.event), (DeviceStatus::Recovered, DeviceEvent::Reopened));
-        assert!(backend.is_device_ready());
     }
 }

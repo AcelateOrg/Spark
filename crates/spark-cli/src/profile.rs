@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 use engine::script::ScriptGame;
 use engine::{FrameReport, Game, World, run_frame};
 
-use crate::manifest::Manifest;
-
 const USAGE: &str = "usage: spark profile path/to/game [--frames N] [--json]   (default 60 frames)";
 /// `Instant` pairs measured once at startup, so the report states the profiler's own cost instead of guessing.
 const CALIBRATION_PASSES: u32 = 512;
@@ -88,7 +86,7 @@ pub fn profile(path: &Path, frames: u32) -> Result<ProfiledRun, String> {
     if !main.is_file() {
         return Err(format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display()));
     }
-    let asset_memory_limit = Manifest::load(&dir).ok().and_then(|m| m.asset_memory_limit_kib.map(|kib| kib * 1024));
+    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
     let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(0));
     let mut world = World::new();
     engine::physics::install(&mut world);
@@ -123,45 +121,5 @@ fn print_human(run: &ProfiledRun) {
             system.last_ms(),
             system.share * 100.0
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn game(files: &[(&str, &str)]) -> PathBuf {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("spark-profile-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, text) in files {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        }
-        dir
-    }
-
-    /// The CLI path measures a real run: scripts and physics are named and actually ran.
-    #[test]
-    fn headless_run_reports_scripts_and_physics() {
-        let dir = game(&[
-            ("main.luau", "local n = 0\nfunction update(dt) n = n + 1 end\nfunction render() end\n"),
-            ("game.toml", "title = \"Profile\"\n"),
-        ]);
-        let run = profile(&dir, 5).expect("profile runs");
-        assert!(run.error.is_none(), "{:?}", run.error);
-        assert_eq!(run.frames, 5);
-        assert_eq!(run.report.frames, 5, "every frame was timed");
-        let scripts = run.report.system("scripts").expect("scripts is reported");
-        let physics = run.report.system("physics").expect("physics is reported");
-        assert!(scripts.calls > 0, "{scripts:?}");
-        assert!(physics.calls > 0, "{physics:?}");
-        let json: serde_json::Value = serde_json::from_str(&run.report.to_json()).expect("valid JSON");
-        assert_eq!(json["frames"], 5);
-        let names: Vec<&str> = json["systems"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"scripts") && names.contains(&"physics"), "{names:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

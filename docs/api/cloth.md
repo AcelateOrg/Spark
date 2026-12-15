@@ -37,6 +37,13 @@ local cloth_handle = cloth.attach(flag, {
 - `h:pin(col, row, on)` pins or unpins one particle (false outside the grid), `h:reset()` returns to the rest pose in
   the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
   raises a stale-handle error.
+- To make a cape, attach the cloth to a **separate** object near the shoulders, not to the skin mesh. For example,
+  `h:pin_to(0, 0, assert(actor:find("shoulder.L")), vec3(0, 0, 0.05))` binds the top-left corner to a bone. Bind
+  the other corner to the other shoulder. The target can be any object; the optional offset is in its local space
+  and defaults to zero. Both indices start at zero. An out-of-range index returns false.
+- Bound pins follow the final animation, IK or ragdoll pose on the same frame. Simulation still advances at the
+  fixed rate. `h:pin(col, row, false)` releases a binding; `true` replaces it with an ordinary local pin.
+  Destroying a target restores the particle's previous local pin state. Bindings are runtime-only; rebind on spawn.
 - The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
   NaN or infinite wind, gust or particle write is an error and leaves the value unchanged; a non-finite step resets the
   cloth instead of poisoning later frames. Unknown spec keys are errors.
@@ -44,6 +51,8 @@ local cloth_handle = cloth.attach(flag, {
   desktop CPU. Keep one big cloth at 48 x 48 or less for 60 fps; 128 x 128 (the maximum) runs near 16 fps.
 - `cloth.attach` on an object that already has a cloth replaces it, and older handles of that object then point at the
   new cloth. `particles` is a copy: write positions with `pin` / `reset`, not by assigning into the list.
+- The engine reclaims replaced cloth meshes automatically. A detached object keeps displaying its last pose.
+  A saved `obj.mesh` handle, another object or an LOD keeps that geometry alive. Do not call `mesh:free()` on it.
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 
@@ -73,6 +82,7 @@ cloth.wind: vector
 cloth.gust: number
 cloth.particles: { vector }
 cloth:pin(col: number, row: number, on: boolean?) -> boolean
+cloth:pin_to(col: number, row: number, target: Object, offset: vector?) -> boolean
 cloth:reset()
 cloth:detach()
 ```
@@ -81,8 +91,9 @@ cloth:detach()
 - `gust`: Strength of the deterministic gusts added to `wind`; clamped to 0 or more.
 - `particles`: World-space particle positions, row-major. Read-only.
 - `pin`: Pins or unpins one grid particle; false when (col, row) is outside the grid.
+- `pin_to`: Bind a grid particle to a bone or object, with an optional target-local offset. False outside the grid.
 - `reset`: Puts the cloth back at its rest pose in the object's current space.
-- `detach`: Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error.
+- `detach`: Removes the cloth; the mesh keeps its last pose. Saved mesh handles stay valid, but this cloth handle goes stale.
 
 ### `ClothSpec` (type)
 

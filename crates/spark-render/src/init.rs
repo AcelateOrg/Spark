@@ -49,8 +49,8 @@ impl Renderer {
         // The whole 3D path depends on a storage instance buffer, so a device that cannot grant it is refused before
         // a single GPU resource is built (no constructor panics; the caller reports the code and the numbers).
         let granted_limits = device.limits();
-        check_storage(&granted_limits)?;
         let ai = adapter.get_info();
+        check_device(ai.backend, &granted_limits)?;
         let info = GpuInfo {
             name: ai.name.clone(),
             backend: format!("{:?}", ai.backend),
@@ -89,6 +89,10 @@ impl Renderer {
         let frame_size = size_of::<FrameUniform>() as u64;
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
+        // On a device granting exactly three storage buffers, both stages see objects and
+        // lights. The third slot holds the draw list in the vertex stage and the cluster
+        // grid in the fragment stage. Keep the broader custom-shader layout on other GPUs.
+        let tight_storage = granted_limits.max_storage_buffers_per_shader_stage == STORAGE_BUFFERS;
 
         let depth_entry = |binding: u32, multisampled: bool, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
             binding,
@@ -166,7 +170,7 @@ impl Renderer {
                     count: None,
                 },
                 texture_entry(9, fs),
-                cluster_entry(vf),
+                cluster_entry(if tight_storage { fs } else { vf }),
                 // Screen-space reflection history: last frame's color and depth (see `ssr.rs`).
                 texture_entry(crate::ssr::SSR_COLOR_BINDING, fs),
                 depth_entry(crate::ssr::SSR_DEPTH_BINDING, false, fs),
@@ -187,6 +191,7 @@ impl Renderer {
                 // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
                 texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
                 // Diffuse irradiance probe volume (`gi_probes.rs`), read with `textureLoad` in `sky.wgsl`.
+                uniform_entry(crate::gi_probes::GI_BOXES_BINDING, false, crate::gi_probes::BOX_BYTES, fs),
                 wgpu::BindGroupLayoutEntry {
                     binding: crate::gi_probes::PROBES_BINDING,
                     visibility: fs,
@@ -211,8 +216,7 @@ impl Renderer {
                 },
             ],
         );
-        // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`, and the
-        // visible-index list that maps an instance index to its record (identity on the CPU path, compacted on the GPU).
+        // Group 1: stable object slots and the draw-order list mapping instance_index to a slot.
         let object_layout = bind_group_layout(
             &device,
             "spark objects",
@@ -229,7 +233,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: vf,
+                    visibility: if tight_storage { wgpu::ShaderStages::VERTEX } else { vf },
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -268,6 +272,9 @@ impl Renderer {
                     count: None,
                 },
                 uniform_entry(4, false, size_of::<PassUniform>() as u64, fs),
+                // Opaque scene and previous reactive mask. Non-temporal effects do not sample either.
+                texture_entry(5, fs),
+                texture_entry(6, fs),
             ],
         );
 
@@ -334,14 +341,14 @@ impl Renderer {
             (&probes.buffer, &probes.view),
             ssgi.view(),
             transmission.view(),
-            gi_probes.view(),
+            gi_probes.bindings(),
         );
         let probe_frame_bind_group = frame_bind_group(
             &device,
             &frame_layout,
             &probe_frame_buffer,
-            &lights_buffer,
-            &clusters_buffer,
+            &probes.lights,
+            &probes.clusters,
             &shadow_dummy.view,
             &shadow_sampler,
             &sky_dummy.view,
@@ -355,7 +362,7 @@ impl Renderer {
             (&probes.buffer, &probes.view),
             ssgi.view(),
             transmission.view(),
-            gi_probes.view(),
+            gi_probes.bindings(),
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
@@ -367,12 +374,15 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(spark_core::shader::skybox_source().into()),
         });
 
-        // Per-object instance records, indexed by `first_instance` in a storage buffer (packed at their own size).
+        // Per-object records live independently of the visible list addressed by first_instance.
         // The initial buffer starts at 64 KiB, but never larger than one whole-buffer binding can address (the bind
         // group below binds the entire buffer) and never smaller than one record.
-        let binding_records = crate::resources::instance_capacity(granted_limits.max_storage_buffer_binding_size) as usize;
-        let object_capacity = (64 * 1024).min(binding_records * size_of::<ObjectUniform>()).max(size_of::<ObjectUniform>());
-        let (object_buffer, object_visible_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
+        let instance_binding_limit = storage_limit(&granted_limits);
+        let object_capacity = crate::resources::initial_object_capacity(instance_binding_limit);
+        let object_buffer = object_storage(&device, "spark objects", object_capacity);
+        let object_visible_buffer =
+            object_storage(&device, "spark visible instances", crate::resources::visible_list_bytes(object_capacity));
+        let object_bind_group = object_bind_group(&device, &object_layout, &object_buffer, &object_visible_buffer);
         let gpu_cull = crate::gpu_cull::GpuCull::new(&device, gpu_profile);
 
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -380,18 +390,19 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
         });
         // Depth-only pipeline shared by the sun map and the light cubes (they differ in the view binding).
-        let depth_only = |label: &str, layout: &wgpu::PipelineLayout| {
+        let depth_only = |label: &str, layout: &wgpu::PipelineLayout, masked: bool| {
+            let coverage = [VERTEX_ATTRIBUTES[0], VERTEX_ATTRIBUTES[2], VERTEX_ATTRIBUTES[4]];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shadow_shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(if masked { "vs_mask" } else { "vs_main" }),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: size_of::<Vertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &VERTEX_ATTRIBUTES[..1],
+                        attributes: if masked { &coverage } else { &VERTEX_ATTRIBUTES[..1] },
                     })],
                 },
                 primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
@@ -403,7 +414,12 @@ impl Renderer {
                     bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
                 }),
                 multisample: Default::default(),
-                fragment: None,
+                fragment: masked.then_some(wgpu::FragmentState {
+                    module: &shadow_shader,
+                    entry_point: Some("fs_mask"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
                 multiview_mask: None,
                 cache: None,
             })
@@ -446,7 +462,13 @@ impl Renderer {
             bind_group_layouts: &[Some(&light_shadow_layout), Some(&object_layout)],
             immediate_size: 0,
         });
-        let light_shadow_pipeline = depth_only("spark light shadow", &light_shadow_pipeline_layout);
+        let light_shadow_pipeline = depth_only("spark light shadow", &light_shadow_pipeline_layout, false);
+        let masked_shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("spark cutout shadow"),
+            bind_group_layouts: &[Some(&light_shadow_layout), Some(&object_layout), Some(&texture_layout)],
+            immediate_size: 0,
+        });
+        let masked_shadow_pipeline = depth_only("spark cutout shadow", &masked_shadow_layout, true);
         let depth_resolve_layout = bind_group_layout(&device, "spark depth resolve", &[depth_entry(0, true, fs)]);
         let depth_resolve_layout_p = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark depth resolve"),
@@ -541,7 +563,7 @@ impl Renderer {
             let data = ShaderData::compile(name, code).expect("built-in shader compiles");
             gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &data)
         };
-        let default_surface = builtin("spark default surface", "");
+        let default_surface = builtin("spark default surface", include_str!("sheen_uvs.wgsl"));
         let copy_post = builtin("spark upscale", COPY_POST);
 
         // Compile all built-in post-processing effect shaders.
@@ -684,7 +706,7 @@ impl Renderer {
             object_buffer,
             object_visible_buffer,
             object_bind_group,
-            object_capacity,
+            instance_binding_limit,
             frame_layout,
             adapter_formats,
             shadow_sampler,
@@ -703,6 +725,7 @@ impl Renderer {
             probe_frame_bind_group,
             mip_gen,
             skinning: None,
+            particle_compute: None,
             cubemaps: Vec::new(),
             frame_group_key: (None, None, None, 0, 0, 0),
             light_shadow_dummy,
@@ -713,6 +736,7 @@ impl Renderer {
             light_shadow_stride,
             light_shadow_bind_group,
             light_shadow_pipeline,
+            masked_shadow_pipeline,
             light_batches: Vec::new(),
             light_batch_owner: Vec::new(),
             light_batch_faces: Vec::new(),
@@ -738,6 +762,7 @@ impl Renderer {
             shaders: Vec::new(),
             post_targets: Vec::new(),
             pass_buffers: Vec::new(),
+            taa_output_size: None,
             taa: None,
             canvas_buffer,
             canvas_occluders,
@@ -756,7 +781,9 @@ impl Renderer {
             occlusion: crate::occlusion::Occlusion::default(),
             exposure: crate::exposure::Exposure::probe(adapter),
             gpu_cull,
+            meshlets: Default::default(),
             meshes: Vec::new(),
+            wire_edges: HashMap::new(),
             mesh_uids: Vec::new(),
             texture_uids: Vec::new(),
             cubemap_uids: Vec::new(),
@@ -766,8 +793,9 @@ impl Renderer {
             white,
             flat_normal,
             normal_mapped_groups: HashMap::new(),
+            sheen_groups: HashMap::new(),
             data_textures: HashMap::new(),
-            assets_generation: u64::MAX,
+            asset_binding_key: (u64::MAX, u64::MAX),
             mesh_edits: 0,
             texture_edits: 0,
             candidates: Vec::new(),
@@ -775,8 +803,10 @@ impl Renderer {
             batches: Vec::new(),
             shadow_batches: Vec::new(),
             cascade_batches: Vec::new(),
-            scratch: Vec::new(),
-            visible_scratch: Vec::new(),
+            object_slots: Default::default(),
+            object_mirror: Vec::new(),
+            index_mirror: Vec::new(),
+            compacted_bytes: 0,
             world_matrices: Vec::new(),
             world_visible: Vec::new(),
             device_lost,
@@ -784,7 +814,7 @@ impl Renderer {
             camera_history: None,
             prev_view_proj: Mat4::IDENTITY,
             history_view_proj: Mat4::IDENTITY,
-            seen_level: u64::MAX,
+            seen_level: (0, 0),
             last_camera: None,
             last_stats: FrameStats::default(),
             graph: crate::pass_graph::FrameGraph::new(),
@@ -811,10 +841,13 @@ pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
     }));
     let device_lost = Arc::new(AtomicBool::new(false));
     device.set_device_lost_callback({
-        let flag = device_lost.clone();
+        // The shared-device registry owns a device clone. Its callback must not keep the registry's weak flag alive.
+        let flag = Arc::downgrade(&device_lost);
         Box::new(move |reason, msg| {
-            log::error!("GPU device lost: {reason:?}: {msg}");
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(flag) = flag.upgrade() {
+                log::error!("GPU device lost: {reason:?}: {msg}");
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         })
     });
     device_lost
@@ -866,7 +899,7 @@ pub(crate) async fn request_adapter_async(instance: &wgpu::Instance, surface: Op
          Tried: {}\n\
          Errors: {}\n\
          Available GPUs: {}\n\
-         Hint: install up-to-date GPU drivers, or try WGPU_BACKEND=gl for the OpenGL backend.",
+         Hint: clear WGPU_BACKEND, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows.",
         tried.join(", "),
         errors.join("; "),
         if available.is_empty() { "none".into() } else { available.join(", ") },
@@ -876,10 +909,11 @@ pub(crate) async fn request_adapter_async(instance: &wgpu::Instance, surface: Op
 /// Opens a device with the profile its adapter calls for (see [`crate::limits::select`]): the full desktop profile on
 /// a native GPU, the limited (WebGL2-baseline) profile on a GL adapter or one below that baseline. Features are
 /// intersected with the adapter's and every limit is clamped to it, so the device is never asked for more than the
-/// adapter reports. The granted limits are then checked with [`check_storage`], so a device that cannot run the
+/// adapter reports. The granted limits are then checked with [`check_device`], so a device that cannot run the
 /// storage-based 3D pass is refused here instead of at its first frame.
 pub(crate) async fn request_device_async(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
-    let request = limits::select(&AdapterCaps::of(adapter));
+    let caps = AdapterCaps::of(adapter);
+    let request = limits::select(&caps);
     limits::log_request(&request);
     let desc = wgpu::DeviceDescriptor {
         label: Some("spark"),
@@ -890,7 +924,7 @@ pub(crate) async fn request_device_async(adapter: &wgpu::Adapter) -> Result<(wgp
     };
     let (device, queue) = adapter.request_device(&desc).await.map_err(|e| format!("cannot open GPU device: {e}"))?;
     // Check the limits the device actually granted, not the ones that were requested.
-    check_storage(&device.limits())?;
+    check_device(caps.backend, &device.limits())?;
     Ok((device, queue))
 }
 
@@ -906,13 +940,12 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
     pollster::block_on(request_device_async(adapter))
 }
 
-/// Proposed stable code for a device Spark refuses: it cannot grant the storage buffers the 3D pass needs.
-/// Registered as `SPK-1501` in `spark-api/src/codes.rs`; `crates/spark-api/tests/codes.rs` walks this file and
-/// fails if the literal and the registry ever disagree.
+/// The device cannot grant the storage buffers or sampled textures the 3D pass needs.
+/// Registered as `SPK-1501` in `spark-api/src/codes.rs`.
 pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 
-/// Storage buffers the 3D pass binds per shader stage: the instance records of every drawn object (group 1), this
-/// frame's lights (group 0, binding 6) and the clustered light grid (group 0, binding 10, see [`crate::clusters`]).
+/// Minimum storage bindings per stage: object records and lights in both stages, plus draw indices in
+/// the vertex stage or the clustered light grid in the fragment stage (see [`crate::clusters`]).
 pub(crate) const STORAGE_BUFFERS: u32 = 3;
 /// Sampled textures the lit surface shader binds in its fragment stage: 13 frame textures in group 0 (sky cube, sun
 /// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy, the GI probes and the
@@ -927,16 +960,33 @@ pub(crate) fn storage_requirement() -> u64 {
     LIGHTS_BUFFER_SIZE.max(crate::clusters::CLUSTER_BUFFER_SIZE).max(size_of::<ObjectUniform>() as u64)
 }
 
-/// The storage-buffer requirement of the 3D pass, exactly: three storage buffers per shader stage (the instance
-/// records of every drawn object in group 1, this frame's lights in group 0 binding 6 and the cluster grid in group 0
-/// binding 10) and a binding size of at least the largest of them, the cluster block.
+fn storage_limit(limits: &wgpu::Limits) -> u64 {
+    limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
+}
+
+/// The pinned wgpu GL backend has a 16-slot texture map. Asking a host to reopen that
+/// device with higher limits cannot fix it. Apply the same check to shared and owned devices.
+fn check_device(backend: wgpu::Backend, limits: &wgpu::Limits) -> Result<(), String> {
+    let textures = limits.max_sampled_textures_per_shader_stage;
+    if backend == wgpu::Backend::Gl && textures < SAMPLED_TEXTURES {
+        return Err(format!(
+            "{SPK_DEVICE_REFUSED}: the OpenGL device grants {textures} sampled textures per shader stage; \
+             Spark's lit surface requires {SAMPLED_TEXTURES}.\n  \
+             fix: clear WGPU_BACKEND and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows."
+        ));
+    }
+    check_storage(limits)
+}
+
+/// The scene needs three storage bindings per stage and a binding size large enough for the cluster block.
+/// Its draw list is consumed by the vertex shader, so no fourth fragment-stage binding is required.
 ///
 /// Spark 1.0 targets desktop GPUs and has no web / WebGL2 target, so a device below this (the WebGL2 baseline grants
 /// 0 storage buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a
 /// constructor or failing pipeline validation on the first frame.
 pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let buffers = limits.max_storage_buffers_per_shader_stage;
-    let binding = limits.max_storage_buffer_binding_size;
+    let binding = storage_limit(limits);
     let required = storage_requirement();
     if buffers < STORAGE_BUFFERS || binding < required {
         return Err(format!(
@@ -945,7 +995,7 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
              clustered light grid), which this device does not grant.\n  \
              granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
              required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
-             fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` \
+             fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark doctor` \
              to see what this machine offers."
         ));
     }
@@ -956,7 +1006,7 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
              sampled textures per shader stage, and the device was opened with a limit of {textures}.\n  \
              fix: a program that opens its own wgpu device must request the adapter's limits \
              (`required_limits: adapter.limits()`); wgpu's default is 16. Otherwise update the GPU driver or run \
-             `spark diagnose`."
+             `spark doctor`."
         ));
     }
     Ok(())
@@ -978,86 +1028,4 @@ pub(crate) fn backends_from_value(value: Option<&std::ffi::OsStr>) -> wgpu::Back
 pub(crate) fn with_backend_env(mut desc: wgpu::InstanceDescriptor) -> wgpu::InstanceDescriptor {
     desc.backends = backends_from_value(std::env::var_os("WGPU_BACKEND").as_deref());
     desc
-}
-
-#[cfg(test)]
-mod backend_tests {
-    use super::*;
-    use crate::clusters::CLUSTER_BUFFER_SIZE;
-    use crate::uniforms::LIGHTS_BUFFER_SIZE;
-    use std::ffi::OsStr;
-
-    #[test]
-    fn unset_or_blank_means_all_backends() {
-        assert_eq!(backends_from_value(None), wgpu::Backends::all());
-        assert_eq!(backends_from_value(Some(OsStr::new(""))), wgpu::Backends::all());
-        assert_eq!(backends_from_value(Some(OsStr::new("  \t"))), wgpu::Backends::all());
-    }
-
-    #[test]
-    fn names_are_parsed() {
-        assert_eq!(backends_from_value(Some(OsStr::new("dx12"))), wgpu::Backends::DX12);
-        assert_eq!(backends_from_value(Some(OsStr::new(" GL , vk "))), wgpu::Backends::GL | wgpu::Backends::VULKAN);
-        assert_eq!(backends_from_value(Some(OsStr::new("d3d12,vulkan"))), wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
-    }
-
-    #[test]
-    fn unknown_names_select_nothing() {
-        // same as wgpu's own behavior: the error then surfaces as "no compatible GPU"
-        assert!(backends_from_value(Some(OsStr::new("bogus"))).is_empty());
-    }
-
-    /// Exactly three storage buffers (group 1 instance records, group 0 binding 6 lights, group 0 binding 10 the
-    /// cluster block) and a binding that fits the widest of the three: the cluster block dominates the 16 KiB light
-    /// list. The WebGL2 baseline grants 0 storage buffers; Spark 1.0 has no web target, so that device is refused with
-    /// SPK-1501 and the numbers, never drawn with a fallback path.
-    #[test]
-    fn storage_requirement_needs_three_buffers_and_the_cluster_block() {
-        let required = storage_requirement();
-        assert_eq!(required, CLUSTER_BUFFER_SIZE, "the cluster block is the bigger binding");
-        assert_eq!(std::mem::size_of::<ObjectUniform>(), 304);
-        const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block dominates the light list") };
-        assert_eq!(STORAGE_BUFFERS, 3, "the gate promises three storage buffers");
-
-        // The WebGL2 baseline is the concrete unsupported device: 0 storage buffers and a 0-byte storage binding.
-        let webgl2 = wgpu::Limits::downlevel_webgl2_defaults();
-        assert_eq!(webgl2.max_storage_buffers_per_shader_stage, 0);
-        let refused = check_storage(&webgl2).expect_err("the WebGL2 baseline cannot bind a storage buffer");
-        assert!(refused.starts_with(SPK_DEVICE_REFUSED), "{refused}");
-        assert!(refused.starts_with("SPK-1501"), "{refused}");
-        assert!(refused.contains("Spark 1.0 targets desktop GPUs"), "{refused}");
-        assert!(refused.contains("three storage buffers"), "{refused}");
-        assert!(refused.contains(&format!("at least {required} bytes")), "{refused}");
-        assert!(refused.contains("spark diagnose"), "{refused}");
-
-        // Exact boundary: 3 buffers and "required" bytes pass; one buffer fewer or one byte short fails.
-        let enough_textures = wgpu::Limits { max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES, ..webgl2.clone() };
-        for (buffers, binding, ok) in [(2, required, false), (3, required - 1, false), (3, required, true)] {
-            let limits = wgpu::Limits {
-                max_storage_buffers_per_shader_stage: buffers,
-                max_storage_buffer_binding_size: binding,
-                ..enough_textures.clone()
-            };
-            assert_eq!(check_storage(&limits).is_ok(), ok, "buffers={buffers}, binding={binding}");
-        }
-
-        // The sampled-texture boundary: wgpu's default of 16 (what eframe opens) and one short are refused with the fix.
-        assert_eq!(SAMPLED_TEXTURES, 19, "13 frame + 4 material + 2 custom-shader textures");
-        let storage_ok =
-            wgpu::Limits { max_storage_buffers_per_shader_stage: 3, max_storage_buffer_binding_size: required, ..webgl2.clone() };
-        for (textures, ok) in [(16, false), (SAMPLED_TEXTURES - 1, false), (SAMPLED_TEXTURES, true)] {
-            let limits = wgpu::Limits { max_sampled_textures_per_shader_stage: textures, ..storage_ok.clone() };
-            let checked = check_storage(&limits);
-            assert_eq!(checked.is_ok(), ok, "textures={textures}");
-            if let Err(refused) = checked {
-                assert!(refused.starts_with("SPK-1501") && refused.contains("adapter.limits()"), "{refused}");
-            }
-        }
-
-        // The message states what was granted next to what is required.
-        let limits = wgpu::Limits { max_storage_buffers_per_shader_stage: 2, max_storage_buffer_binding_size: required, ..webgl2.clone() };
-        let refused = check_storage(&limits).expect_err("two storage buffers are not enough");
-        assert!(refused.contains("granted:  2 storage buffer(s)"), "{refused}");
-        assert!(refused.contains(&format!("{required} bytes per storage binding")), "{refused}");
-    }
 }

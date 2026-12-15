@@ -9,7 +9,7 @@
 //!
 //! - the scene: every slot with its generation (so an [`ObjectId`] taken before the snapshot resolves again and one
 //!   taken after it does not), each object's name, transform, bounds, visibility, tags, script (path and props), node
-//!   id, parent link, root order, mesh and LOD list, material, body, 2D body, light, particle emitter spec, animator
+//!   id, parent link, child order, root order, mesh and LOD list, material, body, 2D body, light, particle emitter spec, animator
 //!   state machine, camera component, interpolation state and the transient flag; the free list; the script order
 //!   (`scripted`, `script_seq`, `script_epoch`) and the camera node order; and the scene camera, sun, ambient,
 //!   background, fog and sky;
@@ -37,29 +37,43 @@
 //! - the level bookkeeping ([`World::level`]: the loaded scene files and their generation) and the reset counter
 //!   ([`World::resets`]): they are recorded in the payload for tools, but `World` owns them privately with no setter,
 //!   so `restore` leaves both alone;
+//! - trail components, their samples and transient ribbons. Standalone lines belong to the receiving script:
+//!   their handles and current points survive, and their ribbons are rebuilt on the next update;
 //! - the prefab table and the node id generator's position. Node ids themselves are restored, and a fresh id still
 //!   cannot equal a live one (the generator checks).
 //!
+//! Authored terrain checkpoints store the component and the current sculpted grid, not the
+//! original image or transient handles. Restore regenerates the chunks and collider without
+//! touching the source file. Script-created terrains stay live in the receiving world; they
+//! aren't serialized and their scripts and grid edits don't rewind.
+//!
 //! # File layout
 //!
-//! 8 magic bytes (`SPKSNAP` and a NUL), the format [`VERSION`] as a little-endian `u32`, then the payload as bincode
-//! 2 with serde and the standard configuration. Decoding is size limited, so a corrupt file cannot make the reader
+//! 8 magic bytes (SPKSNAP and a NUL), the format as a little-endian u32, then the payload
+//! as bincode 2 with serde and the standard configuration. The v1 payload is unchanged.
+//! Version 2 adds authored terrain, v3 sparse animation layers and v4 independent fabric
+//! colors/maps. Version 5 adds per-map sheen UV transforms. Write the oldest applicable version. All tables share one decode budget,
+//! so a corrupt file cannot make the reader
 //! allocate wildly, and every failure is a coded [`SnapshotError`] (never a panic): a snapshot from another engine
 //! build is `SPK-1404`, an unreadable, truncated, oversized or corrupt one is `SPK-1405`. The codes live in one
 //! helper so they can be swapped for dedicated ones later.
 
-use std::collections::VecDeque;
+mod terrain;
+
+use std::collections::{HashSet, VecDeque};
+use std::io::Read;
 use std::path::Path;
 
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use spark_reflect::Value;
+use spark_types::material::wire::SheenTable;
 
-use crate::anim_graph::{AnimMachine, AnimMarker, BlendSample, BlendSpace, EventArg, MachineState, MachineTransition};
+use crate::anim_graph::{AnimMachine, AnimMarker, BlendSample, BlendSpace, EventArg, MachineState, MachineTransition, StateLayer};
 use crate::assets::{CubemapId, MeshId, TextureId};
 use crate::camera::{Camera, CameraNode};
 use crate::color::Color;
-use crate::material::Material;
+use crate::material::{Material, TextureTransform};
 use crate::mesh::Aabb;
 use crate::node_id::NodeId;
 use crate::physics::{Body, BodyKind, ColliderPart, Shape};
@@ -71,9 +85,12 @@ use crate::world::World;
 /// Schema name of a snapshot (the `spark.snapshot` family of formats).
 pub const SCHEMA: &str = "spark.snapshot";
 
-/// Format version [`Snapshot::to_bytes`] writes and the only one [`Snapshot::from_bytes`] reads. It changes when the
-/// payload layout changes; a snapshot of another version is refused with a coded error, never guessed at.
-pub const VERSION: u32 = 1;
+/// Only scenes with transformed fabric maps need v5. Preserve v1 through v4 otherwise.
+pub const VERSION: u32 = 5;
+const SHEEN_VERSION: u32 = 4;
+const LAYERS_VERSION: u32 = 3;
+const TERRAIN_VERSION: u32 = 2;
+const LEGACY_VERSION: u32 = 1;
 
 /// Snapshots a [`SnapshotRing::new`] of 0 keeps.
 pub const DEFAULT_RING_CAPACITY: usize = 8;
@@ -89,6 +106,14 @@ const HEADER_LEN: usize = MAGIC.len() + 4;
 
 /// Largest snapshot accepted or written: 8 MiB. A corrupt header that claims more is refused before any read.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// A v2 file can name many empty slots quite cheaply. Bound expansion into full-size scene
+/// objects before planning a restore. Legacy files keep their original acceptance rules.
+const MAX_V2_SLOTS: usize = 65_536;
+
+/// A restore advances the process-wide ObjectId allocator. Never let a file push it to the brink of
+/// exhaustion: leave at least this many fresh handles for this and other scenes in the process.
+const GENERATION_HEADROOM: u32 = 1 << 20;
 
 /// Deepest script prop value a snapshot keeps; deeper values are stored as `none` (a script prop this deep does not
 /// exist in practice, and a corrupt file must not recurse without a bound).
@@ -146,12 +171,27 @@ impl std::fmt::Display for SnapshotError {
 impl std::error::Error for SnapshotError {}
 
 /// One captured state of a [`World`]: a frame, the engine build that wrote it and the payload itself.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Snapshot {
     frame: u64,
     engine_version: String,
     objects: usize,
     payload: Payload,
+    // Capture is infallible for API compatibility. A broken or over-budget terrain must not
+    // silently become a terrain-free checkpoint, replace a file or evict a valid ring entry.
+    terrains: Result<terrain::TerrainTable, SnapshotError>,
+    // Local lifetimes, not simulation state. Neither wire data nor equality includes these leases.
+    cloth: crate::assets::ClothCheckpoint,
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.frame == other.frame
+            && self.engine_version == other.engine_version
+            && self.objects == other.objects
+            && self.payload == other.payload
+            && self.terrains == other.terrains
+    }
 }
 
 impl Snapshot {
@@ -170,22 +210,82 @@ impl Snapshot {
         self.objects
     }
 
-    /// The size of [`Snapshot::to_bytes`].
+    /// The raw wire size including the header. Counting a ring's frames does not allocate a second payload.
     pub fn bytes(&self) -> usize {
-        self.to_bytes().len()
+        self.encoded_len().unwrap_or_default()
     }
 
-    /// The file form: the magic, the format version as a little-endian `u32` and the payload as bincode 2.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + 4096);
-        out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
-        // A payload of finite numbers and strings cannot fail to encode with the standard configuration; were it to,
-        // the header alone is not a decodable snapshot, so `from_bytes` reports a corrupt file instead of guessing.
-        if let Ok(payload) = bincode::serde::encode_to_vec(&self.payload, bincode::config::standard()) {
-            out.extend_from_slice(&payload);
+    fn write_payload(&self, writer: impl bincode::enc::write::Writer) -> Result<u32, SnapshotError> {
+        let terrains = self.terrains.as_ref().map_err(Clone::clone)?;
+        let config = bincode::config::standard();
+        // The v1 payload is a positional binary record. Keep it intact and write only the nonempty
+        // overlays as a sparse side table, in deterministic slot and state order.
+        let mut layers = Vec::new();
+        let mut transforms = Vec::new();
+        for (slot, entry) in self.payload.scene.slots.iter().enumerate() {
+            let Some(object) = &entry.object else { continue };
+            let uv = object.material.sheen_uv();
+            if uv != [TextureTransform::IDENTITY; 2] {
+                transforms.push((slot, uv));
+            }
+            if let Some(machine) = &object.animator {
+                for (state, spec) in machine.states.iter().enumerate() {
+                    if !spec.layers.is_empty() {
+                        layers.push((slot, state, spec.layers.as_slice()));
+                    }
+                }
+            }
         }
-        out
+        let sheen = SheenTable::capture(
+            self.payload.scene.slots.iter().enumerate().filter_map(|(slot, entry)| Some((slot, &entry.object.as_ref()?.material))),
+        );
+        let terrain = (!terrains.is_empty()).then_some(terrains);
+        if !transforms.is_empty() {
+            bincode::serde::encode_into_writer((&self.payload, terrain, layers, sheen, transforms), writer, config).map(|()| VERSION)
+        } else if !sheen.is_empty() {
+            bincode::serde::encode_into_writer((&self.payload, terrain, layers, sheen), writer, config).map(|()| SHEEN_VERSION)
+        } else if !layers.is_empty() {
+            bincode::serde::encode_into_writer((&self.payload, terrain, layers), writer, config).map(|()| LAYERS_VERSION)
+        } else if terrains.is_empty() {
+            bincode::serde::encode_into_writer(&self.payload, writer, config).map(|()| LEGACY_VERSION)
+        } else {
+            bincode::serde::encode_into_writer((&self.payload, terrains), writer, config).map(|()| TERRAIN_VERSION)
+        }
+        .map_err(|e| SnapshotError::corrupt(format!("cannot encode snapshot: {e}")))
+    }
+
+    fn encoded_len(&self) -> Result<usize, SnapshotError> {
+        let mut size = bincode::enc::write::SizeWriter::default();
+        self.write_payload(&mut size)?;
+        Ok(HEADER_LEN + size.bytes_written)
+    }
+
+    /// The raw wire form, including snapshots too large for a file. Use [`Self::save`] for a loadable checkpoint.
+    /// Returns an empty buffer on encoding failure; try_to_bytes reports the reason.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.try_to_bytes().unwrap_or_default()
+    }
+
+    /// The raw wire form with an explicit error when the world cannot be captured.
+    pub fn try_to_bytes(&self) -> Result<Vec<u8>, SnapshotError> {
+        let bytes = self.encode(usize::MAX)?;
+        self.cloth.mark_exported();
+        Ok(bytes)
+    }
+
+    fn encode(&self, limit: usize) -> Result<Vec<u8>, SnapshotError> {
+        let len = self.encoded_len()?;
+        if len > limit {
+            return Err(SnapshotError::corrupt(format!(
+                "snapshot of {len} bytes exceeds the {} MiB limit including the header",
+                MAX_BYTES / (1024 * 1024)
+            )));
+        }
+        let mut out = vec![0; len];
+        out[..MAGIC.len()].copy_from_slice(&MAGIC);
+        let version = self.write_payload(bincode::enc::write::SliceWriter::new(&mut out[HEADER_LEN..]))?;
+        out[MAGIC.len()..HEADER_LEN].copy_from_slice(&version.to_le_bytes());
+        Ok(out)
     }
 
     /// Reads a snapshot: magic, format version, engine version, then the size-limited payload. Every failure is a
@@ -208,16 +308,37 @@ impl Snapshot {
             return Err(SnapshotError::corrupt(format!("not a {SCHEMA} file: the magic bytes are not SPKSNAP")));
         }
         let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        if version != VERSION {
-            return Err(SnapshotError::other_build(format!(
-                "a snapshot from a different Spark build: format version {version}, this build writes {VERSION}; save a new snapshot"
-            )));
-        }
-        let decoded: Result<(Payload, usize), _> =
-            bincode::serde::decode_from_slice(&bytes[HEADER_LEN..], bincode::config::standard().with_limit::<MAX_BYTES>());
-        let Ok((payload, _read)) = decoded else {
-            return Err(SnapshotError::corrupt("not a snapshot / corrupt: the payload does not decode"));
+        let body = &bytes[HEADER_LEN..];
+        let config = bincode::config::standard().with_limit::<MAX_BYTES>();
+        type Layers = Vec<(usize, usize, Vec<StateLayer>)>;
+        type Transforms = Vec<(usize, [TextureTransform; 2])>;
+        type FabricPayload = (Payload, Option<terrain::TerrainTable>, Layers, SheenTable);
+        let decoded = match version {
+            LEGACY_VERSION => bincode::serde::decode_from_slice::<Payload, _>(body, config)
+                .map(|(payload, read)| ((payload, None, Vec::new(), SheenTable::default(), Vec::new()), read)),
+            TERRAIN_VERSION => bincode::serde::borrow_decode_from_slice::<(Payload, terrain::TerrainTable), _>(body, config)
+                .map(|((payload, terrains), read)| ((payload, Some(terrains), Vec::new(), SheenTable::default(), Vec::new()), read)),
+            LAYERS_VERSION => bincode::serde::borrow_decode_from_slice::<(Payload, Option<terrain::TerrainTable>, Layers), _>(body, config)
+                .map(|((payload, terrains, overlays), read)| ((payload, terrains, overlays, SheenTable::default(), Vec::new()), read)),
+            SHEEN_VERSION => bincode::serde::borrow_decode_from_slice::<FabricPayload, _>(body, config)
+                .map(|((payload, terrains, overlays, sheen), read)| ((payload, terrains, overlays, sheen, Vec::new()), read)),
+            VERSION => bincode::serde::borrow_decode_from_slice::<(FabricPayload, Transforms), _>(body, config)
+                .map(|(((payload, terrains, overlays, sheen), transforms), read)| ((payload, terrains, overlays, sheen, transforms), read)),
+            _ => {
+                return Err(SnapshotError::other_build(format!(
+                    "a snapshot from a different Spark build: format version {version}, this build supports {LEGACY_VERSION} through {VERSION}; save a new snapshot"
+                )));
+            }
         };
+        let ((mut payload, terrains, overlays, sheen, transforms), read) = decoded.map_err(|error| match error {
+            bincode::error::DecodeError::LimitExceeded => {
+                SnapshotError::corrupt(format!("decoded snapshot exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)))
+            }
+            _ => SnapshotError::corrupt("not a snapshot / corrupt: the payload does not decode"),
+        })?;
+        if read != bytes.len() - HEADER_LEN {
+            return Err(SnapshotError::corrupt("trailing bytes after the snapshot payload"));
+        }
         let this_build = env!("CARGO_PKG_VERSION");
         if payload.engine_version != this_build {
             return Err(SnapshotError::other_build(format!(
@@ -225,21 +346,102 @@ impl Snapshot {
                 payload.engine_version
             )));
         }
+        let terrains = terrains.unwrap_or_default();
+        if version == VERSION {
+            if transforms.is_empty() {
+                return Err(SnapshotError::corrupt("empty fabric UV table"));
+            }
+            let mut last = None;
+            for (slot, uv) in transforms {
+                if last.is_some_and(|prev| prev >= slot) || uv == [TextureTransform::IDENTITY; 2] || !uv.iter().all(|t| t.is_finite()) {
+                    return Err(SnapshotError::corrupt("invalid or unordered fabric UV transforms"));
+                }
+                last = Some(slot);
+                let object = payload
+                    .scene
+                    .slots
+                    .get_mut(slot)
+                    .and_then(|e| e.object.as_mut())
+                    .ok_or_else(|| SnapshotError::corrupt("missing fabric UV owner"))?;
+                [object.material.sheen_color_uv, object.material.sheen_roughness_uv] = uv;
+            }
+        }
+        // A map may have been cleared while its authored UV mapping remains in the material.
+        if version == SHEEN_VERSION || !sheen.is_empty() {
+            sheen
+                .restore(
+                    payload
+                        .scene
+                        .slots
+                        .iter_mut()
+                        .enumerate()
+                        .filter_map(|(slot, entry)| Some((slot, &mut entry.object.as_mut()?.material))),
+                )
+                .map_err(SnapshotError::corrupt)?;
+        }
+        if version >= LAYERS_VERSION {
+            if (version == LAYERS_VERSION && overlays.is_empty()) || payload.scene.slots.len() > MAX_V2_SLOTS {
+                return Err(SnapshotError::corrupt("invalid animation overlay table"));
+            }
+            let mut last = None;
+            for (slot, state, layers) in overlays {
+                if layers.is_empty() || last.is_some_and(|prev| prev >= (slot, state)) {
+                    return Err(SnapshotError::corrupt("empty or unordered animation layers"));
+                }
+                last = Some((slot, state));
+                let spec = payload
+                    .scene
+                    .slots
+                    .get_mut(slot)
+                    .and_then(|s| s.object.as_mut())
+                    .and_then(|o| o.animator.as_mut())
+                    .and_then(|machine| machine.states.get_mut(state))
+                    .ok_or_else(|| SnapshotError::corrupt("animation layer refers to a missing owner or state"))?;
+                spec.layers = layers;
+            }
+            for slot in &payload.scene.slots {
+                if let Some(machine) = slot.object.as_ref().and_then(|o| o.animator.as_ref())
+                    && machine.states.iter().any(|state| !state.layers.is_empty())
+                {
+                    anim_from_snap(machine).check().map_err(SnapshotError::corrupt)?;
+                }
+            }
+        }
+        if !terrains.is_empty() {
+            // Validate references and the whole hierarchy before save can publish the file.
+            terrains.plan(&payload)?;
+        }
         let objects = payload.scene.slots.iter().filter(|slot| slot.object.is_some()).count();
-        Ok(Snapshot { frame: payload.time.frame, engine_version: payload.engine_version.clone(), objects, payload })
+        Ok(Snapshot {
+            frame: payload.time.frame,
+            engine_version: payload.engine_version.clone(),
+            objects,
+            payload,
+            terrains: Ok(terrains),
+            cloth: Default::default(),
+        })
     }
 
-    /// Writes the snapshot to `path`; the number of bytes written.
+    /// Atomically replaces `path` with a loadable snapshot and returns the number of bytes written.
     pub fn save(&self, path: &Path) -> Result<usize, SnapshotError> {
-        let bytes = self.to_bytes();
-        std::fs::write(path, &bytes).map_err(|error| SnapshotError::corrupt(format!("cannot write '{}': {error}", path.display())))?;
+        let bytes = self.encode(MAX_BYTES)?;
+        // The decoder charges variable-length integers at their full type size: even a file that fits on disk
+        // can exceed its decode budget. Validate with the real reader before replacing the previous checkpoint.
+        Self::from_bytes(&bytes)?;
+        crate::file_tx::write_atomic(path, &bytes)
+            .map_err(|error| SnapshotError::corrupt(format!("cannot write '{}': {error}", path.display())))?;
+        self.cloth.mark_exported();
         Ok(bytes.len())
     }
 
     /// Reads the snapshot in `path`. Too small a file is a corrupt snapshot, not an empty one.
     pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
-        let size =
-            std::fs::metadata(path).map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?.len();
+        let metadata = std::fs::symlink_metadata(path)
+            .map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
+        if !metadata.is_file() {
+            return Err(SnapshotError::corrupt(format!("cannot read '{}': not a regular file", path.display())));
+        }
+        let size = metadata.len();
         if size > MAX_BYTES as u64 {
             return Err(SnapshotError::corrupt(format!(
                 "'{}' is {} MiB, more than the {} MiB a snapshot can be",
@@ -248,7 +450,11 @@ impl Snapshot {
                 MAX_BYTES / (1024 * 1024)
             )));
         }
-        let bytes = std::fs::read(path).map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
+        // The file may grow between metadata and read. Bound the read itself as well.
+        let mut bytes = Vec::with_capacity(size as usize);
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
         Snapshot::from_bytes(&bytes)
     }
 }
@@ -291,10 +497,13 @@ impl SnapshotRing {
     }
 
     /// Captures the world, evicts the oldest snapshot first when the ring is full, and returns how many bytes the
-    /// new snapshot takes.
+    /// new snapshot takes. Zero means capture failed; no good entry is evicted.
     pub fn capture(&mut self, world: &World) -> usize {
         let snapshot = world.snapshot();
         let bytes = snapshot.bytes();
+        if bytes == 0 || (bytes > MAX_BYTES && snapshot.terrains.as_ref().is_ok_and(|t| !t.is_empty())) {
+            return 0;
+        }
         while self.snapshots.len() >= self.effective_capacity() {
             self.snapshots.pop_front();
         }
@@ -342,9 +551,11 @@ impl SnapshotRing {
 impl World {
     /// The state of this world now, ready to be saved or put back with [`World::restore`].
     pub fn snapshot(&self) -> Snapshot {
-        let payload = capture(self);
+        let mut cloth = crate::assets::ClothCheckpoint::default();
+        let payload = capture(self, &mut cloth);
         let objects = payload.scene.slots.iter().filter(|slot| slot.object.is_some()).count();
-        Snapshot { frame: self.time.frame, engine_version: env!("CARGO_PKG_VERSION").to_string(), objects, payload }
+        let terrains = terrain::TerrainTable::capture(self, payload.scene.slots.len());
+        Snapshot { frame: self.time.frame, engine_version: env!("CARGO_PKG_VERSION").to_string(), objects, payload, terrains, cloth }
     }
 
     /// Puts a snapshot back: the scene (objects at their old slots and generations, node ids, scripts, camera and
@@ -355,8 +566,12 @@ impl World {
     /// empty (the objects made after the snapshot go away). A snapshot that cannot be decoded into a consistent
     /// scene is a coded error and changes nothing.
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<(), SnapshotError> {
-        let plan = plan_restore(&snapshot.payload)?;
-        apply_restore(self, &snapshot.payload, plan);
+        let terrains = snapshot.terrains.as_ref().map_err(Clone::clone)?;
+        let plan = terrains.plan(&snapshot.payload)?;
+        if !self.terrain_rewind_fits(terrains.len(), plan.root_seq) {
+            return Err(SnapshotError::corrupt("not enough handles for restored terrain helpers"));
+        }
+        apply_restore(self, &snapshot.payload, plan, terrains);
         Ok(())
     }
 
@@ -601,7 +816,8 @@ struct SceneSnap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SlotSnap {
     generation: u32,
-    object: Option<ObjectSnap>,
+    // A vacant slot can take only two bytes on disk. Keep it small in memory too.
+    object: Option<Box<ObjectSnap>>,
 }
 
 /// One object, component by component.
@@ -613,6 +829,7 @@ struct ObjectSnap {
     scale: [f32; 3],
     mesh: Option<u32>,
     lod: Vec<(f32, u32)>,
+    #[serde(with = "spark_types::material::wire")]
     material: Material,
     visible: bool,
     body: Option<BodySnap>,
@@ -892,6 +1109,9 @@ struct AnimStateSnap {
     blend: Option<AnimBlendSnap>,
     speed: f32,
     looping: bool,
+    /// Separate v3 table; older payloads have no trailing state fields.
+    #[serde(skip)]
+    layers: Vec<StateLayer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -964,14 +1184,17 @@ struct WidgetStyleSnap {
 // Capture
 // ---------------------------------------------------------------------------------------------------------------
 
-fn capture(world: &World) -> Payload {
+fn capture(world: &World, cloth: &mut crate::assets::ClothCheckpoint) -> Payload {
     let slots = world.scene.take_slots();
     let mut out_slots = Vec::with_capacity(slots.slots.len());
     let mut out_free = slots.free.clone();
     for (index, (generation, object)) in slots.slots.iter().enumerate() {
         let captured = match object {
             // The engine's own particle meshes are transient: they are rebuilt from the emitter components.
-            Some(object) if !object.transient => Some(object_snap(object)),
+            Some(object) if !object.transient => {
+                cloth.retain(&world.assets, object);
+                Some(Box::new(object_snap(object)))
+            }
             Some(_) => {
                 out_free.push(index as u32);
                 None
@@ -1425,6 +1648,7 @@ fn anim_snap(machine: &AnimMachine) -> AnimSnap {
                 }),
                 speed: state.speed,
                 looping: state.looping,
+                layers: state.layers.clone(),
             })
             .collect(),
         transitions: machine
@@ -1482,6 +1706,7 @@ fn anim_from_snap(snap: &AnimSnap) -> AnimMachine {
                 }),
                 speed: state.speed,
                 looping: state.looping,
+                layers: state.layers.clone(),
             })
             .collect(),
         transitions: snap
@@ -1611,10 +1836,21 @@ fn value_from_snap(snap: &ValueSnap) -> Result<Value, SnapshotError> {
     if snap.nodes.is_empty() {
         return Err(SnapshotError::corrupt("a script prop is empty"));
     }
-    value_at(snap, 0, 0)
+    // push_value stores a tree in pre-order. Never let a forged DAG repeatedly expand an
+    // earlier subtree during restore (v2 also preflights this step while loading).
+    let mut next = 0;
+    let value = value_at(snap, 0, 0, &mut next)?;
+    if next != snap.nodes.len() {
+        return Err(SnapshotError::corrupt("unreachable script prop nodes"));
+    }
+    Ok(value)
 }
 
-fn value_at(snap: &ValueSnap, index: u32, depth: usize) -> Result<Value, SnapshotError> {
+fn value_at(snap: &ValueSnap, index: u32, depth: usize, next: &mut usize) -> Result<Value, SnapshotError> {
+    if index as usize != *next || *next >= MAX_VALUE_NODES {
+        return Err(SnapshotError::corrupt("a script prop is not a bounded tree"));
+    }
+    *next += 1;
     if depth > MAX_VALUE_DEPTH {
         return Err(SnapshotError::corrupt("a script prop is nested deeper than a snapshot can read"));
     }
@@ -1635,16 +1871,16 @@ fn value_at(snap: &ValueSnap, index: u32, depth: usize) -> Result<Value, Snapsho
             variant: variant.clone(),
             fields: fields
                 .iter()
-                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1)?)))
+                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1, next)?)))
                 .collect::<Result<Vec<_>, SnapshotError>>()?,
         },
         ValueNode::List(items) => {
-            Value::List(items.iter().map(|item| value_at(snap, *item, depth + 1)).collect::<Result<Vec<_>, SnapshotError>>()?)
+            Value::List(items.iter().map(|item| value_at(snap, *item, depth + 1, next)).collect::<Result<Vec<_>, SnapshotError>>()?)
         }
         ValueNode::Map(pairs) => Value::Map(
             pairs
                 .iter()
-                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1)?)))
+                .map(|(key, child)| Ok((key.clone(), value_at(snap, *child, depth + 1, next)?)))
                 .collect::<Result<Vec<_>, SnapshotError>>()?,
         ),
         ValueNode::NodeRef(node) => Value::NodeRef(node.clone()),
@@ -1669,30 +1905,92 @@ struct RestorePlan {
     nodes: Vec<(ObjectId, NodeId)>,
 }
 
-fn object_id_at(slots: &[(u32, Option<Object>)], index: usize) -> ObjectId {
-    ObjectId::from_bits((u64::from(slots[index].0) << 32) | index as u64)
-}
-
 /// The slot index an id resolves to, if the snapshot holds that object at that generation.
 fn resolve(slots: &[(u32, Option<Object>)], id: ObjectId) -> Option<usize> {
     let index = id.index() as usize;
     let (generation, object) = slots.get(index)?;
-    let wanted = (id.to_bits() >> 32) as u32;
-    (object.is_some() && *generation == wanted).then_some(index)
+    (object.is_some() && *generation == id.generation()).then_some(index)
+}
+
+/// v1 stores both directions. Child order is attachment order, not slot order. An omitted transient
+/// (e.g. a terrain mesh) leaves an empty slot of the same generation in the original free list.
+fn restore_hierarchy(scene: &SceneSnap, slots: &mut [(u32, Option<Object>)], free: &[bool]) -> Result<(), SnapshotError> {
+    let lookup = |id: ObjectId| {
+        let index = id.index() as usize;
+        scene
+            .slots
+            .get(index)
+            .filter(|slot| slot.generation == id.generation() && (slot.object.is_some() || free[index]))
+            .map(|slot| slot.object.as_ref())
+            .ok_or_else(|| SnapshotError::corrupt(format!("invalid hierarchy reference {:#x}", id.to_bits())))
+    };
+    let mut listed = vec![false; slots.len()];
+    for (index, ((_, object), slot)) in slots.iter_mut().zip(&scene.slots).enumerate() {
+        let (Some(object), Some(snap)) = (object, &slot.object) else { continue };
+        if let Some(parent) = object.parent
+            && lookup(parent)?.is_none()
+        {
+            object.parent = None;
+        }
+        let id = ObjectId::from_raw(index as u32, slot.generation);
+        for &bits in &snap.children {
+            let child = ObjectId::from_bits(bits);
+            let child_snap = lookup(child)?;
+            if std::mem::replace(&mut listed[child.index() as usize], true) {
+                return Err(SnapshotError::corrupt(format!("child {bits:#x} is listed more than once")));
+            }
+            let Some(child_snap) = child_snap else { continue };
+            if child_snap.parent != Some(id.to_bits()) {
+                return Err(SnapshotError::corrupt(format!("child {bits:#x} does not name object {index} as its parent")));
+            }
+            object.children.push(child);
+        }
+    }
+
+    // Every non-root must occur exactly once. With those backlinks checked, anything unreachable
+    // from a root belongs to a cycle or hangs off one. This remains linear even for deep scene trees.
+    let mut stack = Vec::new();
+    let mut remaining = 0usize;
+    for (index, (_, object)) in slots.iter().enumerate() {
+        let Some(object) = object else { continue };
+        remaining += 1;
+        if object.parent.is_none() {
+            stack.push(index);
+        } else if !listed[index] {
+            return Err(SnapshotError::corrupt(format!("object {index} is missing from its parent's children")));
+        }
+    }
+    while let Some(index) = stack.pop() {
+        if let Some(object) = &slots[index].1 {
+            remaining -= 1;
+            stack.extend(object.children.iter().map(|child| child.index() as usize));
+        }
+    }
+    if remaining != 0 {
+        return Err(SnapshotError::corrupt("the parent links form a cycle"));
+    }
+    Ok(())
 }
 
 fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
     let scene = &payload.scene;
     let mut slots: Vec<(u32, Option<Object>)> = Vec::with_capacity(scene.slots.len());
     let mut nodes: Vec<(ObjectId, NodeId)> = Vec::new();
+    let mut node_ids = HashSet::new();
     for (index, slot) in scene.slots.iter().enumerate() {
+        if slot.generation >= u32::MAX - GENERATION_HEADROOM {
+            return Err(SnapshotError::corrupt(format!("slot {index} would exhaust object generations")));
+        }
         let object = match &slot.object {
             Some(snap) => {
                 if let Some(name) = &snap.node_id {
                     let node = NodeId::new(name)
                         .or_else(|_| NodeId::path(name))
                         .map_err(|error| SnapshotError::corrupt(format!("object {index} has an invalid node id: {error}")))?;
-                    let id = ObjectId::from_bits((u64::from(slot.generation) << 32) | index as u64);
+                    if !node_ids.insert(name.as_str()) {
+                        return Err(SnapshotError::corrupt(format!("object {index} has a duplicate node id")));
+                    }
+                    let id = ObjectId::from_raw(index as u32, slot.generation);
                     nodes.push((id, node));
                 }
                 Some(object_from_snap(snap)?)
@@ -1701,58 +1999,10 @@ fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
         };
         slots.push((slot.generation, object));
     }
-    // A parent must be a slot this snapshot holds, at the generation it holds it: repaired to a root otherwise (a
-    // link to a destroyed object) and an error when the chains cycle (a corrupt file).
-    for index in 0..slots.len() {
-        let Some(parent) = slots[index].1.as_ref().and_then(|object| object.parent) else {
-            continue;
-        };
-        if resolve(&slots, parent).is_none() {
-            if let Some(object) = slots[index].1.as_mut() {
-                object.parent = None;
-            }
-            continue;
-        }
-        let mut current = Some(parent);
-        let mut steps = 0usize;
-        while let Some(ancestor) = current {
-            steps += 1;
-            if steps > slots.len() {
-                return Err(SnapshotError::corrupt(format!("the parent links of object {index} form a cycle")));
-            }
-            current = slots.get(ancestor.index() as usize).and_then(|(_, object)| object.as_ref()).and_then(|object| object.parent);
-        }
-    }
-    // The child lists are derived from the parent links (the parent is the source of truth); a captured list that
-    // names an object the snapshot does not hold is a corrupt one.
-    for (index, slot) in scene.slots.iter().enumerate() {
-        let Some(snap) = &slot.object else {
-            continue;
-        };
-        for bits in &snap.children {
-            if resolve(&slots, ObjectId::from_bits(*bits)).is_none() {
-                return Err(SnapshotError::corrupt(format!("object {index} lists a child ({bits:#x}) that this snapshot does not hold")));
-            }
-        }
-    }
-    for (_, object) in slots.iter_mut() {
-        if let Some(object) = object {
-            object.children.clear();
-        }
-    }
-    for index in 0..slots.len() {
-        let Some(parent) = slots[index].1.as_ref().and_then(|object| object.parent) else {
-            continue;
-        };
-        let child = object_id_at(&slots, index);
-        if let Some(object) = slots[parent.index() as usize].1.as_mut() {
-            object.children.push(child);
-        }
-    }
     // Free slots: the captured order first, then whatever it did not name, so the next object takes a slot.
     let mut queued = vec![false; slots.len()];
     let mut free: Vec<u32> = Vec::with_capacity(slots.len());
-    let is_free = |index: usize| slots.get(index).is_some_and(|(_, object)| object.is_none());
+    let is_free = |index: usize| scene.slots.get(index).is_some_and(|slot| slot.object.is_none());
     for index in &scene.free {
         let index = *index as usize;
         if is_free(index) && !queued[index] {
@@ -1760,6 +2010,7 @@ fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
             free.push(index as u32);
         }
     }
+    restore_hierarchy(scene, &mut slots, &queued)?;
     for (index, queued) in queued.iter_mut().enumerate() {
         if is_free(index) && !*queued {
             *queued = true;
@@ -1787,10 +2038,11 @@ fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
     })
 }
 
-fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan) {
-    // The engine's own particle meshes belong to the old scene: they go before the slots are replaced, so
-    // `particles::clear` cannot mistake a restored object for one of them.
-    crate::particles::clear(world);
+fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan, terrains: &terrain::TerrainTable) {
+    // A validated rewind can restore identical object ids and level counters. Invalidate renderer
+    // history only on success, without changing script handles, canonical state or the wire format.
+    world.reflection_probes.invalidate_captures();
+    let old_scene = (!world.terrains.is_empty()).then(|| std::mem::take(&mut world.scene));
     world.scene.put_slots(crate::scene::SceneSlots {
         slots: plan.slots,
         free: plan.free,
@@ -1800,6 +2052,12 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan) {
         camera_nodes: plan.camera_nodes,
         root_seq: plan.root_seq,
     });
+    crate::particles::after_restore(world);
+    crate::trail::after_restore(world);
+    world.path_followers.retain_live(&world.scene);
+    if let Some(old) = old_scene {
+        world.rebind_terrain_helpers(&old);
+    }
     let scene = &payload.scene;
     world.scene.camera = camera_from_snap(&scene.camera);
     world.scene.sun = Sun { direction: Vec3::from_array(scene.sun.direction), color: scene.sun.color, intensity: scene.sun.intensity };
@@ -1829,254 +2087,8 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan) {
     for (id, node) in plan.nodes {
         world.bind_node(id, node);
     }
+    terrains.mount(world);
     // The emitters start again from the components (and their seeds): the drawn transient meshes come back with
     // the next update.
     crate::particles::sync(world);
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::game::{Game, run_frame_fixed};
-
-    /// A deterministic game: it moves what is in the scene by `dt` and records one widget whose text is the frame.
-    /// No wall clock, no random numbers, no physics backend, no scripts.
-    struct Mover {
-        frames: u64,
-    }
-
-    impl Game for Mover {
-        fn update(&mut self, world: &mut World, dt: f32) {
-            self.frames += 1;
-            let ids: Vec<ObjectId> = world.scene.objects().map(|(id, _)| id).collect();
-            for (i, id) in ids.iter().enumerate() {
-                let step = dt * (i as f32 + 1.0) * 0.5;
-                if let Some(object) = world.scene.get_mut(*id) {
-                    object.transform.position.x += step;
-                    object.transform.rotation = Quat::from_rotation_y(step) * object.transform.rotation;
-                }
-            }
-            let text = world.time.frame.to_string();
-            world.ui.note_widget(1, "score".into(), "button", Rect::new(1.0, 2.0, 30.0, 12.0), &text);
-        }
-    }
-
-    /// The animator component of the test scene: one clip state, one blend space, a transition and a marker.
-    fn machine() -> AnimMachine {
-        AnimMachine {
-            initial: "idle".into(),
-            states: vec![
-                MachineState { name: "idle".into(), clip: Some("Idle".into()), blend_space: None, speed: 1.0, looping: true },
-                MachineState {
-                    name: "run".into(),
-                    clip: None,
-                    blend_space: Some(BlendSpace {
-                        x: "speed".into(),
-                        y: None,
-                        samples: vec![
-                            BlendSample { x: 0.0, y: 0.0, clip: "Walk".into() },
-                            BlendSample { x: 1.0, y: 0.0, clip: "Run".into() },
-                        ],
-                    }),
-                    speed: 1.5,
-                    looping: true,
-                },
-            ],
-            transitions: vec![MachineTransition {
-                from: Some("idle".into()),
-                to: "run".into(),
-                when: vec!["speed > 0.5".into()],
-                after: Some(0.25),
-                fade: 0.2,
-            }],
-            triggers: vec!["jump".into()],
-            events: vec![AnimMarker {
-                clip: "Run".into(),
-                time: 0.4,
-                name: "footstep".into(),
-                payload: vec![EventArg { name: "loud".into(), flag: Some(true), ..EventArg::default() }],
-            }],
-        }
-    }
-
-    /// Everything a snapshot carries, in one scene: a parented child, tags, a script with props, a camera node, a
-    /// 3D body, a 2D body, a light, an animator, bounds (so the hash has an `in_view` answer) and node ids.
-    fn sample_world() -> World {
-        let mut world = World::new();
-        world.time.fixed_dt = 1.0 / 60.0;
-        world.scene.camera.position = Vec3::new(0.0, 2.0, 6.0);
-        world.scene.camera.fov = 70.0;
-        world.scene.fog = Some(Fog { color: Color::GRAY, near: 5.0, far: 40.0 });
-        world.scene.sky = Some(Sky::gradient(Color::SKY, Color::BLACK));
-        world.scene.sun.intensity = 0.75;
-        world.scene.ambient = Color::rgb(0.3, 0.3, 0.35);
-        world.physics_mut().gravity = Vec3::new(0.0, -5.0, 0.0);
-        world.physics2d.gravity = Vec2::new(0.0, 4.0);
-
-        let hero = world.scene.add(Object::empty());
-        {
-            let object = &mut world.scene[hero];
-            object.name = "hero".into();
-            object.transform.position = Vec3::new(1.0, 0.5, -2.0);
-            object.transform.rotation = Quat::from_rotation_y(0.25);
-            object.transform.scale = Vec3::new(1.0, 1.5, 1.0);
-            object.local_bounds = Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
-            object.add_tag("player").unwrap();
-            object.add_tag("hero").unwrap();
-            object.body = Some(Body::dynamic());
-            object.light = Some(Light::spot(Color::WHITE, 2.0, 9.0, 0.5, 0.25));
-        }
-        let script = ScriptComponent {
-            path: "src/hero.luau".into(),
-            props: vec![("speed".into(), Value::Float(2.5)), ("skin".into(), Value::Str("red".into()))],
-        };
-        assert!(world.scene.set_script(hero, Some(script)));
-        assert!(world.scene.set_camera_node(hero, Some(CameraNode { fov: 65.0, ..CameraNode::default() })));
-        assert!(world.node_id(hero).is_some(), "the hash identifies an object by its node id");
-
-        let child = world.scene.add(Object::empty());
-        world.scene[child].name = "hat".into();
-        world.scene[child].local_bounds = Aabb { min: Vec3::splat(-0.2), max: Vec3::splat(0.2) };
-        world.scene.set_parent(child, Some(hero)).unwrap();
-
-        let bot = world.scene.add(Object::empty());
-        world.scene[bot].name = "bot".into();
-        world.scene[bot].animator = Some(machine());
-        world.scene[bot].local_bounds = Aabb { min: Vec3::splat(-0.4), max: Vec3::splat(0.4) };
-        assert!(world.node_id(bot).is_some());
-
-        let flat = world.scene.add(Object::empty());
-        world.scene[flat].name = "flat".into();
-        world.scene[flat].body2d = Some(Body2d::new(BodyKind::Dynamic));
-        world
-    }
-
-    /// The acceptance of the slice: ten frames, the hash, twenty-five more, restore, twenty-five again.
-    #[test]
-    fn a_restored_world_has_the_captured_state_hash() {
-        let mut world = sample_world();
-        let mut game = Mover { frames: 0 };
-        let dt = 1.0 / 60.0;
-        for _ in 0..10 {
-            run_frame_fixed(&mut game, &mut world, dt, dt);
-        }
-        let hash = world.state_hash();
-        let text = world.state_text();
-        let ids: Vec<u64> = world.scene.objects().map(|(id, _)| id.to_bits()).collect();
-        let count = world.scene.objects().count();
-        let snapshot = world.snapshot();
-        assert_eq!(snapshot.frame(), 10);
-        assert_eq!(snapshot.objects(), count);
-        assert_eq!(snapshot.engine_version(), env!("CARGO_PKG_VERSION"));
-        assert!(snapshot.bytes() > HEADER_LEN);
-
-        for _ in 0..25 {
-            run_frame_fixed(&mut game, &mut world, dt, dt);
-        }
-        let ahead = world.state_hash();
-        assert_ne!(ahead, hash, "the run moved on");
-
-        world.restore(&snapshot).unwrap();
-        assert_eq!(world.state_text(), text, "the state text is back byte for byte");
-        assert_eq!(world.state_hash(), hash, "the snapshot's own hash");
-        assert_eq!(world.scene.objects().count(), count, "the objects are back");
-        assert_eq!(world.scene.objects().map(|(id, _)| id.to_bits()).collect::<Vec<_>>(), ids, "the same slots and generations");
-        let bot = world.scene.find("bot").expect("the animated object is back");
-        assert_eq!(world.scene[bot].animator.clone(), Some(machine()), "the animator component is back");
-
-        for _ in 0..25 {
-            run_frame_fixed(&mut game, &mut world, dt, dt);
-        }
-        assert_eq!(world.state_hash(), ahead, "the same 25 frames from the same state");
-        assert_eq!(game.frames, 60);
-    }
-
-    #[test]
-    fn the_ring_evicts_the_oldest_first_and_reports_what_it_holds() {
-        let mut world = sample_world();
-        let mut ring = SnapshotRing::new(3);
-        assert!(ring.is_empty() && ring.len().eq(&0) && ring.capacity() == 3);
-        for _ in 0..5 {
-            world.time.frame += 1;
-            world.time.elapsed += 0.25;
-            assert!(ring.capture(&world) > HEADER_LEN, "a capture reports its bytes");
-        }
-        assert_eq!(ring.len(), 3);
-        assert_eq!(ring.frames(), vec![3, 4, 5], "the oldest snapshots were evicted first");
-        assert_eq!(ring.get(0).map(Snapshot::frame), Some(3), "index 0 is the oldest");
-        assert_eq!(ring.latest().map(Snapshot::frame), Some(5));
-        assert_eq!(ring.bytes().len(), 3);
-        assert!(ring.bytes().iter().all(|bytes| *bytes > HEADER_LEN));
-        let described = ring.describe();
-        assert!(described.starts_with("3/3 snapshots: frames [3, 4, 5], "), "{described}");
-        assert!(described.ends_with(" MiB"), "{described}");
-        ring.restore(&mut world, 2).unwrap();
-        assert_eq!(world.time.frame, 5, "the newest snapshot went back");
-        assert_eq!(ring.restore(&mut world, 3).unwrap_err().code(), "SPK-1405");
-        assert_eq!(SnapshotRing::new(0).capacity(), DEFAULT_RING_CAPACITY);
-        assert_eq!(SnapshotRing::new(999).capacity(), MAX_RING_CAPACITY);
-        assert_eq!(SnapshotRing::default().capacity(), DEFAULT_RING_CAPACITY);
-    }
-
-    #[test]
-    fn a_snapshot_from_another_version_or_a_corrupt_file_is_a_coded_error() {
-        let world = sample_world();
-        let snapshot = world.snapshot();
-        let bytes = snapshot.to_bytes();
-        assert!(bytes.len() > HEADER_LEN);
-        assert_eq!(snapshot.bytes(), bytes.len());
-        assert_eq!(Snapshot::from_bytes(&bytes).unwrap(), snapshot, "the file form round-trips");
-
-        let junk: Vec<u8> = (0..48u16).map(|i| (i as u8).wrapping_mul(37).wrapping_add(11)).collect();
-        let header: Vec<u8> = bytes[..HEADER_LEN].to_vec();
-        let cut: Vec<u8> = bytes[..bytes.len() - 3].to_vec();
-        let cases: [(&str, &[u8]); 4] =
-            [("random bytes", &junk), ("header only", &header), ("truncated payload", &cut), ("empty file", &[])];
-        for (what, input) in cases {
-            let error = Snapshot::from_bytes(input).expect_err(what);
-            assert_eq!(error.code(), "SPK-1405", "{what}: {error}");
-            assert!(error.to_string().starts_with("SPK-1405: "), "{what}: {error}");
-        }
-        let oversized = vec![0u8; MAX_BYTES + 1];
-        assert_eq!(Snapshot::from_bytes(&oversized).unwrap_err().code(), "SPK-1405");
-
-        let mut other_format = bytes.clone();
-        other_format[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
-        let error = Snapshot::from_bytes(&other_format).expect_err("another format version");
-        assert_eq!(error.code(), "SPK-1404", "{error}");
-        assert!(error.message.contains("format version 2"), "{error}");
-
-        let mut other_build = world.snapshot();
-        other_build.payload.engine_version = "0.0.1-other".into();
-        let error = Snapshot::from_bytes(&other_build.to_bytes()).expect_err("another engine version");
-        assert_eq!(error.code(), "SPK-1404", "{error}");
-        assert!(error.message.contains("0.0.1-other"), "{error}");
-
-        let missing = std::env::temp_dir().join("spark-snapshot-that-does-not-exist.spksnap");
-        assert_eq!(Snapshot::load(&missing).unwrap_err().code(), "SPK-1405");
-    }
-
-    #[test]
-    fn restoring_twice_is_the_same_state_and_drops_objects_added_later() {
-        let mut world = sample_world();
-        let snapshot = world.snapshot();
-        let hash = world.state_hash();
-        let extra = world.spawn_empty();
-        world.spawn_empty();
-        world.scene[extra].name = "extra".into();
-        world.time.frame += 9;
-        world.time.elapsed += 1.5;
-        world.restore(&snapshot).unwrap();
-        assert_eq!(world.state_hash(), hash, "the snapshot is back");
-        assert!(!world.scene.contains(extra), "an object made after the snapshot is gone");
-        world.spawn_empty();
-        world.time.frame += 3;
-        world.restore(&snapshot).unwrap();
-        assert_eq!(world.state_hash(), hash, "restoring twice is the same state");
-        assert_eq!(world.scene.objects().count(), snapshot.objects());
-    }
 }

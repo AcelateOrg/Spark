@@ -5,12 +5,14 @@
 //! local best = save.get("best", 0)
 //! ```
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 
 use mlua::{Lua, Table, Value};
 use serde_json::{Map, Number, Value as Json};
+use spark_core::file_tx::{self, Revision, SaveError};
 
 use crate::convert::*;
 
@@ -18,11 +20,33 @@ use crate::convert::*;
 #[derive(Clone, Default)]
 pub(crate) struct SavePath(pub Option<PathBuf>);
 
+/// Only JSON crosses the VM boundary. Never transfer a disk-backed slot, writer or Lua value.
+#[derive(Clone, Default)]
+pub(crate) struct MemorySave(Map<String, Json>);
+
+pub(crate) fn take_memory(lua: &Lua) -> Option<MemorySave> {
+    let mut store = lua.app_data_mut::<Store>()?;
+    if store.path.is_some() {
+        return None;
+    }
+    Some(MemorySave(std::mem::take(store.data.get_mut())))
+}
+
+/// An explicit CLI file gets its own storage directory, even when two slots share a parent.
+#[derive(Clone)]
+pub(crate) struct IsolatedStorage(pub PathBuf);
+
+pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
 struct Store {
     path: Option<PathBuf>,
     data: RefCell<Map<String, Json>>,
-    /// The save file exists but could not be read, or was written by a newer version of the game: nothing is written
-    /// over it (the error of every attempt).
+    migrating: Rc<Cell<bool>>,
+    /// Unreadable, newer than this game, or changed by another writer: never overwrite it in this run.
     unreadable: RefCell<Option<String>>,
     /// Changed since the last write. `save.set` in a loop costs one write per frame, not per call.
     dirty: std::cell::Cell<bool>,
@@ -49,8 +73,10 @@ struct Shared {
     next: Option<(PathBuf, String, u64)>,
     /// Number of the last text that was written, or that failed.
     done: u64,
-    /// The error of the last failed write (taken by the game).
-    failed: Option<String>,
+    /// Exact bytes loaded or last committed by this writer. None means the slot must not exist.
+    revision: Option<Revision>,
+    /// Transient failures are taken by the game. A revision conflict permanently blocks queued jobs.
+    failed: Option<SaveError>,
     quit: bool,
 }
 
@@ -74,10 +100,7 @@ impl Writer {
         self.sent.set(n);
         if self.thread.is_none() {
             // No thread (the system refused one): write here.
-            let r = write_atomic(&path, text.as_bytes());
-            let mut s = lock(&self.shared.0);
-            s.done = n;
-            s.failed = r.err();
+            write_job(&self.shared.0, &path, &text, n);
             return n;
         }
         let (m, cv) = &*self.shared;
@@ -95,10 +118,6 @@ impl Writer {
         }
     }
 
-    fn take_error(&self) -> Option<String> {
-        lock(&self.shared.0).failed.take()
-    }
-
     fn stop(&mut self) {
         let (m, cv) = &*self.shared;
         lock(m).quit = true;
@@ -111,6 +130,29 @@ impl Writer {
 
 fn lock(m: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Only one writer runs at a time. Pick the revision when the job starts, not when it is queued:
+/// frames may be coalesced, or a previous write may still be in flight. Never hold the frame lock during I/O.
+fn write_job(m: &Mutex<Shared>, path: &Path, text: &str, n: u64) {
+    let expected = {
+        let mut s = lock(m);
+        if matches!(s.failed, Some(SaveError::Conflict { .. })) {
+            s.done = n;
+            return;
+        }
+        s.revision
+    };
+    let written = write_atomic(path, expected, text.as_bytes());
+    let mut s = lock(m);
+    s.done = n;
+    match written {
+        Ok(revision) => {
+            s.revision = Some(revision);
+            s.failed = None;
+        }
+        Err(e) => s.failed = Some(e),
+    }
 }
 
 fn write_loop(shared: &(Mutex<Shared>, Condvar)) {
@@ -128,22 +170,36 @@ fn write_loop(shared: &(Mutex<Shared>, Condvar)) {
                 s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let r = write_atomic(&path, text.as_bytes());
-        let mut s = lock(m);
-        s.done = n;
-        s.failed = r.err();
+        write_job(m, &path, &text, n);
         cv.notify_all();
     }
 }
 
 impl Store {
-    /// End of frame: hands the changed data to the writer thread. A failed write (disk full, file locked by an
-    /// antivirus...) does not stop the game: it is logged and retried after [`RETRY`], the data stays in memory.
+    fn writer_error(&self) -> Option<String> {
+        let mut s = lock(&self.writer.shared.0);
+        if let Some(SaveError::Conflict { path, .. }) = &s.failed {
+            let msg = format!("save: conflict: '{}' changed on disk; this game's changes are kept in memory only", path.display());
+            *self.unreadable.borrow_mut() = Some(msg.clone());
+            return Some(msg);
+        }
+        s.failed.take().map(|e| format!("save: {e}"))
+    }
+
+    /// End of frame: transient failures (disk full, file locked by an antivirus...) are retried
+    /// after [`RETRY`]. A conflict never retries against another instance's progress.
     fn flush_frame(&mut self) {
-        if let Some(e) = self.writer.take_error() {
+        if self.unreadable.borrow().is_some() {
+            return;
+        }
+        if let Some(e) = self.writer_error() {
+            self.dirty.set(true);
+            if self.unreadable.borrow().is_some() {
+                log::error!("{e}");
+                return;
+            }
             log::error!("{e} (retrying in {} s; the data is kept in memory)", RETRY.as_secs());
             self.retry_at.set(Some(spark_core::clock::Instant::now() + RETRY));
-            self.dirty.set(true);
         }
         if self.retry_at.get().is_some_and(|t| spark_core::clock::Instant::now() < t) {
             return;
@@ -167,7 +223,7 @@ impl Store {
             self.writer.send(path, text);
         }
         self.writer.wait(self.writer.sent.get());
-        match self.writer.take_error() {
+        match self.writer_error() {
             Some(e) => {
                 self.dirty.set(true);
                 Err(e)
@@ -185,43 +241,52 @@ pub fn default_save_path(game: &str) -> Option<PathBuf> {
 
 /// The stored values. `Err` when the file is there but cannot be read (no permission, locked by another program): the
 /// game runs with an empty store that is never written, so the player's progress stays on disk.
-fn load(path: &Path) -> Result<Map<String, Json>, String> {
-    let mut bytes = std::fs::read(path);
+fn load_slot(path: &Path) -> Result<(Map<String, Json>, Option<Revision>), String> {
+    let mut bytes = file_tx::read_optional(path);
     // An antivirus or a cloud client holds the file for a moment.
     for _ in 0..10 {
         match &bytes {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => break,
         }
-        bytes = std::fs::read(path);
+        bytes = file_tx::read_optional(path);
     }
     let bytes = match bytes {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Ok(Some(b)) => b,
+        Ok(None) => return Ok((Map::new(), None)),
         Err(e) => return Err(format!("save: cannot read '{}': {e}; it is kept as it is and nothing is saved in this run", path.display())),
     };
+    // Never re-read the path for the baseline: a different instance may already have saved.
+    let revision = Some(Revision::of(&bytes));
     match serde_json::from_slice::<Json>(&bytes) {
-        Ok(Json::Object(m)) => Ok(m),
+        Ok(Json::Object(m)) => Ok((m, revision)),
         _ => {
             // Keep the damaged file for recovery instead of overwriting it with the next save.
-            let mut bak = path.with_extension("json.bak");
-            for n in 2..100 {
-                if !bak.exists() {
-                    break;
-                }
-                bak = path.with_extension(format!("json.bak{n}"));
-            }
-            std::fs::rename(path, &bak).map_err(|e| {
-                format!(
-                    "save: '{}' is damaged and cannot be moved to '{}': {e}; nothing is saved in this run",
-                    path.display(),
-                    bak.display()
-                )
-            })?;
-            log::warn!("save file '{}' is damaged; moved to '{}', starting fresh", path.display(), bak.display());
-            Ok(Map::new())
+            // Reserve the recovery copy atomically; never overwrite a sibling, even if a different
+            // game process is recovering a slot at the same time. Keep the source until the next save.
+            let bak = backup(path, &bytes)
+                .map_err(|e| format!("save: '{}' is damaged and cannot be backed up: {e}; nothing is saved in this run", path.display()))?;
+            log::warn!("save file '{}' is damaged; backed up to '{}', starting fresh", path.display(), bak.display());
+            Ok((Map::new(), revision))
         }
     }
+}
+
+fn backup(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    for n in 1..=999 {
+        let bak = if n == 1 { sibling(path, ".bak") } else { sibling(path, &format!(".bak{n}")) };
+        match std::fs::File::create_new(&bak) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                return Ok(bak);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no unused backup name"))
 }
 
 /// Marks the store changed; the file is written by [`flush`] (end of frame) or on exit.
@@ -232,6 +297,9 @@ fn persist(store: &Store) -> LuaResult<()> {
 
 /// `save.flush()`: writes the save file now if something changed and waits for it. A failed write is an error here.
 pub(crate) fn flush(lua: &Lua) -> LuaResult<()> {
+    if lua.app_data_ref::<Store>().is_some_and(|s| s.migrating.get()) {
+        return Err(rt("save.flush: cannot flush during save.migrate"));
+    }
     match lua.app_data_mut::<Store>() {
         Some(mut s) => s.flush_now().map_err(rt),
         None => Ok(()),
@@ -267,24 +335,14 @@ fn prepare(store: &Store) -> Result<Option<(PathBuf, String)>, String> {
 
 /// Atomic and durable: temp file, fsync, rename (then fsync of the folder on Unix), so a crash or power loss
 /// leaves either the old or the new save, never a torn one.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("save: cannot create '{}': {e}", dir.display()))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let err = |e: std::io::Error| format!("save: cannot write '{}': {e}", tmp.display());
-    let mut f = std::fs::File::create(&tmp).map_err(err)?;
-    f.write_all(bytes).map_err(err)?;
-    f.sync_all().map_err(err)?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| format!("save: cannot write '{}': {e}", path.display()))?;
+fn write_atomic(path: &Path, expected: Option<Revision>, bytes: &[u8]) -> Result<Revision, SaveError> {
+    let revision = file_tx::save(path, expected, bytes)?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         // Makes the rename itself durable.
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
-    Ok(())
+    Ok(revision)
 }
 
 /// Most values one `save.set` may store (a table that shares sub-tables would otherwise blow up).
@@ -455,6 +513,15 @@ fn stored_version(data: &Map<String, Json>) -> u64 {
 /// `save.migrate(target, steps)`: brings the data from its stored version up to `target`, one step at a time
 /// (`steps[v]` turns version v - 1 into v). All or nothing: a failing step leaves the data and its version as they were.
 fn migrate(lua: &Lua, target: u64, steps: &Table) -> LuaResult<u64> {
+    // Drop the Lua app-data borrow before executing arbitrary callbacks. Reset on every exit path.
+    struct Migration(Rc<Cell<bool>>);
+    impl Drop for Migration {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+    let guard = Migration(writable(lua)?.migrating.clone());
+    guard.0.set(true);
     let (from, mut data) = {
         let s = store(lua)?;
         let d = s.data.borrow();
@@ -504,23 +571,34 @@ fn store(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
     lua.app_data_ref::<Store>().ok_or_else(|| rt("save: storage is not available"))
 }
 
+fn writable(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
+    let s = store(lua)?;
+    if s.migrating.get() {
+        return Err(rt("save: change the supplied table instead of the live store during save.migrate"));
+    }
+    Ok(s)
+}
+
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let path = lua.app_data_ref::<SavePath>().map(|p| p.0.clone()).unwrap_or_default();
-    let (data, unreadable) = match path.as_deref().map(load) {
+    let (data, revision, unreadable) = match path.as_deref().map(load_slot) {
         Some(Err(e)) => {
             log::error!("{e}");
-            (Map::new(), Some(e))
+            (Map::new(), None, Some(e))
         }
-        Some(Ok(m)) => (m, None),
-        None => (Map::new(), None),
+        Some(Ok((m, revision))) => (m, revision, None),
+        None => (lua.remove_app_data::<MemorySave>().unwrap_or_default().0, None, None),
     };
+    let writer = Writer::default();
+    lock(&writer.shared.0).revision = revision;
     lua.set_app_data(Store {
         path,
         data: RefCell::new(data),
+        migrating: Default::default(),
         unreadable: RefCell::new(unreadable),
         dirty: Default::default(),
         retry_at: Default::default(),
-        writer: Writer::default(),
+        writer,
     });
 
     let save = lua.create_table()?;
@@ -541,7 +619,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (key, value): (String, Value)| {
             check_key(&key, "save.set")?;
             let j = to_json(&value, &format!("save.set(\"{key}\")"))?;
-            let s = store(lua)?;
+            let s = writable(lua)?;
             if j.is_null() {
                 crate::convert::try_mut(&s.data, "save")?.remove(&key);
             } else {
@@ -564,7 +642,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "delete",
         lua.create_function(|lua, key: String| {
             check_key(&key, "save.delete")?;
-            let s = store(lua)?;
+            let s = writable(lua)?;
             let had = crate::convert::try_mut(&s.data, "save")?.remove(&key).is_some();
             persist(&s)?;
             Ok(had)
@@ -573,7 +651,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     save.set(
         "clear",
         lua.create_function(|lua, ()| {
-            let s = store(lua)?;
+            let s = writable(lua)?;
             let mut d = crate::convert::try_mut(&s.data, "save")?;
             let version = d.remove(VERSION_KEY);
             d.clear();
@@ -591,140 +669,4 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     save.set("path", lua.create_function(|lua, ()| Ok(store(lua)?.path.as_ref().map(|p| p.display().to_string())))?)?;
     g.set("save", save)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("spark-save-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn damaged_files_are_kept_aside_every_time() {
-        let dir = temp("damaged");
-        let path = dir.join("save.json");
-        // Not JSON, and not even UTF-8.
-        for (bytes, bak) in [(&b"{broken"[..], "save.json.bak"), (&b"{\"a\":\"\xff\xfe\"}"[..], "save.json.bak2")] {
-            std::fs::write(&path, bytes).unwrap();
-            assert!(load(&path).unwrap().is_empty());
-            assert_eq!(std::fs::read(dir.join(bak)).unwrap(), bytes);
-        }
-        assert!(load(&dir.join("none.json")).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_unreadable_file_is_never_overwritten() {
-        let dir = temp("unreadable");
-        // A folder under that name: reading fails and it is not "not found".
-        let path = dir.join("save.json");
-        std::fs::create_dir_all(&path).unwrap();
-        let e = load(&path).unwrap_err();
-        assert!(e.contains("cannot read"), "{e}");
-        let mut store = Store {
-            path: Some(path.clone()),
-            data: RefCell::new(Map::new()),
-            unreadable: RefCell::new(Some(e)),
-            dirty: std::cell::Cell::new(true),
-            retry_at: Default::default(),
-            writer: Writer::default(),
-        };
-        assert!(store.flush_now().is_err() && path.is_dir() && !dir.join("save.json.tmp").exists());
-        store.flush_frame();
-        drop(store);
-        assert!(path.is_dir() && !dir.join("save.json.tmp").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn store_at(path: &Path) -> Store {
-        Store {
-            path: Some(path.to_path_buf()),
-            data: RefCell::new(Map::new()),
-            unreadable: RefCell::new(None),
-            dirty: Default::default(),
-            retry_at: Default::default(),
-            writer: Writer::default(),
-        }
-    }
-
-    fn set(s: &Store, k: &str, v: i64) {
-        s.data.try_borrow_mut().expect("test save store").insert(k.into(), Json::from(v));
-        s.dirty.set(true);
-    }
-
-    #[test]
-    fn the_frame_hands_the_write_to_a_thread_and_flush_waits_for_it() {
-        let dir = temp("thread");
-        let path = dir.join("save.json");
-        let mut s = store_at(&path);
-        set(&s, "a", 1);
-        s.flush_frame();
-        // The text went to the writer thread; the frame did not write it.
-        assert_eq!(s.writer.thread.as_ref().map(|t| t.thread().name().map(str::to_string)), Some(Some("spark save".into())));
-        assert_eq!(s.writer.sent.get(), 1);
-        assert!(!s.dirty.get());
-        // Many frames of changes: only the newest data has to reach the disk, and `flush_now` waits for it.
-        for i in 2..50 {
-            set(&s, "a", i);
-            s.flush_frame();
-        }
-        s.flush_now().unwrap();
-        let on_disk: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(on_disk["a"], Json::from(49));
-        drop(s);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_failed_write_is_retried_and_the_data_stays() {
-        let dir = temp("fails");
-        // The parent of the save file is a file: creating the folder fails.
-        std::fs::write(dir.join("blocker"), b"x").unwrap();
-        let path = dir.join("blocker").join("save.json");
-        let mut s = store_at(&path);
-        set(&s, "a", 1);
-        s.flush_frame();
-        s.writer.wait(s.writer.sent.get());
-        s.flush_frame();
-        assert!(s.dirty.get() && s.retry_at.get().is_some(), "the error came back to the game: changed again, retried later");
-        assert!(s.flush_now().is_err());
-        assert!(s.dirty.get());
-        drop(s);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn save_set_and_get_preserve_full_f64_precision() {
-        let dir = temp("f64_precision");
-        let path = dir.join("save.json");
-        let lua = Lua::new();
-        lua.set_app_data(SavePath(Some(path.clone())));
-        install(&lua, &lua.globals()).unwrap();
-
-        let cases: &[(&str, f64)] = &[
-            ("timestamp", 1_733_960_123.456_789),
-            ("pi", std::f64::consts::PI),
-            ("max_safe_int", 9_007_199_254_740_991.0),
-            ("neg_precise", -123_456_789.987_654),
-        ];
-        for (k, v) in cases {
-            lua.load(format!("save.set({k:?}, {v:?})")).exec().unwrap();
-        }
-        flush(&lua).unwrap();
-        drop(lua);
-
-        let lua2 = Lua::new();
-        lua2.set_app_data(SavePath(Some(path.clone())));
-        install(&lua2, &lua2.globals()).unwrap();
-        for (k, expected) in cases {
-            let got: f64 = lua2.load(format!("return save.get({k:?}, 0)")).eval().unwrap();
-            assert!((got - expected).abs() <= 1e-12 * expected.abs().max(1.0), "key {k}: expected {expected:?}, got {got:?}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

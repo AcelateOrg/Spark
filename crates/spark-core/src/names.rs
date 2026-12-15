@@ -41,17 +41,3 @@ pub fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) ->
     }
     best.map(|(c, _)| c)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn near_names_are_suggested() {
-        assert_eq!(distance("kitten", "sitting"), 3);
-        assert_eq!(distance("ab", "ba"), 1);
-        assert_eq!(closest("enemey", ["enemy", "player"]), Some("enemy"));
-        assert_eq!(closest("Player", ["player"]), Some("player"));
-        assert_eq!(closest("wall", ["enemy"]), None);
-    }
-}

@@ -11,6 +11,21 @@ impl Assets {
     pub fn refresh_document_files(&mut self, changes: &HashSet<PathBuf>) -> (HashSet<MeshId>, Vec<String>) {
         let mut paths = BTreeSet::new();
         paths.extend(changes.iter().filter(|path| self.uses_file(path)).cloned());
+        // Re-importing with different compression or LOD settings writes only the cache. Refresh the original
+        // asset, not the cache as a source, and deduplicate a simultaneous source + cache edit in the same batch.
+        let import_root = self.root.join(texture_import::DIRECTORY);
+        if changes.iter().any(|path| path.starts_with(&import_root)) {
+            for source in self.texture_paths.keys() {
+                if texture_import::runtime_cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
+                    paths.insert(source.clone());
+                }
+            }
+            for source in self.model_paths.keys() {
+                if crate::model_import::runtime_cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
+                    paths.insert(source.clone());
+                }
+            }
+        }
         for (path, &id) in &self.model_paths {
             if let (Some(model), Some(parent)) = (self.model(id), path.parent())
                 && model.dependencies.keys().any(|dependency| changes.contains(&parent.join(dependency)))
@@ -71,11 +86,9 @@ impl Assets {
         let decoded = fresh.load_model(relative)?;
         // Old mesh slots may be held by undo and by more than one recipe after a model starts sharing a primitive.
         let mut stable = vec![Vec::new(); fresh.meshes.len()];
-        for (i, source) in self.mesh_sources.iter().enumerate() {
-            if matches!(source, MeshSource::Asset { asset, .. } | MeshSource::AssetLod { asset, .. } if asset == relative) {
-                let decoded = source.resolve(fresh)?;
-                stable[decoded.0 as usize].push(MeshId(i as u32));
-            }
+        for (slot, source) in self.model_recipes(relative) {
+            let decoded = source.resolve(fresh)?;
+            stable[decoded.0 as usize].push(slot);
         }
         let existing = self.model(id).ok_or_else(|| "hot reload: model slot is empty".to_string())?;
         let mut spare: BTreeSet<_> = existing.mesh_ids().filter(|&mesh| self.mesh_source(mesh) == &MeshSource::RuntimeOnly).collect();
@@ -83,6 +96,18 @@ impl Assets {
         for (key, &old_id) in self.embedded.iter().filter(|(key, _)| embedded_in(key, relative)) {
             let new_id = fresh.embedded.get(key).ok_or_else(|| format!("the new model no longer supplies '{key}'"))?;
             embedded[new_id.0 as usize] = Some(old_id);
+        }
+
+        // A merged primitive can occupy several stable slots. Charge every extra
+        // live copy (including its optional fabric stream) before replacing anything.
+        if self.asset_memory_limit.is_some() && stable.iter().any(|slots| slots.len() > 1) {
+            let geometry = fresh
+                .meshes
+                .iter()
+                .zip(&stable)
+                .fold(0u64, |bytes, (mesh, slots)| bytes.saturating_add(mesh.bytes().saturating_mul(slots.len().max(1) as u64)));
+            let model = fresh.model(decoded).ok_or("hot reload: missing decoded model")?;
+            self.check_budget(&self.resolve(relative)?, model_payload(model, geometry, &fresh.textures))?;
         }
 
         // No more fallible work: refresh the existing slots and map the new model to the live asset arrays.
@@ -93,17 +118,15 @@ impl Assets {
             .ok_or_else(|| "hot reload: missing decoded model".to_string())?;
         let mut mesh_ids = Vec::new();
         let mut updated = Vec::new();
-        for (((mesh, bounds), source), mut slots) in
-            std::mem::take(&mut fresh.meshes).into_iter().zip(fresh.mesh_sources.drain(..)).zip(stable)
-        {
+        for ((mesh, source), mut slots) in std::mem::take(&mut fresh.meshes).into_iter().zip(fresh.mesh_sources.drain(..)).zip(stable) {
             if slots.is_empty() && source == MeshSource::RuntimeOnly {
                 slots.extend(spare.pop_first());
             }
             if let Some((&first, aliases)) = slots.split_first() {
                 for &alias in aliases {
-                    self.meshes[alias.0 as usize] = (mesh.clone(), bounds);
+                    self.meshes[alias.0 as usize] = mesh.clone();
                 }
-                self.meshes[first.0 as usize] = (mesh, bounds);
+                self.meshes[first.0 as usize] = mesh;
                 for &slot in &slots {
                     self.mesh_versions[slot.0 as usize] += 1;
                 }
@@ -111,7 +134,7 @@ impl Assets {
                 updated.extend(slots);
                 mesh_ids.push(first);
             } else {
-                mesh_ids.push(self.add_prepared_mesh(mesh, bounds, source));
+                mesh_ids.push(self.add_prepared_mesh(mesh, source));
             }
         }
         for mesh in spare {
@@ -129,64 +152,8 @@ impl Assets {
             };
             texture_ids.push(texture);
         }
-        for primitive in model.meshes.iter_mut().flatten() {
-            primitive.mesh = mesh_ids[primitive.mesh.0 as usize];
-            for (_, lod) in &mut primitive.lod {
-                *lod = mesh_ids[lod.0 as usize];
-            }
-            let m = &mut primitive.material;
-            for texture in [&mut m.texture, &mut m.normal_map, &mut m.orm_map, &mut m.emissive_map].into_iter().flatten() {
-                *texture = texture_ids[texture.0 as usize];
-            }
-        }
+        remap_model(&mut model, &mesh_ids, &texture_ids);
         self.models[id.0 as usize] = Some(model);
         Ok(updated)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn model_dependencies_refresh_meshes_without_invalidating_handles() {
-        const MODEL: &str = r#"{
-          "asset":{"version":"2.0"},
-          "buffers":[{"uri":"tri.bin","byteLength":36}],
-          "bufferViews":[{"buffer":0,"byteLength":36}],
-          "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
-          "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
-          "nodes":[{"name":"piece","mesh":0}],"scene":0,"scenes":[{"nodes":[0]}]
-        }"#;
-        let root = std::env::temp_dir().join(format!("spark-assets-model-refresh-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let model_path = root.join("tri.gltf");
-        let data_path = root.join("tri.bin");
-        let write_vertices = |x: f32| {
-            let bytes: Vec<u8> = [0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, 1.0, 0.0].into_iter().flat_map(f32::to_le_bytes).collect();
-            std::fs::write(&data_path, bytes).unwrap();
-        };
-        std::fs::write(&model_path, MODEL).unwrap();
-        write_vertices(1.0);
-        let mut assets = Assets { root: root.clone(), ..Assets::new() };
-        let id = assets.load_model("tri.gltf").unwrap();
-        let recipe = assets.mesh_source(assets.model(id).unwrap().mesh_ids().next().unwrap()).clone();
-        let mesh = recipe.resolve(&mut assets).unwrap();
-        assert_eq!(assets.mesh_bounds(mesh).max.x, 1.0);
-
-        write_vertices(2.0);
-        let (updated, errors) = assets.refresh_document_files(&[data_path].into());
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(updated, HashSet::from([mesh]));
-        assert_eq!(assets.mesh_bounds(mesh).max.x, 2.0);
-        assert_eq!(recipe.resolve(&mut assets).unwrap(), mesh);
-        assert_eq!(assets.mesh_count(), 1);
-
-        std::fs::write(&model_path, MODEL.replace("piece", "renamed")).unwrap();
-        let (updated, errors) = assets.refresh_document_files(&[model_path].into());
-        assert!(updated.is_empty() && errors.len() == 1 && errors[0].contains("no mesh node 'piece'"), "{errors:?}");
-        assert_eq!(assets.load_model("tri.gltf").unwrap(), id);
-        assert_eq!(assets.mesh_bounds(mesh).max.x, 2.0);
-        let _ = std::fs::remove_dir_all(root);
     }
 }

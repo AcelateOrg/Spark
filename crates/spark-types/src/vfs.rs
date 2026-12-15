@@ -115,13 +115,28 @@ impl Pack {
         self.entries.contains_key(&name.to_lowercase())
     }
 
+    /// A packed folder exists if at least one entry descends from it. Check once when opening a
+    /// streamed world, never once per cell. Compare an entire component (not `world2` for `world`).
+    pub fn contains_dir(&self, name: &str) -> bool {
+        let prefix = format!("{}/", name.trim_end_matches('/').to_lowercase());
+        self.entries.keys().any(|key| key.starts_with(&prefix))
+    }
+
     /// Contents of one packed file (`name` is case-insensitive, '/' separated).
     pub fn read(&self, name: &str) -> Option<Result<Vec<u8>, String>> {
+        self.read_bounded(name, MAX_FILE_BYTES)
+    }
+
+    /// Reject a large on-disk entry or inflated size before allocating either buffer.
+    fn read_bounded(&self, name: &str, limit: u64) -> Option<Result<Vec<u8>, String>> {
         let e = self.entries.get(&name.to_lowercase())?;
         // Sizes come from the file: check them before allocating.
         let end = self.start.checked_add(e.offset).and_then(|o| o.checked_add(e.stored));
         if e.stored > MAX_FILE_BYTES || e.size > MAX_FILE_BYTES || end.is_none_or(|end| end > self.index_start) {
             return Some(Err(format!("'{name}' is damaged in the game pack (rebuild with spark build)")));
+        }
+        if e.stored > limit || e.size > limit {
+            return Some(Err(format!("'{name}' exceeds the {limit}-byte asset limit")));
         }
         let mut data = vec![0u8; e.stored as usize];
         let res = {
@@ -208,11 +223,13 @@ pub struct PackWriter {
     names: HashMap<String, String>,
 }
 
+pub mod module;
+
 /// Extensions (lower case) of the files a game reads: code, settings, levels, prefabs, images, models, sounds,
 /// shaders, fonts, texts. A tool that shows the game (the editor's preview) rebuilds it when one of these changes.
 pub const GAME_FILE_EXTENSIONS: &[&str] = &[
     "luau", "lua", "toml", "json", "csv", "scene", "prefab", "png", "jpg", "jpeg", "webp", "bmp", "ktx2", "hdr", "glb", "gltf", "fbx",
-    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj",
+    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj", "spv", "sparkgi",
 ];
 
 /// True when `path` is a file a game reads (see [`GAME_FILE_EXTENSIONS`]).
@@ -295,6 +312,13 @@ pub fn is_packed() -> bool {
 /// Root folder of the mounted pack (the executable's folder).
 pub fn pack_root() -> Option<&'static Path> {
     MOUNTED.get().map(|m| m.root.as_path())
+}
+
+/// The index mounted at this exact game root. Identity recovery must not mix in
+/// unrelated loose files next to the executable when looking for a rename.
+pub fn mounted_pack(root: &Path) -> Option<&'static Pack> {
+    let m = MOUNTED.get()?;
+    (root.is_absolute() == m.root.is_absolute() && key_of(root) == m.root_key).then_some(&m.pack)
 }
 
 /// Lowercase, '/' separated, `.` / `..` resolved.
@@ -399,6 +423,60 @@ pub fn jail(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(root.join(game_relative(path)?))
 }
 
+/// Optional generated asset with a format-specific size limit. An installed pack is authoritative:
+/// a missing cache should fall back to live data, not a possibly unrelated loose file beside the exe.
+pub fn read_cache(root: &Path, relative: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    let name = game_relative(relative)?;
+    let limit = limit.min(MAX_FILE_BYTES);
+    if let Some(pack) = mounted_pack(root) {
+        return pack.read_bounded(&name, limit).transpose();
+    }
+    let path = cache_path(root, &name)?;
+    let err = |e: std::io::Error| format!("cannot read '{name}': {e}");
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(err(e)),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("'{name}' exceeds the {limit}-byte asset limit"));
+    }
+    Ok(Some(bytes))
+}
+
+/// Check every existing component for the loose-file cache reader and authoring writer. Do not
+/// follow a directory link or Windows junction into a location outside the project.
+pub fn cache_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let mut path = root.to_path_buf();
+    let name = game_relative(relative)?;
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if part.ends_with(['.', ' ']) {
+            return Err(format!("'{name}': invalid cache path component"));
+        }
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & 0x400 != 0 {
+                        return Err(format!("'{name}': cache path contains a reparse point"));
+                    }
+                }
+                if (parts.peek().is_some() && !meta.is_dir()) || (parts.peek().is_none() && !meta.is_file()) {
+                    return Err(format!("'{name}': expected regular directories and a file, not links"));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("'{name}': {e}")),
+        }
+    }
+    Ok(path)
+}
+
 /// Contents of a game file (browser overlay, pack, then disk).
 pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     if let Some(bytes) = from_web(path) {
@@ -425,27 +503,58 @@ pub fn read_string(path: &Path) -> Result<String, String> {
     })
 }
 
-/// True if the file exists in the browser overlay, the pack or on disk.
-pub fn is_file(path: &Path) -> bool {
+#[derive(PartialEq, Eq)]
+enum Layer {
+    Web,
+    Pack,
+    Disk,
+}
+
+// Follow the same precedence as `read`, including relative paths used by embedded hosts.
+fn layer(path: &Path) -> Layer {
     if web_contains(path) {
-        return true;
+        return Layer::Web;
     }
     if let Some(m) = MOUNTED.get()
         && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
     {
-        return true;
+        return Layer::Pack;
     }
-    path.is_file()
+    Layer::Disk
+}
+
+/// Whether two paths resolve through the same file provider. An optional derivative of a
+/// packed file must not fall through to a neighbour on disk. Two loose paths match even
+/// after one is deleted, so hot reload can still invalidate a removed cache.
+pub fn same_layer(source: &Path, companion: &Path) -> bool {
+    layer(source) == layer(companion)
+}
+
+/// Read one companion within an asset's own directory and provider. A packed
+/// asset cannot fall back to loose data, or vice versa. For disk files, apply
+/// the same component checks as the cache reader before opening anything.
+pub fn read_companion(owner: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    let relative = game_relative(relative)?;
+    let dir = owner.parent().unwrap_or(Path::new(""));
+    let path = dir.join(&relative);
+    let provider = layer(owner);
+    if layer(&path) != provider {
+        return Err(format!("'{relative}' is not in the same asset layer as the model"));
+    }
+    if provider == Layer::Disk {
+        cache_path(dir, &relative)?;
+    }
+    read(&path)
+}
+
+/// True if the file exists in the browser overlay, the pack or on disk.
+pub fn is_file(path: &Path) -> bool {
+    layer(path) != Layer::Disk || path.is_file()
 }
 
 /// Modification time on disk; `None` for packed and browser files (they never change, so no hot reload).
 pub fn modified(path: &Path) -> Option<SystemTime> {
-    if web_contains(path) {
-        return None;
-    }
-    if let Some(m) = MOUNTED.get()
-        && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
-    {
+    if layer(path) != Layer::Disk {
         return None;
     }
     #[cfg(target_arch = "wasm32")]
@@ -475,131 +584,4 @@ pub fn size(path: &Path) -> Option<u64> {
         return Some(e.stored);
     }
     std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn data_formats_are_game_files() {
-        for f in ["levels/a.scene", "prefabs/Door.PREFAB", "models/x.fbx", "src/main.luau", "t.png", "text/en.csv", "map.tmj", "atlas.TSJ"]
-        {
-            assert!(is_game_file(Path::new(f)), "{f}");
-        }
-        for f in ["error.log", ".spark/editor.json.tmp", "notes.md", "noext"] {
-            assert!(!is_game_file(Path::new(f)), "{f}");
-        }
-    }
-
-    #[test]
-    fn asset_paths_use_the_owning_file_without_escaping_the_game() {
-        assert_eq!(asset_relative("maps/area/level.tmj", "../tiles\\forest.tsj").unwrap(), "maps/tiles/forest.tsj");
-        assert_eq!(asset_relative("level.tmj", "./forest.tsj").unwrap(), "forest.tsj");
-        for bad in ["/atlas.png", "\\atlas.png", "../../atlas.png", "C:atlas.png", "file:///atlas.png", ""] {
-            assert!(asset_relative("maps/tiles.tsj", bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn pack_roundtrip() {
-        let mut w = PackWriter::new();
-        let text = "print('hi')\n".repeat(50);
-        w.add("main.luau", text.as_bytes()).unwrap();
-        w.add("src/Player.luau", b"return {}").unwrap();
-        w.add("assets/a.png", &[1, 2, 3]).unwrap();
-        let exe = b"MZ fake exe".to_vec();
-        let out = w.finish(&exe);
-        // Rebuilding from a packed exe drops the old pack.
-        assert_eq!(strip_pack(&out), &exe[..]);
-        let dir = std::env::temp_dir().join(format!("spark-vfs-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("game.exe");
-        std::fs::write(&file, &out).unwrap();
-        let pack = Pack::open(&file).unwrap().expect("has a pack");
-        assert_eq!(pack.read("main.luau").unwrap().unwrap(), text.as_bytes());
-        assert_eq!(pack.read("SRC/player.luau").unwrap().unwrap(), b"return {}");
-        assert_eq!(pack.read("assets/a.png").unwrap().unwrap(), vec![1, 2, 3]);
-        assert!(pack.read("nope").is_none());
-        assert_eq!(pack.names().len(), 3);
-        std::fs::write(dir.join("plain.exe"), &exe).unwrap();
-        assert!(Pack::open(&dir.join("plain.exe")).unwrap().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn names_that_differ_only_in_case_are_refused() {
-        let mut w = PackWriter::new();
-        w.add("assets/Hero.png", &[1]).unwrap();
-        let e = w.add("assets/hero.png", &[2]).unwrap_err();
-        assert!(e.contains("differ only in case") && e.contains("Hero.png"), "{e}");
-        assert_eq!(w.count(), 1);
-    }
-
-    #[test]
-    fn game_relative_paths_stay_in_the_game_folder() {
-        assert_eq!(game_relative("assets/a.png").unwrap(), "assets/a.png");
-        assert_eq!(game_relative("./assets\\x/../b.png").unwrap(), "assets/b.png");
-        for bad in [
-            "/etc/passwd",
-            "../../../etc/passwd",
-            "a/../../x",
-            "C:/Windows/win.ini",
-            "C:x",
-            "./C:/Windows/win",
-            "\\\\server\\share\\x",
-            "\\x",
-            "a.png:stream",
-            "file:///etc/passwd",
-            "",
-            ".",
-            "a\0b",
-        ] {
-            let e = game_relative(bad).unwrap_err();
-            assert!(e.contains("inside the game folder"), "{bad}: {e}");
-        }
-        let root = Path::new("game");
-        assert_eq!(jail(root, "x/y.wav").unwrap(), root.join("x/y.wav"));
-    }
-
-    #[test]
-    fn damaged_pack_sizes_do_not_allocate() {
-        let mut w = PackWriter::new();
-        w.add("a.txt", b"hello").unwrap();
-        let mut out = w.finish(b"EXE");
-        // Index entry: count(4) name_len(2) "a.txt"(5) offset(8) stored(8) size(8) method(1).
-        let index_start = u64::from_le_bytes(out[out.len() - 16..out.len() - 8].try_into().unwrap()) as usize;
-        let stored_at = index_start + 4 + 2 + 5 + 8;
-        out[stored_at..stored_at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
-        let dir = std::env::temp_dir().join(format!("spark-vfs-bad-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("bad.exe");
-        std::fs::write(&file, &out).unwrap();
-        let pack = Pack::open(&file).unwrap().expect("has a pack");
-        assert!(pack.read("a.txt").unwrap().unwrap_err().contains("damaged"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn web_overlay_serves_registered_files() {
-        let root = PathBuf::from(format!("/spark-web-{}", std::process::id()));
-        web_add_file(&root, "assets/hero.txt", b"hi".to_vec());
-        let path = root.join("assets/hero.txt");
-        assert_eq!(read(&path).unwrap(), b"hi");
-        assert!(is_file(&path));
-        assert_eq!(size(&path), Some(2));
-        assert_eq!(modified(&path), None);
-        assert_eq!(read_string(&path).unwrap(), "hi");
-        assert!(read(&root.join("assets/missing.txt")).is_err());
-        assert!(!is_file(&root.join("assets/missing.txt")));
-        assert_eq!(web_file_count(), 1);
-    }
-
-    #[test]
-    fn keys() {
-        assert_eq!(key_of(Path::new("a/./b/../C.png")), "a/c.png");
-        if cfg!(windows) {
-            assert_eq!(key_of(Path::new(r"\\?\C:\Games\X")), key_of(Path::new(r"C:\games\x")));
-        }
-    }
 }

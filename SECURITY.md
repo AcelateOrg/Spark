@@ -14,10 +14,11 @@ reproduces it. You can expect an acknowledgement within a week.
 - Game scripts are trusted code (they run Luau with the full Spark API), in a sandboxed VM (read-only built-in tables) with a
   memory limit. Asset and `require` paths are confined to the game folder.
 - Devtools listens on `127.0.0.1` only; commands need the token the editor gives the game it starts.
-- Preview self-update is disabled: `spark update` downloads and runs nothing. Use a release archive and check the
-  published `.sha256` before installing it. The manual installers check downloads by default; check a local archive
+- `spark update [NAME]` updates project packages. Engine self-update (`spark update --self`) is disabled in this
+  preview and runs no installer. To update the engine, check the published `.sha256` before installing a release
+  archive. The manual installers check downloads by default; verify a local archive
   yourself before passing it to an installer. The checksum comes from the same release, so it detects corruption but
   cannot authenticate the publisher. No trusted signing key is embedded. If a trusted `spark.pub` is made available,
   a signed release can be checked manually with `minisign -Vm SHA256SUMS -p spark.pub` and the archive's checksum.
 
-Known open issues are listed in `docs/dev/STATUS.md` (Open risks).
+Known open issues are listed in [Open risks](docs/dev/ROADMAP.md#open-risks).

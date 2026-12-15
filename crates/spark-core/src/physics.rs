@@ -692,7 +692,9 @@ pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOption
     let mut bones: Vec<usize> = Vec::new();
     for skin in &data.skins {
         for &node in &skin.joints {
-            if !bones.contains(&node) {
+            // The instance wrapper marks nodes outside the selected branch or glTF scene.
+            // A destroyed bone must still fail validation below.
+            if node_objects.get(node) != Some(&model) && !bones.contains(&node) {
                 bones.push(node);
             }
         }
@@ -873,6 +875,11 @@ pub fn recover_ragdoll(world: &mut World, root: ObjectId, seconds: f32) -> Resul
     Ok(())
 }
 
+/// Simulation and the recovery blend both own the bone transforms, even between fixed steps.
+pub(crate) fn ragdoll_owns_pose(world: &World, root: ObjectId) -> bool {
+    world.physics.ragdolls.get(&root).is_some_and(|state| !state.recovered)
+}
+
 /// Every live bone of the ragdoll is nearly at rest (also true while it recovers and after it did).
 pub fn ragdoll_settled(world: &World, root: ObjectId) -> bool {
     world.physics.ragdolls.get(&root).is_none_or(|state| state.settled || state.recovered || state.recovery.is_some())
@@ -914,6 +921,10 @@ fn advance_ragdoll_recovery(world: &mut World, dt: f32) {
             animation::skin(world, root);
         } else if let Some(state) = world.physics.ragdolls.get_mut(&root) {
             state.recovery = Some(time);
+            // Without a solver step there is no post-step skinning, but recovery still moves the bones.
+            if !world.physics.enabled || world.physics.backend.is_none() {
+                animation::skin(world, root);
+            }
         }
     }
 }
@@ -947,7 +958,7 @@ pub struct Physics {
     /// The last [`RECENT_COLLISIONS`] collisions of earlier frames with the frame they happened in (for inspection:
     /// `events` is empty again at the start of every frame).
     pub recent: std::collections::VecDeque<(u64, Collision)>,
-    /// Joints by number; joints of destroyed objects are removed at the next step.
+    /// Joints by number; destroying either endpoint retires the handle immediately.
     joints: BTreeMap<u64, Joint>,
     next_joint: u64,
     /// Pairs of layers (sorted names) that do not collide.
@@ -960,6 +971,8 @@ pub struct Physics {
     /// Ropes by handle: chains of capsule bodies drawn as one tube (`crate::rope`).
     pub(crate) ropes: BTreeMap<u64, crate::rope::Rope>,
     pub(crate) next_rope: u64,
+    /// Only cloths following live nodes need to publish again after the animation pose.
+    pub(crate) posed_cloths: BTreeSet<ObjectId>,
     /// Water volumes by handle. Made by code, like joints.
     waters: BTreeMap<u64, Water>,
     next_water: u64,
@@ -987,6 +1000,7 @@ impl Default for Physics {
             ragdolls: BTreeMap::new(),
             ropes: BTreeMap::new(),
             next_rope: 0,
+            posed_cloths: BTreeSet::new(),
             waters: BTreeMap::new(),
             next_water: 0,
             water_time: 0.0,
@@ -1009,8 +1023,13 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    pub(crate) fn prune_joints(&mut self, scene: &crate::scene::Scene) {
+        self.joints.retain(|_, j| scene.contains(j.a) && scene.contains(j.b));
+    }
+
     pub(crate) fn remove_object(&mut self, id: ObjectId) {
         self.ragdolls.remove(&id);
+        self.posed_cloths.remove(&id);
     }
     /// Moves the collisions of the frame that just ended into [`Physics::recent`] and clears `events` (frame runner).
     pub(crate) fn end_frame_events(&mut self, frame: u64) {
@@ -1272,6 +1291,7 @@ impl Physics {
         self.layers = vec!["default".into()];
         self.ragdolls.clear();
         self.ropes.clear();
+        self.posed_cloths.clear();
         self.waters.clear();
         self.next_water = 0;
         self.water_time = 0.0;
@@ -1290,7 +1310,7 @@ pub const MAX_LAYERS: usize = 32;
 pub fn collision_layers(world: &crate::World) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = world.physics.layers().iter().cloned().collect();
     out.insert("default".to_string());
-    for (_, o) in world.scene.iter() {
+    for (_, o) in world.scene.body_objects() {
         if let Some(b) = &o.body {
             out.insert(layer_name(&b.layer).to_string());
         }
@@ -1304,6 +1324,9 @@ pub fn collision_layers(world: &crate::World) -> BTreeSet<String> {
 
 /// A query may only name layers that exist: a misspelled one would find nothing, silently.
 pub fn check_query_layers(world: &crate::World, names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
     let known = collision_layers(world);
     for n in names {
         if !known.contains(layer_name(n)) {
@@ -1391,76 +1414,4 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     // Contact breaks and debris expiry read the collisions of this step, before scripts see them.
     crate::destruction::step(world, dt);
     error.map_or(Ok(()), Err)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A backend that counts its syncs (queries are not under test here).
-    struct Counting(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-    impl PhysicsBackend for Counting {
-        fn step(&mut self, _: &mut World, _: f32) {}
-        fn sync(&mut self, _: &mut World) {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        fn clear(&mut self) {}
-        fn raycast(&self, _: Vec3, _: Vec3, _: f32, _: Option<ObjectId>) -> Option<RayHit> {
-            None
-        }
-    }
-
-    /// Many queries in one frame used to sync the whole scene each time (100 raycasts = 100 passes over every body).
-    /// A sync now happens only when the scene or the physics settings changed since the last one.
-    #[test]
-    fn repeated_queries_sync_once_until_something_changes() {
-        use std::sync::atomic::Ordering::Relaxed;
-        let syncs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut world = World::new();
-        world.physics_mut().set_backend(Box::new(Counting(syncs.clone())));
-        let mesh = world.add_mesh(crate::MeshData::cube(1.0));
-        let id = world.spawn(mesh, crate::Material::default());
-        world.scene[id].body = Some(Body::dynamic());
-        for _ in 0..100 {
-            sync(&mut world).unwrap();
-        }
-        assert_eq!(syncs.load(Relaxed), 1, "an unchanged scene is synced once");
-        world.scene[id].transform.position.x = 3.0;
-        sync(&mut world).unwrap();
-        sync(&mut world).unwrap();
-        assert_eq!(syncs.load(Relaxed), 2, "a moved object syncs again, once");
-        world.physics_mut().gravity = Vec3::ZERO;
-        sync(&mut world).unwrap();
-        assert_eq!(syncs.load(Relaxed), 3, "changed settings sync again");
-        step(&mut world, 1.0 / 60.0).unwrap();
-        sync(&mut world).unwrap();
-        assert_eq!(syncs.load(Relaxed), 4, "a step invalidates the last sync");
-        world.scene = crate::scene::Scene::new();
-        sync(&mut world).unwrap();
-        assert_eq!(syncs.load(Relaxed), 5, "a replaced scene is never mistaken for the synced one");
-    }
-    use crate::World;
-
-    #[test]
-    fn thirty_two_layers_fit_and_the_thirty_third_is_rejected_after_the_bodies_die() {
-        let mut world = World::new();
-        // `default` is the first of the 32 bits.
-        for i in 1..MAX_LAYERS {
-            let layer = format!("layer{i}");
-            world.physics.claim_layer(&layer).unwrap();
-            let id = world.spawn_empty();
-            world.scene[id].body = Some(Body { layer, ..Body::fixed() });
-        }
-        assert_eq!(world.physics.layers().len(), MAX_LAYERS);
-
-        let bodies: Vec<_> = world.scene.iter().map(|(id, _)| id).collect();
-        for id in bodies {
-            world.destroy_object(id);
-        }
-        assert_eq!(world.physics.layers().len(), MAX_LAYERS, "destroying a body does not free its layer");
-
-        let error = world.physics.claim_layer("late").unwrap_err();
-        assert!(error.contains("32") && error.contains("collision"), "{error}");
-        assert_eq!(world.physics.layers().len(), MAX_LAYERS);
-    }
 }

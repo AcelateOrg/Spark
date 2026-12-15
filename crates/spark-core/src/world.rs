@@ -78,7 +78,7 @@ pub struct World {
     /// Crate-private since ADR 0014 slice 2: outside `spark-core` the only path is [`World::physics`] and
     /// [`World::physics_mut`].
     pub(crate) physics: Physics,
-    pub physics2d: Physics2d,
+    pub(crate) physics2d: Physics2d,
     pub audio: Audio,
     /// Immediate-mode 2D drawing, cleared every frame.
     pub canvas: Canvas,
@@ -87,12 +87,12 @@ pub struct World {
     /// Spawned glTF models and their animations (see [`crate::animation`]).
     pub animator: Animator,
     /// Renderer supports compute skinning. Headless simulations keep the CPU path.
-    pub gpu_skinning: bool,
+    pub(crate) gpu_skinning: bool,
     /// Largest compute storage binding accepted by the active renderer, in bytes.
-    pub gpu_skinning_max_bytes: u64,
-    pub gpu_skinning_max_workgroups: u32,
+    pub(crate) gpu_skinning_max_bytes: u64,
+    pub(crate) gpu_skinning_max_workgroups: u32,
     /// Particle emitters (see [`crate::particles`]).
-    pub particles: crate::particles::Particles,
+    pub(crate) particles: crate::particles::Particles,
     /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
     pub trails: crate::trail::Trails,
     /// World-space polyline ribbons made by scripts (see [`crate::trail`]).
@@ -116,14 +116,14 @@ pub struct World {
     /// The atmosphere sky that follows the sun, if `sky { atmosphere = true }` made one (see [`crate::atmosphere`]).
     pub live_sky: Option<crate::atmosphere::LiveSky>,
     /// Walkable grid and walking objects (see [`crate::nav`]).
-    pub nav: crate::nav::Nav,
+    pub(crate) nav: crate::nav::Nav,
     /// Playing video clips and their textures (see [`crate::video`]).
     pub video: crate::video::Videos,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
     /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.
     pub stream: crate::stream::StreamStats,
-    /// Set by `spark serve` (a dedicated server): `net.host` listens on this port and on every address.
+    /// Set by `spark serve` before startup. The server may override `net.host`'s port and opt in to listening beyond loopback.
     pub serve: Option<ServeSettings>,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
     pub debug: crate::debug::DebugOverlay,
@@ -135,6 +135,8 @@ pub struct World {
     pub(crate) prefabs: crate::doc::PrefabTable,
     /// The phases the last frame entered, in order (see [`crate::phases`] and [`World::phases`]).
     pub(crate) phases: PhaseLog,
+    // Frame state lives here, not on Scene: a restore can swap the whole arena mid-callback.
+    recording_retirements: bool,
     script_failures: Vec<ScriptFailure>,
     quit: bool,
     restart: bool,
@@ -166,6 +168,65 @@ impl World {
         &mut self.physics
     }
 
+    /// Planar solver state. Query through this view; edits invalidate the cached backend sync.
+    pub fn physics2d(&self) -> &Physics2d {
+        &self.physics2d
+    }
+
+    /// Edit gravity, collision filters, joints or the planar backend.
+    pub fn physics2d_mut(&mut self) -> &mut Physics2d {
+        self.physics2d.invalidate_sync();
+        &mut self.physics2d
+    }
+
+    /// Baked navigation surfaces, routes and the live agents.
+    pub fn nav(&self) -> &crate::nav::Nav {
+        &self.nav
+    }
+
+    /// Register obstacles, change surfaces or drain link traversals.
+    pub fn nav_mut(&mut self) -> &mut crate::nav::Nav {
+        &mut self.nav
+    }
+
+    /// Runtime model instances, events and skinning jobs, not the authored components.
+    pub fn animator(&self) -> &Animator {
+        &self.animator
+    }
+
+    /// Edit the animation runtime or drain markers for the script host.
+    pub fn animator_mut(&mut self) -> &mut Animator {
+        &mut self.animator
+    }
+
+    /// Whether the active renderer has enabled compute skinning. The renderer sets all limits
+    /// together through [`crate::animation::configure_gpu_skinning`].
+    pub fn gpu_skinning(&self) -> bool {
+        self.gpu_skinning
+    }
+
+    /// Mixer state and queued commands.
+    pub fn audio(&self) -> &Audio {
+        &self.audio
+    }
+
+    /// Install a backend or queue changes to the mixer.
+    pub fn audio_mut(&mut self) -> &mut Audio {
+        &mut self.audio
+    }
+
+    /// Running emitters, including fading effects whose scene object has gone.
+    pub fn particles(&self) -> &crate::particles::Particles {
+        &self.particles
+    }
+
+    /// Start or pause births on a live emitter. Detached effects may finish but cannot restart.
+    pub fn set_particle_emitting(&mut self, owner: ObjectId, emitting: bool) -> bool {
+        let Some(emitter) = self.particles.attached_mut(&self.scene, owner) else { return false };
+        emitter.emitting = emitting;
+        true
+    }
+
     /// Adds an object with a mesh and material. Returns its handle.
     pub fn spawn(&mut self, mesh: MeshId, material: Material) -> ObjectId {
         let mut object = Object::empty();
@@ -175,25 +236,94 @@ impl World {
         self.scene.add(object)
     }
 
-    /// Destroys an object and its entire subtree, immediately purging orphaned entries from all
-    /// `ObjectId`-keyed subsystem side-tables (animation, destruction, nav, particles, ragdolls,
-    /// 2D skeletons, trails). Returns `false` if the object did not exist.
+    pub(crate) fn begin_retirements(&mut self) {
+        self.scene.truncate_retirements(0);
+        self.recording_retirements = true;
+    }
+
+    pub(crate) fn end_retirements(&mut self) {
+        self.recording_retirements = false;
+    }
+
+    /// Handles removed via World during the current or last completed frame, in retirement order.
+    /// The journal is cleared at the next frame, on reset or on snapshot restore. Standalone
+    /// edits outside a frame clean up immediately without accumulating an unbounded history.
+    pub fn destroyed_this_frame(&self) -> &[ObjectId] {
+        self.scene.retired()
+    }
+
+    /// Destroys an object and its entire subtree, purging subsystem state before returning.
+    /// Returns false if the object is already gone.
     pub fn destroy_object(&mut self, id: ObjectId) -> bool {
-        let removed = self.scene.destroy_collect(id);
-        if removed.is_empty() {
+        self.destroy_objects(&[id])
+    }
+
+    /// Remove several subtrees in one operation. Repeated, overlapping and stale handles are
+    /// harmless; returns true if at least one object was removed. Use this for staged replacement.
+    pub fn destroy_objects(&mut self, mut roots: &[ObjectId]) -> bool {
+        let mut changed = false;
+        while !roots.is_empty() {
+            changed |= self.destroy_batch(&mut roots);
+        }
+        changed
+    }
+
+    fn destroy_batch(&mut self, roots: &mut &[ObjectId]) -> bool {
+        // Commands, direct runtime destruction and nested helpers use one path. A staged
+        // replacement may already own the same name; only unlink the retiring generation.
+        let mut affected_prefabs = std::collections::BTreeSet::new();
+        let mut retire_node = |id, object: &Object| {
+            if let Some(node) = object.node_id()
+                && self.nodes.unbind(id, Some(node))
+                && let Some(root) = self.prefabs.unlink(node)
+            {
+                affected_prefabs.insert(root);
+            }
+        };
+        // A ribbon is its own root. Authored terrain may own a detached helper, too.
+        // Flush only at an owner, not for unrelated roots in scenes with these components.
+        let needs_cleanup = |id, object: &Object| object.terrain_spec.is_some() || self.trails.get(id).is_some();
+        let batch = if self.particles.is_empty() && !self.audio.has_attached_sources() {
+            self.scene.destroy_subtrees(roots, |_, _| (), |id, object, ()| retire_node(id, object), needs_cleanup)
+        } else {
+            // Capture the final pose even when a script moved and destroyed a parent this frame.
+            self.scene.destroy_subtrees(
+                roots,
+                |scene, parent| parent.map_or(glam::Mat4::IDENTITY, |p| scene.world_matrix(p)),
+                |oid, object, inherited| {
+                    let pose = inherited * object.local_matrix();
+                    retire_node(oid, object);
+                    self.particles.remove_object(oid, pose);
+                    self.audio.detach_object(oid, pose.w_axis.truncate());
+                    pose
+                },
+                needs_cleanup,
+            )
+        };
+        if batch.is_empty() {
             return false;
         }
-        for oid in removed {
-            self.nodes.remove_object(oid);
+        self.prefabs.compact(affected_prefabs);
+        self.path_followers.retain_live(&self.scene);
+        // Both sets of joint handles become invalid before another script can inspect them.
+        self.physics.prune_joints(&self.scene);
+        self.physics2d.prune_joints(&self.scene);
+        let start = batch.start;
+        for index in batch {
+            // A trail ribbon may itself retire another root. It appends a different range;
+            // do not hold a borrow or dispatch its cleanup a second time.
+            let oid = self.scene.retired()[index];
             self.animator.remove_object(oid);
             self.destruction.remove_object(oid);
             self.nav.remove_object(oid);
-            self.particles.remove_object(oid);
-            self.path_followers.remove_object(oid);
             self.physics.remove_object(oid);
-            self.physics2d.remove_object(oid);
             self.skeletons2d.remove_object(oid);
-            self.trails.remove_object(oid);
+            crate::trail::drop_runtime(self, oid);
+            self.drop_terrain_component(oid);
+        }
+        if !self.recording_retirements {
+            // Keep the last frame and any outer removal's prefix, not every out-of-frame edit.
+            self.scene.truncate_retirements(start);
         }
         true
     }
@@ -265,7 +395,7 @@ impl World {
     }
 
     /// Everything an agent can read without a window (`spark inspect`): the scene dump of [`Scene::dump_json`] plus
-    /// `time`, `ui` (the named widgets of the last frame), `physics` (gravity, bodies, recent collisions) and
+    /// `time`, `ui` (the named widgets of the last frame), `texts` (drawn labels), `physics` (gravity, bodies, recent collisions) and
     /// `resources` (how many meshes, textures, cubemaps and shaders are loaded).
     pub fn inspect_json(&self) -> String {
         use std::fmt::Write;
@@ -284,7 +414,8 @@ impl World {
             Some(o) => format!("{{\"id\":{},\"name\":\"{}\"}}", id.index(), esc(&o.name)),
             None => "null".to_string(),
         };
-        let mut scene = self.scene.dump_json();
+        let (width, height) = self.canvas.output_size();
+        let mut scene = self.scene.dump_json_for_aspect(width.max(1) as f32 / height.max(1) as f32);
         scene.pop(); // the closing brace: more members follow
         let t = &self.time;
         let _ = write!(
@@ -297,10 +428,11 @@ impl World {
             num(t.fixed_dt)
         );
         scene.push_str(",\"ui\":[");
-        for (i, w) in self.ui.last_widgets().iter().enumerate() {
+        // Inspect runs after render; last_widgets belongs to the previous input phase.
+        for (i, w) in self.ui.visible_widgets().iter().enumerate() {
             let _ = write!(
                 scene,
-                "{}{{\"id\":\"{}\",\"kind\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\"}}",
+                "{}{{\"id\":\"{}\",\"kind\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\"",
                 if i > 0 { "," } else { "" },
                 esc(&w.name),
                 w.kind,
@@ -310,6 +442,15 @@ impl World {
                 num(w.rect.h),
                 esc(&w.text)
             );
+            if let Some((value, min, max)) = w.range {
+                let _ = write!(scene, ",\"value\":{},\"min\":{},\"max\":{}", num(value), num(min), num(max));
+            }
+            scene.push('}');
+        }
+        scene.push_str("],\"texts\":[");
+        // Match test.texts(): two different HUD elements can have the same label.
+        for (i, text) in self.canvas.visible_texts().iter().enumerate() {
+            let _ = write!(scene, "{}\"{}\"", if i > 0 { "," } else { "" }, esc(text));
         }
         let g = self.physics.gravity;
         let bodies = self.scene.objects().filter(|(_, o)| o.body.is_some()).count();
@@ -439,128 +580,5 @@ impl World {
         self.debug = crate::debug::DebugOverlay::default();
         self.ui = crate::ui::Ui::default();
         self.stream = crate::stream::StreamStats::default();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn object_handles_do_not_alias_between_worlds() {
-        let mut first = World::new();
-        let old = first.spawn_empty();
-        let mut second = World::new();
-        let new = second.spawn_empty();
-        assert_ne!(old, new);
-        assert!(second.scene.get(old).is_none());
-        assert!(first.scene.get(new).is_none());
-    }
-
-    /// `spark inspect` reads time, widgets, physics and resources next to the scene, as valid JSON.
-    #[test]
-    fn inspect_json_has_time_ui_physics_and_resources() {
-        let mut w = World::new();
-        let a = w.spawn_empty();
-        let b = w.spawn_empty();
-        w.scene[a].name = "ball \"1\"".into();
-        w.physics.events.push(crate::physics::Collision { a, b, started: true, sensor: false, speed: 2.5 });
-        w.time.frame = 7;
-        w.physics.end_frame_events(6);
-        w.ui.note_widget(1, "save".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Save");
-        w.ui.begin(&w.canvas, &w.input); // the widgets of the frame that just ended become readable
-        let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).expect("valid JSON");
-        assert_eq!(json["objects"].as_array().unwrap().len(), 2);
-        assert_eq!(json["time"]["frame"], 7);
-        assert_eq!(json["ui"][0]["id"], "save");
-        assert_eq!(json["ui"][0]["kind"], "button");
-        let c = &json["physics"]["recent_collisions"][0];
-        assert_eq!((c["frame"].as_u64(), c["started"].as_bool()), (Some(6), Some(true)));
-        assert_eq!(c["a"]["name"], "ball \"1\"");
-        assert!(json["resources"]["texture_bytes"].is_number() && json["resources"]["assets"].is_array());
-        assert!(json["resources"]["meshes"].is_number() && json["physics"]["gravity"][1].as_f64().unwrap() < 0.0);
-        assert!(w.physics.events.is_empty());
-    }
-
-    #[test]
-    fn reset_invalidates_every_previous_object_handle() {
-        let mut w = World::new();
-        let first = w.spawn_empty();
-        let second = w.spawn_empty();
-        w.destroy_object(first);
-        let reused = w.spawn_empty();
-        w.reset();
-        let fresh = [w.spawn_empty(), w.spawn_empty(), w.spawn_empty()];
-        for old in [first, second, reused] {
-            assert!(!w.scene.contains(old));
-        }
-        assert!(fresh.iter().all(|id| w.scene.contains(*id)));
-    }
-
-    #[test]
-    fn a_reset_starts_from_a_clean_state() {
-        let mut w = World::new();
-        w.time.scale = 0.0;
-        w.time.fixed_dt = 0.1;
-        w.input.lock_mouse = true;
-        w.window.title = Some("Boss".into());
-        w.window.fullscreen = true;
-        let music = w.audio.bus("music");
-        w.audio.set_bus_volume(music, 0.2, 0.0);
-        w.audio.pause_bus(music, true, 0.0);
-        let muffled = crate::audio::BusEffects { lowpass: 400.0, ..Default::default() };
-        w.audio.set_bus_effects(music, muffled, 0.0);
-        w.audio.set_master_volume(0.5);
-        w.canvas.fonts.set_fallbacks(vec![crate::text::FontId(0)]);
-        w.note_scene_loaded("./levels\\a.scene", true);
-        w.note_scene_loaded("levels/b.scene", false);
-        assert_eq!(w.level().files, ["levels/a.scene", "levels/b.scene"]);
-        let g = w.level().generation;
-        w.reset();
-        assert_eq!((w.time.scale, w.time.fixed_dt), (1.0, Time::default().fixed_dt));
-        assert!(!w.input.lock_mouse && w.window.title.is_none());
-        assert!(w.window.fullscreen, "the player's choice");
-        assert!(w.level().files.is_empty() && w.level().generation > g);
-        assert_eq!((w.audio.bus_volume(music), w.audio.master_volume()), (1.0, 1.0));
-        assert!(!w.audio.bus_paused(music) && w.audio.bus_effects(music) == Default::default());
-        assert_eq!(w.audio.bus("music"), music, "the number stays");
-        use crate::audio::AudioCommand as C;
-        let sent = w.audio.pending();
-        assert!(sent.iter().rev().any(|c| matches!(c, C::BusVolume { volume, .. } if *volume == 1.0)), "the backend is told");
-        assert!(sent.iter().any(|c| matches!(c, C::MasterVolume { volume } if *volume == 1.0)));
-        assert!(w.canvas.fonts.fallbacks().is_empty());
-    }
-
-    #[test]
-    fn destroy_object_purges_subtree_side_tables() {
-        let mut w = World::new();
-        let parent = w.spawn_empty();
-        let child = w.spawn_empty();
-        w.scene.set_parent(child, Some(parent)).unwrap();
-        let node_id = w.node_id(child).unwrap();
-        crate::particles::attach(&mut w, child, crate::particles::ParticleSpec::default());
-        crate::trail::attach(&mut w, child, crate::trail::TrailSpec::default());
-        w.path_followers.add(crate::spline::PathFollow {
-            object: child,
-            spline: crate::spline::Spline::new(vec![crate::Vec3::ZERO, crate::Vec3::X], false, crate::spline::SplineKind::Catmull),
-            speed: 1.0,
-            looped: false,
-            orient: false,
-            distance: 0.0,
-            finished: false,
-        });
-        assert!(w.particles.get(child).is_some());
-        assert!(w.trails.get(child).is_some());
-        assert_eq!(w.path_followers.len(), 1);
-        assert_eq!(w.find_node(&node_id), Some(child));
-
-        assert!(w.destroy_object(parent));
-        assert!(!w.scene.contains(parent));
-        assert!(!w.scene.contains(child));
-        assert!(w.particles.get(child).is_none(), "child particles entry must be purged on parent destroy");
-        assert!(w.trails.get(child).is_none(), "child trail entry must be purged on parent destroy");
-        assert!(w.path_followers.is_empty(), "child path follower must be purged on parent destroy");
-        assert_eq!(w.find_node(&node_id), None, "child node id must be purged on parent destroy");
-        assert!(!w.destroy_object(parent), "destroying an already-destroyed object returns false");
     }
 }

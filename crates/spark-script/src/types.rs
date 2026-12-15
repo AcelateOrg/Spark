@@ -86,12 +86,12 @@ fn to_tags(v: &Value) -> LuaResult<Vec<String>> {
     Ok(out)
 }
 
-fn lod_table(lua: &Lua, lod: &[(f32, MeshId)]) -> LuaResult<Table> {
+fn lod_table(lua: &Lua, lod: Vec<(f32, LuaMesh)>) -> LuaResult<Table> {
     let t = lua.create_table()?;
     for (d, m) in lod {
         let pair = lua.create_table()?;
-        pair.push(*d)?;
-        pair.push(LuaMesh(*m))?;
+        pair.push(d)?;
+        pair.push(m)?;
         t.push(pair)?;
     }
     Ok(t)
@@ -153,6 +153,8 @@ fn unknown_property(key: &str) -> mlua::Error {
 /// `spawn(mesh, mat, { position = ..., ... })` property table.
 pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> LuaResult<()> {
     let Some(t) = props else { return Ok(()) };
+    // Setting metallic or roughness turns PBR on. An explicit flag in the same table wins regardless of pairs() order.
+    let mut explicit_pbr = None;
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let what = format!("property '{k}'");
@@ -185,6 +187,9 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 // name, position, rotation, scale, visible and the material fields: the registry accessors.
                 if let Some(acc) = crate::reflect_bind::prop_accessor(&k) {
                     acc.apply_prop(o, &v, &k, &what)?;
+                    if k == "pbr" {
+                        explicit_pbr = Some(o.material.pbr);
+                    }
                     continue;
                 }
                 match k.as_str() {
@@ -195,6 +200,9 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 }
             }
         }
+    }
+    if let Some(enabled) = explicit_pbr {
+        w.scene.get_mut(id).ok_or_else(dead)?.material.pbr = enabled;
     }
     Ok(())
 }
@@ -252,6 +260,7 @@ const OBJ_METHODS: &[&str] = &[
     "animation_state",
     "animations",
     "ik",
+    "full_body_ik",
     "foot_ik",
     "motion_matching",
     "motion_target",
@@ -263,6 +272,7 @@ const OBJ_METHODS: &[&str] = &[
     "bone",
     "root_motion",
     "root_motion_delta",
+    "motion_warp",
     "set_param",
     "trigger",
     "find",
@@ -299,9 +309,14 @@ impl UserData for Obj {
         f.add_field_method_get("x", |lua, this| read(lua, this.0, |_, o| o.transform.position.x));
         f.add_field_method_get("y", |lua, this| read(lua, this.0, |_, o| o.transform.position.y));
         f.add_field_method_get("z", |lua, this| read(lua, this.0, |_, o| o.transform.position.z));
-        f.add_field_method_set("x", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.x = v));
-        f.add_field_method_set("y", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.y = v));
-        f.add_field_method_set("z", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.z = v));
+        for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+            f.add_field_method_set(name, move |lua, this, Num(v): Num| {
+                with(lua, |w| {
+                    w.scene.transform_mut(this.0).ok_or_else(dead)?.position[axis] = v;
+                    Ok(())
+                })
+            });
+        }
         f.add_field_method_get("material", |lua, this| read(lua, this.0, |_, o| LuaMaterial(o.material)));
         // The world-space bones of the attached 2D skeleton (empty when the object has none).
         f.add_field_method_get("bones", |lua, this| crate::skeleton2d::bones_of(lua, this.0));
@@ -333,8 +348,8 @@ impl UserData for Obj {
             })
         });
         f.add_field_method_get("lod", |lua, this| {
-            let lod = read(lua, this.0, |_, o| o.lod.clone())?;
-            lod_table(lua, &lod)
+            let lod = read(lua, this.0, |w, o| o.lod.iter().map(|&(d, m)| (d, LuaMesh::retained(w, m))).collect())?;
+            lod_table(lua, lod)
         });
         f.add_field_method_set("lod", |lua, this, v: Value| {
             let lod = to_lod(&v, "lod")?;
@@ -349,7 +364,7 @@ impl UserData for Obj {
             let m = to_material(&v, "material")?;
             write(lua, this.0, |o| o.material = m)
         });
-        f.add_field_method_get("mesh", |lua, this| read(lua, this.0, |_, o| o.mesh.map(LuaMesh)));
+        f.add_field_method_get("mesh", |lua, this| read(lua, this.0, |w, o| o.mesh.map(|id| LuaMesh::retained(w, id))));
         f.add_field_method_set("mesh", |lua, this, v: Value| {
             let id = this.0;
             match v {
@@ -370,7 +385,7 @@ impl UserData for Obj {
         f.add_field_method_get("parent", |lua, this| read(lua, this.0, |_, o| o.parent().map(Obj)));
         f.add_field_method_set("parent", |lua, this, v: Value| {
             let p = to_parent(&v, "parent")?;
-            with(lua, |w| set_parent(w, this.0, p))
+            crate::object_scripts::reparent(lua, this.0, p)
         });
         crate::physics::add_object_fields(f);
         crate::physics2d::add_object_fields(f);
@@ -438,11 +453,11 @@ impl UserData for Obj {
         m.add_method("place_on", |lua, this, other: UserDataRef<Obj>| with(lua, |w| w.scene.place_on(this.0, other.0).map_err(rt)));
         m.add_method("set_parent", |lua, this, v: Value| {
             let p = to_parent(&v, "set_parent")?;
-            with(lua, |w| set_parent(w, this.0, p))
+            crate::object_scripts::reparent(lua, this.0, p)
         });
         m.add_method("children", |lua, this, ()| {
             must_exist(lua, this.0)?;
-            with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>()))
+            with(lua, |w| Ok(w.scene.children(this.0).into_iter().filter(|&id| !w.scene[id].is_transient()).map(Obj).collect::<Vec<_>>()))
         });
         m.add_method("world_position", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_position(this.0))));
         // Axes are world axes, like `world_position` and `bounds`: a script must not mix a world point with a local
@@ -503,14 +518,26 @@ fn key_name(key: &Value) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct LuaMesh(pub MeshId);
+#[derive(Clone)]
+pub struct LuaMesh(pub MeshId, Option<std::sync::Arc<spark_core::assets::ClothMeshLease>>);
+
+impl LuaMesh {
+    /// A primitive, file or custom mesh. The caller, not the cloth collector, owns it.
+    pub fn new(id: MeshId) -> Self {
+        Self(id, None)
+    }
+
+    /// Scene meshes can come from a cloth whose owner will be destroyed before Lua drops the handle.
+    fn retained(world: &World, id: MeshId) -> Self {
+        Self(id, world.assets.retain_cloth_mesh(id))
+    }
+}
 
 impl UserData for LuaMesh {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("free", |lua, this, ()| {
             with(lua, |w| {
-                if w.assets.free_mesh(this.0) {
+                if this.1.is_none() && w.assets.free_mesh(this.0) {
                     return Ok(());
                 }
                 Err(rt("mesh:free: only meshes made with Mesh.custom can be freed (the others are shared)"))
@@ -588,6 +615,9 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("clearcoat_roughness", |_, this| Ok(this.0.clearcoat_roughness));
         f.add_field_method_get("sheen", |_, this| Ok(this.0.sheen));
         f.add_field_method_get("sheen_roughness", |_, this| Ok(this.0.sheen_roughness));
+        f.add_field_method_get("sheen_color", |_, this| Ok(this.0.sheen_color.map(LuaColor)));
+        f.add_field_method_get("sheen_color_map", |_, this| Ok(this.0.sheen_color_map.map(LuaTexture)));
+        f.add_field_method_get("sheen_roughness_map", |_, this| Ok(this.0.sheen_roughness_map.map(LuaTexture)));
         f.add_field_method_get("transmission", |_, this| Ok(this.0.transmission));
         f.add_field_method_get("ior", |_, this| Ok(this.0.ior));
         f.add_field_method_get("thickness", |_, this| Ok(this.0.thickness));
@@ -625,6 +655,16 @@ impl UserData for LuaMaterial {
         });
         m.add_method("with_sheen", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_sheen(amount, rough.unwrap_or(0.5))))
+        });
+        m.add_method("with_sheen_color", |_, this, (color, ONum(rough)): (Value, ONum)| {
+            Ok(LuaMaterial(this.0.with_sheen_color(to_color(&color, "with_sheen_color")?, rough.unwrap_or(0.0))))
+        });
+        m.add_method("with_sheen_maps", |lua, this, (color, roughness): (Value, Value)| {
+            with(lua, |w| {
+                let tint = to_normal_map(w, &color, "with_sheen_maps color")?;
+                let rough = to_normal_map(w, &roughness, "with_sheen_maps roughness")?;
+                Ok(LuaMaterial(this.0.with_sheen_maps(tint, rough)))
+            })
         });
         m.add_method("with_clearcoat", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_clearcoat(amount, rough.unwrap_or(0.05))))

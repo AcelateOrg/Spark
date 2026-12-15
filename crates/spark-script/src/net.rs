@@ -56,9 +56,11 @@ struct NetRef;
 
 impl UserData for NetRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        // After a kick, a timeout or `net.close` the session object stays until the next frame clears it, but the peer
-        // number is gone: the docs promise nil when not connected.
-        f.add_field_method_get("id", |lua, _| Ok(state(lua)?.borrow().net.as_ref().filter(|n| !n.is_closed()).map(Net::id)));
+        // Before the welcome the transport has no player number yet (its internal 0 is not a peer).
+        f.add_field_method_get("id", |lua, _| {
+            Ok(state(lua)?.borrow().net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(Net::id))
+        });
+        f.add_field_method_get("dedicated", |lua, _| with(lua, |w| Ok(w.serve.is_some())));
         f.add_field_method_get("is_host", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_host)));
         f.add_field_method_get("connected", |lua, _| {
             Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| !n.is_closed() && !n.is_joining()))
@@ -250,6 +252,10 @@ impl UserData for NetRef {
                 .as_mut()
                 .filter(|n| n.is_host() && !n.is_closed())
                 .ok_or_else(|| rt("net.replicate: only the host replicates (net.host first)"))?;
+            // A leave callback or a kick can be followed by a spawn in this same
+            // frame, before host_frame prunes last frame's recipients.
+            let peers = net.peers();
+            rep.clients.retain(|peer, _| peers.contains(peer));
             crate::replicate::replicate(lua, rep, net, &obj, opts)
         });
         m.add_function("owner", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
@@ -339,6 +345,7 @@ impl UserData for NetRef {
             let known = [
                 "id",
                 "is_host",
+                "dedicated",
                 "connected",
                 "joining",
                 "reconnecting",

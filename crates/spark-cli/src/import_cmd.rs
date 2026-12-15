@@ -1,7 +1,7 @@
 //! Offline asset preparation for use by both directory projects and packed builds.
 //!
-//! `spark import .` writes the mip chain of every PNG/JPEG of a game into `spark-import/` (and, with `--lod`,
-//! simplified glTF geometry). Textures are block-compressed when the flags ask for it, by role:
+//! `spark import .` writes texture mip chains and prepared glTF models into `spark-import/`. Model rules in
+//! `spark.import.toml` override `--lod` per file. Textures are block-compressed when the flags ask for it, by role:
 //!
 //! | flags | colour textures | normal maps |
 //! |---|---|---|
@@ -11,11 +11,10 @@
 //! | `--bc5` | uncompressed | BC5 |
 //! | `--bc3 --no-bc5` or `--bc7 --no-bc5` | BC3 / BC7 | uncompressed |
 //!
-//! A file is a normal map when its stem (the file name before the extension) ends with one of the words
+//! A project may assign exact paths in `spark.import.toml`. Without a rule a file is a normal map when its stem ends in
 //! `normal`, `nrm`, `norm` or `n` after a `_`, `-` or `.` separator, compared case-insensitively (`Rock_Normal.png`
-//! and `rock.normal.png` count, `normal.png` does not); every other texture is colour. BC5 keeps the normal's x and y, which is half the bytes of a four-channel codec and what a normal-map
-//! shader reads back (z is rebuilt). Colour is BC3 unless `--bc7` asks for BC7, which keeps far more of the source
-//! in the same 16-byte tile. `--check` reports a cache written with another codec as stale.
+//! and `rock.normal.png` count, `normal.png` does not); every other texture is colour. BC5 keeps the normal's x and y,
+//! with z rebuilt in the shader. BC3, BC5 and BC7 all use 16-byte tiles. `--check` checks the effective codec.
 //!
 //! A block codec covers whole 4x4 texel tiles, so a texture whose width or height is not a multiple of 4 imports
 //! uncompressed: the report prints `(none: size not a multiple of 4)` and `--json` adds the `fallback` reason.
@@ -27,35 +26,26 @@ use engine::model_import::{self, Simplifier};
 use engine::texture_import::{self, BlockEncoder, Format};
 use serde_json::json;
 use spark_project::assets::Entry;
+use spark_project::import_profile::{self, ImportProfile, ModelRule, TextureRole as Role, TextureRule};
 
-use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag};
+use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag, take_value};
 
-const USAGE: &str = "usage: spark import [path/to/game] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]\n\
+const USAGE: &str = "usage: spark import [path/to/game] [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]\n\
+     --asset selects one game-relative texture or glTF path (exact case). Other caches are left untouched.\n\
      Colour textures: BC3 with --bc3, BC7 with --bc7 (both uncompressed without). Normal maps (the file name ends in\n\
      _normal, -normal, .normal, _nrm, _norm or _n): BC5 whenever the import compresses, unless --no-bc5; --bc5\n\
-     compresses them on their own. --lod simplifies meshes, --check writes nothing, --force rebuilds, --json one object.";
-
-/// Which channel layout a texture file holds: sRGB colour, or a tangent-space normal map's x and y.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role {
-    Color,
-    Normal,
-}
-
-/// The words that make a texture a normal map, matched against the lowercased stem and read after a separator, so
-/// `rock_normal`, `rock-normal`, `rock.normal`, `rock_nrm`, `rock_norm` and `brick_n` all count.
-const NORMAL_WORDS: [&str; 4] = ["normal", "nrm", "norm", "n"];
-
-/// A normal map when the stem (the file name before the extension) ends with a separator and a NORMAL_WORDS word,
-/// else colour: `rock_Normal.png` and `rock.normal.png` are normal maps, `normal.png` is a colour texture.
-fn role(path: &Path) -> Role {
-    let stem = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    let normal = NORMAL_WORDS.iter().any(|word| {
-        // One character of base name at least, then the separator, then the word.
-        stem.len() > word.len() + 1 && stem.ends_with(word) && matches!(stem.as_bytes()[stem.len() - word.len() - 1], b'_' | b'-' | b'.')
-    });
-    if normal { Role::Normal } else { Role::Color }
-}
+     compresses them on their own. --lod simplifies meshes, --check writes nothing, --force rebuilds, --json one object.\n\
+     Optional spark.import.toml next to game.toml (paths from spark assets, exact case):\n\
+       format_version = 1\n\
+       require_on_export = false\n\
+       [textures]\n\
+       \"art/hull.png\" = { role = \"normal\", codec = \"bc5\" }\n\
+       \"ui/map_n.png\" = { role = \"color\", codec = \"none\" }\n\
+       [models]\n\
+       \"art/bridge.glb\" = { lod = true }\n\
+     lod = true or false overrides --lod for this model only. Omit the rule to follow --lod.\n\
+     Role replaces suffix detection. Omit codec to inherit the flags, or pin none, bc3/bc7 (color) or bc5 (normal).\n\
+     --no-bc5 conflicts with pinned bc5. Set require_on_export = true to require pinned caches when building.";
 
 /// The codec each role imports as: the import settings of one `spark import` run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,12 +85,12 @@ impl Codecs {
         Ok(Self { color, normals })
     }
 
-    /// The codec a texture of this role imports as.
-    fn for_role(self, role: Role) -> Format {
-        match role {
+    /// A pinned texture ignores group defaults, even when it deliberately opts out of compression.
+    fn requested(self, rule: TextureRule) -> Format {
+        rule.codec.unwrap_or(match rule.role {
             Role::Color => self.color,
             Role::Normal => self.normals,
-        }
+        })
     }
 }
 
@@ -164,18 +154,17 @@ fn simplify(mesh: &engine::MeshData, target: usize, error: f32) -> Vec<u32> {
     meshopt::simplify(&mesh.indices, &data, target, error, meshopt::SimplifyOptions::LockBorder, None)
 }
 
-fn is_texture(path: &Path) -> bool {
-    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
-}
-
-/// The `import` object of a model in `--json`: nodes, clips and the files its textures need.
+/// The `import` object of a model in `--json`: counts, available animations (seconds) and dependencies.
 fn model_details(path: &Path, contents: &[u8], artifact: &[u8]) -> serde_json::Value {
-    let Some(prepared) = model_import::decode(path, None, contents, artifact) else {
+    let Some(prepared) = model_import::decode_with_streams(path, None, contents, artifact) else {
         return serde_json::Value::Null;
     };
     let info = prepared.import_info();
     json!({
         "nodes": info.nodes, "clips": info.clips, "triangles": info.base_triangles, "lod_levels": info.lod_levels,
+        "animations": prepared.prepared().model.clips.iter().map(|clip| json!({
+            "name": clip.name, "duration": clip.duration
+        })).collect::<Vec<_>>(),
         "dependencies": info.dependencies.iter().map(|(path, hash)| json!({
             "path": path, "sha256": engine::sha256::hex(hash)
         })).collect::<Vec<_>>(),
@@ -217,6 +206,12 @@ fn write_cache(root: &Path, path: &Path, data: &[u8]) -> Result<(), String> {
     result.map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Only explicit paths get provenance; legacy JSON stays unchanged.
+enum Pin {
+    Texture(TextureRule, Format),
+    Model(ModelRule),
+}
+
 /// One asset of the import report: the line text mode prints and the object `--json` adds.
 struct Report {
     path: String,
@@ -227,6 +222,7 @@ struct Report {
     bytes: Option<u64>,
     /// The codec a texture is stored as; None for a model.
     outcome: Option<Outcome>,
+    profile: Option<Pin>,
     /// The `import` object of `--json`: dimensions and mip levels, or nodes and clips.
     details: Option<serde_json::Value>,
     /// Why the asset failed; status is "error" then.
@@ -242,6 +238,7 @@ impl Report {
             status,
             bytes: None,
             outcome: None,
+            profile: None,
             details: None,
             error: None,
         }
@@ -249,18 +246,41 @@ impl Report {
 
     /// The line text mode prints: `assets/wall.png: imported (bc3)`, `assets/x.png: current (bc5)`.
     fn text(&self) -> String {
-        match &self.error {
+        let line = match &self.error {
             Some(error) => format!("{}: error ({error})", self.path),
             None => match self.outcome {
                 Some(outcome) => format!("{}: {} ({})", self.path, self.status, outcome.label()),
                 None => format!("{}: {}", self.path, self.status),
             },
+        };
+        match &self.profile {
+            Some(Pin::Texture(rule, requested)) => {
+                format!("{line} [{}: {} requested {}]", import_profile::FILE, rule.role.label(), requested.label())
+            }
+            Some(Pin::Model(rule)) => format!("{line} [{}: lod = {}]", import_profile::FILE, rule.lod),
+            None => line,
         }
     }
 
     /// The object one asset adds to `--json`: the codec and its fallback reason beside status and bytes.
-    fn json(&self) -> serde_json::Value {
+    fn json(&self, require_on_export: bool) -> serde_json::Value {
         let mut report = json!({"path": self.path, "kind": self.kind, "sha256": self.sha256, "status": self.status});
+        match &self.profile {
+            Some(Pin::Texture(rule, requested)) => {
+                report["role"] = rule.role.label().into();
+                report["role_source"] = import_profile::FILE.into();
+                report["requested_format"] = requested.label().into();
+                let source = if rule.codec.is_some() { import_profile::FILE } else { "flags" };
+                report["codec_source"] = source.into();
+                report["required_on_export"] = (require_on_export && rule.codec.is_some()).into();
+            }
+            Some(Pin::Model(rule)) => {
+                report["requested_lod"] = rule.lod.into();
+                report["lod_source"] = import_profile::FILE.into();
+                report["required_on_export"] = require_on_export.into();
+            }
+            None => {}
+        }
         if let Some(bytes) = self.bytes {
             report["bytes"] = bytes.into();
         }
@@ -283,6 +303,7 @@ impl Report {
 /// One `spark import` run: the game folder and the settings every asset of it is prepared with.
 struct Import<'a> {
     root: &'a Path,
+    profile: ImportProfile,
     codecs: Codecs,
     lod: bool,
     force: bool,
@@ -293,24 +314,29 @@ struct Import<'a> {
 impl Import<'_> {
     /// Everything the report says about one file of the game.
     fn report(&self, entry: &Entry) -> Report {
-        match self.prepare(entry) {
-            Ok(report) => report,
-            Err(error) => Report { error: Some(error), ..Report::new(entry, "error") },
-        }
-    }
-
-    fn prepare(&self, entry: &Entry) -> Result<Report, String> {
         let source = self.root.join(&entry.path);
-        if model_import::supported(&source) { self.model(entry, &source) } else { self.texture(entry, &source) }
+        let failed = |error| Report { error: Some(error), ..Report::new(entry, "error") };
+        if model_import::supported(&source) {
+            let rule = self.profile.model(&entry.path);
+            let lod = rule.map_or(self.lod, |rule| rule.lod);
+            let mut report = self.model(entry, &source, lod).unwrap_or_else(failed);
+            report.profile = rule.map(Pin::Model);
+            return report;
+        }
+        let rule = self.profile.resolve(&entry.path);
+        let requested = self.codecs.requested(rule);
+        let mut report = self.texture(entry, &source, requested).unwrap_or_else(failed);
+        report.profile = self.profile.get(&entry.path).map(|rule| Pin::Texture(rule, requested));
+        report
     }
 
-    /// A model: `--lod` decides whether the simplified levels are baked.
-    fn model(&self, entry: &Entry, source: &Path) -> Result<Report, String> {
+    /// Bake and check the same effective option, regardless of how it was selected.
+    fn model(&self, entry: &Entry, source: &Path, lod: bool) -> Result<Report, String> {
         let cache = model_import::cache_path(self.root, source).ok_or("invalid cache path")?;
         let contents = engine::vfs::read(source)?;
         if !self.force
             && let Ok(cached) = engine::vfs::read(&cache)
-            && model_import::is_current(source, &contents, &cached, self.lod)
+            && model_import::is_current(source, &contents, &cached, lod)
         {
             let details = self.json.then(|| model_details(source, &contents, &cached));
             return Ok(Report { bytes: Some(cached.len() as u64), details, ..Report::new(entry, "current") });
@@ -318,15 +344,14 @@ impl Import<'_> {
         if self.check {
             return Err("cache is missing, stale or imported with different options".to_owned());
         }
-        let artifact = model_import::compile(source, &contents, self.lod.then_some(simplify as Simplifier))?;
+        let artifact = model_import::compile(source, &contents, lod.then_some(simplify as Simplifier))?;
         write_cache(self.root, &cache, &artifact)?;
         let details = self.json.then(|| model_details(source, &contents, &artifact));
         Ok(Report { bytes: Some(artifact.len() as u64), details, ..Report::new(entry, "imported") })
     }
 
     /// A texture: the codec its role asks for (BC5 for a normal map, BC3 or BC7 for colour), uncompressed when none.
-    fn texture(&self, entry: &Entry, source: &Path) -> Result<Report, String> {
-        let requested = self.codecs.for_role(role(source));
+    fn texture(&self, entry: &Entry, source: &Path, requested: Format) -> Result<Report, String> {
         let cache = texture_import::cache_path(self.root, source).ok_or("invalid cache path")?;
         let contents = engine::vfs::read(source)?;
         // The cache is decoded once: its codec is only known from the header, so `is_current` (which decodes the same
@@ -363,12 +388,45 @@ fn cached_details(artifact: &[u8], contents: &[u8]) -> serde_json::Value {
     }
 }
 
+fn plan(root: &Path, selected: Option<&str>, no_bc5: bool) -> Result<(ImportProfile, Vec<Entry>), String> {
+    let profile = ImportProfile::load(root)?;
+    let entries = profile.import_entries(root, selected)?;
+    if no_bc5 && let Some((path, _)) = profile.textures().find(|(_, rule)| rule.codec == Some(Format::Bc5)) {
+        return Err(import_profile::invalid(format_args!("{path:?} pins bc5; remove --no-bc5 or change its codec to none")));
+    }
+    Ok((profile, entries))
+}
+
+fn fail(json_output: bool, code: i32, error: &str) -> i32 {
+    if json_output {
+        let mut report = crate::util::json_error("import", error);
+        report["exit_code"] = code.into();
+        report["assets"] = json!([]);
+        if report["code"] == import_profile::INVALID_PROFILE_CODE {
+            report["file"] = import_profile::FILE.into();
+            report["fix"] = spark_api::SpkCode::AssetImportProfile.fix().into();
+        }
+        print_json(&report);
+    } else {
+        eprintln!("spark import: {error}");
+    }
+    code
+}
+
 pub fn run(mut args: Vec<String>) -> i32 {
     if args.iter().any(|arg| matches!(arg.as_str(), "-h" | "--help")) {
         println!("{USAGE}");
         return EXIT_OK;
     }
     let json_output = take_flag(&mut args, "--json");
+    let selected = match take_value(&mut args, "--asset") {
+        Ok(Some(key)) if key.is_empty() || key.starts_with('-') => {
+            return fail(json_output, EXIT_USAGE, "--asset needs a game-relative path; prefix a leading dash with ./");
+        }
+        Ok(key) => key.map(|s| s.replace('\\', "/")),
+        Err(error) => return fail(json_output, EXIT_USAGE, &error),
+    };
+    let selected = selected.as_deref().map(|s| s.strip_prefix("./").unwrap_or(s));
     let (bc3, bc7) = (take_flag(&mut args, "--bc3"), take_flag(&mut args, "--bc7"));
     let (bc5, no_bc5) = (take_flag(&mut args, "--bc5"), take_flag(&mut args, "--no-bc5"));
     let lod = take_flag(&mut args, "--lod");
@@ -376,39 +434,25 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let check = take_flag(&mut args, "--check");
     let codecs = match Codecs::from_flags(bc3, bc7, bc5, no_bc5) {
         Ok(codecs) => codecs,
-        Err(message) => {
-            eprintln!("spark import: {message}\n{USAGE}");
-            return EXIT_USAGE;
-        }
+        Err(message) => return fail(json_output, EXIT_USAGE, message),
     };
     if args.len() > 1 || args.first().is_some_and(|arg| arg.starts_with('-')) || (force && check) {
-        eprintln!("{USAGE}");
-        return EXIT_USAGE;
+        return fail(json_output, EXIT_USAGE, USAGE);
     }
     let path = args.first().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root =
         match path.canonicalize().and_then(|p| if p.is_dir() { Ok(p) } else { Err(std::io::Error::other("expected a game directory")) }) {
             Ok(root) => root,
-            Err(error) => {
-                eprintln!("spark import: {}: {error}", path.display());
-                return EXIT_FAILED;
-            }
+            Err(error) => return fail(json_output, EXIT_FAILED, &format!("{}: {error}", path.display())),
         };
-    let entries = match spark_project::assets::scan(&root) {
-        Ok(entries) => entries,
-        Err(error) => {
-            eprintln!("spark import: {error}");
-            return EXIT_FAILED;
-        }
+    let (profile, entries) = match plan(&root, selected, no_bc5) {
+        Ok(plan) => plan,
+        Err(error) => return fail(json_output, EXIT_FAILED, &error),
     };
-    let settings = Import { root: &root, codecs, lod, force, check, json: json_output };
+    let settings = Import { root: &root, profile, codecs, lod, force, check, json: json_output };
     let mut results = Vec::new();
     let mut ok = true;
     for entry in &entries {
-        let source = root.join(&entry.path);
-        if !model_import::supported(&source) && !is_texture(&source) {
-            continue;
-        }
         let report = settings.report(entry);
         if report.error.is_some() {
             ok = false;
@@ -416,40 +460,15 @@ pub fn run(mut args: Vec<String>) -> i32 {
         if !json_output {
             println!("{}", report.text());
         }
-        results.push(report.json());
+        results.push(report.json(settings.profile.require_on_export()));
     }
     if json_output {
         print_json(&json!({
             "command": "import", "ok": ok, "cache_format": 2,
+            "import_profile": {"format_version": import_profile::FORMAT_VERSION, "require_on_export": settings.profile.require_on_export()},
             "color": codecs.color.label(), "normals": codecs.normals.label(), "lod": lod,
             "assets": results,
         }));
     }
     if ok { EXIT_OK } else { EXIT_FAILED }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The documented roles: the endings that make a normal map, and the codec each flag set picks.
-    #[test]
-    fn names_and_flags_choose_the_codec() {
-        let normal = |name: &str| role(Path::new(name)) == Role::Normal;
-        for name in ["rock_normal.png", "rock-NORMAL.png", "rock_nrm.png", "rock_norm.png", "brick_n.png", "a.normal.png"] {
-            assert!(normal(name), "{name} is a normal map");
-        }
-        for name in ["wall.png", "normal.png", "rock_normal_map.png", "rocking.png", "rock_nx.png"] {
-            assert!(!normal(name), "{name} is colour");
-        }
-        assert_eq!(Codecs::from_flags(false, false, false, false).unwrap(), Codecs { color: Format::None, normals: Format::None });
-        assert_eq!(Codecs::from_flags(true, false, false, false).unwrap(), Codecs { color: Format::Bc3, normals: Format::Bc5 });
-        assert_eq!(Codecs::from_flags(false, true, false, false).unwrap(), Codecs { color: Format::Bc7, normals: Format::Bc5 });
-        assert_eq!(Codecs::from_flags(false, false, true, false).unwrap(), Codecs { color: Format::None, normals: Format::Bc5 });
-        assert_eq!(Codecs::from_flags(true, false, false, true).unwrap(), Codecs { color: Format::Bc3, normals: Format::None });
-        assert_eq!(Codecs::from_flags(true, true, false, false), Err("--bc3 and --bc7 cannot be combined"));
-        assert_eq!(Codecs::from_flags(false, false, true, true), Err("--bc5 and --no-bc5 cannot be combined"));
-        assert_eq!(Outcome::new(Format::Bc7, 64, 32).label(), "bc7");
-        assert_eq!(Outcome::new(Format::Bc7, 30, 32).label(), "none: size not a multiple of 4");
-    }
 }

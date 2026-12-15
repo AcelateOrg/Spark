@@ -195,14 +195,18 @@ impl Exposure {
         }
     }
 
-    /// Drops the frame waiting to be read back. A map that is held is released so the next record can copy again.
+    /// Turning the meter off or starting a new level discards the previous luminance and adaptation.
     pub(crate) fn forget(&mut self) {
         self.pending = false;
+        self.average = None;
+        self.ev = 0.0;
         if let Some(target) = self.target.as_mut()
             && target.mapped
         {
             target.staging.unmap();
             target.mapped = false;
+            // A late cancellation callback still holds the old status. Never interpret it as the next map.
+            target.map_state = Arc::new(AtomicU8::new(MAP_PENDING));
         }
     }
 
@@ -211,8 +215,6 @@ impl Exposure {
     fn begin(&mut self, device: &wgpu::Device, settings: Option<&AutoExposure>, dt: f32) {
         let Some(settings) = settings else {
             self.forget();
-            self.average = None;
-            self.ev = 0.0;
             return;
         };
         if !self.pending {

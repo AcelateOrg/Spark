@@ -15,11 +15,12 @@ pub mod udp;
 
 pub use lab::NetLab;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use transport::NetError;
 pub use transport::{Channel, LinkConditioner, LinkStats, PeerId, Transport, TransportEvent};
 
 /// Version of the session protocol; both sides must have the same.
@@ -37,8 +38,12 @@ pub const MAX_QUEUED_BYTES: usize = 1 << 20;
 const HANDSHAKE: Duration = Duration::from_secs(5);
 /// A peer whose link timed out may come back this long with the same number.
 pub const RECONNECT: Duration = Duration::from_secs(10);
+/// A failed attempt to create a new transport should neither spin nor end the session.
+const REDIAL_DELAY: Duration = Duration::from_millis(250);
 /// Reliable messages kept for a peer whose link is lost, until it is back (more: it leaves with `"too slow"`).
 const MAX_BACKLOG_BYTES: usize = 1 << 20;
+/// Limit catch-up work per peer and poll, leaving room for new traffic.
+const BACKLOG_BURST: usize = 64;
 /// How often the host tells its clients its tick.
 const CLOCK_EVERY: Duration = Duration::from_millis(250);
 /// Most players a host accepts.
@@ -95,15 +100,74 @@ pub enum Target {
 /// A new transport to the host, for a client that reconnects.
 pub type Dial = Box<dyn FnMut() -> Result<(Box<dyn Transport>, PeerId), String> + Send>;
 
+/// Reliable messages accepted by the session but not yet by its transport.
+#[derive(Default)]
+struct Backlog {
+    queue: VecDeque<Vec<u8>>,
+    bytes: usize,
+    blocked_since: Option<Instant>,
+}
+
+impl Backlog {
+    fn enqueue(&mut self, body: &[u8]) -> Result<(), NetError> {
+        if self.queue.len() >= MAX_QUEUED || body.len() > MAX_BACKLOG_BYTES - self.bytes {
+            return Err(NetError::TooSlow { messages: self.queue.len(), bytes: self.bytes });
+        }
+        self.bytes += body.len();
+        self.queue.push_back(body.to_vec());
+        Ok(())
+    }
+
+    fn send(&mut self, transport: &mut dyn Transport, link: Option<PeerId>, channel: Channel, body: &[u8]) -> Result<(), NetError> {
+        if let Some(peer) = link
+            && (channel != Channel::Reliable || self.queue.is_empty())
+        {
+            match transport.send(peer, channel, body) {
+                // The link may already be gone, just before poll reports the disconnect.
+                Err(NetError::UnknownPeer(_) | NetError::Closed | NetError::Io(_)) => {}
+                result => return result,
+            }
+        }
+        // A new reliable message must not overtake the unsent tail of a reconnect.
+        if channel == Channel::Reliable {
+            self.enqueue(body)?;
+        }
+        Ok(())
+    }
+
+    /// Keep a refused packet at the head for the next poll. A permanently stalled
+    /// transport ends the session explicitly rather than silently losing its tail.
+    fn flush(&mut self, transport: &mut dyn Transport, peer: PeerId) -> Result<(), String> {
+        for _ in 0..BACKLOG_BURST {
+            let Some(body) = self.queue.front() else { break };
+            if let Err(error) = transport.send(peer, Channel::Reliable, body) {
+                if matches!(error, NetError::TooBig { .. }) {
+                    return Err(error.to_string());
+                }
+                let now = transport.now();
+                if now.duration_since(*self.blocked_since.get_or_insert(now)) >= RECONNECT {
+                    return Err("too slow".into());
+                }
+                break;
+            }
+            self.blocked_since = None;
+            self.bytes -= body.len();
+            self.queue.pop_front();
+        }
+        Ok(())
+    }
+}
+
 /// One player as the host sees it.
 struct Player {
     /// The transport connection now; `None` while lost.
     link: Option<PeerId>,
+    /// Negotiated once when the slot is created; a resumed link keeps the slot's protocol.
+    owner_epochs: bool,
     token: u64,
     lost_since: Option<Instant>,
     /// Reliable messages sent while the link was lost.
-    backlog: Vec<Vec<u8>>,
-    backlog_bytes: usize,
+    backlog: Backlog,
 }
 
 enum Side {
@@ -125,11 +189,47 @@ enum Side {
         token: Option<u64>,
         dial: Option<Dial>,
         lost_since: Option<Instant>,
-        backlog: Vec<Vec<u8>>,
-        backlog_bytes: usize,
-        /// The host's tick, when it was heard, and its tick rate.
-        clock: Option<(f64, Instant, f64)>,
+        backlog: Backlog,
+        clock: Option<ClientClock>,
     },
+}
+
+/// Clock samples estimate host time at receipt. Varying delivery delay and RTT can
+/// move that estimate either way; the time presented to interpolation must not rewind.
+struct ClientClock {
+    /// Last raw host tick, independent of both latency and extrapolation.
+    sample: u64,
+    at: Instant,
+    rate: f64,
+    start: f64,
+    correction: f64,
+}
+
+impl ClientClock {
+    fn observe(clock: &mut Option<Self>, v: &Value, now: Instant, rtt: Duration) {
+        let (Some(sample), Some(rate)) = (v.get("tick").and_then(Value::as_u64), v.get("rate").and_then(Value::as_f64)) else {
+            return;
+        };
+        if rate < 0.0 {
+            return;
+        }
+        let target = sample as f64 + rtt.as_secs_f64() * 0.5 * rate;
+        // Samples are sequenced. Only a decrease of the host's raw tick (not
+        // a slow packet) starts a new timeline, e.g. after a scene reset.
+        let start = match clock {
+            Some(old) if sample >= old.sample => old.tick(now),
+            _ => target,
+        };
+        *clock = Some(Self { sample, at: now, rate, start, correction: target - start });
+    }
+
+    fn tick(&self, now: Instant) -> f64 {
+        // Pay off the phase error over one update interval. For a larger delay,
+        // hold until the new estimate catches up, then continue at the host rate.
+        let elapsed = now.duration_since(self.at).as_secs_f64();
+        let phase = (elapsed / CLOCK_EVERY.as_secs_f64()).min(1.0);
+        self.start + (elapsed * self.rate + phase * self.correction).max(0.0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -139,6 +239,8 @@ enum ClientState {
         said_hello: bool,
     },
     Joined,
+    /// Do not consume any more events from the previous transport.
+    Redial(Instant),
     /// The link was lost; waiting for the new one, then for the welcome.
     Resuming {
         said_hello: bool,
@@ -247,19 +349,19 @@ impl Net {
         port: u16,
         dial: Option<Dial>,
     ) -> Self {
-        let hello = json!({ "t": "hello", "magic": MAGIC, "v": PROTOCOL, "game": game, "pw": password });
+        let hello = json!({ "t": "hello", "magic": MAGIC, "v": PROTOCOL, "game": game, "pw": password, "owner_epochs": true });
+        let started = transport.now();
         Self {
             transport,
             side: Side::Client {
                 server,
                 hello,
                 state: ClientState::Joining { said_hello: false },
-                started: Instant::now(),
+                started,
                 token: None,
                 dial,
                 lost_since: None,
-                backlog: Vec::new(),
-                backlog_bytes: 0,
+                backlog: Backlog::default(),
                 clock: None,
             },
             id: 0,
@@ -289,7 +391,7 @@ impl Net {
 
     /// A client whose link was lost and that is dialing the host again (messages wait meanwhile).
     pub fn is_reconnecting(&self) -> bool {
-        !self.closed && matches!(self.side, Side::Client { state: ClientState::Resuming { .. }, .. })
+        !self.closed && matches!(self.side, Side::Client { state: ClientState::Redial(_) | ClientState::Resuming { .. }, .. })
     }
 
     /// Port the host listens on (a client: the port of the host).
@@ -304,6 +406,12 @@ impl Net {
             Side::Client { state, .. } if !self.closed && !matches!(state, ClientState::Joining { .. }) => vec![HOST],
             Side::Client { .. } => Vec::new(),
         }
+    }
+
+    /// Whether this client understands a fresh move epoch on a reliable owner correction.
+    /// Protocol-5 clients that did not advertise the extension keep their original wire semantics.
+    pub fn supports_owner_epochs(&self, player: u32) -> bool {
+        matches!(&self.side, Side::Host { players, .. } if players.get(&player).is_some_and(|p| p.owner_epochs))
     }
 
     /// Quality of the link to a player.
@@ -321,7 +429,7 @@ impl Net {
     pub fn tick(&self) -> f64 {
         match &self.side {
             Side::Host { .. } => self.tick as f64,
-            Side::Client { clock: Some((tick, at, rate)), .. } => tick + at.elapsed().as_secs_f64() * rate,
+            Side::Client { clock: Some(clock), .. } => clock.tick(self.transport.now()),
             Side::Client { .. } => 0.0,
         }
     }
@@ -330,7 +438,7 @@ impl Net {
     pub fn tick_rate(&self) -> f64 {
         match &self.side {
             Side::Host { .. } => self.tick_rate,
-            Side::Client { clock: Some((_, _, rate)), .. } => *rate,
+            Side::Client { clock: Some(clock), .. } => clock.rate,
             Side::Client { .. } => 60.0,
         }
     }
@@ -365,57 +473,26 @@ impl Net {
         if self.is_joining() {
             return Err("not connected yet: wait for net.on(\"join\")".into());
         }
+        let is_host = self.is_host();
         let mut slow = Vec::new();
         for id in ids {
-            match &mut self.side {
+            let (link, backlog) = match &mut self.side {
                 Side::Host { players, .. } => {
                     let Some(p) = players.get_mut(&id) else { continue };
-                    let sent = match p.link {
-                        Some(link) => self.transport.send(link, channel, &body),
-                        None => Err(transport::NetError::UnknownPeer(id)),
-                    };
-                    match sent {
-                        Ok(()) => {}
-                        // The transport refuses what it will not buffer: this player is not reading. Fatal, because
-                        // waiting would only move the unbounded queue one layer up.
-                        Err(transport::NetError::TooSlow { .. }) => slow.push(id),
-                        // A link that died a moment ago and is not known as lost yet refuses: the message waits too.
-                        Err(_) if channel == Channel::Reliable => {
-                            p.backlog_bytes += body.len();
-                            p.backlog.push(body.clone());
-                            if p.backlog_bytes > MAX_BACKLOG_BYTES {
-                                slow.push(id);
-                            }
-                        }
-                        Err(_) => {}
-                    }
+                    (p.link, &mut p.backlog)
                 }
-                Side::Client { server, state, backlog, backlog_bytes, .. } => match state {
-                    ClientState::Joined => match self.transport.send(*server, channel, &body) {
-                        Ok(()) => {}
-                        Err(transport::NetError::TooSlow { messages, bytes }) => {
-                            return Err(format!(
-                                "the link to the host is too slow: {messages} messages ({bytes} bytes) are waiting; send less"
-                            ));
-                        }
-                        Err(_) if channel == Channel::Reliable => {
-                            *backlog_bytes += body.len();
-                            backlog.push(body.clone());
-                            if *backlog_bytes > MAX_BACKLOG_BYTES {
-                                return Err("the link to the host is lost and too much is waiting".into());
-                            }
-                        }
-                        Err(_) => {}
-                    },
-                    _ if channel == Channel::Reliable => {
-                        *backlog_bytes += body.len();
-                        backlog.push(body.clone());
-                        if *backlog_bytes > MAX_BACKLOG_BYTES {
-                            return Err("the link to the host is lost and too much is waiting".into());
-                        }
-                    }
-                    _ => {}
-                },
+                Side::Client { server, state, backlog, .. } => ((*state == ClientState::Joined).then_some(*server), backlog),
+            };
+            match backlog.send(self.transport.as_mut(), link, channel, &body) {
+                Ok(()) => {}
+                Err(NetError::TooSlow { .. }) if is_host => slow.push(id),
+                Err(NetError::TooSlow { .. }) if !backlog.queue.is_empty() => {
+                    return Err("the link to the host is lost and too much is waiting".into());
+                }
+                Err(NetError::TooSlow { messages, bytes }) => {
+                    return Err(format!("the link to the host is too slow: {messages} messages ({bytes} bytes) are waiting; send less"));
+                }
+                Err(error) => return Err(error.to_string()),
             }
         }
         for id in slow {
@@ -424,8 +501,8 @@ impl Net {
         Ok(())
     }
 
-    /// Sends engine binary data (replication states): smaller than JSON. To a player whose link is lost it is dropped
-    /// (states are sent again and again).
+    /// Sends engine binary data. A lost link drops replaceable state updates, not
+    /// reliable owner corrections: they wait in the same FIFO as spawns, despawns and RPCs.
     pub fn send_raw(&mut self, to: u32, bytes: &[u8], channel: Channel) -> Result<(), String> {
         if self.closed || self.is_joining() {
             return Err("not connected".into());
@@ -433,16 +510,21 @@ impl Net {
         if bytes.len() > MAX_MESSAGE {
             return Err(format!("{} bytes of engine data; at most {MAX_MESSAGE}", bytes.len()));
         }
-        let link = match &self.side {
-            Side::Host { players, .. } => players.get(&to).ok_or_else(|| format!("no player {to}"))?.link,
-            Side::Client { server, state: ClientState::Joined, .. } if to == HOST => Some(*server),
-            Side::Client { .. } => None,
+        let (link, backlog) = match &mut self.side {
+            Side::Host { players, .. } => {
+                let player = players.get_mut(&to).ok_or_else(|| format!("no player {to}"))?;
+                (player.link, &mut player.backlog)
+            }
+            Side::Client { server, state, backlog, .. } if to == HOST => ((*state == ClientState::Joined).then_some(*server), backlog),
+            Side::Client { .. } => return Ok(()),
         };
-        let Some(link) = link else { return Ok(()) };
+        if link.is_none() && channel != Channel::Reliable {
+            return Ok(());
+        }
         let mut packet = Vec::with_capacity(bytes.len() + 1);
         packet.push(RAW);
         packet.extend_from_slice(bytes);
-        self.transport.send(link, channel, &packet).map_err(|e| e.to_string())
+        backlog.send(self.transport.as_mut(), link, channel, &packet).map_err(|e| e.to_string())
     }
 
     /// Disconnects one client (host only); it hears `"kicked"`.
@@ -482,12 +564,22 @@ impl Net {
         if self.closed {
             return out;
         }
+        // A delayed welcome must not revive an expired session just because polling
+        // was paused. Retrying an overlapping connection never extends this deadline.
+        if let Side::Client { lost_since: Some(since), .. } = &self.side
+            && self.transport.now().duration_since(*since) > RECONNECT
+        {
+            self.end("timeout".into(), &mut out);
+            return out;
+        }
         let mut events = Vec::new();
         self.transport.poll(&mut events);
         self.counted.clear();
         for e in events {
             if self.is_host() {
                 self.host_event(e, &mut out);
+            } else if matches!(self.side, Side::Client { state: ClientState::Redial(_), .. }) {
+                break;
             } else {
                 self.client_event(e, &mut out);
             }
@@ -500,7 +592,35 @@ impl Net {
         } else {
             self.client_timers(&mut out);
         }
+        if !self.closed {
+            self.flush_backlogs(&mut out);
+        }
         out
+    }
+
+    fn flush_backlogs(&mut self, out: &mut Vec<Event>) {
+        match &mut self.side {
+            Side::Host { players, .. } => {
+                let mut failed = Vec::new();
+                for (&id, player) in players {
+                    if let Some(link) = player.link
+                        && let Err(reason) = player.backlog.flush(self.transport.as_mut(), link)
+                    {
+                        failed.push((id, reason));
+                    }
+                }
+                for (id, reason) in failed {
+                    self.drop_player(id, &reason);
+                }
+                out.extend(self.left.drain(..).map(|(id, reason)| Event::Leave(id, reason)));
+            }
+            Side::Client { server, state: ClientState::Joined, backlog, .. } => {
+                if let Err(reason) = backlog.flush(self.transport.as_mut(), *server) {
+                    self.end(reason, out);
+                }
+            }
+            Side::Client { .. } => {}
+        }
     }
 
     /// Counts a packet of a connection; true when it went over the flood limit.
@@ -515,7 +635,7 @@ impl Net {
         match e {
             TransportEvent::Connected(link) => {
                 if let Side::Host { pending, .. } = &mut self.side {
-                    pending.insert(link, Instant::now());
+                    pending.insert(link, self.transport.now());
                 }
             }
             TransportEvent::Disconnected(link, reason) => {
@@ -529,7 +649,7 @@ impl Net {
                         && let Some(p) = players.get_mut(&player)
                     {
                         p.link = None;
-                        p.lost_since = Some(Instant::now());
+                        p.lost_since = Some(self.transport.now());
                     }
                 } else {
                     if let Side::Host { players, .. } = &mut self.side {
@@ -564,7 +684,7 @@ impl Net {
     }
 
     fn host_timers(&mut self, out: &mut Vec<Event>) {
-        let now = Instant::now();
+        let now = self.transport.now();
         let Side::Host { pending, players, last_clock, .. } = &mut self.side else { return };
         // A connection that never says hello is dropped.
         let late: Vec<PeerId> = pending.iter().filter(|(_, t)| now.duration_since(**t) > HANDSHAKE).map(|(p, _)| *p).collect();
@@ -622,7 +742,17 @@ impl Net {
         } else if password.as_deref() != field("pw") {
             Some("wrong password".into())
         } else if let Some(t) = resume {
-            (!players.values().any(|p| p.token == t && p.link.is_none())).then(|| "the session expired".to_string())
+            // One direction can die first: the new connection may reach us before
+            // the old one's timeout. Never evict a live link or add a second player.
+            let now = self.transport.now();
+            match players.values().find(|p| p.token == t) {
+                Some(p) if p.link.is_some() => {
+                    self.transport.disconnect(link, "timeout");
+                    return;
+                }
+                Some(p) if p.lost_since.is_some_and(|at| now.duration_since(at) <= RECONNECT) => None,
+                _ => Some("the session expired".into()),
+            }
         } else if players.len() as u32 >= *max_players {
             Some(format!("the game is full ({max_players} players)"))
         } else {
@@ -632,39 +762,42 @@ impl Net {
             reply["reason"] = json!(reason);
             let _ = self.transport.send(link, Channel::Reliable, &encode(&reply));
             // The refusal must arrive before the disconnect; the client closes when it reads it.
-            self.refused.push((link, Instant::now()));
+            self.refused.push((link, self.transport.now()));
             return;
         }
-        let (id, token, backlog, fresh) = match resume {
+        let (id, token) = match resume {
             Some(t) => {
-                let Some((id, p)) = players.iter_mut().find(|(_, p)| p.token == t) else {
+                let Some((&id, _)) = players.iter().find(|(_, p)| p.token == t) else {
                     return;
                 };
-                p.link = Some(link);
-                p.lost_since = None;
-                p.backlog_bytes = 0;
-                (*id, t, std::mem::take(&mut p.backlog), false)
+                (id, t)
             }
-            None => {
-                let id = *next_player;
-                *next_player += 1;
-                let t = token();
-                players.insert(id, Player { link: Some(link), token: t, lost_since: None, backlog: Vec::new(), backlog_bytes: 0 });
-                (id, t, Vec::new(), true)
-            }
+            None => (*next_player, token()),
         };
         let welcome = json!({ "t": "welcome", "id": id, "token": token, "tick": tick, "rate": rate });
-        let _ = self.transport.send(link, Channel::Reliable, &encode(&welcome));
-        for b in backlog {
-            let _ = self.transport.send(link, Channel::Reliable, &b);
+        // Never announce a join or release queued messages ahead of a refused welcome.
+        if self.transport.send(link, Channel::Reliable, &encode(&welcome)).is_err() {
+            self.transport.disconnect(link, "timeout");
+            return;
         }
-        if fresh {
-            out.push(Event::Join(id));
+        match players.entry(id) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let player = entry.into_mut();
+                player.link = Some(link);
+                player.lost_since = None;
+                player.backlog.blocked_since = None;
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                *next_player += 1;
+                let owner_epochs = hello.get("owner_epochs").and_then(Value::as_bool).unwrap_or(false);
+                entry.insert(Player { link: Some(link), owner_epochs, token, lost_since: None, backlog: Backlog::default() });
+                out.push(Event::Join(id));
+            }
         }
     }
 
     fn client_event(&mut self, e: TransportEvent, out: &mut Vec<Event>) {
-        let Side::Client { server, hello, state, token, .. } = &mut self.side else { return };
+        let Side::Client { server, hello, state, token, clock, .. } = &mut self.side else { return };
         match e {
             TransportEvent::Connected(p) if p == *server => {
                 if let ClientState::Joining { said_hello } | ClientState::Resuming { said_hello } = state
@@ -675,12 +808,20 @@ impl Net {
                     if let (ClientState::Resuming { .. }, Some(t)) = (*state, *token) {
                         h["resume"] = json!(t);
                     }
-                    let _ = self.transport.send(p, Channel::Reliable, &encode(&h));
+                    if let Err(error) = self.transport.send(p, Channel::Reliable, &encode(&h)) {
+                        if matches!(state, ClientState::Resuming { .. }) {
+                            self.transport.disconnect(p, "timeout");
+                            *state = ClientState::Redial(self.transport.now() + REDIAL_DELAY);
+                        } else {
+                            self.end(error.to_string(), out);
+                        }
+                    }
                 }
             }
             TransportEvent::Disconnected(p, reason) if p == *server => match *state {
-                ClientState::Joined if reason == "timeout" => self.lose_link(out),
-                ClientState::Resuming { .. } => self.lose_link(out),
+                ClientState::Joined if reason == "timeout" => self.lose_link(),
+                ClientState::Resuming { .. } => self.lose_link(),
+                ClientState::Redial(_) => {}
                 ClientState::Joined => self.end(reason, out),
                 ClientState::Joining { .. } => {
                     let reason = reason.strip_prefix("refused: ").map(|r| format!("the host refused: {r}")).unwrap_or(reason);
@@ -695,22 +836,18 @@ impl Net {
             TransportEvent::Packet(p, channel, bytes) if p == *server => {
                 let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 match v.get("t").and_then(Value::as_str) {
-                    Some("welcome") => self.welcomed(&v, out),
+                    Some("welcome") if channel == Channel::Reliable && !matches!(state, ClientState::Joined) => self.welcomed(&v, out),
                     Some("refuse") => {
                         let reason = v.get("reason").and_then(Value::as_str).unwrap_or("no reason");
                         let why =
                             if reason == "the session expired" { "timeout".to_string() } else { format!("the host refused: {reason}") };
                         self.end(why, out);
                     }
-                    Some("clock") => {
+                    Some("clock") if channel == Channel::Sequenced && matches!(state, ClientState::Joined) => {
                         let rtt = self.transport.stats(p).map(|s| s.rtt).unwrap_or_default();
-                        if let (Some(tick), Some(rate)) = (v.get("tick").and_then(Value::as_f64), v.get("rate").and_then(Value::as_f64))
-                            && let Side::Client { clock, .. } = &mut self.side
-                        {
-                            *clock = Some((tick + rtt.as_secs_f64() / 2.0 * rate, Instant::now(), rate));
-                        }
+                        ClientClock::observe(clock, &v, self.transport.now(), rtt);
                     }
-                    Some("msg") if matches!(self.side, Side::Client { state: ClientState::Joined, .. }) => {
+                    Some("msg") if matches!(state, ClientState::Joined) => {
                         if self.flooded(p, bytes.len()) {
                             self.end("flood".into(), out);
                             return;
@@ -732,34 +869,34 @@ impl Net {
             self.end("a welcome without an id".into(), out);
             return;
         };
-        let Side::Client { server, state, token, lost_since, backlog, backlog_bytes, clock, .. } = &mut self.side else { return };
+        let Side::Client { server, state, token, lost_since, backlog, clock, .. } = &mut self.side else { return };
         let first = matches!(state, ClientState::Joining { .. });
         *state = ClientState::Joined;
         *token = v.get("token").and_then(Value::as_u64);
         *lost_since = None;
-        if let (Some(tick), Some(rate)) = (v.get("tick").and_then(Value::as_f64), v.get("rate").and_then(Value::as_f64)) {
-            *clock = Some((tick, Instant::now(), rate));
-        }
+        let rtt = self.transport.stats(*server).map(|s| s.rtt).unwrap_or_default();
+        ClientClock::observe(clock, v, self.transport.now(), rtt);
         self.id = id as u32;
-        let server = *server;
-        *backlog_bytes = 0;
-        for b in std::mem::take(backlog) {
-            let _ = self.transport.send(server, Channel::Reliable, &b);
-        }
+        backlog.blocked_since = None;
         if first {
             out.push(Event::Join(HOST));
         }
     }
 
     /// The link to the host timed out: dial again until [`RECONNECT`] is over.
-    fn lose_link(&mut self, out: &mut Vec<Event>) {
-        let Side::Client { state, lost_since, dial, server, token, .. } = &mut self.side else { return };
-        let since = *lost_since.get_or_insert_with(Instant::now);
-        if since.elapsed() > RECONNECT || token.is_none() {
-            self.end("timeout".into(), out);
-            return;
-        }
-        let Some(dial) = dial else {
+    fn lose_link(&mut self) {
+        let Side::Client { state, lost_since, .. } = &mut self.side else { return };
+        let now = self.transport.now();
+        // The first attempt is immediate. A failed resume waits just like a
+        // failed dial, measured against the original loss, not the last attempt.
+        let delay = if lost_since.is_some() { REDIAL_DELAY } else { Duration::ZERO };
+        lost_since.get_or_insert(now);
+        *state = ClientState::Redial(now + delay);
+    }
+
+    fn redial(&mut self, out: &mut Vec<Event>) {
+        let Side::Client { state, dial, server, token, .. } = &mut self.side else { return };
+        let (Some(dial), Some(_)) = (dial, token) else {
             self.end("timeout".into(), out);
             return;
         };
@@ -769,17 +906,18 @@ impl Net {
                 *server = s;
                 *state = ClientState::Resuming { said_hello: false };
             }
-            Err(_) => *state = ClientState::Resuming { said_hello: true },
+            Err(_) => *state = ClientState::Redial(self.transport.now() + REDIAL_DELAY),
         }
     }
 
     fn client_timers(&mut self, out: &mut Vec<Event>) {
-        let Side::Client { state, started, lost_since, .. } = &self.side else { return };
+        let Side::Client { state, started, .. } = &self.side else { return };
+        let now = self.transport.now();
         match state {
-            ClientState::Joining { .. } if started.elapsed() > HANDSHAKE => {
+            ClientState::Joining { .. } if now.duration_since(*started) > HANDSHAKE => {
                 self.end("the host did not answer (is a Spark game hosting there?)".into(), out);
             }
-            ClientState::Resuming { .. } if lost_since.is_some_and(|t| t.elapsed() > RECONNECT) => self.end("timeout".into(), out),
+            ClientState::Redial(at) if *at <= now => self.redial(out),
             _ => {}
         }
     }
@@ -799,8 +937,9 @@ impl Net {
         for p in self.transport.peers() {
             self.transport.disconnect(p, "closed");
         }
-        if let Side::Host { players, .. } = &mut self.side {
-            players.clear();
+        match &mut self.side {
+            Side::Host { players, .. } => players.clear(),
+            Side::Client { backlog, .. } => *backlog = Backlog::default(),
         }
     }
 

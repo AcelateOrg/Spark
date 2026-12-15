@@ -327,6 +327,8 @@ pub struct Physics2d {
     joints: BTreeMap<u64, Joint2d>,
     next_joint: u64,
     backend: Option<Box<dyn PhysicsBackend2d>>,
+    /// Scene revision already reflected in the planar backend's query data.
+    synced_at: Option<u64>,
 }
 
 impl Default for Physics2d {
@@ -341,6 +343,7 @@ impl Default for Physics2d {
             joints: BTreeMap::new(),
             next_joint: 0,
             backend: None,
+            synced_at: None,
         }
     }
 }
@@ -357,6 +360,7 @@ impl std::fmt::Debug for Physics2d {
 
 impl Physics2d {
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend2d>) {
+        self.invalidate_sync();
         self.backend = Some(backend);
     }
 
@@ -365,6 +369,7 @@ impl Physics2d {
     }
 
     pub fn clear(&mut self) {
+        self.invalidate_sync();
         self.joints.clear();
         self.events.clear();
         self.recent.clear();
@@ -373,6 +378,15 @@ impl Physics2d {
         if let Some(backend) = &mut self.backend {
             backend.clear();
         }
+    }
+
+    pub(crate) fn invalidate_sync(&mut self) {
+        self.synced_at = None;
+    }
+
+    /// Drain the frame's collisions without discarding the recent history used by inspection.
+    pub fn take_events(&mut self) -> Vec<Collision> {
+        std::mem::take(&mut self.events)
     }
 
     pub fn record(&mut self, frame: u64, collision: Collision) {
@@ -427,8 +441,8 @@ impl Physics2d {
         self.joints.get(&id)
     }
 
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.joints.retain(|_, j| j.a != id && j.b != id);
+    pub(crate) fn prune_joints(&mut self, scene: &Scene) {
+        self.joints.retain(|_, j| scene.contains(j.a) && scene.contains(j.b));
     }
 
     pub fn remove_joint(&mut self, id: u64) -> bool {
@@ -461,6 +475,7 @@ impl Physics2d {
 
     /// Hands `added` out to the world. Call [`Physics2d::check_new_layers`] first: a full table is not exceeded.
     pub fn claim_layers(&mut self, added: &[&str]) {
+        self.invalidate_sync();
         for layer in added {
             let name = layer_name(layer);
             if !self.layers.iter().any(|l| l == name) && self.layers.len() < MAX_LAYERS {
@@ -477,6 +492,7 @@ impl Physics2d {
     }
 
     pub fn set_layers_collide(&mut self, a: &str, b: &str, on: bool) {
+        self.invalidate_sync();
         let pair = layer_pair(a, b);
         if on {
             self.ignored_layers.remove(&pair);
@@ -502,7 +518,7 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 pub fn layers(world: &World) -> BTreeSet<String> {
     let mut names: BTreeSet<_> = world.physics2d.layers().iter().cloned().collect();
     names.insert("default".into());
-    names.extend(world.scene.iter().filter_map(|(_, o)| o.body2d.as_ref().map(|b| layer_name(&b.layer).to_string())));
+    names.extend(world.scene.body_objects().filter_map(|(_, o)| o.body2d.as_ref().map(|b| layer_name(&b.layer).to_string())));
     for (a, b) in &world.physics2d.ignored_layers {
         names.extend([a.clone(), b.clone()]);
     }
@@ -528,10 +544,17 @@ pub fn check_query_layers(world: &World, names: &[String]) -> Result<(), String>
     Ok(())
 }
 
+/// Multiple raycasts or overlap queries of an unchanged world only rebuild the backend once.
+/// A failed sync cannot validate its partial state; the next query will retry it.
 pub fn sync(world: &mut World) -> Result<(), String> {
+    let revision = world.scene.revision();
+    if world.physics2d.synced_at == Some(revision) {
+        return Ok(());
+    }
     let Some(mut backend) = world.physics2d.backend.take() else { return Ok(()) };
     backend.sync(world);
     let error = backend.take_error();
+    world.physics2d.synced_at = error.is_none().then_some(revision);
     world.physics2d.backend = Some(backend);
     error.map_or(Ok(()), Err)
 }
@@ -541,6 +564,7 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
         return Ok(());
     }
     let Some(mut backend) = world.physics2d.backend.take() else { return Ok(()) };
+    world.physics2d.invalidate_sync();
     backend.step(world, dt);
     let error = backend.take_error();
     world.physics2d.backend = Some(backend);

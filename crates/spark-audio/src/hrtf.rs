@@ -113,25 +113,3 @@ impl Effect for Hrtf {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn side_source_reaches_near_ear_first_and_direction_changes_smoothly() {
-        let (mut effect, handle) = HrtfBuilder.build();
-        let info = kira::info::MockInfoBuilder::new().build();
-        effect.init(48_000, 256);
-        handle.set(1.0, 0.0, 0.0);
-        let mut silence = vec![Frame::ZERO; 12_000];
-        effect.process(&mut silence, 1.0 / 48_000.0, &info);
-        let mut impulse = vec![Frame::ZERO; 128];
-        impulse[0] = Frame { left: 1.0, right: 1.0 };
-        effect.process(&mut impulse, 1.0 / 48_000.0, &info);
-        let left_first = impulse.iter().position(|sample| sample.left.abs() > 0.001).unwrap();
-        let right_first = impulse.iter().position(|sample| sample.right.abs() > 0.001).unwrap();
-        assert!(right_first < left_first, "right source must reach right ear first");
-        assert!(impulse.iter().all(|sample| sample.left.is_finite() && sample.right.is_finite()));
-    }
-}

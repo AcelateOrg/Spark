@@ -19,7 +19,7 @@
 //! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`), `spark map` (`1403`) and `spark build --web` (`1406`-`1408`) |
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
 //! | `SPK-1404`/`1405` | snapshot | `spark state-diff --restore` (a snapshot from another build, an unreadable file) |
-//! | `SPK-16xx` | assets | `spark assets --validate` and the `spark build` refusal (cache and guid health, registry kind) |
+//! | `SPK-16xx` | assets | `spark assets --validate`, `spark import` and `spark build` (cache, GUID, registry, shipping and profile errors) |
 //! | `SPK-17xx` | MCP | `spark mcp` tool errors (bad arguments `1700`, a missing game or scene `1701`, a runtime failure `1702`) |
 //! | `SPK-<AREA>-<NAME>` | diagnose | `spark diagnose` findings (mnemonic, not numbered) |
 //!
@@ -306,8 +306,8 @@ define_codes! {
 
     DeviceRefused => "SPK-1501", Render,
         "GPU cannot run Spark",
-        "The device grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid: at least 1797152 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback.",
-        "Update the GPU driver, run on a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` to see what this machine offers.";
+        "The 3D pass needs 3 storage buffers per shader stage, a 1797152-byte storage binding and 19 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 sampled textures.",
+        "Clear WGPU_BACKEND, update the GPU driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own GPU device must request sufficient limits.";
 
     InstanceBudget => "SPK-1502", Render,
         "Frame exceeds the instance binding",
@@ -338,6 +338,26 @@ define_codes! {
         "Registry row kind does not match its extension",
         "The asset registry says a file is a texture/model/sound while its extension says otherwise, so the importer and the loader disagree about it.",
         "Fix the kind in `spark.assets.toml` (or rename the file) and re-run `spark assets --update`.";
+
+    AssetNotShipped => "SPK-1606", Assets,
+        "A required asset is omitted from the build",
+        "An exported source loads a file that exists locally but is missing from this build's file list. The game could pass a local check and fail on another machine.",
+        "Move the asset to a shipped folder such as `assets/` and update its reference, or remove the matching `game.toml` exclude. Rebuild and test the exported game separately.";
+
+    BuildScriptChanged => "SPK-1607", Assets,
+        "A script changed while exporting the game",
+        "A checked Luau script was added, removed or saved again while the player was being prepared. The checked code no longer matches the export.",
+        "Save the project and run `spark build` again. The previous player is unchanged.";
+
+    AssetImportProfile => "SPK-1608", Assets,
+        "Invalid project import profile",
+        "Spark could not read `spark.import.toml`, or a version, path, texture or model rule conflicts with the accepted settings.",
+        "Check `spark schema --json` under `import_profile`, use exact paths from `spark assets .` and resolve the reported conflict. Run `spark import . --check` to inspect caches without writing.";
+
+    AmbiguousAssetMove => "SPK-1609", Assets,
+        "An asset move has more than one possible match",
+        "Missing and newly discovered files share one digest. An update cannot infer which copy should inherit a referenced asset ID or GUID.",
+        "Restore the original paths, then use `spark assets . --rename OLD NEW` for each intended move. Add other copies separately and run `spark assets . --update`.";
 
     McpBadArguments => "SPK-1700", Mcp,
         "MCP tool call has unusable arguments",

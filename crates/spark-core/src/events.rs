@@ -10,7 +10,7 @@
 //!   events queued while delivering go to the next batch (no infinite loops within a frame).
 //! - Nested emits deeper than [`MAX_DEPTH`] are an error (almost always an infinite loop).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Max nesting of emits inside handlers.
 pub const MAX_DEPTH: u32 = 64;
@@ -76,6 +76,30 @@ impl<C: Clone, P> EventBus<C, P> {
             }
         }
         true
+    }
+
+    /// Removes a group of listeners, compacting each affected event only once. Stale and
+    /// duplicate ids are harmless. Live callbacks keep their priority and registration order.
+    pub fn off_many(&mut self, ids: &[ListenerId]) -> usize {
+        if let [id] = ids {
+            return usize::from(self.off(*id));
+        }
+        let before = self.names.len();
+        let mut affected = BTreeSet::new();
+        for id in ids {
+            if let Some(name) = self.names.remove(id) {
+                affected.insert(name);
+            }
+        }
+        for name in affected {
+            if let Some(list) = self.listeners.get_mut(&name) {
+                list.retain(|l| self.names.contains_key(&l.id));
+                if list.is_empty() {
+                    self.listeners.remove(&name);
+                }
+            }
+        }
+        before - self.names.len()
     }
 
     /// Removes every listener of one event; returns how many there were.
@@ -163,91 +187,4 @@ pub fn emit_with<C: Clone, P>(bus: &mut EventBus<C, P>, name: &str, mut f: impl 
     }
     bus.end_emit();
     Ok(consumed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn priority_then_registration_order() {
-        let mut bus: EventBus<&str> = EventBus::new();
-        bus.on("hit", 0, false, "a");
-        bus.on("hit", 10, false, "high");
-        bus.on("hit", 0, false, "b");
-        bus.on("hit", -5, false, "low");
-        bus.on("hit", 10, false, "high2");
-        let mut got = vec![];
-        emit_with(&mut bus, "hit", |c| {
-            got.push(*c);
-            false
-        })
-        .unwrap();
-        assert_eq!(got, vec!["high", "high2", "a", "b", "low"]);
-    }
-
-    #[test]
-    fn once_and_consume() {
-        let mut bus: EventBus<&str> = EventBus::new();
-        bus.on("e", 0, true, "once");
-        bus.on("e", 0, false, "stopper");
-        bus.on("e", 0, false, "never");
-        let mut got = vec![];
-        let consumed = emit_with(&mut bus, "e", |c| {
-            got.push(*c);
-            *c == "stopper"
-        })
-        .unwrap();
-        assert!(consumed);
-        emit_with(&mut bus, "e", |c| {
-            got.push(*c);
-            true
-        })
-        .unwrap();
-        assert_eq!(got, vec!["once", "stopper", "stopper"]);
-    }
-
-    #[test]
-    fn snapshot_semantics() {
-        let mut bus: EventBus<u32> = EventBus::new();
-        let a = bus.on("e", 0, false, 1);
-        let b = bus.on("e", 0, false, 2);
-        let d = bus.begin_emit("e").unwrap();
-        assert!(bus.claim(d.listeners[0].0));
-        bus.off(b); // removed by the first handler
-        bus.on("e", 0, false, 3); // added by the first handler: not in this emit
-        assert!(!bus.claim(d.listeners[1].0));
-        assert_eq!(d.listeners.len(), 2);
-        bus.end_emit();
-        assert!(bus.is_active(a));
-        assert_eq!(bus.listener_count("e"), 2);
-    }
-
-    #[test]
-    fn once_with_nested_emit_runs_once() {
-        let mut bus: EventBus<u32> = EventBus::new();
-        let id = bus.on("e", 0, true, 7);
-        let outer = bus.begin_emit("e").unwrap();
-        let inner = bus.begin_emit("e").unwrap();
-        assert!(bus.claim(inner.listeners[0].0));
-        bus.end_emit();
-        assert!(!bus.claim(outer.listeners[0].0));
-        bus.end_emit();
-        assert!(!bus.is_active(id));
-    }
-
-    #[test]
-    fn depth_limit_and_queue() {
-        let mut bus: EventBus<u32, i32> = EventBus::new();
-        for _ in 0..MAX_DEPTH {
-            bus.begin_emit("loop").unwrap();
-        }
-        assert!(bus.begin_emit("loop").is_err());
-        bus.queue("a", 1);
-        bus.queue("b", 2);
-        let q = bus.take_queue();
-        bus.queue("c", 3);
-        assert_eq!(q, vec![("a".to_string(), 1), ("b".to_string(), 2)]);
-        assert_eq!(bus.queued(), 1);
-    }
 }

@@ -261,6 +261,9 @@ fn fetch(uri: Uri) -> Result<Json, String> {
 }
 
 fn storage_root(lua: &Lua) -> mlua::Result<PathBuf> {
+    if let Some(storage) = lua.app_data_ref::<save::IsolatedStorage>() {
+        return Ok(storage.0.clone());
+    }
     let save_path = lua.app_data_ref::<save::SavePath>().and_then(|path| path.0.clone());
     save_path
         .as_deref()

@@ -19,9 +19,16 @@ material handles, body, light, particles, animator), the camera and lighting of 
 the clock. It is not the world's assets, the sound mixer, the GPU or the Luau VM: restoring rewinds the state a game
 reads through `spark inspect`, not the variables a script holds. `--snapshot-ring N` keeps the state of the last N
 frames (default 8) and evicts the oldest first; `--snapshot-out PATH` writes the newest one at exit, which is "the
-state at the last frame of this run". One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes
-about 6 ms to restore. A snapshot from another engine version or a corrupt file is refused with `SPK-1404` /
-`SPK-1405`, never a crash.
+state at the last frame of this run". The size limit is 8 MiB including the header. If the file or its decoded
+state exceeds the limit, `--snapshot-out` fails with `SPK-1405` and leaves the previous file intact.
+One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes about 6 ms to restore.
+
+The writer uses the oldest format that can preserve the state: v1 for ordinary scenes, v2 for authored terrain,
+v3 for animation layers, v4 for independent fabric colors or maps, and v5 for a non-identity fabric UV transform.
+A scene using several features needs the highest of their versions. This build reads v1–v5 from the same
+engine version. Older builds reject newer formats with `SPK-1404` instead of dropping fields. A different
+engine version also gives `SPK-1404`; damaged data gives `SPK-1405`. These versions do not apply to the
+text returned by Luau `scene.snapshot()` or to test snapshots.
 
 `spark state-diff --restore FILE` puts the snapshot back into a fresh headless run of the game (`--game DIR`, the
 current folder by default) and prints that run's canonical state hash - the same `state_hash` a `spark replay` file
@@ -38,7 +45,7 @@ for a bad file or flag.
 
 
 ```
-spark map path/to/game [--frames N] [--json]
+spark map path/to/game [--frames N] [--summary] [--json]
 ```
 
 `spark map` runs the game through the same headless path as `spark check` (seed 0, no window, no GPU) and then
@@ -59,15 +66,24 @@ the components it really has, the script attached to it with its props, and the 
 Objects are sorted by their first role in that order, then by name, then by node id. One JSON object is printed:
 
 ```json
-{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1}}
+{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1,"texts":1}}
 ```
 
 A script's `props` are the values the `script` component overrides; a prop still at the default the script declares
 is not listed, so the map stays small. Exit code `0` = the run worked, `1` = the map is complete but a script
 failed (the errors carry their `SPK-` code), `2` = bad usage or no game folder: `SPK-1403` means the folder does
 not exist or has no `main.luau`, so pass the folder that contains `main.luau` or create the game with `spark new NAME`.
-`spark inspect` dumps raw geometry for one frame; `spark map` is the small, grouped picture an agent plans against.
-In the MCP server the same run is `spark_map` (`path`, `frames`).
+`--summary` reports counts by primary role and the scene files loaded from the project. It skips per-object,
+per-script and widget listings. The JSON `state` field identifies the source and mode of the run with or without
+`--summary`. `state.loaded_scenes` only contains scene files; `state.restored` distinguishes a restored snapshot.
+`summary.ui` counts named widgets. A HUD drawn with `draw.text` can have zero widgets: `summary.texts` counts
+strings drawn in that frame, including widget captions and repeated labels but not extra copies for shadows.
+For the strings themselves, read `scene.texts` from `spark inspect . --frames N --json` with the same frame count.
+
+`spark inspect` dumps raw geometry for one frame with visibility at the requested aspect ratio. For a canvas-only
+game read `scene.texts` (ordered HUD strings) and `scene.ui` (widget positions and, for ranges, `value`, `min`, `max`).
+`spark map` is the grouped picture an agent plans against.
+In the MCP server the same run is `spark_map` (`path`, `frames`, `summary`).
 
 ## Diagnosis (spark diagnose)
 
@@ -173,6 +189,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.press(key)` / `test.release(key)` | hold / release a key from the next frame on |
 | `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
 | `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
+| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
 | `test.text(s)` / `test.type(s)` | text input |
 | `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
 | `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
@@ -180,6 +197,8 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.find(name, timeout?)` | wait for an object by name (default 5 s) |
 | `test.expect(cond, msg?)` / `test.eq(actual, expected, msg?)` / `test.near(a, b, eps?, msg?)` / `test.fail(msg)` | checks (`near` works on numbers and vectors, eps 0.01) |
 | `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
+| `test.sees_exact(s)` | whether one drawn string equals `s` |
+| `test.played_sounds()` | ordered project-relative file paths requested for playback in the last completed frame. Works when headless; it checks requests, not audio output or decoding |
 | `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
 | `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI click is a press and a release in different frames, and the release is reported while `render()` runs; the test task resumes before that render, so the reaction is drawn after it. Use `test.wait_text("Playing")`, or `test.frames(2)` to read the frame the click changed |
@@ -191,7 +210,13 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
 They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
 
-**UI tests and frames.** The test task wakes at the start of a frame, before that frame's `render()`. A button reports
+**Checking a sound on key press.** After `test.press("e")`, `test.frames(1)` resumes after the game's next
+`update()` but before `render()`. A score changed in `update()` is already visible, but `test.played_sounds()`
+and `test.texts()` still describe the previous frame. For a single chime, use `test.tap("e")` (it already
+waits two frames) and immediately check `test.eq(test.played_sounds()[1], "assets/chime.wav")`. Another
+frame replaces that list. To keep the key held, use `test.press("e")` then `test.frames(2)` instead.
+
+**UI tests and frames.** The scenario resumes before the current frame's `render()`. A button reports
 its click during the `render()` of the frame after the release (a click is a press and a release in two frames), so a
 reaction that switches a branch at the top of `render()` is drawn one frame later than the task resumed.
 `test.wait_text("Playing")` waits for it and is the shortest reliable check; `test.frames(2)` is the exact wait when
@@ -239,6 +264,9 @@ test.tap(key: Key)
 test.hold(key: Key, seconds: number?)
 test.mouse(x: number, y: number)
 test.button(name: string, down: boolean)
+test.pad_button(button: PadButton, down: boolean)
+test.pad_axis(axis: PadAxis, value: number)
+test.tap_pad(button: PadButton)
 test.click(x: number?, y: number?, button: string?)
 test.text(s: string)
 test.type(s: string)
@@ -257,7 +285,9 @@ test.fail(msg: string?)
 test.step(name: string)
 test.snapshot(name: string, state: any?)
 test.texts() -> { string }
+test.played_sounds() -> { string }
 test.sees(s: string) -> boolean
+test.sees_exact(s: string) -> boolean
 test.expect_script_error(text: string)
 test.expect_text(s: string, msg: string?)
 test.wait_text(s: string, timeout: number?)
@@ -268,8 +298,10 @@ test.sync(name: string, timeout: number?)
 
 - `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
 - `click_widget`: clicks the middle of the widget
-- `texts`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
+- `texts`: every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once
+- `played_sounds`: File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output. For a sound triggered on press, read immediately after test.tap("e") or test.press("e") followed by test.frames(2). test.frames(1) after press is too early: the game has updated but the frame has not finished.
 - `sees`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
+- `sees_exact`: true when one drawn string is exactly s
 - `player`: multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
 
 ### `TestWidget` (type)

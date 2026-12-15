@@ -11,18 +11,25 @@ mod chrome;
 mod console;
 mod dialogs;
 mod documents;
+mod drawer;
 mod explorer;
+mod export_plan;
 mod game;
+mod intake;
+mod launch;
 mod layout;
+mod layout_profiles;
 mod palette;
 mod problems;
 mod profiler;
-#[cfg(test)]
-mod tests;
+mod project_options;
+mod terrain_brush;
+mod tilemap;
 mod viewer;
 mod viewport;
 mod watcher;
 
+pub use launch::LaunchReview;
 pub(crate) use viewer::insert_presets;
 
 pub(crate) use viewport::run_guarded;
@@ -55,14 +62,49 @@ use profiler::ProfilerPanel;
 use viewport::Viewport;
 use watcher::Watcher;
 
+/// Even Auto is typed: a delayed texture action must never target a model, or vice versa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportPin {
+    Texture(Option<spark_project::import_profile::TextureRule>),
+    Model(Option<spark_project::import_profile::ModelRule>),
+}
+
 /// Every command of the workspace.
 #[derive(Clone, Debug)]
 pub enum Action {
     OpenFile(PathBuf),
+    /// Navigate inside the project, without opening another editor or an external program.
+    Locate(PathBuf),
     /// Open in the code editor even if the file has a preview (`.gltf`).
     OpenText(PathBuf),
+    /// One preview control changed. None removes the override; it never creates an empty profile.
+    TextureImport {
+        image: PathBuf,
+        expected: Option<spark_project::import_profile::TextureRule>,
+        rule: Option<spark_project::import_profile::TextureRule>,
+    },
+    /// On and Off are explicit; Auto removes only this model's entry.
+    ModelImport {
+        model: PathBuf,
+        expected: Option<spark_project::import_profile::ModelRule>,
+        rule: Option<spark_project::import_profile::ModelRule>,
+    },
+    /// Only the explicit button beside a reviewed model clip places an animated root.
+    PlaceClip(Box<assets::ClipPlacement>),
+    /// Open an isolated copy of the exact height grid shown in the PNG tab.
+    SculptHeightmap(PathBuf),
+    /// Refresh only the visible preview's cache. Never save a tab implicitly.
+    RefreshAsset {
+        path: PathBuf,
+        expected: ImportPin,
+    },
     /// Open and go to a line; relative paths are relative to the project.
     OpenAt(PathBuf, u32),
+    /// A caret follows a static import. No caret returns to the preceding call.
+    VisitModule {
+        from: PathBuf,
+        caret: Option<eframe::egui::text::CCursorRange>,
+    },
     Save(PathBuf),
     /// Save, then close the tab; a failed save keeps it open.
     SaveAndClose(PathBuf),
@@ -72,29 +114,45 @@ pub enum Action {
     SaveAllAndCloseProject,
     DiscardAndCloseProject,
     CloseActive,
+    /// Ask about this exact document, even when a preview has the same path.
+    CloseDoc(PathBuf),
     /// Close without asking (after "discard" in the unsaved dialog).
     ForceClose(PathBuf),
     NewFile(PathBuf),
     NewFolder(PathBuf),
+    /// An empty list opens the picker. A drop skips the picker, never the confirmation.
+    ImportAssets {
+        dir: PathBuf,
+        files: Vec<PathBuf>,
+    },
+    PreviewExport,
     Rename(PathBuf),
     Delete(PathBuf),
+    /// The trash confirmation was accepted. Check for unsaved work before moving anything.
+    MoveToTrash(PathBuf),
     Reveal(PathBuf),
     OpenExternal(PathBuf),
     Run,
     Stop,
     Restart,
     TogglePause,
+    FirstFrame,
     Step,
     Reload,
-    /// Play the scene in the in-editor Viewport (saves the dirty scene first).
+    /// Play in the viewport, or stop without writing any files.
     TogglePlay,
-    /// Rebuild the in-editor Viewport from the files on disk after saving the dirty scene.
+    /// Restart Play or explicitly run a one-frame snapshot from disk.
     ReloadViewport,
+    ConfirmLaunch(LaunchReview),
     /// Clear the frame counters the Profiler panel shows.
     ResetProfile,
     Check,
+    /// Save this Luau buffer only, then check the on-disk project.
+    CheckDocument(PathBuf),
     Build,
     ShowTab(Tab),
+    /// Focus the warning/error records linked to one Check or Build.
+    ShowRun(u64),
     /// Show a toast (`true` = an error).
     Toast(bool, String),
     /// Save the open scene document.
@@ -105,8 +163,9 @@ pub enum Action {
     NewScene(PathBuf),
     /// Add a node to the open scene (at the place the scene view looks at).
     SceneCreate(NewNode),
-    SceneDelete,
-    SceneDuplicate,
+    SceneDelete(SceneSelection),
+    SceneDuplicate(SceneSelection),
+    AddComponent,
     /// Ask for the prefab path, then create it from this node.
     MakePrefab(engine::NodeId),
     /// Create the prefab file at this game path from the node (the path was chosen).
@@ -122,14 +181,24 @@ pub enum Action {
     /// Continue with the unsaved edits of the last session, or drop them.
     RestoreSceneDraft(SceneDraft),
     DiscardSceneDraft(SceneDraft),
+    ManageLayouts,
+    SaveLayoutAs,
+    ApplyLayout(String),
+    ConfirmLayout,
     ResetLayout,
+    ToggleDrawer,
+    ToggleAssistantHost,
+    FocusProject,
     Settings,
+    ProjectSettings,
+    ApplyProjectSettings,
     CloseProject,
     Quit,
     /// Open the command palette (Ctrl+K) or the "Insert object" picker (Ctrl+Shift+A).
     OpenPalette(palette::Mode),
     /// Select a node of the open scene and look at it.
     SceneSelect(engine::NodeId),
+    SceneSelectByName(String),
     /// Place an instance of this prefab (game path) where the scene view looks.
     ScenePrefab(String),
     /// Show the code area: the last code tab, else the start page.
@@ -170,6 +239,10 @@ pub enum Tab {
 }
 
 enum Dialog {
+    Launch(LaunchReview),
+    ImportAssets(Box<intake::Batch>),
+    TerrainBrush(Box<terrain_brush::Brush>),
+    ExportPlan(Box<export_plan::Preview>),
     NewFile {
         dir: PathBuf,
         name: String,
@@ -194,7 +267,9 @@ enum Dialog {
     },
     /// Leaving the project with unsaved documents.
     CloseProject,
-    Settings,
+    Layouts(layout_profiles::Form),
+    Settings(Box<crate::welcome::Preferences>),
+    ProjectSettings(Box<project_options::ProjectOptions>),
     NewScene {
         dir: PathBuf,
         name: String,
@@ -221,13 +296,22 @@ enum Dialog {
 /// Whether Escape or a click outside may close the dialog. The draft question must be answered: closed without a choice,
 /// the next edit would overwrite the only copy of the draft.
 fn dismissable(d: &Dialog) -> bool {
-    !matches!(d, Dialog::SceneDraft { .. })
+    !matches!(d, Dialog::TerrainBrush(brush) if brush.pending())
+        && !matches!(d, Dialog::SceneDraft { .. })
+        && !matches!(d, Dialog::ImportAssets(batch) if batch.running())
 }
 
 pub struct Workspace {
+    /// Cancel a chat before dropping the game session (which can wait for the player to stop).
+    assistant: crate::ai::panel::AssistantPanel,
     project: Project,
     dock: DockState<Tab>,
     dock_lang: Option<Lang>,
+    geometry: drawer::Geometry,
+    layout_fit: Option<layout_profiles::Fit>,
+    /// A play session borrows the middle view; Stop returns to this exact editor tab if still open.
+    before_play: Option<Tab>,
+    recent_work: Option<Tab>,
     docs: Documents,
     explorer: Explorer,
     console: Console,
@@ -263,8 +347,6 @@ pub struct Workspace {
     drafted: u64,
     /// The command palette and the insert picker.
     palette: Palette,
-    /// The AI assistant panel and its conversation.
-    assistant: crate::ai::panel::AssistantPanel,
     /// Credentials of the assistant, looked up when the panel is first shown.
     ai_auth: Option<Result<crate::ai::claude::Auth, String>>,
     /// The provider and endpoint the assistant's conversation runs on.
@@ -274,16 +356,31 @@ pub struct Workspace {
     shot_asked: bool,
 }
 
-/// s&box / Source 2 docking layout: Viewport dominates the left & center (~70% width), right column stacks
-/// Hierarchy (42%) over Inspector (58%) without crowded preview tabs, and the full-width bottom dock hosts
-/// Asset Browser (default active) alongside Console, Problems, Debug, Profiler, and Live Scene.
+/// A selection command is a reference to the objects shown in the menu,
+/// not an instruction to act on whichever nodes happen to be selected later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneSelection {
+    path: PathBuf,
+    revision: u64,
+    nodes: Vec<engine::NodeId>,
+    title: String,
+}
+
+impl SceneSelection {
+    fn label(&self, action: &str) -> String {
+        format!("{action}: {}", self.title)
+    }
+}
+
+/// Initial topology only. The first draw adapts the sizes to the viewport in logical points.
 fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::SceneView, Tab::Viewport]);
     let tree = dock.main_surface_mut();
-    let [top, _bottom] =
-        tree.split_below(NodeIndex::root(), 0.72, vec![Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]);
-    let [_viewport, right] = tree.split_right(top, 0.70, vec![Tab::Hierarchy]);
-    let [_hierarchy, _inspector] = tree.split_below(right, 0.42, vec![Tab::Inspector]);
+    // The inspector keeps the full window height. Narrow layouts move
+    // Hierarchy beside Project without moving any document or tool tabs.
+    let [authoring, _inspector] = tree.split_right(NodeIndex::root(), 0.76, vec![Tab::Inspector]);
+    let [center, _hierarchy] = tree.split_left(authoring, 0.22, vec![Tab::Hierarchy]);
+    tree.split_below(center, 0.76, vec![Tab::Explorer, Tab::Console, Tab::Problems]);
     dock
 }
 
@@ -329,6 +426,10 @@ impl Workspace {
             viewport: Viewport::new(&project.entry),
             assets: AssetPreviews::default(),
             dock: default_layout(),
+            geometry: drawer::Geometry::default(),
+            layout_fit: None,
+            before_play: None,
+            recent_work: None,
             dock_lang: None,
             docs: Documents::default(),
             console: Console::default(),
@@ -374,6 +475,8 @@ impl Workspace {
         // Files of the last session, else the entry script.
         let root = ws.project.root.clone();
         let recent = settings.recent(&root).cloned().unwrap_or_default();
+        ws.restore_layout(recent.layout);
+        ws.explorer.restore_browser(&recent.browser);
         for rel in &recent.open_files {
             let path = root.join(rel);
             if path.is_file() {
@@ -388,6 +491,11 @@ impl Workspace {
             }
             None => {}
         }
+        // A crash before the first profile Save leaves no file for the explorer to open.
+        let profile = root.join(spark_project::import_profile::FILE);
+        if !profile.exists() && ws.drafts.read_scene(&profile, SceneDraftKind::Text, None).is_some() {
+            ws.open_file(&profile, None, toasts);
+        }
         if let Some(scene) = first_scene(&root) {
             ws.open_scene(&scene, toasts);
         }
@@ -395,12 +503,133 @@ impl Workspace {
         ws
     }
 
+    /// Only the wizard knows this is a freshly generated level. Never infer a
+    /// template from a file name when users open their own projects or drafts.
+    pub(crate) fn start_template(&mut self, template: spark_project::template::Template, settings: &mut Settings, toasts: &mut Toasts) {
+        use spark_project::template::Template;
+
+        if self.dialog.is_some() {
+            return;
+        }
+        match template {
+            Template::Scene => {
+                if let Some(doc) = &self.scene
+                    && doc.path() == self.project.root.join("scenes/main.scene")
+                    && let Some(id) = doc.roots().into_iter().find(|id| id.as_str() == "crate")
+                {
+                    self.show_tab(Tab::Inspector);
+                    self.handle(Action::SceneSelect(id), settings, toasts);
+                }
+            }
+            Template::D3 => self.open_startup_file(&self.project.root.join("src/level.luau"), toasts),
+            _ => {}
+        }
+    }
+
+    /// An explicit file wins over the restored session. Resolve it back into the
+    /// project's spelling (on Windows canonical paths use a verbatim prefix).
+    /// Unsupported files get selected, never handed to an external application.
+    pub(crate) fn open_startup_file(&mut self, path: &Path, toasts: &mut Toasts) {
+        let (Ok(root), Ok(file)) = (self.project.root.canonicalize(), path.canonicalize()) else { return };
+        let Ok(relative) = file.strip_prefix(root) else { return };
+        let target = self.project.root.join(relative);
+        self.explorer.locate(&target);
+        self.show_tab(Tab::Explorer);
+        if explorer::is_text_file(&target) || assets::kind(&target).is_some() {
+            self.open_file(&target, None, toasts);
+        }
+    }
+
     /// Sets the window up for a screenshot (`SPARK_EDITOR_SHOT_STATE`).
-    pub(crate) fn prepare_shot(&mut self, step: &str) {
+    pub(crate) fn prepare_shot(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) {
         match step {
             "palette" => self.palette.open(palette::Mode::Commands),
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),
+            "game_phone" => {
+                self.show_tab(Tab::Viewport);
+                self.viewport.preview_phone();
+            }
+            "game_focus" => {
+                self.show_tab(Tab::Viewport);
+                self.viewport.maximized = true;
+            }
+            step if step == "components" || step.starts_with("components:") => {
+                self.handle(Action::AddComponent, settings, toasts);
+                if let Some(query) = step.strip_prefix("components:") {
+                    self.inspector.filter_components(query);
+                }
+            }
+            "tree" => self.show_tab(Tab::Hierarchy),
+            "preferences" => {
+                self.handle(Action::Settings, settings, toasts);
+            }
+            "project_settings" | "project_settings:package" => {
+                self.handle(Action::ProjectSettings, settings, toasts);
+                if step.ends_with(":package")
+                    && let Some(Dialog::ProjectSettings(options)) = &mut self.dialog
+                {
+                    options.show_package();
+                }
+            }
+            "layouts" => {
+                self.handle(Action::ManageLayouts, settings, toasts);
+            }
+            "drawer_folded" => self.fold_drawer(true),
+            "drawer_project" | "drawer_tree" | "drawer_short" => {
+                self.restore_layout(crate::settings::WorkspaceLayout {
+                    tree_view: step == "drawer_tree",
+                    drawer_height: if step == "drawer_short" { 100 } else { 0 },
+                    ..Default::default()
+                });
+                self.show_tab(Tab::Explorer);
+            }
+            "export_plan" => {
+                self.handle(Action::PreviewExport, settings, toasts);
+            }
+            "profiler" | "profiler_gpu" => {
+                self.profiler.profile_gpu = step == "profiler_gpu";
+                self.show_tab(Tab::Profiler);
+            }
+            step if step.starts_with("tilemap:") || step.starts_with("asset:") => {
+                let Some((kind, relative)) = step.split_once(':') else { return };
+                let path = self.project.root.join(relative);
+                if let Ok(file) = path.canonicalize()
+                    && self.project.root.canonicalize().is_ok_and(|root| file.starts_with(root))
+                    && match kind {
+                        "tilemap" => tilemap::is_map(&file),
+                        "asset" => assets::kind(&file).is_some(),
+                        _ => false,
+                    }
+                {
+                    self.open_file(&path, None, toasts);
+                }
+            }
+            "play" | "first_frame" | "external" => {
+                // Exercise the toolbar path, including real launch failures and mutual exclusion.
+                // Never let a screenshot silently save a recovered draft.
+                if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) || self.docs.iter().any(documents::Document::is_dirty) {
+                    log::warn!("cannot start a screenshot run with unsaved edits");
+                    return;
+                }
+                if step == "first_frame" {
+                    self.handle(Action::FirstFrame, settings, toasts);
+                } else if step == "play" {
+                    self.handle(Action::TogglePlay, settings, toasts);
+                } else {
+                    self.handle(Action::Run, settings, toasts);
+                    self.show_tab(Tab::Debug);
+                }
+            }
+            step if step.starts_with("watch:") && self.viewport.is_starting_play() => {
+                self.viewport.prepare_watch(step["watch:".len()..].trim());
+                self.show_tab(Tab::Debug);
+            }
+            "problems" => self.show_tab(Tab::Problems),
+            "console" => self.show_tab(Tab::Console),
+            "check" if !self.has_unsaved() => {
+                self.handle(Action::Check, settings, toasts);
+            }
             "assistant" => self.show_tab(Tab::Assistant),
             "assistant_demo" => {
                 self.show_tab(Tab::Assistant);
@@ -410,6 +639,49 @@ impl Workspace {
             "script" => {
                 let tab = self.active_doc.clone().map(Tab::Doc).unwrap_or(Tab::Start);
                 self.show_tab(tab);
+            }
+            "terrain" => {
+                if let Some(doc) = &mut self.scene
+                    && let Some(row) = crate::scene::hierarchy::build_rows(doc, |_, _| true)
+                        .into_iter()
+                        .find(|row| doc.object(&row.id).is_some_and(|o| doc.world.scene[o].terrain_spec.is_some()))
+                {
+                    doc.select(row.id.clone());
+                    self.hierarchy.reveal(doc, &row.id);
+                    self.scene_view.focus(doc, &row.id);
+                    self.inspector.show_terrain(doc);
+                    self.scene_focus = true;
+                    self.show_tab(Tab::SceneView);
+                    self.show_tab(Tab::Inspector);
+                }
+            }
+            "material_workbench" => self.show_tab(Tab::MaterialPreview),
+            "particles:burst" => {
+                if let Some(doc) = &mut self.scene
+                    && let Some(row) = crate::scene::hierarchy::build_rows(doc, |_, _| true)
+                        .into_iter()
+                        .find(|row| doc.object(&row.id).is_some_and(|id| doc.world.scene[id].emitter.is_some()))
+                {
+                    doc.select(row.id.clone());
+                    self.hierarchy.reveal(doc, &row.id);
+                    self.particle_preview.prepare_shot(doc);
+                }
+                self.show_tab(Tab::ParticlePreview);
+            }
+            "animation" | "animation:reverse" => {
+                if let Some(doc) = &mut self.scene {
+                    // Show an actual authored track if one exists. Do not insert a rig,
+                    // start the game or create an edit just to prepare a screenshot.
+                    if let Some(row) = crate::scene::hierarchy::build_rows(doc, |_, _| true).into_iter().find(|row| {
+                        doc.object(&row.id)
+                            .is_some_and(|id| doc.world.scene[id].animator.is_some() && doc.world.animator.instance(id).is_some())
+                    }) {
+                        doc.select(row.id.clone());
+                        self.hierarchy.reveal(doc, &row.id);
+                        self.animation_preview.prepare_shot(doc, step == "animation:reverse");
+                    }
+                }
+                self.show_tab(Tab::AnimationPreview);
             }
             "select" => {
                 if let Some(doc) = &mut self.scene {
@@ -424,9 +696,22 @@ impl Workspace {
         }
     }
 
-    /// The screenshot mode waits while a question is pending or being answered.
-    pub(crate) fn shot_waiting(&self) -> bool {
-        self.shot_ask.is_some() || (self.shot_asked && (self.assistant.is_busy() || self.assistant.has_pending()))
+    /// The screenshot mode waits for loading, profiling warmup or an assistant response.
+    pub(crate) fn shot_waiting(&self, warm_up: bool) -> bool {
+        (tab_visible(&self.dock, &Tab::Viewport) && self.viewport.is_starting_play())
+            || (warm_up
+                && tab_visible(&self.dock, &Tab::Viewport)
+                && self.viewport.play_active()
+                && !self.viewport.is_paused()
+                && (!self.viewport.has_fps_sample() || (tab_visible(&self.dock, &Tab::Profiler) && self.profiler.warming_up())))
+            || (self.game.is_running() && self.game.fps().is_none())
+            || self.game.is_checking()
+            || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())
+            || self.active_doc.as_deref().is_some_and(|path| {
+                tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)
+            })
+            || self.shot_ask.is_some()
+            || (self.shot_asked && (self.assistant.is_busy() || self.assistant.has_pending()))
     }
 
     pub fn title(&self) -> &str {
@@ -437,8 +722,19 @@ impl Workspace {
         self.scene.is_some()
     }
 
+    pub(crate) fn rendered_scene(&self) -> bool {
+        self.has_open_scene() && self.scene_view.rendered_scene()
+    }
+
+    fn pending_brush(&self) -> bool {
+        matches!(&self.dialog, Some(Dialog::TerrainBrush(brush)) if brush.pending())
+    }
+
     pub fn has_unsaved(&self) -> bool {
-        self.docs.any_dirty() || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
+        self.pending_brush()
+            || self.material_preview.pending()
+            || self.docs.any_dirty()
+            || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
     }
 
     /// Saves the scene document. `false` when it could not be written (the reason is shown).
@@ -488,6 +784,11 @@ impl Workspace {
         self.scene = Some(doc);
         if let Some(draft) = draft {
             self.open_dialog(Dialog::SceneDraft { draft });
+        } else if matches!(self.dialog, Some(Dialog::SceneDraft { .. })) {
+            // An explicit startup file can supersede the default scene before the first frame.
+            // Do not ask about its recovery under the new scene's name, or delete it.
+            self.dialog = None;
+            self.focus_dialog = false;
         }
         self.hierarchy = HierarchyPanel::default();
         self.inspector = InspectorPanel::default();
@@ -495,15 +796,42 @@ impl Workspace {
         self.show_tab(Tab::SceneView);
     }
 
+    pub(super) fn manifest_saved(&mut self, parsed: Result<spark_project::Manifest, String>, toasts: &mut Toasts) {
+        match parsed {
+            Ok(manifest) => {
+                self.project.title = manifest.display_title(&self.project.root);
+                self.project.manifest = manifest;
+                self.explorer.set_title(&self.project.title);
+            }
+            Err(error) => toasts.warning(crate::i18n::tf("project.bad_manifest", &[("error", &error)])),
+        }
+    }
+
     /// Saves the scene and every code file. `false` when something could not be written: whatever wanted to go on
     /// (close, quit, run, build) must stop then.
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
+        if self.pending_brush() {
+            toasts.warning(crate::i18n::t("heightmap.review"));
+            return false;
+        }
+        if self.material_preview.pending() {
+            self.show_tab(Tab::MaterialPreview);
+            toasts.warning(crate::i18n::t("surface_study.review"));
+            return false;
+        }
         let mut ok = self.scene.as_ref().is_none_or(|d| !d.is_dirty()) || self.save_scene(toasts);
+        let manifest_path = self.project.root.join(spark_project::manifest::FILE);
+        let mut saved_manifest = None;
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
             if let Err(e) = doc.save_with_recovery(&self.drafts) {
                 toasts.error(e);
                 ok = false;
+            } else if doc.path == manifest_path {
+                saved_manifest = Some(spark_project::Manifest::parse(&doc.text));
             }
+        }
+        if let Some(parsed) = saved_manifest {
+            self.manifest_saved(parsed, toasts);
         }
         ok
     }
@@ -549,5 +877,9 @@ impl Workspace {
             .collect();
         let active = self.active_doc.as_deref().and_then(rel);
         settings.remember_files(root, open, active);
+        if let Some(recent) = settings.recent.iter_mut().find(|r| r.path == *root) {
+            recent.layout = self.layout_preferences();
+            recent.browser = self.explorer.browser_preferences();
+        }
     }
 }

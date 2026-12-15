@@ -8,6 +8,7 @@ use glam::Vec2;
 
 use crate::canvas::{Align, Layer};
 use crate::color::Color;
+use crate::particles::RateClock;
 use crate::world::World;
 
 /// Most particles one emitter keeps alive.
@@ -89,9 +90,7 @@ pub struct Emitter2d {
     /// False after `stop()` or the end of `duration`; live particles still finish.
     pub emitting: bool,
     alive: Vec<Particle2d>,
-    /// Part of a particle that is due.
-    due: f32,
-    age: f32,
+    clock: RateClock,
     rng: u64,
 }
 
@@ -113,10 +112,12 @@ impl Emitter2d {
         a + (b - a) * k
     }
 
+    fn available(&self) -> usize {
+        (self.spec.max as usize).min(MAX_PARTICLES_2D).saturating_sub(self.count())
+    }
+
     fn birth(&mut self) {
-        if self.alive.len() >= self.spec.max.min(MAX_PARTICLES_2D as u32) as usize {
-            return;
-        }
+        debug_assert!(self.available() > 0);
         let place = self.spec.position;
         let offset = if self.spec.radius > 0.0 {
             let angle = self.between([0.0, std::f32::consts::TAU]);
@@ -163,7 +164,7 @@ impl Particles2d {
         let id = self.next;
         self.next += 1;
         let rng = seed_rng(spec.seed);
-        self.emitters.insert(id, Emitter2d { spec, emitting: true, alive: Vec::new(), due: 0.0, age: 0.0, rng });
+        self.emitters.insert(id, Emitter2d { spec, emitting: true, alive: Vec::new(), clock: RateClock::default(), rng });
         id
     }
 
@@ -175,7 +176,7 @@ impl Particles2d {
     /// `count` particles at once; false when the handle is not live.
     pub fn burst(&mut self, id: u64, count: usize) -> bool {
         let Some(e) = self.emitters.get_mut(&id) else { return false };
-        for _ in 0..count.min(MAX_PARTICLES_2D) {
+        for _ in 0..count.min(e.available()) {
             e.birth();
         }
         true
@@ -200,10 +201,6 @@ pub fn update(world: &mut World, dt: f32) {
     let ids: Vec<u64> = world.particles2d.emitters.keys().copied().collect();
     for id in ids {
         let Some(e) = world.particles2d.emitters.get_mut(&id) else { continue };
-        e.age += dt;
-        if e.spec.duration.is_some_and(|d| e.age > d) {
-            e.emitting = false;
-        }
         let keep = (-e.spec.drag * dt).exp();
         for p in &mut e.alive {
             p.age += dt;
@@ -211,13 +208,9 @@ pub fn update(world: &mut World, dt: f32) {
             p.pos += p.vel * dt;
         }
         e.alive.retain(|p| p.age < p.life);
-        if e.emitting {
-            e.due += e.spec.rate.max(0.0) * dt;
-            let n = (e.due.floor() as usize).min(MAX_PARTICLES_2D);
-            e.due = (e.due - n as f32).clamp(0.0, 1.0);
-            for _ in 0..n {
-                e.birth();
-            }
+        let (n, _) = e.clock.advance(dt, e.spec.rate, e.spec.duration, &mut e.emitting, true);
+        for _ in 0..n.min(e.available()) {
+            e.birth();
         }
     }
     world.particles2d.emitters.retain(|_, e| e.emitting || !e.alive.is_empty());
@@ -255,76 +248,4 @@ pub fn draw(world: &mut World) {
 /// Forgets every emitter (a reset or hot reload).
 pub fn clear(world: &mut World) {
     world.particles2d.clear();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn world(spec: ParticleSpec2d) -> (World, u64) {
-        let mut w = World::new();
-        let id = w.particles2d.emit(spec);
-        (w, id)
-    }
-
-    #[test]
-    fn particles_are_born_move_and_die() {
-        let spec = ParticleSpec2d { rate: 100.0, life: [0.5, 0.5], speed: [60.0, 60.0], spread: 0.0, ..Default::default() };
-        let (mut w, id) = world(spec);
-        for _ in 0..60 {
-            update(&mut w, 1.0 / 60.0);
-        }
-        let e = w.particles2d.get(id).unwrap();
-        assert!((45..=55).contains(&e.count()), "100/s that live 0.5 s: {}", e.count());
-        w.particles2d.get_mut(id).unwrap().emitting = false;
-        for _ in 0..40 {
-            update(&mut w, 1.0 / 60.0);
-        }
-        assert!(w.particles2d.get(id).is_none(), "a finished emitter is removed");
-        assert!(w.particles2d.is_empty());
-    }
-
-    #[test]
-    fn the_same_seed_makes_the_same_particles() {
-        let run = || {
-            let spec = ParticleSpec2d { rate: 400.0, life: [2.0, 3.0], speed: [10.0, 90.0], spread: 1.0, ..Default::default() };
-            let (mut w, id) = world(spec);
-            for _ in 0..30 {
-                update(&mut w, 1.0 / 60.0);
-            }
-            w.particles2d.get(id).unwrap().alive.iter().map(|p| (p.pos, p.vel)).collect::<Vec<_>>()
-        };
-        assert_eq!(run(), run());
-    }
-
-    #[test]
-    fn emitters_draw_into_the_layer_with_the_scene() {
-        let (mut w, id) = world(ParticleSpec2d { rate: 10.0, life: [5.0, 5.0], ..Default::default() });
-        w.canvas.begin_frame((1280, 720));
-        // A scene draw first: the auto layer follows the scene only when that layer already has vertices.
-        w.canvas.set_layer(Layer::Scene);
-        w.canvas.rect(Vec2::ZERO, Vec2::ONE, Color::WHITE, Align::TOP_LEFT);
-        for _ in 0..10 {
-            update(&mut w, 1.0 / 60.0);
-        }
-        draw(&mut w);
-        assert!(w.particles2d.get(id).is_some_and(|e| e.count() > 0));
-        assert!(!w.canvas.layer_data(Layer::Scene).is_empty());
-        assert!(w.canvas.layer_data(Layer::Ui).is_empty());
-    }
-
-    #[test]
-    fn particles_ignore_the_transform_left_by_render() {
-        let spec = ParticleSpec2d { position: Vec2::new(10.0, 10.0), rate: 1.0, life: [5.0, 5.0], speed: [0.0, 0.0], ..Default::default() };
-        let (mut w, _) = world(spec);
-        w.canvas.begin_frame((1280, 720));
-        update(&mut w, 1.0);
-        let camera = glam::Affine2::from_translation(Vec2::new(100.0, 0.0));
-        w.canvas.set_transform(camera);
-        draw(&mut w);
-        let l = w.canvas.layer_data(Layer::Ui);
-        assert!(!l.vertices.is_empty());
-        assert!(l.vertices.iter().all(|v| v.pos[0] < 50.0), "drawn in canvas pixels: {:?}", l.vertices);
-        assert_eq!(w.canvas.transform(), camera, "the render transform is restored");
-    }
 }

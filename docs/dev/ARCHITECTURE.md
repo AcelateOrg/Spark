@@ -1,34 +1,33 @@
 # Architecture
 
-Spark is a 19-crate Rust workspace. This document owns the durable design: crate boundaries, frame order, identity and data-flow contracts. See [STATUS.md](STATUS.md) for current capability and verification.
+[Workspace members](../../Cargo.toml) define the crate boundaries. See the [roadmap](ROADMAP.md)
+for priorities and risks, the [release checklist](RELEASING.md) for acceptance, and the
+[design decisions](adr/) for rationale. Start with the [repository guide](../../AGENTS.md)
+when editing the engine or the [game guide](../AI_GUIDE.md) when building a game.
 
 ## Crates
 
+The diagram shows the main ownership edges, not every direct Cargo dependency. Both desktop entry points
+import the runner under the name `engine`. The experimental web host wires up its own frame driver.
+
 ```
-spark-cli (spark)      spark-editor
-   |                      |
-   +---- spark (App, windowed / headless loop, devtools client) ----+
-           |          |           |            |           |        |
-     spark-render spark-window spark-audio spark-physics spark-script
-      (wgpu)       (winit)      (kira)      (rapier3d)    (mlua / Luau)
-           \          \           |            /           /
-                         spark-core (the world, no GPU)
-                              |
-                        spark-reflect (+ derive)
-spark-scene    .scene / .prefab text        on core
-spark-video    .spv video container         on core
-spark-devtools JSON protocol over TCP       on core
-spark-project  game.toml, templates         on core
-spark-api      Luau API registry            on core
-spark-discord  rich presence                stands alone
-spark-net      transport, UDP, loopback     used by spark-script
+spark-cli, spark-editor ──→ spark ─────────┐
+spark-web ────────────────────────────────┴─→ spark-render, spark-window, spark-audio, spark-physics
+                                          └─→ spark-script → spark-scene, spark-net, spark-discord (optional)
+
+device backends, spark-script, spark-scene, spark-devtools, spark-project, spark-api → spark-core
+spark-core → spark-types, spark-ui, spark-nav, spark-anim, spark-import, spark-video, spark-codecs, spark-reflect
+spark-anim → spark-import → spark-codecs, spark-types
+spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 ```
 
 | Crate | Responsibility |
 |---|---|
 | `spark-types` | Shared foundational types: handles (`ObjectId`, `MeshId`, `TextureId`, `ShaderId`, `ModelId`), `Color`, `MeshData`, `Material`, `Input`/`Actions`, `VFS` |
+| `spark-codecs` | BC7 compression and SHA-256 without external dependencies |
+| `spark-web` | Experimental browser host, not a desktop release target |
 | `spark-nav` | Navigation grids, polygon navmeshes, A*/funnel pathfinding, carving, area painting, and local avoidance |
-| `spark-ui` | 2D canvas batching, text shaping/glyph atlas (`fontdue`/`rustybuzz`), and immediate-mode UI layout/widgets |
+| `spark-ui` | 2D canvas batching, HarfRust text shaping, fontdue glyph rasterization and immediate-mode UI layout/widgets |
 | `spark-import` | 3D model importers (glTF/GLB/FBX), prepared model staging/caching, and texture import/mip caching |
 | `spark-anim` | Skeletal animation state machines, blend trees, 2-bone/look-at IK, motion matching, and 2D skeletons |
 | `spark-core` | `World`, scene graph, assets store, time, events, scheduler, commands/history, documents, snapshots, and `World`-level orchestration over `spark-types`/`spark-nav`/`spark-ui`/`spark-import`/`spark-anim` |
@@ -47,6 +46,77 @@ Source line counts are deliberately not recorded here because they become stale 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
 The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
 1.0 targets desktop GPUs only. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). An experimental browser target exists for testing (`spark build --web`, `crates/spark-web`): wasm32 + WebGPU, async device creation, the game fetched over HTTP into the VFS; it is not a release channel and the desktop gate stays desktop-only ([ADR 0016](adr/0016-experimental-web-target.md)).
+
+## Runtime guide
+
+These are implementation contracts, not evidence that a particular binary passed on a target device.
+The [examples](../../examples/README.md) keep playable assets together; the [offline check kit](RELEASING.md#offline-check-kit)
+supplies their scenarios and reference images. Small codec samples stay beside the crates that read them.
+
+### Scenes, games and tools
+
+- The [editor](../../crates/spark-editor/README.md) keeps stable document IDs and applies edits through
+  undoable commands. Saving a scene changes the document, not a Play session. Terrain chunks, camera
+  previews and generated collision geometry are runtime products, not new authored nodes.
+- [World streaming](../api/world-streaming.md) reads `world/cell_X_Z.scene` on a worker, expands prefabs
+  and decodes assets before instantiation. The frame budget counts cells; unloading starts beyond
+  the active radius plus one. Saved mesh parts retain primitive and simplification indices.
+- [Animation machines](../api/animation-machine.md), [IK](../api/ik.md), [cloth](../api/cloth.md) and
+  [vehicles](../api/vehicles.md) share the frame order below. An authored animator or emitter belongs
+  to its node. A cutscene (`gameplay/cutscene` in the kit) coordinates camera, animation, audio
+  and events without pausing an unrelated audio bus.
+- [Bindings and audio](../api/input-audio.md), [retained UI](../api/ui-layout.md) and [saves](../api/save-misc.md)
+  have different lifetimes: restoring a mixer configuration after a device change is not the same
+  as resuming every sound. Save migrations change the persistent data only after the entire migration succeeds.
+- `spark.lock` and `packages/` enable offline runs. `spark install --recover` resolves an interrupted
+  package journal. [Multiplayer](../api/networking.md) separates prediction from the host's acknowledged
+  state. The local virtual link shares a monotonic clock for delivery, retries and expiry; it does not
+  establish real network quality.
+- `spark assets --validate --json` checks asset identity, references and cache freshness. Literal loads
+  can be checked against exported files; dynamic loads cannot be proven from source alone. Use
+  [reports](../api/bench-report.md) for counters, [diagnostics](../api/tooling.md) for an object's
+  failure cause, and [Luau migration notes](../migration/LUAU_PREVIEW_MIGRATION.md) before refreshing
+  a project's generated declarations.
+
+### Rendering and simulation
+
+- A fabric material (`graphics/fabric-lab` in the kit) samples sheen color in sRGB and
+  roughness from linear alpha. Its two maps can use different transforms and UV sets on rigid
+  and skinned glTF meshes. Do not assume alternate UVs survive morph targets or generated LOD.
+- [Render settings](../api/render-settings.md) control asynchronous room GI with live fallback.
+  Resident records can serve several passes. Distinguish final-frame uploads, allocated capacity and
+  peak VRAM: `spark report` does not infer a peak from an allocator snapshot. The editor's GPU timer
+  covers completed render-graph pairs, excluding editor UI and probe captures.
+- Opt-in meshlet LOD supports terrain and eligible opaque, static, single-instance glTF draws with
+  imported levels on Windows and Linux. A worker prepares patches of at most 128 triangles from
+  one bounded mesh snapshot (16 MiB). A candidate must preserve its oriented boundary edges.
+  This compute path needs six storage bindings, not the baseline device minimum.
+- Particle streams (`graphics/particle-bursts` in the kit) default to CPU. `burst_gpu` handles
+  a single world-space additive shower; overlapping bursts or edits continue on CPU. Persistent
+  `set_compute(true)` streams integrate motion and generate vertices on the GPU. Births, lifetime,
+  recovery and alpha ordering stay on CPU, with CPU billboards on unsupported devices.
+  Sustained sparse occupancy lets a stream shrink its allocation without restarting it.
+
+## Hard limits
+
+Each fails explicitly or is counted, never silently.
+
+| Limit | Value |
+|---|---:|
+| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
+| Collision layers | 32 |
+| Particles per emitter | 20,000 |
+| Navigation cells | 1,000,000 |
+| Image side | 16,384 px |
+| Luau VM memory / callback time | 1 GiB / 5 s |
+| Hierarchy depth | 256 |
+| Snapshot size | 8 MiB |
+
+The lit desktop surface requires at least three storage buffers and 19 sampled textures per shader
+stage. [Device initialization](../../crates/spark-render/src/init.rs) also checks binding size.
+The pinned OpenGL backend exposes only 16 textures and is refused with `SPK-1501`. Use Vulkan on
+Linux, or DirectX 12 or Vulkan on Windows. See [ADR 0012](adr/0012-clustered-lighting.md) for the
+cluster layout and the distinction between dropped lights and overflowing cluster assignments.
 
 ## A frame
 
@@ -71,7 +141,7 @@ The frame's phases are data ([ADR 0014](adr/0014-world-phases.md)): `phases::fra
 
 The declared order is the executed one. The frame opens with `render_preparation` and `cleanup` (a fixed step must not see the previous frame's collisions), runs `fixed_steps` groups of `input`, `object_scripts`, `fixed_simulation`, has `ui` open before the variable `update`, and closes with `cleanup` then `audio`. `time.advance` runs before the first phase; the renderer draws the world after the last one, from the state these phases leave (`render_submit` stays a separate profile system).
 
-### Rendering across frames
+### Screen-space lighting history
 
 The renderer is forward (no G-buffer). Effects that need what is around a pixel read the **previous frame**: after the
 3D passes the resolved color and depth are copied into a history (`crates/spark-render/src/ssr.rs`), and the next
@@ -110,6 +180,22 @@ Regression tests should include reentrant object callbacks, undo/redo, restart, 
 network authority changes and physics hierarchy transforms. Avoid a wholesale ECS rewrite until measured
 requirements justify it.
 
+## Motion and reflection capture history
+
+`spark-render` owns the history of the last **rendered** frame, not the last fixed step. Temporal AA first
+reconstructs camera motion from depth. Moving opaque and alpha-tested surfaces then contribute their own
+velocity from the current and previous transforms and, for deformed meshes, the old vertex positions.
+History is keyed by generational object ID and mesh source, not a batch offset: culling and instancing can
+reorder draws. The resolve rejects mismatched previous depth and clamps accepted history to the current
+neighbourhood. Translucent and additive draws do not write object motion. Disabling TAA clears the pose cache.
+
+A reflection capture uses its own six views and must not advance the main camera's temporal history. The
+desktop renderer polls one in-flight capture, then hands the mapped pixels to a bounded filter worker.
+The result is published only if its scene, owner, slot and requested revision are still current. Script
+handles and probes authored on scene nodes share the same slot budget. Interactive frames do not wait
+for readback; still captures can explicitly settle the probes. `bench.probe_refresh` measures submission
+to publication on the host, not hardware timestamps.
+
 ## Scripts
 
 `ScriptGame` owns the Luau VM. Around every call the real `World` is swapped (`std::mem::swap`) with the one in an `Rc<RefCell<World>>` that
@@ -119,11 +205,27 @@ An error in `main.luau` stops the game with the error screen; an error in an obj
 
 ## Data
 
-- An object is a node with a closed set of components (`transform mesh material body light camera script`), registered with `derive(Reflect)`
+- An object is a node with a closed set of components (including transforms, materials, bodies, cameras, navigation and probes), registered with `derive(Reflect)`
   ([ADR 0004](adr/0004-type-registry-reflection.md), [0005](adr/0005-component-model-and-commands.md)).
 - Handles carry a generation (`ObjectId`), so a stale one is noticed. Assets are plain indices.
-- Every change by the editor, MCP or the live link is a `Command` with an exact inverse (`History`).
+- Scene commands use `History` with inverse operations. Text files and tile maps keep separate document histories.
+  The editor binds assistant changes to the reviewed scene or file revision. Rejecting a proposal blocks later
+  writes in that response; it does not roll back previously approved files.
 - Scenes are text with a canonical writer ([ADR 0003](adr/0003-scene-and-prefab-format.md), [SCENE_FORMAT.md](../SCENE_FORMAT.md)).
+
+### Project import and export contracts
+
+`spark-project::import_profile` reads the optional `spark.import.toml`. Its v1 keys are exact project-relative
+paths, roles and optional codecs, not executable hooks. The editor changes the open TOML buffer through
+`toml_edit`. A save compares its disk revision even if the file did not exist when the editor opened it.
+The CLI checks every rule against the asset scan before baking. `spark-import` remains responsible for source
+hashes, effective codecs, mip chains and fallback. `spark-render` keeps color and normal views distinct even
+when a single source is used for both.
+
+Native and experimental web exporters filter orphaned caches using the same source list. With explicit
+`require_on_export`, they validate pinned texture artifacts inside the staged player before publication.
+The profile is project metadata; it never becomes a runtime script. This respects [ADR 0007](adr/0007-packages.md):
+there is no loader for arbitrary editor code, native importers or custom exporters.
 
 ## Where the API is described
 
@@ -131,23 +233,28 @@ An error in `main.luau` stops the game with the error screen; an error in an obj
 |---|---|
 | Bindings | hand-written Rust in `crates/spark-script/src/*.rs`; component fields through `reflect_bind.rs` accessors |
 | Types, signatures | hand-written `docs/spark.d.luau`, except three generated regions (components) |
-| `API_REFERENCE.md`, `api.json`, `llms.txt` | generated from `spark.d.luau` by `spark-api` |
-| `SPARK_API.md`, `AI_GUIDE.md` | hand-written; a test checks that names are mentioned, another runs the recipes |
+| `API_REFERENCE.md`, `api.json`, `llms.txt` | generated by `spark-api` from the registry, declarations and page metadata |
+| `SPARK_API.md`, `api/*.md` | generated index and topic pages; edit guide prose in `docs/api/_guide.md` |
+| `AI_GUIDE.md` | hand-written workflow instructions |
 
-Drift tests (`spark-api/tests/generated.rs`, `spark-script/tests/api_drift.rs`) compare names, not argument types or option keys. A new field
-needs: the registry attribute, an accessor, the hand-written lists, two snapshots, `spark.d.luau` text, `SPARK_API.md`, bless.
+In the [exported QA workspace](RELEASING.md#offline-check-kit), the registry check in `crates/spark-api/src/generated_tests.rs` compares the checked-in pages, declaration regions,
+JSON and index with regenerated bytes. `spark-script` also exercises bindings and checks selected option keys;
+matching names alone is not evidence that every argument or return type is correct. After changing a binding,
+update its declarations and guide, [regenerate the reference](RELEASING.md#regenerate-luau-reference),
+review the diff, then run without the blessing flag.
 
 ## Weak places of the structure
 
-1. **Two worlds of features.** Transform, material, body, light, camera, script and tags are components: saved, undoable, shown in the
-   inspector. Particles, joints, state machines, the nav grid, tile maps, post effects and render settings exist only through Luau calls.
+1. **Authoring parity varies by feature.** Transform, material, body, light, camera, script and tags have persistent, undoable
+   inspector components. Particles and animator data also serialize. Availability and visibility still differ across scene files, Luau and inspection.
 2. **Hand-written `spark.d.luau`** instead of types derived from the bindings.
 3. **API tables are plain Luau tables**: a wrong function name is `attempt to call a nil value`, unlike objects and globals.
-4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning. The frame's phases are declared and tested now ([ADR 0014](adr/0014-world-phases.md)); the ADR lists every side table with its cleanup rule and the slices that privatize them one subsystem at a time.
+4. **World encapsulation is incremental.** Both physics solvers, navigation and particle state use accessors. [ADR 0014](adr/0014-world-phases.md) describes the shared retirement journal, immediate side-table cleanup and sparse interpolation. Audio and animation still expose their fields to legacy clients; new Rust callers should use the accessor pairs.
 5. **Asset representation is split between stable registry IDs and runtime handles.** Import caching and asynchronous preparation exist, but unloading, compressed target formats and GUID-addressed runtime loading are not complete.
-6. **Importers live in the core** (`fbx.rs`, `model.rs`).
-7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; the vertex format is incomplete, and there is no clustered lighting or occlusion culling. GPU skinning has an implementation path, and the large-world roadmap calls for profiling it under load.
+6. **Import reports have limited detail.** The glTF and FBX importers in `spark-import` need consistent diagnostics for partial conversion and asset dependencies.
+7. **Render passes still require coordinated edits.** The scene and post graphs declare pass order. Their implementations live in
+   `scene.rs` and `post.rs`. Clustered lighting, Hi-Z culling and GPU skinning need representative large-scene measurements.
 8. **Errors inside the engine are strings**; codes (`SPK-`) are found by matching the text.
 9. **Several editor and core modules own too many responsibilities.** Split them only along measured ownership seams; do not perform a wholesale rewrite.
 
-Open, evidenced risks are in [STATUS.md](STATUS.md#open-risks). Planned structural work is in [ROADMAP.md](ROADMAP.md).
+See [open risks](ROADMAP.md#open-risks) and [planned work](ROADMAP.md).

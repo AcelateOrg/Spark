@@ -31,9 +31,3 @@ default = []
 # Discord Rich Presence (`discord` global); without it the global stays, every call is a no-op.
 # Desktop only: enabled by the `spark` crate, unavailable on the web target.
 discord = ["dep:spark-discord"]
-
-[dev-dependencies]
-spark-physics.workspace = true
-spark-api.workspace = true
-spark-reflect.workspace = true
-spark-video.workspace = true

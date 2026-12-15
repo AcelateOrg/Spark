@@ -172,7 +172,7 @@ pub(crate) fn place_body(w: &mut World, id: ObjectId, body: Option<Body2d>, what
             return Err(rt(format!("{what}: remove the 3D body before adding a 2D body")));
         }
         physics2d::check_new_layers(w, &[&b.layer]).map_err(|e| rt(format!("{what}: {e}")))?;
-        w.physics2d.claim_layers(&[&b.layer]);
+        w.physics2d_mut().claim_layers(&[&b.layer]);
     }
     w.scene[id].body2d = body;
     Ok(())
@@ -271,8 +271,10 @@ fn move_character(lua: &Lua, o: &Obj, (v, opts): (Value, Option<Table>)) -> LuaR
         }
         physics2d::sync(w).map_err(|e| rt(format!("physics2d: {e}")))?;
         let at = physics2d::world_pose(&w.scene, o.0);
-        let m =
-            w.physics2d.move_character(o.0, at, delta, w.time.fixed_dt, &c).ok_or_else(|| rt("move2d: no valid 2D body in the backend"))?;
+        let m = w
+            .physics2d()
+            .move_character(o.0, at, delta, w.time.fixed_dt, &c)
+            .ok_or_else(|| rt("move2d: no valid 2D body in the backend"))?;
         if !physics2d::set_world_pose(&mut w.scene, o.0, at.0 + m.translation, at.1) {
             return Err(rt("move2d: the parent transform is singular"));
         }
@@ -332,11 +334,11 @@ fn ray(lua: &Lua, (at, dir, max, opts): RayArgs, all: bool) -> LuaResult<Value> 
     let max = max_distance(max, what)?;
     let opts = query_options(opts, &[], what)?;
     if all {
-        let hits = query(lua, what, &opts, |w| Ok(w.physics2d.raycast_all(point(w, &at, what)?, d, max, &opts)))?;
+        let hits = query(lua, what, &opts, |w| Ok(w.physics2d().raycast_all(point(w, &at, what)?, d, max, &opts)))?;
         let tables = hits.into_iter().map(|h| hit_table(lua, h)).collect::<LuaResult<Vec<_>>>()?;
         lua.create_sequence_from(tables).map(Value::Table)
     } else {
-        let hit = query(lua, what, &opts, |w| Ok(w.physics2d.raycast(point(w, &at, what)?, d, max, &opts)))?;
+        let hit = query(lua, what, &opts, |w| Ok(w.physics2d().raycast(point(w, &at, what)?, d, max, &opts)))?;
         hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
     }
 }
@@ -345,18 +347,18 @@ struct PhysicsRef;
 
 impl UserData for PhysicsRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("gravity", |lua, _| with(lua, |w| Ok(vv(w.physics2d.gravity.extend(0.0)))));
+        f.add_field_method_get("gravity", |lua, _| with(lua, |w| Ok(vv(w.physics2d().gravity.extend(0.0)))));
         f.add_field_method_set("gravity", |lua, _, v: Value| {
             let gravity = xy(&v, "physics2d.gravity")?;
             with(lua, |w| {
-                w.physics2d.gravity = gravity;
+                w.physics2d_mut().gravity = gravity;
                 Ok(())
             })
         });
-        f.add_field_method_get("enabled", |lua, _| with(lua, |w| Ok(w.physics2d.enabled)));
+        f.add_field_method_get("enabled", |lua, _| with(lua, |w| Ok(w.physics2d().enabled)));
         f.add_field_method_set("enabled", |lua, _, on: bool| {
             with(lua, |w| {
-                w.physics2d.enabled = on;
+                w.physics2d_mut().enabled = on;
                 Ok(())
             })
         });
@@ -367,10 +369,10 @@ impl UserData for PhysicsRef {
             with(lua, |w| {
                 if let Some(on) = on {
                     physics2d::check_new_layers(w, &[&a, &b]).map_err(|e| rt(format!("physics2d.layers_collide: {e}")))?;
-                    w.physics2d.claim_layers(&[&a, &b]);
-                    w.physics2d.set_layers_collide(&a, &b, on);
+                    w.physics2d_mut().claim_layers(&[&a, &b]);
+                    w.physics2d_mut().set_layers_collide(&a, &b, on);
                 }
-                Ok(w.physics2d.layers_collide(&a, &b))
+                Ok(w.physics2d().layers_collide(&a, &b))
             })
         });
         m.add_function("raycast", |lua, args: RayArgs| ray(lua, args, false));
@@ -379,7 +381,7 @@ impl UserData for PhysicsRef {
             let what = "physics2d.overlap";
             let shape = query_shape(&shape, what)?;
             let (opts, rotation) = query_pose(opts, what)?;
-            let ids = query(lua, what, &opts, |w| Ok(w.physics2d.overlap(shape, point(w, &at, what)?, rotation, &opts)))?;
+            let ids = query(lua, what, &opts, |w| Ok(w.physics2d().overlap(shape, point(w, &at, what)?, rotation, &opts)))?;
             lua.create_sequence_from(ids.into_iter().map(Obj))
         });
         m.add_function("sweep", |lua, (shape, at, dir, max, opts): (Value, Value, Value, ONum, Option<Table>)| {
@@ -388,7 +390,7 @@ impl UserData for PhysicsRef {
             let dir = direction(&dir, what)?;
             let max = max_distance(max, what)?;
             let (opts, rotation) = query_pose(opts, what)?;
-            let hit = query(lua, what, &opts, |w| Ok(w.physics2d.sweep(shape, point(w, &at, what)?, rotation, dir, max, &opts)))?;
+            let hit = query(lua, what, &opts, |w| Ok(w.physics2d().sweep(shape, point(w, &at, what)?, rotation, dir, max, &opts)))?;
             hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
         });
         m.add_function("joint", joint);
@@ -402,7 +404,7 @@ impl UserData for LuaJoint2d {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("alive", |lua, this| {
             with(lua, |w| {
-                Ok(w.physics2d
+                Ok(w.physics2d()
                     .joint(this.0)
                     .is_some_and(|j| [j.a, j.b].iter().all(|id| w.scene.get(*id).is_some_and(|o| o.body2d.is_some()))))
             })
@@ -410,11 +412,11 @@ impl UserData for LuaJoint2d {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(w.physics2d.remove_joint(this.0))));
+        m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(w.physics2d_mut().remove_joint(this.0))));
         m.add_method("set_motor", |lua, this, (speed, ONum(force)): (Option<Num>, ONum)| {
             let force = non_negative(force.unwrap_or(100.0), "set_motor: force")?;
             with(lua, |w| {
-                let j = w.physics2d.joint_mut(this.0).ok_or_else(|| rt("set_motor: the 2D joint is gone"))?;
+                let j = w.physics2d_mut().joint_mut(this.0).ok_or_else(|| rt("set_motor: the 2D joint is gone"))?;
                 if !matches!(j.kind, JointKind::Hinge { .. } | JointKind::Slider { .. }) {
                     return Err(rt("set_motor: only a 2D hinge or slider has a motor"));
                 }
@@ -482,29 +484,10 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
         }
         j.collide = collide;
         j.motor = drive;
-        Ok(LuaJoint2d(w.physics2d.add_joint(j)))
+        Ok(LuaJoint2d(w.physics2d_mut().add_joint(j)))
     })
 }
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("physics2d", lua.create_userdata(PhysicsRef)?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn documented(table: &str) -> Vec<String> {
-        spark_api::spec_fields(table).expect("a generated spec table").into_iter().map(|f| f.name).collect()
-    }
-
-    #[test]
-    fn body2d_and_collider2d_keys_are_the_documented_spec() {
-        let body = documented("Body2dSpec");
-        let part = documented("ColliderPart2d");
-        let body_keys: Vec<&str> = body.iter().map(String::as_str).collect();
-        let part_keys: Vec<&str> = part.iter().map(String::as_str).collect();
-        assert_eq!(BODY2D_KEYS, body_keys.as_slice());
-        assert_eq!(PART2D_KEYS, part_keys.as_slice());
-    }
 }

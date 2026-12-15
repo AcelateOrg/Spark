@@ -1,15 +1,26 @@
 # The spark MCP server
 
 `spark mcp` is the Spark engine's Model Context Protocol server: newline-delimited JSON-RPC 2.0 on stdin/stdout, one
-message per line, added to an agent with `claude mcp add spark -- spark mcp`. It advertises the protocol versions
-`2025-06-18`, `2025-03-26` and `2024-11-05` - a client that asks for one of those gets it back, and any other
-version is answered with `2025-06-18`. Most tools run the matching `spark <command> --json` in a child process (the
-same executable), so a tool's result is exactly the JSON the CLI prints and a crashing game cannot take the server
-down; the scene and live-game tools (`scene_read`, `scene_apply`, `attach`, `game_control`, `game_screenshot`,
-`detach`) run in this process against a `.scene` file or an attached game.
+message per line, added to an agent with `claude mcp add spark -- spark mcp`. Project tools run the game in a
+child process and return the CLI's JSON. The visual tools supervise the headless child directly. Scene and
+live-game tools run in the server against a `.scene` file or an attached game.
 
-Start with [the agent guide](AI_GUIDE.md): it is the loop these tools exist for. The server's `initialize` answer
-carries the short form of it as `instructions`.
+Start with [the agent guide](AI_GUIDE.md). Both handshakes carry the short form of it as `instructions`.
+
+### Choose one handshake
+
+- **Per-request discovery (`2026-07-28`):** send `server/discover` with the version in `params._meta` as shown
+  below. Include that same metadata on each subsequent `tools/list` or `tools/call` request. Discovery returns
+  `supportedVersions`, `capabilities` and `instructions`. Each result includes `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`. A different explicit metadata version returns JSON-RPC
+  `-32022` with `error.data.supported` and `error.data.requested`.
+- **Session handshake:** omit the metadata version, send `initialize` with `params.protocolVersion`, then
+  `notifications/initialized`. The server echoes `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`.
+  Otherwise it proposes `2025-11-25`; check support before continuing. This mode also accepts `ping`.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}
+```
 
 ### How results and errors work
 
@@ -33,16 +44,35 @@ carries the short form of it as `instructions`.
   attached game) is returned with `isError: true`; it carries the `SPK-17xx` class at the top level next to
   `error:{code, message, path, suggestions}`, where `error.code` stays the specific devtools reason such as
   `not_attached` or `unknown_field`.
-- Limits: a call may run 300 s (a build 1800 s) before its child is killed. `spark_check`, `spark_inspect`,
-  `spark_diagnose`, `spark_map` and `spark_screenshot` run at most 3600 frames (`MAX_FRAMES`), so a larger
-  `frames` is clamped.
-- Calls are answered on worker threads, so a slow build does not hold back a guide request; scene and live-game
-  tools keep the server's main thread because they hold their session there. Tools that write inside one game folder
-  (`tests/snapshots/`, `dist/`, `screenshots/`) take a lock for that folder; read-only tools never wait.
+- `spark_check`, `spark_map`, `spark_profile` and `spark_report` reject `frames` above 3600. `spark_inspect`,
+  `spark_diagnose`, `spark_bench` and `spark_screenshot` clamp larger requests to 3600. A clamped JSON result
+  includes `frame_limit: {requested, applied}`. For instance, a request for 5000 is forwarded as 3600, not a
+  picture of frame 5000. Check the game result separately: the game can quit or fail at an earlier frame.
+
+### Parallel calls, cancellation and timeouts
+
+- Use a unique request ID until each reply arrives. Match by ID, not order. Four workers run project tools.
+  Scene and live-game tools use one separate serial worker to keep a single session and its undo tokens.
+  A slow `attach` does not block the reader. Protocol messages, `spark_guide`, `spark_schema`,
+  `spark_api_search` and `spark_api_show` bypass the work queue.
+- The two kinds of worker share eight waiting slots. An excess call gets `isError: true`, `code: "SPK-1702"`
+  and `status: "busy"`; retry after an outstanding call completes. Calls that share a game folder may wait
+  on its write lock. The 300 s budget (1800 s for `spark_build`) includes queueing and lock waits.
+  The server returns `status: "timeout"` and stops the running child if the budget elapses.
+- To cancel, send a notification like the one below, without an `id`. Cancellation removes a waiting call
+  immediately or interrupts a running child. A cancelled request has no reply; a reply already sent can
+  still arrive. Cancellation cannot undo a write or a command already sent to a game.
+- If a client uses JSON-RPC batches, each member follows the same limits and cancellation rules. The
+  server returns one array after the batch finishes, omitting notifications and cancelled calls. It sends
+  nothing if all replies are omitted. Closing stdin lets accepted calls finish before the server exits.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}
+```
 
 ### Tools at a glance
 
-30 tools: 24 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
+31 tools: 25 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
 `crates/spark-cli/src/mcp_scene.rs`.
 
 **Create and run**
@@ -76,6 +106,7 @@ carries the short form of it as `instructions`.
 - [spark_api_show](#spark_api_show) - one signature and its docs.
 - [spark_guide](#spark_guide) - the guides and the `docs/api/` pages.
 - [spark_assets](#spark_assets) - asset ids, unused files, broken references, renames, a validity verdict.
+- [spark_import](#spark_import) - inspect or prepare texture and glTF caches, including clip names and durations.
 - [spark_migrate](#spark_migrate) - check or migrate scene and prefab formats.
 - [spark_doctor](#spark_doctor) - the environment, and a game's manifest and docs.
 
@@ -157,7 +188,7 @@ Run the scenario tests (`tests/**/*.luau`) headless, each in a fresh game. Retur
 | Argument | Type | Required | What it means |
 |---|---|---|---|
 | `path` | string | yes | Game folder (the one with `main.luau`). |
-| `filter` | string | no | Only tests whose path contains this text; a value starting with `-` is dropped. |
+| `filter` | string | no | Only tests whose path contains this text. Blank or leading `-` is rejected with `SPK-1700`; omit to run all tests. |
 | `update` | boolean | no | Accept changed snapshots - only for changes you meant to make. |
 
 Example call:
@@ -169,7 +200,8 @@ Example call:
 ## spark_screenshot
 
 Render the game headless and return the picture. Returns `{command, ok, path, width, height, frames, run:{seed, frame,
-viewport, input}}` plus the PNG as an image content item; open the picture to judge the visuals.
+viewport, input}}` plus the PNG as an image content item. Use the image content; `path` is a temporary
+file removed before the reply.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|
@@ -192,6 +224,7 @@ position, bounds, `in_view`, tags, script and body, the run's time, seed and vie
 collisions, the resource counts and the render counters under `scene.render`. Returns `{command, ok,
 requested_frames, frames, object_count, run:{seed, frame, viewport, input}, scene:{camera, objects, time, render,
 ...}}`; `screenshot: true` adds the PNG of the same run and a `screenshot:{path, width, height}` field.
+The image content survives the call; the temporary file at `screenshot.path` does not.
 `scene.render.draw_calls`, `instances` and `triangles` describe the 3D pass; `canvas_draw_calls` and `canvas_quads`
 count the 2D canvas (shapes, sprites, text) separately, so a 2D-only game still reports what it drew.
 
@@ -251,17 +284,24 @@ Map the scene for an agent: runs the game headless and groups every object by it
 `body3d`, `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`) with node id, parent and
 children, world position, effective visibility, the components it really has, the attached script's props and the
 prefab it came from. Returns `{command, ok, exit_code, requested_frames, frames, seed, path, camera, objects, groups,
-scripts, audio, ui, errors, summary}`; the same game and frames give the same bytes.
+scripts, audio, ui, errors, state, summary}`; the same deterministic game and frames give the same bytes.
+`state.source` is `project_files` and `state.mode` is `headless`: this is not the attached game or an unsaved
+editor scene. `state.loaded_scenes` lists the scene files currently loaded. An in-memory `scene.restore` sets
+`state.restored` rather than adding a fictitious file. `summary` gives the total object count, counts by
+primary role and the number of named UI widgets (`summary.ui`). A drawn HUD can have zero widgets.
+`summary.texts` counts strings drawn in that frame, including widget captions and repeated labels; shadow copies
+do not count. Read `scene.texts` with `spark_inspect` at the same frame for the actual labels.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|
 | `path` | string | yes | Game folder (the one with `main.luau`). |
 | `frames` | integer | no | Frames to run before the map, minimum 0, maximum 3600, default 60; 0 means after `start()` only. |
+| `summary` | boolean | no | Like `spark map --summary`: omit `objects`, `groups`, `scripts` and `ui`, keeping counts, run metadata, camera, audio and errors. |
 
 Example call:
 
 ```json
-{"name":"spark_map","arguments":{"path":"mygame","frames":60}}
+{"name":"spark_map","arguments":{"path":"mygame","frames":60,"summary":true}}
 ```
 
 ## spark_profile
@@ -476,7 +516,13 @@ references (with the file that was probably meant). Returns `{command, ok, asset
 broken_references, pending_changes}`; `rename_from` with `rename_to` moves an asset, rewrites every reference and
 answers `{command, ok, dry_run, id, from, to, edits}`.
 
-`validate: true` is the third mode: it reads the files, `spark.assets.toml` and `spark.import_cache` and answers
+`export_plan: true` includes validation and also selects files as a default build would. It neither runs
+scripts nor writes files. It checks dependencies, locked packages and required import caches. The response
+adds `export_plan.files` and `export_plan.skipped_links`, each with a total `count`, up to 100 relative `paths`
+and `truncated`. If planning itself fails, `export_plan` is null and `error` explains why. `SPK-1606` names
+a dependency present on disk but absent from the player. A successful plan doesn't replace a playable build.
+
+`validate: true` reads the files, `spark.assets.toml` and `spark.import_cache` and answers
 `{command, validate, ok, findings, errors, checked:{cache_rows, registry_rows, references}, shown, truncated,
 exit_code, items:[{code, severity, file, line, cause, repair, repair_is_command}]}`. One item per defect, each with the
 stable code to branch on (`SPK-1601` a cache row whose file is gone, `SPK-1602` a cache row whose SHA-256 is not
@@ -491,15 +537,42 @@ nothing, so it is refused next to `update`, a rename or `dry_run`.
 | `path` | string | yes | Game folder (the one with `main.luau`). |
 | `update` | boolean | no | Write `spark.assets.toml`. |
 | `validate` | boolean | no | Check the corpus and report each defect with a code and a repair (`--validate`). |
+| `export_plan` | boolean | no | Include validation and preview the default build inputs (`--export-plan`). |
 | `rename_from` | string | no | Current asset path; needs `rename_to`, and neither may start with `-`. |
 | `rename_to` | string | no | New asset path. |
-| `dry_run` | boolean | no | With a rename: only list the edits, change no file. |
+| `dry_run` | boolean | no | Preview a rename without writing (default false). |
 
 Example call:
 
 ```json
 {"name":"spark_assets","arguments":{"path":"mygame"}}
 ```
+
+## spark_import
+
+Checks the prepared textures and glTF models for `path`. A missing or stale cache returns `ok: false`;
+read `assets` for per-file status and errors. Set `write: true` to prepare stale or missing files. Each
+model's `import` includes `clips` (number), `animations` (name and duration in seconds) and `lod_levels`.
+Per-asset settings in `spark.import.toml` override CLI defaults. See [asset import](api/assets.md).
+
+| Argument | Type | Required | What it means |
+|---|---|---|---|
+| `path` | string | yes | The game folder containing `main.luau`. |
+| `asset` | string | no | One exact game-relative texture or glTF path; omit to select all. |
+| `write` | boolean | no | Write caches instead of checking them (default false). |
+| `force` | boolean | no | Rebuild current caches too. Requires `write: true`. |
+| `lod` | boolean | no | Simplify eligible static meshes. |
+| `color` | string | no | `bc3` or `bc7` for color textures. |
+| `bc5` | boolean | no | Turn normal map compression on or off. |
+
+Example call:
+
+```json
+{"name":"spark_import","arguments":{"path":"mygame","asset":"assets/character.glb","write":true}}
+```
+
+The editor's built-in assistant only previews asset changes and checks caches. Refresh a cache
+in **Inspector**, or use the standalone CLI or MCP service.
 
 ## spark_migrate
 
@@ -541,7 +614,9 @@ Build a player executable (`dist/<Name>`) with every game file packed inside. Th
 asset corpus with `spark assets --validate` after it: an invalid asset (a `spark.import_cache` row whose file is gone
 or whose SHA-256 is not the file's, an unknown `guid:`, a row of the wrong kind, a path reference to a file that does
 not exist) refuses the build with its code and the repair, unless `allow_broken` is set, in which case the build
-succeeds with a warning that names the findings.
+succeeds with a warning that names the findings. Build also reports `SPK-1606` if the selected files omit a
+known dependency of a shipped source. Check the cited reference and `game.toml` exclusions, not just the local
+registry. This diagnostic is specific to export: `spark_assets` validation alone cannot confirm the packed game.
 Returns `{command, ok, exit_code, path, validated, validation, asset_validation, artifacts:[{kind, path, bytes}],
 warnings, stdout, stderr}`: `validation` is the `spark check` report (`null` with `skip_check`),
 `asset_validation` is `{ok, findings, errors, shown, truncated, items}` with the first 10 findings in the
@@ -607,6 +682,14 @@ inverse, resolved}`; live (no `path`) it is `{ok, mode:"live", changed, inverse,
 answers `{ok:false, error:{code, message, path, suggestions}}` with `isError`, and the file is untouched.
 `inverse` is one command that undoes the whole call (send it back as the only entry of `commands`);
 `changed_on_disk` means `expected_revision` was stale - review the current file before retrying.
+
+To change one lantern in a row of instances, find the member in `spark_map` by `prefab.instance` (which lantern)
+and `prefab.node` (such as `glass`). Pass that object's **`id`** to `set`, not either prefab field. Use the
+property path on the object, such as `name`, `visible`, `tags` or `light.color`. For example:
+`{"op":"set","node":"93517e06","path":"name","value":"Pier violet"}`.
+The saved override is `glass/node.name` on this instance. Do not pass `node.name` as a command path.
+Preview with `dry_run: true`, then send the same commands and `expected_revision` without `dry_run`.
+Verify the edit with `spark_map`; the other instances and the prefab file should be unchanged.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|

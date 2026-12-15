@@ -14,7 +14,7 @@ spark-codecs = { workspace = true }
 spark-types = { workspace = true }
 glam.workspace = true
 serde.workspace = true
-bincode = { version = "2.0.1", features = ["serde"] }
+bincode.workspace = true
 log.workspace = true
 image.workspace = true
 miniz_oxide = "0.8"

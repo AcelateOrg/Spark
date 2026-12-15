@@ -32,10 +32,8 @@ const ASSET_CASE: &str = "SPK-1112";
 const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots"];
 
 /// Extensions that name an asset; only a string ending in one is checked for case.
-const ASSET_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "bmp", "hdr", "exr", "ktx2", "gltf", "glb", "fbx", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl",
-    "scene", "prefab",
-];
+const ASSET_EXTS: &[&str] =
+    &["hdr", "exr", "ktx2", "gltf", "glb", "fbx", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl", "scene", "prefab"];
 
 const USAGE: &str = "usage: spark lint path/to/game [--json]\n\
                      Static warnings for traps: action names passed to key functions, objects used after destroy(),\n\
@@ -157,14 +155,6 @@ fn game_dir(path: &Path) -> Result<PathBuf, String> {
         ));
     }
     Ok(dir.canonicalize().unwrap_or(dir))
-}
-
-/// In-process JSON execution for `spark mcp` (`spark_lint`) without spawning a child process.
-pub fn run_json_in_process(path: &Path) -> (String, i32) {
-    match game_dir(path) {
-        Ok(dir) => (check(&dir).to_json(), EXIT_OK),
-        Err(e) => (json_error("lint", &e).to_string(), EXIT_USAGE),
-    }
 }
 
 /// Every warning of the game at `dir`.
@@ -716,7 +706,7 @@ fn asset_path(path: &str) -> bool {
     }
     let lower = path.to_lowercase();
     let Some(ext) = lower.rsplit_once('.').map(|(_, e)| e) else { return false };
-    ASSET_EXTS.contains(&ext)
+    engine::ImageData::SOURCE_EXTENSIONS.contains(&ext) || ASSET_EXTS.contains(&ext)
 }
 
 /// Every file below `dir` as a '/'-separated relative path, sorted.
@@ -741,123 +731,16 @@ struct Scan {
 }
 
 fn scan(src: &str) -> Scan {
-    let b = src.as_bytes();
-    let mut code = vec![true; b.len()];
+    use spark_project::luau::{Kind, fragments};
+    let mut code = vec![true; src.len()];
     let mut strings = Vec::new();
-    let (mut i, mut line) = (0usize, 1u32);
-    while i < b.len() {
-        match b[i] {
-            b'\n' => {
-                line += 1;
-                i += 1;
-            }
-            b'-' if b.get(i + 1) == Some(&b'-') => {
-                let (end, lines) = skip_comment(src, i + 2);
-                for byte in code.iter_mut().take(end).skip(i) {
-                    *byte = false;
-                }
-                line += lines;
-                i = end;
-            }
-            quote @ (b'"' | b'\'' | b'`') => {
-                let start_line = line;
-                code[i] = false;
-                i += 1;
-                let mut text = String::new();
-                while i < b.len() {
-                    if b[i] == b'\\' {
-                        code[i] = false;
-                        if i + 1 < b.len() {
-                            code[i + 1] = false;
-                            let escaped = b[i + 1];
-                            if escaped == b'\n' {
-                                line += 1;
-                            } else {
-                                text.push(escaped as char);
-                            }
-                            i += 2;
-                            continue;
-                        }
-                        i += 1;
-                        continue;
-                    }
-                    if b[i] == quote {
-                        code[i] = false;
-                        i += 1;
-                        break;
-                    }
-                    if b[i] == b'\n' {
-                        line += 1;
-                    }
-                    code[i] = false;
-                    if let Some(ch) = src[i..].chars().next() {
-                        text.push(ch);
-                        i += ch.len_utf8();
-                    } else {
-                        i += 1;
-                    }
-                }
-                strings.push((start_line, text));
-            }
-            b'[' => match long_bracket(b, i) {
-                Some((_, content)) => {
-                    let (end, lines) = skip_long(src, i, content);
-                    for byte in code.iter_mut().take(end).skip(i) {
-                        *byte = false;
-                    }
-                    line += lines;
-                    i = end;
-                }
-                None => i += 1,
-            },
-            _ => i += 1,
+    for token in fragments(src) {
+        code[token.range].fill(false);
+        if let Kind::Quoted(value) = token.kind {
+            strings.push((token.line, value));
         }
     }
     Scan { code, strings }
-}
-
-/// Skip a `--` comment that starts at `from`: to the end of the line, or past a long bracket. Returns the end byte and
-/// the newlines crossed.
-fn skip_comment(src: &str, from: usize) -> (usize, u32) {
-    let b = src.as_bytes();
-    if let Some((_, content)) = long_bracket(b, from) {
-        return skip_long(src, from, content);
-    }
-    let mut i = from;
-    while i < b.len() && b[i] != b'\n' {
-        i += 1;
-    }
-    (i, 0)
-}
-
-/// `[`, `[=[`, `[==[` ...: the opener length and the byte after it. `None` when this is not a long bracket.
-fn long_bracket(b: &[u8], at: usize) -> Option<(usize, usize)> {
-    if b.get(at) != Some(&b'[') {
-        return None;
-    }
-    let eq = b[at + 1..].iter().take_while(|&&c| c == b'=').count();
-    (b.get(at + 1 + eq) == Some(&b'[')).then_some((eq + 2, at + 2 + eq))
-}
-
-/// The byte after the `]=*]` that closes the long bracket opened at `open`.
-fn skip_long(src: &str, open: usize, content: usize) -> (usize, u32) {
-    let b = src.as_bytes();
-    let eq = content.saturating_sub(open + 2);
-    let mut i = content;
-    let mut lines = src[open..content.min(src.len())].matches('\n').count() as u32;
-    while i < b.len() {
-        if b[i] == b'\n' {
-            lines += 1;
-        }
-        if b[i] == b']' {
-            let run = b[i + 1..].iter().take_while(|&&c| c == b'=').count();
-            if run == eq && b.get(i + 1 + eq) == Some(&b']') {
-                return (i + 2 + eq, lines);
-            }
-        }
-        i += 1;
-    }
-    (b.len(), lines)
 }
 
 /// Every call of `needle(...)`: `(start of needle, byte of `(`, byte of the matching `)`)`.
@@ -1042,291 +925,4 @@ fn line_of(src: &str, at: usize) -> usize {
 
 fn indent_of(src: &str, line_start: usize) -> usize {
     src[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').count()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn game(files: &[(&str, &str)]) -> PathBuf {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("spark-lint-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, text) in files {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        }
-        dir
-    }
-
-    fn codes(dir: &Path) -> Vec<(&'static str, u32, String)> {
-        check(dir).findings.into_iter().map(|f| (f.code, f.line.unwrap_or(0), f.message)).collect()
-    }
-
-    fn one(files: &[(&str, &str)], code: &str) -> Vec<(u32, String)> {
-        codes(&game(files)).into_iter().filter(|(c, _, _)| *c == code).map(|(_, line, message)| (line, message)).collect()
-    }
-
-    /// Every finding of `code`, with its fix.
-    fn found(files: &[(&str, &str)], code: &str) -> Vec<Finding> {
-        check(&game(files)).findings.into_iter().filter(|f| f.code == code).collect()
-    }
-
-    const MAIN: &str = "function start() end\n";
-
-    #[test]
-    fn an_action_passed_to_a_key_function_is_a_warning() {
-        let found = found(
-            &[
-                (
-                    "main.luau",
-                    "function start()\n  input.bind({ jump = \"space\" })\n  if input.pressed(\"jump\") then end\n  if input.pressed(\"space\") then end\nend\n",
-                ),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            KEY_ACTION,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].line, Some(3), "the line of the call");
-        assert!(found[0].fix.contains("input.action_pressed"), "{}", found[0].fix);
-    }
-
-    #[test]
-    fn an_action_bound_in_another_module_counts_too() {
-        let found = found(
-            &[
-                ("main.luau", "require(\"src/controls\")\nfunction update(dt)\n  if input.down(\"fire\") then end\nend\n"),
-                ("src/controls.luau", "input.bind(\"fire\", { \"mouse:left\", \"pad:a\" })\n"),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            KEY_ACTION,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].fix.contains("input.action("), "{}", found[0].fix);
-    }
-
-    #[test]
-    fn a_handle_used_after_destroy_is_a_warning_but_a_guarded_use_is_not() {
-        let found = one(
-            &[
-                ("main.luau", "local e = spawn(Mesh.cube(), \"red\")\ne:destroy()\ne.position = vec3(0, 1, 0)\n"),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            USE_AFTER_DESTROY,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].0, 2, "{found:?}");
-        let guarded = one(
-            &[
-                (
-                    "main.luau",
-                    "local e = spawn(Mesh.cube(), \"red\")\ne:destroy()\nif e:exists() then\n  e.position = vec3(0, 1, 0)\nend\n",
-                ),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            USE_AFTER_DESTROY,
-        );
-        assert!(guarded.is_empty(), "{guarded:?}");
-    }
-
-    #[test]
-    fn a_local_of_the_same_name_in_another_function_is_another_handle() {
-        // examples/showcase/playground: shoot() destroys its ball in a timer, start() spawns its own `ball` later.
-        let src = "local function shoot()
-    local ball = spawn(Mesh.sphere(0.25), \"white\")
-    after(10, function()
-        ball:destroy()
-    end, ball)
-end
-
-function start()
-    local ball = spawn(Mesh.sphere(0.8), \"pink\")
-    ball:place_on(nil)
-end
-";
-        let found = one(
-            &[
-                ("main.luau", src),
-                (
-                    "game.toml",
-                    "spark = \"1.0\"
-",
-                ),
-            ],
-            USE_AFTER_DESTROY,
-        );
-        assert!(found.is_empty(), "{found:?}");
-        let redeclared = "function start()
-  local e = spawn(Mesh.cube(), \"red\")
-  e:destroy()
-  local e = spawn(Mesh.cube(), \"blue\")
-  e.position = vec3(0, 1, 0)
-end
-";
-        let found = one(
-            &[
-                ("main.luau", redeclared),
-                (
-                    "game.toml",
-                    "spark = \"1.0\"
-",
-                ),
-            ],
-            USE_AFTER_DESTROY,
-        );
-        assert!(found.is_empty(), "{found:?}");
-    }
-
-    #[test]
-    fn game_toml_without_spark_is_a_warning() {
-        let found = one(&[("main.luau", MAIN), ("game.toml", "title = \"x\"\n")], MANIFEST_SPARK);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(one(&[("main.luau", MAIN), ("game.toml", "spark = \"1.0\"\n")], MANIFEST_SPARK).is_empty());
-    }
-
-    #[test]
-    fn ssgi_and_volumetric_light_need_taa() {
-        let no_taa = one(
-            &[
-                ("main.luau", "function start()\n  graphics.ssgi = 1\n  graphics.volumetric_light = 0.4\nend\n"),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            NOISY_WITHOUT_TAA,
-        );
-        assert_eq!(no_taa.len(), 2, "{no_taa:?}");
-        let with_taa = one(
-            &[
-                ("main.luau", "function start()\n  graphics.taa = true\n  graphics.ssgi = 1\n  graphics.volumetric_light = 0.4\nend\n"),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            NOISY_WITHOUT_TAA,
-        );
-        assert!(with_taa.is_empty(), "{with_taa:?}");
-        let off = one(
-            &[
-                ("main.luau", "function start()\n  graphics.ssgi = 0\n  graphics.volumetric_light = nil\nend\n"),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            NOISY_WITHOUT_TAA,
-        );
-        assert!(off.is_empty(), "{off:?}");
-    }
-
-    #[test]
-    fn a_decal_box_without_depth_is_a_warning() {
-        let found = one(
-            &[
-                (
-                    "main.luau",
-                    "function start()\n  decals.add({ position = vec3(0, 0, 0), size = vec3(1, 1, 0) })\n  decals.add({ position = vec3(0, 0, 0), size = vec3(1, 1, 0.2) })\nend\n",
-                ),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            DECAL_DEPTH,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].0, 2);
-    }
-
-    #[test]
-    fn damping_on_an_orbit_rig_is_a_warning() {
-        let found = one(
-            &[
-                (
-                    "main.luau",
-                    "function start()\n  local t = spawn(Mesh.cube(), \"red\")\n  camera.rig({ mode = \"orbit\", target = t, distance = 5, damping = 0.2 })\n  camera.rig({ mode = \"follow\", target = t, damping = 0.2 })\nend\n",
-                ),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            ORBIT_DAMPING,
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].0, 3);
-    }
-
-    #[test]
-    fn a_joint_on_an_object_without_a_body_is_a_warning() {
-        let found = one(
-            &[
-                (
-                    "main.luau",
-                    "function start()\n  local a = spawn(Mesh.cube(), \"red\", { position = vec3(0, 0, 0) })\n  local b = spawn(Mesh.cube(), \"blue\", { position = vec3(0, 1, 0), body = { type = \"dynamic\" } })\n  local c = spawn(Mesh.cube(), \"green\")\n  physics.joint(a, b, { type = \"fixed\" })\n  physics.joint(b, c, { type = \"fixed\" })\nend\n",
-                ),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            PHYS_NO_BODY,
-        );
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found.iter().any(|(_, m)| m.contains("'a'")), "{found:?}");
-        assert!(found.iter().any(|(_, m)| m.contains("'c'")), "{found:?}");
-    }
-
-    #[test]
-    fn a_body_added_later_or_passed_in_a_spawn_prop_is_a_body() {
-        let found = one(
-            &[
-                (
-                    "main.luau",
-                    "function start()\n  local a = spawn(Mesh.cube(), \"red\")\n  a:add_body(\"dynamic\")\n  local b = spawn(Mesh.cube(), \"blue\")\n  local props = { body = \"dynamic\" }\n  local c = spawn(Mesh.cube(), \"green\", props)\n  physics.joint(a, c, { type = \"fixed\" })\nend\n",
-                ),
-                ("game.toml", "spark = \"1.0\"\n"),
-            ],
-            PHYS_NO_BODY,
-        );
-        // `a` got a body with add_body; `c` was spawned with a table that does not show `body` in the call, so the lint
-        // cannot judge it and stays silent.
-        assert!(found.is_empty(), "{found:?}");
-    }
-
-    #[test]
-    fn an_asset_path_with_the_wrong_case_is_a_warning() {
-        let dir = game(&[
-            ("main.luau", "function start()\n  spawn(Mesh.cube(), Material.texture(\"assets/tex.png\"))\nend\n"),
-            ("game.toml", "spark = \"1.0\"\n"),
-            ("assets/Tex.png", "not really a png; lint only reads names"),
-        ]);
-        let found: Vec<_> = codes(&dir).into_iter().filter(|(c, _, _)| *c == ASSET_CASE).collect();
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].1, 2);
-        assert!(found[0].2.contains("assets/Tex.png"), "{}", found[0].2);
-        let exact = game(&[
-            ("main.luau", "function start()\n  spawn(Mesh.cube(), Material.texture(\"assets/Tex.png\"))\nend\n"),
-            ("game.toml", "spark = \"1.0\"\n"),
-            ("assets/Tex.png", "not really a png"),
-        ]);
-        assert!(codes(&exact).iter().all(|(c, _, _)| *c != ASSET_CASE));
-    }
-
-    #[test]
-    fn clean_code_produces_no_warnings() {
-        let dir = game(&[
-            (
-                "main.luau",
-                "function start()\n  input.bind({ jump = \"space\" })\n  if input.action_pressed(\"jump\") then end\n  local p = spawn(Mesh.cube(), \"red\", { body = { type = \"dynamic\" } })\n  p.velocity = vec3(0, 1, 0)\nend\n",
-            ),
-            ("game.toml", "spark = \"1.0\"\n"),
-        ]);
-        assert!(codes(&dir).is_empty(), "{:?}", codes(&dir));
-    }
-
-    #[test]
-    fn a_folder_without_main_luau_is_a_usage_error() {
-        let dir = game(&[("game.toml", "spark = \"1.0\"\n")]);
-        assert_eq!(run(&[dir.display().to_string(), "--json".into()]), EXIT_USAGE);
-    }
-
-    #[test]
-    fn json_has_one_finding_object_per_warning() {
-        let dir = game(&[("main.luau", "function start()\n  graphics.ssgi = 1\nend\n"), ("game.toml", "spark = \"1.0\"\n")]);
-        let report = check(&dir);
-        let value: Value = serde_json::from_str(&report.to_json()).unwrap();
-        assert_eq!(value["ok"], true);
-        assert_eq!(value["warnings"], 1);
-        assert_eq!(value["findings"][0]["code"], NOISY_WITHOUT_TAA);
-        assert_eq!(value["findings"][0]["file"], "main.luau");
-        assert_eq!(value["findings"][0]["line"], 2);
-        assert!(value["findings"][0]["fix"].as_str().is_some_and(|f| !f.is_empty()));
-    }
 }

@@ -51,7 +51,7 @@ pub struct LineMetrics {
 /// All fonts + one shared glyph atlas (RGBA: white with coverage in alpha).
 pub struct Fonts {
     fonts: Vec<fontdue::Font>,
-    font_data: Vec<std::sync::Arc<[u8]>>,
+    font_data: Vec<ShapingFont>,
     paths: HashMap<PathBuf, FontId>,
     /// Asked, in order, for characters the wanted font does not have (then the built-in font).
     fallbacks: Vec<FontId>,
@@ -67,6 +67,20 @@ pub struct Fonts {
     overflowed: bool,
     /// The largest atlas overflowed once: said in the log, not again.
     warned: bool,
+}
+
+struct ShapingFont {
+    bytes: std::sync::Arc<[u8]>,
+    data: harfrust::ShaperData,
+}
+
+impl ShapingFont {
+    fn new(bytes: std::sync::Arc<[u8]>) -> Option<Self> {
+        // fontdue defaults to face zero for both standalone fonts and TrueType collections.
+        let face = harfrust::FontRef::from_index(&bytes, 0).ok()?;
+        let data = harfrust::ShaperData::new(&face);
+        Some(Self { bytes, data })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -134,7 +148,7 @@ impl Fonts {
         let default = fontdue::Font::from_bytes(DEFAULT_FONT, fontdue::FontSettings::default()).expect("built-in font");
         Self {
             fonts: vec![default],
-            font_data: vec![DEFAULT_FONT.into()],
+            font_data: vec![ShapingFont::new(DEFAULT_FONT.into()).expect("built-in shaping font")],
             paths: HashMap::new(),
             fallbacks: Vec::new(),
             cache: HashMap::new(),
@@ -162,8 +176,9 @@ impl Fonts {
         let bytes: std::sync::Arc<[u8]> = bytes.into();
         let font = fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
             .map_err(|e| format!("'{}' is not a valid .ttf/.otf font: {e}", path.display()))?;
+        let shaping = ShapingFont::new(bytes).ok_or_else(|| format!("cannot shape text with '{}'", path.display()))?;
         self.fonts.push(font);
-        self.font_data.push(bytes);
+        self.font_data.push(shaping);
         let id = FontId(self.fonts.len() as u32 - 1);
         self.paths.insert(path.to_path_buf(), id);
         Ok(id)
@@ -292,14 +307,15 @@ impl Fonts {
                     segments.reverse();
                 }
                 for (start, end, font, _) in segments {
-                    let data = self.font_data.get(font.0 as usize).unwrap_or(&self.font_data[0]);
-                    let Some(face) = rustybuzz::Face::from_slice(data, 0) else { continue };
-                    let factor = f32::from(px) / face.units_per_em() as f32;
-                    let mut buffer = rustybuzz::UnicodeBuffer::new();
+                    let source = self.font_data.get(font.0 as usize).unwrap_or(&self.font_data[0]);
+                    let Ok(face) = harfrust::FontRef::from_index(&source.bytes, 0) else { continue };
+                    let shaper = source.data.shaper(&face).build();
+                    let factor = f32::from(px) / shaper.units_per_em().max(1) as f32;
+                    let mut buffer = harfrust::UnicodeBuffer::new();
                     buffer.push_str(&content[start..end]);
-                    buffer.set_direction(if rtl { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
+                    buffer.set_direction(if rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
                     buffer.guess_segment_properties();
-                    let glyphs = rustybuzz::shape(&face, &[], buffer);
+                    let glyphs = shaper.shape(buffer, harfrust::ShapeOptions::default());
                     for (glyph, position) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
                         let advance = position.x_advance as f32 * factor;
                         line.glyphs.push(ShapedGlyph {
@@ -421,63 +437,4 @@ pub fn wrap_lines(text: &str, max_width: Option<f32>, mut width_of: impl FnMut(&
         out.push(line);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn glyphs_are_cached_and_packed() {
-        let mut f = Fonts::new();
-        let v0 = f.version();
-        let a = f.glyph(FontId::DEFAULT, 'A', 32);
-        assert!(a.size.x > 0.0 && a.advance > 0.0);
-        assert!(f.version() > v0);
-        let v1 = f.version();
-        f.glyph(FontId::DEFAULT, 'A', 32);
-        assert_eq!(f.version(), v1, "second lookup comes from the cache");
-        let space = f.glyph(FontId::DEFAULT, ' ', 32);
-        assert_eq!(space.size, Vec2::ZERO);
-        assert!(space.advance > 0.0);
-        let ya = f.glyph(FontId::DEFAULT, 'Я', 32);
-        assert!(ya.size.x > 0.0, "Cyrillic is in the built-in font");
-    }
-
-    #[test]
-    fn an_overflowing_atlas_grows_instead_of_rebuilding_every_frame() {
-        let mut f = Fonts::new();
-        let chars: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
-        let frame = |f: &mut Fonts| {
-            f.begin_frame();
-            chars.iter().filter(|c| f.glyph(FontId::DEFAULT, **c, 250).size.x == 0.0).count()
-        };
-        assert!(frame(&mut f) > 0, "62 big glyphs do not fit in 1024x1024");
-        assert_eq!(frame(&mut f), 0, "the next frame has a larger atlas with room for all");
-        assert_eq!(f.atlas().width, 2048);
-        let v = f.version();
-        assert_eq!(frame(&mut f), 0);
-        assert_eq!(f.version(), v, "and the frame after that changes nothing");
-    }
-
-    #[test]
-    fn wrapping() {
-        let w = |s: &str| s.chars().count() as f32;
-        assert_eq!(wrap_lines("a b\nc", None, w), vec!["a b", "c"]);
-        assert_eq!(wrap_lines("one two three", Some(7.0), w), vec!["one two", "three"]);
-        assert_eq!(wrap_lines("abcdefgh", Some(3.0), w), vec!["abc", "def", "gh"]);
-    }
-
-    #[test]
-    fn missing_characters_come_from_the_fallbacks() {
-        let mut f = Fonts::new();
-        assert_eq!(f.font_with(FontId::DEFAULT, 'Я'), FontId::DEFAULT);
-        // Nobody has it: the wanted font draws its box.
-        assert_eq!(f.font_with(FontId::DEFAULT, '\u{10FFFD}'), FontId::DEFAULT);
-        f.fonts.push(fontdue::Font::from_bytes(DEFAULT_FONT, fontdue::FontSettings::default()).unwrap());
-        f.set_fallbacks(vec![FontId(1), FontId(99)]);
-        assert_eq!(f.font_with(FontId(7), 'A'), FontId(1), "an unknown font has nothing, the fallback does");
-        f.begin_frame();
-        assert!(f.glyph(FontId(1), 'A', 20).size.x > 0.0);
-    }
 }

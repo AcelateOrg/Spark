@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::{cell::Cell, rc::Rc};
 
 use eframe::egui;
-use spark_project::NotAProject;
+use spark_project::{NotAProject, template::Template};
 
 use crate::i18n::{self, t, tf};
 use crate::settings::Settings;
@@ -21,7 +21,7 @@ pub enum AppAction {
     CreateProject {
         dir: PathBuf,
         title: String,
-        template: spark_project::template::Template,
+        template: Template,
     },
     CloseProject,
     /// Language / scale / ... changed: apply and save.
@@ -36,6 +36,8 @@ enum Screen {
 
 pub struct EditorApp {
     settings: Settings,
+    /// What this window last loaded or saved, not the live state of other windows.
+    saved_settings: Option<Settings>,
     screen: Screen,
     toasts: Toasts,
     applied_scale: f32,
@@ -52,7 +54,7 @@ pub struct EditorApp {
 /// A screenshot of the editor for the docs and for reviewing the UI.
 struct Shot {
     path: PathBuf,
-    /// `SPARK_EDITOR_SHOT_STATE`: comma-separated things to set up first: `palette`, `insert`, `select`, `game`, `script`.
+    /// `SPARK_EDITOR_SHOT_STATE`: comma-separated setup steps, such as `select`, `script`, `game` or `play`.
     state: String,
     frame: u32,
     requested: bool,
@@ -60,21 +62,32 @@ struct Shot {
 
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>, smoke: Option<Rc<Cell<bool>>>) -> Self {
-        let isolated = smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some();
-        let settings = if isolated { Settings::default() } else { Settings::load() };
+        let screenshot = std::env::var_os("SPARK_EDITOR_SCREENSHOT");
+        let saved_settings = if smoke.is_some() || screenshot.is_some() { None } else { Settings::load() };
+        let mut settings = saved_settings.clone().unwrap_or_default();
+        if screenshot.is_some() {
+            settings.language =
+                std::env::var("SPARK_EDITOR_SHOT_LANG").ok().and_then(|code| i18n::Lang::ALL.into_iter().find(|lang| lang.code() == code));
+            if let Some(scale) = std::env::var("SPARK_EDITOR_SHOT_SCALE").ok().and_then(|scale| scale.parse::<f32>().ok())
+                && (0.75..=2.5).contains(&scale)
+            {
+                settings.ui_scale = scale;
+            }
+        }
         i18n::set_lang(settings.language());
         theme::apply(&cc.egui_ctx, settings.ui_scale);
         let mut app = Self {
             screen: Screen::Welcome(WelcomeScreen::new(&settings)),
             applied_scale: settings.ui_scale,
             settings,
+            saved_settings,
             toasts: Toasts::default(),
             window_title: String::new(),
             confirm_quit: false,
             quit_confirmed: false,
             smoke,
             screenshot_requested: false,
-            shot: std::env::var_os("SPARK_EDITOR_SCREENSHOT").map(|p| Shot {
+            shot: screenshot.map(|p| Shot {
                 path: PathBuf::from(p),
                 state: std::env::var("SPARK_EDITOR_SHOT_STATE").unwrap_or_default(),
                 frame: 0,
@@ -82,12 +95,17 @@ impl EditorApp {
             }),
         };
         if let Some(path) = target {
-            app.open_project(&path);
+            app.open_project(&path, None);
+            if path.is_file()
+                && let Screen::Workspace(ws) = &mut app.screen
+            {
+                ws.open_startup_file(&path, &mut app.toasts);
+            }
         }
         app
     }
 
-    fn open_project(&mut self, path: &Path) {
+    fn open_project(&mut self, path: &Path, created: Option<Template>) {
         let root = spark_project::find_root(path);
         match spark_project::detect(&root) {
             Ok(project) => {
@@ -97,7 +115,10 @@ impl EditorApp {
                 }
                 self.settings.touch_recent(&project.root, &project.title);
                 self.save_settings();
-                let ws = Workspace::open(project, &self.settings, &mut self.toasts);
+                let mut ws = Workspace::open(project, &self.settings, &mut self.toasts);
+                if let Some(template) = created {
+                    ws.start_template(template, &mut self.settings, &mut self.toasts);
+                }
                 self.screen = Screen::Workspace(Box::new(ws));
             }
             Err(e) => {
@@ -109,14 +130,14 @@ impl EditorApp {
         }
     }
 
-    fn create_project(&mut self, dir: PathBuf, title: String, template: spark_project::template::Template) {
+    fn create_project(&mut self, dir: PathBuf, title: String, template: Template) {
         match spark_project::create_from(&dir, &title, template) {
             Ok(dir) => {
                 if let Some(parent) = dir.parent() {
                     self.settings.projects_dir = Some(parent.to_path_buf());
                 }
                 self.toasts.success(tf("welcome.created", &[("name", &title)]));
-                self.open_project(&dir);
+                self.open_project(&dir, Some(template));
             }
             Err(e) => self.toasts.error(tf("welcome.create_failed", &[("error", &e)])),
         }
@@ -131,9 +152,13 @@ impl EditorApp {
         self.screen = Screen::Welcome(WelcomeScreen::new(&self.settings));
     }
 
-    fn save_settings(&self) {
-        if self.smoke.is_none() && self.shot.is_none() {
-            self.settings.save();
+    fn save_settings(&mut self) {
+        if self.smoke.is_none()
+            && self.shot.is_none()
+            && let Err(error) = self.settings.save(&mut self.saved_settings)
+        {
+            log::warn!("cannot save editor settings: {error}");
+            self.toasts.error(tf("preferences.not_saved", &[("error", &error)]));
         }
     }
 
@@ -143,7 +168,9 @@ impl EditorApp {
         if !matches!(&self.screen, Screen::Workspace(ws) if ws.has_open_scene()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Screenshot { image, .. } if !image.pixels.is_empty()))) {
-            rendered.set(true);
+            // A GPU error card is a nonempty editor screenshot too: require
+            // the scene renderer to have produced the view, not only egui.
+            rendered.set(matches!(&self.screen, Screen::Workspace(ws) if ws.rendered_scene()));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if !self.screenshot_requested {
             self.screenshot_requested = true;
@@ -156,6 +183,11 @@ impl EditorApp {
         shot.frame += 1;
         ctx.request_repaint();
         if shot.frame == 3
+            && let Screen::Welcome(w) = &mut self.screen
+        {
+            w.prepare_shot(shot.state.trim(), &self.settings);
+        }
+        if shot.frame == 3
             && let Screen::Workspace(ws) = &mut self.screen
         {
             // `ask:` takes the rest of the state (it may contain commas).
@@ -164,14 +196,14 @@ impl EditorApp {
                 None => (shot.state.as_str(), None),
             };
             for step in steps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                ws.prepare_shot(step);
+                ws.prepare_shot(step, &mut self.settings, &mut self.toasts);
             }
             if let Some(text) = ask {
                 ws.shot_ask = Some(text);
             }
         }
-        // A question to the assistant: wait (up to 10 minutes) until it has answered.
-        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting()) && shot.frame < 60 * 600;
+        // Wait for the requested content, not a placeholder or the first isolated timing sample.
+        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting(shot.frame < 600)) && shot.frame < 60 * 600;
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
@@ -195,7 +227,7 @@ impl EditorApp {
                 && !shot.path.to_string_lossy().contains("-undo")
                 && let Screen::Workspace(ws) = &mut self.screen
             {
-                ws.prepare_shot("undo");
+                ws.prepare_shot("undo", &mut self.settings, &mut self.toasts);
                 let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 shot.path = shot.path.with_file_name(format!("{stem}-undo.png"));
                 shot.requested = false;
@@ -245,44 +277,58 @@ impl EditorApp {
         if !self.confirm_quit {
             return;
         }
-        let mut choice = None;
-        egui::Modal::new(egui::Id::new("confirm-quit")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.heading(t("app.unsaved_title"));
-            ui.label(t("app.unsaved_body"));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.add(theme::primary_button(t("app.save_and_quit"))).clicked() {
-                    choice = Some(true);
-                }
-                if ui.button(t("app.quit_without_saving")).clicked() {
-                    choice = Some(false);
-                }
-                if ui.button(t("common.cancel")).clicked() {
-                    self.confirm_quit = false;
-                }
+        use crate::theme::dialog::{self, Actions, Choice, Sheet};
+        let decision =
+            Sheet::new(theme::icon::WARN, t("app.unsaved_title"), 512.0).warning().show(ctx, egui::Id::new("confirm-quit"), |ui| {
+                dialog::body(ui, 200.0, |ui| {
+                    ui.add(egui::Label::new(t("app.unsaved_body")).wrap());
+                });
+                Actions::new(t("app.save_and_quit")).discard(t("app.quit_without_saving")).show(ui)
             });
-        });
-        if let Some(save) = choice {
-            if let Screen::Workspace(ws) = &mut self.screen
-                && save
-                && !ws.save_all(&mut self.toasts)
-            {
-                return; // not written: the dialog stays, nothing is lost
+        let save = match decision {
+            Some(Choice::Primary) => true,
+            Some(Choice::Secondary) => false,
+            Some(Choice::None) => return,
+            _ => {
+                self.confirm_quit = false;
+                return;
             }
-            if let Screen::Workspace(ws) = &self.screen
-                && !save
-            {
-                ws.discard_drafts();
-            }
-            self.confirm_quit = false;
-            self.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        };
+        if let Screen::Workspace(ws) = &mut self.screen
+            && save
+            && !ws.save_all(&mut self.toasts)
+        {
+            return; // not written: the dialog stays, nothing is lost
         }
+        if let Screen::Workspace(ws) = &self.screen
+            && !save
+        {
+            ws.discard_drafts();
+        }
+        self.confirm_quit = false;
+        self.quit_confirmed = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 
 impl eframe::App for EditorApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // The desktop pointer may be over any dock when an automated capture starts. Do not let
+        // an unrelated hover tooltip cover the scene, or move the user's actual pointer.
+        if self.shot.is_some() {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Touch { .. }
+                )
+            });
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let action = match &mut self.screen {
@@ -290,7 +336,7 @@ impl eframe::App for EditorApp {
             Screen::Workspace(ws) => ws.ui(ui, frame.wgpu_render_state(), &mut self.settings, &mut self.toasts),
         };
         match action {
-            Some(AppAction::OpenProject(p)) => self.open_project(&p),
+            Some(AppAction::OpenProject(p)) => self.open_project(&p, None),
             Some(AppAction::CreateProject { dir, title, template }) => self.create_project(dir, title, template),
             Some(AppAction::CloseProject) => self.close_project(),
             Some(AppAction::SettingsChanged) => self.apply_settings(&ctx),
@@ -299,6 +345,7 @@ impl eframe::App for EditorApp {
         }
         self.handle_close_request(&ctx);
         self.quit_dialog(&ctx);
+        theme::dialog::finish_frame(&ctx);
         self.update_title(&ctx);
         self.toasts.show(&ctx);
         self.smoke_frame(&ctx);

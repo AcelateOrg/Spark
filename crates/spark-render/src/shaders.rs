@@ -89,6 +89,25 @@ impl Renderer {
     pub(crate) fn try_pipeline(&self, r: ShaderRef, key: PipelineKey) -> Option<&wgpu::RenderPipeline> {
         self.shader(r).pipelines.get(&key).and_then(|p| p.as_ref())
     }
+
+    /// Broken game shaders may fall back to the built-in surface. A broken default cannot:
+    /// submitting even one invalid pipeline rejects the whole command buffer, including the HUD.
+    pub(crate) fn surface_pipeline(&mut self, shader: ShaderRef, key: PipelineKey) -> Result<ShaderRef, String> {
+        if self.ensure_shader_pipeline(shader, key) {
+            return Ok(shader);
+        }
+        if shader != ShaderRef::Default && self.ensure_shader_pipeline(ShaderRef::Default, key) {
+            return Ok(ShaderRef::Default);
+        }
+        let detail = self
+            .default_surface
+            .errors
+            .iter()
+            .find(|(k, _)| k.is_none_or(|k| k == key))
+            .map_or("pipeline unavailable", |(_, message)| message.as_str());
+        let (format, variant, samples) = key;
+        Err(format!("{}: cannot render the default surface ({format:?}, variant {variant}, {samples}x): {detail}", self.info.backend))
+    }
 }
 
 /// Uploads a shader to the GPU (its module is validated by the GPU here; a rejected shader logs an error).
@@ -105,10 +124,12 @@ pub(crate) fn gpu_shader(
         label: Some(&data.name),
         source: wgpu::ShaderSource::Wgsl(data.source.as_str().into()),
     });
+    let mut errors = Vec::new();
     let module = match crate::gpu_util::scope_error(scope) {
         None => Some(module),
         Some(e) => {
-            log::error!("shader {}: the GPU rejected it, using the default instead: {e}", data.name);
+            log::error!("shader {}: the GPU rejected the module: {e}", data.name);
+            errors.push((None, e.to_string()));
             None
         }
     };
@@ -120,6 +141,7 @@ pub(crate) fn gpu_shader(
         version: data.version,
         module,
         pipelines: HashMap::new(),
+        errors,
         params,
         resources,
         textures: data.textures,
@@ -136,13 +158,23 @@ pub(crate) fn shader_resources(
     bound: [Option<TextureId>; 2],
 ) -> wgpu::BindGroup {
     let view = |t: Option<TextureId>| t.and_then(|t| textures.get(t.0 as usize)).map(|g| &g.view).unwrap_or(&white.view);
+    shader_resource_views(device, layout, samplers, params, bound.map(view))
+}
+
+pub(crate) fn shader_resource_views(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    samplers: &[wgpu::Sampler; 4],
+    params: &wgpu::Buffer,
+    views: [&wgpu::TextureView; 2],
+) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark shader resources"),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view(bound[0])) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view(bound[1])) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views[0]) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views[1]) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samplers[1]) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&samplers[0]) },
         ],
@@ -159,8 +191,13 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         s.pipelines.insert(key, None);
         return;
     };
+    let wire = variant & VARIANT_WIREFRAME != 0;
+    let overdraw = variant & VARIANT_OVERDRAW != 0;
+    let diagnostic = wire || overdraw;
     let transparent = variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
-    let blend = if variant & VARIANT_ADDITIVE != 0 {
+    let blend = if wire {
+        None
+    } else if overdraw || variant & VARIANT_ADDITIVE != 0 {
         Some(wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -186,26 +223,40 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         None
     };
     let scope = crate::gpu_util::validation_scope(device);
-    let vertex_buffers = [Some(wgpu::VertexBufferLayout {
-        array_stride: size_of::<Vertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &VERTEX_ATTRIBUTES,
-    })];
+    let fabric = variant & VARIANT_SHEEN_UVS != 0;
+    let vertex_buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &VERTEX_ATTRIBUTES,
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4],
+        }),
+    ];
     let surface = s.kind == ShaderKind::Surface;
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&s.name),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("spark_vs"),
+            entry_point: Some(if fabric { "spark_sheen_vs" } else { "spark_vs" }),
             compilation_options: Default::default(),
-            buffers: if surface { &vertex_buffers } else { &[] },
+            buffers: if !surface {
+                &[]
+            } else if fabric {
+                &vertex_buffers
+            } else {
+                &vertex_buffers[..1]
+            },
         },
         primitive: if surface {
             wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+                topology: if wire { wgpu::PrimitiveTopology::LineList } else { wgpu::PrimitiveTopology::TriangleList },
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: if variant & VARIANT_DOUBLE_SIDED != 0 { None } else { Some(wgpu::Face::Back) },
+                cull_mode: if wire || variant & VARIANT_DOUBLE_SIDED != 0 { None } else { Some(wgpu::Face::Back) },
                 ..Default::default()
             }
         } else {
@@ -213,15 +264,21 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         },
         depth_stencil: surface.then(|| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(!transparent),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
+            depth_write_enabled: Some(!transparent && !diagnostic),
+            depth_compare: Some(if diagnostic { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::Greater }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("spark_fs"),
+            entry_point: Some(if wire {
+                "spark_wire_fs"
+            } else if overdraw {
+                "spark_overdraw_fs"
+            } else {
+                "spark_fs"
+            }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
@@ -231,7 +288,8 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
     let pipeline = match crate::gpu_util::scope_error(scope) {
         None => Some(pipeline),
         Some(e) => {
-            log::error!("shader {}: cannot build its pipeline, using the default instead: {e}", s.name);
+            log::error!("shader {}: cannot build its pipeline: {e}", s.name);
+            s.errors.push((Some(key), e.to_string()));
             None
         }
     };

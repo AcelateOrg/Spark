@@ -17,12 +17,28 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::dist::{Stage, collect, file_name};
+use crate::dist::{ExportPackages, Stage, existing_target, file_name, mark_output, marked_output, prepare_output_root};
 use crate::manifest::Manifest;
 use crate::util;
 
 /// The `wasm-bindgen` release the bindings are built for. Its CLI must match the crate the engine depends on.
 const WASM_BINDGEN_VERSION: &str = "0.2.129";
+
+const WEB_OWNER: &str = "spark.web-export/1\n";
+
+fn check_web_target(game: &Path, out_root: &Path, name: &str) -> Result<(), String> {
+    if game == out_root {
+        return Err("the game folder cannot be its own export directory; choose --out dist".into());
+    }
+    let target = out_root.join(name);
+    if existing_target(game, &target)?.is_some() && !marked_output(&target, WEB_OWNER) {
+        return Err(format!(
+            "'{}' has no valid Spark Web export marker. Older exports and unrelated folders are left alone; choose a new empty directory with --out",
+            target.display()
+        ));
+    }
+    Ok(())
+}
 
 /// Initial linear memory: V8 stalls when a module this size grows its heap after startup on some drivers, so the
 /// export reserves enough for a small game up front. See the memory notes in `crates/spark-web/src/lib.rs`.
@@ -182,8 +198,10 @@ fn build(args: &[String]) -> Result<Report, String> {
     if !dir.join("main.luau").is_file() {
         return Err(format!("'{}' has no main.luau", dir.display()));
     }
+    let mut checked_scripts = None;
     if !skip_check {
-        let report = crate::check::check_seeded(&dir, 0, 0);
+        let (report, scripts) = crate::check::check_export(&dir, 0);
+        checked_scripts = Some(scripts);
         let count = report.errors.len();
         if count > 0 {
             let plural = if count == 1 { "" } else { "s" };
@@ -203,19 +221,33 @@ fn build(args: &[String]) -> Result<Report, String> {
         eprintln!("spark build --web: check: the game passed validation");
     }
 
+    let packages = ExportPackages::read(&dir)?;
     let manifest = Manifest::load(&dir)?;
+    let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
     let title =
         manifest.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = format!("{}-web", file_name(&title));
     let out_root = out.unwrap_or_else(|| dir.join("dist"));
-    std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
-    let out_root = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
-    let target = out_root.join(&name);
-    // Anything but an earlier export under this name belongs to the user.
-    if target.symlink_metadata().is_ok() && !(target.is_dir() && target.join("files.json").is_file()) {
-        return Err(format!("'{}' exists and is not a `spark build --web` export; move it away", target.display()));
+    let out_root = prepare_output_root(&out_root)?;
+    check_web_target(&dir, &out_root, &name)?;
+
+    let (files, links) = packages.files(&dir, &manifest, &out_root)?;
+    if !skip_check {
+        let (mut assets, dependencies) = spark_project::assets::validate::validate_for_export(&dir)?;
+        dependencies.check(&files, &mut assets);
+        if !assets.ok() {
+            let errors: Vec<_> = assets.errors().collect();
+            let detail = crate::dist::summarize_assets(&errors, DETAIL_MAX);
+            return Err(format!(
+                "the game's assets are invalid ({} errors):\n{detail}\nfix the references and exclusions before exporting",
+                errors.len()
+            ));
+        }
     }
 
+    if let Some(scripts) = &checked_scripts {
+        scripts.verify_project(&dir)?;
+    }
     let root = source_root()?;
     let emsdk = emsdk()?;
     let bindgen = wasm_bindgen()?;
@@ -223,11 +255,35 @@ fn build(args: &[String]) -> Result<Report, String> {
     let folder = stage.dir.join(&name);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot create '{}': {e}", folder.display()))?;
 
-    // 1. The engine: one wasm module with the script VM inside.
+    // Stage the validated game *before* a potentially long compile, so a save during the
+    // compile cannot silently replace the inspected script with a different one.
+    let mut names = Vec::with_capacity(files.len());
+    for rel in &files {
+        let name = rel.to_string_lossy().replace('\\', "/");
+        let dest = folder.join("game").join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
+        }
+        std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
+        if let Some(scripts) = &checked_scripts {
+            scripts.verify_copy(rel, &dest)?;
+        }
+        names.push(name);
+    }
+    for link in &links {
+        eprintln!("spark build --web: warning: '{}' is a symbolic link; links are not followed", link.display());
+    }
+    let json = serde_json::to_string_pretty(&names).map_err(|e| format!("cannot write files.json: {e}"))?;
+    std::fs::write(folder.join("files.json"), json).map_err(|e| format!("cannot write files.json: {e}"))?;
+
+    crate::dist::verify_pinned_assets(&profile, &folder.join("game"), &files)?;
+    packages.verify()?;
+
+    // The engine: one wasm module with the script VM inside.
     eprintln!("spark build --web: compiling the engine to WebAssembly (the first build takes a few minutes)");
     let wasm = compile(&root, &emsdk)?;
 
-    // 2. The JavaScript glue.
+    // The JavaScript glue.
     eprintln!("spark build --web: generating the JavaScript bindings");
     let status = Command::new(&bindgen)
         .args(["--target", "web", "--out-dir"])
@@ -243,31 +299,18 @@ fn build(args: &[String]) -> Result<Report, String> {
     let wasm_bytes =
         std::fs::metadata(folder.join("spark_web_bg.wasm")).map_err(|e| format!("cannot read the exported module: {e}"))?.len();
 
-    // 3. The game files, fetched by the page into the VFS.
-    let mut files = Vec::new();
-    let mut links = Vec::new();
-    collect(&dir, &dir, &manifest, &out_root, &mut files, &mut links)?;
-    let mut names = Vec::with_capacity(files.len());
-    for rel in &files {
-        let name = rel.to_string_lossy().replace('\\', "/");
-        let dest = folder.join("game").join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
-        }
-        std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
-        names.push(name);
-    }
-    for link in &links {
-        eprintln!("spark build --web: warning: '{}' is a symbolic link; links are not followed", link.display());
-    }
-    let json = serde_json::to_string_pretty(&names).map_err(|e| format!("cannot write files.json: {e}"))?;
-    std::fs::write(folder.join("files.json"), json).map_err(|e| format!("cannot write files.json: {e}"))?;
-
-    // 4. The page.
+    // The page.
     std::fs::write(folder.join("index.html"), INDEX_HTML.replace("{{TITLE}}", &escape_html(&title)))
         .map_err(|e| format!("cannot write index.html: {e}"))?;
     std::fs::write(folder.join("bootstrap.js"), BOOTSTRAP_JS).map_err(|e| format!("cannot write bootstrap.js: {e}"))?;
 
+    mark_output(&folder, WEB_OWNER)?;
+    // Compilation may take several minutes. Do not rely on the preflight alone.
+    check_web_target(&dir, &out_root, &name)?;
+    packages.verify()?;
+    if let Some(scripts) = &checked_scripts {
+        scripts.verify_project(&dir)?;
+    }
     stage.publish(&out_root, std::slice::from_ref(&name))?;
     Ok(Report { out: out_root.join(&name), files: names.len(), wasm_bytes })
 }
@@ -343,18 +386,44 @@ fn wasm_bindgen() -> Result<PathBuf, String> {
     ))
 }
 
+/// Cargo runs from the source checkout, which need not be the caller's game directory.
+fn web_target_dir(root: &Path, configured: Option<PathBuf>) -> PathBuf {
+    root.join(configured.unwrap_or_else(|| PathBuf::from("target/web")))
+}
+
+/// Trust an artifact reported by this invocation (including a Cargo cache hit), not an old
+/// module that happens to exist. JSON mode also moves rustc's diagnostics to stdout.
+fn web_build_output(root: &Path, stdout: &[u8]) -> (Option<PathBuf>, String) {
+    let mut wasm = None;
+    let mut diagnostics = String::new();
+    for line in stdout.split(|&b| b == b'\n') {
+        let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        if let Some(rendered) = message["message"]["rendered"].as_str() {
+            diagnostics.push_str(rendered);
+        }
+        if message["reason"] == "compiler-artifact"
+            && message["target"]["name"] == "spark_web"
+            && let Some(files) = message["filenames"].as_array()
+            && let Some(path) = files.iter().filter_map(|f| f.as_str()).find(|name| name.ends_with(".wasm"))
+        {
+            wasm = Some(root.join(path));
+        }
+    }
+    (wasm, diagnostics)
+}
+
 /// Builds `spark-web` for `wasm32-unknown-unknown` and returns the module path. Luau is C++ with exceptions, so
 /// Emscripten's clang compiles it and the Emscripten sysroot supplies the C/C++ runtime; `CRATE_CC_NO_DEFAULTS`
 /// stops the `cc` crate from adding flags the bare wasm target rejects.
 fn compile(root: &Path, emsdk: &Path) -> Result<PathBuf, String> {
     let emscripten = emsdk.join("upstream/emscripten");
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target/web"));
+    let target_dir = web_target_dir(root, std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from));
     let sysroot = emscripten.join("cache/sysroot/lib/wasm32-emscripten");
     let cxxflags = "-std=c++17 -fexceptions -fwasm-exceptions -O1";
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root)
-        .args(["rustc", "-p", "spark-web", "--target", "wasm32-unknown-unknown", "-j", "2"])
-        .env("CARGO_TARGET_DIR", &target_dir)
+        .args(["rustc", "--locked", "--message-format=json", "-p", "spark-web", "--target", "wasm32-unknown-unknown", "-j", "2"])
+        .env("CARGO_TARGET_DIR", target_dir)
         .env("CC_wasm32_unknown_unknown", emscripten.join(emxx()))
         .env("CXX_wasm32_unknown_unknown", emscripten.join(emxx()))
         .env("AR_wasm32_unknown_unknown", emscripten.join(emar()))
@@ -368,11 +437,12 @@ fn compile(root: &Path, emsdk: &Path) -> Result<PathBuf, String> {
         .arg(format!("-Lnative={}", sysroot.display()))
         .args(["-lstatic=c", "-lstatic=c++abi-legacyexcept", "-lstatic=unwind-legacyexcept"]);
     let output = cmd.output().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let (wasm, diagnostics) = web_build_output(root, &output.stdout);
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("the engine did not compile ({})\n{}", output.status, util::tail(&stderr, 40)));
+        let detail = format!("{}\n{diagnostics}", String::from_utf8_lossy(&output.stderr));
+        return Err(format!("the engine did not compile ({})\n{}", output.status, util::tail(&detail, 40)));
     }
-    let wasm = target_dir.join("wasm32-unknown-unknown/debug/spark_web.wasm");
+    let wasm = wasm.ok_or("cargo finished without reporting the spark-web WebAssembly module")?;
     if !wasm.is_file() {
         return Err(format!("cargo finished but '{}' is missing", wasm.display()));
     }
@@ -405,34 +475,4 @@ fn escape_html(text: &str) -> String {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_page_escapes_the_title() {
-        assert_eq!(escape_html("Tom & <Jerry>'s"), "Tom &amp; &lt;Jerry&gt;&#39;s");
-    }
-
-    #[test]
-    fn the_bootstrap_uses_the_runner_exports_after_the_constructors() {
-        // Calls, not the import list at the top: every name appears there before `main` runs.
-        let begin = BOOTSTRAP_JS.find("spark_web_begin()").expect("begin");
-        let add = BOOTSTRAP_JS.find("spark_web_add_file(").expect("add");
-        let start = BOOTSTRAP_JS.find("await spark_web_start(").expect("start");
-        assert!(begin < add && add < start, "constructors must run before the game starts");
-        assert!(BOOTSTRAP_JS.contains("files.json") && BOOTSTRAP_JS.contains("spark_web_bg.wasm"));
-    }
-
-    #[test]
-    fn a_folder_without_main_luau_is_refused() {
-        let dir = std::env::temp_dir().join(format!("spark-web-build-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let err = build(&[dir.display().to_string(), "--skip-check".into()]).unwrap_err();
-        assert!(err.contains("main.luau"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

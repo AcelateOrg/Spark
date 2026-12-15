@@ -27,10 +27,101 @@ pub struct PassTiming {
     pub gpu_ms: f32,
 }
 
+/// Reflection-probe work observed during one draw. Interactive draws can publish at most one asynchronous result.
+/// A still can wait for several captures; those count as blocking completions, never as async latency samples.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProbeRefresh {
+    /// Captures submitted for readback, not the number of faces.
+    pub submitted: u32,
+    /// Valid results published to the cube array (includes blocking completions).
+    pub completed: u32,
+    /// Captures invalidated by a world, slot or probe change, or superseded by a fresh still capture.
+    pub stale: u32,
+    /// GPU readback or filter errors. Neither these nor cancelled work enter the latency distribution.
+    pub failed: u32,
+    /// The subset of completions that required the synchronous path.
+    pub blocking_completed: u32,
+    /// One job is still in flight at the end of the draw.
+    pub pending: bool,
+    /// Time from starting the six faces until the filtered cube upload is queued and its revision published.
+    /// Includes GPU readback, the worker and the wait for the next poll; not a GPU timestamp or a frame time.
+    pub async_latency: Option<std::time::Duration>,
+    /// Number of draw intervals between submission and that publication, independent of simulation time.
+    pub async_frames: u64,
+}
+
+/// Diffuse probe work for one draw, separate from reflection captures. The limits are shared
+/// by repeated draws of a simulation frame. Atlas bytes include repacking and live tracing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiffuseGi {
+    pub volumes: u32,
+    pub probes: u32,
+    pub traced: u32,
+    pub remaining: u32,
+    /// Admission attempts (including a retry if the bounded worker queue was full).
+    pub stream_attempts: u32,
+    /// Decoded cells applied to the live atlas, not file bytes read in the background.
+    pub streamed: u32,
+    /// Host writes to the atlas texture only, in whole 32x32x5 pages.
+    pub atlas_upload_bytes: u64,
+    /// Frame-thread preparation and enqueue time. Not a GPU timestamp or worker latency.
+    pub cpu: std::time::Duration,
+}
+
+impl DiffuseGi {
+    pub const TRACE_BUDGET: usize = crate::limits::PROBE_BUDGET;
+    pub const REQUEST_BUDGET: usize = 2;
+    pub const STREAM_BUDGET: usize = 4096;
+    pub const ATLAS_BYTES: usize = spark_core::render::GiVolumes::CAPACITY * spark_core::gi_bake::CELL_BYTES;
+}
+
+/// Object storage and address lists in one frame. These are buffer capacities and actual queue
+/// host writes, not GPU heap measurements. They exclude geometry, depth, camera data and lighting.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SceneResidency {
+    /// Drawable objects, each with a single slot shared across color, probe and shadow passes.
+    pub objects: u32,
+    /// References to those slots (before GPU visibility compaction), including shadows.
+    pub draw_indices: u32,
+    pub object_buffer_bytes: u64,
+    pub index_buffer_bytes: u64,
+    pub cull_buffer_bytes: u64,
+    /// Both the persistent draw template and the GPU's writable copy.
+    pub indirect_buffer_bytes: u64,
+    pub object_upload_bytes: u64,
+    pub index_upload_bytes: u64,
+    pub cull_upload_bytes: u64,
+    pub indirect_upload_bytes: u64,
+}
+
+/// Compute-selected terrain tiles and static glTF patches. The gpu_* counters share the asynchronous visibility readback
+/// (typically one frame old); reference_triangles is the ordinary current whole-mesh selection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshletStats {
+    pub chunks: u32,
+    /// Imported draws now using local level selection, and those still on the ordinary
+    /// path while the worker prepares their mesh (including draws waiting for its slot).
+    pub imports: u32,
+    pub preparing: u32,
+    pub candidates: u32,
+    pub budget_fallbacks: u32,
+    pub reference_triangles: u64,
+    pub gpu_visible: u32,
+    pub gpu_coarse: u32,
+    pub gpu_triangles: u32,
+    pub buffer_bytes: u64,
+    pub tile_upload_bytes: u64,
+    pub pattern_upload_bytes: u64,
+}
+
 /// Numbers about the last rendered frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
     pub draw_calls: u32,
+    pub probe_refresh: ProbeRefresh,
+    pub diffuse_gi: DiffuseGi,
+    pub residency: SceneResidency,
+    pub meshlets: MeshletStats,
     /// Objects skipped because they were outside the camera view (culling phase 1). Objects the previous frame's
     /// depth proved hidden are counted in `occluded` instead, never here.
     pub culled: u32,
@@ -65,7 +156,8 @@ pub struct FrameStats {
     /// Largest number of lights one cluster listed: the per-fragment upper bound the color pass can walk. It never
     /// exceeds `MAX_CLUSTER_LIGHTS`.
     pub cluster_max: u32,
-    /// Triangles the 3D color pass submitted. The 2D canvas is not part of this count: see `canvas_quads`.
+    /// CPU reference triangle count, before GPU meshlet selection. See `meshlets` for actual
+    /// compute-selected terrain counts. The 2D canvas is separate (`canvas_quads`).
     pub triangles: u64,
     /// 2D canvas batches drawn this frame, both the "scene" and "ui" layers: one draw per run of vertices that share a
     /// texture and filter. `draw_calls`, `instances` and `triangles` describe the 3D pass only, so a game that draws

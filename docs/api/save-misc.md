@@ -1,6 +1,6 @@
 # Saving, window and platform
 
-> Saving, platforms, the window, the debug overlay and remaining globals.
+> Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -10,14 +10,25 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
 `~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
-Headless runs keep it in memory only. Changes are written once at the end of the frame, by a background thread
+In headless runs the default slot lives in memory: `restart()` keeps it, but a new process starts empty.
+Launch a loose or packed Luau game with `--save-file PATH` to test
+persistence across process restarts. Use a disposable path outside the game folder, e.g. `--save-file ../slot.dat`.
+This also isolates `storage` in `../slot.dat.storage`. The player reports an output error if the requested save fails.
+Changes are written once at the end of the frame, by a background thread
 (atomically, so a crash never leaves a half-written file; a slow disk does not stall the game), and on exit;
-`save.flush()` writes immediately and waits for the disk. A damaged file is kept as `save.json.bak`.
+`save.flush()` writes immediately and waits for the disk. A damaged file is backed up as `<path>.bak`,
+then `<path>.bak2`, etc., without overwriting earlier backups.
+
+A running game compares its slot with the revision it loaded or last saved. If another Spark process saves
+first, the stale writer stops replacing that slot. `save.flush()` raises a conflict; this game's edits remain
+in memory only. Reopen the game to load the winning file. Use a different `--save-file` per local player
+when testing multiplayer. This is a conflict check between Spark writers, not a way to merge two saves.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
   numbers (also with gaps) and come back as what they were; NaN and infinity are errors
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
-  `save.clear()` removes the game's keys but keeps `save.version()`: the data is still in the current format, so
+  `save.delete(key)` returns whether the key existed. `save.clear()` removes the game's keys but keeps
+  `save.version()`: the data is still in the current format, so
   `save.migrate` does not run its steps again.
 
 ```lua
@@ -28,7 +39,8 @@ save.set("settings", { volume = 0.8, fov = 75 })
 Save format changes between game versions: `save.migrate(version, steps)` at the start of `start()` upgrades an old save
 step by step (`steps[v]` turns version v-1 into v; change `data` in place or return a new table). It runs only the missing
 steps, all or nothing (a failing step leaves the save untouched), and stores the version; `save.version()` reads it. A save
-written by a newer game is an error and is never overwritten.
+written by a newer game is an error and is never overwritten. Only edit the step's `data` table: calling
+`save.set`, `delete`, `clear`, `flush` or `migrate` inside a migration is an error.
 
 ```lua
 save.migrate(2, {
@@ -37,8 +49,9 @@ save.migrate(2, {
 })
 ```
 
-Whole scenes: `scene.snapshot()` is the current scene as text (objects, materials, bodies with their velocity, object script
-props, environment), `scene.restore(text)` replaces the scene with it. Unlike `scene.save` this works in a packed game:
+`scene.snapshot()` returns the scene as text: objects, materials, body settings, script properties and environment.
+`scene.restore(text)` replaces the scene. Both work in a packed game. This is not a running-game checkpoint:
+save live velocity, Luau variables and other gameplay state separately.
 
 ```lua
 save.set("slot1", { scene = scene.snapshot(), gold = gold })
@@ -46,7 +59,8 @@ local slot = save.get("slot1")
 if slot then scene.restore(slot.scene) gold = slot.gold end
 ```
 
-The same limits as `scene.save` apply (meshes and textures made by code are errors); objects found before are gone, look them up again.
+The same limits as `scene.save` apply (meshes and textures made by code are errors). Look up objects again and
+reconnect event handlers after a restore or a replacing load.
 
 ## Platforms and versions
 
@@ -56,10 +70,10 @@ The same limits as `scene.save` apply (meshes and textures made by code are erro
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
   Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
-- **API versions.** `spark = "1.0"` in `game.toml` is the API this reference describes. Within 1.x the Luau API stays
-  backward compatible; a breaking change bumps the major version. After installing a new Spark version, run `spark docs .`,
-  read the changes, fix the code, then raise `spark`. `spark check` reports a version mismatch (and a missing `spark` key)
-  under `notes`, not only on stderr.
+- **API versions.** The 1.x Luau compatibility guarantee starts with the first published stable 1.x release,
+  not the 1.0 previews. After that, a breaking change requires a new major version. `spark check` reports a version
+  mismatch or missing `spark` key under `notes`. Even if versions match, back up the game and compare its old
+  definitions with `spark api compat docs/spark.d.luau` **before** `spark docs .`. See "Type checking".
 
 ## Web (experimental)
 
@@ -122,7 +136,7 @@ Signatures, field names, defaults and units for the items on this page. The full
 save.set(key: string, value: any)
 save.get<T>(key: string, default: T?) -> T
 save.has(key: string) -> boolean
-save.delete(key: string)
+save.delete(key: string) -> boolean
 save.clear()
 save.keys() -> { string }
 save.flush()
@@ -131,6 +145,13 @@ save.version() -> number
 save.migrate(version: number, steps: { [number]: (data: { [string]: any }) -> { [string]: any }? }) -> number
 ```
 
+- `set`: Store a value in this game's slot. Changes are batched at frame end; nil removes the key.
+- `get`: Read a stored value or the supplied default if the key is absent.
+- `has`: Whether this slot contains the key.
+- `delete`: Remove a key and return whether it was present.
+- `clear`: Remove game keys but keep the migration version.
+- `flush`: Wait for writes. Raises on I/O failure or if another player changed this slot on disk.
+- `path`: The file backing this slot, or nil for an in-memory headless run.
 - `version`: the data version stored with the save (0 for a save that never ran save.migrate)
 - `migrate`: upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the missing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten
 

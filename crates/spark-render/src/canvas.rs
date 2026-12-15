@@ -204,9 +204,7 @@ impl Renderer {
     /// This frame's vertices are already uploaded: `draw_scene` calls `prepare_canvas` once per frame, before it runs
     /// the pass graph, because with temporal antialiasing this layer is drawn by the post chain and no 3D pass draws it.
     pub(crate) fn draw_scene_canvas(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
-        if world.render.postfx.taa {
-            return;
-        }
+        // The graph schedules this pass only when the effective temporal chain is off.
         let Some(target) = self.scene_target.as_ref() else { return };
         let view = target.color_view.clone();
         self.draw_scene_layer_into(encoder, world, &view);

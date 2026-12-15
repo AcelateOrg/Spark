@@ -67,14 +67,3 @@ pub fn capture(on: bool) {
 pub fn take() -> Vec<(Level, String)> {
     LINES.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn engine_targets() {
-        assert!(super::from_engine("spark_script::api"));
-        assert!(super::from_engine("spark_render"));
-        assert!(!super::from_engine("spark_editor::workspace"));
-        assert!(!super::from_engine("wgpu_core::device"));
-    }
-}

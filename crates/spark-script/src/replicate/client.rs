@@ -97,7 +97,8 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
     let snap = rep.snap_distance as f32;
     for StateEntry { index, incarnation, pos, rot, scale, fields, ack } in entries {
         let Some(obj) = rep.received.get_mut(&index) else { continue };
-        if obj.incarnation != incarnation {
+        let expected = if acknowledgement || correction { obj.owner_epoch } else { obj.incarnation };
+        if expected != incarnation {
             continue;
         }
         if acknowledgement {
@@ -122,15 +123,9 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
             let current = with(lua, |w| {
                 Ok(w.scene.get(oid).map(|o| Pose { pos: o.transform.position, rot: o.transform.rotation, scale: o.transform.scale }))
             })?;
-            let measured = acknowledge(&mut obj.pending, acked, host, current, snap);
-            obj.last_ack = Some((acked, host));
-            if let Some(error) = measured.error {
-                obj.error = error;
-            }
-            if measured.snapped {
+            if reconcile(obj, acked, host, current, snap) {
                 // A disagreement this big is a teleport: the body goes there now (smoothing it would fly through
                 // walls), and the moves still unconfirmed are dropped by `acknowledge`.
-                obj.shift = Vec3::ZERO;
                 with(lua, |w| {
                     if let Some(o) = w.scene.get_mut(oid) {
                         o.transform.position = host.pos;
@@ -138,12 +133,6 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
                     }
                     Ok(())
                 })?;
-            } else {
-                // Smaller: position only, removed a little each frame (`net.correction_speed`). A small error does
-                // not turn the body: the rotation of a moved object belongs to the game. The measurement is taken
-                // against the confirmed move, so it is the whole error outstanding at that point: it replaces the
-                // remainder instead of adding to it (adding would count the part already removed again).
-                obj.shift = measured.shift;
             }
             continue;
         }
@@ -153,6 +142,13 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
         if correction {
             // The host overrides the owner: it jumps there, and the moves it did not apply are forgotten (a refused
             // move must never be replayed).
+            if sequence != 0 {
+                // A reliable correction carries the next move epoch. Older hosts sent zero.
+                // Do not let an earlier measurement steer this body back after a teleport.
+                obj.owner_epoch = sequence;
+                obj.last_ack = None;
+                obj.error = 0.0;
+            }
             obj.pending.clear();
             obj.shift = Vec3::ZERO;
             let oid = obj.oid;
@@ -201,6 +197,26 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
         }
     }
     Ok(())
+}
+
+/// Record the host's measurement. Returns true only for an immediate teleport.
+pub(super) fn reconcile(obj: &mut Received, acked: u32, host: Pose, current: Option<Pose>, snap: f32) -> bool {
+    // The host can move a body without receiving a newer owner input, so equal
+    // move numbers alone do not identify duplicate acknowledgements.
+    if obj.last_ack == Some((acked, host)) {
+        return false;
+    }
+    let measured = acknowledge(&mut obj.pending, acked, host, current, snap);
+    obj.last_ack = Some((acked, host));
+    if let Some(error) = measured.error {
+        obj.error = error;
+    }
+    // A measurement replaces (never adds to) the remaining shift. A missing
+    // prediction while newer moves are pending is not a measurement of zero.
+    if measured.snapped || measured.error.is_some() {
+        obj.shift = measured.shift;
+    }
+    measured.snapped
 }
 
 /// What an acknowledgement says about the client's prediction.
@@ -302,7 +318,7 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
         return Ok(());
     }
     let owned: Vec<(u16, ObjectId, u32)> =
-        rep.received.iter().filter(|(_, r)| r.owned).map(|(&index, r)| (index, r.oid, r.incarnation)).collect();
+        rep.received.iter().filter(|(_, r)| r.owned).map(|(&index, r)| (index, r.oid, r.owner_epoch)).collect();
     if owned.is_empty() {
         return Ok(());
     }
@@ -347,10 +363,10 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
     Ok(())
 }
 
-/// Host: the moves of an owner. Objects it does not own are ignored; `validate` may refuse a move, and the owner then
-/// gets a correction (the host's pose).
+/// Smooth owner corrections locally and sample the other objects on the delayed host clock.
 pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rate: f64) -> LuaResult<()> {
     let at = host_tick - rep.interpolation * rate;
+    let interval = rate / rep.send_rate.max(0.5);
     let speed = rep.correction_speed as f32;
     with(lua, |w| {
         rep.received.retain(|_, r| w.scene.contains(r.oid));
@@ -371,7 +387,7 @@ pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rat
             }
         }
         for r in rep.received.values().filter(|r| !r.owned) {
-            let Some(pose) = sample(&r.history, at) else { continue };
+            let Some(pose) = displayed_pose(&r.history, at, interval) else { continue };
             if let Some(o) = w.scene.get_mut(r.oid) {
                 o.transform.position = pose.pos;
                 o.transform.rotation = pose.rot;
@@ -380,6 +396,16 @@ pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rat
         }
         Ok(())
     })
+}
+
+/// Stop the display clock at the extrapolation horizon while waiting for the next packet.
+/// Sampling raw time past that horizon would snap back to the last authoritative pose on
+/// the first late frame. A lost packet must not double the distance we can predict either.
+pub(super) fn displayed_pose(h: &VecDeque<(f64, Pose)>, at: f64, interval: f64) -> Option<Pose> {
+    let newest = h.back()?.0;
+    let previous = h.iter().rev().nth(1).map_or(newest, |(tick, _)| *tick);
+    let lead = (newest - previous).min(interval).max(0.0);
+    sample(h, at.min(newest + lead))
 }
 
 /// The pose at host tick `at`: between the two states around it, extrapolated for at most one send interval past the

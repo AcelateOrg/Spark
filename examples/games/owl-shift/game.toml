@@ -1,0 +1,9 @@
+title = "Owl Shift"
+build_name = "OwlShift"
+save_name = "SparkOwlShift"
+spark = "1.0"
+width = 1280
+height = 720
+vsync = true
+splash = false
+exclude = ["README.md", "docs", "tests"]

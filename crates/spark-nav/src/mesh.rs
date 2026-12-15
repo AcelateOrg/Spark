@@ -178,20 +178,17 @@ impl NavMesh {
         let (starts, samples) = samples_of(grid, areas);
         let clear = clearance(grid, &starts, &samples, clear);
         let palette = std::iter::once(("default".to_owned(), 1.0)).chain(areas.iter().map(|a| (a.name.clone(), a.cost))).collect();
-        Self::assemble(grid.clone(), starts, samples, clear, palette, links.to_vec(), Vec::new())
+        let mut mesh = Self::assemble(grid.clone(), starts, samples, clear, palette);
+        for (i, &link) in links.iter().enumerate() {
+            mesh.connect_link(None, link).map_err(|e| format!("nav.bake_mesh: link {}: {e}", i + 1))?;
+        }
+        mesh.authored = links.to_vec();
+        Ok(mesh)
     }
 
     /// Builds the polygons and portals from samples and their already-tested cell edges. This is the
     /// only step a carve repeats: no physics query is made again.
-    fn assemble(
-        grid: NavGrid,
-        starts: Vec<usize>,
-        samples: Vec<Sample>,
-        clear: Vec<[usize; 2]>,
-        areas: Vec<(String, f32)>,
-        authored: Vec<NavLink>,
-        runtime: Vec<(u32, NavLink)>,
-    ) -> Result<Self, String> {
+    fn assemble(grid: NavGrid, starts: Vec<usize>, samples: Vec<Sample>, clear: Vec<[usize; 2]>, areas: Vec<(String, f32)>) -> Self {
         let count = samples.len();
         let edges = &clear;
         let blocked = |i: usize| grid.is_blocked(samples[i].spot.0, samples[i].spot.1, samples[i].spot.2);
@@ -263,8 +260,8 @@ impl NavMesh {
             starts,
             samples,
             clear,
-            authored,
-            runtime,
+            authored: Vec::new(),
+            runtime: Vec::new(),
         };
         if !mesh.order.is_empty() {
             index_regions(&mesh.polygons, &mut mesh.order, &mut mesh.index, 0);
@@ -284,41 +281,28 @@ impl NavMesh {
                 mesh.connect(a, b, [left, right], None, true);
             }
         }
-        let authored = mesh.authored.clone();
-        for (i, link) in authored.iter().enumerate() {
-            let Some((a, from)) = mesh.project(link.from, mesh.grid.cell * 1.5) else {
-                return Err(format!("nav.bake_mesh: link {} start is not near a polygon", i + 1));
-            };
-            let Some((b, to)) = mesh.project(link.to, mesh.grid.cell * 1.5) else {
-                return Err(format!("nav.bake_mesh: link {} end is not near a polygon", i + 1));
-            };
-            if a == b {
-                return Err(format!("nav.bake_mesh: link {} endpoints are on the same polygon", i + 1));
-            }
-            mesh.connect(a, b, [from; 2], Some((to, link.cost, None)), link.bidirectional);
-        }
-        let runtime = mesh.runtime.clone();
-        for (id, link) in runtime {
-            if let Err(e) = mesh.connect_runtime(id, link) {
-                log::warn!("nav: a runtime link was dropped (it no longer lands on the surface): {e}");
-            }
-        }
-        Ok(mesh)
+        mesh
     }
 
-    /// Re-tiles the polygons from the stored samples after a carve moved a place in or out.
-    fn rebuild(&mut self) -> Result<(), String> {
-        let fresh = Self::assemble(
-            self.grid.clone(),
-            self.starts.clone(),
-            self.samples.clone(),
-            self.clear.clone(),
-            self.areas.clone(),
-            self.authored.clone(),
-            self.runtime.clone(),
-        )?;
+    /// A valid link can temporarily lose an endpoint to a carve. Keep its definition for the next
+    /// rebuild, but never keep the old walkable polygons just because that link cannot connect.
+    fn rebuild(&mut self) {
+        let mut fresh = Self::assemble(
+            std::mem::take(&mut self.grid),
+            std::mem::take(&mut self.starts),
+            std::mem::take(&mut self.samples),
+            std::mem::take(&mut self.clear),
+            std::mem::take(&mut self.areas),
+        );
+        for &link in &self.authored {
+            let _ = fresh.connect_link(None, link);
+        }
+        for &(id, link) in &self.runtime {
+            let _ = fresh.connect_link(Some(id), link);
+        }
+        fresh.authored = std::mem::take(&mut self.authored);
+        fresh.runtime = std::mem::take(&mut self.runtime);
         *self = fresh;
-        Ok(())
     }
 
     fn connect(&mut self, a: usize, b: usize, portal: [Vec3; 2], link: Option<(Vec3, f32, Option<u32>)>, reverse: bool) {
@@ -332,9 +316,9 @@ impl NavMesh {
         }
     }
 
-    fn connect_runtime(&mut self, id: u32, link: NavLink) -> Result<(), String> {
+    fn connect_link(&mut self, id: Option<u32>, link: NavLink) -> Result<(), String> {
         let OnMesh { a, b, from, to } = self.link_ends(link)?;
-        self.connect(a, b, [from; 2], Some((to, link.cost, Some(id))), link.bidirectional);
+        self.connect(a, b, [from; 2], Some((to, link.cost, id)), link.bidirectional);
         Ok(())
     }
 
@@ -356,25 +340,23 @@ impl NavMesh {
         if !link.from.is_finite() || !link.to.is_finite() || link.from == link.to || !(0.01..=1000.0).contains(&link.cost) {
             return Err("nav.link: endpoints must be distinct and finite, cost in [0.01, 1000]".into());
         }
-        self.link_ends(link)?;
+        self.connect_link(Some(id), link)?;
         self.runtime.push((id, link));
-        self.connect_runtime(id, link)
+        Ok(())
     }
 
     /// Removes a runtime link; the polygon graph is rebuilt so no edge keeps pointing at it.
     pub fn remove_link(&mut self, id: u32) {
         self.runtime.retain(|&(handle, _)| handle != id);
-        if let Err(e) = self.rebuild() {
-            log::warn!("nav: rebuilding the mesh after nav.unlink failed: {e}");
-        }
+        self.rebuild();
     }
 
     /// Cuts (or restores) the tiles a dynamic obstacle covers and re-tiles the polygons. Only the
     /// samples in `dirty` change; the polygons are rebuilt from the stored samples, not from physics.
     pub fn apply_carves(&mut self, carves: &[(Vec3, Vec3)], dirty: (Vec3, Vec3)) -> bool {
         let changed = self.grid.apply_carves(carves, dirty);
-        if changed && let Err(e) = self.rebuild() {
-            log::warn!("nav: re-tiling the mesh after a carve failed: {e}");
+        if changed {
+            self.rebuild();
         }
         changed
     }
@@ -393,9 +375,7 @@ impl NavMesh {
                 sample.area = index;
             }
         }
-        if let Err(e) = self.rebuild() {
-            log::warn!("nav: re-tiling the mesh after painting an area failed: {e}");
-        }
+        self.rebuild();
     }
 
     /// Sets the distance multiplier of an area name. Returns true when the mesh has that area.

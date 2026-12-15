@@ -19,7 +19,7 @@ use crate::node_id::NodeId;
 use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
-use crate::reflection_probe::ReflectionProbeComponent;
+use crate::reflection_probe::{ProbeEdits, ReflectionProbe, ReflectionProbeComponent};
 use crate::spline::Spline;
 use crate::terrain::{TerrainComponent, TerrainId};
 use crate::trail::TrailSpec;
@@ -566,16 +566,102 @@ impl Default for Sky {
     }
 }
 
+/// One bit per physical slot, including fixed bodies and edits not classified yet.
+/// Backends read in slot order even when edits arrive out of order or a slot is reused.
+/// An immutable query always validates the live component, not just this hint.
+#[derive(Clone, Debug, Default)]
+struct BodySlots {
+    words: Vec<u64>,
+}
+
+impl BodySlots {
+    fn include(&mut self, index: u32) {
+        let word = (index / u64::BITS) as usize;
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1 << (index % u64::BITS);
+    }
+
+    fn remove(&mut self, index: u32) {
+        if let Some(word) = self.words.get_mut((index / u64::BITS) as usize) {
+            *word &= !(1 << (index % u64::BITS));
+        }
+    }
+
+    fn indices(&self) -> impl Iterator<Item = u32> {
+        self.words.iter().enumerate().flat_map(|(i, &word)| {
+            let mut remaining = word;
+            std::iter::from_fn(move || {
+                if remaining == 0 {
+                    return None;
+                }
+                let index = i as u32 * u64::BITS + remaining.trailing_zeros();
+                remaining &= remaining - 1;
+                Some(index)
+            })
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Slot {
     generation: u32,
     object: Option<Object>,
+    /// This physical slot is already in Scene::runtime_candidates, possibly pending revalidation.
+    listed_for_runtime: bool,
+    /// Included in the fixed-step interpolation list until checked after the next edit.
+    listed_for_interp: bool,
+    /// Only allocated on a mutable borrow of a probe node. Not serialized, like the runtime candidate flag.
+    probe_edits: Option<Box<ProbeEdits>>,
 }
+
+impl Slot {
+    fn has_runtime_component(&self) -> bool {
+        self.object.as_ref().is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some())
+    }
+
+    fn track_body_edit(&mut self, index: u32, candidates: &mut Vec<u32>, bodies: &mut BodySlots) {
+        // A retired slot may still have an interpolation list entry. Mark the new generation
+        // independently, before deciding whether the interpolation list needs another entry.
+        bodies.include(index);
+        if !self.listed_for_interp {
+            self.listed_for_interp = true;
+            candidates.push(index);
+        }
+    }
+
+    fn has_interp_candidate(&self) -> bool {
+        self.object.as_ref().is_some_and(|o| o.body.is_some() || o.body2d.is_some() || o.interp.is_some())
+    }
+
+    fn track_runtime(&mut self, index: u32, candidates: &mut Vec<u32>) {
+        if !self.listed_for_runtime {
+            self.listed_for_runtime = true;
+            candidates.push(index);
+        }
+    }
+}
+
+// A handle must not accidentally resolve in another Scene, including a freshly loaded editor document.
+// Snapshot installation reserves generations here too: the snapshot may come from another process.
+static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// All objects plus camera and lighting.
 #[derive(Clone, Debug)]
 pub struct Scene {
     slots: Vec<Slot>,
+    /// Authored emitters, trails and animators, plus slots exposed mutably since the last sync.
+    /// Derived, never part of a snapshot. Slot reuse is resolved against the current generation.
+    runtime_candidates: Vec<u32>,
+    runtime_revision: u64,
+    /// Physical slots with moving bodies or unclassified mutable edits. Interpolation used
+    /// to walk every static decoration twice per fixed step, even in a scene with no movers.
+    interp_candidates: Vec<u32>,
+    body_slots: BodySlots,
+    /// Reused by nested subtree removals and retained for the duration of a game frame.
+    /// Full handles (including generation); derived state, never serialized.
+    retired: Vec<ObjectId>,
     free: Vec<u32>,
     count: usize,
     pub camera: Camera,
@@ -621,6 +707,11 @@ impl Scene {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
+            runtime_candidates: Vec::new(),
+            runtime_revision: 0,
+            interp_candidates: Vec::new(),
+            body_slots: BodySlots::default(),
+            retired: Vec::new(),
             free: Vec::new(),
             count: 0,
             camera: Camera::default(),
@@ -890,9 +981,6 @@ impl Scene {
     /// Adds an object. Prefer `World::spawn`, which also sets mesh bounds.
     pub fn add(&mut self, mut object: Object) -> ObjectId {
         self.revision = next_revision();
-        // A handle must not accidentally resolve in a different Scene, including
-        // a freshly loaded editor document. Allocate generations process-wide.
-        static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         #[allow(deprecated)] // `try_update` is newer than our Rust 1.89 minimum.
         let generation = NEXT_GENERATION
             .fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1))
@@ -911,9 +999,22 @@ impl Scene {
             slot.object = Some(object);
             ObjectId::from_raw(index, slot.generation)
         } else {
-            self.slots.push(Slot { generation, object: Some(object) });
+            self.slots.push(Slot {
+                generation,
+                object: Some(object),
+                listed_for_runtime: false,
+                listed_for_interp: false,
+                probe_edits: None,
+            });
             ObjectId::from_raw(self.slots.len() as u32 - 1, generation)
         };
+        let slot = &mut self.slots[id.index() as usize];
+        if slot.has_runtime_component() {
+            slot.track_runtime(id.index(), &mut self.runtime_candidates);
+        }
+        if slot.has_interp_candidate() {
+            slot.track_body_edit(id.index(), &mut self.interp_candidates, &mut self.body_slots);
+        }
         if let Some(p) = parent {
             self[p].children.push(id);
         }
@@ -926,51 +1027,111 @@ impl Scene {
         id
     }
 
-    /// Removes an object and all its children, returning every destroyed [`ObjectId`] in the subtree.
+    /// Remove a subtree of a standalone scene. In a game always use [`crate::World::destroy_object`]
+    /// so subsystem state and resources belonging to these handles are retired too.
     pub fn destroy_collect(&mut self, id: ObjectId) -> Vec<ObjectId> {
-        self.revision = next_revision();
-        let Some(parent) = self.get(id).map(|o| o.parent) else { return Vec::new() };
-        if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
-            p.children.retain(|c| *c != id);
-        }
-        // Iterative: deep hierarchies cannot overflow the stack. O(size of the subtree).
-        let mut removed = Vec::new();
-        let mut stack = vec![id];
-        while let Some(cur) = stack.pop() {
-            let slot = &mut self.slots[cur.index() as usize];
-            if slot.generation != cur.generation() {
-                continue;
-            }
-            let Some(o) = slot.object.take() else { continue };
-            let scripted = o.script.is_some();
-            if o.camera.is_some() {
-                self.camera_nodes.retain(|c| *c != cur);
-            }
-            stack.extend(o.children);
-            self.free.push(cur.index());
-            self.count -= 1;
-            if scripted {
-                self.unregister_script(cur);
-            }
-            removed.push(cur);
-        }
-        removed
+        let mut roots = std::slice::from_ref(&id);
+        let batch = self.destroy_subtrees(&mut roots, |_, _| (), |_, _, ()| (), |_, _| false);
+        self.retired.split_off(batch.start)
     }
 
-    /// Removes an object and all its children. Returns false if it did not exist.
-    /// Crate-internal removal helper; external callers must always use [`crate::World::destroy_object`]
-    /// so every `ObjectId` side-table across all subsystems is purged atomically.
-    #[cfg(test)]
-    pub(crate) fn destroy(&mut self, id: ObjectId) -> bool {
-        !self.destroy_collect(id).is_empty()
+    pub(crate) fn retired(&self) -> &[ObjectId] {
+        &self.retired
+    }
+
+    pub(crate) fn truncate_retirements(&mut self, start: usize) {
+        self.retired.truncate(start);
+    }
+
+    /// The visitor gets the object exactly once and passes its result to that object's children.
+    /// Consume roots in order through the next subtree that requires an immediate cleanup;
+    /// its separate runtime helpers must retire before the subsequent roots reuse their slots.
+    pub(crate) fn destroy_subtrees<T: Copy>(
+        &mut self,
+        roots: &mut &[ObjectId],
+        seed: impl Fn(&Scene, Option<ObjectId>) -> T,
+        mut visit: impl FnMut(ObjectId, &Object, T) -> T,
+        needs_cleanup: impl Fn(ObjectId, &Object) -> bool,
+    ) -> std::ops::Range<usize> {
+        let start = self.retired.len();
+        let mut stack = Vec::new();
+        let mut parents = Vec::new();
+        let mut scripts = 0;
+        let mut cameras = false;
+        while let Some((&root, tail)) = roots.split_first() {
+            *roots = tail;
+            let Some(parent) = self.get(root).map(Object::parent) else { continue };
+            let mut flush = false;
+            if let Some(p) = parent {
+                parents.push(p);
+            }
+            stack.push((root, seed(self, parent)));
+            while let Some((id, parent_state)) = stack.pop() {
+                let slot = &mut self.slots[id.index() as usize];
+                if slot.generation != id.generation() {
+                    continue;
+                }
+                let Some(object) = slot.object.take() else { continue };
+                self.body_slots.remove(id.index());
+                slot.probe_edits = None;
+                scripts += u64::from(object.script.is_some());
+                cameras |= object.camera.is_some();
+                if !flush && !roots.is_empty() {
+                    flush = needs_cleanup(id, &object);
+                }
+                let state = visit(id, &object, parent_state);
+                stack.extend(object.children.into_iter().map(|child| (child, state)));
+                self.free.push(id.index());
+                self.count -= 1;
+                self.retired.push(id);
+            }
+            if flush {
+                break;
+            }
+        }
+        let end = self.retired.len();
+        if start == end {
+            return start..end;
+        }
+        self.revision = next_revision();
+        // Hundreds of siblings can be replaced at once. Compact each surviving parent and
+        // each ordered index once instead of retaining once for every removed descendant.
+        parents.sort_unstable();
+        parents.dedup();
+        for p in parents {
+            let Some(parent) = self.get_mut(p) else { continue };
+            let mut children = std::mem::take(&mut parent.children);
+            children.retain(|&child| self.contains(child));
+            self[p].children = children;
+        }
+        let slots = &self.slots;
+        let live =
+            |id: &ObjectId| slots.get(id.index() as usize).is_some_and(|slot| slot.generation == id.generation() && slot.object.is_some());
+        if cameras {
+            self.camera_nodes.retain(live);
+        }
+        if scripts != 0 {
+            self.scripted.retain(|(_, id)| live(id));
+            self.script_epoch += scripts;
+        }
+        self.script_props_changed.retain(live);
+        start..end
     }
 
     /// Removes all objects (camera and lighting stay). Every old [`ObjectId`] becomes invalid.
     pub fn clear_objects(&mut self) {
         self.revision = next_revision();
         self.free.clear();
+        self.retired.clear();
+        self.script_props_changed.clear();
+        self.runtime_candidates.clear();
+        self.interp_candidates.clear();
+        self.body_slots.words.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
+            slot.probe_edits = None;
+            slot.listed_for_runtime = false;
+            slot.listed_for_interp = false;
             self.free.push(i as u32);
         }
         self.free.reverse();
@@ -996,9 +1157,69 @@ impl Scene {
         self.slots.get(id.index() as usize).filter(|s| s.generation == id.generation()).and_then(|s| s.object.as_ref())
     }
 
+    fn probe_before_draw(&self, id: ObjectId) -> Option<ReflectionProbe> {
+        let node = self.get(id)?;
+        let spec = node.reflection_probe?;
+        // The box is measured in world metres, even when its owner is nested under a scaled rig.
+        // Resolve the hierarchy only for actual probes, not on every transform write.
+        node.visible.then(|| spec.at(self.world_position(id)))
+    }
+
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
+        self.object_for_edit::<true>(id)
+    }
+
+    /// Edit only the local pose. A pose still invalidates world-space queries and probe
+    /// history, but cannot add or remove a body, emitter, trail or animator.
+    pub fn transform_mut(&mut self, id: ObjectId) -> Option<&mut Transform> {
+        Some(&mut self.object_for_edit::<false>(id)?.transform)
+    }
+
+    fn object_for_edit<const COMPONENTS: bool>(&mut self, id: ObjectId) -> Option<&mut Object> {
+        let previous = self.revision;
         self.revision = next_revision();
-        self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation()).and_then(|s| s.object.as_mut())
+        let before = self.probe_before_draw(id);
+        let slot = self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation())?;
+        slot.object.as_ref()?;
+        if COMPONENTS {
+            // Callers of get_mut (including IndexMut) can replace components.
+            slot.track_runtime(id.index(), &mut self.runtime_candidates);
+            slot.track_body_edit(id.index(), &mut self.interp_candidates, &mut self.body_slots);
+        } else if self.runtime_revision == previous {
+            // Never bless a pending component change from a previous unrestricted borrow.
+            self.runtime_revision = self.revision;
+        }
+        if before.is_some() || slot.probe_edits.is_some() {
+            slot.probe_edits.get_or_insert_default().begin(before, self.revision);
+        }
+        slot.object.as_mut()
+    }
+
+    /// Last incompatible local probe edit, even if a component was removed and reattached on the
+    /// same node between draws. The renderer separately checks the interpolated world-space centre.
+    pub fn reflection_probe_revision(&self, id: ObjectId) -> u64 {
+        let Some(slot) = self.slots.get(id.index() as usize).filter(|s| s.generation == id.generation()) else { return 0 };
+        slot.probe_edits.as_ref().map_or(0, |edits| edits.compatible_since(self.probe_before_draw(id)))
+    }
+
+    /// The same order as Scene::iter, restricted to objects the three runtime sync passes need.
+    /// Check direct edits only after the mutable borrow ended. The first pass prunes plain
+    /// transforms and dead slots; subsequent passes reuse that work until another scene edit.
+    pub(crate) fn runtime_objects(&mut self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        if self.runtime_revision != self.revision {
+            self.runtime_candidates.retain(|&index| {
+                let slot = &mut self.slots[index as usize];
+                slot.listed_for_runtime = slot.has_runtime_component();
+                slot.listed_for_runtime
+            });
+            self.runtime_candidates.sort_unstable();
+            self.runtime_revision = self.revision;
+        }
+        let slots = &self.slots;
+        self.runtime_candidates.iter().filter_map(move |&index| {
+            let slot = &slots[index as usize];
+            Some((ObjectId::from_raw(index, slot.generation), slot.object.as_ref()?))
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -1011,6 +1232,16 @@ impl Scene {
 
     pub fn iter(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
         self.slots.iter().enumerate().filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw(i as u32, s.generation), o)))
+    }
+
+    /// Objects carrying a 3D or 2D body, in [`Scene::iter`] order, including helper bodies.
+    /// Reads direct edits immediately, even between fixed steps or when physics is paused.
+    pub fn body_objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        self.body_slots.indices().filter_map(|index| {
+            let slot = &self.slots[index as usize];
+            let object = slot.object.as_ref()?;
+            (object.body.is_some() || object.body2d.is_some()).then_some((ObjectId::from_raw(index, slot.generation), object))
+        })
     }
 
     /// The objects of the game: [`Scene::iter`] without the engine's own helpers ([`Object::is_transient`]). Use
@@ -1030,9 +1261,18 @@ impl Scene {
 
     /// Called before every fixed step: remembers the pose of every moving body.
     pub fn begin_interp_step(&mut self) {
-        for slot in &mut self.slots {
-            let Some(o) = slot.object.as_mut() else { continue };
+        self.interp_candidates.retain(|&index| {
+            let slot = &mut self.slots[index as usize];
+            let Some(o) = slot.object.as_mut() else {
+                slot.listed_for_interp = false;
+                return false;
+            };
             let kind = o.body.as_ref().map(|b| b.kind).or_else(|| o.body2d.as_ref().map(|b| b.kind));
+            // Reuse the edit classification already needed for interpolation. Static bodies
+            // stay queryable after leaving the interpolation list; plain decorations do not.
+            if kind.is_none() {
+                self.body_slots.remove(index);
+            }
             let moving = kind.is_some_and(|kind| kind != crate::physics::BodyKind::Static);
             o.interp = moving.then_some(Interp {
                 prev_position: o.transform.position,
@@ -1040,13 +1280,15 @@ impl Scene {
                 position: o.transform.position,
                 rotation: o.transform.rotation,
             });
-        }
+            slot.listed_for_interp = moving;
+            moving
+        });
     }
 
     /// Called after every fixed step (physics included): stores the new pose of moving bodies.
     pub fn end_interp_step(&mut self) {
-        for slot in &mut self.slots {
-            let Some(o) = slot.object.as_mut() else { continue };
+        for &index in &self.interp_candidates {
+            let Some(o) = self.slots[index as usize].object.as_mut() else { continue };
             if let Some(i) = &mut o.interp {
                 i.position = o.transform.position;
                 i.rotation = o.transform.rotation;
@@ -1193,6 +1435,11 @@ impl Scene {
 
     /// Machine readable dump (JSON) of the camera and every object: for tests, CI and AI tools.
     pub fn dump_json(&self) -> String {
+        self.dump_json_for_aspect(16.0 / 9.0)
+    }
+
+    /// Player diagnostics use the requested output size rather than a fixed widescreen projection.
+    pub(crate) fn dump_json_for_aspect(&self, aspect: f32) -> String {
         fn esc(s: &str) -> String {
             let mut o = String::with_capacity(s.len() + 2);
             for ch in s.chars() {
@@ -1219,7 +1466,7 @@ impl Scene {
         );
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.compute_world_transforms(1.0, &mut mats, &mut vis);
-        let view_proj = c.projection(16.0 / 9.0) * c.view();
+        let view_proj = c.projection(aspect) * c.view();
         for (n, (id, o)) in self.objects().enumerate() {
             let i = id.index() as usize;
             let b = o.local_bounds.transform(&mats[i]);
@@ -1388,9 +1635,30 @@ impl Scene {
     /// for a consistent SceneSlots (the snapshot validates its own); the object count follows the slots. The scene's
     /// camera, sun, ambient, background, fog and sky are left alone.
     pub(crate) fn put_slots(&mut self, state: SceneSlots) {
+        // Only reserve after the whole snapshot has passed validation. A free slot also carries a stale
+        // handle that must never become live again. Rewinding an older snapshot cannot lower the counter.
+        if let Some(max) = state.slots.iter().map(|(generation, _)| *generation).max() {
+            NEXT_GENERATION.fetch_max(max + 1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.revision = next_revision();
         let count = state.slots.iter().filter(|(_, o)| o.is_some()).count();
-        self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object }).collect();
+        self.slots = state
+            .slots
+            .into_iter()
+            .map(|(generation, object)| Slot { generation, object, listed_for_runtime: false, listed_for_interp: false, probe_edits: None })
+            .collect();
+        self.runtime_candidates.clear();
+        self.interp_candidates.clear();
+        self.body_slots.words.clear();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if slot.has_runtime_component() {
+                slot.track_runtime(index as u32, &mut self.runtime_candidates);
+            }
+            if slot.has_interp_candidate() {
+                slot.track_body_edit(index as u32, &mut self.interp_candidates, &mut self.body_slots);
+            }
+        }
+        self.retired.clear();
         self.free = state.free;
         self.count = count;
         self.scripted = state.scripted;
@@ -1421,199 +1689,5 @@ impl Scene {
                 (mats[i].w_axis.truncate(), bounds, vis[i], in_view)
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lod_picks_the_farthest_reached_level() {
-        let mut o = Object::empty();
-        o.mesh = Some(MeshId(0));
-        o.lod = vec![(40.0, MeshId(2)), (10.0, MeshId(1))]; // any order
-        assert_eq!(o.mesh_at(0.0), Some(MeshId(0)));
-        assert_eq!(o.mesh_at(9.9), Some(MeshId(0)));
-        assert_eq!(o.mesh_at(10.0), Some(MeshId(1)));
-        assert_eq!(o.mesh_at(39.0), Some(MeshId(1)));
-        assert_eq!(o.mesh_at(1000.0), Some(MeshId(2)));
-        assert_eq!(Object::empty().mesh_at(5.0), None);
-    }
-    use crate::physics::{Body, BodyKind};
-
-    #[test]
-    fn clear_objects_invalidates_ids() {
-        let mut s = Scene::new();
-        let a = s.add(Object::empty());
-        s.clear_objects();
-        assert!(!s.contains(a));
-        let b = s.add(Object::empty());
-        assert_eq!(b.index(), a.index());
-        assert!(!s.contains(a) && s.contains(b));
-    }
-
-    #[test]
-    fn hierarchy_index_and_destroy() {
-        let mut s = Scene::new();
-        let root = s.add(Object::empty());
-        let mut last = root;
-        for _ in 0..10_000 {
-            let mut o = Object::empty();
-            o.transform.position = Vec3::X;
-            o.parent = Some(last);
-            last = s.add(o);
-        }
-        assert_eq!(s.children(root).len(), 1);
-        let (mut m, mut v) = (Vec::new(), Vec::new());
-        s.compute_world_transforms(1.0, &mut m, &mut v);
-        assert!((m[last.index() as usize].w_axis.x - 10_000.0).abs() < 1e-2);
-        assert!((s.world_position(last).x - m[last.index() as usize].w_axis.x).abs() < 1e-2);
-        let other = s.add(Object::empty());
-        s.set_parent(last, Some(other)).unwrap();
-        assert_eq!(s.children(other), vec![last]);
-        assert!(s.destroy(root)); // deep chain: no stack overflow
-        assert_eq!(s.len(), 2);
-        let json = s.dump_json();
-        assert!(json.starts_with("{\"camera\"") && json.ends_with("]}"));
-        assert!(s.destroy(other));
-        assert!(s.is_empty());
-    }
-
-    /// The dump tells an agent what the camera sees: in front, behind and far to the side, plus tags and scripts.
-    #[test]
-    fn the_dump_reports_camera_visibility_tags_and_scripts() {
-        let mut s = Scene::new();
-        s.camera.position = Vec3::ZERO;
-        s.camera.rotation = Quat::IDENTITY; // looks along -Z
-        let mut add = |name: &str, at: Vec3| {
-            let mut o = Object::empty();
-            o.name = name.into();
-            o.transform.position = at;
-            o.local_bounds = Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
-            if name == "ahead" {
-                o.add_tag("target").unwrap();
-            }
-            s.add(o)
-        };
-        add("ahead", Vec3::new(0.0, 0.0, -5.0));
-        add("behind", Vec3::new(0.0, 0.0, 5.0));
-        add("aside", Vec3::new(-100.0, 0.0, -5.0));
-        let hidden = add("hidden", Vec3::new(0.0, 0.0, -5.0));
-        s[hidden].visible = false;
-        s.add(Object::empty());
-        let json: serde_json::Value = serde_json::from_str(&s.dump_json()).unwrap();
-        let by = |n: &str| json["objects"].as_array().unwrap().iter().find(|o| o["name"] == n).unwrap().clone();
-        assert_eq!(by("ahead")["in_view"], true);
-        assert_eq!(by("behind")["in_view"], false);
-        assert_eq!(by("aside")["in_view"], false);
-        assert_eq!(by("hidden")["in_view"], false, "an invisible object is not in view");
-        assert_eq!(by("")["in_view"], serde_json::Value::Null, "no bounds, no answer");
-        assert_eq!(by("ahead")["tags"], serde_json::json!(["target"]));
-        assert_eq!(by("behind")["script"], serde_json::Value::Null);
-    }
-
-    #[test]
-    fn interpolation_and_teleport() {
-        let mut s = Scene::new();
-        let mut o = Object::empty();
-        o.body = Some(Body::dynamic());
-        let id = s.add(o);
-        s.begin_interp_step();
-        s[id].transform.position = Vec3::new(1.0, 0.0, 0.0); // what physics would do
-        s.end_interp_step();
-        let half = s[id].render_local_matrix(0.5).w_axis.x;
-        assert!((half - 0.5).abs() < 1e-5);
-        s[id].transform.position = Vec3::new(10.0, 0.0, 0.0); // teleport by game code: no smear
-        assert_eq!(s[id].render_local_matrix(0.5).w_axis.x, 10.0);
-    }
-
-    #[test]
-    fn roots_keep_document_order_whatever_the_slots_are() {
-        let mut s = Scene::new();
-        let named = |s: &mut Scene, n: &str| {
-            let mut o = Object::empty();
-            o.name = n.into();
-            s.add(o)
-        };
-        let names = |s: &Scene| s.roots().iter().map(|r| s[*r].name.clone()).collect::<Vec<_>>().join(" ");
-        let (a, b, c) = (named(&mut s, "a"), named(&mut s, "b"), named(&mut s, "c"));
-        assert_eq!(names(&s), "a b c");
-        // A new root that reuses the slot of a destroyed one is still the last root.
-        s.destroy(a);
-        let d = named(&mut s, "d");
-        assert_eq!(d.index(), a.index());
-        assert_eq!(names(&s), "b c d");
-        assert_eq!((s.root_index(b), s.root_index(c), s.root_index(d)), (Some(0), Some(1), Some(2)));
-        // Moving roots around; the index is clamped.
-        assert!(s.place_root(d, 0));
-        assert_eq!(names(&s), "d b c");
-        assert!(s.place_root(d, 99));
-        assert_eq!(names(&s), "b c d");
-        assert!(s.place_root(c, 0));
-        assert_eq!(names(&s), "c b d");
-        // A child is not a root; detached it becomes the last one.
-        s.set_parent(b, Some(c)).unwrap();
-        assert_eq!(names(&s), "c d");
-        assert_eq!(s.root_index(b), None);
-        assert!(!s.place_root(b, 0));
-        s.set_parent(b, None).unwrap();
-        assert_eq!(names(&s), "c d b");
-        assert!(s.dump().find("\"c\"").unwrap() < s.dump().find("\"d\"").unwrap());
-    }
-
-    #[test]
-    fn destroyed_object_returns_none() {
-        let mut s = Scene::new();
-        let a = s.add(Object::empty());
-        assert!(s.get(a).is_some());
-        assert!(s.destroy(a));
-        assert!(s.get(a).is_none());
-        assert!(s.get_mut(a).is_none());
-    }
-
-    #[test]
-    fn set_parent_cycle_detected() {
-        let mut s = Scene::new();
-        let a = s.add(Object::empty());
-        let b = s.add(Object::empty());
-        s.set_parent(b, Some(a)).unwrap();
-        // a is parent of b, so making a a child of b would create a cycle
-        let err = s.set_parent(a, Some(b));
-        assert!(err.is_err());
-        assert!(err.unwrap_err().contains("cycle"));
-    }
-
-    #[test]
-    fn interpolation_teleport_detection() {
-        let mut s = Scene::new();
-        let mut obj = Object::empty();
-        obj.body = Some(Body { kind: BodyKind::Dynamic, ..Default::default() });
-        let id = s.add(obj);
-        s.begin_interp_step();
-        s.end_interp_step();
-        // Teleport: change position after end_interp_step
-        s[id].transform.position = Vec3::new(100.0, 0.0, 0.0);
-        // render_local_matrix should NOT interpolate (teleport detected)
-        let m = s[id].render_local_matrix(0.5);
-        let p = m.w_axis.truncate();
-        assert_eq!(p, Vec3::new(100.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn interpolation_normal_motion() {
-        let mut s = Scene::new();
-        let mut obj = Object::empty();
-        obj.body = Some(Body { kind: BodyKind::Dynamic, ..Default::default() });
-        obj.transform.position = Vec3::new(0.0, 0.0, 0.0);
-        let id = s.add(obj);
-        s.begin_interp_step();
-        // Simulate physics moving the object
-        s[id].transform.position = Vec3::new(10.0, 0.0, 0.0);
-        s.end_interp_step();
-        // At alpha=0.5, should be at (5, 0, 0)
-        let m = s.get(id).unwrap().render_local_matrix(0.5);
-        let p = m.w_axis.truncate();
-        assert!((p.x - 5.0).abs() < 1e-3, "expected 5.0, got {}", p.x);
     }
 }

@@ -84,7 +84,37 @@ object fields and key names, and underlines wrong names and arguments while you 
   `Tween`, `Sound`, `Bus`, `Camera`, and the option aliases `Key`, `MouseButton`, `PadButton`, `ColorLike`,
   `SpawnProps`, `BodySpec`, `ParticleSpec`, ... (`local enemies: { Object } = {}`, `local key: Key = "space"`).
   Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
+- Use `spark api show SpawnProps.body` for one option, or `spark api show SpawnProps` for the whole record.
+  `spark api show Object:rotate_x` and `spark api show Object.rotate_x` both find the instance method.
+  `spark api show Model` lists both constructors and instance members.
 - Add `--!strict` at the top of a file for full type checking of that file.
+- `spark check . --types` uses the game's **local** definitions. If they differ from the installed engine's API,
+  `check` adds a note and `spark doctor .` warns. A passing check still applies to that local copy.
+  Neither command overwrites it.
+- Back up the game, including `docs/spark.d.luau`. Before replacing that file, use the **new** CLI in the game
+  folder to run `spark api compat docs/spark.d.luau`. Exit 1 means a breaking declaration or a change to review.
+  Exit 2 means the comparison could not run. Exit 0 does not check the game's types or runtime behavior.
+- After reviewing the result, run `spark docs .` to replace the bundled definitions. Adapt the code, run
+  `spark check . --types` and play the affected scenes before updating `spark` in `game.toml`. If the game never
+  had a definitions file, skip the comparison, not the type check or gameplay check.
+- A field typed `number?` can return `nil`. For example, `obj.mass` is absent both without a body and with automatic
+  mass. Guard the read (`local m = obj.mass; if m ~= nil then print(m) end`). Use
+  `local m: number = assert(obj.mass)` only if the game requires an explicit mass. A point light has neither
+  `angle` nor `softness`; these are spot-light properties.
+
+When migrating strict scripts from early 1.0 previews:
+
+- If Luau reports a **missing optional field** on an explicitly typed options table, update its annotation to
+  match the current signature. For `obj:play_layer` add `fade: number?, order: number?`; for `nav.go` add
+  `max_speed: number?, avoidance_priority: number?`. Each `obj:animation_events` marker now includes
+  `payload: ({ [string]: number | string | boolean | vector })?`. You need not supply values for these fields.
+- For a conditional body, use `if enabled then obj:add_body() end`, or set `SpawnProps.body` to `true` when
+  enabled and leave the key out otherwise. Use `obj:remove_body()` for an existing body.
+- `SpawnProps.data` accepts several input shapes. Keep a typed array in its own local if you need to reuse it;
+  read `obj.data` through `x`, `y`, `z`, `w`. Use `LightOptions` inside `SpawnProps.light`, with position,
+  rotation, parent and name on the object, rather than passing a standalone `LightSpec`.
+- `UiViewNode.style` also accepts a style name. Check `type(style) == "table"` before accessing its fields.
+  `save.delete(key)` now returns whether the key existed; calls that ignore the result still work.
 
 What static checking does **not** cover:
 
@@ -103,6 +133,7 @@ What static checking does **not** cover:
 
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--types]
+spark bake-gi path/to/game --out assets/rooms.sparkgi [--room 1..4] [--frames N] [--json] # GPU-free; 0 frames means start() only
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every
@@ -124,7 +155,9 @@ report can be replayed. A zero-frame check (`--frames 0`) proves startup only: `
 `profile: "startup"` with a note.
 
 `--types` also runs luau-lsp with `docs/spark.d.luau` and reports its type errors the same way: unknown globals,
-misspelled fields, wrong argument types, a `string` passed where a `Key` is expected. Its report names what ran:
+misspelled fields, wrong argument types, a `string` passed where a `Key` is expected. For a type mismatch,
+`expected` and `actual` describe the outer types; `message` keeps the nested causes, including missing fields.
+The report names what ran:
 
 ```json
 {"types":{"requested":true,"ran":true,"tool":"luau-lsp","version":"1.70.1","files":5}}
@@ -132,7 +165,7 @@ misspelled fields, wrong argument types, a `string` passed where a `Key` is expe
 
 Without `--types` the field is `null`. Without luau-lsp it is an error, not a note: nothing was type-checked,
 so a green check never hides a missing analyzer. The release gate downloads the pinned luau-lsp (version and
-checksum in `tools/release-matrix.toml`) with `python tools/verify.py --install-tools`, so a clean checkout and a
+checksum in the offline qualification kit) with `python tools/release.py --install-tools`, so a clean checkout and a
 clean game receive the same diagnostics. `spark doctor` reports the analyzer on PATH.
 
 `line` is `null` when the error has no location (e.g. a `game.toml` mistake). Input is empty during the check:

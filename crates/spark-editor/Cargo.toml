@@ -20,6 +20,8 @@ gui = []
 
 [dependencies]
 spark-project.workspace = true
+# Script completion and signatures use the same registry as the CLI.
+spark-api.workspace = true
 spark-devtools.workspace = true
 # The scene editor: `.scene` / `.prefab` files, and the component registry the inspector is built from.
 spark-scene.workspace = true
@@ -35,7 +37,7 @@ egui-phosphor = { version = "0.14", default-features = false, features = ["regul
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Asset previews: more image formats than the engine loads, sounds through the engine's kira.
-image = { workspace = true, features = ["bmp", "gif", "tga", "webp", "hdr"] }
+image = { workspace = true, features = ["gif", "tga", "hdr"] }
 kira.workspace = true
 rfd = "0.17"
 notify = "8"
@@ -44,7 +46,7 @@ dirs = "7"
 toml = "1"
 sys-locale = "0.3"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 log.workspace = true
 env_logger.workspace = true
 

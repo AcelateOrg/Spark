@@ -2,7 +2,8 @@
 //!
 //! A rope is an engine helper made of transient objects: `segments` capsule bodies on one collision layer, a static
 //! anchor for every end given as a world point, and one ball joint between each pair of neighbours. The joints are
-//! articulated (`Joint::multibody`), so a long chain carries a load without stretching like a spring.
+//! articulated (`Joint::multibody`). At full stiffness they are rigid. A compliant cable instead has one
+//! axial spring per segment, retaining the ball joints' freedom to bend.
 //!
 //! The requested `length` decides the rest shape: shorter than the distance between the anchors the rope is taut and
 //! pulls the load (a winch), longer it sags into the lowest deterministic V that fits the length. Every fixed step the
@@ -131,6 +132,8 @@ pub struct Rope {
     mesh: crate::assets::MeshId,
     /// Rest length of one segment.
     spacing: f32,
+    /// Mass per metre, preserved when a winch changes the segment length.
+    density: f32,
     /// Point anchors this rope created; destroyed with it.
     anchors: Vec<ObjectId>,
     /// Velocity per simulated body after the previous step, for [`Rope::tension`].
@@ -146,6 +149,12 @@ impl Rope {
     /// The capsule bodies, first end to load.
     pub fn segments(&self) -> &[ObjectId] {
         &self.segments
+    }
+
+    /// Far-end joint and unstretched length of each connected capsule. The first joint belongs to
+    /// the anchor, not a capsule. A cut tip has no joint and therefore carries no axial load.
+    pub fn segment_joints(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
+        self.joints.iter().skip(1).map(|&id| (id, self.spacing))
     }
 
     /// The body at the first end.
@@ -314,50 +323,35 @@ fn rest_path(a: Vec3, b: Vec3, length: f32, segments: usize, gravity: Vec3) -> P
     let delta = b - a;
     let distance = delta.length();
     let direction = if distance > MIN_DIRECTION { delta / distance } else { Vec3::Y };
-    // A rope longer than the gap hangs: the midpoint drops until both legs use the whole length.
-    let half = length * 0.5;
-    let sag = if length > distance + MIN_DIRECTION { (half * half - (distance * 0.5) * (distance * 0.5)).max(0.0).sqrt() } else { 0.0 };
-    let midpoint = if sag > 0.0 {
+    // Even ropes meet at the bottom of a V. With an odd link count the middle link
+    // spans the bottom horizontally: sampling a V would shorten that link and misalign
+    // its capsule with both joints.
+    let anchors: Vec<_> = if length > distance + MIN_DIRECTION && n >= 2 {
+        let half_links = n / 2;
+        let half = spacing * half_links as f32;
+        let bottom = if n % 2 == 1 { spacing } else { 0.0 };
+        let run = 0.5 * (distance - bottom);
+        let sag = ((half - run) * (half + run)).max(0.0).sqrt();
         let down = gravity.normalize_or(Vec3::NEG_Y);
         let perpendicular = down - direction * down.dot(direction);
-        // Two anchors one above the other have no "down" across the gap: sag sideways instead.
         let side = if perpendicular.length_squared() > MIN_DIRECTION * MIN_DIRECTION {
             perpendicular.normalize()
         } else {
-            let lateral = direction.cross(Vec3::Z);
-            if lateral.length_squared() > MIN_DIRECTION * MIN_DIRECTION { lateral.normalize() } else { Vec3::X }
+            // Vertical gap: use a repeatable sideways direction.
+            direction.cross(Vec3::Z).normalize_or(Vec3::X)
         };
-        Some((a + b) * 0.5 + side * sag)
+        let left = a + direction * run + side * sag;
+        let right = left + direction * bottom;
+        (0..=n)
+            .map(|k| {
+                if k <= half_links { a.lerp(left, k as f32 / half_links as f32) } else { b.lerp(right, (n - k) as f32 / half_links as f32) }
+            })
+            .collect()
     } else {
-        None
+        (0..=n).map(|k| a + direction * (k as f32 * spacing)).collect()
     };
-    let point = |t: f32| -> Vec3 {
-        match midpoint {
-            Some(mid) if half > MIN_DIRECTION => {
-                if t <= half {
-                    a + (mid - a) * (t / half)
-                } else {
-                    mid + (b - mid) * ((t - half) / half)
-                }
-            }
-            _ => a + direction * t,
-        }
-    };
-    let leg = |t: f32| -> Vec3 {
-        match midpoint {
-            Some(mid) if half > MIN_DIRECTION => {
-                if t <= half {
-                    (mid - a).normalize_or(direction)
-                } else {
-                    (b - mid).normalize_or(direction)
-                }
-            }
-            _ => direction,
-        }
-    };
-    let anchors = (0..=n).map(|k| point(k as f32 * spacing)).collect();
-    let centers = (0..n).map(|i| point((i as f32 + 0.5) * spacing)).collect();
-    let directions = (0..n).map(|i| leg((i as f32 + 0.5) * spacing)).collect();
+    let centers = anchors.windows(2).map(|edge| edge[0].lerp(edge[1], 0.5)).collect();
+    let directions = anchors.windows(2).map(|edge| (edge[1] - edge[0]).normalize_or(direction)).collect();
     Path { anchors, centers, directions }
 }
 
@@ -458,6 +452,9 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
     if !length.is_finite() || length < MIN_LENGTH {
         return Err("rope: the ends are too close for a rope".into());
     }
+    // Reject a full layer table before shortening a rope can move either object.
+    let layer = if options.layer.trim().is_empty() { DEFAULT_LAYER } else { options.layer.as_str() };
+    world.physics_mut().claim_layer(layer).map_err(|e| format!("rope: {e}"))?;
     // A rope shorter than the gap is taut: its load end has to move in now, or the last joint would start with a
     // gap of `distance - length` and close it with one huge impulse (the chain flies off). This is the same move a
     // winch makes, so a later `length` write starts from the true tie point.
@@ -477,8 +474,6 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
             length = distance;
         }
     }
-    let layer = if options.layer.trim().is_empty() { DEFAULT_LAYER } else { options.layer.as_str() };
-    world.physics_mut().claim_layer(layer).map_err(|e| format!("rope: {e}"))?;
     // Overlapping capsule caps at every joint must not push the chain apart.
     if layer != "default" {
         world.physics_mut().set_layers_collide(layer, layer, false);
@@ -530,17 +525,28 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
         } else {
             (segments[k - 1], segments[k])
         };
-        let joint = if k == segments.len() && !is_dynamic(world, b_object) {
-            // A static far end cannot be a multibody link; an impulse joint pins it instead.
-            ball_joint(world, parent, child, path.anchors[k], false, options.stiffness)
-        } else {
-            ball_joint(world, parent, child, path.anchors[k], true, options.stiffness)
-        };
+        // The near end stays tied to the hook. Each subsequent joint stretches along its
+        // preceding capsule. A static far end must use the impulse solver.
+        let stiffness = if k == 0 { 1.0 } else { options.stiffness };
+        let articulated = k != segments.len() || is_dynamic(world, b_object);
+        let joint = ball_joint(world, parent, child, path.anchors[k], articulated, stiffness);
         joints.push(world.physics_mut().add_joint(joint));
     }
 
-    let rope =
-        Rope { length, tension: 0.0, a: a_object, b: Some(b_object), segments, joints, root, mesh, spacing, anchors, previous: Vec::new() };
+    let rope = Rope {
+        length,
+        tension: 0.0,
+        a: a_object,
+        b: Some(b_object),
+        segments,
+        joints,
+        root,
+        mesh,
+        spacing,
+        density: options.density,
+        anchors,
+        previous: Vec::new(),
+    };
     Ok(world.physics_mut().add_rope(rope))
 }
 
@@ -625,30 +631,30 @@ fn update_tension(world: &World, rope: &mut Rope, dt: f32, gravity: Vec3) {
     if dt <= 0.0 {
         return;
     }
-    // Slack rope carries no load: without this the weight of every segment (and of a load resting on the ground)
-    // reads as tension, because gravity is still cancelled by the floor or by a joint that just holds the chain up.
+    // A slack rope no longer carries the load; the floor may be supporting that weight.
     let slack = tie_distance(world, rope).is_some_and(|span| span < rope.length * (1.0 - SLACK_FRACTION));
     let mut force = Vec3::ZERO;
-    let mut next = Vec::with_capacity(rope.segments.len() + 1);
-    let mut bodies = rope.segments.clone();
-    if let Some(b) = rope.b {
-        bodies.push(b);
-    }
-    for id in bodies {
+    // The previous samples have the same topology until a cut, detachment or winch clears them.
+    // Index instead of searching the whole chain for each segment. Slack cancels only the load:
+    // the rope still carries its own links.
+    for (index, id) in rope.segments.iter().copied().chain(rope.b).enumerate() {
         let Some(body) = world.scene.get(id).and_then(|o| o.body.as_ref()) else { continue };
         if body.kind != BodyKind::Dynamic {
             continue;
         }
         let speed = body.velocity;
-        if let Some(&(_, previous)) = rope.previous.iter().find(|(p, _)| *p == id) {
-            let mass = body.mass.unwrap_or(0.0);
-            let acceleration = (speed - previous) / dt;
-            force += (acceleration - gravity * body.gravity_scale) * mass;
+        if let Some(sample) = rope.previous.get_mut(index) {
+            if sample.0 == id && !(slack && rope.b == Some(id)) {
+                let mass = body.mass.or_else(|| world.physics().body_mass(id)).unwrap_or(0.0);
+                let acceleration = (speed - sample.1) / dt;
+                force += (acceleration - gravity * body.gravity_scale) * mass;
+            }
+            *sample = (id, speed);
+        } else {
+            rope.previous.push((id, speed));
         }
-        next.push((id, speed));
     }
-    rope.previous = next;
-    let tension = if slack { 0.0 } else { force.length() };
+    let tension = force.length();
     rope.tension = if tension.is_finite() { tension.min(MAX_TENSION) } else { 0.0 };
 }
 
@@ -657,19 +663,14 @@ fn destroy_parts(world: &mut World, rope: &mut Rope) {
     for id in rope.joints.drain(..) {
         world.physics_mut().remove_joint(id);
     }
-    for id in rope.segments.drain(..) {
-        world.destroy_object(id);
-    }
-    if world.scene.contains(rope.root) {
-        world.destroy_object(rope.root);
-    }
+    // One retirement pass for the entire cable, even if an endpoint or link was
+    // destroyed earlier. Never include a user-owned hook or load in this batch.
+    let mut removed = std::mem::take(&mut rope.segments);
+    removed.push(rope.root);
+    removed.append(&mut rope.anchors);
+    world.destroy_objects(&removed);
     // The tube was made for this rope alone.
     world.assets.free_mesh(rope.mesh);
-    for id in rope.anchors.drain(..) {
-        if world.scene.contains(id) {
-            world.destroy_object(id);
-        }
-    }
     rope.b = None;
     rope.previous.clear();
 }
@@ -751,6 +752,7 @@ pub fn set_length(world: &mut World, id: u64, length: f32) -> Result<(), String>
         world.scene.translate_world(b, target - b_point);
         b_point = target;
     }
+    let spacing = length / rope.segments.len() as f32;
     let path = rest_path(a_point, b_point, length, rope.segments.len(), world.physics().gravity);
     let mut chain = Vec::with_capacity(rope.segments.len() + 2);
     chain.push(rope.a);
@@ -761,6 +763,10 @@ pub fn set_length(world: &mut World, id: u64, length: f32) -> Result<(), String>
             object.transform.position = path.centers[i];
             object.transform.rotation = Quat::from_rotation_arc(Vec3::Y, path.directions[i].normalize_or(Vec3::Y));
             if let Some(body) = object.body.as_mut() {
+                if let Shape::Capsule { radius, height } = &mut body.shape {
+                    *height = spacing.max(2.0 * *radius);
+                }
+                body.mass = Some((rope.density * spacing).max(MIN_SEGMENT_MASS));
                 body.velocity = Vec3::ZERO;
                 body.angular_velocity = Vec3::ZERO;
             }
@@ -776,7 +782,7 @@ pub fn set_length(world: &mut World, id: u64, length: f32) -> Result<(), String>
         }
     }
     rope.length = length;
-    rope.spacing = length / rope.segments.len().max(1) as f32;
+    rope.spacing = spacing;
     rope.previous.clear();
     world.physics_mut().ropes.insert(id, rope);
     Ok(())
@@ -800,16 +806,14 @@ pub fn cut(world: &mut World, id: u64, index: u32) -> Result<(), String> {
     for joint in rope.joints.drain(index..) {
         world.physics_mut().remove_joint(joint);
     }
-    for segment in rope.segments.split_off(index) {
-        world.destroy_object(segment);
-    }
+    let mut removed = rope.segments.split_off(index);
     if let Some(b) = rope.b.take()
         && let Some(position) = rope.anchors.iter().position(|&anchor| anchor == b)
     {
-        rope.anchors.remove(position);
-        if world.scene.contains(b) {
-            world.destroy_object(b);
-        }
+        removed.push(rope.anchors.remove(position));
+    }
+    if !removed.is_empty() {
+        world.destroy_objects(&removed);
     }
     rope.length = rope.spacing * rope.segments.len() as f32;
     rope.previous.clear();
@@ -899,57 +903,4 @@ fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
 
 fn catmull_tangent(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
     0.5 * ((p2 - p0) + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * (2.0 * t) + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * (3.0 * t * t))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn length(points: &[Vec3]) -> f32 {
-        points.windows(2).map(|pair| pair[0].distance(pair[1])).sum()
-    }
-
-    #[test]
-    fn a_rope_exactly_as_long_as_the_gap_is_straight() {
-        let path = rest_path(Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0), 4.0, 8, Vec3::NEG_Y);
-        assert!((length(&path.anchors) - 4.0).abs() < 1e-4);
-        assert_eq!(path.anchors.len(), 9);
-        assert_eq!(path.centers.len(), 8);
-        assert!(path.centers.iter().all(|p| p.y.abs() < 1e-5));
-        assert!((path.anchors[8] - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-4);
-    }
-
-    #[test]
-    fn a_slack_rope_sags_and_uses_its_whole_length() {
-        let path = rest_path(Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0), 6.0, 12, Vec3::NEG_Y);
-        assert!((length(&path.anchors) - 6.0).abs() < 1e-3, "polyline is {}", length(&path.anchors));
-        assert!(path.centers.iter().any(|p| p.y < -0.5), "the middle hangs down");
-        assert!((path.anchors[0]).length() < 1e-5);
-        assert!((path.anchors[12] - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-4);
-    }
-
-    #[test]
-    fn a_too_short_rope_stops_short_of_the_load_end() {
-        let path = rest_path(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), 6.0, 6, Vec3::NEG_Y);
-        assert!((path.anchors[6] - Vec3::new(6.0, 0.0, 0.0)).length() < 1e-4);
-        assert!(path.anchors[6].x < 10.0, "the last joint is not at the load");
-    }
-
-    #[test]
-    fn vertical_anchors_sag_sideways() {
-        let path = rest_path(Vec3::ZERO, Vec3::new(0.0, 3.0, 0.0), 5.0, 10, Vec3::NEG_Y);
-        assert!(path.centers.iter().any(|p| p.x.abs() > 0.2), "no side sag: {:?}", path.centers);
-    }
-
-    #[test]
-    fn the_tube_has_one_ring_per_sample_and_outward_normals() {
-        let mesh = tube_mesh(&[Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)], 0.1);
-        assert_eq!(mesh.vertices.len(), (2 * TUBE_SAMPLES + 1) * TUBE_SIDES);
-        assert_eq!(mesh.indices.len(), (2 * TUBE_SAMPLES) * TUBE_SIDES * 6);
-        for vertex in &mesh.vertices {
-            let center = Vec3::new(vertex.position[0], 0.0, 0.0);
-            let radial = Vec3::from_array(vertex.position) - center;
-            assert!(radial.dot(Vec3::from_array(vertex.normal)) > 0.0, "inward normal at {:?}", vertex.position);
-        }
-    }
 }

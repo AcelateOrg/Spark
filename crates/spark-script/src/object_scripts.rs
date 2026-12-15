@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, ObjectLike, Table, Value};
 use spark_core::clock::Instant;
-use spark_core::{ObjectId, ScriptComponent, ScriptFailure};
+use spark_core::{ObjectId, Scene, ScriptComponent, ScriptFailure};
 use spark_reflect::Value as Prop;
 
 use crate::convert::*;
@@ -105,7 +105,15 @@ impl Stage {
     }
 }
 
+/// Active only during callbacks before an explicit destroy or a staged level replacement.
+/// A callback can destroy another subtree, so each nested operation owns a separate set.
+struct Removal {
+    members: HashSet<ObjectId>,
+    replacing: bool,
+}
+
 pub(crate) struct ObjectScripts {
+    removals: Vec<Removal>,
     /// In attach order (increasing `seq`).
     instances: Vec<Instance>,
     by_object: HashMap<ObjectId, usize>,
@@ -127,6 +135,7 @@ impl ObjectScripts {
     pub(crate) fn new(deadline: Rc<Cell<Option<Instant>>>, timeout: Duration, strict: bool) -> Self {
         let members = crate::types::object_member_names().into_iter().map(str::to_string).collect();
         Self {
+            removals: Vec::new(),
             instances: Vec::new(),
             by_object: HashMap::new(),
             classes: HashMap::new(),
@@ -980,12 +989,17 @@ fn retire(lua: &Lua, st: &SharedObjects, n: usize) {
 /// Runs the `fixed_update` / `update` / `late_update` of every running instance, in spawn order.
 pub(crate) fn run_stage(lua: &Lua, stage: Stage, dt: f32) -> LuaResult<()> {
     let Some(st) = shared(lua) else { return Ok(()) };
+    let world = lua.app_data_ref::<Shared>().ok_or_else(|| rt("spark: world is not attached"))?.0.clone();
     let mut n = 0;
     loop {
         let call = {
             let s = st.borrow();
             let Some(i) = s.instances.get(n) else { break };
-            (i.state == State::Running).then(|| i.class.as_ref().and_then(|c| stage.pick(c)).cloned().zip(i.this.clone())).flatten()
+            // A global or earlier object callback can unload a cell after sync. Leave retirement to
+            // the next sync: calling update on a dead handle would fail the script and lose on_destroy.
+            let w = world.try_borrow().map_err(|_| rt("spark: world is busy (nested call)"))?;
+            let live = w.scene.script_epoch() == s.last_epoch || w.scene.contains(i.id);
+            (i.state == State::Running && live).then(|| i.class.as_ref().and_then(|c| stage.pick(c)).cloned().zip(i.this.clone())).flatten()
         };
         if let Some((f, this)) = call {
             call_cb(lua, &st, n, stage.name(), f, (this, dt));
@@ -1034,29 +1048,103 @@ pub(crate) fn method(lua: &Lua, id: ObjectId, name: &str) -> LuaResult<Option<(T
     }
 }
 
-/// `obj:destroy()`: the scripts of the object and its descendants get `on_destroy` while the object still exists.
-pub(crate) fn before_destroy(lua: &Lua, id: ObjectId) -> LuaResult<()> {
-    let Some(st) = shared(lua) else { return Ok(()) };
-    if st.borrow().instances.is_empty() {
-        return Ok(());
+/// Adds each live member once. The visit order here does not affect callback order.
+fn collect_branch(scene: &Scene, root: ObjectId, members: &mut HashSet<ObjectId>, mut visit: impl FnMut(ObjectId)) {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if scene.contains(id) && members.insert(id) {
+            visit(id);
+            stack.extend(scene.children(id));
+        }
     }
-    let subtree: HashSet<ObjectId> = with(lua, |w| {
-        let mut set = HashSet::new();
-        let mut stack = vec![id];
-        while let Some(o) = stack.pop() {
-            if w.scene.contains(o) && set.insert(o) {
-                stack.extend(w.scene.children(o));
+}
+
+/// A parent may rescue a still-running child. Never let a retired script escape with its
+/// object, or let an old level keep a node whose document id was already released.
+pub(crate) fn reparent(lua: &Lua, id: ObjectId, parent: Option<ObjectId>) -> LuaResult<()> {
+    with(lua, |w| {
+        let Some(st) = shared(lua) else { return crate::types::set_parent(w, id, parent) };
+        let mut s = try_mut(&st, "object scripts")?;
+        if s.removals.is_empty() || w.scene.get(id).is_none_or(|o| o.parent() == parent) {
+            return crate::types::set_parent(w, id, parent);
+        }
+        let mut leaving = Vec::new();
+        for (index, removal) in s.removals.iter().enumerate() {
+            // A helper group may have been spawned under a dying node in this very callback.
+            let inside = |mut current: Option<ObjectId>| {
+                while let Some(node) = current {
+                    if removal.members.contains(&node) {
+                        return true;
+                    }
+                    current = w.scene.get(node).and_then(|o| o.parent());
+                }
+                false
+            };
+            match (inside(Some(id)), inside(parent)) {
+                (true, false) if !removal.replacing => leaving.push(index),
+                (true, false) => return Err(rt("set_parent: cannot keep an old scene node during replacement")),
+                (false, true) => return Err(rt("set_parent: cannot move an object under a node being destroyed")),
+                _ => {}
             }
         }
-        Ok(set)
-    })?;
-    let hits: Vec<usize> = {
-        let s = st.borrow();
-        s.instances.iter().enumerate().filter(|(_, i)| i.state != State::Gone && subtree.contains(&i.id)).map(|(n, _)| n).collect()
-    };
-    for n in hits {
-        retire(lua, &st, n);
+        if leaving.is_empty() {
+            return crate::types::set_parent(w, id, parent);
+        }
+        let mut branch = HashSet::new();
+        collect_branch(&w.scene, id, &mut branch, |_| {});
+        if branch.iter().any(|o| s.by_object.get(o).is_some_and(|&n| s.instances[n].state == State::Gone)) {
+            return Err(rt("set_parent: the branch already started on_destroy; move it before destroying its parent"));
+        }
+        crate::types::set_parent(w, id, parent)?;
+        for index in leaving {
+            for member in &branch {
+                s.removals[index].members.remove(member);
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn before_destroy(lua: &Lua, id: ObjectId) -> LuaResult<()> {
+    before_removal(lua, &[id], false)
+}
+
+pub(crate) fn before_replace(lua: &Lua, roots: &[ObjectId]) -> LuaResult<()> {
+    before_removal(lua, roots, true)
+}
+
+fn before_removal(lua: &Lua, roots: &[ObjectId], replacing: bool) -> LuaResult<()> {
+    let Some(st) = shared(lua) else { return Ok(()) };
+    if roots.is_empty() || st.borrow().instances.is_empty() {
+        return Ok(());
     }
+    let mut members = HashSet::new();
+    let mut hits = Vec::new();
+    with(lua, |w| {
+        let s = st.borrow();
+        for &root in roots {
+            let start = hits.len();
+            collect_branch(&w.scene, root, &mut members, |id| {
+                if let Some(&n) = s.by_object.get(&id) {
+                    hits.push(n);
+                }
+            });
+            // Preserve root order, then attachment order within each root.
+            hits[start..].sort_unstable();
+        }
+        Ok(())
+    })?;
+    st.borrow_mut().removals.push(Removal { members, replacing });
+    for n in hits {
+        let pending = {
+            let s = st.borrow();
+            s.removals.last().is_some_and(|r| r.members.contains(&s.instances[n].id))
+        };
+        if pending {
+            retire(lua, &st, n);
+        }
+    }
+    st.borrow_mut().removals.pop();
     Ok(())
 }
 

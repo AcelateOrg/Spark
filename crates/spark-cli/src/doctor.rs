@@ -40,14 +40,18 @@ pub fn run(mut args: Vec<String>) -> i32 {
         Ok(r) => {
             let info = r.info();
             let software = info.device_type.to_lowercase().contains("cpu");
-            checks.push(check(
+            let mut gpu = check(
                 "gpu",
                 if software { "warn" } else { "ok" },
                 format!(
                     "{info}{}",
                     if software { " - software rendering: screenshots work, but are slow and may differ from a real GPU" } else { "" }
                 ),
-            ));
+            );
+            gpu["backend"] = json!(info.backend);
+            gpu["adapter"] = json!(info.name);
+            gpu["device_type"] = json!(info.device_type);
+            checks.push(gpu);
         }
         Err(e) => checks.push(check(
             "gpu",
@@ -89,12 +93,10 @@ pub fn run(mut args: Vec<String>) -> i32 {
                 }
                 Err(e) => checks.push(check("game", "fail", e)),
             }
-            let docs_ok = dir.join("docs/spark.d.luau").is_file()
-                && std::fs::read_to_string(dir.join("docs/spark.d.luau")).map(|t| t == spark_api::D_LUAU).unwrap_or(false);
-            checks.push(if docs_ok {
-                check("game docs", "ok", "docs/ match this engine version")
-            } else {
-                check("game docs", "warn", "docs/ are missing or from another engine version: run `spark docs .`")
+            checks.push(match crate::api_cmd::game_declarations(dir) {
+                Ok(None) => check("game docs", "ok", "docs/spark.d.luau: no API drift detected"),
+                Ok(Some(note)) => check("game docs", "warn", note),
+                Err(e) => check("game docs", "warn", format!("docs/spark.d.luau: {e}")),
             });
         }
     }

@@ -109,14 +109,13 @@ spark test probe --json     # PASS with no edit: the template's own test
 spark test probe2 --json    # after --template empty: no tests to inherit
 ```
 
-The template list is fixed in `crates/spark-project/src/template.rs`; the task table that names a template per task is
-`docs/dev/AGENT_BENCHMARK.md` (read-only here).
+Run `spark new --list-templates` to see the names supported by the installed engine. Read the generated test before
+writing yours: if your new mechanic breaks, that test may still pass.
 
-## A headless run has no save file
+## A passing scenario does not prove that a save survived a restart
 
-**What goes wrong** `spark test`, `spark check`, `spark inspect` and `spark . --headless` run with no save path at all, so
-the store lives in memory and dies with the process: a second run starts empty and the player's file on disk is neither
-read nor written.
+**What goes wrong** `spark test`, `spark check` and `spark inspect` use a memory store. A direct headless run also
+does this by default. `restart()` reuses that slot, but a second process starts empty and the player's file on disk is neither read nor written.
 
 ```lua
 save.set("volume", 0.8)
@@ -126,24 +125,26 @@ test.eq(save.get("volume"), 0.8)   -- green, and gone when the process ends
 **Why it looks right** The API behaves normally inside one run, and the docs describe a real file
 (`%APPDATA%/SparkGames/<title>/save.json` on Windows), so a passing round trip reads as persistence.
 
-**The right way** Test the store's behavior headless, prove persistence in a windowed run, and write through explicitly:
+**The right way** Run the player twice with the same disposable `--save-file` outside the game. A minimal example
+in a scratch game's `main.luau`:
 
 ```lua
-save.set("volume", 0.8)
-save.flush()                       -- headless: the memory store; windowed: waits for the disk
-if save.path() then save.flush() end   -- nil in a headless run, the save file in a windowed one
+function start()
+    local visits = save.get("visits", 0) + 1
+    print("Visits", visits)
+    save.set("visits", visits)  -- flushed at frame end and on exit
+end
 ```
 
 **How to see it**
 
 ```sh
-spark test . --json    # a second test file that reads the key back finds nothing
-spark .                # windowed run: the file appears under %APPDATA%\SparkGames\<title>\
+spark . --headless --frames 2 --save-file ../scratch-slot.json  # Visits 1 with a fresh slot
+spark . --headless --frames 2 --save-file ../scratch-slot.json  # Visits 2
 ```
 
-```powershell
-Get-ChildItem "$env:APPDATA\SparkGames" -Recurse -Filter save.json   # empty after headless runs only
-```
+Choose an unused path. `save.path()` is `nil` for the memory store, not for the explicit slot. The same option
+works on the packed player. Each slot has a separate `.storage` directory.
 
 Per-platform paths are in [Saving](api/save-misc.md); scenario runs also never touch a player's saves.
 
@@ -165,15 +166,8 @@ like the convenient check for a HUD.
 **The right way** Assert the whole label, or compare the drawn lines exactly:
 
 ```lua
-test.wait_text("Playing")     -- the complete label
-test.expect_text("Playing")
-
-test.frames(1)                -- texts() reads the last finished frame
-local exact = false
-for _, line in ipairs(test.texts()) do
-    if line == "Playing" then exact = true end
-end
-test.expect(exact, "the screen shows exactly Playing")
+test.wait_until(function() return test.sees_exact("Playing") end, 2, "expected the Playing screen")
+test.expect(not test.sees_exact("Play"), "the menu should be closed")
 ```
 
 **How to see it**
@@ -258,6 +252,8 @@ spark check . --json         # "unknown key 'pad:a'" in errors when the line run
 ```
 
 Gamepad details are in [Input and audio](api/input-audio.md).
+In a scenario use `test.tap_pad("a")` for a button or `test.pad_axis("left_x", 1)` for a stick.
+Advance the game with `test.frames(1)` after setting an axis, then return it to zero when done.
 
 ## The loop that avoids all of this
 
@@ -282,7 +278,7 @@ Read [the game guide](AI_GUIDE.md) for the workflow, [the tooling page](api/tool
 | A wrong property name | `spark check . --json` with `--frames 0` first, then `spark schema` |
 | `test.find` fails on a 2D or UI game | `spark check . --json` shows `"objects":0`; assert with `test.sees`/`test.texts` |
 | A passing test proves nothing | `spark new` template already ships one: `spark test <probe> --json` |
-| Saved settings vanish between runs | `save.path()` is nil headless; check in a windowed run |
-| A HUD/wait check passes too early | `test.wait_text` is a substring: assert the whole label |
+| Saved settings vanish between runs | Launch twice with the same temporary `--save-file` |
+| A HUD/wait check passes too early | `test.wait_text` is a substring: use `test.sees_exact` for the whole label |
 | A UI click assertion fails | add `test.wait_text(...)` or `test.frames(2)` |
 | A gamepad key is unknown | `input.pad_down("a")`, and `pad:a` only inside `input.bind` |

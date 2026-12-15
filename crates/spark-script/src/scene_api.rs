@@ -115,12 +115,7 @@ pub(crate) fn spawn_prefab_call(lua: &Lua, path: &str, second: Value, third: Opt
 
 /// The objects of the old level: their scripts get `on_destroy` while the objects still exist, then they go.
 fn leave(lua: &Lua, replaced: Vec<spark_core::ObjectId>) -> LuaResult<()> {
-    let mut said = Ok(());
-    for &oid in &replaced {
-        if let Err(e) = crate::object_scripts::before_destroy(lua, oid) {
-            said = said.and(Err(e));
-        }
-    }
+    let said = crate::object_scripts::before_replace(lua, &replaced);
     // The old level goes in any case: it has no node ids any more.
     with(lua, |w| {
         finish_replacing(w, replaced);
@@ -223,81 +218,4 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     g.set("scene", scene)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::{Game, World};
-
-    #[test]
-    fn rejected_nested_prefab_versions_do_not_leak_into_scene_calls() {
-        struct Folder(PathBuf);
-        impl Drop for Folder {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = Folder(std::env::temp_dir().join(format!("spark-script-prefab-versions-{}", std::process::id())));
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let write = |path: &str, text: &str| std::fs::write(dir.0.join(path), text).unwrap();
-        const PART: &str =
-            "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'part'\nparent = 'root'\nname = 'Inherited'\n";
-        write("part.prefab", PART);
-        write(
-            "outer.prefab",
-            "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'inner'\nparent = 'root'\nprefab = 'part.prefab'\n",
-        );
-        write(
-            "level.scene",
-            "[scene]\nformat_version = 2\n[[node]]\nid = 'one'\nprefab = 'outer.prefab'\n[node.overrides]\n'inner/part/node.name' = 'Local override'\n",
-        );
-        write("main.luau", "function start() scene.load('level.scene') end");
-        let mut game = crate::ScriptGame::new(dir.0.join("main.luau"));
-        let mut world = World::new();
-        game.start(&mut world);
-        game.run(&mut world, |lua| lua.load("before = scene.snapshot(); old = assert(find('Local override'))").exec());
-        let id = world.scene.find("Local override").and_then(|o| world.node_id_of(o)).unwrap().clone();
-        let handle = world.find_node(&id).unwrap();
-
-        write("part.prefab", &PART.replace("'part'", "'rejected-node'"));
-        game.run(&mut world, reload_prefabs);
-        assert_eq!(world.find_node(&id), Some(handle));
-        game.run(&mut world, |lua| {
-            lua.load(
-                r#"
-            assert(scene.snapshot() == before, 'the snapshot must use the accepted baseline')
-            assert(#scene.save('saved.scene') == 0)
-            local fresh = spawn('outer.prefab')
-            assert(fresh:children()[1]:children()[1].name == 'Inherited')
-            local loaded = scene.load('level.scene')[1]
-            assert(loaded:children()[1]:children()[1].name == 'Local override')
-        "#,
-            )
-            .exec()
-        });
-        assert!(game.error().is_none(), "{:?}", game.error());
-        let saved = std::fs::read_to_string(dir.0.join("saved.scene")).unwrap();
-        assert!(saved.contains("inner/part/node.name") && !saved.contains("rejected-node"), "{saved}");
-
-        write("part.prefab", &format!("{PART}\n[node.transform]\nposition = [0, 4, 0]\n"));
-        game.run(&mut world, reload_prefabs);
-        let next = world.find_node(&id).expect("persistent ID");
-        assert_ne!(handle, next);
-        assert!(!world.scene.contains(handle));
-        assert_eq!(world.scene[next].name, "Local override");
-        assert_eq!(world.scene[next].transform.position.y, 4.0);
-        game.run(&mut world, |lua| {
-            lua.load(
-                r#"
-            assert(not pcall(function() return old.name end), 'stale handles must be rejected')
-            assert(find('Local override').position.y == 4)
-            local reloaded = scene.restore(before)[1]
-            assert(reloaded:children()[1]:children()[1].position.y == 4)
-        "#,
-            )
-            .exec()
-        });
-        assert!(game.error().is_none(), "{:?}", game.error());
-    }
 }

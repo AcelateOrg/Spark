@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use mlua::{Lua, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::assets::PreparedModel;
+use spark_core::assets::PreparedModelWithStreams;
 use spark_core::texture_import::{self, TextureMips};
 use spark_core::{ImageData, ModelId, TextureId};
 
@@ -59,7 +59,7 @@ enum Msg {
     Image(ImageData, Option<TextureMips>),
     Text(String),
     Service(serde_json::Value),
-    Model(Box<PreparedModel>),
+    Model(Box<PreparedModelWithStreams>),
     Failed(String),
 }
 
@@ -77,7 +77,7 @@ struct Job {
     cancel: Arc<AtomicBool>,
     /// A decoded image waiting for the frame thread.
     image: Option<(ImageData, Option<TextureMips>)>,
-    prepared: Option<Box<PreparedModel>>,
+    prepared: Option<Box<PreparedModelWithStreams>>,
 }
 
 type Service = Box<dyn FnOnce(Arc<AtomicBool>) -> Result<serde_json::Value, String> + Send>;
@@ -302,7 +302,7 @@ fn spawn_worker(job: &mut Job) -> bool {
                 });
             }
             Kind::Model => {
-                let result = spark_core::model_import::load(&root, full, stamp, &bytes, &|| cancel.load(Ordering::Relaxed));
+                let result = spark_core::model_import::load_with_streams(&root, full, stamp, &bytes, &|| cancel.load(Ordering::Relaxed));
                 if !cancel.load(Ordering::Relaxed) {
                     let _ = tx.send(match result {
                         Ok(model) => Msg::Model(Box::new(model)),
@@ -439,7 +439,7 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
             models_built += 1;
             let path = job.path.clone();
             let id = with(lua, |w| {
-                let id = w.assets.insert_prepared_model(&path, *model).map_err(rt)?;
+                let id = w.assets.insert_prepared_model_with_streams(&path, *model).map_err(rt)?;
                 w.assets.pin_model(id);
                 Ok(id)
             });

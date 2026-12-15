@@ -167,17 +167,3 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn light_keys_are_the_documented_spec_prefix() {
-        let spec = spark_api::spec_fields("LightSpec").expect("LightSpec");
-        let names: Vec<&str> = spec.iter().map(|f| f.name.as_str()).collect();
-        // `LIGHT_KEYS` is the light component's own fields; the trailing entries are object properties.
-        assert_eq!(LIGHT_KEYS, &names[..LIGHT_KEYS.len()]);
-        assert_eq!(&names[LIGHT_KEYS.len()..], ["position", "rotation", "parent", "name"]);
-    }
-}

@@ -78,7 +78,7 @@ type CustomMeshArgs = (Vec<Value>, Vec<u32>, Option<Vec<f32>>, Option<Vec<Value>
 
 fn cached_mesh(lua: &Lua, key: String, source: MeshSource) -> LuaResult<LuaMesh> {
     if let Some(id) = lua.app_data_ref::<MeshCache>().and_then(|c| c.0.borrow().get(&key).copied()) {
-        return Ok(LuaMesh(id));
+        return Ok(LuaMesh::new(id));
     }
     let id = with(lua, |w| w.assets.add_mesh_from(&source).map_err(rt))?;
     if let Some(c) = lua.app_data_ref::<MeshCache>()
@@ -86,7 +86,7 @@ fn cached_mesh(lua: &Lua, key: String, source: MeshSource) -> LuaResult<LuaMesh>
     {
         map.insert(key, id);
     }
-    Ok(LuaMesh(id))
+    Ok(LuaMesh::new(id))
 }
 
 /// Optional `{ tile = meters, cell = meters }` for box / plane / quad.
@@ -355,6 +355,21 @@ fn is_props(t: &Table) -> LuaResult<bool> {
     Ok(!any)
 }
 
+/// Mesh and model spawns share the same overloaded material slot. An absent material must stay absent here:
+/// a mesh will use the default material, while a model keeps the ones supplied by its parts.
+pub(crate) fn spawn_args(second: Value, third: Option<Table>) -> LuaResult<(Option<Material>, Option<Table>)> {
+    match (second, third) {
+        (Value::Nil, props) => Ok((None, props)),
+        (Value::Table(t), props) if is_props(&t)? => {
+            if props.is_some() {
+                return Err(rt("spawn: the second argument is the material or color, the third the properties; got two property tables"));
+            }
+            Ok((None, Some(t)))
+        }
+        (mat, props) => Ok((Some(to_material(&mat, "spawn")?), props)),
+    }
+}
+
 fn spawn_with(w: &mut World, id: spark_core::ObjectId, props: Option<Table>) -> LuaResult<Obj> {
     if let Err(e) = apply_props(w, id, props) {
         w.destroy_object(id);
@@ -484,7 +499,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
                 return Err(rt(format!("Mesh.triangles: expected 3, 6, 9... points, got {}", points.len())));
             }
             let pts = points.iter().map(|p| to_vec3(p, "Mesh.triangles")).collect::<LuaResult<Vec<_>>>()?;
-            with(lua, |w| w.assets.add_mesh_from(&MeshSource::Triangles { points: pts }).map(LuaMesh).map_err(rt))
+            with(lua, |w| w.assets.add_mesh_from(&MeshSource::Triangles { points: pts }).map(LuaMesh::new).map_err(rt))
         })?,
     )?;
     mesh.set(
@@ -532,7 +547,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
                     Vertex::new(pos[i], nrm[i], uv)
                 })
                 .collect();
-            with(lua, |w| Ok(LuaMesh(w.add_mesh(MeshData::new(verts, idx)))))
+            with(lua, |w| Ok(LuaMesh::new(w.add_mesh(MeshData::new(verts, idx)))))
         })?,
     )?;
     mesh.set("extrude", lua.create_function(crate::spline::extrude)?)?;
@@ -644,19 +659,9 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
                 Value::UserData(ud) => ud.borrow::<LuaMesh>().map_err(|_| bad())?.0,
                 _ => return Err(bad()),
             };
-            // `spawn(mesh, { position = ... })`: a table with names that are not those of a color is the properties.
-            let (mat, props) = match (mat, props) {
-                (Value::Table(t), None) if is_props(&t)? => (Value::Nil, Some(t)),
-                (Value::Table(t), Some(_)) if is_props(&t)? => {
-                    return Err(rt(
-                        "spawn: the second argument is the material or color, the third the properties; got two property tables",
-                    ));
-                }
-                other => other,
-            };
-            let material = to_material(&mat, "spawn")?;
+            let (material, props) = spawn_args(mat, props)?;
             with(lua, |w| {
-                let id = w.spawn(mesh, material);
+                let id = w.spawn(mesh, material.unwrap_or_default());
                 spawn_with(w, id, props)
             })
         })?,
@@ -977,7 +982,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
 
 /// `sky(nil | false | true | { top, bottom, cubemap, blend, lighting })`.
 fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
-    const KEYS: &str = "top, bottom, cubemap, blend, lighting, atmosphere, turbidity, exposure, sun_disk, follow_sun";
+    const KEYS: &str = "top, bottom, cubemap, blend, lighting, atmosphere, turbidity, exposure, sun_disk, follow_sun, clouds, stars, moon";
     let t = match v {
         Value::Nil | Value::Boolean(false) => return Ok(None),
         Value::Boolean(true) => return Ok(Some(spark_core::Sky::default())),
@@ -985,7 +990,9 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
         _ => return Err(rt(format!("sky: expected a table {{ {KEYS} }}, true or nil, got {}", v.type_name()))),
     };
     let mut sky = spark_core::Sky::default();
+    let mut cubemap_path = None;
     let mut atmosphere: Option<spark_core::atmosphere::Atmosphere> = None;
+    let mut details = spark_core::atmosphere::SkyDetails::default();
     let mut follow_sun = true;
     for pair in t.pairs::<String, Value>() {
         let (k, x) = pair?;
@@ -994,14 +1001,9 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
             "top" => sky.top = to_color(&x, &what)?,
             "bottom" => sky.bottom = to_color(&x, &what)?,
             "cubemap" => {
-                sky.cubemap = match &x {
+                cubemap_path = match &x {
                     Value::Nil | Value::Boolean(false) => None,
-                    Value::String(path) => {
-                        let c =
-                            crate::untimed(|| w.assets.load_cubemap(&path.to_string_lossy())).map_err(|e| rt(format!("{what}: {e}")))?;
-                        w.assets.pin_cubemap(c);
-                        Some(c)
-                    }
+                    Value::String(path) => Some(path.to_string_lossy()),
                     _ => return Err(rt(format!("{what}: expected an image path (a 6:1 strip of +X -X +Y -Y +Z -Z faces)"))),
                 }
             }
@@ -1018,24 +1020,39 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
             "turbidity" => atmosphere.get_or_insert_with(Default::default).turbidity = to_num(&x, &what)?.clamp(0.1, 50.0),
             "exposure" => atmosphere.get_or_insert_with(Default::default).exposure = to_num(&x, &what)?.max(0.0),
             "sun_disk" => atmosphere.get_or_insert_with(Default::default).sun_disk = to_bool(&x, &what)?,
+            "clouds" | "stars" | "moon" => {
+                atmosphere.get_or_insert_with(Default::default);
+                match k.as_str() {
+                    "clouds" => details.clouds = to_num(&x, &what)?.clamp(0.0, 1.0),
+                    "stars" => details.stars = to_num(&x, &what)?.clamp(0.0, 1.0),
+                    _ => details.moon = to_bool(&x, &what)?,
+                }
+            }
             "follow_sun" => follow_sun = to_bool(&x, &what)?,
             _ => return Err(rt(format!("sky: unknown option '{k}' (allowed: {KEYS})"))),
         }
     }
     if let Some(air) = atmosphere {
-        if sky.cubemap.is_some() {
+        if cubemap_path.is_some() {
             return Err(rt("sky: `atmosphere` makes its own cube from the sun; drop `cubemap`".to_string()));
         }
         // Baked from the sun as it is now, and again whenever the sun turns (`follow_sun`, default on).
-        let cube = spark_core::atmosphere::bake(w, &air).map_err(|e| rt(format!("sky.atmosphere: {e}")))?;
+        let cube = spark_core::atmosphere::bake_detailed(w, &air, details).map_err(|e| rt(format!("sky.atmosphere: {e}")))?;
         if let Some(old) = w.live_sky.take() {
             w.assets.unpin_cubemap(old.cube);
             w.assets.free_cubemap(old.cube);
         }
         let baked_at = w.time.elapsed;
-        w.live_sky = Some(spark_core::atmosphere::LiveSky::new(air, follow_sun, w.scene.sun.direction, cube, baked_at));
+        let mut live = spark_core::atmosphere::LiveSky::new(air, follow_sun, w.scene.sun.direction, cube, baked_at);
+        live.details = details;
+        w.live_sky = Some(live);
         sky.cubemap = Some(cube);
         sky.blend = 1.0;
+    } else if let Some(path) = cubemap_path {
+        // Validate the entire spec first. Invalid atmospheric options must not load or pin an unused cube.
+        let cube = crate::untimed(|| w.assets.load_cubemap(&path)).map_err(|e| rt(format!("sky.cubemap: {e}")))?;
+        w.assets.pin_cubemap(cube);
+        sky.cubemap = Some(cube);
     }
     Ok(Some(sky))
 }

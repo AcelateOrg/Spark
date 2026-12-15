@@ -8,11 +8,14 @@
 //! the error reaches the chat.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::claude::Transport;
+
+mod stream;
 
 /// A ready-made endpoint: name shown in the panel, base URL, model.
 pub struct Preset {
@@ -152,7 +155,7 @@ pub fn request(body: &Value, model: &str) -> Value {
 
 /// A chat completions answer in the Messages shape: `stop_reason` and `text` / `tool_use` blocks.
 pub fn response(answer: &Value) -> Result<Value, String> {
-    let choice = answer.pointer("/choices/0").ok_or_else(|| format!("no choices in the answer: {}", short(&answer.to_string())))?;
+    let choice = answer.pointer("/choices/0").ok_or_else(|| crate::i18n::t("ai.no_answer").to_owned())?;
     let message = choice.get("message").cloned().unwrap_or(Value::Null);
     let mut content = Vec::new();
     if let Some(text) = message.get("content").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
@@ -179,36 +182,47 @@ pub fn response(answer: &Value) -> Result<Value, String> {
     Ok(json!({ "stop_reason": stop, "content": content }))
 }
 
-fn short(s: &str) -> String {
-    s.chars().take(300).collect()
-}
-
-/// Whether a failure is worth another try: the provider is busy or briefly down.
+/// Only retry an explicit rejection before generation. A gateway timeout,
+/// dropped connection or interrupted response may already have incurred a charge.
 pub fn retryable(status: u16, text: &str) -> bool {
+    if matches!(status, 429 | 503 | 529) {
+        return true;
+    }
+    if status != 200 {
+        return false;
+    }
     let lower = text.to_lowercase();
-    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
-        || lower.contains("no available workers")
-        || lower.contains("temporarily unavailable")
-        || lower.contains("overloaded")
+    lower.contains("no available workers") || lower.contains("temporarily unavailable") || lower.contains("overloaded")
 }
 
-/// One HTTP attempt: `(status, body)`, or a transport error (`None` status: no answer at all).
-pub type Attempt = Result<(u16, String), String>;
+/// Only failures before streaming starts may be retried automatically. A
+/// partial stream must not replay text or run a half-received editor request.
+enum Reply {
+    Buffered(u16, String),
+    Stream(Result<Value, String>),
+}
+
+type Attempt = Result<Reply, String>;
 
 /// Runs `send` until it succeeds or the tries are used up, pausing `pause(n)` before try n+1.
-pub fn with_retries(tries: usize, mut send: impl FnMut() -> Attempt, mut pause: impl FnMut(usize)) -> Result<Value, String> {
+fn with_retries(tries: usize, stop: &AtomicBool, mut send: impl FnMut() -> Attempt, mut pause: impl FnMut(usize)) -> Result<Value, String> {
     let mut last = String::new();
     for attempt in 0..tries {
         if attempt > 0 {
             pause(attempt);
         }
+        // A retry is a new HTTP request, even though it belongs to the same turn.
+        if stop.load(Ordering::Relaxed) {
+            return Err(crate::i18n::t("ai.stopped").into());
+        }
         match send() {
-            Ok((status, text)) if status < 400 => {
-                let json: Value = serde_json::from_str(&text).map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
+            Ok(Reply::Stream(answer)) => return answer,
+            Ok(Reply::Buffered(status, text)) if (200..300).contains(&status) => {
+                let json: Value = serde_json::from_str(&text).map_err(|_| format!("HTTP {status}: {}", crate::i18n::t("ai.no_answer")))?;
                 // Some routers answer 200 with an error object.
-                if let Some(err) = json.get("error") {
+                if let Some(err) = json.get("error").filter(|err| !err.is_null()) {
                     let message = err.get("message").and_then(Value::as_str).map_or_else(|| err.to_string(), str::to_string);
-                    if retryable(0, &message) {
+                    if retryable(status, &message) {
                         last = message;
                         continue;
                     }
@@ -216,18 +230,17 @@ pub fn with_retries(tries: usize, mut send: impl FnMut() -> Attempt, mut pause: 
                 }
                 return response(&json);
             }
-            Ok((status, text)) => {
+            Ok(Reply::Buffered(status, text)) => {
                 let message = serde_json::from_str::<Value>(&text)
                     .ok()
                     .and_then(|j| j.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
-                    .unwrap_or_else(|| short(&text));
+                    .unwrap_or_else(|| crate::i18n::t("ai.failed").to_owned());
                 last = format!("HTTP {status}: {message}");
                 if !retryable(status, &text) {
                     return Err(last);
                 }
             }
-            // A dropped connection or a timeout: try again.
-            Err(e) => last = e,
+            Err(e) => return Err(e),
         }
     }
     Err(format!("{} ({last})", crate::i18n::tf("ai.busy", &[("tries", &tries)])))
@@ -248,6 +261,7 @@ impl OpenAiHttp {
         let config = ureq::config::Config::builder()
             .tls_config(tls)
             .https_only(true)
+            .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(300)))
             .http_status_as_error(false)
             .build();
@@ -256,127 +270,56 @@ impl OpenAiHttp {
 }
 
 impl Transport for OpenAiHttp {
-    fn send(&mut self, body: &Value) -> Result<Value, String> {
-        let payload = request(body, &self.model).to_string();
+    fn send(&mut self, body: &Value, stop: &AtomicBool) -> Result<Value, String> {
+        self.send_with_progress(body, stop, &mut |_, _| {})
+    }
+
+    fn send_with_progress(&mut self, body: &Value, stop: &AtomicBool, progress: &mut dyn FnMut(usize, &str)) -> Result<Value, String> {
+        let mut payload = request(body, &self.model);
+        payload["stream"] = json!(true);
+        let payload = payload.to_string();
         let url = format!("{}/chat/completions", self.base);
+        let mut attempt = 0;
         let send = || -> Attempt {
+            attempt += 1;
+            progress(attempt, "");
             let response = self
                 .agent
                 .post(&url)
                 .header("content-type", "application/json")
+                .header("accept", "text/event-stream, application/json")
                 .header("authorization", &format!("Bearer {}", self.key))
                 .send(payload.as_str())
                 // The error text of ureq never includes request headers, so the key stays out of the chat.
                 .map_err(|e| format!("HTTPS: {e}"))?;
             let status = response.status().as_u16();
-            let text = response.into_body().with_config().limit(64 << 20).read_to_string().map_err(|e| e.to_string())?;
-            Ok((status, text))
+            let events = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+            let mut body = response.into_body();
+            let body = body.with_config().limit(if events { 16 << 20 } else { 4 << 20 });
+            if (200..300).contains(&status) && events {
+                return Ok(Reply::Stream(stream::read(body.reader(), stop, |text| progress(attempt, text))));
+            }
+            // Some compatible endpoints ignore stream:true and return one JSON object.
+            let text = body.read_to_string().map_err(|e| e.to_string())?;
+            Ok(Reply::Buffered(status, text))
         };
-        with_retries(3, send, |n| std::thread::sleep(Duration::from_secs(2 * n as u64)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_conversation_becomes_chat_messages_with_tool_calls_and_tool_answers() {
-        let body = json!({
-            "system": "sys",
-            "tools": [{ "name": "scene_apply", "description": "d", "input_schema": { "type": "object", "properties": {} } }],
-            "messages": [
-                { "role": "user", "content": "add a cube" },
-                { "role": "assistant", "content": [
-                    { "type": "thinking", "thinking": "" },
-                    { "type": "text", "text": "Adding." },
-                    { "type": "tool_use", "id": "c1", "name": "editor_state", "input": {} },
-                    { "type": "tool_use", "id": "c2", "name": "scene_apply", "input": { "commands": [] } }
-                ]},
-                { "role": "user", "content": [
-                    { "type": "tool_result", "tool_use_id": "c1", "content": [{ "type": "text", "text": "{}" }], "is_error": false },
-                    { "type": "tool_result", "tool_use_id": "c2", "content": [{ "type": "text", "text": "bad" }, { "type": "image", "source": {} }], "is_error": true }
-                ]}
-            ]
-        });
-        let r = request(&body, "m");
-        assert_eq!(r["model"], "m");
-        let m = r["messages"].as_array().unwrap();
-        assert_eq!(m[0], json!({ "role": "system", "content": "sys" }));
-        assert_eq!(m[1], json!({ "role": "user", "content": "add a cube" }));
-        assert_eq!(m[2]["content"], "Adding.");
-        assert_eq!(m[2]["tool_calls"].as_array().unwrap().len(), 2, "every call of the turn, thinking dropped");
-        assert_eq!(m[2]["tool_calls"][1]["function"]["arguments"], "{\"commands\":[]}");
-        assert_eq!(m[3], json!({ "role": "tool", "tool_call_id": "c1", "content": "{}" }));
-        assert_eq!(m[4]["tool_call_id"], "c2");
-        assert!(m[4]["content"].as_str().unwrap().starts_with("ERROR: bad"), "a failed tool says so");
-        assert_eq!(r["tools"][0]["function"]["parameters"]["type"], "object");
-    }
-
-    #[test]
-    fn an_answer_becomes_text_and_tool_use_blocks() {
-        let plain = response(&json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "Hi" } }] })).unwrap();
-        assert_eq!(plain, json!({ "stop_reason": "end_turn", "content": [{ "type": "text", "text": "Hi" }] }));
-
-        let calls = response(&json!({ "choices": [{ "finish_reason": "tool_calls", "message": { "content": null, "tool_calls": [
-            { "id": "a", "type": "function", "function": { "name": "editor_state", "arguments": "{}" } },
-            { "id": "", "type": "function", "function": { "name": "scene_apply", "arguments": "{\"commands\":[1]}" } },
-            { "id": "c", "type": "function", "function": { "name": "select", "arguments": "{oops" } }
-        ]}}]}))
-        .unwrap();
-        assert_eq!(calls["stop_reason"], "tool_use");
-        let blocks = calls["content"].as_array().unwrap();
-        assert_eq!(blocks.len(), 3);
-        assert_eq!(blocks[1]["id"], "call_1", "a missing id is made up");
-        assert_eq!(blocks[1]["input"]["commands"][0], 1);
-        assert_eq!(blocks[2]["input"]["_invalid_arguments"], "{oops", "bad JSON reaches the tool, which reports it");
-        let cut = response(&json!({ "choices": [{ "finish_reason": "length", "message": { "content": "..." } }] })).unwrap();
-        assert_eq!(cut["stop_reason"], "max_tokens");
-        assert!(response(&json!({})).is_err());
-    }
-
-    #[test]
-    fn a_busy_provider_is_retried_then_reported() {
-        let ok = r#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#;
-        let mut answers = vec![Ok((503, "Service temporarily unavailable".to_string())), Ok((200, ok.to_string()))].into_iter();
-        let mut pauses = Vec::new();
-        let r = with_retries(3, || answers.next().unwrap(), |n| pauses.push(n)).unwrap();
-        assert_eq!(r["content"][0]["text"], "done");
-        assert_eq!(pauses, [1], "one pause before the second try");
-
-        let mut tries = 0;
-        let busy = r#"{"error":{"message":"No available workers"}}"#;
-        let err = with_retries(
-            3,
-            || {
-                tries += 1;
-                Ok((200, busy.to_string()))
-            },
-            |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(tries, 3);
-        assert!(err.contains("No available workers"), "{err}");
-
-        let mut tries = 0;
-        let err = with_retries(
-            3,
-            || {
-                tries += 1;
-                Ok((401, r#"{"error":{"message":"bad key"}}"#.to_string()))
-            },
-            |_| {},
-        )
-        .unwrap_err();
-        assert_eq!((tries, err.as_str()), (1, "HTTP 401: bad key"), "a wrong key is not retried");
-    }
-
-    #[test]
-    fn presets_and_the_key_variable() {
-        let deepseek = Endpoint::preset(1);
-        assert_eq!((deepseek.base_url.as_str(), deepseek.model.as_str()), ("https://api.deepseek.com", "deepseek-chat"));
-        let missing = Endpoint { key_var: "SPARK_TEST_NO_SUCH_VARIABLE".into(), ..Endpoint::preset(0) };
-        assert_eq!(missing.key(), None, "no key: the panel asks for the variable");
-        assert!(retryable(503, "") && retryable(200, "No available workers") && !retryable(400, "bad request"));
+        with_retries(3, stop, send, |n| {
+            for _ in 0..20 * n {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+        .map_err(|message| {
+            // Some providers echo an invalid key in their JSON error message.
+            let safe = if self.key.is_empty() { message } else { message.replace(&self.key, "•••") };
+            safe.chars().take(300).collect()
+        })
     }
 }

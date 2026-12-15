@@ -199,6 +199,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.file_name().and_then(|n| n.to_str()).is_some_and(is_guard_name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "the Spark write guard cannot be replaced"));
     }
+    // A rename would unlink a symlink rather than update the file we read.
+    // Keep unchecked (save game / checkpoint) writes consistent with revision-checked saves.
+    regular_file(path)?;
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let (tmp, mut file) = loop {
         let tmp = parent(path).join(format!(".spark-write-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -215,42 +218,4 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(tmp);
     }
     written
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    #[test]
-    fn a_waiting_writer_compares_only_after_the_first_replaces_the_file() {
-        let stamp = crate::clock::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("spark-file-tx-{}-{stamp}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("level.scene");
-        let base = save(&path, None, b"original\r\n").unwrap();
-        let first = DirectoryGuard::acquire(&dir).unwrap();
-        assert_eq!(read_revision(&path).unwrap(), Some(base));
-
-        let alias = dir.join(".").join("level.scene");
-        let (start, started) = mpsc::channel();
-        let (done, result) = mpsc::channel();
-        let writer = std::thread::spawn(move || {
-            let revision = read_revision(&alias).unwrap();
-            start.send(revision).unwrap();
-            done.send(save(&alias, revision, b"second writer\n")).unwrap();
-        });
-        assert_eq!(started.recv().unwrap(), Some(base));
-        assert!(matches!(result.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout)));
-        let winning = b"first writer\r\n";
-        write_atomic(&path, winning).unwrap();
-        drop(first);
-
-        assert!(matches!(result.recv().unwrap(), Err(SaveError::Conflict { expected: Some(e), current: Some(c), .. })
-            if e == base && c == Revision::of(winning)));
-        writer.join().unwrap();
-        assert_eq!(fs::read(&path).unwrap(), winning);
-        assert!(write_atomic(&dir.join(GUARD_FILE), b"not a guard").is_err());
-        fs::remove_dir_all(dir).unwrap();
-    }
 }

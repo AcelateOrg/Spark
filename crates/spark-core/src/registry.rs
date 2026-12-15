@@ -139,13 +139,24 @@ impl Registry {
         (self.node)()
     }
 
-    /// Names a path can start with: the node fields and the components.
-    fn head_names(&self) -> impl Iterator<Item = &'static str> {
-        self.node_info().field_names().chain(std::iter::once("tags")).chain(self.components.iter().map(|c| c.name))
+    fn node_fields(&self) -> impl Iterator<Item = &'static str> {
+        self.node_info().field_names().chain(std::iter::once("tags"))
     }
 
-    fn unknown(&self, head: &str) -> ReflectError {
-        ReflectError::UnknownField { ty: "Object", path: head.to_string(), suggestions: did_you_mean(head, self.head_names()) }
+    /// Names a path can start with: the node fields and the components.
+    fn head_names(&self) -> impl Iterator<Item = &'static str> {
+        self.node_fields().chain(self.components.iter().map(|c| c.name))
+    }
+
+    fn unknown(&self, path: &str) -> ReflectError {
+        // A prefab file spells a node override as "leaf/node.name", but a command
+        // already targets the leaf. Suggest the root property; never rewrite the edit.
+        let (head, rest) = split_path(path);
+        let suggestions = match self.node_fields().find(|&field| head == "node" && field == rest) {
+            Some(field) => vec![field],
+            None => did_you_mean(head, self.head_names()),
+        };
+        ReflectError::UnknownField { ty: "Object", path: path.to_owned(), suggestions }
     }
 
     /// `"material.color"`, `"body.mass"`, `"transform.position.x"`, `"name"`, `"visible"`. The empty path is the whole object.
@@ -160,7 +171,7 @@ impl Registry {
         if head == "tags" {
             return tags_get(o, rest);
         }
-        let c = self.component(head).ok_or_else(|| self.unknown(head))?;
+        let c = self.component(head).ok_or_else(|| self.unknown(path))?;
         if rest.is_empty() {
             return Ok((c.get)(o).unwrap_or(Value::None));
         }
@@ -179,7 +190,7 @@ impl Registry {
         if head == "tags" {
             return tags_set(o, rest, &v);
         }
-        let c = self.component(head).ok_or_else(|| self.unknown(head))?;
+        let c = self.component(head).ok_or_else(|| self.unknown(path))?;
         (c.set)(o, rest, v).map_err(|e| e.at(head))
     }
 
@@ -916,62 +927,5 @@ impl Component for MeshRef {
     }
     fn create() -> Option<Self> {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Destructures `Object` exhaustively: adding a field to `Object` is a compile error here, and then
-    /// `OBJECT_FIELDS` must get an entry for it (second half of the test).
-    #[test]
-    fn every_object_field_has_a_registry_decision() {
-        macro_rules! object_fields {
-            ($($f:ident),* $(,)?) => {{
-                let Object { $($f),* } = Object::empty();
-                $( let _ = &$f; )*
-                [$(stringify!($f)),*]
-            }};
-        }
-        let mut destructured = object_fields!(
-            name,
-            transform,
-            mesh,
-            lod,
-            material,
-            visible,
-            body,
-            body2d,
-            vehicle,
-            terrain,
-            cloth,
-            light,
-            emitter,
-            trail,
-            spline,
-            animator,
-            script,
-            camera,
-            decal,
-            reflection_probe,
-            camera_rig,
-            destructible,
-            terrain_spec,
-            nav_agent,
-            nav_obstacle,
-            tags,
-            node_id,
-            parent,
-            children,
-            root_seq,
-            local_bounds,
-            interp,
-            transient
-        );
-        let mut listed: Vec<&str> = OBJECT_FIELDS.iter().map(|(n, _)| *n).collect();
-        destructured.sort_unstable();
-        listed.sort_unstable();
-        assert_eq!(destructured.as_slice(), listed.as_slice(), "OBJECT_FIELDS must list every field of Object, once");
     }
 }

@@ -26,8 +26,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `wait_frames(n: number?)` - global function
 - `wait_until(condition: () -> boolean, timeout: number?) -> boolean?` - global function
 - `wait_event(name: string, timeout: number?) -> ...any` - global function
-- `on(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener` - global function
-- `once(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener` - global function
+- `on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener` - global function
+- `once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener` - global function
 - `emit(name: string, ...: any) -> boolean` - global function
 - `emit_later(name: string, ...: any)` - global function
 - `off(listener: Listener | string)` - global function
@@ -42,7 +42,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 - `spawn(what: Mesh | Model | string, material: (Material | Texture | ColorLike | SpawnProps)?, props: SpawnProps?) -> Object` - global function
 - `group(props: SpawnProps?) -> Object` - global function
-- `light(spec: LightSpec) -> Object` - global function
+- `light(spec: LightSpec?) -> Object` - global function - Creates a standalone light object; `light()` creates a point light with default settings.
 - `find(name: string) -> Object?` - global function
 - `find_all(name: string) -> { Object }` - global function
 - `find_all_tagged(tag: string) -> { Object }` - global function
@@ -53,9 +53,11 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## IK and foot placement
 
-[IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+[IK and foot placement](api/ik.md) - Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
 
 - `IkSpec` (type)
+- `BodyIkTarget` (type)
+- `FullBodyIkSpec` (type)
 - `FootIkSpec` (type) - Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
 - `FootChain` (type)
 
@@ -119,6 +121,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `ColorLike` (type) - "red", "#ff8800", "#f80", "#rrggbbaa", 0xff8800, Color.rgb(...), vec3(r, g, b) or {r, g, b}
 - `BlendMode` (type)
 - `MeshOptions` (type)
+- `LightOptions` (type)
 - `LightSpec` (type)
 
 ## Render settings, post effects and shaders
@@ -131,6 +134,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `AutoExposureSettings` (type) - Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
 - `SsaoSettings` (type)
 - `GiProbesSettings` (type) - Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
+- `GiVolumeSettings` (type) - One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
 - `MotionBlurSettings` (type)
 - `DofSettings` (type)
 - `ColorGradingSettings` (type)
@@ -147,12 +151,14 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `Particles` (class)
 - `Tween` (class)
 - `Timeline` (class)
+- `Cutscene` (table) - Create cues for timeline(). Times and optional playback lengths are in game seconds.
 - `tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | TweenOptions)?) -> Tween` - global function
 - `timeline(cues: { TimelineCue }) -> Timeline` - global function
 - `Ease` (type)
 - `LodLevel` (type) - `{distance, mesh}`: from `distance` meters away the object draws `mesh`.
 - `TweenOptions` (type)
 - `TimelineCue` (type)
+- `CameraShot` (type) - A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
 - `ParticleSpec` (type)
 - `AnimStates` (type)
 - `AnimTransition` (type)
@@ -238,7 +244,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## Terrain
 
-[Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+[Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 
 - `terrain` (table) - CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.
 - `Terrain` (class) - A terrain returned by `terrain.create`. Positions are world XZ metres.
@@ -298,7 +304,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## 2D drawing and pictures
 
-[2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
+[2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 
 - `draw` (table)
 - `Tilemap` (table)
@@ -306,6 +312,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `particles2d` (table) - A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
 - `Skeleton2d` (table) - A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations
 - `Tilemap` (class)
+- `TileObject` (type) - A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
+- `TileObjectOptions` (type)
 - `Emitter2d` (class) - A running 2D emitter.
 - `Skeleton2d` (class)
 - `TextOptions` (type)
@@ -365,14 +373,14 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## Networking and Discord
 
-[Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
+[Networking and Discord](api/networking.md) - Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 
 - `net` (table) - Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
 - `discord` (table)
 
 ## Assets, scenes and localization
 
-[Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
+[Assets, scenes and localization](api/assets.md) - Asset ids, texture import profiles, scenes and prefabs, localization and loading.
 
 - `asset(id: string) -> string` - global function - The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`.
 - `tr(key: string, params: { [string]: any }?) -> string` - global function - The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
@@ -392,7 +400,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## Saving, window and platform
 
-[Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
+[Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 
 - `save` (table)
 - `window` (table)

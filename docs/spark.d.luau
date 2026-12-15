@@ -63,9 +63,8 @@ export type ColliderPart = {
     -- Greater than 0. Default 0.5.
     -- Used by "sphere", "capsule", "cylinder".
     radius: number?,
-    -- Total height including the caps.
-    -- Greater than 0. Default 2.
-    -- Used by "capsule", "cylinder".
+    -- "capsule": Total height including the caps. Greater than 0. Default 2.
+    -- "cylinder": Height. Greater than 0. Default 1.
     height: number?,
     -- Offset from the body origin before the object's scale is applied.
     -- Unit: m. Default vec3(0, 0, 0).
@@ -89,13 +88,12 @@ export type BodySpec = {
     -- Greater than 0. Default 0.5.
     -- Used by "sphere", "capsule", "cylinder".
     radius: number?,
-    -- Total height including the caps.
-    -- Greater than 0. Default 2.
-    -- Used by "capsule", "cylinder".
+    -- "capsule": Total height including the caps. Greater than 0. Default 2.
+    -- "cylinder": Height. Greater than 0. Default 1.
     height: number?,
     -- A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
     colliders: { ColliderPart }?,
-    -- Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
+    -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
     mass: number?,
     -- Surface friction (0 = ice).
@@ -211,6 +209,32 @@ export type Body2dSpec = {
     angular_velocity: number?,
 }
 
+export type LightOptions = {
+    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+    -- Default "point".
+    type: ("point" | "spot")?,
+    -- Light color.
+    -- Default rgba(1, 1, 1, 1).
+    color: ColorLike?,
+    -- Brightness multiplier (0 = off). Must be 0 or more.
+    -- At least 0. Default 1.
+    intensity: number?,
+    -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
+    -- At least 0.01 m.
+    -- Defaults to 10 m for point lights and 15 m for spot lights.
+    range: number?,
+    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    -- Default false.
+    shadows: boolean?,
+    -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
+    -- Used by "spot".
+    angle: number?,
+    -- 0..1 = blurry edge.
+    -- Range 0 to 1. Default 0.3.
+    -- Used by "spot".
+    softness: number?,
+}
+
 export type LightSpec = {
     -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
     -- Default "point".
@@ -222,7 +246,8 @@ export type LightSpec = {
     -- At least 0. Default 1.
     intensity: number?,
     -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
-    -- At least 0.01 m. Default 10.
+    -- At least 0.01 m.
+    -- Defaults to 10 m for point lights and 15 m for spot lights.
     range: number?,
     -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
     -- Default false.
@@ -261,9 +286,9 @@ export type SpawnProps = {
     -- Base color (multiplied with the texture).
     -- Default rgba(1, 1, 1, 1).
     color: ColorLike?,
-    -- Free per-material numbers for custom shaders (`object.data` in WGSL).
+    -- Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.
     -- Default {0, 0, 0, 0}.
-    data: { number }?,
+    data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?,
     -- Blending with the background (see `BlendMode`).
     -- Default "auto".
     blend: BlendMode?,
@@ -273,16 +298,13 @@ export type SpawnProps = {
     -- Casts a shadow from the sun (`RenderSettings::shadows`).
     -- Default true.
     cast_shadow: boolean?,
-    -- Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the
-    -- classic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`.
+    -- Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.
     -- Default false.
     pbr: boolean?,
-    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.
     metallic: number?,
-    -- 0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.5.
     roughness: number?,
     -- Light the surface emits by itself, added after lighting (black = none). Works in every mode.
@@ -294,11 +316,11 @@ export type SpawnProps = {
     -- Parent object; position, rotation and scale are then relative to it.
     parent: Object?,
     -- Adds a rigid body: a type name, `true` (dynamic) or a spec table.
-    body: (BodyType | boolean | BodySpec)?,
+    body: (BodyType | true | BodySpec)?,
     -- Adds an XY rigid body. Cannot be used together with `body`.
     body2d: (BodyType | true | Body2dSpec)?,
-    -- Adds a point or spot light.
-    light: LightSpec?,
+    -- Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`.
+    light: (true | "point" | "spot" | LightOptions)?,
     -- Custom surface shader.
     shader: Shader?,
     -- Normal map: a texture or an image path; `false` removes it.
@@ -636,6 +658,9 @@ declare extern type Material with
     clearcoat_roughness: number
     sheen: number
     sheen_roughness: number
+    sheen_color: Color?
+    sheen_color_map: Texture?
+    sheen_roughness_map: Texture?
     -- how much of the opaque scene behind the surface shows through, 0..1 (glass, water, ice)
     transmission: number
     -- index of refraction that bends the scene behind: 1.33 water, 1.5 glass, 2.4 diamond
@@ -659,6 +684,10 @@ declare extern type Material with
     function with_clearcoat(self, amount: number, roughness: number?): Material
     -- soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on
     function with_sheen(self, amount: number, roughness: number?): Material
+    -- independent fabric tint at full strength; roughness defaults to 0 as in glTF, turns PBR on
+    function with_sheen_color(self, color: ColorLike, roughness: number?): Material
+    -- optional sRGB tint and linear alpha roughness maps; nil clears a slot
+    function with_sheen_maps(self, color: (Texture | string)?, roughness: (Texture | string)?): Material
     -- glass / water / ice: amount 0..1 of the opaque scene shows through, bent by ior (default 1.5, water 1.33), tinted by thickness metres of the volume; tint is the color kept after 5 cm. Draws transparent and PBR.
     function with_transmission(self, amount: number, ior: number?, thickness: number?, tint: ColorLike?): Material
     -- light that scatters inside skin, wax, marble or a back-lit leaf: amount 0..1, the color it glows with, and the mean free path in metres (default 0.1); turns PBR on
@@ -676,6 +705,8 @@ declare extern type Model with
     size: vector
     function duration(self, clip: string): number
     function retarget(self, source: Model, clip: string, name: string, opts: { map: { [string]: string }?, scale: number? }?): ()
+    -- transfer across bind frames and different proportions, optionally overriding source-to-target bone names
+    function retarget_humanoid(self, source: Model, clip: string, name: string, map: { [string]: string }?): ()
     -- drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
     function free(self): ()
 end
@@ -696,18 +727,53 @@ end
 declare extern type Font with
 end
 
+-- A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
+export type TileObject = {
+    -- Positive Tiled object ID, or nil if the source has none.
+    id: number?,
+    -- Full group/layer path.
+    layer: string,
+    name: string,
+    -- Tiled class, falling back to the legacy type and then the empty string.
+    type: string,
+    shape: "point" | "rectangle",
+    -- Point position or rectangle's top-left corner in pixels, Y down.
+    x: number, y: number,
+    -- Scaled full extents; both zero for a point.
+    width: number, height: number,
+    -- Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable.
+    visible: boolean,
+    -- Custom JSON values by name. File paths and object IDs are data, not resolved references.
+    properties: { [string]: any },
+}
+
+export type TileObjectOptions = {
+    -- Map draw origin, after scaling. Default {0, 0}. A vector uses its x and y.
+    origin: (vector | { number } | { x: number, y: number })?,
+    -- Same positive scale as draw.tilemap. Default 1.
+    scale: number?,
+}
+
 declare extern type Tilemap with
     columns: number
     rows: number
     width: number
     height: number
+    -- Tile layers only. Object layers have their own index and never change map:get's default layer.
     layers: { string }
+    -- Full Tiled object-layer paths in source order. Empty on Tilemap.new.
+    object_layers: { string }
+    -- Points and axis-aligned rectangles in file order. Group and layer offsets are applied before scale and origin.
+    function objects(self, layer: string, opts: TileObjectOptions?): { TileObject }
+    -- Look up a unique name or numeric Tiled ID. Missing or unsupported objects return nil; ambiguous matches are errors.
+    function object(self, layer: string, nameOrId: string | number, opts: TileObjectOptions?): TileObject?
+    -- One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
     function get(self, column: number, row: number, layer: string?): number
     function set(self, column: number, row: number, tile: number, layer: string?): ()
     function cell(self, x: number, y: number): (number, number)
     function solid(self, column: number, row: number): boolean
     function set_solid(self, tile: number, on: boolean): ()
-    -- Replace the object's static XY body with merged solid cells. Returns the number of rectangles.
+    -- Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles.
     function collide2d(self, object: Object, opts: { scale: number?, layer: string?, collision_layer: string?, sensor: boolean?, friction: number? }?): number
     -- Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
     function autotile(self, column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?): number
@@ -752,6 +818,24 @@ declare extern type Timeline with
 end
 
 export type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
+
+-- A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
+export type CameraShot = {
+    position: vector?,
+    rotation: vector?,
+    fov: number?,
+    look_at: (vector | Object)?,
+}
+
+-- Create cues for timeline(). Times and optional playback lengths are in game seconds.
+declare Cutscene: {
+    camera: (at: number, shot: CameraShot, duration: number?) -> TimelineCue,
+    -- Starts from the beginning and plays once by default. Supply a duration when looping.
+    animation: (at: number, actor: Object, clip: string, opts: PlayOptions?, duration: number?) -> TimelineCue,
+    -- A duration stops this particular sound, not its bus. Required when looping.
+    audio: (at: number, path: string, opts: SoundOptions?, duration: number?) -> TimelineCue,
+    event: (at: number, name: string, ...any) -> TimelineCue,
+}
 
 declare extern type Joint with
     alive: boolean
@@ -836,6 +920,9 @@ end
 
 declare extern type Sound with
     playing: boolean
+    -- Pause or resume this voice without touching the rest of its mixer bus.
+    function pause(self, fade: number?): ()
+    function resume(self, fade: number?): ()
     function stop(self, fade: number?): ()
     function set_volume(self, volume: number, fade: number?): ()
     function set_pitch(self, pitch: number, fade: number?): ()
@@ -895,11 +982,13 @@ declare extern type LightRef with
     shadows: boolean
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
-    angle: number
+    -- Reads `nil` on a point light.
+    angle: number?
     -- 0..1 = blurry edge.
     -- Range 0 to 1.
     -- Used by "spot".
-    softness: number
+    -- Reads `nil` on a point light.
+    softness: number?
     -- @generated components end
 end
 
@@ -922,6 +1011,10 @@ export type FootIkSpec = {
     weight: number?,
     -- collision layer(s) that count as ground (default all)
     layers: (string | { string })?,
+}
+export type BodyIkTarget = { bone: string, target: vector | Object, weight: number? }
+export type FullBodyIkSpec = {
+    root: string, targets: { BodyIkTarget }, max_shift: number?, limit: number?, iterations: number?,
 }
 export type MotionMatchingSpec = {
     -- clips the pose database is built from (animation names)
@@ -976,7 +1069,7 @@ export type ParticleSpec = {
     -- color fades to transparent.
     -- Default white, fading to transparent.
     color: any?,
-    -- Turns per second at random in this range (radians).
+    -- Angular speed in radians per second. A pair gives a random range.
     -- Default 0.
     spin: (number | { number })?,
     -- Blending with the background.
@@ -1008,9 +1101,16 @@ declare extern type Particles with
     emitting: boolean
     -- Writes the `particles.rate` field of the component, so the scene keeps the new rate.
     rate: number
-    -- Particles alive right now.
+    -- Particles alive right now, including the ones fading after their owner was destroyed.
     count: number
+    -- Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
     function burst(self, count: number): ()
+    -- True when persistent simulation was requested. Does not require a GPU in a headless game.
+    compute: boolean
+    -- Switch modes on the next particle update. Preserves live particles, pending bursts and the random stream.
+    function set_compute(self, enabled: boolean): ()
+    -- Emits once. True selects a vertex-simulated burst; false keeps the current mode or means no births.
+    function burst_gpu(self, count: number): boolean
     -- Removes the component (and its particles); false when the object has none.
     function remove(self): boolean
 end
@@ -1101,9 +1201,9 @@ declare extern type Object with
     color: Color
     -- Custom surface shader (`nil` = the engine default).
     shader: Shader?
-    -- Free per-material numbers for custom shaders (`object.data` in WGSL).
-    -- Default {0, 0, 0, 0}.
-    data: { number }
+    -- Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.
+    -- Returns a copy with four named fields, initially all zero.
+    data: { x: number, y: number, z: number, w: number }
     -- Blending with the background (see `BlendMode`).
     -- Default "auto".
     blend: BlendMode
@@ -1113,16 +1213,13 @@ declare extern type Object with
     -- Casts a shadow from the sun (`RenderSettings::shadows`).
     -- Default true.
     cast_shadow: boolean
-    -- Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the
-    -- classic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`.
+    -- Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.
     -- Default false.
     pbr: boolean
-    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.
     metallic: number
-    -- 0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.5.
     roughness: number
     -- Light the surface emits by itself, added after lighting (black = none). Works in every mode.
@@ -1138,18 +1235,21 @@ declare extern type Object with
     -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
     -- Range 0 to 1. Default 0.3.
     alpha_cutoff: number
-    -- Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
+    -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
-    mass: number
+    -- Reads `nil` without a 3D body or when mass is automatic.
+    mass: number?
     -- Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless
     -- `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
-    layer: string
+    -- Reads `nil` without a 3D body.
+    layer: string?
     -- Sensors detect overlaps (collision events) but don't push anything.
     -- Default false.
     sensor: boolean
     -- Multiplier of the world gravity for this body (0 = floats, negative = rises).
     -- Default 1.
-    gravity_scale: number
+    -- Reads `nil` without a 3D body.
+    gravity_scale: number?
     -- World-space velocity (m/s). Written back by the simulation; set it to change it.
     -- Unit: m/s. Default vec3(0, 0, 0).
     velocity: vector
@@ -1191,8 +1291,8 @@ declare extern type Object with
     function detach_script(self): ()
 
     -- events and timers owned by the object
-    function on(self, name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
-    function once(self, name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
+    function on(self, name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
+    function once(self, name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
     function emit(self, name: string, ...: any): boolean
     function emit_later(self, name: string, ...: any): ()
     function after(self, seconds: number, fn: () -> ()): Timer
@@ -1236,7 +1336,11 @@ declare extern type Object with
     function animation_state(self): string?
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
+    -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
+    function motion_warp(self, target: vector?, seconds: number?): ()
     function ik(self, name: string, spec: IkSpec?): ()
+    -- solve several world-space goals on one skeleton after limb IK; nil releases them
+    function full_body_ik(self, spec: FullBodyIkSpec?): ()
     -- plants the feet on uneven ground every frame after the clips; nil removes it
     function foot_ik(self, spec: FootIkSpec?): ()
     -- builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
@@ -1251,7 +1355,8 @@ declare extern type Object with
     function animation_events(self, clip: string, markers: { { time: number, name: string, payload: ({ [string]: number | string | boolean | vector })? } }): ()
 
     -- physics
-    function add_body(self, spec: (BodyType | boolean | BodySpec)?): ()
+    -- Omit the spec or pass `true` for a dynamic body. To remove a body, call `remove_body()`.
+    function add_body(self, spec: (BodyType | true | BodySpec)?): ()
     function remove_body(self): ()
     function impulse(self, v: vector): ()
     function force(self, v: vector): ()
@@ -1537,9 +1642,11 @@ declare extern type Cloth with
     particles: { vector }
     -- Pins or unpins one grid particle; false when (col, row) is outside the grid.
     function pin(self, col: number, row: number, on: boolean?): boolean
+    -- Bind a grid particle to a bone or object, with an optional target-local offset. False outside the grid.
+    function pin_to(self, col: number, row: number, target: Object, offset: vector?): boolean
     -- Puts the cloth back at its rest pose in the object's current space.
     function reset(self): ()
-    -- Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error.
+    -- Removes the cloth; the mesh keeps its last pose. Saved mesh handles stay valid, but this cloth handle goes stale.
     function detach(self): ()
 end
 
@@ -1776,6 +1883,7 @@ declare Mesh: {
 }
 
 declare Texture: {
+    -- Loads a PNG, JPEG, BMP or WebP as a single texture. Use Video for playback.
     load: (path: string) -> Texture,
     -- reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
     load_async: (path: string) -> Loading,
@@ -1804,7 +1912,7 @@ declare Color: {
     hex: (hex: string) -> Color,
     lerp: (a: ColorLike, b: ColorLike, t: number) -> Color,
     WHITE: Color, BLACK: Color, GRAY: Color, GREY: Color, RED: Color, GREEN: Color, BLUE: Color,
-    YELLOW: Color, ORANGE: Color, PURPLE: Color, PINK: Color, BROWN: Color, SKY: Color,
+    YELLOW: Color, ORANGE: Color, PURPLE: Color, PINK: Color, BROWN: Color, SKY: Color, CYAN: Color,
 }
 
 declare Model: {
@@ -1828,7 +1936,8 @@ declare Font: {
 
 declare function spawn(what: Mesh | Model | string, material: (Material | Texture | ColorLike | SpawnProps)?, props: SpawnProps?): Object
 declare function group(props: SpawnProps?): Object
-declare function light(spec: LightSpec): Object
+-- Creates a standalone light object; `light()` creates a point light with default settings.
+declare function light(spec: LightSpec?): Object
 declare function find(name: string): Object?
 declare function find_all(name: string): { Object }
 declare function find_all_tagged(tag: string): { Object }
@@ -1864,7 +1973,8 @@ declare function background(color: ColorLike): ()
 declare function fog(color: ColorLike?, near: number?, far: number?): ()
 -- atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 -- (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
--- (time of day); follow_sun = false keeps the first bake.
+-- (time of day); follow_sun = false keeps the first bake. Setting clouds, stars or moon selects this atmosphere,
+-- even at 0 or false. Omit these keys for an image cubemap.
 export type SkySpec = {
     -- Gradient color straight up.
     top: ColorLike?,
@@ -1878,6 +1988,12 @@ export type SkySpec = {
     exposure: number?,
     sun_disk: boolean?,
     follow_sun: boolean?,
+    -- Cloud coverage, clamped to 0..1. Default 0.
+    clouds: number?,
+    -- Star brightness after sunset, clamped to 0..1. Default 0.
+    stars: number?,
+    -- Draw the moon opposite the sun at night. Default false.
+    moon: boolean?,
 }
 -- Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
 declare function sky(spec: (SkySpec | boolean)?): ()
@@ -1892,11 +2008,15 @@ export type AutoExposureSettings = {
 export type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
 -- Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
 -- `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
--- between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce, `auto` follows the camera with a
--- 32 m cube instead of `min` / `max` (default false).
+-- between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),
+-- a grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes.
 export type GiProbesSettings = {
     min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?,
 } | boolean
+-- One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
+export type GiVolumeSettings = {
+    min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?,
+}
 export type MotionBlurSettings = { strength: number?, samples: number? } | boolean
 export type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
 export type ColorGradingSettings = {
@@ -1915,6 +2035,8 @@ declare graphics: {
     upscale: "linear" | "nearest",
     filter: "linear" | "nearest",
     msaa: number,
+    -- GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes).
+    meshlet_lod: boolean,
     shadows: boolean,
     shadow_distance: number,
     shadow_size: number,
@@ -1923,7 +2045,8 @@ declare graphics: {
     light_shadow_size: number,
     light_shadow_updates: number,
     light_shadow_soft: boolean,
-    -- sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
+    -- Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa).
+    -- Sun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube.
     volumetric_light: number,
     -- screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
     ssr: number,
@@ -1935,15 +2058,25 @@ declare graphics: {
     ssgi_distance: number,
     -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
     gi_probes: GiProbesSettings?,
-    -- small sun shadows where objects touch, traced on screen (0 = off, 1 = full)
+    -- Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
+    gi_volumes: { GiVolumeSettings }?,
+    -- Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
+    gi_bake: string?,
+    -- One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears.
+    gi_stream: { string }?,
+    -- Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable.
+    gi_stream_status: { string }?,
+    -- screen-space contact shadows from the sun and local lights (0 = off, 1 = full)
     contact_shadows: number,
-    -- how far (meters) a contact shadow ray looks towards the sun (default 0.4)
+    -- maximum contact ray length in meters (default 0.4); local rays stop at the light
     contact_shadow_length: number,
     -- height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
     fog_falloff: number,
     -- the height (meters) below which the fog has its full strength (default 0)
     fog_height: number,
-    -- shows one lighting input instead of the image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
+    -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
+    -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
+    -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
     debug_view: string,
     scene_width: number,
     scene_height: number,
@@ -1980,8 +2113,8 @@ declare function wait_frames(n: number?): ()
 declare function wait_until(condition: () -> boolean, timeout: number?): boolean?
 declare function wait_event(name: string, timeout: number?): ...any
 
-declare function on(name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
-declare function once(name: string, fn: (...any) -> any, opts: ListenerOptions?): Listener
+declare function on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
+declare function once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?): Listener
 declare function emit(name: string, ...: any): boolean
 declare function emit_later(name: string, ...: any): ()
 declare function off(listener: Listener | string): ()
@@ -2059,7 +2192,7 @@ export type WorldStreamStats = {
 declare world: {
     -- Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a
     -- background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell
-    -- size only changes the options.
+    -- size only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker.
     stream: (options: WorldStreamOptions?) -> (),
     -- Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay.
     stop: () -> (),
@@ -2142,6 +2275,7 @@ declare draw: {
     -- Draws the bones of an object's attached 2D skeleton as lines and joints.
     bones: (object: Object, opts: { color: ColorLike?, width: number? }?) -> (),
     sprites: (entries: { { texture: Texture | string, x: number, y: number, depth: number?, opts: { [string]: any }? } }) -> (),
+    -- Draw on the active canvas layer at x,y in virtual pixels; return the text block's width and height.
     text: (text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number),
     measure: (text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number),
     push: () -> (),
@@ -2324,6 +2458,8 @@ declare Tilemap: {
         data: { number }?, layers: { { name: string, data: { number } } }?,
     }) -> Tilemap,
     -- Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
+    -- A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.
+    -- Read points and rectangles with map:objects or map:object. An object-only level needs no tileset.
     load: (path: string) -> Tilemap,
 }
 
@@ -2411,6 +2547,9 @@ declare test: {
     hold: (key: Key, seconds: number?) -> (),
     mouse: (x: number, y: number) -> (),
     button: (name: string, down: boolean) -> (),
+    pad_button: (button: PadButton, down: boolean) -> (),
+    pad_axis: (axis: PadAxis, value: number) -> (),
+    tap_pad: (button: PadButton) -> (),
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),
@@ -2430,10 +2569,16 @@ declare test: {
     fail: (msg: string?) -> (),
     step: (name: string) -> (),
     snapshot: (name: string, state: any?) -> (),
-    -- every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
+    -- every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once
     texts: () -> { string },
+    -- File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output.
+    -- For a sound triggered on press, read immediately after test.tap("e") or test.press("e") followed by test.frames(2).
+    -- test.frames(1) after press is too early: the game has updated but the frame has not finished.
+    played_sounds: () -> { string },
     -- true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
     sees: (s: string) -> boolean,
+    -- true when one drawn string is exactly s
+    sees_exact: (s: string) -> boolean,
     expect_script_error: (text: string) -> (),
     expect_text: (s: string, msg: string?) -> (),
     wait_text: (s: string, timeout: number?) -> (),
@@ -2446,13 +2591,20 @@ declare test: {
 -- ===================================================================== saving, window, misc
 
 declare save: {
+    -- Store a value in this game's slot. Changes are batched at frame end; nil removes the key.
     set: (key: string, value: any) -> (),
+    -- Read a stored value or the supplied default if the key is absent.
     get: <T>(key: string, default: T?) -> T,
+    -- Whether this slot contains the key.
     has: (key: string) -> boolean,
-    delete: (key: string) -> (),
+    -- Remove a key and return whether it was present.
+    delete: (key: string) -> boolean,
+    -- Remove game keys but keep the migration version.
     clear: () -> (),
     keys: () -> { string },
+    -- Wait for writes. Raises on I/O failure or if another player changed this slot on disk.
     flush: () -> (),
+    -- The file backing this slot, or nil for an in-memory headless run.
     path: () -> string?,
     -- the data version stored with the save (0 for a save that never ran save.migrate)
     version: () -> number,
@@ -2540,6 +2692,7 @@ declare decals: {
 declare extern type Decal with
     -- false once removed, cleared, or pushed out by newer decals
     alive: boolean
+    -- World-space centre. Set a vector to move the projection; reads nil after removal.
     position: vector?
     -- write only: multiplied with the image
     color: ColorLike
@@ -2554,7 +2707,7 @@ export type ReflectionProbeSpec = {
     size: (vector | number)?,
     -- how much the probe replaces the sky in a reflection: 0 = sky only, 1 = the probe only; default 1
     blend: number?,
-    -- "once" (default): on first sight and when the probe changes; "always": every frame; "manual": only on update()
+    -- "once" (default): on first sight and when the probe changes; "always": refresh as capture capacity permits; "manual": on update() or field changes
     update: string?,
     -- capture side in pixels, 16 to 128 (rounded down to a power of two); default 128
     resolution: number?,
@@ -2563,6 +2716,7 @@ export type ReflectionProbeSpec = {
 -- A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway
 -- instead of the sky. Outside every box, and where `blend` leaves room, surfaces keep reflecting the sky. At most 8
 -- probes exist at once; adding one more drops the oldest. Not saved with the scene.
+-- Captures include up to 16 nearby point/spot lights, even off camera, with no shadows. Use "always" for moving lights.
 declare function reflection_probe(spec: ReflectionProbeSpec): ReflectionProbe
 
 declare extern type ReflectionProbe with
@@ -2681,8 +2835,10 @@ declare function tr(key: string, params: { [string]: any }?): string
 
 -- Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
 declare net: {
-    -- This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+    -- Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect.
     id: number?,
+    -- Read-only: true when launched by `spark serve` or `--serve`, even before net.host; false in ordinary headless runs.
+    dedicated: boolean,
     is_host: boolean,
     connected: boolean,
     -- A client that sent its hello and waits for the host's answer

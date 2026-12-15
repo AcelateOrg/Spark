@@ -195,6 +195,20 @@ pub fn message_parts(message: &str) -> MessageParts {
             None => break,
         }
     }
+    // luau-lsp wraps long types, then lists nested causes which may have their own "but got".
+    // Expose the outer mismatch in JSON and retain the whole explanation in the message.
+    let outer = message.split_once("\ncaused by:").map_or(message, |(head, _)| head);
+    if let Some(detail) = outer.strip_prefix("Expected this to be")
+        && let Some((wanted, got)) = detail.split_once("\nbut got\n").or_else(|| detail.split_once(", but got "))
+    {
+        let wanted = wanted.trim().trim_start_matches("exactly").trim();
+        let got = got.trim_start().lines().next().unwrap_or("").trim();
+        if !wanted.is_empty() && !got.is_empty() {
+            parts.expected = Some(wanted.to_string());
+            parts.actual = Some(got.to_string());
+            return parts;
+        }
+    }
     if let Some(at) = message.rfind(", got ").map(|i| i + ", got ".len()).or_else(|| message.rfind(" got ").map(|i| i + " got ".len())) {
         let value: String = message[at..].lines().next().unwrap_or("").trim_end_matches(['.', ')']).trim().to_string();
         if !value.is_empty() {
@@ -315,28 +329,117 @@ pub fn run(args: &[String]) -> i32 {
     if report.ok() { 0 } else { 1 }
 }
 
-/// Checks the game at `path` (folder or its main.luau) with `math.random` seeded with 0.
-/// In-process JSON execution for `spark mcp` (`spark_check`) without spawning a child process.
-pub fn run_json_in_process(path: &Path, frames: u32, seed: u64, types: bool) -> (String, i32) {
-    let mut report = check_seeded(path, frames, seed);
-    if types {
-        check_types(path, &mut report);
-    }
-    let code = if report.ok() { 0 } else { 1 };
-    (report.to_json(), code)
-}
-
-#[cfg(test)]
-pub fn check(path: &Path, frames: u32) -> Report {
-    check_seeded(path, frames, 0)
-}
-
 /// [`check`] with an explicit `math.random` seed.
 pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
+    check_recording(path, frames, seed, None, None)
+}
+
+/// Keep digests of the source actually passed to Luau, not a second read after the check.
+/// Only exporters need this guard; a normal check pays no hashing or retention cost.
+#[derive(Default)]
+pub(crate) struct CheckedScripts(std::collections::BTreeMap<PathBuf, Option<[u8; 32]>>);
+
+fn script_digest(source: &[u8]) -> [u8; 32] {
+    let mut hash = engine::sha256::Sha256::new();
+    hash.update(source);
+    hash.finalize()
+}
+
+impl CheckedScripts {
+    fn changed(rel: &Path) -> String {
+        format!("SPK-1607: '{}' changed during build. Save the project and run `spark build` again. Nothing was published.", rel.display())
+    }
+
+    /// Catch edits, renames, additions and removals, including on the web compile's longer path.
+    /// An unreadable script can only get this far under an explicit `--allow-broken` override.
+    pub(crate) fn verify_project(&self, dir: &Path) -> Result<(), String> {
+        let mut current = Vec::new();
+        luau_files(dir, dir, &mut current);
+        for rel in &current {
+            let Some(pin) = self.0.get(rel) else { return Err(Self::changed(rel)) };
+            if engine::vfs::read_string(&dir.join(rel)).ok().map(|s| script_digest(s.as_bytes())) != *pin {
+                return Err(Self::changed(rel));
+            }
+        }
+        if current.len() < self.0.len() {
+            current.sort_unstable();
+            if let Some(rel) = self.0.keys().find(|p| current.binary_search(p).is_err()) {
+                return Err(Self::changed(rel));
+            }
+        }
+        Ok(())
+    }
+
+    fn expected(&self, rel: &Path) -> Result<Option<[u8; 32]>, String> {
+        if let Some(pin) = self.0.get(rel) {
+            return Ok(*pin);
+        }
+        // A newly added module might disappear again by the time we re-check the live project.
+        // A declaration file, hidden path or excluded dependency tree was never executable input.
+        let mut path = rel.iter();
+        if path.next_back().is_some_and(|name| script_name(&name.to_string_lossy())) && path.all(|name| script_dir(&name.to_string_lossy()))
+        {
+            return Err(Self::changed(rel));
+        }
+        Ok(None)
+    }
+
+    /// The file on disk could have changed back since packaging. Compare what actually goes
+    /// into the archive as well. `read_string` strips a single UTF-8 BOM, but the pack keeps it.
+    pub(crate) fn verify_bytes(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+        if let Some(pin) = self.expected(rel)?
+            && script_digest(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)) != pin
+        {
+            return Err(Self::changed(rel));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_copy(&self, rel: &Path, destination: &Path) -> Result<(), String> {
+        if self.expected(rel)?.is_some() {
+            self.verify_bytes(rel, &engine::vfs::read(destination).map_err(|_| Self::changed(rel))?)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_export(dir: &Path, frames: u32) -> (Report, CheckedScripts) {
+    let mut scripts = CheckedScripts::default();
+    let report = check_recording(dir, frames, 0, Some(&mut scripts), None);
+    (report, scripts)
+}
+
+/// Run the same GPU-free validation and startup as an export, retaining the exact simulated world
+/// rather than executing the game a second time after validation.
+pub(crate) fn checked_world(dir: &Path, frames: u32) -> Result<(World, CheckedScripts), String> {
+    let mut scripts = CheckedScripts::default();
+    let mut world = None;
+    let report = check_recording(dir, frames, 0, Some(&mut scripts), Some(&mut world));
+    if let Some(error) = report.errors.first() {
+        return Err(format!("{}: {}: {}", error.code, error.file, error.message));
+    }
+    if report.frames != frames {
+        return Err(format!("the game stopped after {} of {frames} requested frames", report.frames));
+    }
+    world.map(|world| (world, scripts)).ok_or_else(|| "game startup did not complete".into())
+}
+
+// A bare entry point has an empty parent. Neither canonicalize nor the analyzer's
+// working directory can use it: `check main.luau` must mean `check ./main.luau`.
+fn entry_parent(main: &Path) -> &Path {
+    main.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
+fn check_recording(
+    path: &Path,
+    frames: u32,
+    seed: u64,
+    mut scripts: Option<&mut CheckedScripts>,
+    retain: Option<&mut Option<World>>,
+) -> Report {
     let mut report = Report { requested_frames: frames, seed, ..Report::default() };
     let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
-    let Some(dir) = main.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|d| d.canonicalize().ok())
-    else {
+    let Ok(dir) = entry_parent(&main).canonicalize() else {
         report.errors.push(problem(&main.display().to_string(), None, "game folder not found"));
         return report;
     };
@@ -359,7 +462,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     match manifest {
         Err(e) => report.errors.push(manifest_problem(&e)),
         Ok(m) => {
-            asset_memory_limit = m.asset_memory_limit_kib.map(|kib| kib * 1024);
+            asset_memory_limit = m.asset_memory_limit_bytes();
             // Agents read the report, not the runner's stderr: surface API-compatibility hints here.
             if let Some(w) = m.version_warning(engine::VERSION) {
                 report.notes.push(format!("game.toml: {w}"));
@@ -380,7 +483,11 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     let mut sources: Vec<(String, String)> = Vec::new();
     for rel in &files {
         let name = rel.to_string_lossy().replace('\\', "/");
-        let source = match engine::vfs::read_string(&dir.join(rel)) {
+        let source = engine::vfs::read_string(&dir.join(rel));
+        if let Some(inputs) = scripts.as_deref_mut() {
+            inputs.0.insert(rel.clone(), source.as_ref().ok().map(|s| script_digest(s.as_bytes())));
+        }
+        let source = match source {
             Ok(s) => s,
             Err(e) => {
                 report.errors.push(problem(&name, None, &format!("cannot read: {e}")));
@@ -463,6 +570,9 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
             report.frames, frames
         ));
     }
+    if let Some(slot) = retain {
+        *slot = Some(world);
+    }
     report
 }
 
@@ -513,10 +623,12 @@ fn check_references(dir: &Path, report: &mut Report) {
 }
 
 /// Static checks of the game's assets: every `.wgsl` compiles and validates (the same check `Shader.load` runs),
-/// every `.png` / `.jpg` decodes, every `.gltf` / `.glb` parses.
+/// every game texture decodes, every `.gltf` / `.glb` parses.
 fn check_assets(dir: &Path, report: &mut Report) {
     let mut files = Vec::new();
-    files_with_ext(dir, dir, &["wgsl", "png", "jpg", "jpeg", "gltf", "glb", "fbx"], &mut files);
+    let mut extensions = engine::ImageData::SOURCE_EXTENSIONS.to_vec();
+    extensions.extend(["wgsl", "gltf", "glb", "fbx"]);
+    files_with_ext(dir, dir, &extensions, &mut files);
     for rel in files {
         let name = rel.to_string_lossy().replace('\\', "/");
         let full = dir.join(&rel);
@@ -525,7 +637,7 @@ fn check_assets(dir: &Path, report: &mut Report) {
             "wgsl" => std::fs::read_to_string(&full)
                 .map_err(|e| format!("cannot read: {e}"))
                 .and_then(|code| engine::shader::ShaderData::compile(&name, &code).map(|_| ())),
-            "png" | "jpg" | "jpeg" => engine::ImageData::load(&full).map(|_| ()),
+            ext if engine::ImageData::SOURCE_EXTENSIONS.contains(&ext) => engine::ImageData::load(&full).map(|_| ()),
             _ => engine::model::ModelData::load(&full, &mut engine::Assets::new()).map(|_| ()),
         };
         if let Err(e) = result {
@@ -648,18 +760,21 @@ fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Resul
 /// field types that only fail at runtime otherwise). Asked for explicitly, so a check that could not run is an error.
 pub(crate) fn check_types(path: &Path, report: &mut Report) {
     report.types = Some(Types { requested: true, version: analyzer_version(), ..Types::default() });
-    let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
-    let defs = dir.join("docs/spark.d.luau");
-    if !defs.is_file() {
-        report.errors.push(problem("docs/spark.d.luau", None, "--types: the API definitions are missing (run `spark docs .` first)"));
-        return;
+    let dir = if path.is_dir() { path } else { entry_parent(path) };
+    match crate::api_cmd::game_declarations(dir) {
+        Ok(None) => {}
+        Ok(Some(note)) => report.notes.push(format!("--types uses the game's local definitions. {note}")),
+        Err(e) => {
+            report.errors.push(problem("docs/spark.d.luau", None, &format!("--types: {e}")));
+            return;
+        }
     }
     let mut files = Vec::new();
-    luau_files(&dir, &dir, &mut files);
+    luau_files(dir, dir, &mut files);
     let files: Vec<String> = files.iter().map(|f| f.to_string_lossy().replace('\\', "/")).collect();
     // `standard` is Spark's platform: no Roblox DataModel globals and no missing-definitions warning.
     let output = std::process::Command::new("luau-lsp")
-        .current_dir(&dir)
+        .current_dir(dir)
         .args(["analyze", "--platform=standard", "--definitions=@spark=docs/spark.d.luau", "--formatter=gnu"])
         .args(&files)
         .output();
@@ -700,37 +815,54 @@ fn analyzer_version() -> Option<String> {
     Some(line.strip_prefix("luau-lsp ").unwrap_or(line).to_string())
 }
 
+/// A folder or file stem may contain `.luau`. Only the suffix followed by an analyzer
+/// location ends the path; a later mention of another file belongs to the message.
+fn lsp_location(line: &str) -> Option<(&str, u32, &str)> {
+    line.match_indices(".luau").find_map(|(at, ext)| {
+        let (file, tail) = line.split_at(at + ext.len());
+        let tail = tail.strip_prefix([':', '('])?;
+        let end = tail.find(|c| !matches!(c, '0'..='9' | '.' | ',' | ':' | ')' | '-'))?;
+        let (range, diagnostic) = tail.split_at(end);
+        let number = range.strip_suffix(':')?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        Some((file, number, diagnostic.trim_start()))
+    })
+}
+
 /// Errors from `luau-lsp analyze` output: `file.luau:12.5-12.9: TypeError: message` (gnu), `file.luau:12:5: error: message`
 /// or `file.luau(12,5): TypeError: message`.
 /// Warnings and hints are ignored.
 pub fn parse_lsp_output(text: &str) -> Vec<Problem> {
     let mut out = Vec::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        let Some(at) = line.find(".luau") else { continue };
-        let lower = line.to_lowercase();
-        if !(lower.contains("error:") || lower.contains("typeerror") || lower.contains("syntaxerror")) {
+    let mut lines = text.lines().peekable();
+    while let Some(raw) = lines.next() {
+        let Some((file, number, diagnostic)) = lsp_location(raw.trim()) else { continue };
+        let Some((kind, message)) = diagnostic.split_once(':') else { continue };
+        if !kind.trim().to_ascii_lowercase().ends_with("error") {
             continue;
         }
-        let file_end = at + 5;
-        let rest = &line[file_end..];
-        let Some(open) = rest.chars().next().filter(|c| matches!(c, ':' | '(')) else { continue };
-        let digits: String = rest[open.len_utf8()..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        let Ok(number) = digits.parse::<u32>() else { continue };
-        let file = line[..file_end].replace('\\', "/");
-        // The message is whatever follows the last "error:" / "TypeError:" marker.
-        let message = ["TypeError:", "SyntaxError:", "error:"]
-            .iter()
-            .filter_map(|m| line.find(m).map(|i| line[i + m.len()..].trim()))
-            .next()
-            .unwrap_or(line);
-        out.push(Problem { file, line: Some(number), code: "SPK-1101", message: message.to_string(), node: None });
+        let file = file.replace('\\', "/");
+        let mut message = message.trim().to_string();
+        // A table mismatch often starts with just "Expected this to be". Its types and the missing
+        // field names are on continuation lines; a following diagnostic (including warnings) is not.
+        while let Some(detail) = lines.next_if(|next| {
+            let s = next.trim();
+            !s.is_empty()
+                && lsp_location(s).is_none()
+                && (next.starts_with([' ', '\t'])
+                    || matches!(s, "but got" | "caused by:")
+                    || s.starts_with("Expected this to be")
+                    || s.starts_with("Table type "))
+        }) {
+            message.push('\n');
+            message.push_str(detail.trim_end());
+        }
+        out.push(Problem { file, line: Some(number), code: "SPK-1101", message, node: None });
     }
     out
 }
 
 /// A `game.toml` that does not load: SPK-1104 at the line the parser names, without the absolute path in front.
-fn manifest_problem(message: &str) -> Problem {
+pub(crate) fn manifest_problem(message: &str) -> Problem {
     let message = message.trim();
     let message = message.split_once("game.toml: ").map_or(message, |(_, rest)| rest);
     let line = message.strip_prefix("line ").and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
@@ -776,15 +908,18 @@ pub fn parse_error(text: &str, fallback: &str) -> Problem {
     problem(fallback, None, text)
 }
 
+fn script_dir(name: &str) -> bool {
+    !name.starts_with('.') && !SKIP_DIRS.contains(&name)
+}
+
+fn script_name(name: &str) -> bool {
+    !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau")
+}
+
 /// `.luau` files below `dir` (relative to `root`), sorted, without hidden / build folders.
 fn luau_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     let mut found = Vec::new();
-    crate::util::walk_files(
-        dir,
-        &|name| !name.starts_with('.') && !SKIP_DIRS.contains(&name),
-        &|_, name| !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
-        &mut found,
-    );
+    crate::util::walk_files(dir, &script_dir, &|_, name| script_name(name), &mut found);
     out.extend(found.into_iter().map(|p| p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p)));
 }
 
@@ -804,462 +939,4 @@ fn json_str(s: &str) -> String {
     }
     out.push('"');
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn game(files: &[(&str, &str)]) -> PathBuf {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("spark-check-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (rel, text) in files {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        }
-        dir
-    }
-
-    #[test]
-    fn check_reports_why_the_run_stopped() {
-        let dir = game(&[("main.luau", "local n = 0\nfunction update(dt)\n  n = n + 1\n  if n == 3 then quit() end\nend\n")]);
-        let r = check(&dir, 30);
-        assert!(r.ok(), "{:?}", r.errors);
-        assert_eq!((r.ended, r.frames), (Ended::Quit, 3), "{}", r.to_json());
-        assert!(r.to_json().contains("\"ended\":\"quit\""), "{}", r.to_json());
-        assert!(r.notes.iter().any(|n| n.contains("quit()")), "{:?}", r.notes);
-        assert_eq!(check(&dir, 0).ended, Ended::Startup, "a startup-only check ran no frame");
-
-        let full = game(&[("main.luau", "function update(dt) end\n")]);
-        assert_eq!(check(&full, 5).ended, Ended::Limit);
-    }
-
-    #[test]
-    fn parses_locations() {
-        let p = parse_error("src/player.luau:12: attempt to index nil with 'x'\nstack traceback:\n...", "main.luau");
-        assert_eq!((p.file.as_str(), p.line), ("src/player.luau", Some(12)));
-        assert!(p.message.starts_with("attempt to index nil"), "{}", p.message);
-        let p = parse_error("runtime error: [string \"main.luau\"]:3: boom", "main.luau");
-        assert_eq!((p.file.as_str(), p.line), ("main.luau", Some(3)));
-        let p = parse_error("something without a location", "main.luau");
-        assert_eq!((p.file.as_str(), p.line), ("main.luau", None));
-        let p = parse_error(r"C:\games\x\src\a.luau:7: bad", "main.luau");
-        assert_eq!((p.file.as_str(), p.line), ("C:/games/x/src/a.luau", Some(7)));
-    }
-
-    #[test]
-    fn ok_game_runs_frames() {
-        let dir = game(&[
-            (
-                "main.luau",
-                "local M = require(\"./src/m\")\nfunction start() M.build() end\nfunction update(dt) local _ = input.text() .. tostring(input.repeated(\"minus\")) end\n",
-            ),
-            ("src/m.luau", "local M = {}\nfunction M.build() spawn(Mesh.cube(), \"red\") end\nreturn M\n"),
-        ]);
-        let r = check(&dir, 10);
-        assert!(r.ok(), "{:?}", r.errors);
-        assert_eq!((r.frames, r.objects, r.files), (10, 1, 2));
-        assert!(r.types.is_none(), "types are only reported when --types was asked for");
-        assert!(r.to_json().contains("\"types\":null"), "{}", r.to_json());
-        assert!(
-            r.to_json().starts_with(
-                "{\"ok\":true,\"errors\":[],\"profile\":\"frames\",\"ended\":\"limit\",\"requested_frames\":10,\"frames\":10,\"objects\":1"
-            ),
-            "{}",
-            r.to_json()
-        );
-        assert!(!dir.join("error.log").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Gate 2: a string naming a missing asset is an error with the file that was meant; files the game writes are not.
-    #[test]
-    fn missing_assets_are_errors_but_written_files_are_not() {
-        let dir = game(&[
-            ("assets/music/theme.ogg", "x"),
-            ("main.luau", "local a = 'assets/theme.ogg'\nscene.save('saved/out.scene')\nfunction update(dt) end\n"),
-        ]);
-        let r = check(&dir, 3);
-        let errors: Vec<(&str, Option<u32>)> = r.errors.iter().filter(|e| e.code == "SPK-1103").map(|e| (e.code, e.line)).collect();
-        assert_eq!(errors, [("SPK-1103", Some(1))], "{:?}", r.errors);
-        assert!(r.errors.iter().any(|e| e.message.contains("did you mean 'assets/music/theme.ogg'")), "{:?}", r.errors);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn messages_are_split_into_actual_expected_and_suggestions() {
-        let p = message_parts("position: expected a vector like vec3(1, 2, 3), got string");
-        assert_eq!(p.actual.as_deref(), Some("string"));
-        assert_eq!(p.expected.as_deref(), Some("a vector like vec3(1, 2, 3)"));
-        let p = message_parts("'physics.raycast_al' is not part of the Spark API (did you mean 'raycast_all'?)");
-        assert_eq!(p.suggestions, ["raycast_all"]);
-        assert_eq!(p.actual, None);
-        assert_eq!(message_parts("nothing to split"), MessageParts::default());
-        let r = Report {
-            errors: vec![Problem {
-                file: "main.luau".into(),
-                line: Some(3),
-                code: "SPK-1102",
-                message: "o.name: expected a string, got integer".into(),
-                node: None,
-            }],
-            ..Default::default()
-        };
-        assert!(r.to_json().contains("\"actual\":\"integer\",\"expected\":\"a string\""), "{}", r.to_json());
-    }
-
-    /// Gate 1: a wrong API name is an error even on a path no frame reaches, with code, line and a suggestion.
-    #[test]
-    fn unknown_api_names_in_unreachable_branches_are_errors() {
-        let dir = game(&[(
-            "main.luau",
-            "local o = spawn(Mesh.cube(), \"red\")\nif false then\n  o:rotate_yy(1)\n  physics.raycast_al(vec3(0, 0, 0), vec3(0, 1, 0))\nend\nfunction update(dt) end\n",
-        )]);
-        let r = check(&dir, 5);
-        let codes: Vec<(&str, Option<u32>)> = r.errors.iter().map(|e| (e.code, e.line)).collect();
-        assert_eq!(codes, [("SPK-1102", Some(3)), ("SPK-1102", Some(4))], "{:?}", r.errors);
-        assert!(r.errors[0].message.contains("rotate_y") && r.errors[1].message.contains("raycast_all"), "{:?}", r.errors);
-        assert_eq!((r.phase, r.requested_frames, r.frames), (Phase::Static, 5, 0), "static errors stop the run");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A zero-frame check proves startup, not gameplay: the profile says so and one frame reaches the failure.
-    #[test]
-    fn zero_frames_report_startup_instead_of_gameplay() {
-        let dir = game(&[("main.luau", "function update(dt) input.down(\"nokey\") end\n")]);
-        let r = check(&dir, 0);
-        assert!(r.ok(), "{:?}", r.errors);
-        assert_eq!((r.phase, r.requested_frames, r.frames), (Phase::Startup, 0, 0));
-        assert!(r.notes.iter().any(|n| n.contains("0 frames")), "{:?}", r.notes);
-        let json = r.to_json();
-        assert!(json.contains("\"profile\":\"startup\",\"ended\":\"startup\",\"requested_frames\":0,\"frames\":0"), "{json}");
-        assert!(json.ends_with("\"seed\":0}"), "{json}");
-        // A seeded report can be replayed: the seed the run used is in the report, not left to the caller.
-        let seeded = check_seeded(&dir, 0, 42);
-        assert_eq!(seeded.seed, 42);
-        assert!(seeded.to_json().ends_with("\"seed\":42}"), "{}", seeded.to_json());
-        let r = check(&dir, 1);
-        assert!(!r.ok(), "one frame must reach the broken input");
-        assert_eq!((r.phase, r.frames), (Phase::Frames, 1), "{:?}", r.errors);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn type_analysis_is_named_in_json() {
-        let r =
-            Report { types: Some(Types { requested: true, ran: true, version: Some("1.70.1".into()), files: 3 }), ..Default::default() };
-        assert!(
-            r.to_json().contains("\"types\":{\"requested\":true,\"ran\":true,\"tool\":\"luau-lsp\",\"version\":\"1.70.1\",\"files\":3}"),
-            "{}",
-            r.to_json()
-        );
-    }
-
-    #[test]
-    fn finds_syntax_error_in_unrequired_module() {
-        let dir = game(&[("main.luau", "function start() end\n"), ("src/broken.luau", "local x = \n\nlocal = 3\n")]);
-        let r = check(&dir, 10);
-        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
-        assert_eq!(r.errors[0].file, "src/broken.luau");
-        assert!(r.errors[0].line.is_some());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn finds_runtime_error_in_module() {
-        let dir = game(&[
-            ("main.luau", "local M = require(\"./src/m\")\nfunction update(dt)\n    if time.frame > 3 then M.fail() end\nend\n"),
-            ("src/m.luau", "local M = {}\nfunction M.fail()\n    input.down(\"nokey\")\nend\nreturn M\n"),
-        ]);
-        let r = check(&dir, 60);
-        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
-        let e = &r.errors[0];
-        assert_eq!((e.file.as_str(), e.line), ("src/m.luau", Some(3)), "{e:?}");
-        assert!(e.message.contains("unknown key 'nokey'"), "{}", e.message);
-        assert!(r.frames < 60);
-        let json = r.to_json();
-        assert!(json.starts_with("{\"ok\":false,\"errors\":[{\"file\":\"src/m.luau\",\"line\":3,"), "{json}");
-        assert!(!dir.join("error.log").exists(), "check leaves no error.log behind");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn text_input_reaches_scripts() {
-        let dir =
-            game(&[("main.luau", "typed = \"\"\nfunction update(dt) typed ..= input.text() if typed == \"hi\" then quit() end end\n")]);
-        let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false);
-        let mut world = World::new();
-        game.start(&mut world);
-        world.input.text_event("hi\r");
-        run_frame(&mut game, &mut world, 1.0 / 60.0);
-        assert!(game.error().is_none(), "{:?}", game.error());
-        assert!(world.quit_requested());
-        assert_eq!(world.input.text, "", "cleared after the frame");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn finds_broken_assets_nobody_loads() {
-        let dir = game(&[
-            ("main.luau", "function start() end\n"),
-            ("assets/shaders/good.wgsl", "fn fragment(f: Fragment) -> vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\n"),
-            ("assets/shaders/bad.wgsl", "fn fragment(f: Fragment) -> vec4<f32> { return nope; }\n"),
-            ("assets/textures/broken.png", "this is not a png"),
-        ]);
-        let r = check(&dir, 5);
-        let files: Vec<_> = r.errors.iter().map(|e| e.file.as_str()).collect();
-        assert_eq!(files, ["assets/shaders/bad.wgsl", "assets/textures/broken.png"], "{:?}", r.errors);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn parses_luau_lsp_output() {
-        let text = "src/player.luau:12:5: error: Type 'string' could not be converted into 'number'\n\
-                    src/hud.luau:3:1: warning: unused local\n\
-                    main.luau(7,2): TypeError: Unknown global 'spwan'\n\
-                    src/a.luau:9.3-9.12: TypeError: Expected this to be 'number', but got 'string'\n\
-                    some unrelated line\n";
-        let p = parse_lsp_output(text);
-        assert_eq!(p.len(), 3, "{p:?}");
-        assert_eq!((p[2].file.as_str(), p[2].line), ("src/a.luau", Some(9)));
-        assert!(p[2].message.starts_with("Expected this"), "{}", p[2].message);
-        assert_eq!((p[0].file.as_str(), p[0].line), ("src/player.luau", Some(12)));
-        assert!(p[0].message.starts_with("Type 'string'"), "{}", p[0].message);
-        assert_eq!((p[1].file.as_str(), p[1].line), ("main.luau", Some(7)));
-        assert_eq!(p[1].message, "Unknown global 'spwan'");
-    }
-
-    #[test]
-    fn a_type_check_that_could_not_run_is_an_error() {
-        let dir = game(&[("main.luau", "function start() end\n")]);
-        let mut r = check(&dir, 3);
-        check_types(&dir, &mut r);
-        assert!(!r.ok() && r.errors[0].message.contains("spark docs"), "{:?}", r.errors);
-        let types = r.types.as_ref().expect("--types always reports what it did");
-        assert!(types.requested && !types.ran, "{types:?}");
-        std::fs::create_dir_all(dir.join("docs")).unwrap();
-        std::fs::write(dir.join("docs/spark.d.luau"), "").unwrap();
-        let mut r = check(&dir, 3);
-        check_types(&dir, &mut r);
-        let installed = std::process::Command::new("luau-lsp").arg("--version").output().is_ok();
-        assert_eq!(r.ok(), installed, "{:?}", r.errors);
-        let types = r.types.as_ref().expect("--types always reports what it did");
-        assert_eq!(types.ran, installed, "{types:?}");
-        assert!(types.requested);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn scenes_nobody_loads_are_checked() {
-        let node = "\n[[node]]\nid = \"a1\"\nname = \"A\"\n";
-        let dir = game(&[
-            ("main.luau", "function start() end\n"),
-            ("src/ok.luau", "return {}\n"),
-            ("prefabs/door.prefab", "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n"),
-            (
-                "levels/good.scene",
-                &format!(
-                    "[scene]\nformat_version = 1\n{node}script = {{ path = \"src/ok.luau\" }}\n\n[[node]]\nid = \"d\"\nprefab = \"prefabs/door.prefab\"\n"
-                ),
-            ),
-        ]);
-        let r = check(&dir, 3);
-        assert!(r.ok(), "{:?}", r.errors);
-        let bad = [
-            ("levels/a_syntax.scene", "[scene]\nformat_version = 1\nnonsense\n".to_string(), "line 3"),
-            ("levels/b_new.scene", "[scene]\nformat_version = 99\n".to_string(), "99"),
-            (
-                "levels/c_prefab.scene",
-                "[scene]\nformat_version = 1\n\n[[node]]\nid = \"d\"\nprefab = \"prefabs/none.prefab\"\n".to_string(),
-                "none.prefab",
-            ),
-            (
-                "levels/d_script.scene",
-                format!("[scene]\nformat_version = 1\n{node}script = {{ path = \"src/none.luau\" }}\n"),
-                "src/none.luau",
-            ),
-            ("prefabs/e_two.prefab", "[prefab]\nformat_version = 1\nname = 3\n".to_string(), "name"),
-        ];
-        for (file, text, _) in &bad {
-            std::fs::write(dir.join(file), text).unwrap();
-        }
-        let r = check(&dir, 3);
-        for (file, _, part) in &bad {
-            let e = r.errors.iter().find(|e| e.file == *file).unwrap_or_else(|| panic!("{file}: {:?}", r.errors));
-            assert!(e.message.contains(part) && e.code == "SPK-1200", "{e:?}");
-        }
-        assert_eq!(r.errors.len(), bad.len(), "{:?}", r.errors);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A package that is declared but missing, or edited after it was locked, is SPK-1300; `spark install` fixes both.
-    #[test]
-    fn a_broken_game_toml_is_one_coded_error_at_its_line() {
-        let dir = game(&[("main.luau", "function start() end\n"), ("game.toml", "title = \"x\"\nspark = \"1.0\"\nwidth = = 3\n")]);
-        let r = check(&dir, 3);
-        let manifest: Vec<_> = r.errors.iter().filter(|e| e.file == "game.toml").collect();
-        assert_eq!(manifest.len(), 1, "one defect, one error: {:?}", r.errors);
-        assert_eq!((manifest[0].code, manifest[0].line), ("SPK-1104", Some(3)), "{:?}", manifest[0]);
-        assert!(manifest[0].message.starts_with("line 3"), "no absolute path in front: {}", manifest[0].message);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn packages_are_checked_against_the_lock() {
-        let dir = game(&[
-            ("main.luau", "local kit = require('@pkg/kit')\nfunction start() end\n"),
-            ("game.toml", "title = \"P\"\n"),
-            ("kit-src/package.toml", "name = \"kit\"\nversion = \"1.0.0\"\n"),
-            ("kit-src/init.luau", "return {}\n"),
-        ]);
-        spark_project::packages::add(&dir, "kit", spark_project::packages::Source::Path("kit-src".into())).unwrap();
-        let r = check(&dir, 2);
-        assert!(r.ok(), "{:?}", r.errors);
-        std::fs::write(dir.join("packages/kit/init.luau"), "return { edited = true }\n").unwrap();
-        let r = check(&dir, 2);
-        let e = r.errors.iter().find(|e| e.code == "SPK-1300").unwrap_or_else(|| panic!("{:?}", r.errors));
-        assert!(e.message.contains("differ from spark.lock") && e.file == "packages/kit", "{e:?}");
-        std::fs::remove_dir_all(dir.join("packages/kit")).unwrap();
-        let r = check(&dir, 2);
-        assert!(r.errors.iter().any(|e| e.code == "SPK-1300" && e.message.contains("not installed")), "{:?}", r.errors);
-        spark_project::packages::install(&dir).unwrap();
-        assert!(check(&dir, 2).ok());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn broken_nested_prefabs_are_spk_1200_with_file_line_and_chain() {
-        let head = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\n";
-        let door = format!(
-            "{head}\n[[node]]\nid = \"handle\"\nparent = \"root\"\nprefab = \"prefabs/handle.prefab\"\n\n[node.overrides]\n\"knob/material.color\" = \"#ff0000\"\n"
-        );
-        let handle = format!("{head}\n[[node]]\nid = \"knob\"\nparent = \"root\"\n");
-        let level = "[scene]\nformat_version = 2\n\n[[node]]\nid = \"d\"\nprefab = \"prefabs/door.prefab\"\n";
-        let dir = game(&[
-            ("main.luau", "function start() end\n"),
-            ("prefabs/door.prefab", &door),
-            ("prefabs/handle.prefab", &handle),
-            ("levels/a.scene", level),
-        ]);
-        let r = check(&dir, 3);
-        assert!(r.ok(), "{:?}", r.errors);
-
-        // The override names a node the handle does not have: the door is the file to fix, at the key's line.
-        std::fs::write(dir.join("prefabs/door.prefab"), door.replace("knob/material", "nob/material")).unwrap();
-        let r = check(&dir, 3);
-        let e = r.errors.iter().find(|e| e.file == "prefabs/door.prefab").unwrap_or_else(|| panic!("{:?}", r.errors));
-        assert_eq!((e.code, e.line), ("SPK-1200", Some(13)), "{e:?}");
-        assert!(e.message.contains("no node 'nob'") && e.message.contains("knob"), "{e:?}");
-        let from_level = r.errors.iter().find(|e| e.message.contains("levels/a.scene node 'd' -> prefabs/door.prefab")).unwrap();
-        assert_eq!(from_level.file, "prefabs/door.prefab", "{from_level:?}");
-
-        // A cycle shows the chain.
-        std::fs::write(dir.join("prefabs/door.prefab"), &door).unwrap();
-        std::fs::write(
-            dir.join("prefabs/handle.prefab"),
-            format!("{head}\n[[node]]\nid = \"back\"\nparent = \"root\"\nprefab = \"prefabs/door.prefab\"\n"),
-        )
-        .unwrap();
-        let r = check(&dir, 3);
-        assert!(r.errors.iter().all(|e| e.code == "SPK-1200"), "{:?}", r.errors);
-        assert!(
-            r.errors
-                .iter()
-                .any(|e| e.message.contains("prefab cycle: prefabs/door.prefab -> prefabs/handle.prefab -> prefabs/door.prefab")),
-            "{:?}",
-            r.errors
-        );
-
-        // A syntax error in the nested prefab: its own file and line.
-        std::fs::write(dir.join("prefabs/handle.prefab"), "[prefab]\nformat_version = 2\nnonsense\n").unwrap();
-        let r = check(&dir, 3);
-        assert!(r.errors.iter().any(|e| e.file == "prefabs/handle.prefab" && e.line == Some(3) && e.code == "SPK-1200"), "{:?}", r.errors);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn version_mismatch_and_missing_key_are_notes() {
-        let dir = game(&[("main.luau", "function start() end\n"), ("game.toml", "spark = \"0.99\"\n")]);
-        let r = check(&dir, 2);
-        assert!(r.ok(), "{:?}", r.errors);
-        assert!(r.notes.iter().any(|n| n.contains("game.toml")), "{:?}", r.notes);
-        let dir2 = game(&[("main.luau", "function start() end\n"), ("game.toml", "title = \"X\"\n")]);
-        let r2 = check(&dir2, 2);
-        assert!(r2.notes.iter().any(|n| n.contains("no `spark =")), "{:?}", r2.notes);
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&dir2);
-    }
-
-    #[test]
-    fn lint_findings_are_notes_and_the_missing_spark_line_is_said_once() {
-        let dir = game(&[("main.luau", "function start()\n  graphics.ssgi = 1\nend\n"), ("game.toml", "title = \"X\"\n")]);
-        let r = check(&dir, 2);
-        assert!(r.ok(), "{:?}", r.errors);
-        let lint: Vec<&String> = r.notes.iter().filter(|n| n.starts_with("lint: ")).collect();
-        assert_eq!(lint.len(), 1, "{lint:?}");
-        assert!(lint[0].contains("main.luau:2: SPK-1108"), "{lint:?}");
-        assert_eq!(r.notes.iter().filter(|n| n.contains("SPK-1107")).count(), 1, "{:?}", r.notes);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn missing_translations_are_reported_as_notes() {
-        let dir = game(&[("main.luau", "function start() tr('missing.menu') tr('missing.menu') end")]);
-        let report = check(&dir, 2);
-        assert!(report.ok(), "{:?}", report.errors);
-        assert_eq!(report.notes.iter().filter(|n| n.contains("missing translation: en/missing.menu")).count(), 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn errors_have_codes_and_hints() {
-        let dir = game(&[("main.luau", "function start() end\nfunction update(dt) local x = mth.sin(dt) end\n")]);
-        let r = check(&dir, 5);
-        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
-        assert_eq!(r.errors[0].code, "SPK-1001");
-        assert_eq!(r.errors[0].line, Some(2));
-        let json = r.to_json();
-        assert!(json.contains("\"code\":\"SPK-1001\""), "{json}");
-        assert!(json.contains("\"hint\":\"use 'math'\""), "{json}");
-        assert!(!json.contains("__mlua_") && !json.contains("[C]: in ?"), "{json}");
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let dir = game(&[("main.luau", "function Update(dt) end\n")]);
-        let r = check(&dir, 5);
-        assert_eq!((r.errors[0].code, r.errors[0].line), ("SPK-1002", Some(1)), "{:?}", r.errors);
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let dir = game(&[("main.luau", "local = 3\n")]);
-        let r = check(&dir, 5);
-        assert_eq!(r.errors[0].code, "SPK-1100", "{:?}", r.errors);
-        assert!(r.to_json().contains("\"code\":\"SPK-1100\""));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn object_script_failures_are_errors() {
-        let dir = game(&[
-            ("main.luau", "function start() spawn(Mesh.cube(), 'red', { name = 'bad' }):attach_script('scripts/bad.luau') end\n"),
-            ("scripts/bad.luau", "local B = {}\nfunction B:update(dt) error('boom') end\nreturn B\n"),
-        ]);
-        let r = check(&dir, 5);
-        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
-        let e = &r.errors[0];
-        assert_eq!((e.file.as_str(), e.code), ("scripts/bad.luau", "SPK-1000"), "{e:?}");
-        assert!(e.node.is_some() && e.message.contains("boom"), "{e:?}");
-        let json = r.to_json();
-        assert!(json.contains("\"ok\":false") && json.contains("\"node\":") && json.contains("\"code\":\"SPK-1000\""), "{json}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn missing_main() {
-        let dir = game(&[("readme.txt", "x")]);
-        let r = check(&dir, 1);
-        assert!(!r.ok() && r.errors[0].message.contains("no main.luau"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

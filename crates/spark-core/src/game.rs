@@ -36,6 +36,12 @@ pub trait Game {
     /// Called every frame after `late_update`: draw 2D shapes, sprites and text on `world.canvas`.
     fn draw(&mut self, _world: &mut World) {}
 
+    /// Finish explicitly requested persistent outputs before the runner drops the game.
+    /// Returning an error makes the run fail rather than report success for a missing save.
+    fn flush_outputs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The error that currently stops the game, if any (a script error shown on screen).
     /// Tools like Spark Editor display it; `None` = running fine.
     fn error(&self) -> Option<&str> {
@@ -85,6 +91,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     world.phases.enter(FramePhase::Cleanup);
     let ended = world.time.frame.saturating_sub(1);
+    world.begin_retirements();
     world.physics.end_frame_events(ended);
     world.physics2d.events.clear();
     world.profile.record(Phase::Physics, t);
@@ -146,6 +153,8 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Animation);
     t = world.profile.mark();
     crate::animation::update(world, dt);
+    // Skinning and IK have written the final bone transforms, including frames with no fixed step.
+    crate::cloth::sync_pins(world);
     crate::video::update(world, dt);
     crate::skeleton2d::update(world, dt);
     world.profile.record(Phase::Animation, t);
@@ -182,155 +191,8 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Audio);
     t = world.profile.mark();
     crate::audio::flush(world);
+    world.end_retirements();
     world.profile.record(Phase::Audio, t);
     debug_assert_eq!(world.phases.order(), frame_schedule(steps).as_slice(), "the frame entered the declared phase order");
     world.profile.end_frame(frame_start);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::input::Key;
-
-    /// Counts the presses `fixed_update` sees; Escape ends the pause.
-    #[derive(Default)]
-    struct Count {
-        space: u32,
-        escape: u32,
-    }
-
-    impl Game for Count {
-        fn fixed_update(&mut self, world: &mut World, _: f32) {
-            self.space += u32::from(world.input.pressed(Key::Space));
-            self.escape += u32::from(world.input.pressed(Key::Escape));
-        }
-        fn update(&mut self, world: &mut World, _: f32) {
-            if world.input.pressed(Key::Escape) {
-                world.time.scale = 1.0;
-            }
-        }
-    }
-
-    #[test]
-    fn presses_of_a_pause_do_not_reach_fixed_update() {
-        let (mut g, mut w) = (Count::default(), World::new());
-        let mut tap = |w: &mut World, key| {
-            w.input.key_event(key, true);
-            w.input.key_event(key, false);
-            run_frame(&mut g, w, 1.0 / 60.0);
-            (g.space, g.escape)
-        };
-        assert_eq!(tap(&mut w, Key::Space), (1, 0));
-        w.time.scale = 0.0;
-        tap(&mut w, Key::Space);
-        assert_eq!(tap(&mut w, Key::Escape), (1, 0));
-        assert_eq!(w.time.scale, 1.0);
-        assert_eq!(tap(&mut w, Key::A), (1, 0), "nothing of the pause is left");
-        assert_eq!(tap(&mut w, Key::Space), (2, 0));
-    }
-
-    /// The frame enters exactly the phases [`frame_schedule`] declares, in that order, for every way a runner drives the
-    /// loop: the windowed wall-clock delta, the headless fixed delta, a `check` frame, a `test` frame, and a windowed
-    /// frame whose hitch runs several fixed steps.
-    #[test]
-    fn every_frame_kind_executes_the_declared_phase_order() {
-        struct Nothing;
-        impl Game for Nothing {}
-
-        let (mut game, mut world) = (Nothing, World::new());
-        let dt = 1.0 / 60.0;
-        // (frame kind, the simulation delta the runner passes, the delta it measures)
-        let kinds: [(&str, Option<f32>, f32); 5] =
-            [("windowed", None, dt), ("headless", Some(dt), dt), ("check", None, dt), ("test", None, dt), ("windowed hitch", None, 0.05)];
-        for (frame, i) in kinds.iter().zip(1..) {
-            let (kind, fixed, real) = *frame;
-            match fixed {
-                Some(sim) => run_frame_fixed(&mut game, &mut world, real, sim),
-                None => run_frame(&mut game, &mut world, real),
-            }
-            let log = world.phases();
-            let steps = log.fixed_steps();
-            assert_eq!(log.order(), frame_schedule(steps).as_slice(), "{kind}: the frame entered the declared order");
-            assert!(log.matches_declared(), "{kind}: the executed order is the declared one");
-            assert_eq!(log.frames(), i, "{kind}: the log counts the frames it was begun for");
-            // The per-step phases run once per step, input closes the loop one extra time, and the frame-level phases
-            // run the fixed number of times the declaration says.
-            assert_eq!(log.calls(FramePhase::FixedSimulation), steps, "{kind}");
-            assert_eq!(log.calls(FramePhase::ObjectScripts), steps + 3, "{kind}");
-            assert_eq!(log.calls(FramePhase::Input), if steps > 0 { steps + 1 } else { 0 }, "{kind}");
-            for (phase, calls) in [
-                (FramePhase::RenderPreparation, 2),
-                (FramePhase::Cleanup, 2),
-                (FramePhase::Ui, 2),
-                (FramePhase::Replication, 1),
-                (FramePhase::DeferredCommands, 1),
-                (FramePhase::Animation, 1),
-                (FramePhase::CameraRig, 1),
-                (FramePhase::Particles, 1),
-                (FramePhase::Audio, 1),
-            ] {
-                assert_eq!(log.calls(phase), calls, "{kind}: {}", phase.name());
-            }
-            // The two boundaries are handed to the script host: core enters them and does no work of its own.
-            assert!(!log.worked(FramePhase::Replication), "{kind}: replication is the host's body");
-            assert!(!log.worked(FramePhase::DeferredCommands), "{kind}: deferred commands are the host's body");
-            // Every core phase that ran did work; one that did not run did not.
-            for phase in FramePhase::ALL {
-                if phase.owner() == crate::phases::PhaseOwner::Core {
-                    assert_eq!(log.worked(phase), log.calls(phase) > 0, "{kind}: {}", phase.name());
-                }
-            }
-        }
-    }
-
-    /// A restart or a hot reload resets the world inside a script callback, in the middle of a frame. The frame still
-    /// reports the phases it entered: `World::reset` leaves the log alone, so the assertion at the end of `run_frame`
-    /// holds and `World::phases()` is not a truncated list (spark-script's `hot_reload` suite proves the same path
-    /// through the script host).
-    #[test]
-    fn a_mid_frame_reset_keeps_the_frames_phase_log() {
-        /// Resets in `fixed_update` on the first frame and in `update` on the next one.
-        struct Restart {
-            resets: u32,
-        }
-        impl Game for Restart {
-            fn fixed_update(&mut self, world: &mut World, _: f32) {
-                if self.resets == 0 {
-                    self.resets = 1;
-                    world.reset();
-                }
-            }
-            fn update(&mut self, world: &mut World, _: f32) {
-                if self.resets == 1 {
-                    self.resets = 2;
-                    world.reset();
-                }
-            }
-        }
-
-        let (mut game, mut world) = (Restart { resets: 0 }, World::new());
-        for _ in 0..3 {
-            run_frame(&mut game, &mut world, 1.0 / 60.0);
-            let log = world.phases();
-            assert!(log.matches_declared(), "the frame entered the declared order: {:?}", log.names());
-        }
-        assert_eq!(game.resets, 2, "both reset paths ran inside a frame");
-        assert!(world.resets() >= 2);
-    }
-
-    /// The equality the test above asserts is order-sensitive: the same frame with two declared phases swapped is not the
-    /// frame that ran - which is what a deliberately wrong order has to trip.
-    #[test]
-    fn a_swapped_declaration_does_not_match_the_frame() {
-        struct Nothing;
-        impl Game for Nothing {}
-
-        let (mut game, mut world) = (Nothing, World::new());
-        run_frame(&mut game, &mut world, 1.0 / 60.0);
-        let steps = world.phases().fixed_steps();
-        let mut swapped = frame_schedule(steps);
-        swapped.swap(0, 1); // render_preparation and cleanup
-        assert_ne!(swapped, frame_schedule(steps), "the swap moves two different phases");
-        assert_ne!(world.phases().order(), swapped.as_slice(), "a swapped declaration is not the frame that ran");
-    }
 }

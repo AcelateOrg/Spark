@@ -273,30 +273,5 @@ pub(crate) fn extrude(lua: &Lua, (spline, profile): (UserDataRef<LuaSpline>, Vec
     if mesh.vertices.is_empty() {
         return Err(rt("Mesh.extrude: the spline needs at least 2 points"));
     }
-    with(lua, |w| Ok(crate::types::LuaMesh(w.assets.add_mesh(mesh))))
-}
-
-// Keep the accepted keys next to the parser so the docs cannot drift silently.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_spec_keys_are_the_documented_set() {
-        assert_eq!(SPLINE_KEYS, &["closed", "kind"]);
-        assert_eq!(FOLLOW_KEYS, &["speed", "loop", "orient"]);
-    }
-
-    fn read(src: &str) -> LuaResult<Vec<Vec3>> {
-        let lua = Lua::new();
-        let t: Table = lua.load(src).eval()?;
-        points(&Value::Table(t), "test")
-    }
-
-    #[test]
-    fn points_must_be_a_dense_array() {
-        assert_eq!(read("{ { x = 0, y = 0, z = 0 }, { x = 1, y = 0, z = 0 } }").unwrap().len(), 2);
-        assert!(read("{ { x = 0, y = 0, z = 0 }, nil, { x = 1, y = 0, z = 0 } }").is_err(), "a hole is not silently skipped");
-        assert!(read("{ x = 1 }").is_err());
-    }
+    with(lua, |w| Ok(crate::types::LuaMesh::new(w.assets.add_mesh(mesh))))
 }

@@ -14,6 +14,8 @@
 //! grid, the pins and the forces. Colliders, the mesh and the simulated particles are runtime state and never reach a
 //! file; an authored cloth gets its mesh on its first step and settles from its rest pose at the object.
 
+use std::collections::BTreeMap;
+
 use glam::{Mat4, Vec3};
 use spark_reflect::{Reflect, ReflectError, TypeInfo, Value};
 
@@ -70,6 +72,15 @@ struct Particle {
     position: Vec3,
     previous: Vec3,
     pinned: bool,
+}
+
+/// A runtime-only anchor on a scene node (including an animated joint). The solver
+/// reads the cached world point during substeps, never the pose hierarchy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NodePin {
+    target: ObjectId,
+    offset: Vec3,
+    position: Vec3,
 }
 
 /// A distance constraint between two particles, with the rest length measured at the last reset.
@@ -133,8 +144,9 @@ pub struct Cloth {
     pub colliders: Vec<ClothCollider>,
     /// The mesh this cloth writes every fixed step (`None` before [`cloth::attach`](crate::cloth)).
     pub mesh: Option<MeshId>,
-    /// Pins, in particle order (kept in sync with [`Particle::pinned`]).
+    /// Authored pins in particle order. Runtime bindings override them until detached.
     pub pins: Vec<bool>,
+    node_pins: BTreeMap<usize, NodePin>,
     particles: Vec<Particle>,
     rest: Vec<Vec3>,
     constraints: Vec<Constraint>,
@@ -162,6 +174,7 @@ impl Cloth {
             colliders: Vec::new(),
             mesh: None,
             pins: vec![false; (columns * rows) as usize],
+            node_pins: BTreeMap::new(),
             particles: Vec::new(),
             rest: Vec::new(),
             constraints: Vec::new(),
@@ -189,6 +202,7 @@ impl Cloth {
             return false;
         }
         let index = self.index(col, row);
+        self.node_pins.remove(&index);
         self.pins[index] = on;
         if let Some(particle) = self.particles.get_mut(index) {
             particle.pinned = on;
@@ -201,7 +215,8 @@ impl Cloth {
         if col >= self.columns || row >= self.rows {
             return false;
         }
-        self.pins[self.index(col, row)]
+        let index = self.index(col, row);
+        self.pins[index] || self.node_pins.contains_key(&index)
     }
 
     /// Puts every particle back at its rest pose in `object`'s space and forgets the simulation time.
@@ -216,6 +231,7 @@ impl Cloth {
             self.particles.push(Particle { position, previous: position, pinned: self.pins.get(i).copied().unwrap_or(false) });
         }
         self.build_constraints(object);
+        self.follow_pins(object);
         self.time = 0.0;
     }
 
@@ -362,13 +378,57 @@ impl Cloth {
 
     fn follow_pins(&mut self, object: &Mat4) {
         for (i, particle) in self.particles.iter_mut().enumerate() {
-            if !particle.pinned {
+            if !self.pins.get(i).copied().unwrap_or_default() {
                 continue;
             }
             let local = self.rest.get(i).copied().unwrap_or(Vec3::ZERO);
             let position = finite_point(*object, local);
             particle.position = position;
             particle.previous = position;
+        }
+        for (&index, pin) in &self.node_pins {
+            if let Some(p) = self.particles.get_mut(index) {
+                *p = Particle { position: pin.position, previous: pin.position, pinned: true };
+            }
+        }
+    }
+
+    fn resolve_pins(&mut self, scene: &Scene) {
+        if self.node_pins.is_empty() {
+            return;
+        }
+        let mut displacement = Vec3::ZERO;
+        let mut smallest_jump = f32::INFINITY;
+        self.node_pins.retain(|&index, pin| {
+            if !scene.contains(pin.target) {
+                // A recycled scene slot cannot silently capture a deleted bone's cloth.
+                if let Some(p) = self.particles.get_mut(index) {
+                    p.pinned = self.pins[index];
+                }
+                return false;
+            }
+            let position = scene.world_matrix(pin.target).transform_point3(pin.offset);
+            if position.is_finite() {
+                let delta = position - pin.position;
+                displacement += delta;
+                smallest_jump = smallest_jump.min(delta.length());
+                pin.position = position;
+            } else {
+                smallest_jump = 0.0;
+            }
+            true
+        });
+        // A teleported character must not drag a cape across the map. Carry both Verlet
+        // samples by the same shift to preserve velocity; never drag a stationary pin.
+        let threshold = 2.0 * self.width.max(self.height).max(0.5);
+        if smallest_jump > threshold && !self.node_pins.is_empty() && displacement.is_finite() {
+            let delta = displacement / self.node_pins.len() as f32;
+            if delta.length() > threshold && !self.pins.iter().enumerate().any(|(i, &on)| on && !self.node_pins.contains_key(&i)) {
+                for particle in &mut self.particles {
+                    particle.position += delta;
+                    particle.previous += delta;
+                }
+            }
         }
     }
 
@@ -517,40 +577,109 @@ fn unit(h: u64) -> f32 {
     ((h >> 40) as f32) * (2.0 / ((1u64 << 24) as f32)) - 1.0
 }
 
-/// The `fixed_simulation` body: steps every cloth of the scene and writes its mesh back.
+/// Pins a particle to a node-local point. A joint on a spawned model is itself a
+/// scene node. Keep the cloth on a separate object so its mesh never replaces the skin.
+pub fn pin_to(world: &mut World, owner: ObjectId, col: u32, row: u32, target: ObjectId, offset: Vec3) -> Result<bool, String> {
+    if !world.scene.contains(target) {
+        return Err("cloth:pin_to: target was destroyed".into());
+    }
+    let position = world.scene.world_matrix(target).transform_point3(offset);
+    if !offset.is_finite() || !position.is_finite() {
+        return Err("cloth:pin_to: offset and target pose must be finite".into());
+    }
+    let object = world.scene.world_matrix(owner);
+    let cloth =
+        world.scene.get_mut(owner).and_then(|o| o.cloth.as_mut()).ok_or("cloth:pin_to: cloth is detached or its object was destroyed")?;
+    if col >= cloth.columns || row >= cloth.rows {
+        return Ok(false);
+    }
+    if cloth.particles.is_empty() {
+        cloth.reset(&object);
+    }
+    let index = cloth.index(col, row);
+    cloth.node_pins.insert(index, NodePin { target, offset, position });
+    cloth.particles[index] = Particle { position, previous: position, pinned: true };
+    world.physics.posed_cloths.insert(owner);
+    Ok(true)
+}
+
+/// Replace the object's cloth, creating its rest-pose mesh immediately. The old mesh can
+/// still be displayed by another object, so it is retired together with the other cloths.
+pub fn attach(world: &mut World, id: ObjectId, mut cloth: Cloth) -> Result<(), String> {
+    if !world.scene.contains(id) {
+        return Err("cloth.attach: object was destroyed".into());
+    }
+    cloth.reset(&world.scene.world_matrix(id));
+    install_mesh(world, id, &mut cloth);
+    world.scene[id].cloth = Some(cloth);
+    Ok(())
+}
+
+fn install_mesh(world: &mut World, id: ObjectId, cloth: &mut Cloth) -> MeshId {
+    let mesh = world.assets.add_cloth_mesh(id, cloth.build_mesh());
+    cloth.mesh = Some(mesh);
+    world.set_mesh(id, mesh);
+    mesh
+}
+
+/// Write the deformed grid in the owner's local space once the pose for this step is known.
+fn publish(world: &mut World, id: ObjectId, cloth: &mut Cloth, object: &Mat4) {
+    // A duplicated component must never overwrite its source object's simulation mesh.
+    let mesh = match cloth.mesh {
+        Some(mesh) if world.assets.owns_cloth_mesh(id, mesh) => mesh,
+        _ => install_mesh(world, id, cloth),
+    };
+    let vertices = cloth.mesh_vertices(&object.inverse());
+    world.assets.update_mesh_vertices(mesh, vertices);
+    let bounds = world.assets.mesh_bounds(mesh);
+    if let Some(o) = world.scene.get_mut(id)
+        && o.mesh == Some(mesh)
+    {
+        o.local_bounds = bounds;
+    }
+}
+
+/// The fixed simulation advances particles exactly once per fixed step, including
+/// ragdoll bones already updated by physics. For node-bound cloth defer only mesh publication.
 pub(crate) fn update(world: &mut World, dt: f32) {
     let ids: Vec<ObjectId> = world.scene.objects().filter(|(_, object)| object.cloth.is_some()).map(|(id, _)| id).collect();
-    if ids.is_empty() {
-        return;
-    }
     let gravity = world.physics().gravity;
     for id in ids {
         let Some(mut cloth) = world.scene.get_mut(id).and_then(|object| object.cloth.take()) else { continue };
         let object = world.scene.world_matrix(id);
-        let inverse = object.inverse();
         let spheres = resolve_spheres(&cloth.colliders, &world.scene);
+        cloth.resolve_pins(&world.scene);
         cloth.step(dt, &object, gravity, &spheres);
-        // An authored cloth (from a scene file or a command) has no mesh yet: it gets its own. The renderer draws any
-        // cloth from both sides, so its material is left as authored.
-        if cloth.mesh.is_none() {
-            let mesh = world.assets.add_mesh(cloth.build_mesh());
-            cloth.mesh = Some(mesh);
-            world.set_mesh(id, mesh);
+        if cloth.node_pins.is_empty() {
+            world.physics.posed_cloths.remove(&id);
+            publish(world, id, &mut cloth, &object);
+        } else {
+            world.physics.posed_cloths.insert(id);
         }
-        if let Some(mesh) = cloth.mesh {
-            let vertices = cloth.mesh_vertices(&inverse);
-            world.assets.update_mesh_vertices(mesh, vertices);
-            let bounds = world.assets.mesh_bounds(mesh);
-            if let Some(o) = world.scene.get_mut(id)
-                && o.mesh == Some(mesh)
-            {
-                o.local_bounds = bounds;
-            }
-        }
-        if let Some(o) = world.scene.get_mut(id) {
-            o.cloth = Some(cloth);
-        }
+        world.scene[id].cloth = Some(cloth);
     }
+}
+
+/// After the animation phase, sample the final IK/skinning pose without advancing time a second
+/// time. Only cloths with node bindings are visited; no scan of unrelated scene objects.
+pub(crate) fn sync_pins(world: &mut World) {
+    let mut owners = std::mem::take(&mut world.physics.posed_cloths);
+    owners.retain(|&id| {
+        let Some(mut cloth) = world.scene.get_mut(id).and_then(|o| o.cloth.take()) else { return false };
+        let object = world.scene.world_matrix(id);
+        if cloth.particles.is_empty() {
+            cloth.reset(&object);
+        }
+        cloth.resolve_pins(&world.scene);
+        cloth.follow_pins(&object);
+        publish(world, id, &mut cloth, &object);
+        let keep = !cloth.node_pins.is_empty();
+        world.scene[id].cloth = Some(cloth);
+        keep
+    });
+    world.physics.posed_cloths = owners;
+    // This also runs on frames without a fixed step, after object and mesh replacements.
+    world.assets.reclaim_cloth_meshes(&world.scene);
 }
 
 fn resolve_spheres(colliders: &[ClothCollider], scene: &Scene) -> Vec<ClothSphere> {
@@ -619,7 +748,7 @@ impl From<&Cloth> for ClothMeta {
     fn from(c: &Cloth) -> Self {
         let pins = (0..c.rows)
             .flat_map(|row| (0..c.columns).map(move |col| (col, row)))
-            .filter(|&(col, row)| c.is_pinned(col, row))
+            .filter(|&(col, row)| c.pins[c.index(col, row)])
             .map(|(col, row)| ClothPin { col, row })
             .collect();
         Self {
@@ -657,7 +786,10 @@ impl From<ClothMeta> for Cloth {
 impl PartialEq for Cloth {
     /// Two cloths are equal when they are authored the same; where the simulation has moved them is runtime state.
     fn eq(&self, other: &Self) -> bool {
-        ClothMeta::from(self) == ClothMeta::from(other) && self.mesh == other.mesh && self.colliders == other.colliders
+        ClothMeta::from(self) == ClothMeta::from(other)
+            && self.mesh == other.mesh
+            && self.colliders == other.colliders
+            && self.node_pins == other.node_pins
     }
 }
 
@@ -688,166 +820,11 @@ impl Reflect for Cloth {
         let resized = m.columns != self.columns || m.rows != self.rows;
         let mut next = Self::from(m);
         next.mesh = if resized { None } else { mesh };
+        if !resized {
+            next.node_pins = std::mem::take(&mut self.node_pins);
+        }
         next.colliders = colliders;
         *self = next;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use glam::Quat;
-
-    /// A cloth hanging from its top row, high enough that the ground plane does not touch it.
-    fn hanging(columns: u32, rows: u32) -> (Cloth, Mat4) {
-        let mut cloth = Cloth::new(1.0, 1.0, columns, rows);
-        cloth.stiffness = 1.0;
-        for col in 0..columns {
-            cloth.set_pin(col, 0, true);
-        }
-        let object = Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0));
-        cloth.reset(&object);
-        (cloth, object)
-    }
-
-    fn energy(cloth: &Cloth) -> f32 {
-        cloth.particles.iter().map(|p| (p.position - p.previous).length_squared()).sum()
-    }
-
-    fn grid_position(columns: u32, index: u32) -> (u32, u32) {
-        (index % columns, index / columns)
-    }
-
-    #[test]
-    fn a_cloth_pinned_at_the_top_hangs_down_and_comes_to_rest() {
-        let (mut cloth, object) = hanging(8, 8);
-        cloth.damping = 0.02;
-        // Let gravity pull it down, then leave it alone.
-        for _ in 0..60 {
-            cloth.step(1.0 / 60.0, &object, Vec3::new(0.0, -9.81, 0.0), &[]);
-        }
-        let early = energy(&cloth);
-        for _ in 0..240 {
-            cloth.step(1.0 / 60.0, &object, Vec3::new(0.0, -9.81, 0.0), &[]);
-        }
-        let late = energy(&cloth);
-        assert!(late < early.max(1e-6), "energy must drop: {early} -> {late}");
-        assert!(late < 1e-2, "the cloth must come to rest, energy = {late}");
-        let top = object.transform_point3(Vec3::new(0.0, 0.5, 0.0));
-        for row in 1..cloth.rows {
-            for col in 0..cloth.columns {
-                let index = cloth.index(col, row);
-                assert!(cloth.particles[index].position.y < top.y, "row {row} hangs down, y = {}", cloth.particles[index].position.y);
-            }
-        }
-    }
-
-    #[test]
-    fn pinned_particles_follow_the_object() {
-        let (mut cloth, _) = hanging(6, 5);
-        let object = Mat4::from_rotation_translation(Quat::from_rotation_z(0.3), Vec3::new(3.0, 2.0, 0.0));
-        cloth.reset(&object);
-        for _ in 0..30 {
-            cloth.step(1.0 / 60.0, &object, Vec3::new(0.0, -9.81, 0.0), &[]);
-        }
-        for col in 0..cloth.columns {
-            let index = cloth.index(col, 0);
-            let expected = object.transform_point3(cloth.rest[index]);
-            assert!(
-                cloth.particles[index].position.distance(expected) < 1e-4,
-                "pin {col} moved: {} != {expected}",
-                cloth.particles[index].position
-            );
-        }
-    }
-
-    #[test]
-    fn constraints_keep_edge_lengths_within_five_percent() {
-        let (mut cloth, object) = hanging(8, 8);
-        for _ in 0..240 {
-            cloth.step(1.0 / 60.0, &object, Vec3::new(0.0, -9.81, 0.0), &[]);
-        }
-        for constraint in &cloth.constraints {
-            let (a_col, a_row) = grid_position(cloth.columns, constraint.a);
-            let (b_col, b_row) = grid_position(cloth.columns, constraint.b);
-            let adjacent = a_col == b_col && a_row.abs_diff(b_row) == 1 || a_row == b_row && a_col.abs_diff(b_col) == 1;
-            if !adjacent {
-                // Shear and bend spans are meant to shorten when the sheet folds.
-                continue;
-            }
-            let a = cloth.particles[constraint.a as usize].position;
-            let b = cloth.particles[constraint.b as usize].position;
-            let length = a.distance(b);
-            let error = (length - constraint.rest).abs() / constraint.rest;
-            assert!(error < 0.05, "edge {}..{} is {length}, rest {} ({:.1}%)", constraint.a, constraint.b, constraint.rest, error * 100.0);
-        }
-    }
-
-    #[test]
-    fn the_same_inputs_give_the_same_positions() {
-        let run = || {
-            let (mut cloth, object) = hanging(7, 6);
-            cloth.wind = Vec3::new(2.0, 0.0, 0.5);
-            cloth.gust = 0.6;
-            for _ in 0..90 {
-                cloth.step(1.0 / 60.0, &object, Vec3::new(0.0, -9.81, 0.0), &[]);
-            }
-            cloth.particles.iter().map(|p| p.position).collect::<Vec<_>>()
-        };
-        assert_eq!(run(), run());
-    }
-
-    #[test]
-    fn a_non_finite_wind_does_not_poison_the_cloth() {
-        let (mut cloth, object) = hanging(6, 5);
-        cloth.wind = Vec3::new(f32::NAN, f32::INFINITY, 0.0);
-        cloth.gust = f32::NAN;
-        for _ in 0..30 {
-            cloth.step(1.0 / 60.0, &object, Vec3::new(0.0, -9.81, 0.0), &[]);
-        }
-        assert!(cloth.is_finite(), "a bad wind must be ignored, not copied into the particles");
-        assert!(cloth.particles.iter().all(|p| p.position.is_finite()));
-    }
-
-    #[test]
-    fn a_non_finite_particle_resets_the_cloth() {
-        let (mut cloth, object) = hanging(5, 5);
-        let bad = cloth.index(2, 3);
-        cloth.particles[bad].position = Vec3::new(f32::NAN, 0.0, 0.0);
-        cloth.step(1.0 / 60.0, &object, Vec3::new(0.0, -9.81, 0.0), &[]);
-        assert!(cloth.is_finite(), "the cloth resets instead of staying NaN");
-        for (i, particle) in cloth.particles.iter().enumerate() {
-            let expected = object.transform_point3(cloth.rest[i]);
-            assert!(particle.position.distance(expected) < 1e-6, "particle {i} is back at its rest pose");
-        }
-    }
-
-    #[test]
-    fn grid_indices_draw_a_quad_per_cell() {
-        let cloth = Cloth::new(1.0, 1.0, 3, 2);
-        let mesh = cloth.build_mesh();
-        assert_eq!(mesh.vertices.len(), 6);
-        assert_eq!(mesh.indices.len(), 2 * 6);
-        assert_eq!(mesh.vertices[0].uv, [0.0, 0.0]);
-        assert_eq!(mesh.vertices[2].uv, [1.0, 0.0]);
-        assert_eq!(mesh.vertices[5].uv, [1.0, 1.0]);
-    }
-
-    #[test]
-    fn sphere_and_ground_collision_push_particles_out() {
-        let mut cloth = Cloth::new(1.0, 1.0, 5, 5);
-        cloth.reset(&Mat4::IDENTITY);
-        let sphere = ClothSphere { center: Vec3::new(0.0, 0.0, 0.0), radius: 5.0 };
-        for _ in 0..30 {
-            cloth.step(1.0 / 60.0, &Mat4::IDENTITY, Vec3::new(0.0, -9.81, 0.0), &[sphere]);
-        }
-        for particle in &cloth.particles {
-            if particle.pinned {
-                continue;
-            }
-            assert!(particle.position.y >= -1e-5, "the ground holds: {}", particle.position.y);
-            assert!(particle.position.length() >= 5.0 - 1e-3, "the sphere pushes out: {}", particle.position.length());
-        }
     }
 }

@@ -410,7 +410,9 @@ fn recipe_lines(source: &MeshSource) -> Vec<String> {
     let Value::Enum { variant, fields } = source.to_value() else { return Vec::new() };
     let Some(vi) = MeshSource::enum_info().variant(&variant) else { return Vec::new() };
     let mut lines = Vec::new();
-    if variant != "asset" {
+    // Both model recipes use part for their primitive index. The level field identifies an imported LOD.
+    let model = matches!(variant.as_str(), "asset" | "asset_lod");
+    if !model {
         lines.push(format!("primitive = {}", quote(&variant)));
     }
     for f in vi.fields {
@@ -418,13 +420,13 @@ fn recipe_lines(source: &MeshSource) -> Vec<String> {
         // A recipe lists its parameters (defaults included), except flags that are off and the model's first primitive.
         let skip = match (f.name, v) {
             ("surface", Value::Bool(false)) => true,
-            ("primitive", Value::Int(0)) => variant == "asset",
+            ("primitive", Value::Int(0)) => model,
             _ => false,
         };
         if skip || *v == Value::None {
             continue;
         }
-        let name = if variant == "asset" && f.name == "primitive" { "part" } else { f.name };
+        let name = if model && f.name == "primitive" { "part" } else { f.name };
         if let Some(t) = encode(&f.ty, f.unit, v) {
             lines.push(format!("{} = {t}", key(name)));
         }

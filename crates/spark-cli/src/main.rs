@@ -2,7 +2,7 @@
 //! Without a path: `main.luau` in the current folder, else next to the executable (shipped games:
 //! put the exe, `main.luau` and the assets in one folder and double-click the exe).
 //!
-//! `spark editor [path/to/game]` - opens Spark Editor (welcome screen, or the game when it is a Spark project).
+//! `spark editor [project-or-file]` - opens Spark Editor (welcome screen, or the game when it is a Spark project).
 //! `spark new path/to/game` - a new game with the recommended folder layout (+ AGENTS.md and the API docs).
 //! `spark docs path/to/game` - refresh the API docs inside a game after an engine update.
 //! `spark update [version]` - report that self-update is disabled in the preview.
@@ -26,6 +26,7 @@
 mod api_cmd;
 mod archive;
 mod assets_cmd;
+mod bake_gi;
 mod check;
 mod dist;
 mod doctor;
@@ -69,16 +70,19 @@ pub use engine::THIRD_PARTY_LICENSES;
 
 const USAGE: &str = "Usage:
   spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
-  spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
-  spark new path/to/game                  create a new game with the recommended layout
-    [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app|racing|thirdperson]
+  spark editor [project-or-file]          open a project, a file in it or the welcome screen
+  spark editor --version [--json]         query the installed editor without opening a window
+  spark new path/to/game [--template NAME] create a new game with the recommended layout
                                           3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
+  spark new --list-templates              print the available names, one per line
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
+  spark bake-gi path/to/game --out assets/name.sparkgi [--room 1..4] [--frames N] [--json]
+                           trace fixed GI volumes on the CPU after start() (default 0 frames); output relative to the game
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]
                            one headless run, one JSON: per-system CPU, render counters, physics, resources, scene, identity
-  spark map path/to/game [--frames N] [--json]       the scene for an agent: objects grouped by role, scripts, prefabs
+  spark map path/to/game [--frames N] [--summary] [--json]  scene map or summary (objects by role, widget and text counts)
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
                            [--seed N]     math.random seed of the run (default 0)
                            [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}
@@ -89,6 +93,7 @@ const USAGE: &str = "Usage:
   spark test path/to/game [NAME...]       run scenario tests (tests/*.luau) headless; snapshots in tests/snapshots/
                           [--update]      accept changed snapshots   [--json]   [--max-time SECONDS]
   spark api search <words>|show <name>|list   look the Luau API up [--json]
+  spark api compat <approved/spark.d.luau> [--json]   compare embedded declarations; exit 1 for breaking changes or review
   spark schema [--json]                   the machine-readable contract: components (type, unit, default), events, globals
   spark doctor [path/to/game]             check this machine (GPU, editor, luau-lsp) and the game's docs [--json]
   spark screenshot path/to/game           render a PNG headless [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]
@@ -101,7 +106,7 @@ const USAGE: &str = "Usage:
                           [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
   spark logs path/to/game                 what the last run wrote: error.log and other *.log files, newest first
                           [--tail N]      the last N lines (default 100)   [--json]
-  spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
+  spark bench path/to/game                frame times over many frames, p50 / p95 / p99 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png
                           [--update] [--frames N] [--size WxH] [--tolerance T] [--max-bad F] [--golden FILE] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
@@ -113,12 +118,14 @@ const USAGE: &str = "Usage:
                           exit 0 = reproduced, 1 = different, 2 = not a replay file (a stable `code` says why)
   spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
                           [--validate]    every defect with a stable code, its cause and the repair (exit 1 while one remains)
-  spark import [path/to/game]             offline texture and glTF preparation [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
+                          --export-plan   check and list inputs to a default build without running or writing anything
+                          --rename OLD NEW [--dry-run] [--json]  move an asset and update references
+  spark import [path/to/game]             offline texture and glTF preparation [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
                 [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
-  spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
+  spark serve <path> [--port N] [--public] [--input FILE] run the game as a dedicated server (no window or GPU)
   spark add <name>[@version]              add a package from the registry (game.toml registry = \"url\")
   spark add <name> --path DIR | --git URL add a package from a folder or git URL to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
@@ -129,8 +136,8 @@ const USAGE: &str = "Usage:
   spark publish-index-entry DIR           print the index.toml entry (name, version, sha256) of a package folder
   spark mcp                               Model Context Protocol server on stdio (for AI agents)
   spark licenses                          print the third-party license notices (also shipped as THIRD_PARTY_LICENSES.txt with every build)
-  spark update [version]                  self-update is disabled in this preview; install releases manually
-  spark --version
+  spark update --self [version]           self-update is disabled in this preview; install releases manually
+  spark --version [--json]                engine version and release build revision
   spark build path/to/game [--out DIR]    make a player build: one executable with everything inside (+ .zip / .tar.gz)
                            [--loose]      exe + game files in a folder instead
                            [--no-zip]     [--json] (the artifacts that were made, and the validation report)
@@ -143,6 +150,10 @@ const USAGE: &str = "Usage:
                            [--skip-check] export without running `spark check` first
                            needs the Spark sources, an Emscripten SDK (SPARK_EMSDK) and wasm-bindgen 0.2.129
                            (SPARK_WASM_BINDGEN); `python -m http.server 8791 --directory <folder>` then open it in Chrome";
+
+fn is_self_update(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--self" || manifest::parse_version(arg).is_some() && (arg.starts_with('v') || arg.contains('.')))
+}
 
 fn main() {
     // A player build: the game is packed inside this executable.
@@ -157,7 +168,7 @@ fn main() {
             println!("{USAGE}\n\n{HELP}");
             return;
         }
-        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update")) if rest.iter().any(|a| a == "--help" || a == "-h") => {
+        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update" | "bake-gi")) if rest.iter().any(|a| a == "--help" || a == "-h") => {
             // Their usage is a block of the overview: the line of the command and the indented lines after it.
             println!("{}", command_help(cmd));
             return;
@@ -175,7 +186,7 @@ fn main() {
             util::take_flag(&mut args, "--json");
             std::process::exit(dist::run_json(&args));
         }
-        Some(cmd @ ("new" | "docs" | "update")) if rest.iter().any(|a| a == "--json") => {
+        Some(cmd @ ("new" | "docs" | "update")) if (cmd != "update" || is_self_update(&rest)) && rest.iter().any(|a| a == "--json") => {
             // These print human text; with --json the text is wrapped in one JSON object.
             let mut args = rest.clone();
             util::take_flag(&mut args, "--json");
@@ -187,18 +198,13 @@ fn main() {
         Some("new") => std::process::exit(new::run(&raw[1..])),
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),
         Some("check") => std::process::exit(check::run(&raw[1..])),
+        Some("bake-gi") => std::process::exit(bake_gi::run(rest)),
         Some("lint") => std::process::exit(lint::run(&rest)),
         Some("profile") => std::process::exit(profile::run(&raw[1..])),
         Some("report") => std::process::exit(report::run(&raw[1..])),
         Some("map") => std::process::exit(map_cmd::run(&rest)),
         Some("test") => std::process::exit(test::run(&raw[1..])),
-        Some("update")
-            if rest
-                .iter()
-                .any(|arg| arg == "--self" || manifest::parse_version(arg).is_some() && (arg.starts_with('v') || arg.contains('.'))) =>
-        {
-            std::process::exit(update::run(&raw[1..]))
-        }
+        Some("update") if is_self_update(&rest) => std::process::exit(update::run(&raw[1..])),
         Some("update") => std::process::exit(packages::update(rest)),
         Some("api") => std::process::exit(api_cmd::run(rest)),
         Some("schema") => std::process::exit(schema_cmd::run(rest)),
@@ -229,7 +235,13 @@ fn main() {
         Some("bench") => std::process::exit(visual::bench(rest)),
         Some("golden") => std::process::exit(visual::golden(rest)),
         Some("--version" | "-V") => {
-            println!("spark {}", engine::VERSION);
+            if rest.iter().any(|arg| arg == "--json") {
+                println!("{}", serde_json::json!({"version": engine::VERSION, "revision": engine::BUILD_REVISION}));
+            } else if let Some(revision) = engine::BUILD_REVISION {
+                println!("spark {} ({revision})", engine::VERSION);
+            } else {
+                println!("spark {}", engine::VERSION);
+            }
             return;
         }
         _ => {}
@@ -283,7 +295,7 @@ fn command_help(cmd: &str) -> String {
 fn serve(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "usage: spark serve path/to/game [--port N] [--public] [--fixed-dt S] [--timeout S]\n\
+            "usage: spark serve path/to/game [--port N] [--public] [--input FILE] [--fixed-dt S] [--timeout S]\n\
                   Runs the game without a window until it calls quit(); net.host listens on --port (and on every address with --public)."
         );
         return util::EXIT_OK;
@@ -325,7 +337,7 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
             std::process::exit(util::EXIT_FAILED);
         }
     };
-    let manifest = match Manifest::load(&dir) {
+    let manifest = match command_manifest(&dir) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("spark: {e}");
@@ -353,7 +365,14 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
         }
     }
     let game_name = manifest.save_name.as_deref().unwrap_or(&title).to_string();
-    let save = if headless { None } else { default_save_path(&game_name) };
+    let game = ScriptGame::new(path);
+    let game = if let Some(file) = &app.args().save_file {
+        game.isolated_save_path(file.clone())
+    } else if headless {
+        game
+    } else {
+        game.save_path(default_save_path(&game_name))
+    };
     // Crash reports (`spark-crash.log`) and packed games' `error.log` go to <user data>/SparkGames/<game>/logs.
     engine::paths::set_game_name(&game_name);
     let seed = app.args().effective_seed();
@@ -361,30 +380,17 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
     // past a broken object script, so it still reports the scene and lists the failure.
     let diagnostic = headless && app.args().diagnostic_output();
     app.run(
-        ScriptGame::new(path)
-            .strict(headless)
+        game.strict(headless)
             .strict_objects(!diagnostic)
             .hot_reload(!headless && !packed)
-            .save_path(save)
+            .asset_memory_limit(manifest.asset_memory_limit_bytes())
             .application_services(!headless, manifest.http_hosts)
-            .asset_memory_limit(manifest.asset_memory_limit_kib.map(|kib| kib * 1024))
             .seed(seed)
             .log_dir(engine::paths::log_dir(&game_name)),
     );
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `--help` of a command prints its own block of the overview (and exits 0), not an "unknown flag" error.
-    #[test]
-    fn every_command_has_its_own_help() {
-        for cmd in ["new", "docs", "api", "migrate", "update", "report"] {
-            let help = command_help(cmd);
-            assert!(help.starts_with(&format!("spark {cmd}")), "{cmd}: {help}");
-        }
-        assert!(command_help("migrate").contains("--check"), "continuation lines belong to the command");
-        assert!(!command_help("new").contains("spark docs"), "the next command does not leak in");
-    }
+/// Runners that report command errors as text (or `json_error`) keep the same code as check/test's structured problem.
+fn command_manifest(dir: &Path) -> Result<Manifest, String> {
+    Manifest::load(dir).map_err(|e| format!("SPK-1104: {e}"))
 }

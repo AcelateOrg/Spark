@@ -1,23 +1,65 @@
 //! The Assistant panel: the chat, the tools the assistant runs (with their pictures), approvals of file changes.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+use engine::file_tx::Revision;
 use serde_json::Value;
 
 use super::claude::{EFFORTS, MODELS};
 use super::mcp::ToolOutput;
-use super::{Agent, Event};
+use super::{Agent, Event, Scope};
 use crate::i18n::{t, tf};
 use crate::theme::{self, icon};
+
+mod activity;
+mod answer;
+mod context;
+mod provider;
+mod review;
+mod surface;
+pub(crate) use context::{Lens, ask_fragment, ask_problem, ask_script, ask_selection, scene_anchor, script_anchor, take_request};
+
+/// Shortcuts route to the same handlers as the toolbar. No second "play" lifecycle here.
+pub(crate) enum Route {
+    ToggleHost,
+    Check,
+    Play,
+    Game,
+    Scene,
+    Problems,
+    File { path: String, line: u32 },
+}
+
+/// The exact validated batch under review, never a document supplied by the provider.
+pub struct PendingScene {
+    pub path: String,
+    pub batch: Value,
+    pub reply: Sender<ToolOutput>,
+}
 
 /// A file change the assistant wants to make; the user approves or declines it.
 pub struct PendingWrite {
     pub path: String,
     pub content: String,
-    /// The current text, to show how big the change is (`None`: a new file).
+    /// The exact disk bytes reviewed by the user (`None`: a new file).
     pub old: Option<String>,
     pub reply: Sender<ToolOutput>,
+}
+
+/// One answer can spend a long time waiting on a different file's approval.
+/// A node id or revision number alone is not unique across open scenes.
+#[derive(PartialEq, Eq)]
+pub(crate) struct SceneTarget {
+    pub path: PathBuf,
+    /// Project-relative display path; identical filenames can live in different folders.
+    pub label: String,
+    /// Document edits include environment changes. The engine's process-wide
+    /// scene revision also distinguishes reopening the same bytes and local edit count.
+    pub revision: (u64, u64),
+    pub disk: Option<Revision>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +82,7 @@ pub enum PanelAction {
     Send(String),
     /// Write the approved file.
     Write(PendingWrite),
+    EditScene(PendingScene),
     /// Undo every scene edit of the last answer.
     UndoTurn,
 }
@@ -48,8 +91,18 @@ pub struct AssistantPanel {
     pub agent: Option<Agent>,
     items: Vec<Item>,
     input: String,
+    /// The references belong to this draft, not to the current selection.
+    attachments: Vec<context::Anchor>,
+    pub(crate) scope: Scope,
+    sent_scope: Option<Scope>,
+    /// Preserve the user's words separately from context and any applied edits.
+    retry_draft: Option<(String, Vec<context::Anchor>)>,
+    attempt: usize,
+    preview_index: Option<(usize, usize)>,
     busy: bool,
     pub model: usize,
+    /// Session-only ID. Never read a model override from game files.
+    custom_model: String,
     pub effort: usize,
     /// 0 = Claude, 1 = an OpenAI-compatible endpoint.
     pub provider: usize,
@@ -57,9 +110,28 @@ pub struct AssistantPanel {
     pub endpoint: super::openai::Endpoint,
     show_endpoint: bool,
     pending: Option<PendingWrite>,
+    pending_scene: Option<PendingScene>,
+    pub(crate) lens: Lens,
+    pub(crate) document_host: Option<bool>,
+    /// Scope persisted widget state (expanded steps, transcript scroll) to one conversation.
+    generation: u64,
+    started_at: Option<std::time::Instant>,
+    preview: WritePreview,
+    /// A replacement must not inherit the previous Apply button's keyboard focus or pointer press.
+    pending_id: u64,
     focus_input: bool,
     /// Scene edits of the last answer (undo steps), for "undo the assistant's changes".
     pub scene_steps: usize,
+    pub(crate) scene_target: Option<SceneTarget>,
+    pub(crate) files_read: HashMap<PathBuf, Revision>,
+}
+
+/// Widget state belongs to one transcript. Reusing an expanded activity
+/// or a pending Apply button across projects would expose an unrelated turn.
+fn fresh_chat_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Default for AssistantPanel {
@@ -72,15 +144,31 @@ impl Default for AssistantPanel {
             agent: None,
             items: Vec::new(),
             input: String::new(),
+            attachments: Vec::new(),
+            scope: Scope::Chat,
+            document_host: None,
+            sent_scope: None,
+            retry_draft: None,
+            attempt: 0,
+            preview_index: None,
             busy: false,
             model: 0,
+            custom_model: String::new(),
             effort: 1,
             provider,
             endpoint,
             show_endpoint: false,
             pending: None,
+            pending_scene: None,
+            lens: Lens::default(),
+            generation: fresh_chat_id(),
+            started_at: None,
+            preview: WritePreview::default(),
+            pending_id: 0,
             focus_input: true,
             scene_steps: 0,
+            scene_target: None,
+            files_read: HashMap::new(),
         }
     }
 }
@@ -90,10 +178,14 @@ pub fn summary(name: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str);
     match name {
         "scene_apply" => {
-            let n = input.get("commands").and_then(Value::as_array).map_or(0, Vec::len);
+            let commands = input.get("commands");
+            let parsed = commands.and_then(Value::as_str).and_then(|s| serde_json::from_str::<Value>(s).ok());
+            let n = parsed.as_ref().or(commands).and_then(Value::as_array).map_or(0, Vec::len);
             tf("ai.commands", &[("count", &n)])
         }
         "read_file" | "write_file" => s("path").unwrap_or("").to_string(),
+        "list_files" => format!("{}/", s("dir").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".").trim_end_matches('/')),
+        "editor_state" => t("ai.read_state").to_string(),
         "spark_api_search" => s("query").or(s("q")).unwrap_or("").to_string(),
         "spark_api_show" => s("name").unwrap_or("").to_string(),
         "spark_guide" => s("topic").unwrap_or("").to_string(),
@@ -120,12 +212,80 @@ fn tool_icon(name: &str) -> &'static str {
 }
 
 impl AssistantPanel {
+    pub(crate) fn scope_changed(&self) -> bool {
+        !self.busy && self.sent_scope.is_some_and(|scope| scope != self.scope)
+    }
+
+    pub(crate) fn active_scope(&self) -> Scope {
+        self.sent_scope.unwrap_or(self.scope)
+    }
+
+    pub(crate) fn change_scope(&mut self, scope: Scope) {
+        if scope == Scope::Chat {
+            self.attachments.clear();
+        }
+        self.scope = scope;
+        self.focus_input = true;
+    }
+
+    pub(crate) fn attach(&mut self, anchor: context::Anchor) {
+        if self.scope == Scope::Chat {
+            self.change_scope(Scope::Read);
+        }
+        if !self.attachments.iter().any(|a| a.draft == anchor.draft) {
+            self.attachments.push(anchor);
+        }
+        self.focus_input = true;
+        self.show_endpoint = false;
+    }
+
+    /// The exact next user message, also used by the local preview. File
+    /// references do not implicitly read a file or add subsequent selection.
+    pub(crate) fn attachment_paths(&self) -> impl Iterator<Item = &str> {
+        self.attachments.iter().filter_map(|anchor| anchor.source.as_deref())
+    }
+
+    fn payload(&self) -> String {
+        let mut text = self.input.trim().to_owned();
+        if self.scope != Scope::Chat {
+            for anchor in &self.attachments {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(&anchor.draft);
+            }
+        }
+        text
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy
     }
 
+    pub fn is_stopped(&self) -> bool {
+        self.agent.as_ref().is_some_and(Agent::is_stopped)
+    }
+
+    /// A worker awaiting a file decision cannot reach Idle until we send it an answer.
+    pub fn stop(&mut self) {
+        if let Some(agent) = &self.agent {
+            agent.stop();
+        }
+        self.reject_pending(t("ai.stopped"));
+    }
+
+    fn reject_pending(&mut self, reason: &str) {
+        if let Some(write) = self.take_pending() {
+            let _ = write.reply.send(ToolOutput::error(reason));
+        }
+        if let Some(scene) = self.pending_scene.take() {
+            let _ = scene.reply.send(ToolOutput::error(reason));
+        }
+    }
+
     /// Takes the file change that waits for the user (the review mode approves it by itself).
     pub fn take_pending(&mut self) -> Option<PendingWrite> {
+        self.preview = WritePreview::default();
         self.pending.take()
     }
 
@@ -168,7 +328,7 @@ impl AssistantPanel {
 
     /// A file change waits for the user.
     pub fn has_pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.pending_scene.is_some()
     }
 
     /// `SPARK_EDITOR_AI_LOG=file`: the conversation as text (what the assistant said and did), for reviewing how it
@@ -182,18 +342,39 @@ impl AssistantPanel {
         }
     }
 
-    pub fn model(&self) -> &'static str {
-        MODELS[self.model.min(MODELS.len() - 1)]
+    pub fn model(&self) -> &str {
+        MODELS.get(self.model).copied().unwrap_or_else(|| self.custom_model.trim())
+    }
+
+    pub fn model_ready(&self) -> bool {
+        if self.provider == 1 {
+            return !self.endpoint.base_url.trim().is_empty() && !self.endpoint.model.trim().is_empty();
+        }
+        !self.model().is_empty() && !self.model().chars().any(char::is_whitespace)
     }
 
     pub fn effort(&self) -> &'static str {
+        if self.model >= MODELS.len() {
+            return "";
+        }
         EFFORTS[self.effort.min(EFFORTS.len() - 1)]
     }
 
     /// The workspace started a turn.
-    pub fn started(&mut self, text: String) {
+    pub(crate) fn started(&mut self, text: String, scene: Option<SceneTarget>) {
         Self::log(&format!("USER: {text}"));
+        // The workspace can refuse a request (auth, unavailable transport).
+        // Keep the draft until the worker has actually accepted it.
+        self.retry_draft = (self.payload() == text).then(|| (std::mem::take(&mut self.input), std::mem::take(&mut self.attachments)));
+        self.sent_scope = Some(self.scope);
+        self.attempt = 0;
+        self.preview_index = None;
+        self.focus_input = true;
+        self.started_at = Some(std::time::Instant::now());
         self.items.push(Item::User(text));
+        self.scene_target = scene;
+        self.files_read.clear();
+        self.scene_steps = 0;
         self.busy = true;
     }
 
@@ -204,14 +385,55 @@ impl AssistantPanel {
 
     /// The assistant wants to write a file: ask the user.
     pub fn ask_write(&mut self, write: PendingWrite) {
-        if let Some(old) = self.pending.replace(write) {
-            let _ = old.reply.send(ToolOutput::error("superseded by another change"));
+        self.prepare_review();
+        self.preview = WritePreview::new(write.old.as_deref().unwrap_or_default(), &write.content);
+        self.pending = Some(write);
+    }
+
+    pub(crate) fn ask_scene(&mut self, scene: PendingScene) {
+        self.prepare_review();
+        self.pending_scene = Some(scene);
+    }
+
+    fn prepare_review(&mut self) {
+        self.reject_pending("superseded by another change");
+        self.pending_id = self.pending_id.wrapping_add(1);
+        self.show_endpoint = false;
+    }
+
+    /// A final text replaces its preview in place. If cancelled or interrupted,
+    /// the text already shown stays available to select or copy.
+    fn progress(&mut self, attempt: usize, delta: String) {
+        if !self.busy || attempt < self.attempt {
+            return;
+        }
+        self.attempt = attempt;
+        if delta.is_empty() {
+            return;
+        }
+        if let Some((index, previous)) = self.preview_index
+            && let Some(Item::Text(text)) = self.items.get_mut(index)
+        {
+            if previous != attempt {
+                text.clear();
+                self.preview_index = Some((index, attempt));
+            }
+            text.push_str(&delta);
+        } else {
+            self.preview_index = Some((self.items.len(), attempt));
+            self.items.push(Item::Text(delta));
         }
     }
 
     /// Takes an event of the agent that is about the chat (editor tools are answered by the workspace).
     pub fn event(&mut self, ctx: &egui::Context, event: Event) {
+        // A preview or final text can have been queued just before Stop. Finish
+        // tool receipts and Idle normally, but never append a late answer.
+        if self.is_stopped() && matches!(event, Event::Progress { .. } | Event::Text(_)) {
+            return;
+        }
         match &event {
+            Event::Progress { .. } => {}
             Event::Text(t) => Self::log(&format!("ASSISTANT: {t}")),
             Event::ToolStarted { name, input, .. } => Self::log(&format!("TOOL {name} {input}")),
             Event::ToolFinished { output, .. } => {
@@ -223,245 +445,75 @@ impl AssistantPanel {
             Event::Editor { .. } => {}
         }
         match event {
-            Event::Text(text) => self.items.push(Item::Text(text)),
+            Event::Progress { attempt, delta } => self.progress(attempt, delta),
+            Event::Text(text) => {
+                if let Some(Item::Text(existing)) = self.preview_index.take().and_then(|(i, _)| self.items.get_mut(i)) {
+                    *existing = text;
+                } else {
+                    self.items.push(Item::Text(text));
+                }
+            }
             Event::ToolStarted { id, name, input } => {
+                self.preview_index = None;
+                self.attempt = 0;
                 let summary = summary(&name, &input);
                 self.items.push(Item::Tool { id, name, summary, state: ToolState::Running, detail: String::new(), image: None });
             }
             Event::ToolFinished { id, output } => {
                 for item in self.items.iter_mut().rev() {
-                    if let Item::Tool { id: tid, state, detail, image, .. } = item
+                    if let Item::Tool { id: tid, name, state, detail, image, summary } = item
                         && *tid == id
                     {
                         *state = if output.is_error { ToolState::Failed } else { ToolState::Ok };
                         *detail = output.text.chars().take(4000).collect();
+                        if !output.is_error && matches!(name.as_str(), "read_file" | "list_files" | "scene_read" | "editor_state") {
+                            if name == "scene_read" {
+                                *summary = self
+                                    .scene_target
+                                    .as_ref()
+                                    .map(|target| target.label.clone())
+                                    .unwrap_or_else(|| t("ai.stage_scene").to_owned());
+                            }
+                            *summary = tf("ai.read_size", &[("name", summary), ("bytes", &output.text.len())]);
+                        }
+                        if name.as_str() == "scene_apply"
+                            && !output.is_error
+                            && let Ok(result) = serde_json::from_str::<Value>(&output.text)
+                            && let Some(path) = result.get("scene").and_then(Value::as_str)
+                        {
+                            let ids = result
+                                .get("changed")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .take(16)
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            *detail = tf("ai.scene_applied", &[("path", &path)]);
+                            if !ids.is_empty() {
+                                detail.push('\n');
+                                detail.push_str(&ids);
+                            }
+                        }
                         *image = output.png.as_deref().and_then(|png| texture(ctx, &id, png));
                         break;
                     }
                 }
             }
             Event::Error(text) => self.items.push(Item::Error(text)),
-            Event::Idle => self.busy = false,
+            Event::Idle => {
+                self.preview_index = None;
+                self.attempt = 0;
+                self.busy = false;
+                self.started_at = None;
+                self.files_read.clear();
+                self.scene_target = None;
+            }
             Event::Editor { reply, .. } => {
                 let _ = reply.send(ToolOutput::error("not handled"));
             }
         }
-    }
-
-    pub fn ui(&mut self, ui: &mut egui::Ui, has_credentials: Result<(), &str>) -> Option<PanelAction> {
-        // Top to bottom, left-aligned, never wider than the panel (long tool output wraps instead of widening it).
-        let width = ui.available_width();
-        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_max_width(width);
-            self.panel_ui(ui, has_credentials)
-        })
-        .inner
-    }
-
-    fn panel_ui(&mut self, ui: &mut egui::Ui, has_credentials: Result<(), &str>) -> Option<PanelAction> {
-        let mut action = None;
-        // Header, two rows so it fits a narrow panel: provider and "new conversation", then model and effort.
-        let full = ui.available_width();
-        ui.horizontal(|ui| {
-            let names = ["Claude", t("ai.openai")];
-            egui::ComboBox::from_id_salt("ai-provider").width((full - 70.0).max(80.0)).selected_text(names[self.provider.min(1)]).show_ui(
-                ui,
-                |ui| {
-                    for (i, n) in names.iter().enumerate() {
-                        ui.selectable_value(&mut self.provider, i, *n);
-                    }
-                },
-            );
-            ui.add_enabled_ui(!self.busy, |ui| {
-                if self.provider == 1 && theme::icon_button(ui, icon::SETTINGS, self.show_endpoint, t("ai.endpoint")).clicked() {
-                    self.show_endpoint = !self.show_endpoint;
-                }
-                if theme::icon_button(ui, icon::BROOM_NEW, false, t("ai.new_chat")).clicked() {
-                    self.items.clear();
-                    self.scene_steps = 0;
-                    self.agent = None; // a new conversation: a new thread and history
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            if self.provider == 0 {
-                egui::ComboBox::from_id_salt("ai-model").width((full - 96.0).max(80.0)).selected_text(self.model()).show_ui(ui, |ui| {
-                    for (i, m) in MODELS.iter().enumerate() {
-                        ui.selectable_value(&mut self.model, i, *m);
-                    }
-                });
-                egui::ComboBox::from_id_salt("ai-effort").width(70.0).selected_text(self.effort()).show_ui(ui, |ui| {
-                    for (i, e) in EFFORTS.iter().enumerate() {
-                        ui.selectable_value(&mut self.effort, i, *e);
-                    }
-                });
-            } else {
-                ui.add(egui::Label::new(RichText::new(&self.endpoint.model).size(12.0).color(theme::TEXT_DIM)).truncate());
-            }
-        });
-        if self.provider == 1 && (self.show_endpoint || self.endpoint.key().is_none()) {
-            self.endpoint_ui(ui);
-        }
-        ui.add_space(4.0);
-
-        let input_height = 92.0;
-        let list_height = (ui.available_height() - input_height).max(60.0);
-        let list_width = ui.available_width();
-        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            ui.set_width(list_width - 10.0);
-            ui.spacing_mut().item_spacing.y = 6.0;
-            if let Err(why) = has_credentials {
-                theme::empty_state(ui, icon::KEY, t("ai.setup_title"), why);
-                if self.provider == 0 {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(6.0);
-                        theme::key_chip(ui, "ant auth login");
-                        ui.label(RichText::new(t("ai.setup_or")).small().color(theme::TEXT_DIM));
-                        theme::key_chip(ui, "ANTHROPIC_API_KEY");
-                    });
-                }
-                return;
-            }
-            if self.items.is_empty() {
-                theme::empty_state(ui, icon::ASSISTANT, t("ai.empty_title"), t("ai.empty_hint"));
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| {
-                    for key in ["ai.example_1", "ai.example_2", "ai.example_3"] {
-                        if ui.button(RichText::new(t(key)).size(12.5)).clicked() && !self.busy {
-                            action = Some(PanelAction::Send(t(key).to_string()));
-                        }
-                    }
-                });
-            }
-            for item in &self.items {
-                item_ui(ui, item);
-            }
-            if self.busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(t("ai.working")).color(theme::TEXT_DIM));
-                });
-            }
-            if let Some(p) = &self.pending {
-                approval_ui(ui, p);
-            }
-            if !self.busy && self.scene_steps > 0 {
-                let label = format!("{}  {}", icon::UNDO, tf("ai.undo_turn", &[("count", &self.scene_steps)]));
-                if ui.button(label).clicked() {
-                    action = Some(PanelAction::UndoTurn);
-                }
-            }
-        });
-
-        // A decision on the pending write.
-        let decision = ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::new("ai-approve")));
-        if let Some(yes) = decision
-            && let Some(p) = self.pending.take()
-        {
-            if yes {
-                action = Some(PanelAction::Write(p));
-            } else {
-                let _ = p.reply.send(ToolOutput::error("the user declined this change"));
-            }
-        }
-
-        ui.add_space(4.0);
-        egui::Frame::new()
-            .fill(theme::SURFACE)
-            .stroke(Stroke::new(1.0, theme::BORDER))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let enabled = has_credentials.is_ok();
-                let edit = egui::TextEdit::multiline(&mut self.input)
-                    .id_salt("ai-input")
-                    .hint_text(t("ai.input_hint"))
-                    .desired_rows(2)
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY);
-                let response = ui.add_enabled(enabled, edit).on_hover_text(t("ai.input_keys"));
-                if self.focus_input && enabled {
-                    response.request_focus();
-                    self.focus_input = false;
-                }
-                let enter = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let action_width = 104.0;
-                    let hint_width = (ui.available_width() - action_width - 8.0).max(0.0);
-                    if hint_width > 60.0 {
-                        ui.allocate_ui_with_layout(egui::vec2(hint_width, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(t("ai.input_keys")).size(11.0).color(theme::TEXT_FAINT)).truncate());
-                        });
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.busy {
-                            if ui.button(format!("{}  {}", icon::STOP, t("ai.stop"))).clicked()
-                                && let Some(agent) = &self.agent
-                            {
-                                agent.stop();
-                            }
-                        } else {
-                            let ready = enabled && !self.input.trim().is_empty();
-                            let send = ui.add_enabled(ready, theme::primary_button(format!("{}  {}", icon::SEND, t("ai.send"))));
-                            if (send.clicked() || enter) && ready {
-                                let text = std::mem::take(&mut self.input).trim().to_string();
-                                action = Some(PanelAction::Send(text));
-                                self.focus_input = true;
-                            }
-                        }
-                    });
-                });
-                if enter {
-                    // Enter sends; the newline it typed is not part of the message.
-                    let trimmed = self.input.trim_end_matches(['\n', '\r']).to_string();
-                    self.input = trimmed;
-                }
-            });
-        action
-    }
-}
-
-impl AssistantPanel {
-    /// Base URL, model and key variable of the OpenAI-compatible provider, with the presets.
-    fn endpoint_ui(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new()
-            .fill(theme::SURFACE)
-            .stroke(Stroke::new(1.0, theme::BORDER))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    theme::caption(ui, t("ai.presets"));
-                    for (i, preset) in super::openai::PRESETS.iter().enumerate() {
-                        if ui.small_button(preset.name).clicked() {
-                            let key_var = self.endpoint.key_var.clone();
-                            self.endpoint = super::openai::Endpoint { key_var, ..super::openai::Endpoint::preset(i) };
-                        }
-                    }
-                });
-                egui::Grid::new("ai-endpoint").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                    for (label, value) in [
-                        ("Base URL", &mut self.endpoint.base_url),
-                        (t("ai.model"), &mut self.endpoint.model),
-                        (t("ai.key_var"), &mut self.endpoint.key_var),
-                    ] {
-                        ui.label(RichText::new(label).color(theme::TEXT_DIM));
-                        ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
-                        ui.end_row();
-                    }
-                });
-                let var = self.endpoint.key_var.trim().to_string();
-                // Only whether the key is there: its value is never shown.
-                let (glyph, color, text) = if self.endpoint.key().is_some() {
-                    (icon::CHECK_MARK, theme::OK, tf("ai.key_found", &[("var", &var)]))
-                } else {
-                    (icon::WARN, theme::WARN, tf("ai.key_missing", &[("var", &var)]))
-                };
-                ui.label(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color));
-            });
     }
 }
 
@@ -471,142 +523,105 @@ fn texture(ctx: &egui::Context, id: &str, png: &[u8]) -> Option<egui::TextureHan
     Some(ctx.load_texture(format!("ai-shot-{id}"), color, egui::TextureOptions::LINEAR))
 }
 
-fn bubble(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-        ui.set_max_width(ui.available_width());
-        add(ui);
-    });
+/// A bounded, linear-time comparison: trim only the identical prefix and suffix,
+/// then show the complete replaced block. No quadratic diff on large scripts.
+#[derive(Default)]
+struct WritePreview {
+    old: Vec<usize>,
+    new: Vec<usize>,
+    first: usize,
+    removed: usize,
+    added: usize,
+    full: bool,
 }
 
-fn item_ui(ui: &mut egui::Ui, item: &Item) {
-    match item {
-        Item::User(text) => bubble(ui, theme::SELECT, |ui| {
-            ui.label(RichText::new(text).color(Color32::WHITE));
-        }),
-        Item::Text(text) => {
-            ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).wrap());
-        }
-        Item::Error(text) => bubble(ui, theme::ERROR.gamma_multiply(0.15), |ui| {
-            ui.label(RichText::new(format!("{}  {text}", icon::WARN)).color(theme::ERROR));
-        }),
-        Item::Tool { id, name, summary, state, detail, image } => {
-            let (mark, color) = match state {
-                ToolState::Running => (icon::DOT, theme::INFO),
-                ToolState::Ok => (icon::CHECK_MARK, theme::OK),
-                ToolState::Failed => (icon::ERROR, theme::ERROR),
-            };
-            let open_id = ui.id().with(("ai-tool-open", id));
-            let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-            let width = ui.available_width();
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
-            let painter = ui.painter_at(rect);
-            let fill = if response.hovered() { theme::RAISED } else { theme::SURFACE };
-            painter.rect(rect, 6.0, fill, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
-            let y = rect.center().y;
-            let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-            painter.text(
-                egui::pos2(rect.left() + 8.0, y),
-                egui::Align2::LEFT_CENTER,
-                caret,
-                egui::FontId::proportional(10.0),
-                theme::TEXT_FAINT,
-            );
-            painter.text(
-                egui::pos2(rect.left() + 22.0, y),
-                egui::Align2::LEFT_CENTER,
-                tool_icon(name),
-                egui::FontId::proportional(13.0),
-                theme::TEXT_DIM,
-            );
-            let line = if summary.is_empty() { name.clone() } else { format!("{name}  {summary}") };
-            let clip = egui::Rect::from_min_max(egui::pos2(rect.left() + 40.0, rect.top()), egui::pos2(rect.right() - 24.0, rect.bottom()));
-            painter.with_clip_rect(clip).text(
-                egui::pos2(clip.left(), y),
-                egui::Align2::LEFT_CENTER,
-                line,
-                egui::FontId::monospace(11.5),
-                theme::TEXT,
-            );
-            if *state == ToolState::Running {
-                egui::Spinner::new()
-                    .size(12.0)
-                    .paint_at(ui, egui::Rect::from_center_size(egui::pos2(rect.right() - 12.0, y), egui::vec2(12.0, 12.0)));
+impl WritePreview {
+    fn new(old: &str, new: &str) -> Self {
+        // Offsets always land on UTF-8 boundaries. Retain the terminators:
+        // lines() would hide CRLF conversions and edits to the final newline.
+        let offsets = |text: &str| {
+            std::iter::once(0)
+                .chain(text.split_inclusive('\n').scan(0, |end, part| {
+                    *end += part.len();
+                    Some(*end)
+                }))
+                .collect::<Vec<usize>>()
+        };
+        let before = offsets(old);
+        let after = offsets(new);
+        let first = old.split_inclusive('\n').zip(new.split_inclusive('\n')).take_while(|(a, b)| a == b).count();
+        let suffix = old
+            .split_inclusive('\n')
+            .rev()
+            .zip(new.split_inclusive('\n').rev())
+            .take(before.len().min(after.len()) - 1 - first)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let removed = before.len() - 1 - first - suffix;
+        let added = after.len() - 1 - first - suffix;
+        Self { old: before, new: after, first, removed, added, full: false }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, write: &PendingWrite) {
+        if write.old.is_some() {
+            if self.removed + self.added == 0 {
+                ui.weak(t("ai.unchanged"));
             } else {
-                painter.text(
-                    egui::pos2(rect.right() - 12.0, y),
-                    egui::Align2::CENTER_CENTER,
-                    mark,
-                    egui::FontId::proportional(13.0),
-                    color,
-                );
-            }
-            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
-            }
-            if open && !detail.is_empty() {
-                egui::ScrollArea::vertical().max_height(220.0).id_salt(("ai-detail", id)).show(ui, |ui| {
-                    ui.set_width(width - 8.0);
-                    ui.add(egui::Label::new(RichText::new(detail).monospace().size(11.5).color(theme::TEXT_DIM)).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.full, false, t("ai.changed_block"));
+                    ui.selectable_value(&mut self.full, true, t("ai.new_file"));
                 });
             }
-            if let Some(tex) = image {
-                let size = tex.size_vec2();
-                let h = width * size.y / size.x.max(1.0);
-                ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(width, h)).corner_radius(6));
-            }
         }
+        let full = self.full || self.removed + self.added == 0;
+        let count = if full { self.new.len() - 1 } else { self.removed + self.added };
+        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+        egui::ScrollArea::both()
+            .max_height((ui.available_height() - 132.0).clamp(64.0, 180.0))
+            .auto_shrink([false, true])
+            .id_salt(("ai-write-preview", full))
+            .show_rows(ui, height, count, |ui, rows| {
+                for row in rows {
+                    let (source, offsets, index, mark, color) = if full {
+                        (write.content.as_str(), &self.new, row, ' ', theme::TEXT)
+                    } else if row < self.removed {
+                        (write.old.as_deref().unwrap_or_default(), &self.old, self.first + row, '-', theme::ERROR)
+                    } else {
+                        (write.content.as_str(), &self.new, self.first + row - self.removed, '+', theme::OK)
+                    };
+                    let line = &source[offsets[index]..offsets[index + 1]];
+                    let (body, ending) = if let Some(text) = line.strip_suffix("\r\n") {
+                        (text, "CRLF")
+                    } else if let Some(text) = line.strip_suffix('\n') {
+                        (text, "LF")
+                    } else {
+                        (line, "EOF")
+                    };
+                    let label = format!("{mark} {} {ending:4} │ {body}", index + 1);
+                    ui.add(egui::Label::new(RichText::new(label).monospace().color(color)).extend());
+                }
+            });
     }
 }
 
-fn approval_ui(ui: &mut egui::Ui, p: &PendingWrite) {
+fn approval_ui(ui: &mut egui::Ui, p: &PendingWrite, preview: &mut WritePreview) -> Option<bool> {
+    let mut decision = None;
     egui::Frame::new()
         .fill(theme::WARN.gamma_multiply(0.10))
         .stroke(Stroke::new(1.0, theme::WARN.gamma_multiply(0.6)))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let lines = p.content.lines().count();
+            let lines = preview.new.len() - 1;
             let what = match &p.old {
-                Some(old) => tf("ai.write_change", &[("path", &p.path), ("old", &old.lines().count()), ("new", &lines)]),
+                Some(_) => tf("ai.write_change", &[("path", &p.path), ("old", &(preview.old.len() - 1)), ("new", &lines)]),
                 None => tf("ai.write_new", &[("path", &p.path), ("new", &lines)]),
             };
-            ui.label(RichText::new(format!("{}  {what}", icon::SAVE)).strong());
-            egui::ScrollArea::vertical().max_height(200.0).id_salt("ai-write-preview").show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(&p.content).monospace().size(11.5)).wrap());
-            });
-            ui.horizontal(|ui| {
-                if ui.add(theme::primary_button(format!("{}  {}", icon::CHECK_MARK, t("ai.approve")))).clicked() {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ai-approve"), true));
-                }
-                if ui.button(t("ai.decline")).clicked() {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ai-approve"), false));
-                }
-            });
+            ui.add(egui::Label::new(RichText::new(format!("{}  {what}", icon::SAVE)).strong()).wrap());
+            preview.ui(ui, p);
+            ui.label(RichText::new(t("ai.write_scope")).small().color(theme::TEXT_DIM));
+            decision = review::decision_ui(ui);
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn tool_chips_say_what_the_call_is_about() {
-        assert_eq!(summary("read_file", &json!({ "path": "main.luau" })), "main.luau");
-        assert_eq!(summary("select", &json!({ "ids": ["a", "b"] })), "a, b");
-        assert!(summary("scene_apply", &json!({ "commands": [{}, {}] })).contains('2'));
-        assert_eq!(summary("spark_check", &json!({})), "");
-    }
-
-    #[test]
-    fn a_new_write_replaces_and_declines_the_old_one() {
-        let mut panel = AssistantPanel::default();
-        let (tx, rx) = std::sync::mpsc::channel();
-        panel.ask_write(PendingWrite { path: "a".into(), content: "1".into(), old: None, reply: tx });
-        let (tx2, _rx2) = std::sync::mpsc::channel();
-        panel.ask_write(PendingWrite { path: "b".into(), content: "2".into(), old: None, reply: tx2 });
-        assert!(rx.recv().unwrap().is_error, "the first change is answered, not left hanging");
-        assert_eq!(panel.pending.as_ref().unwrap().path, "b");
-    }
+    decision
 }

@@ -68,7 +68,7 @@
         {
           "name": "height",
           "ty": "number?",
-          "doc": "Total height including the caps.\nGreater than 0. Default 2.\nUsed by \"capsule\", \"cylinder\"."
+          "doc": "\"capsule\": Total height including the caps. Greater than 0. Default 2.\n\"cylinder\": Height. Greater than 0. Default 1."
         },
         {
           "name": "position",
@@ -110,7 +110,7 @@
         {
           "name": "height",
           "ty": "number?",
-          "doc": "Total height including the caps.\nGreater than 0. Default 2.\nUsed by \"capsule\", \"cylinder\"."
+          "doc": "\"capsule\": Total height including the caps. Greater than 0. Default 2.\n\"cylinder\": Height. Greater than 0. Default 1."
         },
         {
           "name": "colliders",
@@ -120,7 +120,7 @@
         {
           "name": "mass",
           "ty": "number?",
-          "doc": "Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).\nGreater than 0."
+          "doc": "Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).\nGreater than 0."
         },
         {
           "name": "friction",
@@ -314,6 +314,48 @@
       ]
     },
     {
+      "name": "LightOptions",
+      "def": "{ type: (\"point\" | \"spot\")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "type",
+          "ty": "(\"point\" | \"spot\")?",
+          "doc": "Point or spot (Luau: `light.type`, `\"point\"` / `\"spot\"`).\nDefault \"point\"."
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": "Light color.\nDefault rgba(1, 1, 1, 1)."
+        },
+        {
+          "name": "intensity",
+          "ty": "number?",
+          "doc": "Brightness multiplier (0 = off). Must be 0 or more.\nAt least 0. Default 1."
+        },
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 m or more.\nAt least 0.01 m.\nDefaults to 10 m for point lights and 15 m for spot lights."
+        },
+        {
+          "name": "shadows",
+          "ty": "boolean?",
+          "doc": "Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).\nDefault false."
+        },
+        {
+          "name": "angle",
+          "ty": "number?",
+          "doc": "Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).\nUsed by \"spot\"."
+        },
+        {
+          "name": "softness",
+          "ty": "number?",
+          "doc": "0..1 = blurry edge.\nRange 0 to 1. Default 0.3.\nUsed by \"spot\"."
+        }
+      ]
+    },
+    {
       "name": "LightSpec",
       "def": "{ type: (\"point\" | \"spot\")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }",
       "doc": "",
@@ -336,7 +378,7 @@
         {
           "name": "range",
           "ty": "number?",
-          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 m or more.\nAt least 0.01 m. Default 10."
+          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 m or more.\nAt least 0.01 m.\nDefaults to 10 m for point lights and 15 m for spot lights."
         },
         {
           "name": "shadows",
@@ -377,7 +419,7 @@
     },
     {
       "name": "SpawnProps",
-      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | boolean | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
+      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | \"point\" | \"spot\" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
       "doc": "",
       "fields": [
         {
@@ -412,8 +454,8 @@
         },
         {
           "name": "data",
-          "ty": "{ number }?",
-          "doc": "Free per-material numbers for custom shaders (`object.data` in WGSL).\nDefault {0, 0, 0, 0}."
+          "ty": "(number | vector | { number } | { x: number, y: number, z: number, w: number })?",
+          "doc": "Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.\nDefault {0, 0, 0, 0}."
         },
         {
           "name": "blend",
@@ -433,17 +475,17 @@
         {
           "name": "pbr",
           "ty": "boolean?",
-          "doc": "Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the\nclassic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`.\nDefault false."
+          "doc": "Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.\nDefault false."
         },
         {
           "name": "metallic",
           "ty": "number?",
-          "doc": "0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped\n(like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not).\nRange 0 to 1. Default 0."
+          "doc": "0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.\nRange 0 to 1. Default 0."
         },
         {
           "name": "roughness",
           "ty": "number?",
-          "doc": "0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped\n(like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not).\nRange 0 to 1. Default 0.5."
+          "doc": "0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.\nRange 0 to 1. Default 0.5."
         },
         {
           "name": "emissive",
@@ -462,7 +504,7 @@
         },
         {
           "name": "body",
-          "ty": "(BodyType | boolean | BodySpec)?",
+          "ty": "(BodyType | true | BodySpec)?",
           "doc": "Adds a rigid body: a type name, `true` (dynamic) or a spec table."
         },
         {
@@ -472,8 +514,8 @@
         },
         {
           "name": "light",
-          "ty": "LightSpec?",
-          "doc": "Adds a point or spot light."
+          "ty": "(true | \"point\" | \"spot\" | LightOptions)?",
+          "doc": "Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`."
         },
         {
           "name": "shader",
@@ -1325,6 +1367,85 @@
       ]
     },
     {
+      "name": "TileObject",
+      "def": "{ id: number?, layer: string, name: string, type: string, shape: \"point\" | \"rectangle\", x: number, y: number, width: number, height: number, visible: boolean, properties: { [string]: any }, }",
+      "doc": "A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.",
+      "fields": [
+        {
+          "name": "id",
+          "ty": "number?",
+          "doc": "Positive Tiled object ID, or nil if the source has none."
+        },
+        {
+          "name": "layer",
+          "ty": "string",
+          "doc": "Full group/layer path."
+        },
+        {
+          "name": "name",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "type",
+          "ty": "string",
+          "doc": "Tiled class, falling back to the legacy type and then the empty string."
+        },
+        {
+          "name": "shape",
+          "ty": "\"point\" | \"rectangle\"",
+          "doc": ""
+        },
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": "Point position or rectangle's top-left corner in pixels, Y down."
+        },
+        {
+          "name": "y",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": "Scaled full extents; both zero for a point."
+        },
+        {
+          "name": "height",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "visible",
+          "ty": "boolean",
+          "doc": "Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable."
+        },
+        {
+          "name": "properties",
+          "ty": "{ [string]: any }",
+          "doc": "Custom JSON values by name. File paths and object IDs are data, not resolved references."
+        }
+      ]
+    },
+    {
+      "name": "TileObjectOptions",
+      "def": "{ origin: (vector | { number } | { x: number, y: number })?, scale: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "origin",
+          "ty": "(vector | { number } | { x: number, y: number })?",
+          "doc": "Map draw origin, after scaling. Default {0, 0}. A vector uses its x and y."
+        },
+        {
+          "name": "scale",
+          "ty": "number?",
+          "doc": "Same positive scale as draw.tilemap. Default 1."
+        }
+      ]
+    },
+    {
       "name": "TimelineCue",
       "def": "{ at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }",
       "doc": "",
@@ -1352,6 +1473,33 @@
         {
           "name": "duration",
           "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "CameraShot",
+      "def": "{ position: vector?, rotation: vector?, fov: number?, look_at: (vector | Object)?, }",
+      "doc": "A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "fov",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "look_at",
+          "ty": "(vector | Object)?",
           "doc": ""
         }
       ]
@@ -1488,6 +1636,60 @@
           "name": "layers",
           "ty": "(string | { string })?",
           "doc": "collision layer(s) that count as ground (default all)"
+        }
+      ]
+    },
+    {
+      "name": "BodyIkTarget",
+      "def": "{ bone: string, target: vector | Object, weight: number? }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "bone",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "target",
+          "ty": "vector | Object",
+          "doc": ""
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "FullBodyIkSpec",
+      "def": "{ root: string, targets: { BodyIkTarget }, max_shift: number?, limit: number?, iterations: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "root",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "targets",
+          "ty": "{ BodyIkTarget }",
+          "doc": ""
+        },
+        {
+          "name": "max_shift",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "limit",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "iterations",
+          "ty": "number?",
+          "doc": ""
         }
       ]
     },
@@ -1643,7 +1845,7 @@
         {
           "name": "spin",
           "ty": "(number | { number })?",
-          "doc": "Turns per second at random in this range (radians).\nDefault 0."
+          "doc": "Angular speed in radians per second. A pair gives a random range.\nDefault 0."
         },
         {
           "name": "blend",
@@ -2305,8 +2507,8 @@
     },
     {
       "name": "SkySpec",
-      "def": "{ top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?, }",
-      "doc": "atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze\n(1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns\n(time of day); follow_sun = false keeps the first bake.",
+      "def": "{ top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?, clouds: number?, stars: number?, moon: boolean?, }",
+      "doc": "atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze\n(1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns\n(time of day); follow_sun = false keeps the first bake. Setting clouds, stars or moon selects this atmosphere,\neven at 0 or false. Omit these keys for an image cubemap.",
       "fields": [
         {
           "name": "top",
@@ -2357,6 +2559,21 @@
           "name": "follow_sun",
           "ty": "boolean?",
           "doc": ""
+        },
+        {
+          "name": "clouds",
+          "ty": "number?",
+          "doc": "Cloud coverage, clamped to 0..1. Default 0."
+        },
+        {
+          "name": "stars",
+          "ty": "number?",
+          "doc": "Star brightness after sunset, clamped to 0..1. Default 0."
+        },
+        {
+          "name": "moon",
+          "ty": "boolean?",
+          "doc": "Draw the moon opposite the sun at night. Default false."
         }
       ]
     },
@@ -2378,7 +2595,34 @@
     {
       "name": "GiProbesSettings",
       "def": "{ min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?, } | boolean",
-      "doc": "Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,\n`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance\nbetween probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce, `auto` follows the camera with a\n32 m cube instead of `min` / `max` (default false)."
+      "doc": "Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,\n`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance\nbetween probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),\na grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes."
+    },
+    {
+      "name": "GiVolumeSettings",
+      "def": "{ min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?, }",
+      "doc": "One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.",
+      "fields": [
+        {
+          "name": "min",
+          "ty": "(vector | { number })",
+          "doc": ""
+        },
+        {
+          "name": "max",
+          "ty": "(vector | { number })",
+          "doc": ""
+        },
+        {
+          "name": "spacing",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "MotionBlurSettings",
@@ -3228,7 +3472,7 @@
         {
           "name": "update",
           "ty": "string?",
-          "doc": "\"once\" (default): on first sight and when the probe changes; \"always\": every frame; \"manual\": only on update()"
+          "doc": "\"once\" (default): on first sight and when the probe changes; \"always\": refresh as capture capacity permits; \"manual\": on update() or field changes"
         },
         {
           "name": "resolution",
@@ -3592,6 +3836,21 @@
           "doc": ""
         },
         {
+          "name": "sheen_color",
+          "ty": "Color?",
+          "doc": ""
+        },
+        {
+          "name": "sheen_color_map",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
+          "name": "sheen_roughness_map",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
           "name": "transmission",
           "ty": "number",
           "doc": "how much of the opaque scene behind the surface shows through, 0..1 (glass, water, ice)"
@@ -3844,6 +4103,42 @@
           "doc": "soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on"
         },
         {
+          "name": "with_sheen_color",
+          "generics": "",
+          "params": [
+            {
+              "name": "color",
+              "ty": "ColorLike",
+              "optional": false
+            },
+            {
+              "name": "roughness",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "independent fabric tint at full strength; roughness defaults to 0 as in glTF, turns PBR on"
+        },
+        {
+          "name": "with_sheen_maps",
+          "generics": "",
+          "params": [
+            {
+              "name": "color",
+              "ty": "(Texture | string)?",
+              "optional": true
+            },
+            {
+              "name": "roughness",
+              "ty": "(Texture | string)?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "optional sRGB tint and linear alpha roughness maps; nil clears a slot"
+        },
+        {
           "name": "with_transmission",
           "generics": "",
           "params": [
@@ -4018,6 +4313,34 @@
           "doc": ""
         },
         {
+          "name": "retarget_humanoid",
+          "generics": "",
+          "params": [
+            {
+              "name": "source",
+              "ty": "Model",
+              "optional": false
+            },
+            {
+              "name": "clip",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "map",
+              "ty": "{ [string]: string }?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "transfer across bind frames and different proportions, optionally overriding source-to-target bone names"
+        },
+        {
           "name": "free",
           "generics": "",
           "params": [],
@@ -4115,10 +4438,56 @@
         {
           "name": "layers",
           "ty": "{ string }",
-          "doc": ""
+          "doc": "Tile layers only. Object layers have their own index and never change map:get's default layer."
+        },
+        {
+          "name": "object_layers",
+          "ty": "{ string }",
+          "doc": "Full Tiled object-layer paths in source order. Empty on Tilemap.new."
         }
       ],
       "methods": [
+        {
+          "name": "objects",
+          "generics": "",
+          "params": [
+            {
+              "name": "layer",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileObjectOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "{ TileObject }",
+          "doc": "Points and axis-aligned rectangles in file order. Group and layer offsets are applied before scale and origin."
+        },
+        {
+          "name": "object",
+          "generics": "",
+          "params": [
+            {
+              "name": "layer",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "nameOrId",
+              "ty": "string | number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileObjectOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "TileObject?",
+          "doc": "Look up a unique name or numeric Tiled ID. Missing or unsupported objects return nil; ambiguous matches are errors."
+        },
         {
           "name": "get",
           "generics": "",
@@ -4140,7 +4509,7 @@
             }
           ],
           "ret": "number",
-          "doc": ""
+          "doc": "One-based column and row. A Tiled layer with spark.markers=true remains readable by name."
         },
         {
           "name": "set",
@@ -4240,7 +4609,7 @@
             }
           ],
           "ret": "number",
-          "doc": "Replace the object's static XY body with merged solid cells. Returns the number of rectangles."
+          "doc": "Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles."
         },
         {
           "name": "autotile",
@@ -4810,6 +5179,32 @@
       ],
       "methods": [
         {
+          "name": "pause",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Pause or resume this voice without touching the rest of its mixer bus."
+        },
+        {
+          "name": "resume",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
           "name": "stop",
           "generics": "",
           "params": [
@@ -5129,13 +5524,13 @@
         },
         {
           "name": "angle",
-          "ty": "number",
-          "doc": "Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).\nUsed by \"spot\"."
+          "ty": "number?",
+          "doc": "Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).\nUsed by \"spot\".\nReads `nil` on a point light."
         },
         {
           "name": "softness",
-          "ty": "number",
-          "doc": "0..1 = blurry edge.\nRange 0 to 1.\nUsed by \"spot\"."
+          "ty": "number?",
+          "doc": "0..1 = blurry edge.\nRange 0 to 1.\nUsed by \"spot\".\nReads `nil` on a point light."
         }
       ],
       "methods": [],
@@ -5157,7 +5552,12 @@
         {
           "name": "count",
           "ty": "number",
-          "doc": "Particles alive right now."
+          "doc": "Particles alive right now, including the ones fading after their owner was destroyed."
+        },
+        {
+          "name": "compute",
+          "ty": "boolean",
+          "doc": "True when persistent simulation was requested. Does not require a GPU in a headless game."
         }
       ],
       "methods": [
@@ -5172,7 +5572,33 @@
             }
           ],
           "ret": "()",
-          "doc": ""
+          "doc": "Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone."
+        },
+        {
+          "name": "set_compute",
+          "generics": "",
+          "params": [
+            {
+              "name": "enabled",
+              "ty": "boolean",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Switch modes on the next particle update. Preserves live particles, pending bursts and the random stream."
+        },
+        {
+          "name": "burst_gpu",
+          "generics": "",
+          "params": [
+            {
+              "name": "count",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Emits once. True selects a vertex-simulated burst; false keeps the current mode or means no births."
         },
         {
           "name": "remove",
@@ -5358,8 +5784,8 @@
         },
         {
           "name": "data",
-          "ty": "{ number }",
-          "doc": "Free per-material numbers for custom shaders (`object.data` in WGSL).\nDefault {0, 0, 0, 0}."
+          "ty": "{ x: number, y: number, z: number, w: number }",
+          "doc": "Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.\nReturns a copy with four named fields, initially all zero."
         },
         {
           "name": "blend",
@@ -5379,17 +5805,17 @@
         {
           "name": "pbr",
           "ty": "boolean",
-          "doc": "Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the\nclassic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`.\nDefault false."
+          "doc": "Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.\nDefault false."
         },
         {
           "name": "metallic",
           "ty": "number",
-          "doc": "0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped\n(like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not).\nRange 0 to 1. Default 0."
+          "doc": "0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.\nRange 0 to 1. Default 0."
         },
         {
           "name": "roughness",
           "ty": "number",
-          "doc": "0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped\n(like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not).\nRange 0 to 1. Default 0.5."
+          "doc": "0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.\nRange 0 to 1. Default 0.5."
         },
         {
           "name": "emissive",
@@ -5418,13 +5844,13 @@
         },
         {
           "name": "mass",
-          "ty": "number",
-          "doc": "Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).\nGreater than 0."
+          "ty": "number?",
+          "doc": "Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).\nGreater than 0.\nReads `nil` without a 3D body or when mass is automatic."
         },
         {
           "name": "layer",
-          "ty": "string",
-          "doc": "Collision layer: any name (`\"player\"`, `\"debris\"`), empty = `\"default\"`. Layers collide unless\n`Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names."
+          "ty": "string?",
+          "doc": "Collision layer: any name (`\"player\"`, `\"debris\"`), empty = `\"default\"`. Layers collide unless\n`Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.\nReads `nil` without a 3D body."
         },
         {
           "name": "sensor",
@@ -5433,8 +5859,8 @@
         },
         {
           "name": "gravity_scale",
-          "ty": "number",
-          "doc": "Multiplier of the world gravity for this body (0 = floats, negative = rises).\nDefault 1."
+          "ty": "number?",
+          "doc": "Multiplier of the world gravity for this body (0 = floats, negative = rises).\nDefault 1.\nReads `nil` without a 3D body."
         },
         {
           "name": "velocity",
@@ -5741,7 +6167,7 @@
             },
             {
               "name": "fn",
-              "ty": "(...any) -> any",
+              "ty": "(...any) -> ...any",
               "optional": false
             },
             {
@@ -5764,7 +6190,7 @@
             },
             {
               "name": "fn",
-              "ty": "(...any) -> any",
+              "ty": "(...any) -> ...any",
               "optional": false
             },
             {
@@ -6162,6 +6588,24 @@
           "doc": ""
         },
         {
+          "name": "motion_warp",
+          "generics": "",
+          "params": [
+            {
+              "name": "target",
+              "ty": "vector?",
+              "optional": true
+            },
+            {
+              "name": "seconds",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "guide horizontal root motion to a world-space target over a positive duration; nil cancels"
+        },
+        {
           "name": "ik",
           "generics": "",
           "params": [
@@ -6178,6 +6622,19 @@
           ],
           "ret": "()",
           "doc": ""
+        },
+        {
+          "name": "full_body_ik",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "FullBodyIkSpec?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "solve several world-space goals on one skeleton after limb IK; nil releases them"
         },
         {
           "name": "foot_ik",
@@ -6254,12 +6711,12 @@
           "params": [
             {
               "name": "spec",
-              "ty": "(BodyType | boolean | BodySpec)?",
+              "ty": "(BodyType | true | BodySpec)?",
               "optional": true
             }
           ],
           "ret": "()",
-          "doc": "physics"
+          "doc": "physics\nOmit the spec or pass `true` for a dynamic body. To remove a body, call `remove_body()`."
         },
         {
           "name": "remove_body",
@@ -6732,6 +7189,34 @@
           "doc": "Pins or unpins one grid particle; false when (col, row) is outside the grid."
         },
         {
+          "name": "pin_to",
+          "generics": "",
+          "params": [
+            {
+              "name": "col",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "target",
+              "ty": "Object",
+              "optional": false
+            },
+            {
+              "name": "offset",
+              "ty": "vector?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Bind a grid particle to a bone or object, with an optional target-local offset. False outside the grid."
+        },
+        {
           "name": "reset",
           "generics": "",
           "params": [],
@@ -6743,7 +7228,7 @@
           "generics": "",
           "params": [],
           "ret": "()",
-          "doc": "Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error."
+          "doc": "Removes the cloth; the mesh keeps its last pose. Saved mesh handles stay valid, but this cloth handle goes stale."
         }
       ],
       "doc": "A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver."
@@ -7094,7 +7579,7 @@
         {
           "name": "position",
           "ty": "vector?",
-          "doc": ""
+          "doc": "World-space centre. Set a vector to move the projection; reads nil after removal."
         },
         {
           "name": "color",
@@ -7289,6 +7774,127 @@
     }
   ],
   "namespaces": [
+    {
+      "name": "Cutscene",
+      "members": [
+        {
+          "Function": {
+            "name": "camera",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "shot",
+                "ty": "CameraShot",
+                "optional": false
+              },
+              {
+                "name": "duration",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "animation",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "actor",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "clip",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "PlayOptions?",
+                "optional": true
+              },
+              {
+                "name": "duration",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": "Starts from the beginning and plays once by default. Supply a duration when looping."
+          }
+        },
+        {
+          "Function": {
+            "name": "audio",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "SoundOptions?",
+                "optional": true
+              },
+              {
+                "name": "duration",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": "A duration stops this particular sound, not its bus. Required when looping."
+          }
+        },
+        {
+          "Function": {
+            "name": "event",
+            "generics": "",
+            "params": [
+              {
+                "name": "at",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "",
+                "ty": "...any",
+                "optional": false
+              }
+            ],
+            "ret": "TimelineCue",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Create cues for timeline(). Times and optional playback lengths are in game seconds."
+    },
     {
       "name": "particles2d",
       "members": [
@@ -7705,7 +8311,7 @@
               }
             ],
             "ret": "Texture",
-            "doc": ""
+            "doc": "Loads a PNG, JPEG, BMP or WebP as a single texture. Use Video for playback."
           }
         },
         {
@@ -8098,6 +8704,13 @@
             "ty": "Color",
             "doc": ""
           }
+        },
+        {
+          "Field": {
+            "name": "CYAN",
+            "ty": "Color",
+            "doc": ""
+          }
         }
       ],
       "doc": ""
@@ -8327,6 +8940,13 @@
         },
         {
           "Field": {
+            "name": "meshlet_lod",
+            "ty": "boolean",
+            "doc": "GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes)."
+          }
+        },
+        {
+          "Field": {
             "name": "shadows",
             "ty": "boolean",
             "doc": ""
@@ -8385,7 +9005,7 @@
           "Field": {
             "name": "volumetric_light",
             "ty": "number",
-            "doc": "sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)"
+            "doc": "Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa).\nSun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube."
           }
         },
         {
@@ -8425,16 +9045,44 @@
         },
         {
           "Field": {
+            "name": "gi_volumes",
+            "ty": "{ GiVolumeSettings }?",
+            "doc": "Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add."
+          }
+        },
+        {
+          "Field": {
+            "name": "gi_bake",
+            "ty": "string?",
+            "doc": "Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing."
+          }
+        },
+        {
+          "Field": {
+            "name": "gi_stream",
+            "ty": "{ string }?",
+            "doc": "One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears."
+          }
+        },
+        {
+          "Field": {
+            "name": "gi_stream_status",
+            "ty": "{ string }?",
+            "doc": "Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable."
+          }
+        },
+        {
+          "Field": {
             "name": "contact_shadows",
             "ty": "number",
-            "doc": "small sun shadows where objects touch, traced on screen (0 = off, 1 = full)"
+            "doc": "screen-space contact shadows from the sun and local lights (0 = off, 1 = full)"
           }
         },
         {
           "Field": {
             "name": "contact_shadow_length",
             "ty": "number",
-            "doc": "how far (meters) a contact shadow ray looks towards the sun (default 0.4)"
+            "doc": "maximum contact ray length in meters (default 0.4); local rays stop at the light"
           }
         },
         {
@@ -8455,7 +9103,7 @@
           "Field": {
             "name": "debug_view",
             "ty": "string",
-            "doc": "shows one lighting input instead of the image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\""
+            "doc": "\"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"probe_coverage\" | \"light_complexity\" | \"wireframe\" | \"overdraw\"\nprobe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"
           }
         },
         {
@@ -8835,7 +9483,7 @@
               }
             ],
             "ret": "()",
-            "doc": "Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a\nbackground thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell\nsize only changes the options."
+            "doc": "Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a\nbackground thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell\nsize only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker."
           }
         },
         {
@@ -9543,7 +10191,7 @@
               }
             ],
             "ret": "(number, number)",
-            "doc": ""
+            "doc": "Draw on the active canvas layer at x,y in virtual pixels; return the text block's width and height."
           }
         },
         {
@@ -11118,7 +11766,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj)."
+            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).\nA boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.\nRead points and rectangles with map:objects or map:object. An object-only level needs no tileset."
           }
         }
       ],
@@ -11838,6 +12486,61 @@
         },
         {
           "Function": {
+            "name": "pad_button",
+            "generics": "",
+            "params": [
+              {
+                "name": "button",
+                "ty": "PadButton",
+                "optional": false
+              },
+              {
+                "name": "down",
+                "ty": "boolean",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "pad_axis",
+            "generics": "",
+            "params": [
+              {
+                "name": "axis",
+                "ty": "PadAxis",
+                "optional": false
+              },
+              {
+                "name": "value",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "tap_pad",
+            "generics": "",
+            "params": [
+              {
+                "name": "button",
+                "ty": "PadButton",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
             "name": "click",
             "generics": "",
             "params": [
@@ -12156,7 +12859,16 @@
             "generics": "",
             "params": [],
             "ret": "{ string }",
-            "doc": "every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once"
+            "doc": "every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once"
+          }
+        },
+        {
+          "Function": {
+            "name": "played_sounds",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": "File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output.\nFor a sound triggered on press, read immediately after test.tap(\"e\") or test.press(\"e\") followed by test.frames(2).\ntest.frames(1) after press is too early: the game has updated but the frame has not finished."
           }
         },
         {
@@ -12172,6 +12884,21 @@
             ],
             "ret": "boolean",
             "doc": "true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)"
+          }
+        },
+        {
+          "Function": {
+            "name": "sees_exact",
+            "generics": "",
+            "params": [
+              {
+                "name": "s",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "true when one drawn string is exactly s"
           }
         },
         {
@@ -12286,7 +13013,7 @@
               }
             ],
             "ret": "()",
-            "doc": ""
+            "doc": "Store a value in this game's slot. Changes are batched at frame end; nil removes the key."
           }
         },
         {
@@ -12306,7 +13033,7 @@
               }
             ],
             "ret": "T",
-            "doc": ""
+            "doc": "Read a stored value or the supplied default if the key is absent."
           }
         },
         {
@@ -12321,7 +13048,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": ""
+            "doc": "Whether this slot contains the key."
           }
         },
         {
@@ -12335,8 +13062,8 @@
                 "optional": false
               }
             ],
-            "ret": "()",
-            "doc": ""
+            "ret": "boolean",
+            "doc": "Remove a key and return whether it was present."
           }
         },
         {
@@ -12345,7 +13072,7 @@
             "generics": "",
             "params": [],
             "ret": "()",
-            "doc": ""
+            "doc": "Remove game keys but keep the migration version."
           }
         },
         {
@@ -12363,7 +13090,7 @@
             "generics": "",
             "params": [],
             "ret": "()",
-            "doc": ""
+            "doc": "Wait for writes. Raises on I/O failure or if another player changed this slot on disk."
           }
         },
         {
@@ -12372,7 +13099,7 @@
             "generics": "",
             "params": [],
             "ret": "string?",
-            "doc": ""
+            "doc": "The file backing this slot, or nil for an in-memory headless run."
           }
         },
         {
@@ -12996,7 +13723,14 @@
           "Field": {
             "name": "id",
             "ty": "number?",
-            "doc": "This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected"
+            "doc": "Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect."
+          }
+        },
+        {
+          "Field": {
+            "name": "dedicated",
+            "ty": "boolean",
+            "doc": "Read-only: true when launched by `spark serve` or `--serve`, even before net.host; false in ordinary headless runs."
           }
         },
         {
@@ -13977,12 +14711,12 @@
       "params": [
         {
           "name": "spec",
-          "ty": "LightSpec",
-          "optional": false
+          "ty": "LightSpec?",
+          "optional": true
         }
       ],
       "ret": "Object",
-      "doc": ""
+      "doc": "Creates a standalone light object; `light()` creates a point light with default settings."
     },
     {
       "name": "find",
@@ -14319,7 +15053,7 @@
         },
         {
           "name": "fn",
-          "ty": "(...any) -> any",
+          "ty": "(...any) -> ...any",
           "optional": false
         },
         {
@@ -14342,7 +15076,7 @@
         },
         {
           "name": "fn",
-          "ty": "(...any) -> any",
+          "ty": "(...any) -> ...any",
           "optional": false
         },
         {
@@ -14511,7 +15245,7 @@
         }
       ],
       "ret": "ReflectionProbe",
-      "doc": "A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway\ninstead of the sky. Outside every box, and where `blend` leaves room, surfaces keep reflecting the sky. At most 8\nprobes exist at once; adding one more drops the oldest. Not saved with the scene."
+      "doc": "A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway\ninstead of the sky. Outside every box, and where `blend` leaves room, surfaces keep reflecting the sky. At most 8\nprobes exist at once; adding one more drops the oldest. Not saved with the scene.\nCaptures include up to 16 nearby point/spot lights, even off camera, with no shadows. Use \"always\" for moving lights."
     },
     {
       "name": "tr",
@@ -14740,7 +15474,7 @@
             "name": "data",
             "lua": "data",
             "kind": "vec4",
-            "luau_type": "{ number }",
+            "luau_type": "{ x: number, y: number, z: number, w: number }",
             "doc": "Free per-material numbers for custom shaders (`object.data` in WGSL).",
             "default": [
               0.0,
@@ -14980,6 +15714,76 @@
             "step": 0.01,
             "read_only": false,
             "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "sheen_color",
+            "kind": "option",
+            "luau_type": "Color?",
+            "doc": "Optional independent fabric tint (sRGB like other Spark colors). Without it, sheen keeps the legacy base tint.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "sheen_color_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Multiplies the fabric tint with the texture's sRGB color, ignoring alpha.",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "sheen_roughness_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Multiplies the fabric roughness with the texture's linear alpha, ignoring RGB.",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "sheen_color_uv",
+            "kind": "struct",
+            "luau_type": "TextureTransform",
+            "doc": "Imported UV transform for the fabric RGB map. Applied after material tiling.",
+            "default": {
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "rotation": 0.0,
+              "scale": [
+                1.0,
+                1.0
+              ]
+            },
+            "read_only": false,
+            "hidden": true,
+            "transient": false
+          },
+          {
+            "name": "sheen_roughness_uv",
+            "kind": "struct",
+            "luau_type": "TextureTransform",
+            "doc": "Imported UV transform for the fabric alpha map. Separate even for a packed image.",
+            "default": {
+              "offset": [
+                0.0,
+                0.0
+              ],
+              "rotation": 0.0,
+              "scale": [
+                1.0,
+                1.0
+              ]
+            },
+            "read_only": false,
+            "hidden": true,
             "transient": false
           },
           {
@@ -15282,7 +16086,7 @@
             "name": "mass",
             "lua": "mass",
             "kind": "option",
-            "luau_type": "number",
+            "luau_type": "number?",
             "doc": "Total mass in kg. `None` = computed from volume (density 1).",
             "default": null,
             "range": {
@@ -15325,7 +16129,7 @@
             "name": "layer",
             "lua": "layer",
             "kind": "string",
-            "luau_type": "string",
+            "luau_type": "string?",
             "doc": "Collision layer: any name (`\"player\"`, `\"debris\"`), empty = `\"default\"`. Layers collide unless\n[`Physics::set_layers_collide`] says otherwise; queries can look at some layers only. At most 32 names.",
             "default": "",
             "read_only": false,
@@ -15357,7 +16161,7 @@
             "name": "gravity_scale",
             "lua": "gravity_scale",
             "kind": "float",
-            "luau_type": "number",
+            "luau_type": "number?",
             "doc": "Multiplier of the world gravity for this body (0 = floats, negative = rises).",
             "default": 1.0,
             "read_only": false,
@@ -16466,7 +17270,7 @@
             "name": "spin",
             "kind": "vec2",
             "luau_type": "vector",
-            "doc": "Turns per second at random in this range, in radians: `[min, max]`.",
+            "doc": "Angular speed in radians per second, sampled from `[min, max]`.",
             "default": [
               0.0,
               0.0
@@ -16984,7 +17788,7 @@
               },
               {
                 "name": "Always",
-                "doc": "Every frame (a moving object or light inside the box).",
+                "doc": "Keep refreshing as capture capacity permits (a moving object or light inside the box).",
                 "fields": []
               },
               {
@@ -17302,7 +18106,7 @@
             "name": "chunk_size",
             "kind": "int",
             "luau_type": "number",
-            "doc": "Chunk grid subdivision size.",
+            "doc": "Cells per side of a render chunk. The image determines sample resolution, not this budget.",
             "default": 32,
             "range": {
               "min": 16.0,
@@ -17317,7 +18121,7 @@
             "name": "heightmap",
             "kind": "string",
             "luau_type": "string",
-            "doc": "Project-relative heightmap image path (empty = flat terrain).",
+            "doc": "Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=513).",
             "default": "",
             "read_only": false,
             "hidden": false,

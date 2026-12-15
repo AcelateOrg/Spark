@@ -35,7 +35,7 @@ use spark_core::doc::{
     FileKind, FileNode, MAX_DEPTH, PrefabMember, RESERVED_COMPONENTS, SceneFile, asset_path, mesh_from_value, normalize_component,
 };
 use spark_core::registry::registry;
-use spark_core::{MeshSource, NodeId};
+use spark_core::{MATERIAL_ASSETS, MeshSource, NodeId};
 use spark_reflect::{FieldFlags, Value};
 
 use crate::read::parse;
@@ -1065,8 +1065,14 @@ fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mu
     }
     for (name, cv) in &live.components {
         let mut w = |m: String| warn(describe(format!("{name}: {m}")));
+        // Capture omits empty map slots. Check before saveable removes runtime-only handles:
+        // those warn and keep the inherited asset, unlike a deliberate clear. TOML has no null.
+        let base = prefab.component(name);
+        let cleared_map = name == "material"
+            && base
+                .is_some_and(|m| MATERIAL_ASSETS.into_iter().any(|k| m.field(k).and_then(asset_path).is_some() && cv.field(k).is_none()));
         let Some(cv) = saveable(name, cv, &mut w) else { continue };
-        if live.replaced_components.contains(name) {
+        if cleared_map || live.replaced_components.contains(name) {
             if root {
                 inst.set_component(name, cv);
             } else {
@@ -1074,7 +1080,7 @@ fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mu
             }
             continue;
         }
-        match prefab.component(name) {
+        match base {
             Some(pv) if *pv == cv => {}
             None if root => inst.set_component(name, cv),
             None => inst.overrides.push((format!("{at}{name}"), cv)),

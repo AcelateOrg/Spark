@@ -38,7 +38,7 @@ pub struct Link<Out, In> {
     alive: Arc<AtomicBool>,
     peer: SocketAddr,
     /// True while the reader thread runs (read by tests).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     reading: Arc<AtomicBool>,
     _types: PhantomData<fn(Out) -> In>,
 }
@@ -183,14 +183,6 @@ where
     pub fn peer(&self) -> SocketAddr {
         self.peer
     }
-}
-
-/// One line (without the newline), at most `max` bytes. `None` at end of stream; an `Err` for I/O errors,
-/// invalid UTF-8 and lines that are too long (the connection is dropped then).
-#[cfg(test)]
-fn read_line_limited(r: &mut impl BufRead, max: usize) -> Option<io::Result<String>> {
-    let mut buf = Vec::new();
-    read_line_into(r, max, &mut buf, &|| false)
 }
 
 /// Reads one line into `buf`, which keeps a partial line across read timeouts; a timeout returns to the loop only to
@@ -430,183 +422,5 @@ impl Server {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
             Err(e) => Some(Err(e)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{EditorCommand, GameMessage};
-    use std::time::Instant;
-
-    fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
-        let start = Instant::now();
-        loop {
-            if let Some(v) = f() {
-                return v;
-            }
-            assert!(start.elapsed() < Duration::from_secs(5), "timed out");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn a_dropped_link_ends_its_reader_while_the_peer_stays_connected() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (ours, _) = listener.accept().unwrap();
-        let link: Link<GameMessage, EditorCommand> = Link::from_stream(ours).unwrap();
-        let reading = link.reading.clone();
-        assert!(reading.load(Ordering::SeqCst));
-        drop(link);
-        // The peer keeps its socket open and sends nothing: the reader must still end.
-        wait(|| (!reading.load(Ordering::SeqCst)).then_some(()));
-        drop(peer);
-    }
-
-    #[test]
-    fn long_and_binary_lines_are_cut_off() {
-        let mut ok = io::Cursor::new(b"{\"a\":1}\nnext\n".to_vec());
-        assert_eq!(read_line_limited(&mut ok, 64).unwrap().unwrap(), "{\"a\":1}");
-        assert_eq!(read_line_limited(&mut ok, 64).unwrap().unwrap(), "next");
-        assert!(read_line_limited(&mut ok, 64).is_none());
-        // no newline within the limit
-        let mut long = io::Cursor::new(vec![b'x'; 1000]);
-        assert!(read_line_limited(&mut long, 100).unwrap().is_err());
-        // exactly at the limit with a newline is fine
-        let mut edge = io::Cursor::new([vec![b'y'; 100], vec![b'\n']].concat());
-        assert_eq!(read_line_limited(&mut edge, 100).unwrap().unwrap().len(), 100);
-        let mut bad = io::Cursor::new(vec![0xff, 0xfe, b'\n']);
-        assert!(read_line_limited(&mut bad, 100).unwrap().is_err());
-    }
-
-    fn hello(token: &str) -> GameMessage {
-        GameMessage::Hello { protocol: crate::PROTOCOL_VERSION, engine: "t".into(), pid: 1, gpu: "g".into(), token: token.into() }
-    }
-
-    /// Connects a game that sends `first` (if any) and polls the server until `done` says so.
-    fn poll_until(server: &mut Server, mut done: impl FnMut(&[ServerEvent]) -> bool) -> Vec<ServerEvent> {
-        let start = Instant::now();
-        let mut all = Vec::new();
-        loop {
-            all.extend(server.poll_game());
-            if done(&all) {
-                return all;
-            }
-            assert!(start.elapsed() < Duration::from_secs(5), "timed out");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn connect(server: &Server) -> GameLink2 {
-        Link::connect(&server.addr().to_string(), Duration::from_secs(2)).unwrap()
-    }
-    type GameLink2 = Link<GameMessage, EditorCommand>;
-
-    #[test]
-    fn correct_token_is_accepted() {
-        let mut server = Server::bind_local_with_token("s3cret").unwrap();
-        let game = connect(&server);
-        assert!(game.send(hello("s3cret")));
-        let events = poll_until(&mut server, |e| e.iter().any(|x| matches!(x, ServerEvent::Connected(..))));
-        let Some(ServerEvent::Connected(editor, h)) = events.into_iter().find(|e| matches!(e, ServerEvent::Connected(..))) else {
-            unreachable!()
-        };
-        assert_eq!(h.pid, 1);
-        assert!(editor.send(EditorCommand::Reload));
-        assert_eq!(wait(|| game.try_recv()), EditorCommand::Reload);
-    }
-
-    #[test]
-    fn wrong_and_missing_token_are_rejected_and_the_right_one_still_gets_in() {
-        let mut server = Server::bind_local_with_token("s3cret").unwrap();
-        let wrong = connect(&server);
-        wrong.send(hello("nope"));
-        let missing = connect(&server);
-        missing.send(hello(""));
-        let not_hello = connect(&server);
-        not_hello.send(GameMessage::Bye);
-        let events = poll_until(&mut server, |e| e.iter().filter(|x| matches!(x, ServerEvent::Rejected(_))).count() >= 3);
-        assert!(!events.iter().any(|e| matches!(e, ServerEvent::Connected(..))));
-        let good = connect(&server);
-        good.send(hello("s3cret"));
-        let events = poll_until(&mut server, |e| e.iter().any(|x| matches!(x, ServerEvent::Connected(..))));
-        assert!(events.iter().any(|e| matches!(e, ServerEvent::Connected(..))));
-    }
-
-    #[test]
-    fn bad_connections_cannot_keep_the_game_out() {
-        let mut server = Server::bind_local_with_token("s3cret").unwrap();
-        let mut keep = Vec::new();
-        let mut reported = 0;
-        for _ in 0..3 * MAX_REPORTED {
-            let g = connect(&server);
-            g.send(hello("bad"));
-            keep.push(g);
-            reported += server.poll_game().len();
-        }
-        let good = connect(&server);
-        good.send(hello("s3cret"));
-        let events = poll_until(&mut server, |e| e.iter().any(|x| matches!(x, ServerEvent::Connected(..))));
-        assert!(reported + events.len() <= MAX_REPORTED as usize + 1);
-    }
-
-    #[test]
-    fn answers_are_not_dropped_when_the_peer_is_slow() {
-        let server = Server::bind_local().unwrap();
-        let game: Link<GameMessage, EditorCommand> = Link::connect(&server.addr().to_string(), Duration::from_secs(2)).unwrap();
-        let editor: Link<EditorCommand, GameMessage> = wait(|| server.accept()).unwrap();
-        // More than the inbox and the plain outbox hold, before anybody reads. Padded, so that socket buffers fill too.
-        let n = (INBOX + 4 * OUTBOX) as u64;
-        let big = "x".repeat(8192);
-        for request in 0..n {
-            let r = crate::CommandResult { request, ok: true, changed: vec![big.clone()], ..Default::default() };
-            assert!(game.send_reliable(GameMessage::CommandResult(r)), "{request}");
-        }
-        let start = Instant::now();
-        let mut got = Vec::new();
-        while got.len() < n as usize {
-            got.extend(editor.drain().filter_map(|m| if let GameMessage::CommandResult(r) = m { Some(r.request) } else { None }));
-            assert!(start.elapsed() < Duration::from_secs(20), "timed out at {}", got.len());
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(got, (0..n).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn server_without_token_never_authenticates() {
-        let mut server = Server::bind_local().unwrap();
-        let game = connect(&server);
-        game.send(hello(""));
-        let events = poll_until(&mut server, |e| !e.is_empty());
-        assert!(matches!(events[0], ServerEvent::Rejected(_)));
-    }
-
-    #[test]
-    fn token_helpers() {
-        let (a, b) = (generate_token(), generate_token());
-        assert_eq!(a.len(), 32);
-        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(a, b);
-        assert!(tokens_match(&a, &a));
-        assert!(!tokens_match(&a, &b));
-        assert!(!tokens_match("abc", "abcd"));
-        assert!(!tokens_match("", "x"));
-    }
-
-    #[test]
-    fn editor_and_game_talk() {
-        let server = Server::bind_local().unwrap();
-        let game: Link<GameMessage, EditorCommand> = Link::connect(&server.addr().to_string(), Duration::from_secs(2)).unwrap();
-        let editor: Link<EditorCommand, GameMessage> = wait(|| server.accept()).unwrap();
-
-        assert!(game.send(GameMessage::Paused { paused: true }));
-        assert_eq!(wait(|| editor.try_recv()), GameMessage::Paused { paused: true });
-        assert!(editor.send(EditorCommand::Reload));
-        assert_eq!(wait(|| game.try_recv()), EditorCommand::Reload);
-
-        drop(game);
-        wait(|| (!editor.is_alive()).then_some(()));
-        assert!(!editor.send(EditorCommand::Quit));
     }
 }

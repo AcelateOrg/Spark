@@ -15,33 +15,37 @@ struct LuaPlaylist(PlaylistId);
 impl UserData for LuaPlaylist {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("index", |lua, this| {
-            with(lua, |w| w.audio.playlist_status(this.0).map(|(index, _)| index + 1).ok_or_else(|| rt("playlist no longer exists")))
+            with(lua, |w| w.audio().playlist_status(this.0).map(|(index, _)| index + 1).ok_or_else(|| rt("playlist no longer exists")))
         });
         f.add_field_method_get("playing", |lua, this| {
-            with(lua, |w| w.audio.playlist_status(this.0).map(|(_, playing)| playing).ok_or_else(|| rt("playlist no longer exists")))
+            with(lua, |w| w.audio().playlist_status(this.0).map(|(_, playing)| playing).ok_or_else(|| rt("playlist no longer exists")))
         });
         f.add_field_method_get("paused", |lua, this| {
-            with(lua, |w| w.audio.playlist_paused(this.0).ok_or_else(|| rt("playlist no longer exists")))
+            with(lua, |w| w.audio().playlist_paused(this.0).ok_or_else(|| rt("playlist no longer exists")))
         });
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("stop", |lua, this, ONum(fade): ONum| {
-            with(lua, |w| if w.audio.stop_playlist(this.0, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+            with(lua, |w| if w.audio_mut().stop_playlist(this.0, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
         });
         m.add_method("play", |lua, this, ()| {
-            with(lua, |w| if w.audio.play_playlist(this.0) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+            with(lua, |w| if w.audio_mut().play_playlist(this.0) { Ok(()) } else { Err(rt("playlist no longer exists")) })
         });
         m.add_method("next", |lua, this, ()| {
-            with(lua, |w| if w.audio.next_playlist_track(this.0) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+            with(lua, |w| if w.audio_mut().next_playlist_track(this.0) { Ok(()) } else { Err(rt("playlist no longer exists")) })
         });
         m.add_method("pause", |lua, this, ONum(fade): ONum| {
-            with(lua, |w| if w.audio.pause_playlist(this.0, true, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+            with(lua, |w| {
+                if w.audio_mut().pause_playlist(this.0, true, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) }
+            })
         });
         m.add_method("resume", |lua, this, ONum(fade): ONum| {
-            with(lua, |w| if w.audio.pause_playlist(this.0, false, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+            with(lua, |w| {
+                if w.audio_mut().pause_playlist(this.0, false, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) }
+            })
         });
         m.add_method("destroy", |lua, this, ONum(fade): ONum| {
-            with(lua, |w| if w.audio.remove_playlist(this.0, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+            with(lua, |w| if w.audio_mut().remove_playlist(this.0, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
         });
     }
 }
@@ -49,31 +53,31 @@ impl UserData for LuaPlaylist {
 impl UserData for LuaSound {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("id", |_, this| Ok(this.0.0));
-        f.add_field_method_get("playing", |lua, this| with(lua, |w| Ok(w.audio.is_playing(this.0))));
+        f.add_field_method_get("playing", |lua, this| with(lua, |w| Ok(w.audio().is_playing(this.0))));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("stop", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.stop(this.0, fade_of(fade)?);
+                w.audio_mut().stop(this.0, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
-                w.audio.set_volume(this.0, non_negative(v, "sound:set_volume")?, fade_of(fade)?);
+                w.audio_mut().set_volume(this.0, non_negative(v, "sound:set_volume")?, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_pitch", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
-                w.audio.set_pitch(this.0, positive(v, "sound:set_pitch")?, fade_of(fade)?);
+                w.audio_mut().set_pitch(this.0, positive(v, "sound:set_pitch")?, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_pan", |lua, this, Num(v): Num| {
             with(lua, |w| {
-                w.audio.set_pan(this.0, pan(v, "sound:set_pan")?);
+                w.audio_mut().set_pan(this.0, pan(v, "sound:set_pan")?);
                 Ok(())
             })
         });
@@ -81,16 +85,24 @@ impl UserData for LuaSound {
             let src = to_source(&v, "sound:set_position")?;
             with(lua, |w| {
                 // No device: every sound call is a no-op (the docs say so), even after the frame that played it.
-                if !w.audio.has_backend() {
+                if !w.audio().has_backend() {
                     return Ok(());
                 }
-                if !w.audio.is_spatial(this.0) {
+                if !w.audio().is_spatial(this.0) {
                     return Err(rt("sound:set_position: only for 3D sounds (play with { at = position_or_object })"));
                 }
-                w.audio.set_source(this.0, src);
+                w.audio_mut().set_source(this.0, src);
                 Ok(())
             })
         });
+        for (name, paused) in [("pause", true), ("resume", false)] {
+            m.add_method(name, move |lua, this, ONum(fade): ONum| {
+                with(lua, |w| {
+                    w.audio_mut().pause(this.0, paused, fade_of(fade)?);
+                    Ok(())
+                })
+            });
+        }
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Sound#{}", this.0.0)));
     }
 }
@@ -102,23 +114,25 @@ pub(crate) struct LuaReverbZone(ReverbZoneId);
 impl UserData for LuaReverbZone {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("mix", |lua, this| {
-            with(lua, |w| w.audio.reverb_zone_mix(this.0).ok_or_else(|| rt("reverb zone no longer exists")))
+            with(lua, |w| w.audio().reverb_zone_mix(this.0).ok_or_else(|| rt("reverb zone no longer exists")))
         });
         f.add_field_method_set("mix", |lua, this, Num(v): Num| {
             let mix = v.clamp(0.0, 1.0);
             with(lua, |w| {
-                w.audio.set_reverb_zone_mix(this.0, mix);
+                w.audio_mut().set_reverb_zone_mix(this.0, mix);
                 Ok(())
             })
         });
         f.add_field_method_get("preset", |lua, this| {
-            with(lua, |w| w.audio.reverb_zone_preset(this.0).map(|preset| preset.code()).ok_or_else(|| rt("reverb zone no longer exists")))
+            with(lua, |w| {
+                w.audio().reverb_zone_preset(this.0).map(|preset| preset.code()).ok_or_else(|| rt("reverb zone no longer exists"))
+            })
         });
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("remove", |lua, this, ()| {
-            with(lua, |w| if w.audio.remove_reverb_zone(this.0) { Ok(()) } else { Err(rt("reverb zone no longer exists")) })
+            with(lua, |w| if w.audio_mut().remove_reverb_zone(this.0) { Ok(()) } else { Err(rt("reverb zone no longer exists")) })
         });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("ReverbZone#{}", this.0.0)));
     }
@@ -131,17 +145,17 @@ pub(crate) struct LuaBus(pub BusId, pub String);
 impl UserData for LuaBus {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("name", |_, this| Ok(this.1.clone()));
-        f.add_field_method_get("volume", |lua, this| with(lua, |w| Ok(w.audio.bus_volume(this.0))));
+        f.add_field_method_get("volume", |lua, this| with(lua, |w| Ok(w.audio().bus_volume(this.0))));
         f.add_field_method_set("volume", |lua, this, Num(v): Num| {
             with(lua, |w| {
-                w.audio.set_bus_volume(this.0, non_negative(v, "bus.volume")?, 0.0);
+                w.audio_mut().set_bus_volume(this.0, non_negative(v, "bus.volume")?, 0.0);
                 Ok(())
             })
         });
-        f.add_field_method_get("paused", |lua, this| with(lua, |w| Ok(w.audio.bus_paused(this.0))));
+        f.add_field_method_get("paused", |lua, this| with(lua, |w| Ok(w.audio().bus_paused(this.0))));
         f.add_field_method_set("paused", |lua, this, v: bool| {
             with(lua, |w| {
-                w.audio.pause_bus(this.0, v, 0.0);
+                w.audio_mut().pause_bus(this.0, v, 0.0);
                 Ok(())
             })
         });
@@ -149,7 +163,7 @@ impl UserData for LuaBus {
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("effects", |lua, this, (opts, ONum(fade)): (Table, ONum)| {
-            let mut e: BusEffects = with(lua, |w| Ok(w.audio.bus_effects(this.0)))?;
+            let mut e: BusEffects = with(lua, |w| Ok(w.audio().bus_effects(this.0)))?;
             for pair in opts.pairs::<String, Value>() {
                 let (k, v) = pair?;
                 let what = format!("bus effect '{k}'");
@@ -177,31 +191,31 @@ impl UserData for LuaBus {
                 }
             }
             with(lua, |w| {
-                w.audio.set_bus_effects(this.0, e, fade_of(fade)?);
+                w.audio_mut().set_bus_effects(this.0, e, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
-                w.audio.set_bus_volume(this.0, non_negative(v, "bus:set_volume")?, fade_of(fade)?);
+                w.audio_mut().set_bus_volume(this.0, non_negative(v, "bus:set_volume")?, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("stop", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.stop_bus(this.0, fade_of(fade)?);
+                w.audio_mut().stop_bus(this.0, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("pause", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.pause_bus(this.0, true, fade_of(fade)?);
+                w.audio_mut().pause_bus(this.0, true, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("resume", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.pause_bus(this.0, false, fade_of(fade)?);
+                w.audio_mut().pause_bus(this.0, false, fade_of(fade)?);
                 Ok(())
             })
         });
@@ -220,13 +234,13 @@ fn bus_of(lua: &Lua, v: &Value, what: &str) -> LuaResult<BusId> {
             }
             with(lua, |w| {
                 // A name one letter away from a bus that exists is a typo, not a new bus that nobody listens to.
-                let names: Vec<String> = w.audio.bus_names().iter().map(|n| n.to_string()).collect();
+                let names: Vec<String> = w.audio().bus_names().iter().map(|n| n.to_string()).collect();
                 if !names.contains(&name)
                     && let Some(near) = spark_core::names::closest(&name, names.iter().map(String::as_str))
                 {
                     return Err(rt(format!("{what}: no bus '{name}' (did you mean '{near}'?); buses: {}", names.join(", "))));
                 }
-                Ok(w.audio.bus(&name))
+                Ok(w.audio_mut().bus(&name))
             })
         }
         _ => Err(rt(format!("{what}: expected a bus name like \"music\" or sound.bus(...)"))),
@@ -324,7 +338,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     }
                     resolved.push(full);
                 }
-                w.audio.playlist(resolved, p, crossfade, repeat).map(LuaPlaylist).map_err(rt)
+                w.audio_mut().playlist(resolved, p, crossfade, repeat).map(LuaPlaylist).map_err(rt)
             })
         })?,
     )?;
@@ -345,12 +359,12 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                             SoundSource::Object(o) => w.scene.world_position(o),
                             SoundSource::Point(p) => p,
                         };
-                        let id = w.audio.play_at(full, p, src, s.range);
-                        w.audio.note_position(id, at);
-                        w.audio.set_occlusion(id, s.occlusion);
+                        let id = w.audio_mut().play_at(full, p, src, s.range);
+                        w.audio_mut().note_position(id, at);
+                        w.audio_mut().set_occlusion(id, s.occlusion);
                         id
                     }
-                    None => w.audio.play(full, p),
+                    None => w.audio_mut().play(full, p),
                 }))
             })
         })?,
@@ -382,24 +396,24 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             }
             let min = min.ok_or_else(|| rt("sound.reverb_zone: 'min' is required (a vec3 corner)"))?;
             let max = max.ok_or_else(|| rt("sound.reverb_zone: 'max' is required (a vec3 corner)"))?;
-            with(lua, |w| Ok(LuaReverbZone(w.audio.reverb_zone(min, max, preset, mix))))
+            with(lua, |w| Ok(LuaReverbZone(w.audio_mut().reverb_zone(min, max, preset, mix))))
         })?,
     )?;
     sound.set(
         "stop_all",
         lua.create_function(|lua, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.stop_all(fade_of(fade)?);
+                w.audio_mut().stop_all(fade_of(fade)?);
                 Ok(())
             })
         })?,
     )?;
-    sound.set("enabled", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio.has_backend())))?)?;
+    sound.set("enabled", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio().has_backend())))?)?;
     sound.set(
         "bus",
         lua.create_function(|lua, name: Value| {
             let id = bus_of(lua, &name, "sound.bus")?;
-            let label = with(lua, |w| Ok(w.audio.bus_names()[id.0 as usize].to_string()))?;
+            let label = with(lua, |w| Ok(w.audio().bus_names()[id.0 as usize].to_string()))?;
             Ok(LuaBus(id, label))
         })?,
     )?;
@@ -407,7 +421,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     meta.set(
         "__index",
         lua.create_function(|lua, (_, k): (Table, String)| match k.as_str() {
-            "volume" => with(lua, |w| Ok(Value::Number(w.audio.master_volume() as f64))),
+            "volume" => with(lua, |w| Ok(Value::Number(w.audio().master_volume() as f64))),
             _ => Err(rt(format!(
                 "sound.{k} does not exist (use sound.play, sound.playlist, sound.bus, sound.reverb_zone, sound.stop_all, sound.volume, sound.enabled)"
             ))),
@@ -419,7 +433,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             "volume" => {
                 let v = non_negative(to_num(&v, "sound.volume")?, "sound.volume")?;
                 with(lua, |w| {
-                    w.audio.set_master_volume(v);
+                    w.audio_mut().set_master_volume(v);
                     Ok(())
                 })
             }

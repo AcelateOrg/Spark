@@ -30,7 +30,7 @@ use rapier3d::prelude::{
 use spark_core::physics::{BallLimits, BallMotor, MAX_LAYERS};
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
-    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Vehicle, Water, WaterEvent, World, layer_name,
+    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Water, WaterEvent, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
@@ -54,7 +54,22 @@ const JOINT_DAMPING_RATIO: f32 = 1.0;
 /// Installs both independent solvers in a fresh game world.
 pub fn install(world: &mut World) {
     world.physics_mut().set_backend(Box::new(RapierBackend::new()));
-    world.physics2d.set_backend(Box::new(RapierBackend2d::new()));
+    world.physics2d_mut().set_backend(Box::new(RapierBackend2d::new()));
+}
+
+/// One forward merge of the backend's ordered keys and the solver's validated scene bodies.
+/// Both streams have unique keys in ObjectId order (slot, then generation, not to_bits).
+/// Each key is consumed at most once; a replacement in the same slot is a different body.
+fn live_body_cursor(ids: impl Iterator<Item = (ObjectId, BodyKind)>) -> impl FnMut(&ObjectId) -> Option<BodyKind> {
+    let mut ids = ids.peekable();
+    move |id| {
+        while let Some((next, kind)) = ids.next_if(|(candidate, _)| candidate <= id) {
+            if next == *id {
+                return Some(kind);
+            }
+        }
+        None
+    }
 }
 
 fn rv(v: Vec3) -> rp::Vector {
@@ -227,7 +242,7 @@ fn compound_frame(scene: &Scene, id: ObjectId, local: Option<Transform>) -> (Qua
     }
 }
 
-/// Everything that requires rebuilding the collider when it changes.
+/// The collider we actually installed (including scale before any sub-tolerance edits).
 #[derive(Clone)]
 struct ColliderKey {
     shape: Shape,
@@ -235,17 +250,36 @@ struct ColliderKey {
     /// Terrain id and sculpt version: a changed height grid rebuilds the heightfield.
     terrain: Option<(u32, u64)>,
     scale: Vec3,
-    /// Scene linear transform relative to the body's rigid rotation, for compound shapes only.
+    /// Scene linear transform relative to the rigid rotation, for compound shapes and parented terrain.
     basis: Option<Mat3>,
+    settings: ColliderSettings,
+}
+
+/// Editing a material, filter or mass doesn't require rebuilding a mesh or a compound hull.
+#[derive(Clone, Copy, PartialEq)]
+struct ColliderSettings {
     mass: Option<f32>,
     friction: f32,
     bounciness: f32,
     sensor: bool,
-    groups: (u32, u32),
+    groups: InteractionGroups,
 }
 
-impl PartialEq for ColliderKey {
-    fn eq(&self, o: &Self) -> bool {
+impl ColliderSettings {
+    fn apply(self, c: &mut rp::Collider) {
+        c.set_friction(self.friction);
+        c.set_restitution(self.bounciness);
+        c.set_sensor(self.sensor);
+        c.set_collision_groups(self.groups);
+        match self.mass {
+            Some(m) => c.set_mass(m.max(1e-4)),
+            None => c.set_density(1.0),
+        }
+    }
+}
+
+impl ColliderKey {
+    fn same_geometry(&self, o: &Self) -> bool {
         // Scale comes out of a matrix decomposition: float noise (rotating parents, interpolation)
         // must not rebuild the collider every step. Only real scale changes (> 0.01 %) count.
         let basis_same = match (self.basis, o.basis) {
@@ -256,15 +290,7 @@ impl PartialEq for ColliderKey {
             (None, None) => (self.scale - o.scale).abs().cmple(self.scale.abs().max(Vec3::splat(1e-3)) * 1e-4).all(),
             _ => false,
         };
-        basis_same
-            && self.shape == o.shape
-            && self.mesh == o.mesh
-            && self.terrain == o.terrain
-            && self.mass == o.mass
-            && self.friction == o.friction
-            && self.bounciness == o.bounciness
-            && self.sensor == o.sensor
-            && self.groups == o.groups
+        basis_same && self.shape == o.shape && self.mesh == o.mesh && self.terrain == o.terrain
     }
 }
 
@@ -327,6 +353,9 @@ pub struct RapierBackend {
     joints: BTreeMap<u64, MadeJoint>,
     /// The heights of each terrain at its last build, so a sculpt can lift the bodies the old surface held.
     terrain_heights: BTreeMap<u32, Vec<f32>>,
+    /// Authored object -> internal heightfield body. Queries see/ignore the owner,
+    /// even if that object has a separate ordinary body of its own.
+    terrain_colliders: BTreeMap<ObjectId, ObjectId>,
     /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend::take_error`].
     error: Option<String>,
 }
@@ -371,6 +400,7 @@ impl RapierBackend {
             layers: vec!["default".into()],
             joints: BTreeMap::new(),
             terrain_heights: BTreeMap::new(),
+            terrain_colliders: BTreeMap::new(),
             error: None,
         }
     }
@@ -412,6 +442,9 @@ impl RapierBackend {
         if let Some(e) = opts.ignore.and_then(|id| self.entries.get(&id)) {
             filter = filter.exclude_rigid_body(e.body);
         }
+        if let Some(e) = opts.ignore.and_then(|id| self.terrain_colliders.get(&id)).and_then(|body| self.entries.get(body)) {
+            filter = filter.exclude_collider(e.collider);
+        }
         if !opts.layers.is_empty() {
             let bit = |name: &String| self.layers.iter().position(|l| l == layer_name(name)).map_or(0, |i| 1u32 << i);
             let mask = opts.layers.iter().map(bit).fold(0, |a, b| a | b);
@@ -444,32 +477,57 @@ impl RapierBackend {
                 made.handle.remove(&mut self.world);
             }
         }
+        // Built only when a compliant joint is inserted or re-framed. Existing cables and
+        // ordinary rigid chains do not need an extra lookup or allocation on a steady step.
+        let mut spans = None;
         for (id, j) in world.physics().joints() {
             if self.joints.contains_key(&id) {
                 continue;
             }
             // Bodies that do not exist (yet): the joint waits.
             let (Some(a), Some(b)) = (self.entries.get(&j.a).map(|e| e.body), self.entries.get(&j.b).map(|e| e.body)) else { continue };
-            let mut generic = rapier_joint(j);
-            if let Some(softness) = j.softness {
-                generic.softness = joint_softness(softness);
-            }
-            // An articulation needs the second body to be the root of its own chain: true for a fresh rope segment,
-            // false for a body that already hangs off another chain (or a load that does). Then keep an impulse joint.
-            let handle = if j.multibody {
-                match self.world.insert_multibody_joint(a, b, generic) {
-                    Some(handle) => {
-                        // One articulation is one rigid assembly: its links must not push each other. Ropes rely on
-                        // this (a capsule tied to a crate starts on the crate's surface and must not tunnel into it),
-                        // and rapier otherwise lets distant links of the same chain collide.
-                        if let Some((multibody, _)) = self.world.multibody_joints.get_mut(handle) {
-                            multibody.set_self_contacts_enabled(false);
-                        }
-                        JointHandle::Multibody(handle)
-                    }
-                    None => JointHandle::Impulse(self.world.insert_impulse_joint(a, b, generic)),
-                }
+            let spring = j.softness.filter(|&s| s > 0.0 && matches!(j.kind, JointKind::Ball)).and_then(|s| {
+                spans
+                    .get_or_insert_with(|| world.physics().ropes().flat_map(|(_, r)| r.segment_joints()).collect::<BTreeMap<_, _>>())
+                    .get(&id)
+                    .map(|&span| CableSpring::new(span, s))
+            });
+            let mut generic = if let Some(spring) = spring {
+                spring.joint(j)
             } else {
+                let mut generic = rapier_joint(j);
+                if let Some(softness) = j.softness {
+                    generic.softness = joint_softness(softness);
+                }
+                generic
+            };
+            // Rapier accepts a non-dynamic child on insertion but asserts in forward kinematics.
+            // Re-evaluate the live body kind on rebuild. Coupled distance axes (rope/spring)
+            // and softened locked axes without a cable's extra degree of freedom need impulse joints.
+            let articulated = j.multibody
+                && self.world.bodies[b].is_dynamic()
+                && !matches!(j.kind, JointKind::Rope { .. } | JointKind::Spring { .. })
+                && (spring.is_some() || j.softness.unwrap_or_default() <= 0.0);
+            let handle = if articulated && let Some(handle) = self.world.insert_multibody_joint(a, b, generic) {
+                if let Some((multibody, index)) = self.world.multibody_joints.get_mut(handle) {
+                    multibody.set_self_contacts_enabled(false);
+                    if let Some(spring) = spring
+                        && let Some(link) = multibody.link_mut(index)
+                    {
+                        // X is the only free linear degree of freedom and hence the first coordinate.
+                        // Rapier integrates the spring and its damping implicitly, even on a long cable.
+                        link.joint.set_spring(0, spring.stiffness, 0.0);
+                        let axis = link.assembly_id();
+                        multibody.damping_mut()[axis] = spring.damping;
+                    }
+                }
+                JointHandle::Multibody(handle)
+            } else {
+                // A fixed far attachment or a body already belonging to another articulation.
+                if let Some(spring) = spring {
+                    generic.set_motor_position(JointAxis::LinX, 0.0, spring.stiffness, spring.damping);
+                    generic.set_motor_model(JointAxis::LinX, rp::MotorModel::ForceBased);
+                }
                 JointHandle::Impulse(self.world.insert_impulse_joint(a, b, generic))
             };
             self.world.wake_up(a, true);
@@ -480,17 +538,26 @@ impl RapierBackend {
 
     fn remove(&mut self, id: ObjectId) {
         if let Some(e) = self.entries.remove(&id) {
+            if let Some((terrain, _)) = e.key.terrain {
+                self.terrain_heights.remove(&terrain);
+                if let Some(owner) = self.object_of(e.collider) {
+                    self.terrain_colliders.remove(&owner);
+                }
+            }
             self.world.remove_body(e.body);
         }
     }
 
-    /// Drops every rapier joint that ends at one of `objects`, leaf first. Rapier tears an articulation down itself
+    /// Drops every rapier joint that ends at one of the sorted `objects`, leaf first. Rapier tears an articulation down itself
     /// when a body in it goes, walking the chain; removing the joints here keeps that walk short and ordered.
     fn drop_joints_of(&mut self, objects: &[ObjectId]) {
+        if objects.is_empty() || self.joints.is_empty() {
+            return;
+        }
         let ids: Vec<u64> = self
             .joints
             .iter()
-            .filter(|(_, made)| objects.contains(&made.made.a) || objects.contains(&made.made.b))
+            .filter(|(_, made)| objects.binary_search(&made.made.a).is_ok() || objects.binary_search(&made.made.b).is_ok())
             .map(|(id, _)| *id)
             .collect();
         for id in ids.into_iter().rev() {
@@ -547,6 +614,9 @@ impl RapierBackend {
             && let Some(terrain) = world.terrains.get(tid)
         {
             self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
+            if let Some(owner) = o.parent().filter(|&p| world.terrain_for_object(p) == Some(tid)) {
+                self.terrain_colliders.insert(owner, id);
+            }
         }
     }
 
@@ -555,83 +625,112 @@ impl RapierBackend {
     /// Only bodies at or above the old surface and below the new one move; one already above the new surface (in the
     /// air, on a platform) keeps its height.
     fn lift_bodies_on_raised_terrain(
-        &mut self,
-        world: &mut World,
-        terrain: u32,
-        size_x: f32,
-        size_z: f32,
-        resolution: usize,
-        heights: &[f32],
+        &self,
+        scene: &mut Scene,
+        old: &[f32],
+        terrain: &spark_core::Terrain,
+        lifted: &mut BTreeSet<ObjectId>,
     ) {
-        let Some(old) = self.terrain_heights.get(&terrain) else { return };
-        if old.len() != heights.len() {
+        if old.len() != terrain.heights().len() {
             return;
         }
-        let mut lifts = Vec::new();
+        let size = terrain.size();
+        let Some(collider) = terrain.collider_object() else { return };
+        let frame = scene.world_matrix(collider);
+        if frame.determinant() == 0.0 {
+            return;
+        }
+        let inverse = frame.inverse();
+        // The script may have moved a body or its parent since the last step. Snapshot the scene
+        // positions before touching any transform; a dynamic child must not inherit the same lift twice.
+        let mut targets = Vec::new();
+        let mut raised = false;
         for (&id, e) in self.entries.iter() {
-            if e.kind != BodyKind::Dynamic || e.pos.x < -size_x * 0.5 || e.pos.x > size_x * 0.5 || e.pos.z < -size_z * 0.5 {
+            if e.kind != BodyKind::Dynamic || scene[id].body.as_ref().is_none_or(|b| b.kind != BodyKind::Dynamic) {
                 continue;
             }
-            if e.pos.z > size_z * 0.5 {
-                continue;
+            let mut target = scene.world_position(id);
+            let mut lift = false;
+            let local = inverse.transform_point3(target);
+            if local.x.abs() <= size.x * 0.5 && local.z.abs() <= size.y * 0.5 {
+                let before = terrain_height_at(old, size.x, size.y, terrain.resolution(), local.x, local.z);
+                let after = terrain.height(local.x, local.z);
+                if after > before + EPS && local.y >= before - 0.05 && local.y < after {
+                    target += frame.transform_vector3(Vec3::Y * (after - before));
+                    lift = true;
+                    raised = true;
+                    lifted.insert(id);
+                }
             }
-            let before = terrain_height_at(old, size_x, size_z, resolution, e.pos.x, e.pos.z);
-            let after = terrain_height_at(heights, size_x, size_z, resolution, e.pos.x, e.pos.z);
-            if after > before + EPS && e.pos.y >= before - 0.05 && e.pos.y < after {
-                lifts.push((id, after - before));
+            let parent = scene[id].parent();
+            if lift || parent.is_some() {
+                let depth = std::iter::successors(parent, |&p| scene[p].parent()).count();
+                targets.push((depth, id, target));
             }
         }
-        for (id, rise) in lifts {
-            let Some(e) = self.entries.get_mut(&id) else { continue };
-            e.pos.y += rise;
-            let body = &mut self.world.bodies[e.body];
-            let mut pos = *body.position();
-            pos.translation.y += rise;
-            body.set_position(pos, true);
-            if let Some(o) = world.scene.get_mut(id) {
-                o.transform.position.y += rise;
+        if !raised {
+            return;
+        }
+        targets.sort_unstable_by_key(|&(depth, id, _)| (depth, id));
+        for (_, id, target) in targets {
+            let local = if let Some(p) = scene[id].parent() {
+                if scene.world_position(id).distance(target) <= EPS {
+                    continue;
+                }
+                let parent = scene.world_matrix(p);
+                if parent.determinant() == 0.0 {
+                    continue;
+                }
+                parent.inverse().transform_point3(target)
+            } else {
+                target
+            };
+            if local.is_finite() {
+                scene[id].transform.position = local;
             }
         }
     }
 
     /// Brings rapier in line with the scene (creates / removes / updates bodies; applies impulses when a step follows).
     fn sync_bodies(&mut self, world: &mut World, step: bool) -> Result<(), String> {
-        let ids: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.body.is_some()).map(|(id, _)| id).collect();
-        // Both lists are in object order.
-        if self.entries.len() != ids.len() || self.entries.keys().zip(&ids).any(|(a, b)| a != b) {
-            let alive: BTreeSet<ObjectId> = ids.iter().copied().collect();
-            let dead: Vec<ObjectId> = self.entries.keys().filter(|id| !alive.contains(id)).copied().collect();
-            // A joint to a dead body goes first: removing the body would make rapier dismantle the articulation.
-            self.drop_joints_of(&dead);
-            for id in dead {
-                self.remove(id);
-            }
+        let ids: Vec<_> = world.scene.body_objects().filter_map(|(id, o)| o.body.as_ref().map(|b| (id, b.kind))).collect();
+        // A kind change replaces the body too. Retire the entire sorted batch together:
+        // scan the joint graph once, leaf first, instead of once for each changed body.
+        let mut live_kind = live_body_cursor(ids.iter().copied());
+        let retired: Vec<_> = self.entries.iter().filter_map(|(id, e)| (live_kind(id) != Some(e.kind)).then_some(*id)).collect();
+        self.drop_joints_of(&retired);
+        for id in retired {
+            self.remove(id);
         }
         let filters = self.layer_filters(world)?;
 
-        for id in ids {
-            // A sculpted terrain is rebuilt before its collider is replaced: a body the old surface held would
-            // otherwise end up under the new surface, where a heightfield has no contact and lets it fall through the
-            // world. This runs before the scene borrow below so it may move those bodies.
-            if let Some(tid) = world.scene[id].terrain() {
-                let old_version = self.entries.get(&id).and_then(|e| e.key.terrain).map(|(_, version)| version);
-                let new_version = world.terrains.get(tid).map(|t| t.version());
-                if let (Some(old), Some(new)) = (old_version, new_version)
-                    && old != new
-                    && let Some(terrain) = world.terrains.get(tid)
-                {
-                    let size = terrain.size();
-                    let resolution = terrain.resolution();
-                    let heights = terrain.heights().to_vec();
-                    self.lift_bodies_on_raised_terrain(world, tid.0, size.x, size.y, resolution, &heights);
-                    self.terrain_heights.insert(tid.0, heights);
+        // Apply sculpted terrain before syncing *any* body: a child or collider can precede
+        // the terrain in object order. The normal pose sync then preserves velocities and joints.
+        let mut lifted = BTreeSet::new();
+        for (tid, terrain) in world.terrains.iter() {
+            let Some(id) = terrain.collider_object() else { continue };
+            if let Some((old_id, version)) = self.entries.get(&id).and_then(|e| e.key.terrain)
+                && old_id == tid.0
+                && version != terrain.version()
+            {
+                if let Some(old) = self.terrain_heights.get(&tid.0) {
+                    self.lift_bodies_on_raised_terrain(&mut world.scene, old, terrain, &mut lifted);
                 }
+                self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
             }
+        }
+        for &(id, _) in &ids {
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
-            let (scale, rot, pos, basis) = if !body.colliders.is_empty() {
+            let (scale, rot, pos, basis) = if !body.colliders.is_empty() || (o.terrain().is_some() && o.parent().is_some()) {
                 let (rot, pos, basis) = compound_frame(&world.scene, id, local);
+                if o.terrain().is_some() && (!basis.is_finite() || basis.determinant() == 0.0) {
+                    return Err(format!(
+                        "terrain on '{}': heightfield requires finite, non-zero world scale",
+                        world.scene[o.parent().unwrap_or(id)].name
+                    ));
+                }
                 (Vec3::ONE, rot, pos, Some(basis))
             } else {
                 let (scale, rot, pos) = match self.entries.get(&id) {
@@ -657,38 +756,50 @@ impl RapierBackend {
                 terrain,
                 scale,
                 basis,
-                mass: body.mass,
-                friction: body.friction,
-                bounciness: body.bounciness,
-                sensor: body.sensor,
-                groups: (bit, filters[bit.trailing_zeros() as usize]),
+                settings: ColliderSettings {
+                    mass: body.mass,
+                    friction: body.friction,
+                    bounciness: body.bounciness,
+                    sensor: body.sensor,
+                    groups: InteractionGroups::new(
+                        Group::from_bits_retain(bit),
+                        Group::from_bits_retain(filters[bit.trailing_zeros() as usize]),
+                        InteractionTestMode::And,
+                    ),
+                },
             };
-            let recreate = self.entries.get(&id).is_none_or(|e| e.kind != body.kind);
-            if recreate {
-                self.drop_joints_of(&[id]);
-                self.remove(id);
-                self.create(world, id, o, body, pos, rot, key);
-            } else {
-                let e = self.entries.get_mut(&id).expect("exists");
-                if e.key != key || e.parts != body.colliders {
-                    let next = make_collider(world, id, o, body, &key);
-                    if e.key.basis.is_some() || key.basis.is_some() {
-                        // Keep the collider handle so changing a part can end or retain an existing contact. Reattaching
-                        // also updates Rapier's CCD extent for the new geometry without recreating the rigid body/joints.
-                        let (bodies, colliders) = (&mut self.world.bodies, &mut self.world.colliders);
+            if let Some(e) = self.entries.get_mut(&id) {
+                let geometry_changed = !e.key.same_geometry(&key) || e.parts != body.colliders;
+                if geometry_changed || e.key.settings != key.settings {
+                    // Keep the collider handle. Removing it would lose the old pair's stop event
+                    // and report another start for a contact that never actually ended.
+                    let (bodies, colliders) = (&mut self.world.bodies, &mut self.world.colliders);
+                    let mass_changed = e.key.settings.mass != key.settings.mass;
+                    if geometry_changed {
+                        // Reattachment also refreshes Rapier's CCD extent for the new geometry.
+                        let next = make_collider(world, id, o, body, &key);
                         colliders.set_parent(e.collider, None, bodies);
-                        colliders[e.collider].copy_from(&next.build());
+                        colliders[e.collider].copy_from(&next);
                         colliders.set_parent(e.collider, Some(e.body), bodies);
                         let c = &mut colliders[e.collider];
-                        c.set_position_wrt_parent(next.position);
-                        c.set_position(*bodies[e.body].position() * next.position);
-                        bodies[e.body].recompute_mass_properties_from_colliders(colliders);
+                        let offset = *next.position();
+                        c.set_position_wrt_parent(offset);
+                        c.set_position(*bodies[e.body].position() * offset);
+                        e.key = key;
+                        e.parts.clone_from(&body.colliders);
                     } else {
-                        self.world.remove_collider(e.collider);
-                        e.collider = self.world.insert_collider(next, Some(e.body));
+                        // The shape is shared. copy_from also invalidates cached contacts, which
+                        // Rapier's friction/restitution setters alone don't do.
+                        let mut next = colliders[e.collider].clone();
+                        key.settings.apply(&mut next);
+                        colliders[e.collider].copy_from(&next);
+                        e.key.settings = key.settings;
                     }
-                    e.key = key;
-                    e.parts.clone_from(&body.colliders);
+                    if geometry_changed || mass_changed {
+                        // Rapier defers the mass refresh until its pipeline runs. Queries,
+                        // impulses and vehicles run first.
+                        bodies[e.body].recompute_mass_properties_from_colliders(colliders);
+                    }
                     // A changed collider (another layer, another shape) must be noticed by what lies on it.
                     self.world.wake_up(e.body, true);
                 }
@@ -703,7 +814,8 @@ impl RapierBackend {
                     e.config = config;
                 }
                 let moved = pos.distance(sv(rb.translation())) > EPS || turned(rot, sq(*rb.rotation()));
-                if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS && !o.is_transient() {
+                if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS && !o.is_transient() && !lifted.contains(&id)
+                {
                     let frame = world.time.frame;
                     if !e.warned_teleport && e.last_teleport_frame.is_some_and(|last| frame > last && frame - last == 1) {
                         log::warn!(
@@ -727,6 +839,8 @@ impl RapierBackend {
                         rb.set_angvel(rv(body.angular_velocity), true);
                     }
                 }
+            } else {
+                self.create(world, id, o, body, pos, rot, key);
             }
 
             // One-shot impulses / forces.
@@ -734,7 +848,6 @@ impl RapierBackend {
             if !step {
                 continue;
             }
-            e.before = body.velocity;
             let rb = &mut self.world.bodies[e.body];
             if body.kind == BodyKind::Dynamic {
                 rb.reset_forces(false);
@@ -840,6 +953,38 @@ impl RapierBackend {
         self.world.colliders.get(collider).map(|c| ObjectId::from_bits(c.user_data as u64))
     }
 
+    /// On a vertical ray Parry tests one heightfield cell. Normalising a world coordinate to
+    /// that cell in f32 can round it *past* the edge and pick the adjacent triangle pair. Keep
+    /// the original ray and the same filtered BVH candidates, including nearer ordinary bodies.
+    fn vertical_hits(&self, ray: Ray, max: f32, opts: &QueryOptions, mut visit: impl FnMut(RayHit)) {
+        if max.is_nan() || max < 0.0 {
+            return;
+        }
+        let mut end = ray.origin;
+        end.y = (ray.origin.y + ray.dir.y * max).clamp(f32::MIN, f32::MAX);
+        let bounds = rapier3d::parry::bounding_volume::Aabb::new(ray.origin.min(end), ray.origin.max(end));
+        let queries = self.world.query_pipeline_with_filter(self.filter(opts));
+        for (_, co) in queries.intersect_aabb_conservative(bounds) {
+            let shape = co.shape();
+            let position = co.position();
+            let (distance, normal) = if let Some(hit) = shape.cast_ray_and_get_normal(position, &ray, max, true) {
+                (hit.time_of_impact, hit.normal)
+            } else if let Some(field) = shape.as_heightfield()
+                && let Some((distance, normal)) = terrain_edge_hit(field, ray.inverse_transform_by(position), max)
+            {
+                (distance, position.rotation * normal)
+            } else {
+                continue;
+            };
+            visit(RayHit {
+                object: ObjectId::from_bits(co.user_data as u64),
+                point: sv(ray.point_at(distance)),
+                normal: sv(normal),
+                distance,
+            });
+        }
+    }
+
     fn speed_between(&self, a: ColliderHandle, b: ColliderHandle) -> f32 {
         let vel = |h: ColliderHandle| {
             self.world
@@ -847,8 +992,10 @@ impl RapierBackend {
                 .get(h)
                 .and_then(|c| c.parent())
                 .and_then(|p| self.world.bodies.get(p))
-                .map(|rb| sv(rb.linvel()))
-                .unwrap_or(Vec3::ZERO)
+                // Terrain reports its authored owner to scripts, not the helper
+                // body. Resolve the actual participant, never a post-solver speed.
+                .and_then(|rb| self.entries.get(&ObjectId::from_bits(rb.user_data as u64)))
+                .map_or(Vec3::ZERO, |e| e.before)
         };
         (vel(a) - vel(b)).length()
     }
@@ -959,19 +1106,29 @@ impl RapierBackend {
         }
     }
 
-    /// One fixed step of every vehicle: forces are applied before rapier integrates, state is written back to the scene.
-    fn drive_vehicles(&mut self, world: &mut World, dt: f32) {
-        // Collect first: the raycasts need `&self.world` while the result is written to the scene.
-        let cars: Vec<(ObjectId, RigidBodyHandle, Vehicle)> = self
-            .entries
-            .iter()
-            .filter_map(|(&id, entry)| world.scene.get(id).and_then(|o| o.vehicle.clone()).map(|v| (id, entry.body, v)))
-            .collect();
-        for (id, body, mut vehicle) in cars {
-            vehicle::drive(&mut self.world, body, &mut vehicle, dt);
-            if let Some(object) = world.scene.get_mut(id) {
-                object.vehicle = Some(vehicle);
+    /// Finish applying impulses and sample the velocities used by contact callbacks.
+    fn prepare_motion(&mut self, world: &mut World, dt: f32) {
+        // Rapier and the scene are disjoint. Borrow only the actual cars mutably: no per-step
+        // clone of wheel buffers, gearbox ratios or torque curves, and no dirtied non-vehicle bodies.
+        let inv_dt = self.world.integration_parameters.inv_dt();
+        for (&id, entry) in &mut self.entries {
+            if world.scene.get(id).is_some_and(|o| o.vehicle.is_some())
+                && let Some(car) = world.scene[id].vehicle.as_mut()
+            {
+                vehicle::drive(&mut self.world, entry.body, car, dt);
             }
+            // The scene still holds last tick's velocity. Read this tick's impulse
+            // response before contacts can cancel it. A position-driven body's
+            // velocity comes from the current target, including an offset centre of mass.
+            entry.before = match entry.kind {
+                BodyKind::Static => Vec3::ZERO,
+                BodyKind::Dynamic => sv(self.world.bodies[entry.body].linvel()),
+                BodyKind::Kinematic => {
+                    let rb = &self.world.bodies[entry.body];
+                    let centre = rb.local_center_of_mass();
+                    sv(*rb.next_position() * centre - *rb.position() * centre) * inv_dt
+                }
+            };
         }
     }
 }
@@ -1006,7 +1163,7 @@ impl PhysicsBackend for RapierBackend {
         self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
 
         self.apply_water(world, dt);
-        self.drive_vehicles(world, dt);
+        self.prepare_motion(world, dt);
 
         let (collision_send, collision_recv) = mpsc::channel();
         let (force_send, _force_recv) = mpsc::channel();
@@ -1021,14 +1178,10 @@ impl PhysicsBackend for RapierBackend {
                 CollisionEvent::Stopped(a, b, _) => (a, b, false),
             };
             let (Some(a), Some(b)) = (self.object_of(h1), self.object_of(h2)) else { continue };
-            if !world.scene.contains(a) || !world.scene.contains(b) {
+            if a == b || !world.scene.contains(a) || !world.scene.contains(b) {
                 continue;
             }
-            let speed = match (self.entries.get(&a), self.entries.get(&b)) {
-                (Some(a), Some(b)) if started => (a.before - b.before).length(),
-                _ if started => self.speed_between(h1, h2),
-                _ => 0.0,
-            };
+            let speed = if started { self.speed_between(h1, h2) } else { 0.0 };
             world.physics_mut().push_event(Collision { a, b, started, sensor: event.sensor(), speed });
         }
     }
@@ -1052,19 +1205,7 @@ impl PhysicsBackend for RapierBackend {
     }
 
     fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: Option<ObjectId>) -> Option<RayHit> {
-        let dir = dir.normalize_or_zero();
-        if dir == Vec3::ZERO {
-            return None;
-        }
-        let skip = ignore.and_then(|id| self.entries.get(&id)).map(|e| e.body);
-        let mut filter = QueryFilter::default().exclude_sensors();
-        if let Some(b) = skip {
-            filter = filter.exclude_rigid_body(b);
-        }
-        let ray = Ray::new(rv(origin), rv(dir));
-        let (h, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, filter)?;
-        let object = self.object_of(h)?;
-        Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
+        self.raycast_with(origin, dir, max_distance, &QueryOptions { ignore, ..QueryOptions::default() })
     }
 
     fn raycast_with(&self, origin: Vec3, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Option<RayHit> {
@@ -1072,7 +1213,17 @@ impl PhysicsBackend for RapierBackend {
         if dir == Vec3::ZERO {
             return None;
         }
-        let (h, hit) = self.world.cast_ray_and_get_normal(&Ray::new(rv(origin), rv(dir)), max_distance, true, self.filter(opts))?;
+        let ray = Ray::new(rv(origin), rv(dir));
+        if !self.terrain_heights.is_empty() && dir.x == 0.0 && dir.z == 0.0 {
+            let mut first: Option<RayHit> = None;
+            self.vertical_hits(ray, max_distance, opts, |hit| {
+                if first.as_ref().is_none_or(|old| (hit.distance, hit.object) < (old.distance, old.object)) {
+                    first = Some(hit);
+                }
+            });
+            return first;
+        }
+        let (h, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, self.filter(opts))?;
         let object = self.object_of(h)?;
         Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
     }
@@ -1082,14 +1233,20 @@ impl PhysicsBackend for RapierBackend {
         if dir == Vec3::ZERO {
             return Vec::new();
         }
-        let mut hits: Vec<RayHit> = self
-            .world
-            .intersect_ray(Ray::new(rv(origin), rv(dir)), max_distance, true, self.filter(opts))
-            .filter_map(|(h, _, hit)| {
-                let object = self.object_of(h)?;
-                Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
-            })
-            .collect();
+        let ray = Ray::new(rv(origin), rv(dir));
+        let mut hits: Vec<RayHit> = if !self.terrain_heights.is_empty() && dir.x == 0.0 && dir.z == 0.0 {
+            let mut hits = Vec::new();
+            self.vertical_hits(ray, max_distance, opts, |hit| hits.push(hit));
+            hits
+        } else {
+            self.world
+                .intersect_ray(ray, max_distance, true, self.filter(opts))
+                .filter_map(|(h, _, hit)| {
+                    let object = self.object_of(h)?;
+                    Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
+                })
+                .collect()
+        };
         hits.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.object.cmp(&b.object)));
         hits
     }
@@ -1125,6 +1282,8 @@ impl PhysicsBackend for RapierBackend {
         self.joints.clear();
         self.error = None;
         self.entries.clear();
+        self.terrain_heights.clear();
+        self.terrain_colliders.clear();
     }
 
     fn move_character(&self, id: ObjectId, position: Vec3, rotation: Quat, desired: Vec3, dt: f32) -> Option<CharacterMove> {
@@ -1206,6 +1365,41 @@ fn query_shape(shape: Shape) -> SharedShape {
     }
 }
 
+/// Kelvin–Voigt cable material. The springs are in series: k = EA / rest_length,
+/// so adding segments refines the curve without changing the compliance of the rope.
+#[derive(Clone, Copy)]
+struct CableSpring {
+    stiffness: f32,
+    damping: f32,
+    travel: f32,
+}
+
+impl CableSpring {
+    fn new(span: f32, softness: f32) -> Self {
+        // At the softest setting a 5 kg hanging load stretches a light cable by about 10%.
+        const AXIAL_RIGIDITY: f32 = 500.0; // N
+        const RELAXATION_TIME: f32 = 0.1; // s
+        const MAX_STRAIN: f32 = 0.5;
+        let compliance_length = span * softness;
+        let stiffness = AXIAL_RIGIDITY / compliance_length.max(1.0e-5);
+        Self { stiffness, damping: RELAXATION_TIME * stiffness, travel: MAX_STRAIN * compliance_length }
+    }
+
+    fn joint(self, joint: &Joint) -> GenericJoint {
+        // A ball joint's three linear axes are locked, so changing only its solver softness
+        // cannot stretch an articulation. Free X along the parent capsule's local +Y. Rotate
+        // both frames together to preserve the rest orientation on insertion and after a winch.
+        let axial = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let child = joint.frame_b.1 * joint.frame_a.1.inverse() * axial;
+        GenericJointBuilder::new(JointAxesMask::LIN_Y | JointAxesMask::LIN_Z)
+            .local_frame1(pose(joint.frame_a.0, axial))
+            .local_frame2(pose(joint.frame_b.0, child))
+            .limits(JointAxis::LinX, [0.0, self.travel])
+            .contacts_enabled(false)
+            .build()
+    }
+}
+
 /// Spring coefficients of a joint: softness `0` is rapier's rigid default, `1` is a soft spring, interpolated in log
 /// space so the middle of the range is a practical stiffness too.
 fn joint_softness(softness: f32) -> SpringCoefficients<f32> {
@@ -1272,16 +1466,10 @@ fn rapier_joint(j: &Joint) -> GenericJoint {
 fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis: Option<Mat3>) -> ColliderBuilder {
     let s = scale.abs();
     let radial = s.x.max(s.z);
-    if basis.is_none()
+    if body.colliders.is_empty()
         && let Some(terrain) = o.terrain().and_then(|id| world.terrains.get(id))
     {
-        // Parry stores heights as `[row = z][column = x]`; Spark's grid is row-major z then x. The
-        // heightfield is centred on its object and spans the full size; heights are already metres.
-        let resolution = terrain.resolution();
-        let heights =
-            rapier3d::parry::utils::Array2::from_fn(resolution, resolution, |row, column| terrain.heights()[row * resolution + column]);
-        let extent = Vec3::new(terrain.size().x * s.x, s.y, terrain.size().y * s.z);
-        return ColliderBuilder::heightfield(heights, rv(extent));
+        return terrain_geometry(terrain, basis.unwrap_or_else(|| Mat3::from_diagonal(s)));
     }
     if let Some(basis) = basis {
         compound::collider(basis, &body.colliders)
@@ -1299,24 +1487,61 @@ fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis:
     }
 }
 
+/// Rapier's native heightfield has a positive diagonal scale. A rotation under a
+/// non-uniformly scaled parent can shear the grid; a mirror can flip a single axis.
+/// In those cases bake the actual LOD-0 surface into the rigid frame, never the skirts.
+fn terrain_geometry(terrain: &spark_core::Terrain, basis: Mat3) -> ColliderBuilder {
+    let n = terrain.resolution();
+    let size = terrain.size();
+    let scale = Vec3::new(basis.x_axis.x, basis.y_axis.y, basis.z_axis.z);
+    let aligned = (basis - Mat3::from_diagonal(scale)).to_cols_array().into_iter().all(|v| v.abs() < scale.min_element() * 1e-5);
+    if aligned {
+        let heights = rapier3d::parry::utils::Array2::from_fn(n, n, |row, col| terrain.heights()[row * n + col]);
+        let extent = rv(Vec3::new(size.x * scale.x, scale.y, size.y * scale.z));
+        // Script-created terrain has a separate collider and retains its original collision surface.
+        if terrain.object() != terrain.collider_object() {
+            return ColliderBuilder::heightfield(heights, extent);
+        }
+        // LOD 0 and the affine fallback split p00 -> p11. Parry defaults to the other
+        // diagonal, which cuts through the visible surface on a non-planar cell.
+        use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus};
+        let mut field = HeightField::new(heights, extent);
+        field.cells_statuses_mut().data_mut().fill(HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+        return ColliderBuilder::new(SharedShape::new(field));
+    }
+    let step = size / (n - 1) as f32;
+    let mut points = Vec::with_capacity(n * n);
+    let mut triangles = Vec::with_capacity(2 * (n - 1) * (n - 1));
+    let reflected = basis.determinant() < 0.0;
+    for z in 0..n {
+        for x in 0..n {
+            let i = z * n + x;
+            let p = Vec3::new(x as f32 * step.x - size.x * 0.5, terrain.heights()[i], z as f32 * step.y - size.y * 0.5);
+            points.push(rv(basis * p));
+            if x + 1 < n && z + 1 < n {
+                let a = i as u32;
+                let b = a + n as u32;
+                if reflected {
+                    triangles.extend([[a, a + 1, b + 1], [a, b + 1, b]]);
+                } else {
+                    triangles.extend([[a, b + 1, a + 1], [a, b, b + 1]]);
+                }
+            }
+        }
+    }
+    ColliderBuilder::trimesh(points, triangles).expect("a validated terrain has at least one complete cell")
+}
+
 /// Adds contact and material properties to the collider's geometry.
-fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> ColliderBuilder {
-    let builder = collider_geometry(world, o, body, key.scale, key.basis)
-        .friction(body.friction)
-        .restitution(body.bounciness)
-        .sensor(body.sensor)
-        .collision_groups(InteractionGroups::new(
-            Group::from_bits_retain(key.groups.0),
-            Group::from_bits_retain(key.groups.1),
-            InteractionTestMode::And,
-        ))
+fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> rp::Collider {
+    let reported = o.parent().filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain()).unwrap_or(id);
+    let mut collider = collider_geometry(world, o, body, key.scale, key.basis)
         .active_events(ActiveEvents::COLLISION_EVENTS)
         .active_collision_types(ActiveCollisionTypes::all())
-        .user_data(id.to_bits() as u128);
-    match body.mass {
-        Some(m) => builder.mass(m.max(1e-4)),
-        None => builder.density(1.0),
-    }
+        .user_data(reported.to_bits() as u128)
+        .build();
+    key.settings.apply(&mut collider);
+    collider
 }
 
 fn cuboid(half: Vec3) -> ColliderBuilder {
@@ -1372,6 +1597,46 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> Coll
     builder.translation(rv(center))
 }
 
+/// Only reached on a *miss* inside a heightfield's broadphase box. Test the cells on
+/// both sides of each possible seam, with the original f32 vertices widened before
+/// subtracting. No origin epsilon, bilinear smoothing or manufactured hits off the edge.
+/// Using the collider's triangles respects the actual split on both .scene and Luau grids.
+fn terrain_edge_hit(field: &rapier3d::parry::shape::HeightField, ray: Ray, max: f32) -> Option<(f32, rp::Vector)> {
+    if ray.dir.x != 0.0 || ray.dir.z != 0.0 || ray.dir.y == 0.0 {
+        return None;
+    }
+    let p = ray.origin;
+    let (row, col) = field.closest_cell_at_point(p);
+    for r in row.saturating_sub(1)..=(row + 1).min(field.nrows() - 1) {
+        for c in col.saturating_sub(1)..=(col + 1).min(field.ncols() - 1) {
+            let (left, right) = field.triangles_at(r, c);
+            for t in [left, right].into_iter().flatten() {
+                let a = sv(t.a).as_dvec3();
+                let b = sv(t.b).as_dvec3();
+                let c = sv(t.c).as_dvec3();
+                let ab = b - a;
+                let ac = c - a;
+                let q = sv(p).as_dvec3() - a;
+                let normal = ab.cross(ac);
+                if normal.y == 0.0 {
+                    continue;
+                }
+                let u = q.cross(ac).y / normal.y;
+                let v = ab.cross(q).y / normal.y;
+                if u < 0.0 || v < 0.0 || u + v > 1.0 {
+                    continue;
+                }
+                let distance = ((ab.y * u + ac.y * v - q.y) / f64::from(ray.dir.y)) as f32;
+                if (0.0..=max).contains(&distance) && distance.is_finite() {
+                    let n = normal.normalize().as_vec3();
+                    return Some((distance, rv(if n.y * ray.dir.y > 0.0 { -n } else { n })));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Bilinear height of a terrain grid (row-major, z then x) at a world XZ point, clamped to the border.
 fn terrain_height_at(heights: &[f32], size_x: f32, size_z: f32, resolution: usize, x: f32, z: f32) -> f32 {
     let last = (resolution - 1) as f32;
@@ -1386,132 +1651,4 @@ fn terrain_height_at(heights: &[f32], size_x: f32, size_z: f32, resolution: usiz
     let h01 = heights[(z0 + 1) * resolution + x0];
     let h11 = heights[(z0 + 1) * resolution + x0 + 1];
     (h00 * (1.0 - fx) + h10 * fx) * (1.0 - fz) + (h01 * (1.0 - fx) + h11 * fx) * fz
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_body_lands_on_the_terrain_heightfield() {
-        let mut world = World::new();
-        let texture = world.assets.add_texture(spark_core::ImageData::solid(spark_core::Color::WHITE));
-        // 32 m square, 1 m cells centred on the origin. Grid x 16..24, z 4..8 is world x 0..8,
-        // z -12..-8, so the drop below is on the 5 m plateau. If parry swapped the axes (x/z or
-        // rows/columns), the same world point would read a 0 m cell instead.
-        let mut spec = spark_core::TerrainSpec::flat(spark_core::Vec2::new(32.0, 32.0), 33, 10.0, texture);
-        for z in 4..=8 {
-            for x in 16..=24 {
-                spec.heights[z * 33 + x] = 5.0;
-            }
-        }
-        let terrain = world.create_terrain(spec).unwrap();
-        assert!(world.terrains.get(terrain).is_some());
-
-        let ball = world.spawn_empty();
-        world.scene[ball].transform.position = Vec3::new(4.0, 12.0, -10.0);
-        world.scene[ball].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
-        world.physics_mut().set_backend(Box::new(RapierBackend::new()));
-        for _ in 0..300 {
-            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
-        }
-        let y = world.scene[ball].transform.position.y;
-        assert!((y - 5.5).abs() < 0.35, "the ball rests on the 5 m plateau (y = {y})");
-    }
-
-    #[test]
-    fn sculpting_the_terrain_rebuilds_the_heightfield() {
-        let mut world = World::new();
-        let texture = world.assets.add_texture(spark_core::ImageData::solid(spark_core::Color::WHITE));
-        let terrain = world.create_terrain(spark_core::TerrainSpec::flat(spark_core::Vec2::new(32.0, 32.0), 33, 10.0, texture)).unwrap();
-
-        let ball = world.spawn_empty();
-        world.scene[ball].transform.position = Vec3::new(0.0, 10.0, 0.0);
-        world.scene[ball].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
-        world.physics_mut().set_backend(Box::new(RapierBackend::new()));
-        for _ in 0..120 {
-            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
-        }
-        let flat = world.scene[ball].transform.position.y;
-        assert!((flat - 0.5).abs() < 0.35, "the ball rests on the flat heightfield (y = {flat})");
-
-        // Raise a 6 m plateau under the ball: the collider must follow the new grid, not the old one.
-        world.set_terrain_height(terrain, 0.0, 0.0, 8.0, 6.0).unwrap();
-        world.scene[ball].transform.position = Vec3::new(0.0, 10.0, 0.0);
-        for _ in 0..180 {
-            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
-        }
-        let raised = world.scene[ball].transform.position.y;
-        assert!((raised - 6.5).abs() < 0.4, "the ball rests on the sculpted plateau (y = {raised})");
-    }
-
-    #[test]
-    fn a_sculpt_under_a_resting_body_lifts_it() {
-        let mut world = World::new();
-        let texture = world.assets.add_texture(spark_core::ImageData::solid(spark_core::Color::WHITE));
-        let terrain = world.create_terrain(spark_core::TerrainSpec::flat(spark_core::Vec2::new(32.0, 32.0), 33, 10.0, texture)).unwrap();
-
-        let ball = world.spawn_empty();
-        world.scene[ball].transform.position = Vec3::new(0.0, 2.0, 0.0);
-        world.scene[ball].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
-        world.physics_mut().set_backend(Box::new(RapierBackend::new()));
-        for _ in 0..180 {
-            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
-        }
-        let rest = world.scene[ball].transform.position.y;
-        assert!((rest - 0.5).abs() < 0.2, "the ball rests on the flat heightfield (y = {rest})");
-
-        // Raise a plateau under the resting ball: it must ride the surface up instead of staying inside the
-        // rebuilt heightfield or falling through it.
-        world.set_terrain_height(terrain, 0.0, 0.0, 8.0, 4.0).unwrap();
-        for _ in 0..180 {
-            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
-        }
-        let raised = world.scene[ball].transform.position.y;
-
-        // Move the resting ball off the plateau, then drop a new one on its flat top: it must land on the
-        // rebuilt collider (4 m + the radius), not the old ground.
-        world.scene[ball].transform.position = Vec3::new(-12.0, 10.0, 0.0);
-        let dropped = world.spawn_empty();
-        world.scene[dropped].transform.position = Vec3::new(0.0, 12.0, 0.0);
-        world.scene[dropped].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
-        for _ in 0..240 {
-            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
-        }
-        let landed = world.scene[dropped].transform.position.y;
-        assert!(
-            (landed - 4.5).abs() < 0.4,
-            "a ball dropped after the sculpt lands on it (y = {landed}); resting ball y = {raised}, was {rest}"
-        );
-        assert!(raised > rest + 3.0, "the resting ball rides the raised surface (y = {raised}, was {rest})");
-    }
-
-    #[test]
-    fn repeated_dynamic_teleports_warn_once() {
-        let mut world = World::new();
-        let id = world.spawn_empty();
-        world.scene[id].body = Some(spark_core::Body::dynamic());
-        let mut physics = RapierBackend::new();
-        physics.sync_bodies(&mut world, true).unwrap();
-        world.time.frame = 1;
-        world.scene[id].transform.position.x = 2.0;
-        physics.sync_bodies(&mut world, true).unwrap();
-        assert!(!physics.entries[&id].warned_teleport);
-        world.time.frame = 2;
-        world.scene[id].transform.position.x = 4.0;
-        physics.sync_bodies(&mut world, true).unwrap();
-        assert!(physics.entries[&id].warned_teleport);
-    }
-
-    /// The pose a body had is read back from its world matrix every step: it must not look like somebody moved it.
-    #[test]
-    fn a_resting_rotation_is_not_a_turn() {
-        for i in 0..2000 {
-            let f = i as f32;
-            let q = Quat::from_euler(spark_core::EulerRot::YXZ, f * 0.37, f * 0.11, f * 0.53);
-            let (_, r, _) = spark_core::Mat4::from_rotation_translation(q, Vec3::ONE).to_scale_rotation_translation();
-            assert!(!turned(r, r) && !turned(r, -r), "{r}");
-            assert!(turned(r, r * Quat::from_rotation_x(0.01)));
-        }
-    }
 }

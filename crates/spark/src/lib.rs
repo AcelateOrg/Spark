@@ -32,6 +32,9 @@ pub use spark_core::render::DebugView;
 pub use spark_core::*;
 pub use spark_render::{FrameStats, GpuInfo, Renderer};
 
+/// Source commit embedded by the desktop release gate.
+pub const BUILD_REVISION: Option<&str> = option_env!("SPARK_BUILD_REVISION");
+
 pub use spark_audio as audio;
 pub use spark_physics as physics;
 pub use spark_render as render;

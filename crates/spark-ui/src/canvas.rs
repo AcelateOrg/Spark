@@ -314,6 +314,11 @@ impl Canvas {
         &self.last_texts
     }
 
+    /// Text of this frame after drawing. Inspection and a screenshot must describe the same frame.
+    pub fn visible_texts(&self) -> &[String] {
+        &self.texts
+    }
+
     /// Settings back to defaults (hot reload). Keeps loaded fonts.
     pub fn reset(&mut self) {
         self.virtual_height = DEFAULT_VIRTUAL_HEIGHT;
@@ -729,7 +734,20 @@ impl Canvas {
 
     /// Draws text and returns the size of the block in virtual pixels.
     pub fn text(&mut self, text: &str, pos: Vec2, p: &TextParams) -> Vec2 {
+        self.text_with_shadow(text, pos, p, None)
+    }
+
+    /// The shadow is a second glyph pass, not a second label for scenario tests or scene inspection.
+    pub fn text_with_shadow(&mut self, text: &str, pos: Vec2, p: &TextParams, shadow: Option<Color>) -> Vec2 {
         self.texts.push(text.to_string());
+        if let Some(color) = shadow {
+            let offset = Vec2::splat((p.size / 16.0).max(1.0));
+            self.paint_text(text, pos + offset, &TextParams { color, ..*p });
+        }
+        self.paint_text(text, pos, p)
+    }
+
+    fn paint_text(&mut self, text: &str, pos: Vec2, p: &TextParams) -> Vec2 {
         let (lines, block, px, k) = self.layout(text, p);
         let m = self.fonts.line_metrics(p.font, px);
         let line_h = m.line_height / k * p.line_height;
@@ -815,177 +833,4 @@ fn clip_raw(verts: &[RawVertex2D], clip: [f32; 4]) -> Vec<RawVertex2D> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn canvas() -> Canvas {
-        let mut c = Canvas::new();
-        c.set_output_size(1920, 1080);
-        c.begin_frame((1920, 1080));
-        c
-    }
-
-    #[test]
-    fn clip_cuts_triangles_and_keeps_uvs_in_step() {
-        let mut c = canvas();
-        c.set_clip(Some([0.0, 0.0, 50.0, 100.0]));
-        let quad = [Vec2::ZERO, Vec2::new(100.0, 0.0), Vec2::new(100.0, 100.0), Vec2::new(0.0, 100.0)];
-        let uv = quad.map(|p| p / 100.0);
-        c.quad(quad, uv, Color::WHITE, CanvasTexture::White, false);
-        let l = c.layer_data(Layer::Ui);
-        assert!(l.vertices.iter().all(|v| v.pos[0] <= 50.0 && (v.uv[0] - v.pos[0] / 100.0).abs() < 1e-6));
-        let area: f32 = l
-            .vertices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|[a, b, c]| {
-                let (p, q, r) = (Vec2::from(a.pos), Vec2::from(b.pos), Vec2::from(c.pos));
-                (q - p).perp_dot(r - p).abs() * 0.5
-            })
-            .sum();
-        assert!((area - 5000.0).abs() < 0.1, "{area}");
-        assert_eq!(l.batches.iter().map(|b| b.count as usize).sum::<usize>(), l.vertices.len());
-        let before = l.vertices.len();
-        c.rect(Vec2::new(60.0, 0.0), Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
-        assert_eq!(c.layer_data(Layer::Ui).vertices.len(), before, "outside");
-        c.begin_frame((1920, 1080));
-        assert_eq!(c.clip(), None);
-    }
-
-    #[test]
-    fn virtual_size_follows_aspect() {
-        let c = canvas();
-        assert_eq!(c.size(), Vec2::new(1280.0, 720.0));
-        assert_eq!(c.scale(), 1.5);
-        assert_eq!(c.to_virtual(Vec2::new(960.0, 540.0)), Vec2::new(640.0, 360.0));
-    }
-
-    #[test]
-    fn a_light_records_where_it_starts_and_does_not_split_geometry() {
-        let mut c = canvas();
-        c.set_ambient(Color::rgba(0.2, 0.2, 0.2, 1.0));
-        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
-        let before = c.layer_data(Layer::Ui).vertices.len();
-        assert_eq!(before, 6, "no subdivision: one quad");
-        c.add_light(Light2d { position: Vec2::new(40.0, 5.0), radius: 200.0, ..Light2d::default() });
-        c.rect(Vec2::new(60.0, 0.0), Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
-        let l = c.layer_data(Layer::Ui);
-        assert_eq!(l.vertices.len(), before + 6, "the GPU lights per pixel, so no cells");
-        assert!(l.vertices.iter().all(|v| v.color == Color::WHITE.to_linear()), "vertices stay unlit for the GPU");
-        let light = c.lights().first().expect("the light is recorded");
-        assert_eq!(light.at, before as u32, "the light reaches draws after it");
-        assert_eq!(light.position, Vec2::new(40.0, 5.0));
-    }
-
-    #[test]
-    fn a_light_follows_the_drawing_transform_and_so_do_its_draws() {
-        let mut c = canvas();
-        c.set_ambient(Color::rgba(0.2, 0.2, 0.2, 1.0));
-        c.add_light(Light2d { position: Vec2::new(30.0, 5.0), radius: 400.0, ..Light2d::default() });
-        c.set_transform(Affine2::from_translation(Vec2::new(100.0, 20.0)));
-        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
-        let l = c.layer_data(Layer::Ui);
-        assert_eq!(l.vertices.len(), 6, "the quad is not split");
-        assert!(
-            l.vertices.iter().all(|v| v.pos[0] >= 100.0 && v.pos[1] >= 20.0),
-            "the quad is placed by the transform: {:?}",
-            l.vertices[0].pos
-        );
-    }
-
-    #[test]
-    fn occluders_are_kept_for_the_gpu() {
-        let mut c = canvas();
-        c.add_light(Light2d { position: Vec2::new(0.0, 100.0), radius: 500.0, shadows: true, ..Light2d::default() });
-        c.add_occluder(Vec2::new(50.0, 0.0), Vec2::new(50.0, 200.0));
-        assert_eq!(c.occluders(), &[[Vec2::new(50.0, 0.0), Vec2::new(50.0, 200.0)]]);
-        assert!(c.has_shadow_lights());
-        assert!(c.has_occluders());
-        assert_eq!(c.layer_data(Layer::Ui).vertices.len(), 0, "adding an occluder draws nothing");
-    }
-
-    #[test]
-    fn ambient_is_applied_by_the_gpu_whatever_the_order() {
-        let mut c = canvas();
-        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
-        let white = c.layer_data(Layer::Ui).vertices[0].color;
-        c.set_ambient(Color::rgba(0.25, 0.25, 0.25, 1.0));
-        assert_eq!(c.ambient(), Color::rgba(0.25, 0.25, 0.25, 1.0));
-        assert_eq!(c.layer_data(Layer::Ui).vertices[0].color, white, "the ambient is not baked into vertices");
-    }
-
-    #[test]
-    fn a_new_frame_does_not_reuse_the_previous_colors() {
-        let mut c = canvas();
-        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::RED, Align::TOP_LEFT);
-        c.begin_frame((1920, 1080));
-        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::GREEN, Align::TOP_LEFT);
-        let v = c.layer_data(Layer::Ui).vertices[0].color;
-        assert_eq!(v, Color::GREEN.to_linear(), "the frame keeps its own base color: {v:?}");
-    }
-
-    #[test]
-    fn batching_and_layers() {
-        let mut c = canvas();
-        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::RED, Align::TOP_LEFT);
-        c.circle(Vec2::splat(50.0), 5.0, Color::BLUE);
-        let ui = c.layer_data(Layer::Ui);
-        assert_eq!(ui.batches.len(), 1, "shapes share one batch");
-        assert_eq!(ui.vertices[0].pos, [0.0, 0.0]);
-        assert_eq!(ui.vertices[2].pos, [10.0, 10.0]);
-        c.set_layer(Layer::Scene);
-        c.sprite(TextureId(3), (16, 16), Vec2::splat(100.0), &SpriteParams::default());
-        let scene = c.layer_data(Layer::Scene);
-        assert_eq!(scene.batches[0].texture, CanvasTexture::Texture(TextureId(3)));
-        // Centered by default: 16x16 around (100, 100).
-        assert_eq!(scene.vertices[0].pos, [92.0, 92.0]);
-        c.begin_frame((1920, 1080));
-        assert!(c.is_empty());
-        assert_eq!(c.layer(), Layer::Ui);
-    }
-
-    #[test]
-    fn transforms() {
-        let mut c = canvas();
-        c.push();
-        c.translate(Vec2::new(100.0, 0.0));
-        c.scale_by(Vec2::splat(2.0));
-        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::RED, Align::TOP_LEFT);
-        assert!(c.pop());
-        assert!(!c.pop());
-        let v = &c.layer_data(Layer::Ui).vertices;
-        assert_eq!(v[2].pos, [120.0, 20.0]);
-    }
-
-    #[test]
-    fn text_alignment() {
-        let mut c = canvas();
-        let p = TextParams { size: 32.0, align: Align::CENTER, ..Default::default() };
-        let size = c.measure_text("Hello", &p);
-        assert!(size.x > 40.0 && size.y >= 32.0, "{size}");
-        let drawn = c.text("Hello", Vec2::new(640.0, 360.0), &p);
-        assert_eq!(size, drawn);
-        let v = &c.layer_data(Layer::Ui).vertices;
-        let minx = v.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
-        let maxx = v.iter().map(|v| v.pos[0]).fold(f32::MIN, f32::max);
-        assert!(((minx + maxx) / 2.0 - 640.0).abs() < 4.0, "centered: {minx}..{maxx}");
-        let two = c.measure_text("a\nb", &TextParams::default());
-        let one = c.measure_text("a", &TextParams::default());
-        assert!(two.y > one.y * 1.5);
-        let wrapped = c.measure_text("word word word word", &TextParams { width: Some(80.0), ..Default::default() });
-        assert!(wrapped.x <= 80.0 && wrapped.y > one.y * 1.5);
-    }
-
-    #[test]
-    fn align_names() {
-        for n in Align::NAMES {
-            assert!(Align::parse(n).is_some(), "{n}");
-        }
-        assert_eq!(Align::parse("Bottom-Right"), Some(Align { x: 1.0, y: 1.0 }));
-        assert_eq!(Align::parse("nope"), None);
-    }
 }

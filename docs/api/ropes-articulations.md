@@ -37,12 +37,17 @@ rope.length = 3                    -- winch: the crate comes up
 - `rope:cut(index?)` severs the joint at `index` (0..=`segments`) and destroys everything past it; the default index is
   the load joint, so `b` drops and the rope hangs from `a`. `index = 0` removes the whole rope, as does
   `rope:remove()` (it returns false when the handle is already gone). A cut rope cannot be winched.
-- The joints are articulated: rapier solves the whole chain as one multibody, so a long rope carries a heavy load
+- At `stiffness = 1` the joints are articulated: Rapier solves the whole chain as one multibody, so a long rope carries a heavy load
   without stretching like a spring. Links of one articulation do not collide with each other, but the rope still hits
   the rest of the world. When a pair cannot be articulated (a body already hangs off another chain), that joint falls
   back to a classic impulse joint with the same shape. `physics.joint(..., { multibody = true })` opts a single joint
-  into an articulation, and `softness` (0 rigid .. 1 springy) softens any joint; the rope's `stiffness` is its
-  opposite (1 rigid, 0 springy) and maps to it.
+  into an articulation. A fixed or kinematic second body, coupled rope/spring limits and softened locked axes use
+  the impulse solver instead.
+- With `stiffness < 1` the cable stretches along each link under load, then contracts on unloading. The links bend
+  freely but cannot slide sideways at a joint. Extension is limited to 50% of rest length at stiffness 0, scaled by
+  `1 - stiffness`. The material stiffness is scaled by segment length, so increasing `segments` refines the curve
+  rather than making it softer. The `length` property still reports the unstretched length. Winching updates both
+  capsule sizes and the mass corresponding to the new length.
 - The rope is deterministic: anchors, length and fixed steps alone decide its shape; nothing reads a clock or a random
   source. The tube is rebuilt from the simulated centres every fixed step, so the drawing matches the physics.
 

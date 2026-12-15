@@ -84,8 +84,10 @@ group(props: SpawnProps?) -> Object
 ### `light` (function)
 
 ```luau
-light(spec: LightSpec) -> Object
+light(spec: LightSpec?) -> Object
 ```
+
+Creates a standalone light object; `light()` creates a point light with default settings.
 
 ### `find` (function)
 
@@ -139,7 +141,7 @@ object.mesh: Mesh?
 object.lod: { LodLevel }
 object.color: Color
 object.shader: Shader?
-object.data: { number }
+object.data: { x: number, y: number, z: number, w: number }
 object.blend: BlendMode
 object.double_sided: boolean
 object.cast_shadow: boolean
@@ -151,10 +153,10 @@ object.normal_map: Texture?
 object.orm_map: Texture?
 object.emissive_map: Texture?
 object.alpha_cutoff: number
-object.mass: number
-object.layer: string
+object.mass: number?
+object.layer: string?
 object.sensor: boolean
-object.gravity_scale: number
+object.gravity_scale: number?
 object.velocity: vector
 object.angular_velocity: vector
 object.in_water: number
@@ -186,8 +188,8 @@ object:find(name: string) -> Object?
 object:paint(material: Material | ColorLike)
 object:attach_script(path: string, props: { [string]: any }?)
 object:detach_script()
-object:on(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener
-object:once(name: string, fn: (...any) -> any, opts: ListenerOptions?) -> Listener
+object:on(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener
+object:once(name: string, fn: (...any) -> ...any, opts: ListenerOptions?) -> Listener
 object:emit(name: string, ...: any) -> boolean
 object:emit_later(name: string, ...: any)
 object:after(seconds: number, fn: () -> ()) -> Timer
@@ -215,13 +217,15 @@ object:trigger(name: string)
 object:animation_state() -> string?
 object:root_motion(node: string?, apply: boolean?)
 object:root_motion_delta() -> vector
+object:motion_warp(target: vector?, seconds: number?)
 object:ik(name: string, spec: IkSpec?)
+object:full_body_ik(spec: FullBodyIkSpec?)
 object:foot_ik(spec: FootIkSpec?)
 object:motion_matching(spec: MotionMatchingSpec?)
 object:motion_target(velocity: vector, facing: vector?)
 object:animations() -> { string }
 object:animation_events(clip: string, markers: { { time: number, name: string, payload: ({ [string]: number | string | boolean | vector })? } })
-object:add_body(spec: (BodyType | boolean | BodySpec)?)
+object:add_body(spec: (BodyType | true | BodySpec)?)
 object:remove_body()
 object:impulse(v: vector)
 object:force(v: vector)
@@ -251,22 +255,22 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `lod`: Level of detail: from each distance on the renderer draws that mesh instead of `mesh`.
 - `color`: Base color (multiplied with the texture). Default rgba(1, 1, 1, 1).
 - `shader`: Custom surface shader (`nil` = the engine default).
-- `data`: Free per-material numbers for custom shaders (`object.data` in WGSL). Default {0, 0, 0, 0}.
+- `data`: Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices. Returns a copy with four named fields, initially all zero.
 - `blend`: Blending with the background (see `BlendMode`). Default "auto".
 - `double_sided`: Draw back faces too (leaves, flags, planes seen from below). Default false.
 - `cast_shadow`: Casts a shadow from the sun (`RenderSettings::shadows`). Default true.
-- `pbr`: Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the classic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`. Default false.
-- `metallic`: 0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped (like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not). Range 0 to 1. Default 0.
-- `roughness`: 0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped (like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not). Range 0 to 1. Default 0.5.
+- `pbr`: Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`. Default false.
+- `metallic`: 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR. Range 0 to 1. Default 0.
+- `roughness`: 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR. Range 0 to 1. Default 0.5.
 - `emissive`: Light the surface emits by itself, added after lighting (black = none). Works in every mode. Default rgba(0, 0, 0, 1).
 - `normal_map`: Tangent-space normal map (OpenGL convention: green points along +V). Works with and without `pbr`.
 - `orm_map`: Packed surface data (used when `pbr` is on): R = ambient occlusion, G = roughness, B = metallic; each is multiplied with `roughness` / `metallic`. Like the normal map it holds data, not colors.
 - `emissive_map`: Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.
 - `alpha_cutoff`: Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it. Range 0 to 1. Default 0.3.
-- `mass`: Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1). Greater than 0.
-- `layer`: Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
+- `mass`: Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1). Greater than 0. Reads `nil` without a 3D body or when mass is automatic.
+- `layer`: Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names. Reads `nil` without a 3D body.
 - `sensor`: Sensors detect overlaps (collision events) but don't push anything. Default false.
-- `gravity_scale`: Multiplier of the world gravity for this body (0 = floats, negative = rises). Default 1.
+- `gravity_scale`: Multiplier of the world gravity for this body (0 = floats, negative = rises). Default 1. Reads `nil` without a 3D body.
 - `velocity`: World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
 - `angular_velocity`: World-space angular velocity (rad/s). Unit: rad/s. Default vec3(0, 0, 0).
 - `in_water`: Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation. Range 0 to 1. Default 0.
@@ -287,11 +291,13 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `stop_skeleton2d`: Stops the animation and holds the rest pose; the skeleton stays attached.
 - `detach_skeleton2d`: Removes the skeleton from the object; true when it had one.
 - `bone`: One bone by name (same fields as `obj.bones[name]`), or nil.
+- `motion_warp`: guide horizontal root motion to a world-space target over a positive duration; nil cancels
+- `full_body_ik`: solve several world-space goals on one skeleton after limb IK; nil releases them
 - `foot_ik`: plants the feet on uneven ground every frame after the clips; nil removes it
 - `motion_matching`: builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
 - `motion_target`: desired world-space velocity (m/s) and the direction to face at the end of the trajectory (nil keeps it)
 - `animation_events`: Events are delivered to obj:on("animation_event", fn) after animation advances, as fn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }). A marker may carry values in its payload: the listener gets them by name, and an empty table when the marker carries none.
-- `add_body`: physics
+- `add_body`: physics Omit the spec or pass `true` for a dynamic body. To remove a body, call `remove_body()`.
 - `move`: Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
 - `destructible`: Pre-fractures the object from its current local bounds; the chunks are a deterministic Voronoi split.
 - `shatter`: Breaks the object when `force` is above its strength and returns whether it broke now. `point` is the world-space hit point (default: the object's position), or pass the force alone as `obj:shatter(force)`. Delivered to `obj:on("broken", fn)` as a table `{ point = vector, force = number }`.
@@ -301,7 +307,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 ### `SpawnProps` (type)
 
 ```luau
-type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | boolean | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
+type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | "point" | "spot" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
 ```
 
 - `name`: `string?` - Name shown in the hierarchy and used by `find(name)`.
@@ -310,19 +316,19 @@ type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotatio
 - `rotation`: `vector?` - Rotation as Euler angles in radians: (pitch, yaw, roll) = rotation around X, Y, Z, applied Y, then X, then Z. Relative to the parent.
 - `scale`: `(number | vector)?` - Scale per axis (1 = original size). Default vec3(1, 1, 1).
 - `color`: `ColorLike?` - Base color (multiplied with the texture). Default rgba(1, 1, 1, 1).
-- `data`: `{ number }?` - Free per-material numbers for custom shaders (`object.data` in WGSL). Default {0, 0, 0, 0}.
+- `data`: `(number | vector | { number } | { x: number, y: number, z: number, w: number })?` - Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices. Default {0, 0, 0, 0}.
 - `blend`: `BlendMode?` - Blending with the background (see `BlendMode`). Default "auto".
 - `double_sided`: `boolean?` - Draw back faces too (leaves, flags, planes seen from below). Default false.
 - `cast_shadow`: `boolean?` - Casts a shadow from the sun (`RenderSettings::shadows`). Default true.
-- `pbr`: `boolean?` - Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the classic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`. Default false.
-- `metallic`: `number?` - 0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped (like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not). Range 0 to 1. Default 0.
-- `roughness`: `number?` - 0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped (like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not). Range 0 to 1. Default 0.5.
+- `pbr`: `boolean?` - Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`. Default false.
+- `metallic`: `number?` - 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR. Range 0 to 1. Default 0.
+- `roughness`: `number?` - 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR. Range 0 to 1. Default 0.5.
 - `emissive`: `ColorLike?` - Light the surface emits by itself, added after lighting (black = none). Works in every mode. Default rgba(0, 0, 0, 1).
 - `alpha_cutoff`: `number?` - Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it. Range 0 to 1. Default 0.3.
 - `parent`: `Object?` - Parent object; position, rotation and scale are then relative to it.
-- `body`: `(BodyType | boolean | BodySpec)?` - Adds a rigid body: a type name, `true` (dynamic) or a spec table.
+- `body`: `(BodyType | true | BodySpec)?` - Adds a rigid body: a type name, `true` (dynamic) or a spec table.
 - `body2d`: `(BodyType | true | Body2dSpec)?` - Adds an XY rigid body. Cannot be used together with `body`.
-- `light`: `LightSpec?` - Adds a point or spot light.
+- `light`: `(true | "point" | "spot" | LightOptions)?` - Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`.
 - `shader`: `Shader?` - Custom surface shader.
 - `normal_map`: `(Texture | string | false)?` - Normal map: a texture or an image path; `false` removes it.
 - `orm_map`: `(Texture | string | false)?` - Occlusion / roughness / metallic map: a texture or an image path; `false` removes it.

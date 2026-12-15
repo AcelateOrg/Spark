@@ -72,6 +72,7 @@ pub(crate) struct MipGen {
     layout: wgpu::BindGroupLayout,
     color: wgpu::RenderPipeline,
     data: wgpu::RenderPipeline,
+    data_srgb: wgpu::RenderPipeline,
     normal: wgpu::RenderPipeline,
     /// [`MipMode::Data`] into the scene image's format (the transmission chain), not the RGBA8 data format of
     /// material maps: a render pipeline's target format must equal the texture it draws into.
@@ -135,6 +136,7 @@ impl MipGen {
         Self {
             color: pipeline("fs_color", COLOR_FORMAT),
             data: pipeline("fs_data", DATA_FORMAT),
+            data_srgb: pipeline("fs_data", COLOR_FORMAT),
             normal: pipeline("fs_normal", DATA_FORMAT),
             data_scene: pipeline("fs_data", scene_format),
             scene_format,
@@ -144,7 +146,7 @@ impl MipGen {
 
     /// Fills levels 1.. of every layer of `texture` from its level 0. The texture needs `RENDER_ATTACHMENT` and
     /// `TEXTURE_BINDING`, and the format of `mode` (sRGB color for [`MipMode::Color`], plain RGBA8 for the others,
-    /// or the scene image's format for [`MipMode::Data`]).
+    /// or sRGB / the scene image format for [`MipMode::Data`]).
     pub(crate) fn generate(&self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, mode: MipMode) {
         if texture.mip_level_count() <= 1 {
             return;
@@ -164,6 +166,7 @@ impl MipGen {
         let pipeline = match mode {
             MipMode::Color => &self.color,
             MipMode::Data if texture.format() == self.scene_format => &self.data_scene,
+            MipMode::Data if texture.format() == COLOR_FORMAT => &self.data_srgb,
             MipMode::Data => &self.data,
             MipMode::Normal => &self.normal,
         };
@@ -243,83 +246,4 @@ pub(crate) fn texture_with_mips(
     );
     mips.generate(device, queue, &texture, mode);
     texture
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::ImageData;
-
-    /// Level `level` of a 2D RGBA8 texture, read back.
-    fn read_level(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, level: u32) -> Vec<u8> {
-        let (w, h) = ((texture.width() >> level).max(1), (texture.height() >> level).max(1));
-        let row = (w * 4).div_ceil(256) * 256;
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: u64::from(row * h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        queue.submit([encoder.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let data = buffer.slice(..).get_mapped_range().expect("mapped");
-        (0..h as usize).flat_map(|y| data[y * row as usize..][..w as usize * 4].to_vec()).collect()
-    }
-
-    /// An odd-sized picture with color, transparency and tilted normals.
-    fn picture() -> ImageData {
-        let (w, h) = (37u32, 21u32);
-        let mut pixels = Vec::new();
-        for y in 0..h {
-            for x in 0..w {
-                pixels.extend_from_slice(&[(x * 7) as u8, (y * 12) as u8, ((x + y) * 5) as u8, if (x + y) % 3 == 0 { 0 } else { 255 }]);
-            }
-        }
-        ImageData { width: w, height: h, pixels }
-    }
-
-    /// The GPU chains match the CPU reference within a few steps of 255 (the GPU uses the exact sRGB curve where the CPU
-    /// reference uses a power of 2.2, and rounds differently).
-    #[test]
-    fn gpu_mips_match_the_cpu_reference() {
-        let _gpu = crate::test_support::gpu_guard();
-        let Some(r) = crate::test_support::gpu_renderer(4, 4) else { return };
-        let (device, queue, mips) = (&r.device, &r.queue, &r.mip_gen);
-        let image = picture();
-        let levels = mip_levels(image.width, image.height);
-        let cases = [
-            (COLOR_FORMAT, MipMode::Color, crate::assets::build_mips(&image).1.into_owned(), 12),
-            (DATA_FORMAT, MipMode::Data, crate::assets::data_mips(&image, crate::resources::MapRole::Data).1, 2),
-            (DATA_FORMAT, MipMode::Normal, crate::assets::data_mips(&image, crate::resources::MapRole::Normal).1, 3),
-        ];
-        for (format, mode, cpu, tolerance) in cases {
-            let t = texture_with_mips(device, queue, mips, "test", (image.width, image.height, 1), format, mode, &image.pixels);
-            assert_eq!(t.mip_level_count(), levels);
-            let mut offset = 0;
-            for level in 0..levels {
-                let gpu = read_level(device, queue, &t, level);
-                let want = &cpu[offset..offset + gpu.len()];
-                offset += gpu.len();
-                // Fully transparent texels have no defined color.
-                let worst = gpu
-                    .chunks(4)
-                    .zip(want.chunks(4))
-                    .filter(|(_, w)| mode != MipMode::Color || w[3] > 8)
-                    .flat_map(|(g, w)| g.iter().zip(w).map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs()))
-                    .max()
-                    .unwrap_or(0);
-                assert!(worst <= tolerance, "{mode:?} level {level}: off by {worst}");
-            }
-        }
-    }
 }

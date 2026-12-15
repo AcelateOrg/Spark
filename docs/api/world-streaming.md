@@ -45,13 +45,18 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
 - `world.stream(opts?)` loads cells around the camera, or around `opts.target` (an object). `radius` 0..64 (default 2),
   `budget` 1..64 cells per frame (default 1).
 - Reading, parsing, prefab expansion and decoding of plain textures and model files happen on a background thread;
-  the frame thread installs them and instantiates at most `budget` cells. A `guid:` asset reference is resolved when
+  the frame thread attempts at most `budget` installations and checks at most 64 new paths per frame. Jumping to
+  another area cancels irrelevant work. Returning to a cell never installs a late result from an earlier visit.
+  A `guid:` asset reference is resolved when
   the cell is instantiated.
 - `world.on("cell_loaded" | "cell_unloaded", fn, opts?)` gives the handler `{ x, z, file }`. Both are ordinary events,
   so priorities, `owner` and `once` work like every other `on`.
 - `world.cells()` lists the loaded cells in X then Z order; `world.stats()` returns the counters
   (`cells_loaded`, `cells_loading`, `cells_pending`, `loads`, `unloads`, `errors`, `max_cells_per_frame`).
 - `world.stop()` unloads every cell (objects of `persistent.scene` stay) and clears the stream.
+- Desktop players can stream directly from a packed executable. Include the world folder in the build. Missing
+  cells, the optional manifest and the persistent scene are not borrowed from loose files beside the executable.
+  Web players cannot run the background cell loader.
 - A cell that is missing is empty; a cell that fails to parse or instantiate is logged, counted in `errors` and not
   retried while the stream lives. Assets only a cell added are freed when it unloads (pinned and still-used ones stay).
 
@@ -73,7 +78,7 @@ world.stats() -> WorldStreamStats
 world.on(event: string, fn: (cell: WorldCell) -> (), opts: ListenerOptions?) -> Listener
 ```
 
-- `stream`: Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell size only changes the options.
+- `stream`: Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell size only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker.
 - `stop`: Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay.
 - `cells`: The loaded cells, in X then Z order.
 - `stats`: The counters of the stream now.

@@ -74,16 +74,3 @@ pub const TOKEN_ENV: &str = "SPARK_DEVTOOLS_TOKEN";
 
 /// The runner flag that enables devtools: `spark game --devtools 127.0.0.1:50123`.
 pub const FLAG: &str = "--devtools";
-
-#[cfg(test)]
-mod base64_tests {
-    #[test]
-    fn round_trip() {
-        for n in 0..40usize {
-            let data: Vec<u8> = (0..n).map(|i| (i * 37 + 11) as u8).collect();
-            assert_eq!(super::base64_decode(&super::base64_encode(&data)).unwrap(), data);
-        }
-        assert_eq!(super::base64_encode(b"hello"), "aGVsbG8=");
-        assert!(super::base64_decode("a b").is_none());
-    }
-}

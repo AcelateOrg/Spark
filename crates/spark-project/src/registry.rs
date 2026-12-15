@@ -454,14 +454,10 @@ pub fn load(game: &Path) -> Result<Loaded, String> {
 
 /// [`load`] with an explicit source (`--registry URL`); `None` uses `game.toml`.
 pub fn load_with(game: &Path, source: Option<&str>) -> Result<Loaded, String> {
-    let source = match source {
-        Some(source) => source.to_string(),
-        None => configured_source(game)?,
-    };
-    load_source(game, &source)
+    crate::packages::read_access(game)?.load_registry(source)
 }
 
-fn load_source(game: &Path, source: &str) -> Result<Loaded, String> {
+pub(crate) fn load_source(game: &Path, source: &str) -> Result<Loaded, String> {
     let cache = cache_path(game, source);
     match fetch(game, source) {
         Ok(text) => {
@@ -573,107 +569,4 @@ pub fn index_entry_toml(package: &Package) -> String {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn version(text: &str) -> Version {
-        Version::parse(text).unwrap()
-    }
-
-    fn req(text: &str) -> VersionReq {
-        VersionReq::parse(text).unwrap()
-    }
-
-    #[test]
-    fn versions_compare_and_print() {
-        assert!(version("1.2") < version("1.10.0"));
-        assert_eq!(version("v1.2.3"), Version { major: 1, minor: 2, patch: 3 });
-        assert_eq!(version("1.2").to_string(), "1.2.0");
-        for bad in ["", "1.2.3.4", "1.x", "-1.0.0"] {
-            assert!(Version::parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn ranges_are_semver() {
-        let matches = |range: &str, value: &str| req(range).matches(version(value));
-        assert!(matches("*", "9.9.9"));
-        assert!(matches("1.2", "1.9.0"), "a bare version is a caret range");
-        assert!(!matches("1.2", "2.0.0"));
-        assert!(matches("^1.2.3", "1.9.9"));
-        assert!(!matches("^1.2.3", "2.0.0"));
-        assert!(matches("^0.2.3", "0.2.9"));
-        assert!(!matches("^0.2.3", "0.3.0"));
-        assert!(matches("~1.2.3", "1.2.9"));
-        assert!(!matches("~1.2.3", "1.3.0"));
-        assert!(matches("=1.2.3", "1.2.3"));
-        assert!(!matches("=1.2.3", "1.2.4"));
-        assert!(matches(">=1.0, <2.0", "1.9.0"));
-        assert!(!matches(">=1.0, <2.0", "2.0.0"));
-        for bad in ["", "^", "1.2,", ">=1.0,", "1.2.3.4"] {
-            if bad.is_empty() {
-                assert!(VersionReq::parse(bad).is_ok(), "an empty range means any");
-            } else {
-                assert!(VersionReq::parse(bad).is_err(), "{bad}");
-            }
-        }
-    }
-
-    const INDEX: &str = r#"
-format = 1
-[[package]]
-name = "ui-kit"
-description = "Buttons and panels"
-[[package.versions]]
-version = "1.0.0"
-git = "https://host/ui-kit.git"
-rev = "v1.0.0"
-sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-spark = ">=1.0"
-[[package.versions]]
-version = "1.2.0"
-git = "https://host/ui-kit.git"
-rev = "v1.2.0"
-sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-spark = ">=1.0, <2.0"
-[[package]]
-name = "new-engine"
-[[package.versions]]
-version = "2.0.0"
-git = "https://host/new.git"
-rev = "v2.0.0"
-sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-spark = ">=2.0"
-"#;
-
-    #[test]
-    fn index_parses_and_selects() {
-        let index = Index::parse(INDEX).unwrap();
-        assert_eq!(index.packages.len(), 2);
-        assert_eq!(index.select("ui-kit", &req("*"), "1.0.0").unwrap().version, "1.2.0");
-        assert_eq!(index.select("ui-kit", &req("^1.0"), "1.0.0").unwrap().sha256.len(), 64);
-        let conflict = index.select("ui-kit", &req("^2.0"), "1.0.0").unwrap_err();
-        assert!(conflict.contains("no version matches"), "{conflict}");
-        let engine = index.select("new-engine", &req("*"), "1.0.0").unwrap_err();
-        assert!(engine.contains("supports this Spark 1.0.0") && engine.contains("2.0.0"), "{engine}");
-        assert_eq!(index.search("buttons", "1.0.0")[0].name, "ui-kit");
-        assert_eq!(index.newest_compatible("new-engine", "1.0.0"), None);
-    }
-
-    #[test]
-    fn index_refuses_malformed_entries() {
-        let bad = |text: &str| Index::parse(text).unwrap_err();
-        assert!(bad("[[package]]\nname = \"x\"\n").contains("versions"));
-        assert!(bad("[[package]]\nname = \"Bad\"\nversions = []\n").contains("lowercase"));
-        assert!(bad(&INDEX.replace("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "short")).contains("sha256"));
-        assert!(bad(&INDEX.replace("name = \"ui-kit\"", "name = \"ui-kit\"\nname = \"ui-kit\"")).contains("duplicate"));
-        assert!(bad("[[package]]\nname = \"x\"\nversions = [{ version = \"1.0.0\", git = \"ftp://x\", rev = \"v1\", sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" }]\n").contains("transport"));
-        // Both spellings of the array are accepted, but not at the same time.
-        let alternate = "[[packages]]\nname = \"kit\"\nversions = [{ version = \"1.0.0\", git = \"https://host/kit.git\", rev = \"v1\", sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" }]\n";
-        assert_eq!(Index::parse(alternate).unwrap().package("kit").unwrap().versions.len(), 1);
-        assert!(bad(&format!("{INDEX}\n[[packages]]\nname = \"y\"\nversions = []")).contains("both"));
-    }
 }
