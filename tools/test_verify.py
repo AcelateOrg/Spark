@@ -446,12 +446,21 @@ class VerifyTests(unittest.TestCase):
             for name in verify.FILES[:2]:
                 (release / name).write_bytes(b"bin")
             archive = tmp / "spark-test.zip"
+            revision = "a" * 40
             with patch.object(verify, "ROOT", root), patch.object(verify, "RELEASE", release):
                 for windows in (True, False):
                     with patch.object(verify, "WINDOWS", windows):
-                        digest = verify.make_archive(archive)
+                        digest = verify.make_archive(archive, revision)
+                        docs = verify.archive_documents(archive, revision)
+                        self.assertEqual(docs["LICENSE"], b"x")
+                        self.assertEqual(docs["THIRD_PARTY_LICENSES.md"], b"x")
+                        self.assertTrue(docs["README.md"].endswith(verify.source_line(revision)))
+                        with self.assertRaisesRegex(ValueError, "source link"):
+                            verify.archive_documents(archive, "b" * 40)
+                        with self.assertRaisesRegex(ValueError, "commit"):
+                            verify.make_archive(tmp / "invalid", "main")
                         os.utime(release / verify.FILES[0], (315532800, 315532800))
-                        self.assertEqual(digest, verify.make_archive(tmp / "copy"))
+                        self.assertEqual(digest, verify.make_archive(tmp / "copy", revision))
                         verify.extract_installer(archive, tmp)
                         self.assertEqual((tmp / ("install.ps1" if windows else "install.sh")).read_bytes(), b"x")
             data = archive.with_name(archive.name + ".sha256").read_bytes()

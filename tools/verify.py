@@ -603,11 +603,34 @@ def checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def make_archive(path):
+INSTALL_DOCS = {"LICENSE": "spark-license.txt", "THIRD_PARTY_LICENSES.md": "spark-third-party-licenses.txt",
+                "README.md": "spark-release.md"}
+SOURCE_REPO = tomllib.loads((TOOLS.parent / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["repository"]
+
+
+def source_line(revision):
+    if (not re.fullmatch(r"[a-f0-9]{40}", revision)
+            or not re.fullmatch(r"https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", SOURCE_REPO)):
+        raise ValueError("the archive requires a commit and an unambiguous source repository")
+    return f"Source for this build: {SOURCE_REPO}/tree/{revision}\n".encode("ascii")
+
+
+def distribution_readme(revision):
+    template = file(TOOLS / "distribution" / "README.md").read_bytes()
+    return template.rstrip() + b"\n\n" + source_line(revision)
+
+
+def make_archive(path, revision):
+    with tempfile.TemporaryDirectory(prefix="spark-package-") as tmp:
+        readme = Path(tmp) / "README.md"
+        readme.write_bytes(distribution_readme(revision))
+        return write_archive(path, readme)
+
+
+def write_archive(path, readme):
     inputs = [(file(RELEASE / name), 0o755) for name in FILES[:2]]
     for name in FILES[2:]:
-        base = TOOLS / "distribution" if name == "README.md" else ROOT
-        inputs.append((file(base / name), 0o644))
+        inputs.append((readme if name == "README.md" else file(ROOT / name), 0o644))
     # Do not let the build clock, user/group or checkout permissions leak into the package.
     # This is byte repeatability for identical inputs, not a claim that two compilers emit identical code.
     if WINDOWS:
@@ -634,6 +657,36 @@ def make_archive(path):
     # CRLF line makes the parsed filename carry a trailing '\r'.
     path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii", newline="\n")
     return digest
+
+
+def archive_documents(path, revision, *, portable=False):
+    """Check the three documents even on a second desktop with no source checkout."""
+    docs = {}
+    if WINDOWS:
+        with zipfile.ZipFile(path) as archive:
+            for name in INSTALL_DOCS:
+                found = [entry for entry in archive.infolist() if entry.filename == name]
+                if (len(found) != 1 or not stat.S_ISREG(found[0].external_attr >> 16)
+                        or not 0 < found[0].file_size <= 32 * 1024 * 1024):
+                    raise ValueError(f"expected exactly one regular document: {name}")
+                docs[name] = archive.read(found[0])
+    else:
+        with tarfile.open(path, "r:gz") as archive:
+            for name in INSTALL_DOCS:
+                found = [entry for entry in archive.getmembers() if entry.name == name]
+                if (len(found) != 1 or found[0].type not in {tarfile.REGTYPE, tarfile.AREGTYPE}
+                        or not 0 < found[0].size <= 32 * 1024 * 1024):
+                    raise ValueError(f"expected exactly one regular document: {name}")
+                with archive.extractfile(found[0]) as member:
+                    docs[name] = member.read()
+    if not docs["README.md"].endswith(source_line(revision)):
+        raise ValueError("the packaged source link does not identify this commit")
+    if not portable:
+        for name, actual in docs.items():
+            expected = distribution_readme(revision) if name == "README.md" else file(ROOT / name).read_bytes()
+            if actual != expected:
+                raise ValueError(f"{name} in the archive differs from the verified source")
+    return docs
 
 
 def extract_installer(archive, work):
@@ -665,6 +718,8 @@ def installer(archive, install, work, env):
 
 
 def install_archive(archive, install, work, env, *, candidate=None):
+    sha = candidate["sha"] if candidate else head_sha()
+    documents = archive_documents(archive, sha, portable=candidate is not None)
     extract_installer(archive, work)
     command, install_env = installer(archive, install, work, env)
     # Older installers used fixed .new and .failed names and swept every .old* file in SPARK_BIN.
@@ -687,15 +742,23 @@ def install_archive(archive, install, work, env, *, candidate=None):
                 [checksum(RELEASE / path.name) for path in pair])
     if [checksum(file(path)) for path in pair] != expected:
         raise ValueError("installed pair differs from the release build")
-    sha = candidate["sha"] if candidate else head_sha()
+    def check_documents():
+        for name, local in INSTALL_DOCS.items():
+            path = install / local
+            if path.is_symlink() or file(path).read_bytes() != documents[name]:
+                raise ValueError(f"installed {local} does not match the archive")
+
+    check_documents()
     identity = check_build_identity(*pair, work, env, sha)
     run(*command, cwd=work, env=install_env, timeout=180)
     if [checksum(file(path)) for path in pair] != expected:
         raise ValueError("reinstalled pair differs from the release build")
     check_neighbours()
+    check_documents()
 
     def state():
-        return [(p.stat().st_ino, p.stat().st_mtime_ns, checksum(p)) for p in pair]
+        files = pair + [install / local for local in INSTALL_DOCS.values()]
+        return [(p.stat().st_ino, p.stat().st_mtime_ns, checksum(p)) for p in files]
 
     # Even a same-byte replacement is a failed preflight: neither old file may be swapped.
     before = state()
@@ -703,6 +766,11 @@ def install_archive(archive, install, work, env, *, candidate=None):
     for case in ("broken", "missing", "mismatched"):
         if WINDOWS:
             with zipfile.ZipFile(broken, "w") as bad:
+                for name, content in documents.items():
+                    entry = zipfile.ZipInfo(name)
+                    entry.create_system = 3
+                    entry.external_attr = 0o100644 << 16
+                    bad.writestr(entry, content)
                 bad.write(pair[0], pair[0].name)
                 if case == "broken":
                     bad.writestr(pair[1].name, b"not an executable")
@@ -711,6 +779,10 @@ def install_archive(archive, install, work, env, *, candidate=None):
                     bad.write(pair[0], pair[1].name)
         else:
             with tarfile.open(broken, "w:gz", compresslevel=1) as bad:
+                for name, content in documents.items():
+                    entry = tarfile.TarInfo(name)
+                    entry.size, entry.mode = len(content), 0o644
+                    bad.addfile(entry, io.BytesIO(content))
                 bad.add(pair[0], arcname=pair[0].name)
                 if case != "missing":
                     other = ("1" if sha.startswith("0") else "0") + sha[1:]
@@ -724,7 +796,7 @@ def install_archive(archive, install, work, env, *, candidate=None):
         if bad_result.returncode == 0 or state() != before:
             raise ValueError(f"{case} editor was accepted or changed the installed pair")
         check_neighbours()
-    return "fresh install and reinstall matched; rejected broken, missing and mismatched editors without replacing either file"
+    return "fresh install and reinstall matched executables, notices and source link; rejected broken, missing and mismatched editors without replacing the pair or notices"
 
 
 def check_build_identity(spark, editor, work, env, sha):
@@ -1680,7 +1752,7 @@ def build_archive(gate, cargo, jobs, env):
     archive.parent.mkdir(parents=True, exist_ok=True)
     archive.unlink(missing_ok=True)
     archive.with_name(archive.name + ".sha256").unlink(missing_ok=True)
-    packaged = gate.check("release archive", lambda: make_archive(archive), needs=built_cli and built_editor)
+    packaged = gate.check("release archive", lambda: make_archive(archive, gate.report["sha"]), needs=built_cli and built_editor)
     return archive, packaged
 
 

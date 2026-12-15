@@ -6,7 +6,7 @@
 #   SPARK_VERSION = vX.Y.Z          install a specific published release
 #   SPARK_BIN     = /usr/local/bin  install into this folder
 #   SPARK_NO_PATH = 1               do not print PATH hints
-#   SPARK_CLI_ONLY = 1              allow a CLI-only archive in a folder without an installed editor
+#   SPARK_CLI_ONLY = 1              allow no editor in a folder without one (release documents still required)
 #   SPARK_ARCHIVE = file.tar.gz     install from a verified local archive
 #   SPARK_REPO    = owner/repo      download from a fork (default dimskoff/Spark)
 #   SPARK_ALLOW_UNVERIFIED = 1      install a release that has no .sha256 file (the checksum is verified otherwise)
@@ -55,7 +55,8 @@ download() { # url file
 tmp="$(mktemp -d 2>/dev/null || mktemp -d -t spark-install)"
 stage=
 swapping=no
-undo_exe() {
+notices="LICENSE:spark-license.txt THIRD_PARTY_LICENSES.md:spark-third-party-licenses.txt README.md:spark-release.md"
+undo_file() {
     # A staged file still present means its rename never happened.
     [ ! -f "$stage/$1" ] || return 0
     [ ! -d "$bin/$1" ] || return 1
@@ -71,14 +72,17 @@ cleanup() {
         keep=no
         if [ "$swapping" = yes ]; then
             for name in $names; do
-                undo_exe "$name" || keep=yes
+                undo_file "$name" || keep=yes
             done
         fi
         if [ "$keep" = yes ]; then
             echo "spark install: rollback incomplete; recovery files kept in $stage" >&2
         else
-            rm -f "$stage/spark" "$stage/spark-editor" "$stage/old-spark" "$stage/old-spark-editor" \
-                && rmdir "$stage" || echo "spark install: installation directory retained: $stage" >&2
+            for name in spark spark-editor embedded-license $notices; do
+                name="${name##*:}"
+                rm -f "$stage/$name" "$stage/old-$name" || keep=yes
+            done
+            [ "$keep" = no ] && rmdir "$stage" || echo "spark install: installation directory retained: $stage" >&2
         fi
     fi
     rm -rf "$tmp"
@@ -172,7 +176,24 @@ else
     names="spark spark-editor"
 fi
 
-# Finish both backups before replacing either binary. The EXIT trap also
+# The stock release has all three root documents. Do not silently install a
+# binary with absent notices, including a CLI-only install.
+for pair in $notices; do
+    source="${pair%:*}"
+    name="${pair#*:}"
+    input="$tmp/x/$source"
+    [ -f "$input" ] && [ -s "$input" ] && [ ! -L "$input" ] || fail "$asset is missing a regular $source"
+    [ ! -L "$bin/$name" ] && { [ ! -e "$bin/$name" ] || [ -f "$bin/$name" ]; } || fail "$bin/$name is not a regular file"
+    cp "$input" "$stage/$name" || fail "cannot stage $source"
+    names="$names $name"
+done
+LC_ALL=C grep -q '^Mozilla Public License Version 2\.0' "$stage/spark-license.txt" ||
+    fail "$asset does not contain the Spark MPL-2.0 license"
+"$stage/spark" licenses > "$stage/embedded-license" 2>/dev/null &&
+    cmp -s "$stage/embedded-license" "$stage/spark-third-party-licenses.txt" ||
+    fail "$asset third-party notices do not match the Spark executable"
+
+# Finish all backups before replacing anything. The EXIT trap also
 # rolls back completed renames on an interrupted install.
 for name in $names; do
     dst="$bin/$name"
@@ -199,5 +220,6 @@ fi
 
 "$bin/spark" --version
 echo "Spark $tag installed to $bin/spark"
+echo "Licenses and release source: $bin/spark-release.md"
 [ -x "$bin/spark-editor" ] && echo "Editor: spark editor"
 echo "Next:  spark new mygame   then   spark mygame"

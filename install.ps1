@@ -6,7 +6,7 @@
 #   SPARK_VERSION = vX.Y.Z     install a specific published release
 #   SPARK_BIN     = C:\tools   install into this folder
 #   SPARK_NO_PATH = 1          do not touch PATH
-#   SPARK_CLI_ONLY = 1         allow an archive without an editor in a folder with no installed editor
+#   SPARK_CLI_ONLY = 1         allow no editor in a folder without one (release documents still required)
 #   SPARK_ZIP     = file.zip   install from a verified local spark-windows-x64.zip
 #   SPARK_REPO    = owner/repo download from a fork (default dimskoff/Spark)
 #   SPARK_ALLOW_UNVERIFIED = 1 install a release that has no .sha256 file
@@ -26,6 +26,11 @@ if ($created.FullName -ne $tmp -or ($created.Attributes -band [IO.FileAttributes
     throw "cannot create a private installation directory under $bin"
 }
 $keep = $false
+$documents = [ordered]@{
+    'LICENSE' = 'spark-license.txt'
+    'THIRD_PARTY_LICENSES.md' = 'spark-third-party-licenses.txt'
+    'README.md' = 'spark-release.md'
+}
 
 try {
     $zip = Join-Path $tmp 'spark.zip'
@@ -62,10 +67,10 @@ try {
         }
     }
 
-    # Extract just the two root entries into our directory. No recursive cleanup is needed.
+    # Stage only explicitly named root entries. No recursive cleanup is needed.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-    $names = @()
+    $programs = @()
     try {
         foreach ($name in 'spark.exe', 'spark-editor.exe') {
             $dst = Join-Path $bin $name
@@ -79,29 +84,48 @@ try {
                 continue
             }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $tmp $name))
-            $names += $name
+            $programs += $name
+        }
+        foreach ($document in $documents.Keys) {
+            $name = $documents[$document]
+            $dst = Join-Path $bin $name
+            $present = Get-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue
+            if ($present -and ($present.PSIsContainer -or ($present.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+                throw "$dst is not a regular file"
+            }
+            $entry = $archive.GetEntry($document)
+            if (-not $entry -or $entry.Length -eq 0 -or $entry.Length -gt 8388608) {
+                throw "$assetName is missing a readable $document"
+            }
+            $typeBits = ($entry.ExternalAttributes -shr 16) -band 0xf000
+            if ($typeBits -notin 0, 0x8000) { throw "$assetName has a non-file $document" }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $tmp $name))
         }
     } finally { $archive.Dispose() }
 
-    function Get-BuildIdentity([string]$path, [string]$label) {
+    function Get-SparkOutput([string]$path, [string]$arguments) {
         # ProcessStartInfo uses the literal path, including any [brackets] in the chosen
         # installation directory. The GUI editor also writes to redirected stdout.
         $p = [Diagnostics.Process]::new()
         try {
             $p.StartInfo.FileName = $path
-            $p.StartInfo.Arguments = '--version'
+            $p.StartInfo.Arguments = $arguments
             $p.StartInfo.UseShellExecute = $false
             $p.StartInfo.CreateNoWindow = $true
             $p.StartInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
             $p.StartInfo.RedirectStandardOutput = $true
+            $p.StartInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
             if (-not $p.Start()) { throw "could not start $label" }
             $text = $p.StandardOutput.ReadToEndAsync()
             if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'timed out' }
             if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
-            if (-not $text.Wait(5000)) { throw 'timed out reading the version' }
-            $line = $text.Result.TrimEnd([char[]]"`r`n")
-        } catch { throw "$label --version failed: $($_.Exception.Message)" }
+            if (-not $text.Wait(5000)) { throw 'timed out reading Spark output' }
+            return $text.Result
+        } catch { throw "$arguments failed: $($_.Exception.Message)" }
         finally { $p.Dispose() }
+    }
+    function Get-BuildIdentity([string]$path, [string]$label) {
+        $line = (Get-SparkOutput $path '--version').TrimEnd([char[]]"`r`n")
         # A legacy pair can omit the commit on both sides, never on just one.
         $identity = ' ([0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?( \(([0-9a-f]{40}|[0-9a-f]{64})\))?)$'
         if ($line -cmatch ('^' + [regex]::Escape($label) + $identity)) { return $Matches[1] }
@@ -109,14 +133,26 @@ try {
     }
     $exe = Join-Path $bin 'spark.exe'
     $build = @{}
-    foreach ($name in $names) {
+    foreach ($name in $programs) {
         $build[$name] = Get-BuildIdentity (Join-Path $tmp $name) ([IO.Path]::GetFileNameWithoutExtension($name))
     }
-    if ($names.Count -eq 2 -and $build['spark.exe'] -cne $build['spark-editor.exe']) {
+    if ($programs.Count -eq 2 -and $build['spark.exe'] -cne $build['spark-editor.exe']) {
         throw "Spark build mismatch: CLI $($build['spark.exe']), editor $($build['spark-editor.exe'])"
     }
 
+    $mpl = [IO.File]::ReadAllText((Join-Path $tmp $documents['LICENSE']))
+    if ($mpl -cnotmatch '^Mozilla Public License Version 2\.0') {
+        throw "$assetName does not contain the Spark MPL-2.0 license"
+    }
+    $embedded = Get-SparkOutput (Join-Path $tmp 'spark.exe') 'licenses'
+    $noticePath = Join-Path $tmp $documents['THIRD_PARTY_LICENSES.md']
+    if ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($embedded)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($noticePath))) {
+        throw "$assetName third-party notices do not match the Spark executable"
+    }
+
     # File.Move never overwrites or treats a destination directory as a request to move into it.
+    $names = $programs + @($documents.Values)
     $changes = @()
     try {
         foreach ($name in $names) {
@@ -161,7 +197,7 @@ try {
     $created.Refresh()
     if ($created.Exists -and -not ($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         $files = @('spark.zip', 'spark.sha256')
-        if (-not $keep) { $files += 'spark.exe', 'spark-editor.exe' }
+        if (-not $keep) { $files += @('spark.exe', 'spark-editor.exe') + @($documents.Values) }
         foreach ($file in $files) {
             try { [IO.File]::Delete((Join-Path $tmp $file)) }
             catch { Write-Warning "Cannot remove temporary file: $tmp\$file" }
@@ -185,5 +221,6 @@ if (-not $env:SPARK_NO_PATH) {
 
 Write-Host "spark $($build['spark.exe'])"
 Write-Host "Spark $tag installed to $exe"
+Write-Host "Licenses and release source: $(Join-Path $bin $documents['README.md'])"
 if (Test-Path -LiteralPath (Join-Path $bin 'spark-editor.exe') -PathType Leaf) { Write-Host "Editor: spark editor" }
 Write-Host "Next:  spark new mygame   then   spark mygame"

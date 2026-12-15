@@ -1,8 +1,7 @@
 //! Generates `THIRD_PARTY_LICENSES.md`: a compact notice for everything that is compiled into the shipped binaries
 //! (`spark`, `spark-editor`, and with them every game made by `spark build`).
 //!
-//! The file is a list (name, versions, SPDX expression, repository, copyright holders) followed by ONE copy of every
-//! distinct license text that is actually used.
+//! The file groups package versions into one index and preserves shared license terms and component-specific notices.
 //!
 //! Package selection: the normal (non-dev, non-build) dependency graph of `spark-cli` and `spark-editor` from
 //! `cargo metadata`, all target platforms and the default feature set the workspace builds with, minus the
@@ -12,7 +11,7 @@
 //! `cargo run -p licenses` writes the file; `cargo test -p licenses` fails when the committed file is stale.
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,8 +32,33 @@ const ASSETS: &[(&str, &str, &str, &str, &str)] = &[(
 )];
 /// Used instead of the copyright line in the canonical texts below.
 const PLACEHOLDER: &str = "Copyright notices: see the list above.";
-/// Maximum length of the copyright text shown per component.
-const MAX_COPYRIGHT: usize = 80;
+/// Upstream texts that are not interchangeable with a generic license template.
+const COMPONENT_NOTICES: &[(&str, &[&str])] = &[
+    ("epaint_default_fonts", &["fonts/Hack-Regular.txt", "fonts/OFL.txt", "fonts/UFL.txt", "fonts/emoji-icon-font-mit-license.txt"]),
+    ("gilrs", &["SDL_GameControllerDB/LICENSE"]),
+    ("luau0-src", &["LICENSE"]),
+    ("regex-syntax", &["src/unicode_tables/LICENSE-UNICODE"]),
+    ("rfd", &["src/backend/xdg_desktop_portal/window_identifier/LICENSE"]),
+    (
+        "ring",
+        &[
+            "LICENSE",
+            "LICENSE-BoringSSL",
+            "LICENSE-other-bits",
+            "src/polyfill/once_cell/LICENSE-APACHE",
+            "src/polyfill/once_cell/LICENSE-MIT",
+            "third_party/fiat/LICENSE",
+        ],
+    ),
+    ("tracing-core", &["src/spin/LICENSE"]),
+    ("wayland-protocols", &["protocols/COPYING"]),
+];
+
+/// The upstream package carries generic OFL and Ubuntu terms separately from these TTF notice fields.
+const DEFAULT_FONT_NOTICES: &[(&str, &str)] = &[
+    ("NotoEmoji-Regular.ttf", "Copyright 2013 Google Inc. All Rights Reserved."),
+    ("Ubuntu-Light.ttf", "Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0"),
+];
 
 const MIT: &str = "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated \
 documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, \
@@ -149,6 +173,8 @@ struct Entry {
     authors: Vec<String>,
     /// License files of the package: (file name, text).
     files: Vec<(String, String)>,
+    /// Original package-specific attribution not covered by the shared license text.
+    notices: Vec<(String, String)>,
 }
 
 fn metadata(root: &Path) -> Result<Value, String> {
@@ -204,6 +230,61 @@ fn license_files(dir: &Path, license_file: Option<&str>) -> Vec<(String, String)
     out
 }
 
+fn component_notices(dir: &Path, name: &str) -> Result<Vec<(String, String)>, String> {
+    let mut names: BTreeSet<String> =
+        COMPONENT_NOTICES.iter().filter(|(pkg, _)| *pkg == name).flat_map(|(_, paths)| paths.iter().map(|p| (*p).to_string())).collect();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot list license files for {name}: {e}"))? {
+        let entry = entry.map_err(|e| format!("cannot read license file name for {name}: {e}"))?;
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let lower = file.to_ascii_lowercase();
+        if entry.path().is_file() && ["notice", "copyright", "acknowledg"].iter().any(|prefix| lower.starts_with(prefix)) {
+            names.insert(file);
+        }
+    }
+
+    let mut notices = Vec::new();
+    for file in names {
+        let path = dir.join(&file);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read license notice '{}': {e}", path.display()))?;
+        if text.trim().is_empty() {
+            return Err(format!("license notice '{}' is empty", path.display()));
+        }
+        notices.push((file, text));
+    }
+    if name == "meshopt" {
+        let file = "vendor/src/meshoptimizer.h";
+        let header = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("cannot read meshoptimizer notice: {e}"))?;
+        let license = header.rsplit_once("/**").map(|(_, block)| block.trim_end().trim_end_matches("*/"));
+        let Some(license) = license.filter(|s| s.contains("Copyright") && s.contains("Permission is hereby granted")) else {
+            return Err("the vendored meshoptimizer license at the end of its header needs review".into());
+        };
+        let text = license.lines().map(|line| line.trim_start().trim_start_matches('*').trim_start()).collect::<Vec<_>>().join("\n");
+        notices.push((format!("{file} (license comment)"), text.trim().to_string()));
+    }
+    if name == "epaint_default_fonts" {
+        for (file, notice) in DEFAULT_FONT_NOTICES {
+            // Validate the notice against the original information in the font, including UTF-16BE encodings.
+            let bytes = std::fs::read(dir.join("fonts").join(file)).map_err(|e| format!("cannot read bundled font {file}: {e}"))?;
+            let utf16: Vec<u8> = notice.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            if !bytes.windows(utf16.len()).any(|p| p == utf16) && !bytes.windows(notice.len()).any(|p| p == notice.as_bytes()) {
+                return Err(format!("copyright for bundled font {file} changed; review its notice"));
+            }
+            notices.push((format!("fonts/{file} (copyright metadata)"), (*notice).to_string()));
+        }
+    }
+    Ok(notices)
+}
+
+fn clean_notice(text: &str) -> String {
+    text.trim_end().lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+}
+
+fn fenced_text(out: &mut String, text: &str) {
+    let longest_ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest_ticks.max(2) + 1);
+    out.push_str(&format!("{fence}text\n{text}\n{fence}\n"));
+}
+
 /// The `Copyright ...` lines of a license text, without the word and the `(c)` sign.
 fn copyright_lines(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
@@ -218,11 +299,14 @@ fn copyright_lines(text: &str) -> Vec<String> {
         let low = rest.to_ascii_lowercase();
         let boilerplate = ["notice", "and ", "holder", "owner", "license", "statement", "in ", "of ", "or "];
         // `Copyright {yyyy} {name of copyright owner}` is the unfilled appendix of the Apache text, not a holder.
-        if rest.len() < 3 || rest.contains(['[', '{']) || boilerplate.iter().any(|b| low.starts_with(b)) {
+        if rest.len() < 3
+            || !rest.starts_with(char::is_alphanumeric)
+            || rest.contains(['[', '{'])
+            || boilerplate.iter().any(|b| low.starts_with(b))
+        {
             continue;
         }
-        let rest = rest.replace("All rights reserved", "");
-        found.push(rest.trim_end_matches(['.', ',', ' ']).to_string());
+        found.push(rest.to_string());
     }
     found
 }
@@ -237,34 +321,15 @@ fn has_placeholder(files: &[(String, String)]) -> bool {
     })
 }
 
-/// Holder text without the years, for comparing.
-fn holder_key(s: &str) -> String {
-    s.trim_start_matches(|c: char| c.is_ascii_digit() || " ,-\u{2013}".contains(c)).to_ascii_lowercase()
-}
-
-/// The first two distinct copyright holders found in the license files of a package.
-fn holders(files: &[(String, String)]) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for line in files.iter().flat_map(|(_, t)| copyright_lines(t)) {
-        let key = holder_key(&line);
-        // The same holder with another year range counts once.
-        if !key.is_empty() && !found.iter().any(|f| holder_key(f) == key) {
+/// Keep the original copyright content, including distinct holders and years.
+fn holders(entry: &Entry) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in entry.files.iter().chain(&entry.notices).flat_map(|(_, t)| copyright_lines(t)) {
+        if !found.contains(&line) {
             found.push(line);
         }
     }
-    found.truncate(2);
     found
-}
-
-fn shorten(text: &str) -> String {
-    // E-mail addresses (`Name <mail>`) are dropped.
-    let no_mail: Vec<&str> = text.split_whitespace().filter(|w| !(w.starts_with('<') && w.ends_with(['>', ',', ';']))).collect();
-    let t = no_mail.join(" ");
-    if t.chars().count() <= MAX_COPYRIGHT {
-        return t;
-    }
-    let cut: String = t.chars().take(MAX_COPYRIGHT - 3).collect();
-    format!("{}...", cut.trim_end())
 }
 
 // ---- SPDX expressions -------------------------------------------------------------------------------------------
@@ -398,6 +463,7 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
                 .filter(|a| !a.is_empty())
                 .collect(),
             files: license_files(&dir, p["license_file"].as_str()),
+            notices: component_notices(&dir, &s(p, "name"))?,
         });
     }
     for (name, version, license, repo, file) in ASSETS {
@@ -408,35 +474,36 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
             license: license.to_string(),
             repository: repo.to_string(),
             authors: Vec::new(),
-            files: vec![(file.to_string(), text.replace("\r\n", "\n").trim().to_string())],
+            files: vec![(file.to_string(), text.trim().to_string())],
+            notices: vec![(file.to_string(), text)],
         });
     }
     entries.sort_by(|a, b| (a.name.to_lowercase(), &a.version).cmp(&(b.name.to_lowercase(), &b.version)));
 
     // Copyright holders per entry; a crate published without license files borrows from a sibling of the same repository.
     let repo_key = |r: &str| r.trim().trim_end_matches('/').trim_end_matches(".git").to_ascii_lowercase();
-    let own: Vec<Vec<String>> = entries.iter().map(|e| holders(&e.files)).collect();
+    let own: Vec<Vec<String>> = entries.iter().map(holders).collect();
     let mut by_repo: HashMap<String, Vec<String>> = HashMap::new();
     for (e, c) in entries.iter().zip(&own) {
         if !c.is_empty() && !e.repository.is_empty() {
             by_repo.entry(repo_key(&e.repository)).or_insert_with(|| c.clone());
         }
     }
-    let copyrights: Vec<String> = entries
+    let copyrights: Vec<Vec<String>> = entries
         .iter()
         .zip(&own)
         .map(|(e, c)| {
             if !c.is_empty() {
-                return shorten(&c.join("; "));
+                return c.clone();
             }
             // A file that only carries the unfilled Apache appendix names no holder, so borrowing from a sibling
             // repository would attribute another crate's copyright; the crate's own `authors` are correct.
             if !has_placeholder(&e.files)
                 && let Some(sibling) = by_repo.get(&repo_key(&e.repository)).filter(|s| !s.is_empty())
             {
-                return shorten(&sibling.join("; "));
+                return sibling.clone();
             }
-            shorten(&e.authors.join(", "))
+            e.authors.clone()
         })
         .collect();
 
@@ -446,7 +513,7 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
         versions: Vec<String>,
         licenses: Vec<String>,
         repository: String,
-        copyright: String,
+        copyright: Vec<String>,
     }
     let mut lines: Vec<Line> = Vec::new();
     for (e, c) in entries.iter().zip(&copyrights) {
@@ -457,8 +524,10 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
             if !l.licenses.contains(&e.license) {
                 l.licenses.push(e.license.clone());
             }
-            if l.copyright.is_empty() {
-                l.copyright = c.clone();
+            for holder in c {
+                if !l.copyright.contains(holder) {
+                    l.copyright.push(holder.clone());
+                }
             }
             continue;
         }
@@ -504,17 +573,18 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
 
     let mut out = String::new();
     out.push_str("<!-- Generated by `cargo run -p licenses`; do not edit. -->\n");
-    out.push_str("# Third-party licenses\n\n");
+    out.push_str("# Third-party licenses and notices\n\n");
     out.push_str(
-        "Spark Engine itself is licensed under MPL-2.0 (see `LICENSE`). The Spark executables (`spark`, `spark-editor`) and every game \
-         built with `spark build` also contain the third-party software and the font listed below. This file is the notice that \
-         accompanies them: the components with their licenses, source repositories and copyright holders, followed by one copy of each \
-         license text.\n\n",
+        "Spark’s own source code is licensed under MPL-2.0 (see [LICENSE](LICENSE)). Third-party libraries and fonts keep \
+         their own terms. This inventory covers the dependency graph used by Spark’s desktop CLI and editor across targets, \
+         including the native player produced by `spark build`. Not every component is present in every binary. \
+         It does not cover the game files or extras you supply.\n\n",
     );
     out.push_str(
-        "Generated by `cargo run -p licenses` from `Cargo.lock`; do not edit. Where a component offers a choice (`A OR B`), the license \
-         that applies to Spark is the first permissive option in the order MIT, Apache-2.0, other permissive licenses; only the texts of \
-         the licenses that apply are included below. Components under `A AND B` are bound by both.\n\n",
+        "Use the component index below, the [shared license texts](#license-texts) and the \
+         [component-specific notices](#component-specific-notices) together. The original component terms govern. \
+         For an SPDX choice (`A OR B`), the generator lists shared terms for an available permissive option; \
+         all parts of an `A AND B` expression are kept.\n\n",
     );
     out.push_str(&format!("## Components ({})\n\n", lines.len()));
     for l in &lines {
@@ -524,16 +594,37 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
         }
         line.push_str(&format!(" \u{2014} {} \u{2014} {}", l.licenses.join(", "), l.repository));
         if !l.copyright.is_empty() {
-            line.push_str(&format!(" \u{2014} \u{a9} {}", l.copyright));
+            line.push_str(&format!(" \u{2014} \u{a9} {}", l.copyright.join("; ")));
         }
         out.push_str(&line);
         out.push('\n');
     }
     out.push_str("\n## License texts\n");
     for (id, title, text) in &texts {
-        let longest_ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-        let fence = "`".repeat(longest_ticks.max(2) + 1);
-        out.push_str(&format!("\n### {title} ({id})\n\n{fence}text\n{text}\n{fence}\n"));
+        out.push_str(&format!("\n### {title} ({id})\n\n"));
+        fenced_text(&mut out, text);
+    }
+
+    // Shared upstream files occupy one block with every applicable package and path next to it.
+    let common: BTreeSet<_> = texts.iter().map(|(_, _, text)| clean_notice(text)).collect();
+    let mut extras: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for e in &entries {
+        for (file, content) in &e.notices {
+            let text = clean_notice(content);
+            if common.contains(&text) {
+                continue;
+            }
+            let label = if e.version.is_empty() { format!("{}, `{file}`", e.name) } else { format!("{} {}, `{file}`", e.name, e.version) };
+            extras.entry(text).or_default().push(label);
+        }
+    }
+    let mut extras: Vec<_> = extras.into_iter().collect();
+    extras.sort_by(|(_, a), (_, b)| a.cmp(b));
+    out.push_str("\n## Component-specific notices\n\n");
+    out.push_str("These upstream notices supplement the shared license texts above.\n");
+    for (text, sources) in extras {
+        out.push_str(&format!("\n**{}**\n\n", sources.join("; ")));
+        fenced_text(&mut out, &text);
     }
     Ok(out)
 }
