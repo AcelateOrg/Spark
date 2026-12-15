@@ -23,7 +23,7 @@ pub(super) struct Batch {
 impl Batch {
     pub(super) fn supported(e: &Emitter) -> bool {
         let s = e.spec;
-        s.rate == 0.0 && e.due < 1.0 && s.life[0] == s.life[1] && s.drag == 0.0 && !s.local && s.blend == BlendMode::Additive
+        s.rate == 0.0 && e.clock.due < 1.0 && s.life[0] == s.life[1] && s.drag == 0.0 && !s.local && s.blend == BlendMode::Additive
     }
 
     pub(super) fn new(e: &Emitter, shader: ShaderId) -> Self {

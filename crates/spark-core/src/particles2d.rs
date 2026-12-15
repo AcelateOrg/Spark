@@ -8,6 +8,7 @@ use glam::Vec2;
 
 use crate::canvas::{Align, Layer};
 use crate::color::Color;
+use crate::particles::RateClock;
 use crate::world::World;
 
 /// Most particles one emitter keeps alive.
@@ -89,9 +90,7 @@ pub struct Emitter2d {
     /// False after `stop()` or the end of `duration`; live particles still finish.
     pub emitting: bool,
     alive: Vec<Particle2d>,
-    /// Part of a particle that is due.
-    due: f32,
-    age: f32,
+    clock: RateClock,
     rng: u64,
 }
 
@@ -165,7 +164,7 @@ impl Particles2d {
         let id = self.next;
         self.next += 1;
         let rng = seed_rng(spec.seed);
-        self.emitters.insert(id, Emitter2d { spec, emitting: true, alive: Vec::new(), due: 0.0, age: 0.0, rng });
+        self.emitters.insert(id, Emitter2d { spec, emitting: true, alive: Vec::new(), clock: RateClock::default(), rng });
         id
     }
 
@@ -202,10 +201,6 @@ pub fn update(world: &mut World, dt: f32) {
     let ids: Vec<u64> = world.particles2d.emitters.keys().copied().collect();
     for id in ids {
         let Some(e) = world.particles2d.emitters.get_mut(&id) else { continue };
-        e.age += dt;
-        if e.spec.duration.is_some_and(|d| e.age > d) {
-            e.emitting = false;
-        }
         let keep = (-e.spec.drag * dt).exp();
         for p in &mut e.alive {
             p.age += dt;
@@ -213,11 +208,9 @@ pub fn update(world: &mut World, dt: f32) {
             p.pos += p.vel * dt;
         }
         e.alive.retain(|p| p.age < p.life);
-        if e.emitting {
-            let n = crate::particles::rate_births(&mut e.due, e.spec.rate, dt);
-            for _ in 0..n.min(e.available()) {
-                e.birth();
-            }
+        let (n, _) = e.clock.advance(dt, e.spec.rate, e.spec.duration, &mut e.emitting, true);
+        for _ in 0..n.min(e.available()) {
+            e.birth();
         }
     }
     world.particles2d.emitters.retain(|_, e| e.emitting || !e.alive.is_empty());
@@ -283,6 +276,19 @@ mod tests {
         w.particles2d.get_mut(id).unwrap().spec.rate = 2.0;
         update(&mut w, 0.25);
         assert_eq!(w.particles2d.get(id).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn finite_effects_include_subframe_and_exact_deadlines() {
+        for (rate, end, expected) in [(1000.0, 0.01, 10), (60.0, 0.5, 30), (60.0, 0.5_f32.next_down(), 29)] {
+            let (mut w, id) = world(ParticleSpec2d { rate, duration: Some(end), ..Default::default() });
+            for _ in 0..30 {
+                update(&mut w, 1.0 / 60.0);
+            }
+            let emitter = w.particles2d.get(id).unwrap();
+            assert_eq!(emitter.count(), expected);
+            assert!(!emitter.emitting);
+        }
     }
 
     #[test]

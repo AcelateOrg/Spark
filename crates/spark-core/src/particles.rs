@@ -24,15 +24,73 @@ use crate::world::World;
 /// Most particles of one emitter.
 pub const MAX_PARTICLES: usize = 20_000;
 
-/// Whole requests must be consumed before applying the emitter capacity. Only their
-/// fractional remainder survives, otherwise closing an overloaded jet emits one extra
-/// particle on the next tick and shifts the seeded stream when the jet reopens.
-pub(crate) fn rate_births(due: &mut f32, rate: f32, dt: f32) -> usize {
-    let demand = (*due + rate.max(0.0) * dt).max(0.0);
-    // Extremely large finite inputs can overflow the product. The saturating cast
-    // still supplies a full tick, but infinity has no fractional part to carry.
-    *due = if demand.is_finite() { demand.fract() } else { 0.0 };
-    demand as usize
+/// Shared 2D/3D emission clock. Lifetime advances even while hidden or manually stopped;
+/// only visible, enabled time earns particles. Bursts are independent of this clock.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RateClock {
+    elapsed: f64,
+    due: f32,
+    requested: u32,
+    earned: f64,
+}
+
+impl RateClock {
+    /// Returns whole requests and the fraction of this movement segment that could emit.
+    pub(crate) fn advance(&mut self, dt: f32, rate: f32, duration: Option<f32>, emitting: &mut bool, shown: bool) -> (usize, f32) {
+        let start = self.elapsed;
+        self.elapsed += f64::from(dt);
+        let enabled = *emitting && shown;
+        let rate = rate.max(0.0);
+        let demand = (self.due + rate * dt).max(0.0);
+        let Some(duration) = duration else {
+            // Keep the existing f32 cadence and seeded replay of an endless stream.
+            self.requested = 0;
+            self.earned = 0.0;
+            return (if enabled { self.consume(demand) } else { 0 }, 1.0);
+        };
+
+        let end = f64::from(duration);
+        let finished = self.elapsed >= end;
+        if finished {
+            *emitting = false;
+        }
+        let active = (end - start).min(f64::from(dt));
+        if !enabled || active <= 0.0 || rate == 0.0 {
+            return (0, 0.0);
+        }
+
+        // Keep full ticks unchanged. At the deadline round the integrated request
+        // once, not the tiny remainder after subtracting previous frame times.
+        // 25 ms at 120/s spans 1.5 ticks at 60 Hz and must earn exactly three.
+        if self.earned == 0.0 {
+            self.earned = f64::from(self.due);
+        }
+        self.earned += f64::from(rate) * active;
+        if finished {
+            let final_demand = (self.earned as f32 - self.requested as f32).max(0.0);
+            self.requested = 0;
+            self.earned = 0.0;
+            return (self.consume(final_demand), (active / f64::from(dt)) as f32);
+        }
+
+        let n = self.consume(demand);
+        // Keep the integer offset exact in f32, including at extreme finite rates.
+        // Count requests even where the emitter cap rejected actual births.
+        if self.earned >= f64::from(1 << 24) {
+            self.requested = 0;
+            self.earned = 0.0;
+        } else {
+            self.requested += n as u32;
+        }
+        (n, 1.0)
+    }
+
+    fn consume(&mut self, demand: f32) -> usize {
+        // Capacity drops whole requests; only the fraction may carry over.
+        // An overflowing product still supplies a full tick, but no fraction.
+        self.due = if demand.is_finite() { demand.fract() } else { 0.0 };
+        demand as usize
+    }
 }
 
 /// Vertex color and alpha travel in the normal and the integer part of `uv.x`.
@@ -358,9 +416,7 @@ pub struct Emitter {
     batch: Option<Box<ballistic::Batch>>,
     request_compute: bool,
     compute: Option<Box<ComputeFrame>>,
-    /// Part of a particle that is due.
-    due: f32,
-    age: f32,
+    clock: RateClock,
     /// Last sampled pose: its translation spreads births along the path; the whole transform
     /// keeps local particles in place after their owner and its parents are gone.
     last: Option<glam::Affine3A>,
@@ -527,8 +583,7 @@ fn start(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
         batch: None,
         request_compute: false,
         compute: None,
-        due: 0.0,
-        age: 0.0,
+        clock: RateClock::default(),
         last: None,
         rng,
         drawn: None,
@@ -693,8 +748,7 @@ pub fn update(world: &mut World, dt: f32) {
         let Some(e) = world.particles.emitters.get_mut(&owner) else { continue };
         let place =
             if exists { glam::Affine3A::from_mat4(world.scene.world_matrix(owner)) } else { e.last.unwrap_or(glam::Affine3A::IDENTITY) };
-        e.age += dt;
-        if !attached || e.spec.duration.is_some_and(|d| e.age > d) {
+        if !attached {
             e.emitting = false;
         }
         if e.request_compute && matches!(e.spec.blend, BlendMode::Additive | BlendMode::Alpha) {
@@ -714,12 +768,14 @@ pub fn update(world: &mut World, dt: f32) {
             e.alive.retain(|p| p.age < p.life);
         }
         let here: Vec3 = place.translation.into();
-        if e.emitting && shown {
+        let (requests, span) = e.clock.advance(dt, e.spec.rate, e.spec.duration, &mut e.emitting, shown);
+        if requests != 0 {
             let from = e.last.map_or(here, |pose| pose.translation.into());
-            // Capacity drops the tail of the request, not the spacing of earlier births.
-            let n = rate_births(&mut e.due, e.spec.rate, dt).min(MAX_PARTICLES);
+            // Capacity drops the tail, not the spacing. A finite trail stops where its clock ended.
+            let n = requests.min(MAX_PARTICLES);
             for i in 0..n.min(e.available()) {
-                e.birth(&place, from.lerp(here, (i + 1) as f32 / n as f32));
+                let fraction = (i + 1) as f32 / n as f32;
+                e.birth(&place, from.lerp(here, fraction * span));
             }
         }
         if exists {
@@ -1216,6 +1272,50 @@ mod tests {
             update(&mut w, 0.25);
             assert_eq!(w.particles.get(id).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn finite_trail_ends_halfway_through_the_last_tick() {
+        for compute in [false, true] {
+            let spec = ParticleSpec { rate: 120.0, duration: Some(0.025), speed: [0.0; 2], ..Default::default() };
+            let (mut w, id) = world(spec);
+            assert!(set_compute(&mut w, id, compute));
+            w.scene[id].transform.position = Vec3::ZERO;
+            update(&mut w, 0.0);
+            for x in [2.0, 4.0, 6.0] {
+                w.scene[id].transform.position.x = x;
+                update(&mut w, 1.0 / 60.0);
+            }
+            let mut emitter = w.particles.get(id).unwrap().clone();
+            emitter.restore_particles();
+            assert!(!emitter.emitting);
+            assert_eq!(emitter.count(), 3);
+            for (p, x) in emitter.alive.iter().zip([1.0, 2.0, 3.0]) {
+                assert!((p.pos.x - x).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn finite_emission_does_not_repay_hidden_or_rejected_requests() {
+        let spec = ParticleSpec { rate: 1002.0, duration: Some(0.625), max: 1, life: [0.2; 2], ..Default::default() };
+        let (mut w, id) = world(spec);
+        update(&mut w, 0.25);
+        assert_eq!(w.particles.get(id).unwrap().count(), 1);
+        w.scene[id].visible = false;
+        update(&mut w, 0.25);
+        assert_eq!(w.particles.get(id).unwrap().count(), 0);
+
+        w.scene[id].visible = true;
+        let spec = w.scene[id].emitter.as_mut().unwrap();
+        spec.max = 32;
+        spec.rate = 4.0;
+        update(&mut w, 0.25);
+        // Just the first tick's half plus 4/s for the last eighth; neither the
+        // rejected whole requests nor the hidden interval can refill the jet.
+        let e = w.particles.get(id).unwrap();
+        assert_eq!(e.count(), 1);
+        assert!(!e.emitting);
     }
 
     #[test]
