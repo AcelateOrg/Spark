@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="README.md">English</a> ·
+  <a href="#установка-из-архива">Установка</a> ·
   <a href="#сборка-из-исходников">Сборка из исходников</a> ·
   <a href="docs/README.md">Документация</a> ·
   <a href="examples/README.md">Примеры</a>
@@ -86,6 +87,37 @@ spark build spin
 Хотите начать с кода? `spark new mygame` создаёт 3D-игру с управлением
 на **WASD**. Для 2D используйте `spark new mygame --template 2d`.
 Все шаблоны покажет команда `spark new --list-templates`.
+
+## Установка из архива
+
+Если у вас есть доверенный архив движка, используйте его. Если в загрузке
+есть примеры или отчёты, нужен **внутренний** архив движка. Перед распаковкой
+сверьте SHA-256 со значением из доверенного источника. На Windows выполните
+`Get-FileHash -LiteralPath .\spark-windows-x64.zip -Algorithm SHA256`,
+на Linux — `sha256sum spark-linux-x64.tar.gz`. Остановитесь, если контрольная
+сумма неизвестна или не совпадает. SHA-256 сверяет байты, но не заменяет подпись.
+
+Извлеките установщик из проверенного архива и положите рядом с архивом.
+При установке из локального файла сами установщики **не сверяют SHA-256**.
+
+**Windows PowerShell**
+
+```powershell
+$env:SPARK_ZIP = (Resolve-Path -LiteralPath '.\spark-windows-x64.zip').Path
+.\install.ps1
+```
+
+**Linux**
+
+```sh
+SPARK_ARCHIVE="$PWD/spark-linux-x64.tar.gz" sh ./install.sh
+```
+
+Укажите `SPARK_BIN`, чтобы выбрать другую папку. При `SPARK_NO_PATH=1`
+установщик не меняет PATH пользователя Windows, а на Linux не печатает
+подсказку про PATH. После установки проверьте `spark --version --json`
+и `spark editor --version --json`. Если доверенного архива нет, соберите
+движок из исходников.
 
 ## Сборка из исходников
 

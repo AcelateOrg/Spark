@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="README.ru.md">Русский</a> ·
+  <a href="#install">Install</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="examples/README.md">Examples</a>
@@ -79,6 +80,37 @@ The build puts the player and archive in `spin/dist/`. Build on Windows for
 Prefer to start in code? `spark new mygame` creates a 3D game with **WASD**
 controls. For 2D use `spark new mygame --template 2d` instead.
 Run `spark new --list-templates` to see all starters.
+
+## Install
+
+Use a trusted engine archive if one is available. If you have a larger
+download that contains examples or reports, use the **inner** engine archive.
+Before extracting anything, compare its SHA-256 with the value from a trusted
+source. On Windows run
+`Get-FileHash -LiteralPath .\spark-windows-x64.zip -Algorithm SHA256`;
+on Linux run `sha256sum spark-linux-x64.tar.gz`. Stop if the hash is missing
+or differs. A checksum checks the bytes; it does not sign the archive.
+
+Extract the matching installer from the verified archive and keep it beside
+the archive. The installers do **not** check SHA-256 in local mode.
+
+**Windows PowerShell**
+
+```powershell
+$env:SPARK_ZIP = (Resolve-Path -LiteralPath '.\spark-windows-x64.zip').Path
+.\install.ps1
+```
+
+**Linux**
+
+```sh
+SPARK_ARCHIVE="$PWD/spark-linux-x64.tar.gz" sh ./install.sh
+```
+
+Use `SPARK_BIN` to choose another folder. Set `SPARK_NO_PATH=1` to leave the
+Windows user PATH untouched; on Linux it hides the PATH hint. Check the
+installed pair with `spark --version --json` and `spark editor --version --json`.
+If you don't have a trusted archive, build from source.
 
 ## Build from source
 
