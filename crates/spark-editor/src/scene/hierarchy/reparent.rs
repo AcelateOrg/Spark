@@ -115,7 +115,7 @@ fn a_group_drop_preserves_world_pose_or_changes_nothing_in_editor_and_play() {
         tree.drag(&mut doc, "Cube", "Target", Some(&reason));
         assert_eq!(doc.revision(), revision);
         assert_eq!(doc.selection(), group);
-        assert_eq!(doc.children(&pivot), [old_child.clone()]);
+        assert_eq!(doc.children(&pivot), std::slice::from_ref(&old_child));
         assert!(!doc.is_dirty() && !tree.panel.is_open(&pivot, 0));
         assert_eq!(doc.file_text().unwrap().0, before);
     }

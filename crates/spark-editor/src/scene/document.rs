@@ -1516,6 +1516,7 @@ mod tests {
         let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
         let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
         let keep = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let target = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
         doc.save().unwrap();
         let gone = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 0.0, 0.0)).unwrap();
         doc.rename(&gone, "Gone").unwrap();
@@ -1532,9 +1533,17 @@ mod tests {
         let (nodes, revision) = (doc.node_count(), doc.revision());
         assert_eq!(doc.name(&gone), "");
         assert!(doc.rename(&gone, "Zombie").is_err());
-        // Bulk edits skip ids that are gone: a no-op, not an error.
+        // Bulk property edits skip missing ids. Hierarchy moves must reject the entire stale selection.
         doc.set_property(std::slice::from_ref(&gone), "material.color", Value::Color([1.0, 0.0, 0.0, 1.0]), false).unwrap();
-        doc.reparent(std::slice::from_ref(&gone), Some(&keep), None).unwrap();
+        let stale = crate::i18n::t("hierarchy.selection_changed");
+        assert_eq!(doc.reparent(std::slice::from_ref(&gone), Some(&keep), None).unwrap_err(), stale);
+        let mixed = [keep.clone(), gone.clone()];
+        let selection = doc.selection().to_vec();
+        assert_eq!(doc.move_error(&mixed, Some(&target)).as_deref(), Some(stale));
+        assert_eq!(doc.reparent(&mixed, Some(&target), None).unwrap_err(), stale);
+        assert!(doc.parent(&keep).is_none());
+        assert_eq!(doc.selection(), selection.as_slice());
+        assert!(doc.can_redo());
         assert_eq!((doc.node_count(), doc.revision()), (nodes, revision));
         assert_eq!(doc.name(&gone), "");
 

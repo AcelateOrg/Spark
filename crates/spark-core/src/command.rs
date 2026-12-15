@@ -208,7 +208,7 @@ impl SceneDoc {
 }
 
 /// One node of a [`SceneDoc`]: the node fields, the components and the children, in order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct NodeDoc {
     /// `None` = generate one.
     pub id: Option<NodeId>,
@@ -245,6 +245,50 @@ pub struct NodeDoc {
     /// The tags (valid and without duplicates, as [`Object::set_tags`] makes them).
     pub tags: Vec<String>,
     pub children: Vec<NodeDoc>,
+}
+
+// Do not retain a large NodeDoc and Vec::clone frame for each level. Even a legal
+// MAX_DEPTH chain can exhaust a worker thread's stack in an unoptimized build.
+impl Clone for NodeDoc {
+    fn clone(&self) -> Self {
+        let shallow = |n: &Self| Self {
+            id: n.id.clone(),
+            name: n.name.clone(),
+            visible: n.visible,
+            transform: n.transform,
+            material: n.material,
+            body: n.body.clone(),
+            body2d: n.body2d.clone(),
+            vehicle: n.vehicle.clone(),
+            cloth: n.cloth.clone(),
+            light: n.light,
+            emitter: n.emitter,
+            trail: n.trail,
+            spline: n.spline.clone(),
+            animator: n.animator.clone(),
+            decal: n.decal.clone(),
+            reflection_probe: n.reflection_probe,
+            camera_rig: n.camera_rig,
+            destructible: n.destructible.clone(),
+            terrain_spec: n.terrain_spec.clone(),
+            nav_agent: n.nav_agent.clone(),
+            nav_obstacle: n.nav_obstacle.clone(),
+            mesh: n.mesh.clone(),
+            script: n.script.clone(),
+            camera: n.camera,
+            tags: n.tags.clone(),
+            children: Vec::with_capacity(n.children.len()),
+        };
+        let mut copy = shallow(self);
+        if !self.children.is_empty() {
+            let mut pending = vec![(self, &mut copy)];
+            while let Some((src, dst)) = pending.pop() {
+                dst.children.extend(src.children.iter().map(shallow));
+                pending.extend(src.children.iter().zip(&mut dst.children).filter(|(child, _)| !child.children.is_empty()));
+            }
+        }
+        copy
+    }
 }
 
 impl Default for NodeDoc {
@@ -555,7 +599,7 @@ impl World {
         self.fill_ids(&mut doc.root, &mut used, &mut generated);
 
         let mut root = None;
-        let built = self.build_node(&doc.root, parent_oid, &mut root);
+        let built = self.build_subtree(&doc.root, parent_oid, &mut root);
         let root_oid = match built {
             Ok(o) => o,
             Err(e) => {
@@ -601,7 +645,19 @@ impl World {
         }
     }
 
-    /// Creates the object of `n` (ids are filled) and its children. `root` receives the first object created.
+    /// Spawn in document pre-order. Keep the first object for rollback even if a descendant fails.
+    fn build_subtree(&mut self, n: &NodeDoc, parent: Option<ObjectId>, root: &mut Option<ObjectId>) -> Result<ObjectId, CommandError> {
+        let oid = self.build_node(n, parent, root)?;
+        let mut pending = Vec::new();
+        pending.extend(n.children.iter().rev().map(|child| (child, oid)));
+        while let Some((child, parent)) = pending.pop() {
+            let id = self.build_node(child, Some(parent), root)?;
+            pending.extend(child.children.iter().rev().map(|c| (c, id)));
+        }
+        Ok(oid)
+    }
+
+    /// Build just one object: its stack frame must be released before constructing the next level.
     fn build_node(&mut self, n: &NodeDoc, parent: Option<ObjectId>, root: &mut Option<ObjectId>) -> Result<ObjectId, CommandError> {
         let mut o = Object::empty();
         o.name = n.name.clone();
@@ -643,9 +699,6 @@ impl World {
         }
         if let Some(spec) = &n.terrain_spec {
             self.stage_terrain(oid, Some(spec.clone()))?;
-        }
-        for c in &n.children {
-            self.build_node(c, Some(oid), root)?;
         }
         Ok(oid)
     }
@@ -1205,6 +1258,35 @@ fn collect_ids(n: &NodeDoc, out: &mut Vec<NodeId>) {
 mod tests {
     use super::*;
     use spark_reflect::Value;
+
+    #[test]
+    fn spawning_branches_preserves_order_and_rolls_back_a_late_failure() {
+        let mut root = NodeDoc::named("root");
+        let mut first = NodeDoc::named("first");
+        let mut leaf = NodeDoc::named("leaf");
+        leaf.transform.position.x = 2.5;
+        first.children.push(leaf);
+        root.children = vec![first, NodeDoc::named("last")];
+        let spawn = |node| Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None };
+        let mut w = World::new();
+        let applied = w.apply(&spawn(root.clone())).unwrap();
+        let ids = &applied.changed;
+        assert_eq!(ids.len(), 4);
+        let [parent, first, leaf, last] = std::array::from_fn(|i| w.find_node(&ids[i]).unwrap());
+        assert_eq!(w.scene[parent].children, [first, last]);
+        assert_eq!(w.scene[first].children, [leaf]);
+        assert_eq!(w.scene[leaf].parent, Some(first));
+        assert_eq!(w.scene[leaf].transform.position.x, 2.5);
+        assert_eq!(w.scene[last].name, "last");
+        w.apply(&applied.inverse).unwrap();
+        assert!(w.scene.is_empty());
+
+        // The entire first branch has already spawned when this invalid sibling is reached.
+        root.children[1].body = Some(Body::default());
+        root.children[1].body2d = Some(Body2d::default());
+        assert!(w.apply(&spawn(root)).is_err());
+        assert!(w.scene.is_empty());
+    }
 
     #[test]
     fn undo_redo_all_seven_newly_reflected_components() {

@@ -332,10 +332,20 @@ fn unique() -> u64 {
     N.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The persistent guard is locked by the OS, which releases it when a process exits.
+// Only wrap a successfully acquired lock. On Unix an unrelated fork can briefly
+// share the open file description, so closing our handle alone may not release it.
+struct PackageLock(std::fs::File);
+
+impl Drop for PackageLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Remove the operation marker before releasing the exclusive lock.
 struct InstallGuard {
     path: PathBuf,
-    _lock: std::fs::File,
+    _lock: PackageLock,
     recovered: bool,
 }
 
@@ -367,6 +377,7 @@ impl InstallGuard {
             .open(&guard_path)
             .map_err(|e| format!("{}: {e}", guard_path.display()))?;
         lock.try_lock().map_err(|e| format!("{}: {e}; another package operation may be running", guard_path.display()))?;
+        let lock = PackageLock(lock);
         let path = game.join(MARKER_FILE);
         match std::fs::read_to_string(&path) {
             Ok(marker) if stale_marker(&marker) => {
@@ -677,7 +688,7 @@ fn source_key(source: &Source) -> String {
 /// A read of the committed package set. No files are created by readers, including in a fresh checkout.
 pub struct ReadAccess<'a> {
     game: &'a Path,
-    guard: Option<std::fs::File>,
+    guard: Option<PackageLock>,
 }
 
 pub struct InstalledPackages {
@@ -693,7 +704,7 @@ pub fn read_access(game: &Path) -> Result<ReadAccess<'_>, String> {
     let guard = match std::fs::File::open(&path) {
         Ok(file) => {
             file.try_lock_shared().map_err(|e| format!("{}: {e}; another package operation may be running", path.display()))?;
-            Some(file)
+            Some(PackageLock(file))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -1373,6 +1384,36 @@ mod tests {
         assert!(install(&root).unwrap_err().contains("another package operation"));
         drop(reader);
         assert!(InstallGuard::acquire(&root).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_handles_do_not_extend_package_locks() {
+        let root = temp("inherited-lock");
+        // Like fork before exec, try_clone keeps the same open file description alive.
+        let writer = InstallGuard::acquire(&root).unwrap();
+        let writer_copy = writer._lock.0.try_clone().unwrap();
+        assert!(read_access(&root).is_err());
+        drop(writer);
+        let reader = read_access(&root).unwrap();
+        let reader_copy = reader.guard.as_ref().unwrap().0.try_clone().unwrap();
+        let other = read_access(&root).unwrap();
+        drop(reader);
+        assert!(InstallGuard::acquire(&root).is_err(), "an independent reader still owns its lock");
+        drop(other);
+        let writer = InstallGuard::acquire(&root).unwrap();
+        drop((writer_copy, reader_copy));
+        assert!(read_access(&root).is_err(), "dropping old copies must not release a new writer");
+        drop(writer);
+
+        // A pre-existing marker fails verification after the lock is acquired, on both paths.
+        let marker = root.join(MARKER_FILE);
+        std::fs::write(&marker, "incomplete").unwrap();
+        assert!(read_access(&root).is_err());
+        assert!(InstallGuard::acquire(&root).is_err());
+        std::fs::remove_file(marker).unwrap();
+        drop(InstallGuard::acquire(&root).unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 
