@@ -60,7 +60,6 @@ serde_json = "1"
 syn = { version = "2", default-features = false, features = ["derive", "parsing", "proc-macro", "printing", "clone-impls", "full"] }
 quote = "1"
 proc-macro2 = "1"
-trybuild = "1"
 
 # Fast debug builds: our code lightly optimized, dependencies fully optimized.
 [profile.dev]

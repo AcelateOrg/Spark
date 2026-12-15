@@ -1376,24 +1376,3 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
     }
     Ok(model)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A texture wider than the side limit used to reach `ImageData::new` and panic the import; it is skipped now.
-    #[test]
-    fn an_oversized_texture_is_skipped_not_a_panic() {
-        let dir = std::env::temp_dir().join(format!("spark-fbx-big-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let big = dir.join("wide.png");
-        image::RgbaImage::new(spark_types::MAX_IMAGE_SIDE + 1, 1).save(&big).unwrap();
-        let ok = dir.join("ok.png");
-        image::RgbaImage::new(2, 2).save(&ok).unwrap();
-        let mut assets = crate::sink::StagingAssets::default();
-        let mut cache = HashMap::new();
-        assert_eq!(load_plain_texture(&big, &mut assets, &mut cache), None);
-        assert!(load_plain_texture(&ok, &mut assets, &mut cache).is_some());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

@@ -1766,12 +1766,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
 name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4306,7 +4300,6 @@ dependencies = [
  "log",
  "naga",
  "serde",
- "serde_json",
  "spark-anim",
  "spark-codecs",
  "spark-import",
@@ -4437,9 +4430,7 @@ version = "1.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "spark-reflect",
  "syn 2.0.119",
- "trybuild",
 ]
 
 [[package]]
@@ -4472,14 +4463,11 @@ dependencies = [
  "rfd",
  "rustls",
  "serde_json",
- "spark-api",
  "spark-core",
  "spark-discord",
  "spark-net",
- "spark-physics",
  "spark-reflect",
  "spark-scene",
- "spark-video",
  "toml",
  "ureq",
 ]
@@ -4747,12 +4735,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "target-triple"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3a6bfce3d99adfa72d24750a61f782f3036a81e7f86d8841ee1326deaebd171"
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4980,21 +4962,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e875ab7068a75b74f419da453927e05527c36f0001b3c7aad3ce443640683487"
 dependencies = [
  "crossbeam-utils",
-]
-
-[[package]]
-name = "trybuild"
-version = "1.0.119"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c5c9f7b7b1a048dd2bebdb7260b0cc71ec5587b19352fa5c3cd9e1c067103f0"
-dependencies = [
- "glob",
- "serde",
- "serde_derive",
- "serde_json",
- "target-triple",
- "termcolor",
- "toml",
 ]
 
 [[package]]

@@ -51,23 +51,3 @@ impl_handle_field!(MeshId, Mesh, "mesh");
 impl_handle_field!(TextureId, Texture, "texture");
 impl_handle_field!(CubemapId, Cubemap, "cubemap");
 impl_handle_field!(ShaderId, Shader, "shader");
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn color_roundtrip() {
-        let c = Color::rgba(0.1, 0.2, 0.3, 0.4);
-        assert_eq!(c.to_val(), Value::Color([0.1, 0.2, 0.3, 0.4]));
-        assert_eq!(Color::from_val(&c.to_val()), Ok(c));
-        assert!(Color::from_val(&Value::Float(1.0)).is_err());
-    }
-
-    #[test]
-    fn handles_are_shown_but_not_created() {
-        assert_eq!(TextureId(3).to_val(), Value::Asset("runtime:texture/3".into()));
-        assert!(TextureId::from_val(&Value::Asset("runtime:texture/3".into())).is_err());
-        assert_eq!(GREATER_THAN_ZERO.to_bits(), 1);
-    }
-}

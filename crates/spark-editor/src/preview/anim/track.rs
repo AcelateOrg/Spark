@@ -303,33 +303,3 @@ impl Track {
         self.input(ui, doc, clip, time, grid, height)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::timeline::Span;
-    use super::*;
-
-    #[test]
-    fn small_ruler_preserves_motion_and_all_four_walk_captions() {
-        let events = [(0.18, "footstep"), (0.36, "bag_rustle"), (0.58, "footstep"), (0.76, "bag_rustle")].map(|(time, name)| AnimMarker {
-            time,
-            name: name.into(),
-            ..Default::default()
-        });
-        let entries = events.iter().enumerate().collect::<Vec<_>>();
-        let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-            let outer = Rect::from_min_size(Pos2::ZERO, vec2(613.0, 82.0));
-            let layout = Layout::new(outer, Span { start: 0.0, end: 0.8 }, true);
-            assert!(layout.motion_hint(pos2(300.0, 70.0)));
-            let track = Track::default();
-            let marks = track.marks(ui, layout, &entries);
-            assert_eq!(marks.len(), 4);
-            for m in &marks {
-                let w = ui.painter().layout_no_wrap(m.name.to_owned(), FontId::proportional(12.0), theme::TEXT).size().x;
-                assert!(m.hit.width() >= w + 18.0 && layout.events.contains(m.position));
-            }
-            assert!(marks.windows(2).all(|pair| pair[0].hit.right() <= pair[1].hit.left()));
-        });
-        out.textures_delta.clear();
-    }
-}

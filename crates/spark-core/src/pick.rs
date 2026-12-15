@@ -199,37 +199,3 @@ impl World {
         best
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mesh::MeshData;
-
-    #[test]
-    fn pick_cubes() {
-        let mut w = World::new();
-        let cube = w.assets.add_mesh(MeshData::cube(1.0));
-        let near = w.spawn(cube, Default::default());
-        w.scene.get_mut(near).unwrap().transform.position = Vec3::new(0.0, 0.0, -5.0);
-        let far = w.spawn(cube, Default::default());
-        {
-            let o = w.scene.get_mut(far).unwrap();
-            o.transform.position = Vec3::new(0.0, 0.0, -10.0);
-            o.transform.scale = Vec3::splat(3.0);
-        }
-
-        let h = w.pick(Vec3::ZERO, Vec3::NEG_Z, 100.0, None).unwrap();
-        assert_eq!(h.object, near);
-        assert!((h.distance - 4.5).abs() < 1e-3, "{}", h.distance);
-        assert!((h.normal - Vec3::Z).length() < 1e-3);
-
-        let h = w.pick(Vec3::ZERO, Vec3::NEG_Z, 100.0, Some(near)).unwrap();
-        assert_eq!(h.object, far);
-        assert!((h.distance - 8.5).abs() < 1e-3, "{}", h.distance);
-
-        assert!(w.pick(Vec3::ZERO, Vec3::NEG_Z, 4.0, None).is_none());
-        assert!(w.pick(Vec3::ZERO, Vec3::X, 100.0, None).is_none());
-        w.scene.get_mut(near).unwrap().visible = false;
-        assert_eq!(w.pick(Vec3::ZERO, Vec3::NEG_Z, 100.0, None).unwrap().object, far);
-    }
-}

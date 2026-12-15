@@ -271,17 +271,3 @@ impl Watches {
         }
     }
 }
-#[cfg(test)]
-impl Watches {
-    pub(super) fn arm_fall(&mut self, world: &World, id: ObjectId, height: f32) {
-        assert!(self.watch(world, id));
-        let trace = self.tabs.iter_mut().find(|trace| trace.id == id).unwrap();
-        trace.axis = 1;
-        trace.threshold = height;
-        trace.armed = true;
-    }
-
-    pub(super) fn samples(&self, id: ObjectId) -> usize {
-        self.tabs.iter().find(|trace| trace.id == id).map_or(0, |t| t.history.len())
-    }
-}

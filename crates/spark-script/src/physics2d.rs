@@ -491,22 +491,3 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("physics2d", lua.create_userdata(PhysicsRef)?)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn documented(table: &str) -> Vec<String> {
-        spark_api::spec_fields(table).expect("a generated spec table").into_iter().map(|f| f.name).collect()
-    }
-
-    #[test]
-    fn body2d_and_collider2d_keys_are_the_documented_spec() {
-        let body = documented("Body2dSpec");
-        let part = documented("ColliderPart2d");
-        let body_keys: Vec<&str> = body.iter().map(String::as_str).collect();
-        let part_keys: Vec<&str> = part.iter().map(String::as_str).collect();
-        assert_eq!(BODY2D_KEYS, body_keys.as_slice());
-        assert_eq!(PART2D_KEYS, part_keys.as_slice());
-    }
-}

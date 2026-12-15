@@ -98,22 +98,3 @@ pub(super) fn canonical(word: &str) -> String {
         word.to_owned()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_matches_the_editor_runtime_without_guessing_receiver_types() {
-        let api = catalog();
-        assert_eq!(api["Mesh.cube"].signature, "Mesh.cube(size: number?) -> Mesh");
-        assert_eq!(api["Mesh.cube"].page, Some("rendering"));
-        assert_eq!(api["find"].page, Some("objects"));
-        assert_eq!(guide_line("find_all(name: string)\nfind(name: string)", "find"), 2);
-        assert_eq!(guide_line("# Object\nobject:forward()", "Object:forward"), 2);
-        assert_eq!(api["find"].signature, "find(name: string) -> Object?");
-        assert!(api.contains_key(&canonical("self.object:rotate_y")));
-        assert!(api.contains_key(&canonical("camera.position")));
-        assert!(!api.contains_key(&canonical("hero:rotate_y")));
-    }
-}

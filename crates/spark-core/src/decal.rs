@@ -124,56 +124,6 @@ impl Decals {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn decal(x: f32) -> Decal {
-        Decal { texture: None, position: Vec3::new(x, 0.0, 0.0), normal: Vec3::Y, rotation: 0.0, size: Vec3::ONE, color: Color::WHITE }
-    }
-
-    #[test]
-    fn the_oldest_decal_makes_room_for_a_new_one() {
-        let mut d = Decals::default();
-        let first = d.add(decal(0.0));
-        for i in 1..MAX_DECALS {
-            d.add(decal(i as f32));
-        }
-        assert_eq!(d.len(), MAX_DECALS);
-        let newest = d.add(decal(-1.0));
-        assert_eq!(d.len(), MAX_DECALS);
-        assert!(d.get(first).is_none(), "the oldest went");
-        assert!(!d.remove(first), "removing a decal that is gone is not an error");
-        assert!(d.remove(newest));
-        assert_eq!(d.iter().next().unwrap().position.x, 1.0, "oldest first");
-    }
-
-    #[test]
-    fn the_box_lies_on_the_surface_it_faces() {
-        // A decal on the floor (normal up), 2 x 1 m, turned 90 degrees.
-        let d = Decal { size: Vec3::new(2.0, 1.0, 0.2), rotation: std::f32::consts::FRAC_PI_2, ..decal(3.0) };
-        let to_box = d.box_from_world();
-        let center = to_box.transform_point3(Vec3::new(3.0, 0.0, 0.0));
-        assert!(center.length() < 1e-5);
-        // The box's depth runs along the normal: 0.1 m above the floor is its top face.
-        assert!((to_box.transform_point3(Vec3::new(3.0, 0.1, 0.0)).z - 0.5).abs() < 1e-5);
-        // Turned 90 degrees: the 2 m width now runs along world Z.
-        let edge = to_box.transform_point3(Vec3::new(3.0, 0.0, 1.0));
-        assert!((edge.x.abs() - 0.5).abs() < 1e-5 && edge.y.abs() < 1e-5, "{edge}");
-    }
-
-    #[test]
-    fn an_unturned_image_reads_upright() {
-        // On a floor its top points to +Z.
-        let floor = decal(0.0).box_from_world();
-        assert!((floor.transform_point3(Vec3::new(0.0, 0.0, 0.5)).y - 0.5).abs() < 1e-5);
-        // On a wall facing -Z (towards a camera at -Z) its top is up and its right is the viewer's right (-X).
-        let wall = Decal { normal: Vec3::NEG_Z, ..decal(0.0) }.box_from_world();
-        assert!((wall.transform_point3(Vec3::new(0.0, 0.5, 0.0)).y - 0.5).abs() < 1e-5);
-        assert!((wall.transform_point3(Vec3::new(-0.5, 0.0, 0.0)).x - 0.5).abs() < 1e-5);
-    }
-}
-
 /// Authored decal component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).
 #[derive(Clone, Debug, PartialEq, spark_reflect::Reflect)]
 pub struct DecalComponent {

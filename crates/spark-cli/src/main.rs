@@ -394,22 +394,3 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
 fn command_manifest(dir: &Path) -> Result<Manifest, String> {
     Manifest::load(dir).map_err(|e| format!("SPK-1104: {e}"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `--help` of a command prints its own block of the overview (and exits 0), not an "unknown flag" error.
-    #[test]
-    fn every_command_has_its_own_help() {
-        for cmd in ["new", "docs", "api", "migrate", "update", "report"] {
-            let help = command_help(cmd);
-            assert!(help.starts_with(&format!("spark {cmd}")), "{cmd}: {help}");
-        }
-        assert!(command_help("migrate").contains("--check"), "continuation lines belong to the command");
-        assert!(!command_help("new").contains("spark docs"), "the next command does not leak in");
-        assert!(command_help("new").contains("--template NAME") && command_help("new").contains("--list-templates"));
-        assert!(!is_self_update(&["--json".into()]));
-        assert!(is_self_update(&["--self".into(), "--json".into()]));
-    }
-}

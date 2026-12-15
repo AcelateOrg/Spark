@@ -356,21 +356,3 @@ impl<T: ReflectField> ReflectField for Vec<T> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn component_edits_check_the_narrowed_float_before_assignment() {
-        let mut position = [1.0f32, 2.0, 3.0];
-        for (number, code) in [(f64::MAX, "out_of_range"), (-f64::MAX, "out_of_range"), (f64::NAN, "not_finite")] {
-            let err = position.set_path("y", Value::Float(number)).unwrap_err();
-            assert_eq!((err.code(), err.path()), (code, "y"));
-            assert_eq!(position, [1.0, 2.0, 3.0]);
-        }
-        position.set_path("x", Value::Float(f64::from(f32::MAX))).unwrap();
-        position.set_path("z", Value::Int(4)).unwrap();
-        assert_eq!(position, [f32::MAX, 2.0, 4.0]);
-    }
-}

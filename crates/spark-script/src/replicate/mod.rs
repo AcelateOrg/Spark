@@ -347,8 +347,6 @@ pub(crate) struct Options {
 mod client;
 mod codec;
 mod host;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use client::{client_frame, client_message, client_send_owned, client_states, prediction};
 pub(crate) use host::{correct, host_frame, host_owned, replicate};

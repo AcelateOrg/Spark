@@ -184,21 +184,3 @@ impl Menu {
         result
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paste_checks_units_bounds_mixed_shapes_and_readonly() {
-        let copied = Copied::new("body.mass".into(), FieldType::Float, Value::Float(2.), Some(Unit::Kilograms));
-        let weight = Meta { unit: Some(Unit::Kilograms), ..Meta::PLAIN };
-        assert!(copied.accepts(FieldType::Option(&FieldType::Float), &weight));
-        assert!(!copied.accepts(FieldType::Float, &Meta::PLAIN));
-        assert!(!copied.accepts(FieldType::Float, &Meta { range: Some((0., 1.)), ..weight }));
-        assert!(!copied.accepts(FieldType::Float, &Meta { read_only: true, ..weight }));
-        let copied = Copied::new("material.color".into(), FieldType::Color, Value::Color([1.; 4]), None);
-        assert!(copied.accepts(FieldType::Color, &Meta::PLAIN));
-        assert!(!copied.accepts(FieldType::Vec4, &Meta::PLAIN));
-    }
-}

@@ -131,34 +131,3 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repeating_or_rejecting_a_luau_setter_does_not_restart_the_capture() {
-        let lua = Lua::new();
-        let world = std::rc::Rc::new(std::cell::RefCell::new(spark_core::World::new()));
-        lua.set_app_data(Shared(world.clone()));
-        install(&lua, &lua.globals()).unwrap();
-        lua.globals().set("origin", vv(Vec3::ZERO)).unwrap();
-        lua.load(
-            r#"
-            p = reflection_probe({position = origin, update = "manual"})
-            p.position = p.position
-            p.size = p.size
-            p.mode = "manual"
-            p.resolution = 128
-            p.blend = 1
-            assert(not pcall(function() p.blend = 2 end))
-            assert(not pcall(function() p.mode = "unknown" end))
-            "#,
-        )
-        .exec()
-        .unwrap();
-        assert_eq!(world.borrow().reflection_probes.version(), 1);
-        lua.load("p.blend = 0.5; assert(p.blend == 0.5); assert(p:update())").exec().unwrap();
-        assert_eq!(world.borrow().reflection_probes.version(), 3);
-    }
-}

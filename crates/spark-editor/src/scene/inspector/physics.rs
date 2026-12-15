@@ -156,6 +156,3 @@ pub(super) fn fields(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

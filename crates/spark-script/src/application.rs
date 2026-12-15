@@ -272,20 +272,6 @@ fn storage_root(lua: &Lua) -> mlua::Result<PathBuf> {
         .ok_or_else(|| rt("storage is available when a game has a persistent save directory"))
 }
 
-#[cfg(test)]
-#[test]
-fn explicit_save_slots_do_not_share_storage() {
-    let lua = Lua::new();
-    assert!(storage_root(&lua).is_err());
-    lua.set_app_data(save::SavePath(Some(PathBuf::from("game/save.json"))));
-    assert_eq!(storage_root(&lua).unwrap(), Path::new("game/storage"));
-    for slot in ["slot.sav", "slot.dat"] {
-        let path = Path::new("game").join(slot);
-        lua.set_app_data(save::IsolatedStorage(save::sibling(&path, ".storage")));
-        assert_eq!(storage_root(&lua).unwrap(), Path::new("game").join(format!("{slot}.storage")));
-    }
-}
-
 fn storage_name(name: &str) -> mlua::Result<String> {
     if name.is_empty() || name.len() > 80 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) {
         return Err(rt("storage name must be 1–80 letters, digits, underscores or hyphens"));

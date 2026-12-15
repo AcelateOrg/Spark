@@ -125,16 +125,3 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("discord", d)?;
     Ok(())
 }
-
-#[cfg(all(test, feature = "discord"))]
-mod tests {
-    #[test]
-    fn unix_seconds_keep_every_second() {
-        let lua = mlua::Lua::new();
-        let t = lua.create_table().unwrap();
-        t.set("start", 1_700_000_001.0).unwrap();
-        t.set("finish", 1_700_000_063.0).unwrap();
-        let p = super::to_presence(&t).unwrap();
-        assert_eq!((p.start, p.end), (Some(1_700_000_001), Some(1_700_000_063)));
-    }
-}

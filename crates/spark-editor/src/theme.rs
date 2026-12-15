@@ -604,22 +604,3 @@ pub fn initials(name: &str) -> String {
     };
     s.to_uppercase()
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn initials() {
-        assert_eq!(super::initials("My Game"), "MG");
-        assert_eq!(super::initials("metro"), "ME");
-        assert_eq!(super::initials("глубокая ночь"), "ГН");
-        assert_eq!(super::initials(""), "?");
-    }
-
-    #[test]
-    fn names_read_like_words() {
-        assert_eq!(super::pretty("cast_shadow"), "Cast shadow");
-        assert_eq!(super::pretty("body2d"), "Body2d");
-        assert_eq!(super::pretty("x"), "X");
-        assert_eq!(super::pretty(""), "");
-    }
-}

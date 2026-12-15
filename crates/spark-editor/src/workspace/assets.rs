@@ -97,17 +97,6 @@ impl AssetPreviews {
         self.previews.insert(path.to_path_buf(), preview);
     }
 
-    #[cfg(test)]
-    pub(super) fn wait_for_model(&mut self, path: &Path, ctx: &egui::Context) {
-        let Some(Preview::Model(model)) = self.previews.get_mut(path) else { panic!("no model tab") };
-        let started = Instant::now();
-        while !model.poll(ctx) {
-            assert!(started.elapsed() < Duration::from_secs(5), "model preview stalled");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(model.error.is_none(), "{:?}", model.error);
-    }
-
     pub fn close(&mut self, path: &Path) {
         if let Some(Preview::Sound(s)) = self.previews.get_mut(path) {
             s.stop();
@@ -1829,74 +1818,5 @@ impl Drop for ModelPreview {
         if let (Some(rs), Some(target)) = (&self.gpu, &self.target) {
             rs.renderer.write().free_texture(&target.id);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reloading_a_model_revokes_the_previous_reply_before_it_can_replace_the_new_clip() {
-        let root = crate::preview::fixtures::temp_dir("stale-model");
-        let file = crate::preview::fixtures::rig_glb(&root);
-        let mut previews = AssetPreviews::default();
-        let ctx = egui::Context::default();
-        previews.open(&file);
-        let Some(Preview::Model(model)) = previews.previews.get_mut(&file) else { panic!("no model") };
-        // Hold the first reply. No sleep or dependency on how fast the disk is.
-        let (reply, rx) = mpsc::channel();
-        let first = model.job.as_mut().unwrap();
-        assert!(first.rx.replace(rx).is_none(), "opening a hidden tab must not start decoding");
-        let cancelled = first.cancelled.clone();
-        assert!(!model.poll(&ctx));
-        previews.files_changed(&[file.clone()].into());
-        assert!(cancelled.load(Ordering::Relaxed));
-        previews.wait_for_model(&file, &ctx);
-        assert!(reply.send(Err(Blocked::Missing)).is_err());
-        let Some(Preview::Model(model)) = previews.previews.get_mut(&file) else { panic!("no model") };
-        assert!(model.poll(&ctx) && model.error.is_none());
-        assert!(model.clips.iter().any(|clip| clip.name == "walk"));
-        assert_eq!(model.source, file_tx::read_revision(&file).unwrap());
-
-        let upload = |model: &ModelPreview| {
-            let assets = &model.world.as_ref().unwrap().assets;
-            assert!(assets.mesh_count() > 0);
-            (assets.generation(), assets.mesh_uid(engine::MeshId(0)))
-        };
-        let previous = upload(model);
-        model.reload();
-        assert!(model.source.is_none(), "old clip commands must be stale immediately");
-        previews.wait_for_model(&file, &ctx);
-        let Some(Preview::Model(model)) = previews.previews.get(&file) else { panic!("no model") };
-        let current = upload(model);
-        assert_ne!(previous.0, current.0);
-        assert_ne!(previous.1, current.1);
-    }
-
-    #[test]
-    fn kinds_by_extension() {
-        for (name, code) in [
-            ("арт/лето.weBp", Some("Texture.load(\"арт/лето.weBp\")")),
-            ("tiles.gif", None),
-            ("sky.hdr", None),
-            ("../intro.png", None),
-            ("models/ship.glb", Some("Model.load(\"models/ship.glb\")")),
-            ("music/bell.ogg", Some("sound.play(\"music/bell.ogg\")")),
-        ] {
-            assert_eq!(luau_use(Path::new(name), name).as_deref(), code);
-        }
-        assert_eq!(kind(Path::new("a/b.PNG")), Some(Kind::Image));
-        assert_eq!(kind(Path::new("x.ogg")), Some(Kind::Sound));
-        assert_eq!(kind(Path::new("m.glb")), Some(Kind::Model));
-        assert_eq!(kind(Path::new("m.gltf")), Some(Kind::Model));
-        assert_eq!(kind(Path::new("main.luau")), None);
-    }
-
-    #[test]
-    fn formats() {
-        assert_eq!(fmt_time(83.3), "1:23.3");
-        assert_eq!(fmt_count(1234567), "1 234 567");
-        assert_eq!(fmt_bytes(2048), "2.0 KB");
     }
 }

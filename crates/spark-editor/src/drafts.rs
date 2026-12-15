@@ -175,12 +175,6 @@ impl Drafts {
         }
     }
 
-    /// Number of draft files handed to the writer since this was made (for tests).
-    #[cfg(test)]
-    fn writes(&self) -> usize {
-        self.written.borrow().len()
-    }
-
     /// True once every few seconds: time to write the drafts of what is unsaved.
     pub fn due(&mut self) -> bool {
         if Instant::now() < self.next {
@@ -194,12 +188,6 @@ impl Drafts {
     fn file(&self, path: &Path) -> Option<PathBuf> {
         let h = hash(&name_of(path));
         Some(self.dir.as_ref()?.join(format!("{h:016x}.draft")))
-    }
-
-    /// Reproduce the shared recovery format written by older editors.
-    #[cfg(test)]
-    pub fn write_legacy(&self, path: &Path, text: &str) {
-        write_draft(&self.file(path).unwrap(), &format!("{}\n{text}", name_of(path))).unwrap();
     }
 
     fn queue(&self, file: PathBuf, all: String) {
@@ -321,56 +309,5 @@ impl Drafts {
         self.writer.wait();
         self.written.borrow_mut().remove(file);
         let _ = std::fs::remove_file(file);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drafts_are_kept_per_path() {
-        let dir = std::env::temp_dir().join(format!("spark-drafts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let d = Drafts::at(Some(dir.clone()));
-        let (a, b) = (Path::new("/g/a.luau"), Path::new("/g/b.luau"));
-        let tab = SceneDraftKind::text_tab();
-        assert!(d.read_scene(a, SceneDraftKind::Text, None).is_none());
-        d.write_scene(a, tab, "one\ntwo\n", None, false).unwrap();
-        assert!(d.read_scene(a, tab, None).is_none(), "a tab does not offer its own last autosave");
-        let reopened = SceneDraftKind::text_tab();
-        assert_eq!(d.read_scene(a, reopened, None).unwrap().text, "one\ntwo\n");
-        d.remove_scene(a, reopened); // Saving a reopened tab cannot retire a different tab's autosave.
-        assert_eq!(d.read_scene(a, SceneDraftKind::Text, None).unwrap().text, "one\ntwo\n");
-        assert!(d.read_scene(b, SceneDraftKind::Text, None).is_none());
-        d.remove_scene(a, tab);
-        assert!(d.read_scene(a, SceneDraftKind::Text, None).is_none());
-        assert!(Drafts::at(None).read_scene(a, SceneDraftKind::Text, None).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_unchanged_draft_is_not_written_again() {
-        let dir = std::env::temp_dir().join(format!("spark-drafts-same-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let d = Drafts::at(Some(dir.clone()));
-        let a = Path::new("/g/a.luau");
-        let tab = SceneDraftKind::text_tab();
-        let write = |text| d.write_scene(a, tab, text, None, false).unwrap();
-        let read = || d.read_scene(a, SceneDraftKind::Text, None).map(|draft| draft.text);
-        write("x");
-        assert_eq!(read().as_deref(), Some("x"));
-        // Someone removes the file behind the editor's back: an unchanged text does not write it again.
-        std::fs::remove_file(d.scene_file(a, tab).unwrap()).unwrap();
-        write("x");
-        assert!(read().is_none());
-        write("y");
-        assert_eq!(read().as_deref(), Some("y"));
-        // After a remove the same text is a new draft.
-        d.remove_scene(a, tab);
-        write("y");
-        assert_eq!(read().as_deref(), Some("y"));
-        assert_eq!(d.writes(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

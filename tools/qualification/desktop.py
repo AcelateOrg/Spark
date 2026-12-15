@@ -32,7 +32,8 @@ PIN = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))[
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 WINDOWS = platform.system() == "Windows"
 SUFFIX = ".exe" if WINDOWS else ""
-RELEASE = TARGET / "release"
+PRODUCT_TARGET = Path(os.environ.get("SPARK_PRODUCT_TARGET", TARGET)).resolve()
+RELEASE = PRODUCT_TARGET / "release"
 FILES = ["spark" + SUFFIX, "spark-editor" + SUFFIX, "LICENSE", "THIRD_PARTY_LICENSES.md", "README.md"]
 # A snapshot of HEAD is the only release evidence: this checkout is shared, and a report must not
 # describe a tree that is not the commit it names. --snapshot exports the commit here.
@@ -116,6 +117,25 @@ def source_digest(root):
 
 
 KIT_LIMIT = 8 * 1024 * 1024
+
+
+def product_root():
+    """Never infer a shipping source from a directory containing the qualification overlay."""
+    if ROOT != TOOLS.parent or not (ROOT / SNAPSHOT).is_file():
+        return ROOT  # Portable install kit or an isolated helper invocation.
+    return Path(os.environ.get("SPARK_PRODUCT_ROOT", ROOT)).resolve()
+
+
+def check_product():
+    product = product_root()
+    if product == ROOT or product.is_relative_to(ROOT) or ROOT.is_relative_to(product):
+        raise ValueError("the product must have an independent source snapshot")
+    if PRODUCT_TARGET == TARGET or PRODUCT_TARGET.is_relative_to(TARGET) or TARGET.is_relative_to(PRODUCT_TARGET):
+        raise ValueError("shipping and qualification builds need distinct Cargo targets")
+    digest = source_digest(product)
+    if digest != os.environ.get("SPARK_PRODUCT_DIGEST"):
+        raise ValueError("the product source changed during qualification")
+    return digest
 
 
 def acceptance_bytes(pin):
@@ -234,7 +254,7 @@ def _working_kit():
 def acceptance_dir(root=None):
     """Snapshot and private overlays already contain their inputs; local tools share a temporary copy."""
     root = ROOT if root is None else root
-    if root != TOOLS.parent or (root / SNAPSHOT).is_file():
+    if root != TOOLS.parent or (root / SNAPSHOT).is_file() or (root / ".spark-qualification.json").is_file():
         return root / "tests"
     return Path(_working_kit().name) / "tests"
 
@@ -283,6 +303,10 @@ class Gate:
             "passed": False,
             "checks": [],
         }
+        if snapshot and ROOT == TOOLS.parent and os.environ.get("SPARK_PRODUCT_ROOT"):
+            self.report.update(source="committed product + isolated qualification overlay",
+                               product_source_digest=os.environ["SPARK_PRODUCT_DIGEST"],
+                               qualification_kit_sha256=os.environ["SPARK_QUALIFICATION_DIGEST"])
         if mode == "desktop":
             self.report["excluded"] = ["private gameplay scenarios", "agent evaluator", "external goldens"]
         if mode in PUBLIC_MODES:
@@ -345,6 +369,8 @@ def clean(sha):
     if marker.is_file():
         if marker.read_text(encoding="ascii").strip() != sha:
             raise ValueError("the snapshot marker does not name HEAD")
+        if ROOT == TOOLS.parent and os.environ.get("SPARK_PRODUCT_ROOT"):
+            check_product()
         if source_digest(ROOT) != os.environ.get("SPARK_GATE_DIGEST"):
             raise ValueError("the exported source tree changed during verification")
         return f"immutable snapshot of {sha[:12]}"
@@ -1168,6 +1194,8 @@ def make_install_kit(archive, gate):
     manifest = {
         "format": 2, "platform": host, "sha": gate.report["sha"], "source_mode": gate.report["mode"],
         "acceptance_pin": MATRIX["acceptance"], "source_digest": gate.report.get("source_digest"),
+        "product_source_digest": gate.report.get("product_source_digest"),
+        "qualification_kit_sha256": gate.report.get("qualification_kit_sha256"),
         "luau_declarations_sha256": checksum(file(ROOT / "docs/spark.d.luau")),
         "archive_sha256": checksum(archive), "binaries": {name: checksum(RELEASE / name) for name in FILES[:2]},
     }
@@ -1187,7 +1215,8 @@ def make_install_kit(archive, gate):
         for src in inputs:
             relative = (Path("tests/fixtures/games") / src.relative_to(controls)
                         if src.is_relative_to(controls) else src.relative_to(ROOT))
-            kit.writestr(zipfile.ZipInfo(relative.as_posix()), file(src).read_bytes(), zipfile.ZIP_DEFLATED)
+            data = product_root() / "Cargo.toml" if relative == Path("Cargo.toml") else src
+            kit.writestr(zipfile.ZipInfo(relative.as_posix()), file(data).read_bytes(), zipfile.ZIP_DEFLATED)
         kit.writestr(zipfile.ZipInfo("candidate.json"), json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     digest = checksum(path)
     path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii", newline="\n")
@@ -1202,6 +1231,8 @@ class InstallReceipt(Gate):
             "sha": candidate["sha"], "source": "installed desktop archive", "source_mode": candidate["source_mode"],
             "archive_sha256": candidate["archive_sha256"], "mode": "install-smoke", "self_contained": False,
             "acceptance_pin": candidate.get("acceptance_pin"), "source_digest": candidate.get("source_digest"),
+            "product_source_digest": candidate.get("product_source_digest"),
+            "qualification_kit_sha256": candidate.get("qualification_kit_sha256"),
             "release_evidence": False,
             "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
             "architecture": platform.machine(), "gpu": None, "checks": [], "completed": False, "passed": False,
@@ -1353,20 +1384,20 @@ def install_tools(jobs):
 def check_dependency_tool(cargo, name, env):
     tool = "cargo-" + name
     expected = MATRIX["dependency_tools"][tool]
-    lock = file(ROOT / "Cargo.lock")
+    lock = file(product_root() / "Cargo.lock")
     # cargo-audit has no --locked. Without --file it can run cargo update
     # when the lockfile is missing. Check the actual plugin, not an install receipt.
     flags = (("--file", lock) if name == "audit" else
-             ("--locked", "--config", file(ROOT / "deny.toml"), "check", "--hide-inclusion-graph",
+             ("--locked", "--config", file(product_root() / "deny.toml"), "check", "--hide-inclusion-graph",
               "advisories", "licenses", "bans", "sources"))
-    hint = f"{tool} {expected} required; run tools/verify.py --install-tools"
+    hint = f"{tool} {expected} required; run tools/release.py --install-tools"
     try:
         reported = run(*cargo, name, "--version", capture=True, env=env, timeout=30)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise ValueError(f"{hint} ({error})") from error
     if name not in reported or reported.split()[-1:] != [expected]:
         raise ValueError(f"{hint} (got {reported!r})")
-    run(*cargo, name, *flags, env=env, timeout=NET_TIMEOUT)
+    run(*cargo, name, *flags, cwd=product_root(), env=env, timeout=NET_TIMEOUT)
     return f"{tool} {expected} checked Cargo.lock"
 
 
@@ -1375,7 +1406,7 @@ def check_msrv(package, version, features, jobs, env):
     # this invocation's directory and an already provisioned compiler.
     with tempfile.TemporaryDirectory(prefix="msrv-", dir=TARGET, ignore_cleanup_errors=True) as target:
         run("rustup", "run", version, "cargo", "check", "--locked", "-p", package, *features, *jobs,
-            env={**env, "CARGO_TARGET_DIR": target}, timeout=BUILD_TIMEOUT)
+            cwd=product_root(), env={**env, "CARGO_TARGET_DIR": target}, timeout=BUILD_TIMEOUT)
 
 
 def workspace_result(output):
@@ -1697,7 +1728,7 @@ def verify(args):
             return subprocess.run(cmd, cwd=dest, env=env, check=False).returncode
     gate = Gate("quick" if args.quick and not public else mode)
     if external:
-        gate.report.update(source="snapshot of HEAD + pinned acceptance suite + external fixtures", self_contained=False)
+        gate.report.update(source="committed product + pinned qualification overlay + external fixtures", self_contained=False)
         if private:
             gate.report["expected_private_manifest_sha256"] = args.private_sha256
         else:
@@ -1743,16 +1774,18 @@ def check_evaluator(gate, fixtures, isolated, spark, work, installed):
 
 def build_archive(gate, cargo, jobs, env):
     """Build the exact pair sequentially. Even local previews must stamp both binaries with the same revision."""
-    release_env = {**env, "SPARK_BUILD_REVISION": gate.report["sha"]}
+    check_product()
+    release_env = {**env, "SPARK_BUILD_REVISION": gate.report["sha"], "CARGO_TARGET_DIR": str(PRODUCT_TARGET)}
     built_cli = gate.check("locked release CLI", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-cli", *jobs,
-                                                             env=release_env, timeout=BUILD_TIMEOUT))
+                                                             cwd=product_root(), env=release_env, timeout=BUILD_TIMEOUT))
     built_editor = gate.check("locked release GUI editor", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-editor",
-                                                                     "--features", "gui", *jobs, env=release_env, timeout=BUILD_TIMEOUT))
+                                                                     "--features", "gui", *jobs, cwd=product_root(), env=release_env, timeout=BUILD_TIMEOUT))
     archive = gate.dist / local_platform()[1]["archive"]
     archive.parent.mkdir(parents=True, exist_ok=True)
     archive.unlink(missing_ok=True)
     archive.with_name(archive.name + ".sha256").unlink(missing_ok=True)
-    packaged = gate.check("release archive", lambda: make_archive(archive, gate.report["sha"]), needs=built_cli and built_editor)
+    unchanged = gate.check("unmodified product source after compilation", check_product, needs=built_cli and built_editor)
+    packaged = gate.check("release archive", lambda: make_archive(archive, gate.report["sha"]), needs=unchanged)
     return archive, packaged
 
 
@@ -1782,7 +1815,7 @@ def verify_candidate(args, gate, fixtures):
     symlinks = can_create_symlinks()
     if symlinks:
         env["SPARK_REQUIRE_SYMLINKS"] = "1"
-    if not args.quick or public:
+    if not args.quick or public or os.environ.get("SPARK_PRODUCT_ROOT"):
         ready = gate.check("clean checkout", lambda: clean(sha))
         if not ready:
             return gate.finish()
@@ -1807,7 +1840,7 @@ def verify_candidate(args, gate, fixtures):
         if not public and not gate.check("example and golden catalog", check_catalog):
             return gate.finish()
         development_checks(gate, cargo, jobs, env)
-        if public:
+        if public or os.environ.get("SPARK_PRODUCT_ROOT"):
             gate.check("checkout unchanged", lambda: clean(sha))
         gate.check("-Quick scope", lambda: "-Quick is catalog, gate regressions, format, Clippy, and the "
                                           "debug workspace tests; desktop release steps did not run",
@@ -1943,6 +1976,8 @@ def main():
             return install_smoke(args.check_archive)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             parser.error(str(error))
+    if ROOT == TOOLS.parent and (not (ROOT / SNAPSHOT).is_file() or not os.environ.get("SPARK_PRODUCT_ROOT")):
+        parser.error("source verification requires the paired product and qualification snapshots (tools/release.py)")
     if args.jobs is None:
         args.jobs = default_jobs()
     if args.jobs < 1:

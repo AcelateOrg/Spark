@@ -62,21 +62,6 @@ pub fn error_code(message: &str) -> &'static str {
     extract_registered_code(message).unwrap_or(CLI_USAGE_CODE)
 }
 
-#[cfg(test)]
-mod code_tests {
-    #[test]
-    fn every_json_error_has_a_code() {
-        let coded = super::json_error("map", "SPK-1403: not a game folder");
-        assert_eq!(coded["code"], "SPK-1403");
-        let plain = super::json_error("check", "--frames needs a value");
-        assert_eq!(plain["code"], super::CLI_USAGE_CODE);
-        assert_eq!(super::error_code("SPK-12: short"), super::CLI_USAGE_CODE);
-        assert_eq!(super::error_code("SPK-VIS-PARENT-HIDDEN: ancestor is hidden"), "SPK-VIS-PARENT-HIDDEN");
-        let fake = format!("SPK-{}: unregistered", 9999);
-        assert_eq!(super::error_code(&fake), super::CLI_USAGE_CODE);
-    }
-}
-
 /// Result of running this executable again with other arguments.
 pub struct Child {
     pub code: i32,
@@ -270,65 +255,5 @@ pub fn envelope(command: &str, args: &[String], extra: Value) -> i32 {
             print_json(&json_error(command, &e));
             EXIT_USAGE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flags() {
-        let mut a: Vec<String> = ["x", "--json", "--out", "p.png", "y"].iter().map(|s| s.to_string()).collect();
-        assert!(take_flag(&mut a, "--json"));
-        assert!(!take_flag(&mut a, "--json"));
-        assert_eq!(take_value(&mut a, "--out").unwrap().as_deref(), Some("p.png"));
-        assert_eq!(a, ["x", "y"]);
-        let mut b: Vec<String> = vec!["--out".into()];
-        assert!(take_value(&mut b, "--out").is_err());
-        assert_eq!(tail("a\nb\nc", 2), "b\nc");
-    }
-
-    #[test]
-    fn the_walk_does_not_follow_a_link_to_a_parent() {
-        let dir = std::env::temp_dir().join(format!("spark-walk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("main.luau"), "").unwrap();
-        std::fs::write(dir.join("src/a.luau"), "").unwrap();
-        let link = dir.join("src").join("loop");
-        #[cfg(windows)]
-        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&dir).output().is_ok_and(|o| o.status.success());
-        #[cfg(not(windows))]
-        let made = std::os::unix::fs::symlink(&dir, &link).is_ok();
-        assert!(made, "cannot make the link");
-        let mut out = Vec::new();
-        walk_files(&dir, &|_| true, &|_, n| n.ends_with(".luau"), &mut out);
-        assert_eq!(out, vec![dir.join("main.luau"), dir.join("src").join("a.luau")]);
-        // A junction is removed as a link (its target stays).
-        #[cfg(windows)]
-        let _ = std::fs::remove_dir(&link);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_hung_child_is_stopped_after_the_limit() {
-        #[cfg(windows)]
-        let cmd = {
-            let mut c = Command::new("ping");
-            c.args(["-n", "60", "127.0.0.1"]);
-            c
-        };
-        #[cfg(not(windows))]
-        let cmd = {
-            let mut c = Command::new("sleep");
-            c.arg("60");
-            c
-        };
-        let started = std::time::Instant::now();
-        let c = run_limited(cmd, Some(std::time::Duration::from_millis(300))).unwrap();
-        assert!(c.timed_out && c.code != 0, "{}", c.stderr);
-        assert!(c.stderr.contains("stopped after"), "{}", c.stderr);
-        assert!(started.elapsed() < std::time::Duration::from_secs(20), "it waited for the child");
     }
 }

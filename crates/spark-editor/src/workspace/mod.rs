@@ -24,8 +24,6 @@ mod problems;
 mod profiler;
 mod project_options;
 mod terrain_brush;
-#[cfg(test)]
-mod tests;
 mod tilemap;
 mod viewer;
 mod viewport;

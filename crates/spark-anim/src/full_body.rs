@@ -245,30 +245,3 @@ impl BodyRig {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opposite_targets_share_one_half_turn_instead_of_stalling_at_zero_torque() {
-        // The two direct children of the demo rig's root (foot.L and spine).
-        let bones = [Vec3::ZERO, Vec3::X * 0.2, Vec3::Y];
-        let rig = BodyRig {
-            joints: vec![
-                Joint { bone: 0, parent: None, tips: vec![0, 1] },
-                Joint { bone: 1, parent: Some(0), tips: vec![] },
-                Joint { bone: 2, parent: Some(0), tips: vec![] },
-            ],
-            targets: vec![BodyTarget { bone: 1, target: -bones[1], weight: 1.0 }, BodyTarget { bone: 2, target: -bones[2], weight: 1.0 }],
-            max_shift: 0.0,
-            limit: std::f32::consts::PI,
-            iterations: 12,
-        };
-        let pose = rig.solve(&bones).unwrap();
-        assert_eq!(pose.offset, Vec3::ZERO);
-        for &tip in &bones[1..] {
-            assert!((pose.turns[0] * tip).distance(-tip) < 0.001);
-        }
-    }
-}

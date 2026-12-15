@@ -42,6 +42,3 @@ bytemuck.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation"] }
-
-[dev-dependencies]
-image.workspace = true

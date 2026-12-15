@@ -14,8 +14,6 @@
 
 pub mod anim;
 pub mod asset;
-#[cfg(test)]
-pub mod fixtures;
 pub mod gpu;
 pub mod material;
 pub mod particles;

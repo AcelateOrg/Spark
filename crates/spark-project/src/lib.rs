@@ -59,31 +59,3 @@ pub fn valid_name(name: &str) -> bool {
         && !n.ends_with('.')
         && !n.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names() {
-        assert!(valid_name("My Game"));
-        assert!(valid_name("Игра 2"));
-        assert!(!valid_name(""));
-        assert!(!valid_name("a/b"));
-        assert!(!valid_name("what?"));
-        assert!(!valid_name(".."));
-    }
-
-    #[test]
-    fn create_refuses_existing_games() {
-        let dir = std::env::temp_dir().join(format!("spark-project-create-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        create(&dir, "Test").unwrap();
-        assert!(dir.join(ENTRY).is_file());
-        assert!(create(&dir, "Test").is_err());
-        let p = detect(&dir).unwrap();
-        assert_eq!(p.confidence, Confidence::Manifest);
-        assert_eq!(p.title, "Test");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

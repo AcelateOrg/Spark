@@ -230,37 +230,3 @@ impl Index {
         Some((start + stem..byte + rest, left))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::syntax::highlight;
-
-    #[test]
-    fn scenes_example_links_point_to_each_literal_call_site() {
-        let source = r##"local door = spawn("prefabs/door.prefab", { name = "Door B" })
-door:find("Leaf").color = "#000"
-spawn("models/door.glb")
-string.find("Leaf", "ea")"##;
-        let index = Index::build(source, Lang::Luau, &highlight(Lang::Luau, source));
-        let links = index.links.iter().map(|link| (link.kind, link.name.as_str(), link.line)).collect::<Vec<_>>();
-        assert_eq!(links, vec![(Kind::Prefab, "prefabs/door.prefab", 1), (Kind::Object, "Leaf", 2)]);
-    }
-
-    #[test]
-    fn symbols_and_references_are_source_locations_not_guesses() {
-        let source = "-- find('Ghost')\nlocal x = \"find('Ghost')\"\nlocal function render(dt) end\nlocal init = function() end\nscene.load('scenes/main.scene', {})\nlocal a = find('Башня')\nfind('Part' .. id)\nstring.find('abc')\nrender(1)\n-- render(2)\nmyrender(0)\n";
-        let index = Index::build(source, Lang::Luau, &highlight(Lang::Luau, source));
-        assert_eq!(index.symbols[0].label, "render(dt)");
-        assert_eq!(index.definition("init"), Some(4));
-        assert_eq!(index.occurrences(source, "render"), vec![3, 9]);
-        assert_eq!(index.links.len(), 2);
-        assert_eq!(index.links[0].kind, Kind::Scene);
-        assert_eq!(index.links[1].name, "Башня");
-        assert_eq!(index.links[1].line, 6);
-        assert_eq!(index.word_at(source, 5, 11), Some("find"));
-        assert_eq!(index.word_at(source, 5, 18), None);
-        assert_eq!(index.calls.get("scene.load"), Some(&5));
-        assert_eq!(index.calls.get("find"), Some(&6));
-    }
-}

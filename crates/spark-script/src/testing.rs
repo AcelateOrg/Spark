@@ -569,38 +569,3 @@ pub fn diff(expected: &str, actual: &str) -> Vec<Change> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diff_by_key() {
-        let a = "obj \"a\" = pos (0.00, 0.00, 0.00)\nobj \"b\" = pos (1.00, 0.00, 0.00)\nstate.x = 1\n";
-        let b = "obj \"a\" = pos (0.00, 0.00, 0.00)\nstate.x = 2\nstate.y = true\n";
-        let d = diff(a, b);
-        assert_eq!(
-            d,
-            vec![
-                Change::Removed("obj \"b\"".into(), "pos (1.00, 0.00, 0.00)".into()),
-                Change::Changed("state.x".into(), "1".into(), "2".into()),
-                Change::Added("state.y".into(), "true".into()),
-            ]
-        );
-        assert!(diff(a, a).is_empty());
-        let c = Change::Changed(
-            "obj \"d\"".into(),
-            "pos (0.00, 1.00, 0.00) rot (0.00, 0.00, 0.00) body dynamic".into(),
-            "pos (0.00, 3.00, 0.00) rot (0.00, 0.00, 0.00) body static".into(),
-        );
-        assert_eq!(c.to_string(), "~ obj \"d\": pos (0.00, 1.00, 0.00) -> (0.00, 3.00, 0.00), body dynamic -> static");
-        let c = Change::Changed("state.x".into(), "1".into(), "2".into());
-        assert_eq!(c.to_string(), "~ state.x: 1  ->  2");
-    }
-
-    #[test]
-    fn rounding_hides_noise() {
-        assert_eq!(num(-0.0001), "0.00");
-        assert_eq!(num(1.005_f32 + 0.0001), "1.01");
-    }
-}

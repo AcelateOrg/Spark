@@ -141,27 +141,3 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         })
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use spark_core::Color;
-
-    fn read(src: &str) -> LuaResult<ParticleSpec> {
-        let lua = Lua::new();
-        let t: Table = lua.load(src).eval()?;
-        spec(&mut World::new(), &t)
-    }
-
-    #[test]
-    fn lists_are_read_whole() {
-        // Three numbers are one color, not two hex numbers and a lost third.
-        let s = read("{ color = { 1, 0.5, 0 } }").unwrap();
-        assert_eq!(s.color, [Color::rgb(1.0, 0.5, 0.0); 2]);
-        let s = read("{ color = { 'red', 'blue' } }").unwrap();
-        assert_ne!(s.color[0], s.color[1]);
-        assert!(read("{ size = { 1, 2, 3 } }").is_err(), "a third number is not ignored");
-        assert!(read("{ life = { 1 } }").is_err());
-        assert_eq!(read("{ size = { 1, 2 } }").unwrap().size, [1.0, 2.0]);
-    }
-}

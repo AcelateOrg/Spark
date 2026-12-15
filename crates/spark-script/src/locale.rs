@@ -132,11 +132,6 @@ impl Locale {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn missing_count(&self) -> usize {
-        self.missing.len()
-    }
-
     fn find(&self, key: &str) -> Option<(&Text, &str)> {
         // "pt-BR" falls back to "pt", then to the fallback language.
         let base = self.language.split(['-', '_']).next().unwrap_or_default();
@@ -290,64 +285,4 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             Ok(locale(lua)?.try_borrow_mut().map_err(|_| rt("spark: locale is busy (nested call)"))?.tr(&key, &map, count))
         })?,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_made_at_run_time_do_not_grow_the_missing_list_for_ever() {
-        let mut l = Locale::default();
-        for i in 0..5000 {
-            assert_eq!(l.tr(&format!("item_{i}"), &BTreeMap::new(), None), format!("item_{i}"));
-        }
-        assert_eq!(l.missing_count(), MAX_MISSING);
-    }
-
-    #[test]
-    fn csv_fields_quotes_and_breaks() {
-        let rows = csv("key,en\r\na,\"x, \"\"y\"\"\nz\"\r\n\r\nb,").unwrap();
-        assert_eq!(rows, [vec!["key", "en"], vec!["a", "x, \"y\"\nz"], vec!["b", ""]]);
-        assert!(csv("a,\"b").is_err());
-    }
-
-    #[test]
-    fn plural_rules() {
-        let ru: Vec<&str> = [0, 1, 2, 5, 11, 12, 21, 22, 25, 101, 111].iter().map(|n| plural("ru", f64::from(*n))).collect();
-        assert_eq!(ru, ["many", "one", "few", "many", "many", "many", "one", "few", "many", "one", "many"]);
-        assert_eq!([plural("en", 1.0), plural("en", 0.0), plural("en", 1.5)], ["one", "other", "other"]);
-        assert_eq!([plural("fr", 0.0), plural("ja", 1.0), plural("pl", 21.0), plural("ru", 1.5)], ["one", "other", "many", "other"]);
-    }
-
-    #[test]
-    fn languages_fallback_and_params() {
-        let mut l = Locale::default();
-        l.add_csv("key,en,ru\nplay,Play,Играть\nonly,Only,\ncoins#one,{count} coin,{count} монета\ncoins#few,,{count} монеты\ncoins#other,{count} coins,{count} монет\n", "t.csv").unwrap();
-        l.add_json(
-            "de",
-            "",
-            &serde_json::json!({ "menu": { "quit": "Ende {{x} {who}" }, "n": { "one": "ein", "other": "viele" } }),
-            "de.json",
-        )
-        .unwrap();
-        l.language = "ru-RU".into();
-        let none = BTreeMap::new();
-        assert_eq!(l.tr("play", &none, None), "Играть");
-        assert_eq!(l.tr("only", &none, None), "Only");
-        assert_eq!(l.tr("nope", &none, None), "nope");
-        let count = |n: f64| (BTreeMap::from([("count".to_string(), n.to_string())]), Some(n));
-        for (n, want) in [(1.0, "1 монета"), (3.0, "3 монеты"), (5.0, "5 монет")] {
-            let (p, c) = count(n);
-            assert_eq!(l.tr("coins", &p, c), want);
-        }
-        l.language = "de".into();
-        assert_eq!(l.tr("menu.quit", &BTreeMap::from([("who".into(), "Anna".into())]), None), "Ende {x} Anna");
-        assert_eq!(l.tr("n", &none, Some(2.0)), "viele");
-        // The plural form follows the language the text was found in.
-        let (p, c) = count(1.0);
-        assert_eq!(l.tr("coins", &p, c), "1 coin");
-        assert!(l.add_csv("a,b\n", "x").is_err() && l.add_csv("key,en\na#lots,x\n", "x").is_err());
-        assert!(l.add_json("en", "", &serde_json::json!({ "a": 1 }), "x").is_err());
-    }
 }

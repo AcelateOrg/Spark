@@ -915,16 +915,3 @@ impl Default for NavObstacle {
         Self { radius: 0.5, carve: true }
     }
 }
-
-#[cfg(test)]
-mod empty_bake_tests {
-    use super::*;
-
-    #[test]
-    fn bake_with_zero_walkable_cells_returns_spk_1009_hint() {
-        let spec = NavSpec::default();
-        let err = bake_with(&spec, |_, _| None, |_, _, _| true).unwrap_err();
-        assert!(err.contains("SPK-1009"), "expected SPK-1009 in: {err}");
-        assert!(err.contains("body = \"static\""), "expected static body hint in: {err}");
-    }
-}

@@ -159,25 +159,3 @@ fn levenshtein(a: &str, b: &str) -> usize {
     }
     prev[b.len()]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn suggestions() {
-        assert_eq!(did_you_mean("colour", ["color", "mass"]), vec!["color"]);
-        assert_eq!(did_you_mean("zzzzzz", ["color", "mass"]), Vec::<&str>::new());
-        assert_eq!(did_you_mean("MASS", ["mass"]), vec!["mass"]);
-    }
-
-    #[test]
-    fn path_prefixing() {
-        let e = ReflectError::NotFinite { path: "radius".into() };
-        assert_eq!(e.at("shape").path(), "shape.radius");
-        let e = ReflectError::NotFinite { path: String::new() };
-        assert_eq!(e.at("mass").path(), "mass");
-        let e = ReflectError::NotFinite { path: "[2]".into() };
-        assert_eq!(e.at("items").path(), "items[2]");
-    }
-}

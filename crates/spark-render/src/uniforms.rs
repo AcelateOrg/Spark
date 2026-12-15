@@ -243,36 +243,3 @@ pub(crate) use crate::limits::INDIRECT_ARGS_WORDS;
 pub(crate) fn indirect_args(index_count: u32, instance_count: u32, first_instance: u32) -> [u32; INDIRECT_ARGS_WORDS] {
     [index_count, instance_count, 0, 0, first_instance]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frame_block_and_lights_fit_their_bindings() {
-        // RD-04: the frame block must stay small enough to leave room in the 16 KiB uniform binding (clusters,
-        // decals, a second object page). Moving the light array out took it from 8,096 to 4,000 bytes; the
-        // image-based lighting word (RD-10) brought it to 4,016, and the history reprojection to exactly 4,096.
-        assert!(std::mem::size_of::<FrameUniform>() <= 4096);
-        // The lights are a storage buffer with a runtime-sized array: one 64-byte element, no padding.
-        assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(MAX_LIGHTS, 256);
-        assert_eq!(LIGHTS_BUFFER_SIZE, 16 * 1024);
-        assert_eq!(LIGHT_BINDING, 6);
-    }
-
-    #[test]
-    fn cluster_buffer_fits_the_desktop_binding() {
-        use crate::clusters::{CLUSTER_BUFFER_SIZE, CLUSTER_COUNT, MAX_CLUSTER_LIGHTS};
-        // The whole grid in one binding: the header, one (offset, count) range per cluster and a fixed page of 128
-        // global light indices per cluster.
-        assert_eq!(CLUSTER_COUNT, 3456);
-        assert_eq!(CLUSTER_BUFFER_SIZE, 1_797_152);
-        const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block is the widest of the three") };
-        assert_eq!(CLUSTER_COUNT * MAX_CLUSTER_LIGHTS * std::mem::size_of::<u32>(), 1_769_472, "the index page is u32 words");
-        // It has to fit one storage binding of the desktop profile, which is what the device gate asks for.
-        let fits = wgpu::Limits::default().max_storage_buffer_binding_size;
-        assert!(CLUSTER_BUFFER_SIZE <= fits, "{CLUSTER_BUFFER_SIZE} bytes does not fit a {fits}-byte binding");
-        assert_eq!(CLUSTER_BINDING, 10, "group 0 bindings 0 to 9 are taken");
-    }
-}

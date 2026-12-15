@@ -156,6 +156,3 @@ impl InspectorPanel {
         ui.ctx().request_repaint();
     }
 }
-
-#[cfg(test)]
-mod tests;

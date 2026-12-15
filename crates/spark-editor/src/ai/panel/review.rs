@@ -100,20 +100,3 @@ impl AssistantPanel {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn stop_during_scene_review_answers_the_worker_without_applying() {
-        let (reply, rx) = std::sync::mpsc::channel();
-        let mut panel = AssistantPanel::default();
-        let edit = serde_json::json!({"op":"delete","node":"door"});
-        assert!(describe(&edit).contains("door"));
-        panel.ask_scene(PendingScene { path: "door.scene".into(), batch: serde_json::json!({"commands":[edit]}), reply });
-        assert!(panel.has_pending() && rx.try_recv().is_err());
-        panel.stop();
-        assert!(!panel.has_pending());
-        assert!(rx.try_recv().unwrap().is_error);
-    }
-}

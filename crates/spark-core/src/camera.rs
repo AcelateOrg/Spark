@@ -167,27 +167,3 @@ impl Camera {
         (near, (far - near).normalize_or(self.forward()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn screen_roundtrip() {
-        let mut cam = Camera::default();
-        let screen = Vec2::new(1280.0, 720.0);
-        for ortho in [None, Some(10.0)] {
-            cam.ortho = ortho;
-            let p = Vec3::new(1.0, 0.5, -2.0);
-            let (px, depth) = cam.world_to_screen(p, screen).unwrap();
-            assert!((0.0..=1.0).contains(&depth));
-            let (o, d) = cam.screen_to_ray(px, screen);
-            let closest = o + d * (p - o).dot(d);
-            assert!(closest.distance(p) < 1e-3, "{ortho:?}: {closest} vs {p}");
-        }
-        cam.ortho = None;
-        let (center, _) = cam.world_to_screen(cam.position + cam.forward() * 5.0, screen).unwrap();
-        assert!(center.distance(screen * 0.5) < 0.5);
-        assert!(cam.world_to_screen(cam.position - cam.forward(), screen).is_none());
-    }
-}

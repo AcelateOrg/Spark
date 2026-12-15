@@ -68,36 +68,3 @@ impl ReflectField for Quat {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vectors_behave_like_arrays() {
-        let mut v = Vec3::new(1.0, 2.0, 3.0);
-        assert_eq!(v.to_val(), Value::Vec3([1.0, 2.0, 3.0]));
-        assert_eq!(Vec3::from_val(&Value::Vec3([4.0, 5.0, 6.0])), Ok(Vec3::new(4.0, 5.0, 6.0)));
-        v.set_path("y", Value::Float(9.0)).unwrap();
-        assert_eq!(v, Vec3::new(1.0, 9.0, 3.0));
-        assert_eq!(v.get_path("z"), Ok(Value::Float(3.0)));
-        assert!(Vec2::from_val(&Value::Vec3([0.0; 3])).is_err());
-        assert_eq!(Vec4::from_val(&Value::Color([1.0, 0.5, 0.25, 1.0])), Ok(Vec4::new(1.0, 0.5, 0.25, 1.0)));
-    }
-
-    #[test]
-    fn quat_is_euler_degrees() {
-        assert_eq!(Quat::IDENTITY.to_val(), Value::Vec3([0.0; 3]));
-        let q = Quat::from_euler(EulerRot::YXZ, 90f32.to_radians(), 0.0, 0.0);
-        let Value::Vec3(e) = q.to_val() else { panic!("not a vec3") };
-        assert!((e[1] - 90.0).abs() < 1e-3 && e[0].abs() < 1e-3 && e[2].abs() < 1e-3, "{e:?}");
-        let back = Quat::from_val(&Value::Vec3([10.0, 20.0, 30.0])).unwrap();
-        let e = to_euler_degrees(&back);
-        assert!((e[0] - 10.0).abs() < 1e-3 && (e[1] - 20.0).abs() < 1e-3 && (e[2] - 30.0).abs() < 1e-3, "{e:?}");
-        assert!((back.length() - 1.0).abs() < 1e-6);
-        let mut r = Quat::IDENTITY;
-        r.set_path("y", Value::Float(45.0)).unwrap();
-        assert!((to_euler_degrees(&r)[1] - 45.0).abs() < 1e-3);
-        assert!(r.set_path("w", Value::Float(1.0)).is_err(), "no `w`: it is three angles");
-    }
-}

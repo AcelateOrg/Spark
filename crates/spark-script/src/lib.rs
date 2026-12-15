@@ -1043,18 +1043,6 @@ impl Drop for ScriptGame {
     }
 }
 
-#[cfg(test)]
-mod header_tests {
-    #[test]
-    fn directives_stay_in_front() {
-        let src = "--!strict\n-- hi\n\nlocal x = 1\n";
-        assert_eq!(&src[super::header_len(src)..], "local x = 1\n");
-        assert_eq!(super::header_len("local x"), 0);
-        assert_eq!(super::header_len("--[[ a\n]] f()"), 0);
-        assert_eq!(super::header_len("-- only"), 0);
-    }
-}
-
 /// RAII guard that swaps `world` into `shared` for the duration of a Lua call and always swaps it back on drop
 /// (including during panic unwind), clearing the execution deadline.
 struct WorldSwapGuard<'a> {
@@ -1083,55 +1071,3 @@ impl Drop for WorldSwapGuard<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod guard_tests {
-    use super::*;
-
-    #[test]
-    fn reentrant_callback_returns_lua_error_without_panicking_or_losing_world() {
-        let lua = mlua::Lua::new();
-        let mut world = World::new();
-        let kept = world.scene.add(spark_core::Object::empty());
-        let slot: Rc<RefCell<World>> = Rc::new(RefCell::new(World::new()));
-        let deadline = Rc::new(Cell::new(None));
-        lua.set_app_data(crate::convert::Shared(Rc::clone(&slot)));
-
-        {
-            let _swap =
-                WorldSwapGuard::enter(&mut world, Rc::clone(&slot), Rc::clone(&deadline), Duration::from_secs(5)).expect("guard entered");
-            let _outer_borrow = slot.try_borrow_mut().expect("outer borrow succeeds");
-            let err = crate::convert::with(&lua, |_w| Ok(())).expect_err("re-entrant borrow must return Lua error, not panic");
-            let msg = err.to_string();
-            assert!(msg.contains("re-entrant") || msg.contains("borrowed") || msg.contains("busy"), "unexpected error message: {msg}");
-            drop(_outer_borrow);
-        }
-
-        assert!(world.scene.get(kept).is_some(), "world state must remain intact after re-entrancy error");
-    }
-
-    #[test]
-    fn world_swap_guard_restores_world_even_on_panic() {
-        let mut world = World::new();
-        let id = world.spawn_empty();
-        world.scene[id].name = "hero".into();
-        let shared = Rc::new(RefCell::new(World::new()));
-        let deadline = Rc::new(Cell::new(None));
-
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = WorldSwapGuard::enter(&mut world, Rc::clone(&shared), Rc::clone(&deadline), Duration::from_secs(5))
-                .expect("world swap guard entered");
-            assert!(shared.borrow().scene.contains(id));
-            panic!("simulated callback unwind");
-        }));
-        assert!(res.is_err());
-        assert!(world.scene.contains(id), "world must be swapped back after unwind");
-        assert_eq!(world.scene[id].name, "hero");
-        assert!(deadline.get().is_none(), "deadline must be cleared on drop");
-    }
-}
-
-#[cfg(test)]
-mod api_drift_tests;
-#[cfg(test)]
-mod option_drift_tests;

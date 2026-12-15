@@ -17,8 +17,6 @@ use crate::theme::{self, icon};
 mod activity;
 mod answer;
 mod context;
-#[cfg(test)]
-mod delivery_tests;
 mod provider;
 mod review;
 mod surface;
@@ -626,76 +624,4 @@ fn approval_ui(ui: &mut egui::Ui, p: &PendingWrite, preview: &mut WritePreview) 
             decision = review::decision_ui(ui);
         });
     decision
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn tool_chips_say_what_the_call_is_about() {
-        assert_eq!(summary("read_file", &json!({ "path": "main.luau" })), "main.luau");
-        assert_eq!(summary("select", &json!({ "ids": ["a", "b"] })), "a, b");
-        assert!(summary("scene_apply", &json!({ "commands": [{}, {}] })).contains('2'));
-        assert_eq!(summary("spark_check", &json!({})), "");
-    }
-
-    #[test]
-    fn a_review_shows_the_replaced_block_including_unicode_deletions_and_line_endings() {
-        let old = "local a = 1\n-- Удалить\nreturn a\n";
-        let new = "local a = 1\nreturn a\n";
-        let preview = WritePreview::new(old, new);
-        assert_eq!((preview.first, preview.removed, preview.added), (1, 1, 0));
-        assert_eq!(&old[preview.old[1]..preview.old[2]], "-- Удалить\n");
-        for (old, new, bounds) in [
-            ("", "", (0, 0, 0)),
-            ("a\n", "a\n", (1, 0, 0)),
-            ("a\n", "a\nb\n", (1, 0, 1)),
-            ("x\nx\n", "x\n", (1, 1, 0)),
-            ("a\nb\r\n", "a\nb\n", (1, 1, 1)),
-            ("a\nb\n", "a\nb", (1, 1, 1)),
-            ("a\nb\nc\n", "a\nx\ny\nc\n", (1, 1, 2)),
-        ] {
-            let p = WritePreview::new(old, new);
-            assert_eq!((p.first, p.removed, p.added), bounds, "{old:?} -> {new:?}");
-        }
-    }
-
-    #[test]
-    fn narrow_approval_shows_both_sides_without_making_a_decision() {
-        let ctx = egui::Context::default();
-        theme::apply(&ctx, 1.5);
-        let (reply, result) = std::sync::mpsc::channel();
-        let old = "-- unchanged\n-- OLD\nreturn 1\n";
-        let new = "-- unchanged\n-- NEW\nreturn 1\n";
-        let write = PendingWrite { path: "door.luau".into(), content: new.into(), old: Some(old.into()), reply };
-        let mut preview = WritePreview::new(old, new);
-        let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 420.0));
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
-            child.set_clip_rect(dock);
-            assert!(approval_ui(&mut child, &write, &mut preview).is_none());
-        });
-        out.textures_delta.clear();
-        for label in ["-- OLD", "-- NEW", t("ai.approve"), t("ai.decline")] {
-            assert!(
-                out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
-                if text.galley.text().contains(label) && shape.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()))),
-                "missing or clipped review entry: {label}"
-            );
-        }
-        assert!(result.try_recv().is_err());
-    }
-
-    #[test]
-    fn a_new_write_replaces_and_declines_the_old_one() {
-        let mut panel = AssistantPanel::default();
-        let (tx, rx) = std::sync::mpsc::channel();
-        panel.ask_write(PendingWrite { path: "a".into(), content: "1".into(), old: None, reply: tx });
-        let (tx2, _rx2) = std::sync::mpsc::channel();
-        panel.ask_write(PendingWrite { path: "b".into(), content: "2".into(), old: None, reply: tx2 });
-        assert!(rx.recv().unwrap().is_error, "the first change is answered, not left hanging");
-        assert_eq!(panel.pending.as_ref().unwrap().path, "b");
-    }
 }

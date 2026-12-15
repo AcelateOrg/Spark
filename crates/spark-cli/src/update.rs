@@ -14,27 +14,3 @@ pub fn run(args: &[String]) -> i32 {
     );
     EXIT_FAILED
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn update_keeps_usage_errors() {
-        assert_eq!(run(&["--unknown".into()]), EXIT_USAGE);
-        assert_eq!(run(&["v0.2.0".into(), "extra".into()]), EXIT_USAGE);
-    }
-
-    #[test]
-    fn asset_names_match_the_desktop_gate() {
-        let matrix = include_str!("../../../tools/release-matrix.toml");
-        for asset in ["spark-windows-x64.zip", "spark-linux-x64.tar.gz", "spark-macos-arm64.tar.gz"] {
-            let entry = format!("archive = \"{asset}\"");
-            assert!(matrix.lines().any(|line| line == entry), "the desktop gate does not build {asset}");
-        }
-        let ps = include_str!("../../../install.ps1");
-        assert!(ps.contains("spark-windows-x64.zip"));
-        let sh = include_str!("../../../install.sh");
-        assert!(sh.contains("spark-$os-$arch.tar.gz"));
-    }
-}

@@ -178,26 +178,3 @@ fn path_line(ui: &mut egui::Ui, path: &std::path::Path) {
     let label = path.display().to_string();
     ui.add(egui::Label::new(RichText::new(&label).monospace().small().color(theme::TEXT_DIM)).truncate()).on_hover_text(label);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn applying_editor_preferences_preserves_a_new_session_and_future_keys() {
-        let mut settings: Settings = toml::from_str("future_option = 37\n").unwrap();
-        let mut form = Preferences::new(&settings);
-        form.draft.ui_scale = 1.5;
-        form.draft.check_on_save = true;
-        settings.touch_recent(Path::new("new"), "Game");
-        assert_eq!(settings.ui_scale, 1.0);
-        form.apply(&mut settings);
-        let saved = toml::to_string_pretty(&settings).unwrap();
-        let reopened: Settings = toml::from_str(&saved).unwrap();
-        assert_eq!(reopened.ui_scale, 1.5);
-        assert!(reopened.check_on_save);
-        assert!(reopened.recent(Path::new("new")).is_some());
-        assert_eq!(reopened.unrecognized["future_option"].as_integer(), Some(37));
-    }
-}

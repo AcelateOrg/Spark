@@ -246,23 +246,3 @@ impl Assets {
         Ok(self.add_mesh_with_source(data, source.clone()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reflects_round_trip() {
-        let all = [
-            MeshSource::RuntimeOnly,
-            MeshSource::Cube { size: 2.0 },
-            MeshSource::Box { size: Vec3::new(1.0, 2.0, 3.0), tile: Some(0.5), cell: None, surface: true },
-            MeshSource::Sphere { radius: 0.5, segments: 12 },
-            MeshSource::Triangles { points: vec![Vec3::ZERO, Vec3::X, Vec3::Y] },
-            MeshSource::Asset { asset: "assets/door.glb".into(), node: "Frame".into(), primitive: 0 },
-        ];
-        for s in all {
-            assert_eq!(MeshSource::from_value(&s.to_value()).unwrap(), s);
-        }
-    }
-}

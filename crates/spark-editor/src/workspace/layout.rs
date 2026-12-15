@@ -829,17 +829,3 @@ impl Workspace {
 
     // ------------------------------------------------------------------ dialogs
 }
-
-#[cfg(test)]
-#[test]
-fn play_panels_follow_the_visible_view_not_an_open_document_or_a_hidden_game() {
-    let mut dock = super::default_layout();
-    assert!(!show_play_panels(&dock, true, true));
-    let game = dock.find_tab(&Tab::Viewport).unwrap();
-    dock.set_active_tab(game).unwrap();
-    assert!(show_play_panels(&dock, true, true), "the previous scene click cannot pin a hidden document");
-    assert!(!show_play_panels(&dock, false, false), "a frozen preview is not Play");
-    let scene = dock.find_tab(&Tab::SceneView).unwrap();
-    dock.set_active_tab(scene).unwrap();
-    assert!(!show_play_panels(&dock, true, false), "returning to Scene restores the authoring panels");
-}

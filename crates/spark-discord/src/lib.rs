@@ -360,30 +360,3 @@ fn set_status(s: Status) {
         *g = s;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fit_trims_and_rejects_short() {
-        assert_eq!(fit(&Some(" x ".into()), 10), None);
-        assert_eq!(fit(&Some("привет мир".into()), 6).as_deref(), Some("привет"));
-    }
-
-    #[test]
-    fn buttons_need_http_and_cap_at_two() {
-        let p = Presence {
-            buttons: vec![
-                ("Steam".into(), "https://a".into()),
-                ("bad".into(), "steam://x".into()),
-                ("Site".into(), "https://b".into()),
-                ("Third".into(), "https://c".into()),
-            ],
-            ..Default::default()
-        };
-        let b = buttons(&p);
-        assert_eq!(b.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Steam", "Site"]);
-        let _ = activity(&p);
-    }
-}

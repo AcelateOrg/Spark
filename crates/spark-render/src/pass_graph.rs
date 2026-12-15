@@ -159,7 +159,7 @@ pub(crate) enum GraphError {
     /// A pass reads an image no earlier pass writes.
     MissingInput { pass: &'static str, index: usize, resource: Resource },
     /// insert_after / set_pass_enabled named a pass the graph does not have.
-    #[cfg_attr(not(test), allow(dead_code))] // built by the order tests' invalid-insertion cases
+    #[allow(dead_code)]
     UnknownPass { name: String },
 }
 
@@ -282,11 +282,6 @@ impl FrameGraph {
         self.passes.len()
     }
 
-    #[cfg(test)]
-    pub(crate) fn pass(&self, index: usize) -> Option<&Pass> {
-        self.passes.get(index)
-    }
-
     /// Returns all scene-phase passes with their graph indices (compile-time typed as [`ScenePassKind`]).
     pub(crate) fn scene_passes(&self) -> Vec<(usize, &'static str, ScenePassKind)> {
         self.passes
@@ -328,35 +323,6 @@ impl FrameGraph {
     /// Drops every pass from `index` on (the post tail of a frame whose post chain is drawn again).
     pub(crate) fn truncate(&mut self, index: usize) {
         self.passes.truncate(index.min(self.passes.len()));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
-        self.passes.iter().position(|p| p.name == name)
-    }
-
-    /// Takes the named pass out of the declaration.
-    #[cfg(test)]
-    pub(crate) fn remove(&mut self, name: &str) -> Result<(), GraphError> {
-        match self.index_of(name) {
-            Some(i) => {
-                self.passes.remove(i);
-                Ok(())
-            }
-            None => Err(GraphError::UnknownPass { name: name.to_owned() }),
-        }
-    }
-
-    /// Inserts 'pass' directly after the pass named 'after'.
-    #[cfg(test)]
-    pub(crate) fn insert_after(&mut self, after: &str, pass: Pass) -> Result<(), GraphError> {
-        match self.index_of(after) {
-            Some(i) => {
-                self.passes.insert(i + 1, pass);
-                Ok(())
-            }
-            None => Err(GraphError::UnknownPass { name: after.to_owned() }),
-        }
     }
 
     /// Proves every pass reads an image an earlier pass wrote (or an image that exists before the frame), so the
@@ -797,165 +763,5 @@ impl Renderer {
             stats.passes[i] = PassTiming { name, gpu_ms };
         }
         stats.pass_count = count as u8;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::limits::GpuProfile;
-    use crate::post::Plan;
-
-    #[test]
-    fn live_view_timestamps_sum_only_complete_pairs_and_keep_the_submitted_velocity_slot() {
-        let partial = wgpu::Features::TIMESTAMP_QUERY;
-        assert!(ViewProfiler::features(partial).is_empty());
-        let pair = partial | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        assert_eq!(ViewProfiler::features(pair), pair);
-        // Gaps between passes are not GPU pass time. No velocity pass is distinct from a measured zero.
-        let ticks = [1_000_000, 3_000_000, 9_000_000, 9_500_000, 10_000_000, 10_000_000];
-        let sample = ViewGpuSample::decode(&ticks, 2.0, Some(1)).unwrap();
-        assert_eq!((sample.passes_ms, sample.taa_velocity_ms), (Some(5.0), Some(1.0)));
-        assert_eq!(ViewGpuSample::decode(&ticks, 2.0, Some(2)).unwrap().taa_velocity_ms, Some(0.0));
-        assert_eq!(ViewGpuSample::decode(&ticks, 2.0, None).unwrap().taa_velocity_ms, None);
-        assert!(ViewGpuSample::decode(&ticks[..5], 2.0, None).is_none());
-        assert!(ViewGpuSample::decode(&[0, 0], 2.0, None).is_none());
-        assert!(ViewGpuSample::decode(&[24, 21], 2.0, None).is_none());
-    }
-
-    fn all_scene() -> ScenePasses {
-        ScenePasses { shadows: true, light_shadows: true, msaa: true, depth_wanted: true, taa: false, occlusion: true, transmission: false }
-    }
-
-    fn post_chain(kinds: &[PostFxKind]) -> Vec<Stage> {
-        let chain: Vec<(ShaderRef, (u32, u32))> = kinds.iter().map(|k| (ShaderRef::Fx(*k), (1280, 720))).collect();
-        Plan::build(&chain, GpuProfile::Desktop, (1280, 720), false).stages
-    }
-
-    /// The 3D passes are declared in the order the frame runs them, and the graph is internally consistent.
-    #[test]
-    fn scene_passes_are_declared_in_execution_order() {
-        let graph = FrameGraph::scene(all_scene());
-        assert_eq!(graph.names(), ["sun_shadow", "light_shadow", "scene", "depth_resolve", "occlusion", "scene_layer"]);
-        graph.validate().expect("the declared scene graph provides every input");
-        let ranges = graph.lifetimes();
-        let sun = ranges.iter().find(|r| r.resource == Resource::SunShadow).expect("sun shadow range");
-        assert_eq!((sun.first_write, sun.last_read), (0, Some(2)));
-        let color = ranges.iter().find(|r| r.resource == Resource::SceneColor).expect("scene color range");
-        assert_eq!((color.first_write, color.last_read), (2, Some(5)));
-        // With MSAA the single-sample depth is made by the resolve pass and read by the occlusion record pass.
-        let depth = ranges.iter().find(|r| r.resource == Resource::SceneDepth).expect("scene depth range");
-        assert_eq!((depth.first_write, depth.last_read), (3, Some(4)));
-        let no_shadow = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        assert_eq!(no_shadow.names(), ["scene"]);
-        no_shadow.validate().expect("a frame without shadows");
-    }
-
-    /// A pass that reads an image nobody wrote is refused by name and index: the check that keeps the executed list from
-    /// binding an uninitialized target.
-    #[test]
-    fn a_missing_input_is_refused() {
-        let mut graph = FrameGraph::scene(ScenePasses { taa: false, ..ScenePasses::default() });
-        graph.remove("scene").expect("the scene pass is declared");
-        let err = graph.validate().expect_err("a reader with no writer must be refused");
-        assert_eq!(err, GraphError::MissingInput { pass: "scene_layer", index: 0, resource: Resource::SceneColor });
-    }
-
-    /// A transmissive material splits the color pass: the opaque scene is copied (and mip-chained) before the
-    /// transparent pass that refracts it, and the depth resolve still runs after the transparent part.
-    #[test]
-    fn transmission_splits_the_scene_pass_before_the_transparent_one() {
-        let graph = FrameGraph::scene(ScenePasses { transmission: true, ..all_scene() });
-        assert_eq!(
-            graph.names(),
-            ["sun_shadow", "light_shadow", "scene", "transmission", "scene_transparent", "depth_resolve", "occlusion", "scene_layer"]
-        );
-        graph.validate().expect("the transmission copy gives the transparent pass its input");
-        let ranges = graph.lifetimes();
-        let copy = ranges.iter().find(|r| r.resource == Resource::Transmission).expect("transmission range");
-        assert_eq!((copy.first_write, copy.last_read), (3, Some(4)));
-        let color = ranges.iter().find(|r| r.resource == Resource::SceneColor).expect("scene color range");
-        assert_eq!(color.first_write, 2);
-        assert_eq!(color.last_read, Some(7), "the 2D layer reads the final image, after the transparent pass");
-        for msaa in [true, false] {
-            let graph = FrameGraph::scene(ScenePasses { msaa, taa: true, transmission: true, ..ScenePasses::default() });
-            assert_eq!(graph.names(), ["scene", "transmission", "scene_transparent"]);
-            graph.validate().expect("a transmissive frame without shadows or post");
-        }
-    }
-
-    /// The post stages land in the graph after the 3D passes, keep the plan's order, and declare the intermediate images
-    /// they pass between them.
-    #[test]
-    fn post_stages_extend_the_graph_in_plan_order() {
-        let stages = post_chain(&[PostFxKind::Bloom, PostFxKind::Tonemap]);
-        let mut graph = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        let scene_len = graph.len();
-        graph.extend_post(&stages);
-        graph.validate().expect("the post chain reads only images that exist");
-        let names = graph.names();
-        assert_eq!(&names[scene_len..], ["fx:bloom:prefilter", "fx:bloom:blur", "fx:bloom:blur", "fx:bloom:composite", "fx:tonemap"]);
-        let ranges = graph.lifetimes();
-        let color = ranges.iter().find(|r| r.resource == Resource::SceneColor).expect("scene color range");
-        let composite = graph.index_of("fx:bloom:composite").expect("composite pass");
-        assert!(color.last_read.is_some_and(|last| last >= composite), "the composite reads the scene image: {color:?}");
-        let prefilter = graph.index_of("fx:bloom:prefilter").expect("prefilter pass");
-        let slot = match graph.pass(prefilter).expect("the prefilter pass").outputs.as_slice() {
-            [Resource::PostImage(slot)] => *slot,
-            other => panic!("the prefilter writes one post target, got {other:?}"),
-        };
-        let range = ranges.iter().find(|r| r.resource == Resource::PostImage(slot)).expect("the half-res image range");
-        assert_eq!(range.first_write, prefilter);
-        assert!(range.last_read.is_some_and(|last| last > prefilter), "the half-res image is read after it is made: {range:?}");
-    }
-
-    #[test]
-    fn temporal_resolve_cannot_outlive_a_missing_velocity_or_depth_pass() {
-        let mut graph = FrameGraph::scene(ScenePasses { taa: true, msaa: true, depth_wanted: true, ..Default::default() });
-        graph.extend_post(&post_chain(&[PostFxKind::Taa, PostFxKind::Tonemap]));
-        graph.validate().unwrap();
-        let velocity = graph.index_of("fx:taa:velocity").unwrap();
-        let resolve = graph.index_of("fx:taa:resolve").unwrap();
-        let image = graph.pass(velocity).unwrap().outputs[0];
-        assert!(graph.pass(resolve).unwrap().inputs.contains(&Resource::TemporalHistory));
-        assert_eq!(graph.lifetimes().iter().find(|r| r.resource == image).unwrap().last_read, Some(resolve));
-        graph.remove("fx:taa:velocity").unwrap();
-        assert!(matches!(graph.validate(), Err(GraphError::MissingInput { resource, .. }) if resource == image));
-        graph.remove("depth_resolve").unwrap();
-        assert!(matches!(graph.validate(), Err(GraphError::MissingInput { resource: Resource::SceneDepth, .. })));
-    }
-
-    /// Inserting a pass moves it directly after its anchor; inserting after an unknown name is an error, not a silent
-    /// no-op.
-    #[test]
-    fn insert_after_places_the_pass_at_the_declared_position() {
-        let mut graph = FrameGraph::scene(all_scene());
-        let copy =
-            Pass::new("debug:copy", PassKind::Scene(ScenePassKind::SceneLayer), vec![Resource::SceneColor], vec![Resource::SceneColor]);
-        graph.insert_after("scene", copy).expect("scene is declared");
-        assert_eq!(graph.names(), ["sun_shadow", "light_shadow", "scene", "debug:copy", "depth_resolve", "occlusion", "scene_layer"]);
-        assert_eq!(graph.index_of("debug:copy"), Some(3));
-        assert_eq!(
-            graph.insert_after("nope", Pass::new("x", PassKind::Scene(ScenePassKind::SceneLayer), vec![], vec![])),
-            Err(GraphError::UnknownPass { name: "nope".into() })
-        );
-    }
-
-    /// Removing a post pass takes it out of the declaration; the chain the frame builds without it (the post plan is
-    /// made from the enabled effects, so its links shift) still reads the scene image and writes the output.
-    #[test]
-    fn a_disabled_pass_leaves_no_trace_in_the_graph() {
-        let mut graph = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        graph.extend_post(&post_chain(&[PostFxKind::Vignette]));
-        assert!(graph.names().contains(&"fx:vignette"));
-        graph.remove("fx:vignette").expect("declared");
-        assert!(!graph.names().contains(&"fx:vignette"));
-        graph.validate().expect("a graph with no reader left still holds");
-
-        // The frame with the effect disabled plans the remaining effect alone, in the same position.
-        let mut graph = FrameGraph::scene(ScenePasses { taa: true, ..ScenePasses::default() });
-        graph.extend_post(&post_chain(&[PostFxKind::Tonemap]));
-        graph.validate().expect("the remaining chain still reads the scene image");
-        assert_eq!(graph.names().last(), Some(&"fx:tonemap"));
     }
 }

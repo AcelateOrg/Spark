@@ -1,8 +1,6 @@
 //! Small, read-only previews for visible Project items. No game, scripts, GPU device or
 //! import side effects. One worker serves a workspace; hidden files aren't preloaded.
 mod geometry;
-#[cfg(test)]
-mod tests;
 
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions, vec2};
 use std::collections::{HashMap, HashSet};

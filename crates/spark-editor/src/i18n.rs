@@ -97,29 +97,7 @@ pub fn set_lang(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
-// Render both languages without changing a different test's UI mid-frame.
-#[cfg(test)]
-thread_local! {
-    static LOCAL_LANGUAGE: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) fn with_language<R>(language: Lang, check: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Lang>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            LOCAL_LANGUAGE.set(self.0);
-        }
-    }
-    let _restore = Restore(LOCAL_LANGUAGE.replace(Some(language)));
-    check()
-}
-
 pub fn lang() -> Lang {
-    #[cfg(test)]
-    if let Some(language) = LOCAL_LANGUAGE.get() {
-        return language;
-    }
     match CURRENT.load(Ordering::Relaxed) {
         1 => Lang::Ru,
         _ => Lang::En,
@@ -139,73 +117,4 @@ pub fn tf(key: &'static str, args: &[(&str, &dyn std::fmt::Display)]) -> String 
         s = s.replace(&format!("{{{name}}}"), &value.to_string());
     }
     s
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    fn keys(lang: Lang) -> BTreeSet<String> {
-        parse(SOURCES[lang.index()].1).unwrap().into_keys().collect()
-    }
-
-    #[test]
-    fn every_locale_has_every_key() {
-        let en = keys(Lang::En);
-        assert!(!en.is_empty());
-        for lang in Lang::ALL {
-            let other = keys(lang);
-            let missing: Vec<_> = en.difference(&other).collect();
-            let extra: Vec<_> = other.difference(&en).collect();
-            assert!(missing.is_empty() && extra.is_empty(), "locales/{}.toml: missing {missing:?}, unknown {extra:?}", lang.code());
-        }
-    }
-
-    /// Every `t("key")` / `tf("key"` in the source exists in the English locale.
-    #[test]
-    fn every_used_key_is_defined() {
-        let en = keys(Lang::En);
-        let mut missing = Vec::new();
-        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![src_dir];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    stack.push(p);
-                    continue;
-                }
-                // This file's own tests use made-up keys on purpose.
-                if p.extension().is_none_or(|e| e != "rs") || p.file_name().is_some_and(|n| n == "i18n.rs") {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&p).unwrap();
-                for pat in ["t(\"", "tf(\""] {
-                    let mut rest = text.as_str();
-                    while let Some(i) = rest.find(pat) {
-                        let before = rest[..i].chars().last();
-                        rest = &rest[i + pat.len()..];
-                        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                            continue; // e.g. `split("` or `fmt("`
-                        }
-                        let key = &rest[..rest.find('"').unwrap_or(0)];
-                        if key.contains('.') && !key.contains(' ') && !en.contains(key) {
-                            missing.push(format!("{}: {key}", p.file_name().unwrap().to_string_lossy()));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(missing.is_empty(), "keys used but not in locales/en.toml: {missing:#?}");
-    }
-
-    #[test]
-    fn lookup_and_format() {
-        set_lang(Lang::Ru);
-        assert_ne!(t("app.name"), "app.name");
-        assert_eq!(t("no.such.key"), "no.such.key");
-        set_lang(Lang::En);
-        assert!(tf("welcome.opened", &[("name", &"X")]).contains('X'));
-    }
 }

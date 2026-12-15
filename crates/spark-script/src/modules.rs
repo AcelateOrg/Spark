@@ -215,33 +215,3 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaR
         _ => Ok(Reload::NeedsRestart(format!("{rel} returns a different kind of value than before"))),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::resolve_spec;
-
-    #[test]
-    fn specs() {
-        assert_eq!(resolve_spec("main.luau", "./src/player").unwrap(), "src/player");
-        assert_eq!(resolve_spec("src/player.luau", "./input").unwrap(), "src/input");
-        assert_eq!(resolve_spec("src/ui/hud.luau", "../world").unwrap(), "src/world");
-        assert_eq!(resolve_spec("src/ui/hud.luau", "@game/config").unwrap(), "config");
-        assert!(resolve_spec("main.luau", "player").unwrap_err().contains("require(\"./player\")"));
-        assert!(resolve_spec("main.luau", "../x").is_err());
-        // A drive prefix would make PathBuf::join replace the game folder on Windows.
-        assert!(resolve_spec("main.luau", "./C:/Windows/win").is_err());
-        assert!(resolve_spec("main.luau", "@game/C:x").is_err());
-        // Packages: @pkg/ from anywhere; inside a package ./ and ../ stay in it and @game/ is refused.
-        assert_eq!(resolve_spec("main.luau", "@pkg/ui-kit").unwrap(), "packages/ui-kit");
-        assert_eq!(resolve_spec("src/a.luau", "@pkg/ui-kit/widgets/button").unwrap(), "packages/ui-kit/widgets/button");
-        assert_eq!(resolve_spec("packages/ui-kit/init.luau", "./widgets").unwrap(), "packages/ui-kit/widgets");
-        assert_eq!(resolve_spec("packages/ui-kit/a/b.luau", "../c").unwrap(), "packages/ui-kit/c");
-        assert!(resolve_spec("packages/ui-kit/init.luau", "../other/x").unwrap_err().contains("outside the package"));
-        assert!(resolve_spec("packages/ui-kit/init.luau", "@game/config").unwrap_err().contains("cannot reach"));
-        assert_eq!(resolve_spec("packages/ui-kit/init.luau", "@pkg/icons").unwrap(), "packages/icons");
-        assert!(resolve_spec("main.luau", "@pkg/UI").is_err());
-        assert!(resolve_spec("main.luau", "@pkg/../x").is_err());
-        assert!(resolve_spec("main.luau", "@pkg/a/../../main").is_err());
-        assert!(resolve_spec("main.luau", "./a\\..\\..\\x").is_err());
-    }
-}

@@ -13,8 +13,6 @@ use crate::theme::{self, icon};
 mod browser;
 mod navigation;
 mod selection;
-#[cfg(test)]
-mod selection_tests;
 mod shortcuts;
 mod thumbnails;
 use crate::settings::{CardSize, FolderView};
@@ -192,31 +190,6 @@ impl Search {
         let children = folders.iter().fold(nodes, |tree, &index| tree[index].children.as_slice());
         &children[*file]
     }
-}
-
-#[cfg(test)]
-#[test]
-fn type_filter_keeps_literal_names_paths_and_the_cached_search() {
-    let root = Path::new("game");
-    let path = root.join("Старый замок.prefab");
-    let children = ["Дубовая дверь.PREFAB", "Дубовая дверь.scene", "door.fbx", "icon.PNG", "open.lua", "tiles.tsj", "bell.ogg"]
-        .into_iter()
-        .map(|name| Node { name: name.into(), path: path.join(name), dir: false, dimmed: false, children: Vec::new() })
-        .collect();
-    let nodes = [Node { name: "Старый замок.prefab".into(), path, dir: true, dimmed: false, children }];
-    let mut search = Search::build(root, &nodes);
-    assert!(search.update("Дубовая дверь") && search.hits.len() == 2);
-    assert!(search.update("type:prefab") && search.hits.len() == 1);
-    assert_eq!(search.result(&nodes, 0).name, "Дубовая дверь.PREFAB");
-    assert!(search.update(r"TYPE:SCENE  .\СТАРЫЙ замок.prefab\дубовая дверь") && search.hits.len() == 1);
-    assert_eq!(search.result(&nodes, 0).name, "Дубовая дверь.scene");
-    for query in ["type:folder", "type:model door", "type:audio", "type:script", "type:tileset", "type:texture", "type:image"] {
-        assert!(search.update(query) && search.hits.len() == 1, "{query}");
-    }
-    search.scroll_top = false;
-    assert!(!search.update("") && search.update("type:image") && !search.scroll_top);
-    assert!(search.update("type:audio door") && search.hits.is_empty());
-    assert!(search.update("type:font") && search.hits.is_empty());
 }
 
 fn project_path(root: &Path, path: &Path) -> String {
@@ -688,141 +661,4 @@ pub fn path_icon(path: &Path) -> (&'static str, Color32) {
         "md" | "txt" => (icon::FILE_TEXT, theme::TEXT_DIM),
         _ => (icon::FILE, theme::TEXT_DIM),
     }
-}
-
-#[cfg(test)]
-#[test]
-fn explorer_distinguishes_unreadable_roots_from_empty_projects() {
-    let root = std::env::temp_dir().join(format!("spark-explorer-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let mut issue = None;
-    assert!(scan_dir(&root, false, false, 0, &mut issue).is_empty());
-    assert!(issue.is_none());
-    let missing = root.join("missing");
-    assert!(scan_dir(&missing, false, false, 0, &mut issue).is_empty());
-    assert!(issue.is_some_and(|error| error.contains(&missing.display().to_string())));
-    std::fs::remove_dir(&root).unwrap();
-}
-
-#[cfg(test)]
-#[test]
-fn filter_opens_the_matching_folder_and_locate_reveals_a_distant_card_in_a_short_dock() {
-    // No disk fixture: the same sorted tree that reaches the UI after the worker finishes.
-    let root = std::env::temp_dir();
-    let mut explorer = Explorer::new(&root, "Large project");
-    // The opt-in single-click mode must still work when the virtual grid reflows.
-    explorer.single_click = true;
-    explorer.needs_scan = false;
-    let file = |path: PathBuf| Node {
-        name: path.file_name().unwrap().to_string_lossy().into_owned(),
-        path,
-        dir: false,
-        dimmed: false,
-        children: Vec::new(),
-    };
-    for name in ["a", "b"] {
-        let path = root.join(name);
-        let children = vec![file(path.join("icon.png"))];
-        explorer.nodes.push(Node { name: name.into(), path, dir: true, dimmed: false, children });
-    }
-    explorer.nodes.extend((0..10_000).map(|i| file(root.join(format!("sprite-{i:05}.png")))));
-    let last = root.join("zz.png");
-    explorer.nodes.push(file(last.clone()));
-    explorer.search = Search::build(&root, &explorer.nodes);
-    assert!(explorer.search.update("ICON"));
-    assert_eq!(explorer.search.hits.len(), 2);
-    // Folders are searchable even with the sidebar disabled. The keyboard route into a matching
-    // folder clears the filter and expands its real tree location, not just its result row.
-    explorer.grid_mode = false;
-    explorer.filter = "b".into();
-    assert!(explorer.search.update(&explorer.filter));
-    let nodes = std::mem::take(&mut explorer.nodes);
-    explorer.activate(explorer.search.result(&nodes, 0), &mut Vec::new());
-    explorer.nodes = nodes;
-    assert!(explorer.filter.is_empty());
-    assert_eq!(explorer.current_dir, root.join("b"));
-    assert!(explorer.expanded.contains(&root.join("b")));
-    explorer.grid_mode = true;
-    explorer.focus_files = false;
-
-    let ctx = egui::Context::default();
-    theme::apply(&ctx, 1.5);
-    let height = std::cell::Cell::new(80.0);
-    let frame = |explorer: &mut Explorer, events, find: &str| {
-        let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, height.get()));
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(910.7, 512.0))),
-            events,
-            ..Default::default()
-        };
-        let mut actions = Vec::new();
-        let mut out = ctx.run_ui(input, |ui| {
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
-            child.set_clip_rect(dock);
-            explorer.ui(&mut child, false, &mut actions);
-        });
-        out.textures_delta.clear();
-        if height.get() == 63.0 {
-            assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text)
-                if text.galley.text() == "a" && s.clip_rect.intersect(dock).intersects(text.visual_bounding_rect()))));
-        }
-        let pos = out.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(text)
-                if text.galley.text() == find && s.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()) =>
-            {
-                Some(text.visual_bounding_rect().center())
-            }
-            _ => None,
-        });
-        (actions, pos)
-    };
-    let click = |explorer: &mut Explorer, find| {
-        assert!(frame(explorer, vec![], find).0.is_empty());
-        let pos = frame(explorer, vec![], find).1.unwrap_or_else(|| panic!("missing or clipped {find}"));
-        let button =
-            |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
-        assert!(frame(explorer, vec![egui::Event::PointerMoved(pos), button(true)], find).0.is_empty());
-        frame(explorer, vec![button(false)], find).0
-    };
-    // A compact sidebar should not show the top of the next folder or the
-    // bottom of the previous one. There is still one usable, highlighted row.
-    height.set(63.0);
-    explorer.navigate(root.join("b"));
-    assert!(frame(&mut explorer, vec![], "icon.png").1.is_some());
-    // Select a visible card below the first row, then shrink to a single row.
-    explorer.navigate(root.clone());
-    height.set(340.0);
-    assert!(matches!(click(&mut explorer, "sprite-00006.png").first(), Some(Action::OpenFile(p)) if p == &root.join("sprite-00006.png")));
-    height.set(80.0);
-    assert!(frame(&mut explorer, vec![], "sprite-00006.png").1.is_some());
-    assert_eq!(explorer.selected, Some(root.join("sprite-00006.png")));
-    explorer.filter = r"B\ICO".into();
-    let opened = click(&mut explorer, "b/icon.png");
-    assert_eq!(explorer.search.hits.len(), 1);
-    assert!(matches!(opened.first(), Some(Action::OpenFile(p)) if p == &root.join("b/icon.png")));
-    explorer.locate(&last);
-    assert!(explorer.filter.is_empty());
-    assert!(matches!(click(&mut explorer, "zz.png").first(), Some(Action::OpenFile(p)) if p==&last));
-
-    // The root document buttons must work even when neither document matches the current query.
-    let folder = root.join("b");
-    let documents = |dir: &Path| ["AGENTS.md", "game.toml"].map(|name| file(dir.join(name)));
-    explorer.nodes[1].children.splice(..0, documents(&folder));
-    explorer.nodes.splice(2..2, documents(&root));
-    explorer.search = Search::build(&root, &explorer.nodes);
-    explorer.navigate(folder.clone());
-    explorer.filter = "icon".to_string();
-    for (name, _) in ROOT_DOCUMENTS {
-        assert!(matches!(click(&mut explorer, name).as_slice(), [Action::OpenFile(p)] if p == &root.join(name)));
-        assert_eq!(explorer.current_dir, folder);
-        assert_eq!(explorer.filter, "icon");
-        assert!(explorer.search.update(&name.to_lowercase()));
-        assert_eq!(explorer.search.hits.len(), 2);
-        assert_eq!(explorer.search.result(&explorer.nodes, 0).path, root.join(name));
-        assert!(explorer.search.update(&format!("b/{name}")));
-        assert_eq!(explorer.search.hits.len(), 1);
-        assert_eq!(explorer.search.result(&explorer.nodes, 0).path, folder.join(name));
-    }
-    assert!(explorer.search.update("type:image game.toml"));
-    assert!(explorer.search.hits.is_empty());
 }

@@ -141,28 +141,3 @@ pub fn field_doc(f: &FieldInfo, doc: Option<&str>, with_default: bool) -> Vec<St
     }
     lines
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn optional_wraps_unions() {
-        assert_eq!(optional("number"), "number?");
-        assert_eq!(optional("number?"), "number?");
-        assert_eq!(optional("\"a\" | \"b\""), "(\"a\" | \"b\")?");
-        assert_eq!(optional("(number | vector)?"), "(number | vector)?");
-    }
-
-    #[test]
-    fn values_read_like_luau() {
-        assert_eq!(describe_value(&Value::Float(0.5)).as_deref(), Some("0.5"));
-        assert_eq!(describe_value(&Value::Float(2.0)).as_deref(), Some("2"));
-        assert_eq!(describe_value(&Value::Vec3([0.0, 1.0, 0.5])).as_deref(), Some("vec3(0, 1, 0.5)"));
-        // Only `vec3` exists in the binding: 2-component values are that vector (Z is ignored), 4-component
-        // values are the number table `material.data` declares as `{ number }`.
-        assert_eq!(describe_value(&Value::Vec2([1.0, 1.0])).as_deref(), Some("vec3(1, 1, 0)"));
-        assert_eq!(describe_value(&Value::Vec4([0.0; 4])).as_deref(), Some("{0, 0, 0, 0}"));
-        assert_eq!(describe_value(&Value::None), None);
-        assert_eq!(describe_value(&Value::Str(String::new())), None);
-    }
-}

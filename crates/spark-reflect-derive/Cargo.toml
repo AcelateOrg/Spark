@@ -16,8 +16,3 @@ proc-macro = true
 syn = { workspace = true }
 quote = { workspace = true }
 proc-macro2 = { workspace = true }
-
-[dev-dependencies]
-# Dev-dependency cycle (spark-reflect -> derive -> spark-reflect) is allowed by cargo: the UI tests need the runtime crate.
-spark-reflect = { workspace = true }
-trybuild = { workspace = true }

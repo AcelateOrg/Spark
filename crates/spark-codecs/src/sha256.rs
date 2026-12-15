@@ -105,39 +105,3 @@ impl Sha256 {
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sha(data: &[u8]) -> String {
-        let mut h = Sha256::new();
-        h.update(data);
-        hex(&h.finalize())
-    }
-
-    #[test]
-    fn standard_vectors() {
-        assert_eq!(sha(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        assert_eq!(sha(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(
-            sha(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-        assert_eq!(sha(&vec![b'a'; 1_000_000]), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
-    }
-
-    /// Feeding in pieces of every size gives the same hash as one update.
-    #[test]
-    fn pieces_give_the_same_hash() {
-        let data: Vec<u8> = (0..1000u32).map(|i| (i * 31 % 251) as u8).collect();
-        let whole = sha(&data);
-        for step in [1, 3, 63, 64, 65, 200] {
-            let mut h = Sha256::new();
-            for c in data.chunks(step) {
-                h.update(c);
-            }
-            assert_eq!(hex(&h.finalize()), whole, "step {step}");
-        }
-    }
-}

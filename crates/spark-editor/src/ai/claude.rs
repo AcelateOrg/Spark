@@ -143,28 +143,3 @@ impl Transport for Http {
         Ok(json)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_body_uses_adaptive_thinking_effort_and_fallbacks() {
-        let tools = [json!({"name": "t"})];
-        let messages = [json!({"role": "user", "content": "hi"})];
-        let b = body(&Request { model: MODELS[0], effort: "medium", system: "s", tools: &tools, messages: &messages });
-        assert_eq!(b["model"], "claude-opus-5-5");
-        assert_eq!(b["thinking"]["type"], "adaptive");
-        assert_eq!(b["output_config"]["effort"], "medium");
-        assert_eq!(b["fallbacks"], "default");
-        assert!(b.get("temperature").is_none(), "sampling parameters are rejected by current models");
-        let haiku = body(&Request { model: "claude-haiku-5-5", effort: "low", system: "s", tools: &tools, messages: &messages });
-        assert!(haiku.get("fallbacks").is_none(), "Haiku has no server-side fallback");
-        let custom = body(&Request { model: "my-model-id", effort: "", system: "s", tools: &tools, messages: &messages });
-        assert_eq!(custom["model"], "my-model-id");
-        assert_eq!(custom["tools"], b["tools"]);
-        for key in ["fallbacks", "thinking", "output_config"] {
-            assert!(custom.get(key).is_none());
-        }
-    }
-}

@@ -118,28 +118,3 @@ pub(crate) fn ask_problem(ui: &egui::Ui, root: &Path, file: Option<&str>, line: 
     };
     queue(ui, root, Anchor { label: t("tab.problems").to_string(), draft, source });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn asking_about_a_line_is_local_project_scoped_and_consumed_once() {
-        let ctx = egui::Context::default();
-        let root = std::env::temp_dir().join("spark-lens-A");
-        let other = std::env::temp_dir().join("spark-lens-B");
-        let script = root.join("src").join("lever.luau");
-        assert!(script_anchor(&other, &script, 9).is_none());
-        assert!(script_anchor(&root, Path::new("../private"), 1).is_none());
-        ctx.run_ui(egui::RawInput::default(), |ui| ask_script(ui, &root, &script, 9)).textures_delta.clear();
-        assert!(take_request(&ctx, &other).is_none());
-        let draft = take_request(&ctx, &root).unwrap().draft;
-        assert!(draft.contains("src/lever.luau:9"));
-        assert!(!draft.contains("spark-lens-A"));
-        assert!(take_request(&ctx, &root).is_none());
-        let text = "local idle = true\n-- Привет";
-        ctx.run_ui(egui::RawInput::default(), |ui| ask_fragment(ui, &root, &script, 9, text)).textures_delta.clear();
-        let draft = take_request(&ctx, &root).unwrap().draft;
-        assert!(draft.contains("src/lever.luau:9") && draft.contains("    local idle = true\n    -- Привет"));
-        assert!(take_request(&ctx, &root).is_none());
-    }
-}
