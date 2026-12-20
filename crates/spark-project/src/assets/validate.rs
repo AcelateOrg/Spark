@@ -171,6 +171,30 @@ impl ExportDependencies {
     }
 }
 
+/// Incoming references for an editor move or deletion. Include the same static
+/// module loads, attached scripts and data paths as the exporter, even when
+/// those targets are not entries in the asset registry.
+pub fn incoming_references(dir: &Path, relative: &Path) -> Result<Vec<(String, u32, String)>, String> {
+    let assets = scan(dir)?;
+    let registry = Registry::load(dir)?;
+    let index = identity_index(Some(&registry), None);
+    let mut dependencies = ExportDependencies::default();
+    let refs = read_references(
+        dir,
+        &assets,
+        Some(&registry),
+        &index,
+        super::ReferenceScan { exports: Some(&mut dependencies), ..Default::default() },
+        |_, _, _| {},
+    );
+    let mut sites = dependencies.0;
+    sites.extend(refs.into_iter().filter_map(|r| r.resolved.map(|target| (r.from, r.line, target))));
+    sites.retain(|(_, _, target)| Path::new(target).starts_with(relative));
+    sites.sort();
+    sites.dedup();
+    Ok(sites)
+}
+
 /// Validate without touching the output directory, retaining definite loads for the later file-selection check.
 pub fn validate_for_export(dir: &Path) -> Result<(Report, ExportDependencies), String> {
     let mut dependencies = ExportDependencies::default();
