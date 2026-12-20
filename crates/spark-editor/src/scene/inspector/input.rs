@@ -83,10 +83,21 @@ pub(super) fn color_field(
     let mut draft = if active { ui.data(|d| d.get_temp::<Hsva>(id)) } else { None };
     let tint = draft.map_or(original, |c| c.to_srgba_unmultiplied());
     let [r, g, b, a] = tint;
-    let size = ui.spacing().interact_size;
+    let size = egui::vec2(ui.available_width().max(1.), ui.spacing().interact_size.y);
     let response = ui.add_enabled(enabled, egui::Button::new("").min_size(size));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, enabled, accessible_name(path)));
-    color_picker::show_color_at(ui.painter(), egui::Color32::from_rgba_unmultiplied(r, g, b, a), response.rect.shrink(2.));
+    let mut swatch = response.rect.shrink(3.);
+    if swatch.width() > 122. {
+        swatch.max.x -= 86.;
+        ui.painter().text(
+            response.rect.right_center() - egui::vec2(6., 0.),
+            egui::Align2::RIGHT_CENTER,
+            format!("#{r:02X}{g:02X}{b:02X}{a:02X}"),
+            egui::FontId::monospace(12.),
+            ui.visuals().text_color(),
+        );
+    }
+    color_picker::show_color_at(ui.painter(), egui::Color32::from_rgba_unmultiplied(r, g, b, a), swatch);
     let mut cancel = escape_pressed(ui) || !enabled;
     let mut apply = super::super::finish_edit(ui);
     Popup::menu(&response).id(id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {

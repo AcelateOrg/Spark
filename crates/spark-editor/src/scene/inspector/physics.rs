@@ -138,9 +138,13 @@ pub(super) fn fields(
         let section = group(field.name);
         if previous != Some(section) {
             if previous.is_some() {
-                ui.add_space(6.);
+                ui.separator();
             }
-            ui.strong(t(["studio.geometry", "studio.surface", "studio.contact", "studio.motion"][section]));
+            ui.label(
+                egui::RichText::new(t(["studio.geometry", "studio.surface", "studio.contact", "studio.motion"][section]))
+                    .small()
+                    .color(crate::theme::TEXT_FAINT),
+            );
             previous = Some(section);
         }
         if field.name == "colliders" && !planar {

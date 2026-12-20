@@ -1,8 +1,8 @@
 //! The editor look: one dark theme ("Spark Night"), the Spark orange accent, Noto Sans (Latin + Cyrillic) for text
-//! and Spark's vector symbols. Widgets that several panels share (icon buttons, toolbar groups, section cards, search
+//! and Spark's vector symbols. Widgets that several panels share (icon buttons, toolbar groups, section bars, search
 //! fields, key chips) live here too, so every panel looks the same.
 //! Keyboard focus is transient and blue. Selection belongs to the underlying
-//! document and stays orange when focus moves to another dock. Hover must
+//! document and stays visible when focus moves to another dock. Hover must
 //! never transfer either. A search clear is an edit, not a navigation action.
 
 use std::sync::Arc;
@@ -20,30 +20,30 @@ pub use symbols::{symbol, symbol_label};
 
 // ------------------------------------------------------------------------------------------------------- palette
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x99, 0x4c);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xff, 0xb4, 0x76);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x7a, 0x3e, 0x14);
-/// Selected rows and active toggles: subtle accent tint over the panel.
-pub const SELECT: Color32 = Color32::from_rgb(0x44, 0x32, 0x28);
-/// Level 0 — window background and dock gaps (#0F1115).
-pub const BG: Color32 = Color32::from_rgb(0x0d, 0x10, 0x16);
-/// Level 1 — main panels: Hierarchy, Inspector, Asset Browser, Console (#191B20).
-pub const PANEL: Color32 = Color32::from_rgb(0x17, 0x1b, 0x24);
-/// Level 2 — panel headers, active tabs, toolbars, component cards (#22252C).
-pub const SURFACE: Color32 = Color32::from_rgb(0x20, 0x26, 0x32);
-/// Level 3 — recessed inputs, DragValues, search bars, unchecked checkboxes (#121418).
-pub const INPUT_BG: Color32 = Color32::from_rgb(0x10, 0x14, 0x1c);
-/// Elevated buttons and hovered rows (#2B2F38).
-pub const RAISED: Color32 = Color32::from_rgb(0x30, 0x39, 0x48);
-/// Crisp 1px borders between panels and cards (#2A2E37).
-pub const BORDER: Color32 = Color32::from_rgb(0x2d, 0x32, 0x3c);
-/// Border for recessed text/number inputs (#2E323C).
-pub const INPUT_BORDER: Color32 = Color32::from_rgb(0x2e, 0x32, 0x3c);
-/// High-contrast border for unchecked checkboxes and toggles (#4A5160).
-pub const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x4a, 0x51, 0x60);
-pub const TEXT: Color32 = Color32::from_rgb(0xe5, 0xe8, 0xed);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0xb4, 0xbf, 0xcf);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x99, 0xa6, 0xba);
+pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x98, 0x4f);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xff, 0xb4, 0x77);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x86, 0x45, 0x23);
+/// Selected rows and active toggles: neutral highlight over the panel.
+pub const SELECT: Color32 = Color32::from_rgb(0x41, 0x45, 0x4e);
+/// Level 0 — window background and dock gaps.
+pub const BG: Color32 = Color32::from_rgb(0x17, 0x18, 0x1a);
+/// Level 1 — main panels: Hierarchy, Inspector, Asset Browser, Console.
+pub const PANEL: Color32 = Color32::from_rgb(0x23, 0x24, 0x27);
+/// Level 2 — panel headers, active tabs, toolbars, section headers.
+pub const SURFACE: Color32 = Color32::from_rgb(0x30, 0x31, 0x35);
+/// Level 3 — recessed inputs, DragValues, search bars, unchecked checkboxes.
+pub const INPUT_BG: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1c);
+/// Elevated buttons and hovered rows.
+pub const RAISED: Color32 = Color32::from_rgb(0x41, 0x43, 0x48);
+/// Thin borders between panels and sections.
+pub const BORDER: Color32 = Color32::from_rgb(0x37, 0x39, 0x3d);
+/// Border for recessed text/number inputs.
+pub const INPUT_BORDER: Color32 = Color32::from_rgb(0x34, 0x35, 0x39);
+/// High-contrast border for unchecked checkboxes and toggles.
+pub const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x48, 0x4a, 0x4f);
+pub const TEXT: Color32 = Color32::from_rgb(0xe9, 0xe9, 0xeb);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0xbc, 0xbe, 0xc4);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0xa0, 0xa2, 0xaa);
 const FOCUS: Color32 = Color32::from_rgb(0x8b, 0xc6, 0xff);
 pub const OK: Color32 = Color32::from_rgb(0x42, 0xce, 0x82);
 pub const WARN: Color32 = Color32::from_rgb(0xe9, 0xb9, 0x49);
@@ -62,7 +62,8 @@ pub const AXES: [Color32; 4] = [
 ];
 
 /// Corner radius of buttons and inputs.
-pub const RADIUS: u8 = 4;
+pub const RADIUS: u8 = 3;
+pub const CONTROL_HEIGHT: f32 = 24.0;
 
 /// Stable symbols shared by command entries, objects and tools. Custom-painted rows use
 /// Spark paths; the same identifiers in text-only widgets have an embedded Phosphor fallback.
@@ -254,20 +255,20 @@ pub fn apply(ctx: &egui::Context, ui_scale: f32) {
     ctx.set_visuals_of(egui::Theme::Dark, visuals());
     ctx.set_zoom_factor(ui_scale);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = vec2(6.0, 4.0);
-        s.spacing.button_padding = vec2(6.0, 3.0);
-        s.spacing.interact_size.y = 25.0;
+        s.spacing.item_spacing = vec2(6.0, 3.0);
+        s.spacing.button_padding = vec2(7.0, 2.0);
+        s.spacing.interact_size.y = CONTROL_HEIGHT;
         s.spacing.menu_margin = Margin::same(6);
         s.spacing.window_margin = Margin::same(12);
         s.spacing.combo_height = 320.0;
-        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.scroll.bar_width = 6.0;
         s.spacing.scroll.floating = true;
         s.interaction.tooltip_delay = 0.35;
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.5));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.5));
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.0));
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
         s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(20.0));
-        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.0));
     });
 }
 
@@ -297,13 +298,13 @@ fn visuals() -> Visuals {
     v.window_fill = PANEL;
     v.extreme_bg_color = INPUT_BG;
     v.text_edit_bg_color = Some(INPUT_BG);
-    v.faint_bg_color = Color32::from_rgb(0x1d, 0x20, 0x26);
+    v.faint_bg_color = SURFACE;
     v.code_bg_color = BG;
     v.window_stroke = Stroke::new(1.0, BORDER);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.window_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(110) };
-    v.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(100) };
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(4);
+    v.window_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(110) };
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(100) };
+    v.menu_corner_radius = CornerRadius::same(RADIUS);
     v.hyperlink_color = INFO;
     v.warn_fg_color = WARN;
     v.error_fg_color = ERROR;
@@ -327,13 +328,13 @@ fn visuals() -> Visuals {
 
     // Recessed inputs and high-contrast checkboxes stand out clearly against Level 1/2 panels.
     w.inactive.bg_fill = INPUT_BG;
-    w.inactive.weak_bg_fill = INPUT_BG;
+    w.inactive.weak_bg_fill = SURFACE;
     w.inactive.bg_stroke = Stroke::new(1.0, CHECKBOX_BORDER);
     w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     w.inactive.corner_radius = r;
     w.inactive.expansion = 0.0;
 
-    w.hovered.bg_fill = Color32::from_rgb(0x24, 0x28, 0x31);
+    w.hovered.bg_fill = SURFACE;
     w.hovered.weak_bg_fill = RAISED;
     w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x5e, 0x66, 0x78));
     w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
@@ -358,8 +359,8 @@ fn visuals() -> Visuals {
 
 /// The orange call-to-action button.
 pub fn primary_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
-    egui::Button::new(RichText::from(text.into().text()).color(Color32::WHITE).strong())
-        .fill(ACCENT_DIM)
+    egui::Button::new(RichText::from(text.into().text()).color(BG).strong())
+        .fill(ACCENT)
         .stroke(Stroke::new(1.0, ACCENT))
         .corner_radius(CornerRadius::same(RADIUS))
 }
@@ -441,7 +442,7 @@ fn control(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str, slot: eg
             painter.rect_filled(rect, radius, fill);
         }
         if on {
-            painter.rect_stroke(rect, radius, Stroke::new(1.0, selected.gamma_multiply(0.75)), egui::StrokeKind::Inside);
+            painter.hline(rect.shrink(3.).x_range(), rect.bottom() - 1., (2., selected));
         }
         // Disabled painters are already dimmed by egui. Multiplying the opacity twice made
         // controls that are waiting for Play nearly invisible at 100% on dark displays.
@@ -495,14 +496,14 @@ fn show_keyboard_focus(ui: &Ui, response: &Response) {
     }
 }
 
-/// A floating toolbar over a 3D view: dark glass, rounded.
+/// Opaque tool strips stay legible against bright scenes.
 pub fn overlay_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(0x18, 0x19, 0x1d, 0xe6))
+        .fill(PANEL)
         .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::same(3))
-        .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(90) })
+        .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(90) })
 }
 
 /// A short vertical divider inside a horizontal toolbar.
@@ -567,12 +568,12 @@ pub fn caption(ui: &mut Ui, text: &str) {
 pub fn token_color(token: Token) -> Color32 {
     match token {
         Token::Text => Color32::from_rgb(0xc8, 0xcb, 0xd2),
-        Token::Keyword => Color32::from_rgb(0xff, 0x8f, 0x5a),
+        Token::Keyword => Color32::from_rgb(0xf3, 0xa2, 0x77),
         Token::Builtin => Color32::from_rgb(0x6a, 0xb4, 0xff),
-        Token::Function => Color32::from_rgb(0x66, 0xd0, 0xe0),
+        Token::Function => Color32::from_rgb(0x8b, 0xcb, 0xd7),
         Token::Number => Color32::from_rgb(0xd0, 0xa8, 0xff),
-        Token::String => Color32::from_rgb(0x8c, 0xd0, 0x7a),
-        Token::Comment => Color32::from_rgb(0x6a, 0x70, 0x7a),
+        Token::String => Color32::from_rgb(0xac, 0xce, 0x90),
+        Token::Comment => Color32::from_rgb(0x96, 0x9d, 0x96),
         Token::Punct => Color32::from_rgb(0xa9, 0xb2, 0xc0),
         Token::Heading => ACCENT,
     }
@@ -591,7 +592,7 @@ pub fn avatar_color(name: &str) -> Color32 {
         Color32::from_rgb(0x6d, 0x7b, 0xd9),
     ];
     let h = name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
-    COLORS[h as usize % COLORS.len()]
+    COLORS[h as usize % COLORS.len()].lerp_to_gamma(SURFACE, 0.65)
 }
 
 /// Two-letter project initials: "My Game" -> "MG", "metro" -> "ME".
@@ -603,4 +604,26 @@ pub fn initials(name: &str) -> String {
         [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
     };
     s.to_uppercase()
+}
+
+/// A full-width section label for settings and tools.
+pub fn section_bar(ui: &mut Ui, glyph: &str, label: &str) {
+    let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
+    let paint = ui.painter_at(rect);
+    paint.rect_filled(rect, 0., SURFACE);
+    symbol(&paint, rect.left_center() + vec2(14., 0.), glyph, 15., TEXT_DIM);
+    paint.text(rect.left_center() + vec2(28., 0.), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.), TEXT);
+    hit.on_hover_text(label);
+}
+
+/// Compact empty state that also fits a shallow bottom dock.
+pub fn empty_state(ui: &mut Ui, glyph: &str, text: &str) {
+    ui.separator();
+    ui.add_space((ui.available_height() * 0.22).min(42.));
+    ui.vertical_centered(|ui| {
+        if ui.available_height() > 58. {
+            symbol_label(ui, glyph, 22., TEXT_FAINT);
+        }
+        ui.add(egui::Label::new(RichText::new(text).color(TEXT_DIM)).wrap());
+    });
 }

@@ -255,6 +255,15 @@ impl Workspace {
             let mut menus = BarPlan::row(ui, "main-menu", plan.menus);
             self.menu_bar(&mut menus, actions, false, profiles);
         }
+        let mut transport = plan.play.shrink2(egui::vec2(0., 1.));
+        if self.transport_state() == GameState::Stopped {
+            transport.max.x = transport.left() + BUTTON * 2. + GAP;
+        }
+        ui.painter().rect_filled(transport, theme::RADIUS, theme::BG);
+        if !plan.compact {
+            ui.painter().vline(plan.project.right(), bar.shrink(7.).y_range(), (1., theme::BORDER));
+            ui.painter().vline(plan.globals.left() - 3., bar.shrink(7.).y_range(), (1., theme::BORDER));
+        }
         let mut play = BarPlan::row(ui, "play-controls", plan.play);
         Transport::show(&mut play, self.transport_state(), self.viewport.play_active(), self.play_key.label(), actions);
 

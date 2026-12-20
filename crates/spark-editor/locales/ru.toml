@@ -42,6 +42,8 @@ remove_recent = "Убрать из списка"
 default_name = "Моя игра"
 
 [hub]
+sort_name = "По названию"
+import_file = "Импорт из game.toml"
 refresh = "Проверить папки проектов снова"
 no_entry = "В этой папке нет main.luau"
 unavailable = "Нет доступа к папке"
@@ -1705,6 +1707,14 @@ welcome_tpl_2d = "2D Старт"
 welcome_tpl_2d_hint = "Базовая 2D-сцена"
 
 [property]
+follow = "Слежение"
+orbit = "Орбита"
+once = "Однократно"
+always = "Постоянно"
+manual = "Вручную"
+start = "Начало"
+end = "Конец"
+additive = "Сложение"
 engine_force = "Тяга двигателя"
 brake_force = "Тормозное усилие"
 max_steer = "Предел поворота руля"

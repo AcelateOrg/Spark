@@ -425,11 +425,11 @@ impl ParticlePreview {
             Ok(spec) => spec,
             Err(blocked) => {
                 self.clear();
+                theme::section_bar(ui, icon::PARTICLES, t("tab.particle_preview"));
                 ui.vertical_centered(|ui| {
-                    ui.add_space((ui.available_height() * 0.16).clamp(0., 60.));
-                    theme::symbol_label(ui, icon::PARTICLES, 34., theme::ACCENT);
-                    ui.strong(t("tab.particle_preview"));
-                    ui.label(blocked.text());
+                    ui.add_space(10.);
+                    ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
+                    ui.add_space(4.);
                     if let [id] = doc.selection()
                         && matches!(blocked, Blocked::NoParticles)
                     {

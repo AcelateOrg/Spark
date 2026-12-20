@@ -545,11 +545,11 @@ impl AnimationPreview {
         self.sync_selection(doc);
         if let Some(blocked) = &self.loaded.blocked {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space((ui.available_height() * 0.10).clamp(0.0, 28.0));
+                theme::section_bar(ui, icon::ANIMATOR, t("anim_track.title"));
                 ui.vertical_centered(|ui| {
-                    theme::symbol_label(ui, icon::ANIMATOR, 32.0, theme::ACCENT);
-                    ui.strong(t("anim_track.title"));
-                    ui.label(blocked.text());
+                    ui.add_space(10.);
+                    ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
+                    ui.add_space(4.);
                     Self::select_root(ui, doc);
                     if doc.edits_environment()
                         && ui.button(t("studio.add_rig")).clicked()

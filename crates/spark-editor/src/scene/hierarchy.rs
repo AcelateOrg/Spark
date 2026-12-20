@@ -20,7 +20,7 @@ use super::{AssetDrag, SceneEvent};
 use crate::i18n::t;
 use crate::theme;
 
-const ROW: f32 = 28.0;
+const ROW: f32 = 25.0;
 const INDENT: f32 = 16.0;
 /// The width of the visibility toggle at the right edge of a row.
 const EYE: f32 = 26.0;
@@ -765,10 +765,10 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
 
     let painter = ui.painter().with_clip_rect(rect);
     if selected {
-        painter.rect_filled(rect, 4.0, theme::SELECT);
+        painter.rect_filled(rect, 1.0, theme::SELECT);
         painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(2.0, ROW - 10.0)), 1.0, theme::ACCENT);
     } else if resp.hovered() {
-        painter.rect_filled(rect, 4.0, Color32::from_white_alpha(9));
+        painter.rect_filled(rect, 1.0, Color32::from_white_alpha(9));
     }
     // Faint guides show the depth of nested rows.
     let indent = row.depth.min(((width - 136.0) / INDENT).max(0.0) as usize);

@@ -1,98 +1,76 @@
-//! Direct project creation for the two visual starter templates.
-use super::{Color32, FontId, Sense, Stroke, Template, egui, icon, t, theme, vec2};
+//! In-engine captures of the built-in projects, frame 10 at 384 × 216.
+use super::*;
 
-pub(super) fn choose(ui: &mut egui::Ui) -> Option<Template> {
-    let mut choice = None;
-    let width = ((ui.available_width() - 10.) * 0.5).floor();
-    if width < 132. {
-        return None;
+pub(super) fn preview(ui: &egui::Ui, rect: egui::Rect, template: Template) {
+    let paint = ui.painter_at(rect);
+    paint.rect_filled(rect, 0., theme::INPUT_BG);
+    let png: &[u8] = match template {
+        Template::Scene => include_bytes!("../../assets/templates/scene.png"),
+        Template::D3 => include_bytes!("../../assets/templates/3d.png"),
+        Template::D2 => include_bytes!("../../assets/templates/2d.png"),
+        Template::Platformer => include_bytes!("../../assets/templates/platformer.png"),
+        Template::ThirdPerson => include_bytes!("../../assets/templates/thirdperson.png"),
+        Template::Racing => include_bytes!("../../assets/templates/racing.png"),
+        Template::Puzzle => include_bytes!("../../assets/templates/puzzle.png"),
+        Template::TopDown => include_bytes!("../../assets/templates/topdown.png"),
+        Template::Fps => include_bytes!("../../assets/templates/fps.png"),
+        Template::Multiplayer => include_bytes!("../../assets/templates/multiplayer.png"),
+        Template::App => include_bytes!("../../assets/templates/app.png"),
+
+        Template::Empty => {
+            for (i, line) in ["function start()", "end", "", "function update(dt)", "end"].iter().enumerate() {
+                paint.text(
+                    rect.center() + vec2(-72., (i as f32 - 2.) * 17.),
+                    Align2::LEFT_CENTER,
+                    *line,
+                    FontId::monospace(12.),
+                    if i % 3 == 0 { theme::INFO } else { theme::TEXT_DIM },
+                );
+            }
+            return;
+        }
+    };
+    if let Some(tex) = crate::brand::texture(ui.ctx(), template_info(template).2, png) {
+        let height = rect.height().max(rect.width() * 9. / 16.);
+        paint.image(
+            tex.id(),
+            egui::Rect::from_center_size(rect.center(), vec2(height * 16. / 9., height)),
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+            Color32::WHITE,
+        );
     }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.;
-        for (template, title, tint, scene) in
-            [(Template::Scene, t("hub.scene"), theme::ACCENT_HOVER, true), (Template::D2, t("hub.d2"), theme::INFO, false)]
-        {
-            let height = (width * 0.68).clamp(110., 205.);
-            let (rect, hit) = ui.allocate_exact_size(vec2(width, height + 58.), Sense::click());
-            hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title));
-            let paint = ui.painter_at(rect);
-            let hot = hit.hovered() || hit.has_focus();
-            paint.rect_filled(rect, 8., if hot { theme::RAISED } else { theme::SURFACE });
-            let mut art = rect.shrink(1.);
-            art.max.y = rect.top() + height;
-            let p = ui.painter_at(art);
-            p.rect_filled(
-                art,
-                egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 },
-                if scene { Color32::from_rgb(39, 34, 40) } else { Color32::from_rgb(24, 36, 59) },
-            );
-            let center = art.center();
-            let scale = height / 156.;
-            let point = |x, y| center + vec2(x, y) * scale;
-            if scene {
-                let grid = Stroke::new(1., Color32::from_white_alpha(17));
-                for k in -10..=10 {
-                    for side in [-1., 1.] {
-                        let y = k as f32 * 17. + 20.;
-                        p.line_segment([point(-190., y - side * 95.), point(190., y + side * 95.)], grid);
+}
+
+pub(super) fn gallery(ui: &mut egui::Ui, genre: Genre) -> Option<Template> {
+    let mut choice = None;
+    let gap = 12.;
+    let cols = ((ui.available_width() + gap) / 242.).floor().clamp(1., 4.) as usize;
+    let w = ((ui.available_width() + gap) / cols as f32 - gap).floor();
+    let h = (w * 9. / 16.).min(232.);
+    let items: Vec<_> = TEMPLATES.into_iter().filter(|&t| genre == Genre::All || template_info(t).0 == genre).collect();
+    egui::ScrollArea::vertical().id_salt(("gallery", genre as u8)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        for group in items.chunks(cols) {
+            ui.horizontal(|ui| {
+                for &template in group {
+                    let (_, glyph, title, hint) = template_info(template);
+                    let (rect, hit) = ui.allocate_exact_size(vec2(w, h + 36.), Sense::click());
+                    hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title));
+                    let hot = hit.hovered() || hit.has_focus();
+                    let paint = ui.painter_at(rect);
+                    paint.rect_filled(rect, 0., if hot { theme::RAISED } else { theme::SURFACE });
+                    preview(ui, egui::Rect::from_min_size(rect.min, vec2(w, h)), template);
+                    let base = rect.left_bottom() + vec2(17., -18.);
+                    theme::symbol(&paint, base, glyph, 16., if hot { theme::ACCENT } else { theme::TEXT_DIM });
+                    paint.text(base + vec2(16., 0.), Align2::LEFT_CENTER, title, FontId::proportional(13.), theme::TEXT);
+                    if hot {
+                        theme::focus_ring(ui, rect);
+                    }
+                    if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
+                        choice = Some(template);
                     }
                 }
-                let cube = |x: f32, y: f32, r: f32| {
-                    let top = point(x, y - r);
-                    let left = point(x - r, y - 0.5 * r);
-                    let right = point(x + r, y - 0.5 * r);
-                    let mid = point(x, y);
-                    let down = vec2(0., r * scale);
-                    for (polygon, color) in [
-                        (vec![left, top, right, mid], Color32::from_rgb(255, 195, 120)),
-                        (vec![left, mid, mid + down, left + down], Color32::from_rgb(236, 113, 48)),
-                        (vec![mid, right, right + down, mid + down], Color32::from_rgb(163, 66, 34)),
-                    ] {
-                        p.add(egui::Shape::convex_polygon(polygon, color, Stroke::NONE));
-                    }
-                };
-                cube(46., -15., 14.);
-                cube(-14., -3., 38.);
-                cube(34., 31., 16.);
-            } else {
-                let tile = |x, y, w, h, color| {
-                    p.rect_filled(egui::Rect::from_min_max(point(x, y), point(x + w, y + h)), 1., color);
-                };
-                for k in 0..28 {
-                    let x = (k * 47 % 214) as f32 - 107.;
-                    let y = (k * 73 % 119) as f32 - 69.;
-                    tile(x, y, 1.8, 1.8, Color32::from_white_alpha(140));
-                }
-                for (x, y, n) in [(-104., 21., 5), (-8., 4., 3), (62., -15., 4)] {
-                    for k in 0..n {
-                        let left = x + k as f32 * 15.;
-                        tile(left, y, 14., 14., Color32::from_rgb(51, 92, 155));
-                        tile(left, y, 14., 4., Color32::from_rgb(116, 213, 225));
-                    }
-                }
-                for (x, y) in [(-25., -23.), (11., -41.), (53., -49.)] {
-                    tile(x, y, 10., 13., Color32::from_rgb(241, 147, 49));
-                    tile(x + 2., y - 2., 6., 13., Color32::from_rgb(255, 221, 107));
-                }
-                let white = Color32::from_rgb(220, 238, 255);
-                tile(-67., -7., 22., 22., white);
-                tile(-64., -11., 16., 6., white);
-                tile(-53., -1., 4., 6., theme::BG);
-                for x in [-67., -53.] {
-                    tile(x, 15., 8., 5., theme::ACCENT_HOVER);
-                }
-            }
-            let mut text = egui::text::LayoutJob::simple(title.to_owned(), FontId::proportional(14.), theme::TEXT, width - 38.);
-            text.wrap.max_rows = 2;
-            let label = paint.layout_job(text);
-            paint.galley(rect.left_bottom() + vec2(12., -29. - label.size().y * 0.5), label, theme::TEXT);
-            theme::symbol(&paint, rect.right_bottom() + vec2(-16., -29.), icon::PLUS, 17., tint);
-            if hot {
-                paint.rect_stroke(rect, 8., (1.5, tint), egui::StrokeKind::Inside);
-            }
-            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t("welcome.new_project")).clicked() {
-                choice = Some(template);
-            }
+            });
         }
     });
     choice

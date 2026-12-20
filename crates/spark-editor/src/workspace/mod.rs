@@ -689,6 +689,11 @@ impl Workspace {
                 }
                 self.show_tab(Tab::AnimationPreview);
             }
+            step if step.starts_with("inspect:") => {
+                if let Some(doc) = &mut self.scene {
+                    self.inspector.preview_section(doc, &step[8..]);
+                }
+            }
             "select" => {
                 if let Some(doc) = &mut self.scene {
                     let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);

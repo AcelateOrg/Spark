@@ -1128,7 +1128,9 @@ impl Canvas {
         };
         let count = layers.len() + objects.len();
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("{} · {}", t("tiles.layers"), count));
+            ui.label(
+                egui::RichText::new(format!("{}  {}  ·  {}", crate::theme::icon::GRID, t("tiles.layers"), count)).color(crate::theme::TEXT),
+            );
             if count > 1 || hidden {
                 ui.checkbox(&mut self.solo, t("tiles.solo"));
             }

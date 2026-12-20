@@ -419,12 +419,12 @@ impl ProfilerPanel {
 
         let Some(report) = self.report() else {
             ui.add_space(12.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(t("profiler.no_data")).color(theme::TEXT_DIM)));
+            theme::empty_state(ui, theme::icon::PROFILER, t("profiler.no_data"));
             return;
         };
         if report.frames == 0 {
             ui.add_space(12.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(t("profiler.no_frames")).color(theme::TEXT_DIM)));
+            theme::empty_state(ui, theme::icon::PROFILER, t("profiler.no_frames"));
             return;
         }
         ui.add_space(4.0);

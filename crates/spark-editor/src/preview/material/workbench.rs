@@ -489,12 +489,20 @@ impl Workbench {
 fn property(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui, egui::Id)) {
     ui.push_id(title, |ui| {
         let width = ui.available_width();
-        let measured = ui.painter().layout_no_wrap(title.to_owned(), egui::FontId::proportional(13.), theme::TEXT).size().x;
-        let cell = (width * 0.41).clamp(104., 132.);
-        let label = egui::Label::new(egui::RichText::new(title).size(13.).color(theme::TEXT)).halign(egui::Align::Min);
-        if width - cell >= 120. && measured <= cell {
+        let cell = (width * 0.35).clamp(78., 200.);
+        let label = egui::Label::new(egui::RichText::new(title).size(13.).color(theme::TEXT_DIM)).wrap();
+        if width - cell >= 106. {
             ui.horizontal(|ui| {
-                let caption = ui.add_sized([cell, 26.], label);
+                let caption = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(cell, theme::CONTROL_HEIGHT),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(cell);
+                            ui.add(label)
+                        },
+                    )
+                    .inner;
                 control(ui, caption.id);
             });
         } else {
@@ -523,8 +531,8 @@ fn color_field(ui: &mut egui::Ui, key: &str, c: &mut Color) {
                 let [r, g, b, a] = inspector::color_from_u8(srgb);
                 *c = Color::rgba(r, g, b, a);
             }
-            let [r, g, b, _] = srgb;
-            ui.label(egui::RichText::new(format!("#{r:02X}{g:02X}{b:02X}")).size(12.).monospace().color(theme::TEXT_DIM));
+            let [r, g, b, a] = srgb;
+            ui.label(egui::RichText::new(format!("#{r:02X}{g:02X}{b:02X}{a:02X}")).size(12.).monospace().color(theme::TEXT_DIM));
         });
     });
 }

@@ -106,7 +106,7 @@ impl SceneView {
         let middle = pointer.is_some_and(|p| p.distance(center) <= TARGET);
         let camera = self.camera(doc);
         let paint = ui.painter_at(rect);
-        paint.circle_filled(center, HALF, Color32::from_black_alpha(if hit.hovered() { 184 } else { 114 }));
+        paint.circle_filled(center, HALF, Color32::from_black_alpha(if hit.hovered() { 158 } else { 54 }));
         for (i, end) in points.iter().enumerate() {
             paint.line_segment([center, *end], Stroke::new(1.7, AXIS_COLORS[i / 2]));
         }
@@ -116,8 +116,8 @@ impl SceneView {
             // The positive direction is filled, the negative one hollow:
             // direction stays legible when the scene is desaturated.
             let (back, ink) = if i % 2 == 0 { (color, crate::theme::AXIS_INK) } else { (crate::theme::AXIS_INK, Color32::WHITE) };
-            paint.circle_filled(end, 11.5, back);
-            paint.circle_stroke(end, 11.5, Stroke::new(if hot { 2. } else { 1.5 }, if hot { Color32::WHITE } else { color }));
+            paint.circle_filled(end, 10.5, back);
+            paint.circle_stroke(end, 10.5, Stroke::new(if hot { 2. } else { 1. }, if hot { Color32::WHITE } else { color }));
             paint.text(end, Align2::CENTER_CENTER, NAMES[i], FontId::proportional(12.), ink);
         }
         paint.circle_filled(center, TARGET, Color32::from_gray(if middle { 96 } else { 28 }));

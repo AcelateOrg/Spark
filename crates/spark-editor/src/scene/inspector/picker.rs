@@ -55,19 +55,40 @@ impl Entry {
         query.split_whitespace().all(|word| searchable.contains(word) || self.name.contains(word) || super::physics::query(self.name, word))
     }
 
-    /// Keep a predictable target at every scale. The full description is
-    /// available on hover and in the fixed area for the current choice.
+    /// Keep the description next to its target while scrolling or using the keyboard.
     fn show(&self, ui: &mut egui::Ui, selected: bool) -> egui::Response {
-        let mut job = egui::text::LayoutJob::default();
-        for part in [
-            RichText::new(format!("{}  ", theme::component_icon(self.name))).size(16.0).color(theme::component_color(self.name)),
-            RichText::new(self.info.title).strong().color(theme::TEXT),
-        ] {
-            part.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+        let width = ui.available_width();
+        let detail = width >= 340.;
+        let (rect, hit) = ui.allocate_exact_size(egui::vec2(width, if detail { 44. } else { 27. }), egui::Sense::click());
+        hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, self.info.title));
+        let p = ui.painter_at(rect);
+        if selected || hit.hovered() {
+            p.rect_filled(rect, 2., if selected { theme::SELECT } else { theme::RAISED });
         }
-        let size = egui::vec2(ui.available_width(), 28.0);
-        ui.add(egui::Button::selectable(selected, job).right_text("").truncate().min_size(size))
-            .on_hover_text(format!("{}\n{}", self.info.title, self.info.summary))
+        if selected {
+            p.vline(rect.left() + 1., rect.shrink(5.).y_range(), (2., theme::ACCENT));
+        }
+        theme::symbol(
+            &p,
+            rect.left_center() + egui::vec2(17., 0.),
+            theme::component_icon(self.name),
+            17.,
+            theme::component_color(self.name),
+        );
+        let line = |text: &str, y: f32, size: f32, color| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.into(), egui::FontId::proportional(size), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((width - 42.).max(1.));
+            let g = p.layout_job(job);
+            p.galley(rect.left_center() + egui::vec2(34., y - g.size().y * 0.5), g, color);
+        };
+        line(self.info.title, if detail { -9. } else { 0. }, 13., theme::TEXT);
+        if detail {
+            line(self.info.summary, 9., 12., theme::TEXT_DIM);
+        }
+        if hit.has_focus() {
+            theme::focus_ring(ui, rect);
+        }
+        hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}\n{}", self.info.title, self.info.summary))
     }
 }
 
@@ -149,7 +170,7 @@ impl Picker {
         };
         let (glyph, title) =
             if self.scripts.is_some() { (icon::SCRIPT, t("inspect_ui.name_script")) } else { (icon::PLUS, t("inspector.add_component")) };
-        let modal = Sheet::new(glyph, title, 496.0).context(tf("inspect_ui.choose_for", &[("name", &target)])).show(ctx, id, |ui| {
+        let modal = Sheet::new(glyph, title, 570.0).context(tf("inspect_ui.choose_for", &[("name", &target)])).show(ctx, id, |ui| {
             if self.scripts.is_some() {
                 back = ui.button(format!("{}  {}", icon::ARROW_LEFT, t("inspect_ui.go_back"))).clicked();
             }
@@ -287,14 +308,14 @@ impl Picker {
                 }
             });
         }
-        let detail = if height >= 108.0 { 44.0 } else { 0. };
+        let detail = if height >= 108.0 && ui.available_width() < 340. { 44.0 } else { 0. };
         let list = (height - detail - ui.spacing().item_spacing.y).max(0.);
         egui::ScrollArea::vertical().id_salt("components").max_height(list).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             let mut last_group = None;
             for (index, entry) in results.iter().enumerate() {
                 if query.is_empty() && last_group != Some(entry.info.group) {
-                    ui.label(RichText::new(entry.info.group).strong().small().color(theme::TEXT_DIM));
+                    theme::section_bar(ui, icon::LIST, entry.info.group);
                     last_group = Some(entry.info.group);
                 }
                 let response = ui.push_id(entry.name, |ui| entry.show(ui, self.selected == index)).inner;

@@ -67,6 +67,13 @@ impl EditorApp {
         let saved_settings = if smoke.is_some() || screenshot.is_some() { None } else { Settings::load() };
         let mut settings = saved_settings.clone().unwrap_or_default();
         if screenshot.is_some() {
+            if let Some(paths) = std::env::var_os("SPARK_EDITOR_SHOT_RECENT") {
+                for path in std::env::split_paths(&paths) {
+                    if let Some(title) = path.file_name() {
+                        settings.touch_recent(&path, &title.to_string_lossy());
+                    }
+                }
+            }
             settings.language =
                 std::env::var("SPARK_EDITOR_SHOT_LANG").ok().and_then(|code| i18n::Lang::ALL.into_iter().find(|lang| lang.code() == code));
             if let Some(scale) = std::env::var("SPARK_EDITOR_SHOT_SCALE").ok().and_then(|scale| scale.parse::<f32>().ok())

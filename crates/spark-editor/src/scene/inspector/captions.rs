@@ -3,6 +3,13 @@ use super::t;
 
 pub(super) fn caption(name: &str) -> Option<&'static str> {
     Some(t(match name {
+        "follow" | "Follow" => "property.follow",
+        "orbit" | "Orbit" => "property.orbit",
+        "once" | "Once" => "property.once",
+        "always" | "Always" => "property.always",
+        "manual" | "Manual" => "property.manual",
+        "start" => "property.start",
+        "end" => "property.end",
         "engine_force" => "property.engine_force",
         "brake_force" => "property.brake_force",
         "max_steer" => "property.max_steer",

@@ -42,6 +42,8 @@ remove_recent = "Remove from list"
 default_name = "My Game"
 
 [hub]
+sort_name = "By name"
+import_file = "Import from game.toml"
 refresh = "Check project folders again"
 no_entry = "No main.luau in this folder"
 unavailable = "Cannot access folder"
@@ -1705,6 +1707,14 @@ welcome_tpl_2d = "2D Starter"
 welcome_tpl_2d_hint = "Orthographic 2D setup"
 
 [property]
+follow = "Follow"
+orbit = "Orbit"
+once = "Once"
+always = "Always"
+manual = "Manual"
+start = "Start"
+end = "End"
+additive = "Additive"
 engine_force = "Engine force"
 brake_force = "Brake force"
 max_steer = "Steering limit"

@@ -99,9 +99,10 @@ impl InspectorPanel {
         let mut picked = None;
         let mut sculpt = false;
         let slot = ui.push_id(("terrain.heightmap", target.revision, target.pinned), |ui| {
-            ui.label(egui::RichText::new(t("terrain_slot.map")).small().color(theme::TEXT_DIM));
             let shown = if map.is_empty() { t("terrain_slot.flat") } else { map };
-            ui.add(egui::Label::new(shown).truncate().selectable(true)).on_hover_text(shown);
+            super::row(ui, t("terrain_slot.map"), "terrain.heightmap", |ui| {
+                ui.add(egui::Label::new(shown).truncate().selectable(true)).on_hover_text(shown);
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.menu_button(t("terrain_slot.choose"), |ui| {

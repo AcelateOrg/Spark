@@ -740,7 +740,7 @@ fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>, play_key: &str) {
         egui::Frame::new()
             .fill(theme::PANEL)
             .stroke(egui::Stroke::new(1.0, theme::BORDER))
-            .corner_radius(egui::CornerRadius::same(10))
+            .corner_radius(egui::CornerRadius::same(3))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 egui::Grid::new("start-shortcuts").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {

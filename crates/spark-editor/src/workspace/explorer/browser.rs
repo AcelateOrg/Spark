@@ -700,10 +700,10 @@ impl Explorer {
 
 fn paint_selection(p: &egui::Painter, r: egui::Rect, selected: bool, hovered: bool) {
     if selected {
-        p.rect_filled(r, theme::RADIUS, theme::SELECT);
+        p.rect_filled(r, 1., theme::SELECT);
         p.rect_filled(egui::Rect::from_min_size(r.min + vec2(0.0, 3.0), vec2(3.0, r.height() - 6.0)), 1.0, theme::ACCENT);
     } else if hovered {
-        p.rect_filled(r, theme::RADIUS, theme::RAISED);
+        p.rect_filled(r, 1., theme::RAISED);
     }
 }
 
@@ -715,12 +715,12 @@ fn card(p: &egui::Painter, r: egui::Rect, node: &Node, selected: bool, hovered: 
     } else {
         theme::SURFACE
     };
-    let edge = if selected { theme::ACCENT } else { Color32::TRANSPARENT };
-    p.rect(r, theme::RADIUS, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let edge = if selected { theme::ACCENT } else { theme::BORDER };
+    p.rect(r, 2., fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let detailed = r.height() >= 42.0;
     let stacked = r.height() >= 80. && r.width() >= 112.;
     let size = if stacked {
-        (r.height() * 0.4).min(50.)
+        (r.height() * 0.46).min(56.)
     } else if detailed {
         28.0
     } else {

@@ -650,7 +650,7 @@ impl GameSession {
         let Self { scene, scene_filter, selected: selection, link, scene_epoch, hello, .. } = self;
         let Some(scene) = scene.as_mut() else {
             ui.add_space(12.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(t("scene.empty")).color(theme::TEXT_DIM)));
+            theme::empty_state(ui, theme::icon::VIEWPORT, t("scene.empty"));
             return None;
         };
         // A script-only project can still edit its live game. With an open document, unmatched objects are read-only.

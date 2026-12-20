@@ -54,7 +54,7 @@ impl Sheet {
             .fill(PANEL)
             .inner_margin(if small { egui::Margin::same(8) } else { egui::Margin::symmetric(16, 12) })
             .stroke(egui::Stroke::new(1.0, BORDER))
-            .corner_radius(8);
+            .corner_radius(3);
         let modal = egui::Modal::new(id).frame(frame).backdrop_color(Color32::from_black_alpha(112)).show(ctx, |ui| {
             let first = remember(ctx, ui.layer_id());
             ui.set_width(width);

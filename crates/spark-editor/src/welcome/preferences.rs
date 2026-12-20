@@ -203,7 +203,7 @@ impl Preferences {
 
 fn section_heading(ui: &mut egui::Ui, glyph: &str, text: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(format!("{glyph}   {text}")).strong().color(theme::TEXT));
+    theme::section_bar(ui, glyph, text);
     ui.add_space(2.0);
 }
 

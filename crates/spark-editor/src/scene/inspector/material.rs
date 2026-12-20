@@ -181,11 +181,14 @@ pub(super) fn fields(
     });
     if mode != Some(Shading::Pbr) {
         let reason = if mode == Some(Shading::Unlit) { t("inspect_ui.inactive_pbr") } else { t("inspect_ui.enable_pbr") };
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(t("inspect_ui.activate_pbr")).clicked() {
+        super::row(ui, "PBR", reason, |ui| {
+            if ui
+                .add_sized([ui.available_width(), theme::CONTROL_HEIGHT], egui::Button::new(t("inspect_ui.activate_pbr")).truncate())
+                .on_hover_text(reason)
+                .clicked()
+            {
                 chosen = Some(Shading::Pbr);
             }
-            ui.label(RichText::new(reason).small().color(theme::TEXT_DIM));
         });
     }
     let groups =

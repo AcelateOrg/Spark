@@ -236,7 +236,7 @@ impl Console {
             if self.run.is_some() && self.search.is_empty() && self.show_warn && self.show_error {
                 ui.weak(t("console.run_gone"));
             } else if self.lines.is_empty() {
-                ui.vertical_centered(|ui| ui.label(RichText::new(t("console.empty")).color(theme::TEXT_DIM)));
+                theme::empty_state(ui, theme::icon::CONSOLE, t("console.empty"));
             } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak(t("console.no_matches"));
@@ -250,7 +250,7 @@ impl Console {
         if self.dropped > 0 {
             ui.label(RichText::new(tf("console.dropped", &[("count", &self.dropped)])).small().color(theme::TEXT_DIM));
         }
-        let font = FontId::monospace(12.5);
+        let font = FontId::monospace(13.);
         let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
         let narrow = ui.available_width() < 420.0;
         let mut isolate = None;
@@ -261,6 +261,16 @@ impl Console {
             |ui, rows| {
                 for span in self.matches.range(rows) {
                     let line = &self.lines[span.start - self.dropped];
+                    let origin = ui.next_widget_position();
+                    let paint = ui.painter();
+                    if span.start % 2 == 0 {
+                        paint.rect_filled(
+                            egui::Rect::from_min_size(origin, egui::vec2(ui.clip_rect().width(), row_height)),
+                            0.,
+                            theme::INPUT_BG,
+                        );
+                    }
+                    paint.vline(origin.x, origin.y + 2. ..=origin.y + row_height - 2., (2., level_color(line.level, line.stream)));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let more = theme::icon_button_sized(ui, icon::MENU, false, t("studio.read_line"), row_height);

@@ -113,15 +113,15 @@ impl Workspace {
         egui::Panel::bottom("ws-status")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(egui::Margin::symmetric(10, 2))
+                    .fill(theme::INPUT_BG)
+                    .inner_margin(egui::Margin::symmetric(8, 1))
                     .stroke(egui::Stroke::new(1.0, theme::BORDER)),
             )
             .show_separator_line(false)
             .show(ui, |ui| self.status_bar(ui, &mut actions));
         let close = ctx.input(|i| i.viewport().close_requested());
         crate::scene::set_finish_edit(&ctx, close || actions.iter().any(Action::needs_scene_input));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(3))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(1))).show(ui, |ui| {
             if self.viewport.maximized && tab_visible(&self.dock, &Tab::Viewport) {
                 self.viewport.ui(ui, self.scene.as_mut(), &mut actions);
             } else {
@@ -739,14 +739,14 @@ impl Workspace {
         if let Some(fit) = &mut self.layout_fit {
             fit.resize(&mut self.dock, bounds, geometry.is_some());
         }
-        // Every leaf is a rounded card on the dark window background; the gaps between them are the separators.
+        // Flush dock edges share a single divider.
         let mut style = egui_dock::Style::from_egui(ui.style());
-        let top = egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
-        let bottom = egui::CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 };
+        let top = egui::CornerRadius::ZERO;
+        let bottom = egui::CornerRadius::ZERO;
         style.main_surface_border_stroke = egui::Stroke::NONE;
-        style.tab_bar.bg_fill = theme::PANEL;
+        style.tab_bar.bg_fill = theme::INPUT_BG;
         style.tab_bar.hline_color = theme::BORDER;
-        style.tab_bar.height = 34.0;
+        style.tab_bar.height = 30.0;
         style.tab_bar.corner_radius = top;
         style.separator.width = 3.0;
         // One-row browser + controls. The default 175 pt minimum made resized drawers snap back on large screens.
@@ -759,17 +759,17 @@ impl Workspace {
         style.tab.tab_body.stroke = egui::Stroke::NONE;
         style.tab.tab_body.corner_radius = bottom;
         style.tab.tab_body.inner_margin = egui::Margin::same(6);
-        style.tab.spacing = 2.0;
+        style.tab.spacing = 0.0;
         style.tab.minimum_width = Some(68.0);
         let tab_style = |bg: egui::Color32, text: egui::Color32| egui_dock::TabInteractionStyle {
             outline_color: egui::Color32::TRANSPARENT,
-            corner_radius: egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 },
+            corner_radius: egui::CornerRadius::ZERO,
             bg_fill: bg,
             text_color: text,
         };
-        style.tab.active = tab_style(theme::SURFACE, theme::TEXT);
-        style.tab.focused = tab_style(theme::SURFACE, theme::ACCENT_HOVER);
-        style.tab.inactive = tab_style(theme::PANEL, theme::TEXT_DIM);
+        style.tab.active = tab_style(theme::PANEL, theme::TEXT);
+        style.tab.focused = tab_style(theme::SURFACE, theme::TEXT);
+        style.tab.inactive = tab_style(theme::INPUT_BG, theme::TEXT_DIM);
         style.tab.hovered = tab_style(theme::SURFACE, theme::TEXT);
         style.tab.active_with_kb_focus = style.tab.active.clone();
         style.tab.focused_with_kb_focus = style.tab.focused.clone();

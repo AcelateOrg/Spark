@@ -39,7 +39,7 @@ pub use terrain::TerrainTarget;
 
 /// Width of the label column: a share of the panel, within limits.
 fn label_width(ui: &egui::Ui) -> f32 {
-    let fraction = ui.data(|d| d.get_temp::<f32>(egui::Id::new("property-label-share"))).unwrap_or(0.38);
+    let fraction = ui.data(|d| d.get_temp::<f32>(egui::Id::new("property-label-share"))).unwrap_or(0.35);
     (ui.available_width() * fraction).clamp(78., (ui.available_width() - 85.).clamp(78., 280.))
 }
 
@@ -162,7 +162,7 @@ pub fn drag_speed(is_int: bool, meta: &Meta) -> f64 {
 pub fn unit_suffix(meta: &Meta) -> String {
     match meta.unit {
         None => String::new(),
-        Some(Unit::Radians) => format!(" {}", Unit::Degrees.symbol()),
+        Some(Unit::Radians | Unit::Degrees) => "°".into(),
         Some(u) => format!(" {}", u.symbol()),
     }
 }
@@ -399,35 +399,17 @@ fn mixed_values(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
 
 /// A label in the left column (the field name as words, the raw name and the doc in its tooltip), then the widgets.
 fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    let pretty = theme::pretty(label);
-    let long =
-        ui.painter().layout_no_wrap(pretty.clone(), egui::TextStyle::Body.resolve(ui.style()), theme::TEXT).size().x > label_width(ui);
-    if long && (doc.starts_with("script.props.") || doc.starts_with("body") || doc.starts_with("camera.")) {
-        return ui
-            .vertical(|ui| {
-                let caption = ui.add(egui::Label::new(RichText::new(pretty).color(theme::TEXT_DIM)).wrap().sense(egui::Sense::click()));
-                if caption.has_focus() {
-                    ui.add(egui::Label::new(RichText::new(doc).small().color(theme::INFO)).wrap().selectable(true));
-                }
-                if caption.clicked() {
-                    ui.ctx().copy_text(doc.to_owned());
-                }
-                caption.on_hover_text(doc);
-                ui.horizontal(add);
-            })
-            .response;
-    }
     ui.horizontal(|ui| {
-        // Longer localized physics captions (in particular CCD) should
-        // not stay truncated when the dock has room for the entire name.
-        let width = if doc.starts_with("body.") || doc.starts_with("body2d.") {
-            (ui.available_width() * 0.43).clamp(78., 220.)
-        } else {
-            label_width(ui)
-        };
+        let width = label_width(ui);
         let full_width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ui.spacing().interact_size.y), egui::Sense::hover());
-        if full_width >= 205. && !doc.starts_with("body.") && !doc.starts_with("body2d.") {
+        let shown = theme::pretty(label);
+        let mut job = egui::text::LayoutJob::simple_singleline(shown.clone(), egui::TextStyle::Body.resolve(ui.style()), theme::TEXT_DIM);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width - 3.);
+        job.wrap.max_rows = if doc.starts_with("script.props.") { 3 } else { 2 };
+        job.wrap.break_anywhere = false;
+        let galley = ui.painter().layout_job(job);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ui.spacing().interact_size.y.max(galley.size().y)), egui::Sense::hover());
+        if full_width >= 205. {
             let divider = egui::Rect::from_center_size(rect.right_center() + egui::vec2(2., 0.), egui::vec2(6., rect.height()));
             let response = ui
                 .interact(divider, ui.next_auto_id().with("resize-caption"), egui::Sense::click_and_drag())
@@ -444,17 +426,30 @@ fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui
                 ui.painter().vline(divider.center().x, divider.y_range(), (2., theme::ACCENT));
             }
         }
-        // `place` paints into the reserved cell without moving the cursor a
-        // second time according to the width of each translated label.
-        let shown = theme::pretty(label);
-        let response = ui.place(rect, egui::Label::new(RichText::new(&shown).color(theme::TEXT_DIM)).halign(Align::Min).truncate());
+        let clipped = galley.elided;
+        ui.painter_at(rect).galley(rect.left_center() - egui::vec2(0., galley.size().y * 0.5), galley, theme::TEXT_DIM);
+        let copy = doc.starts_with("script.props.") || doc.starts_with("body") || doc.starts_with("camera.");
+        let response = ui.interact(
+            rect.shrink2(egui::vec2(2., 0.)),
+            ui.next_auto_id().with("property-name"),
+            if copy { egui::Sense::click() } else { egui::Sense::hover() },
+        );
+        if copy && response.clicked() {
+            ui.ctx().copy_text(doc.to_owned());
+        }
         let tip = match (doc.is_empty(), shown == label) {
             (true, true) => String::new(),
             (true, false) => label.to_string(),
             (false, _) => format!("{label}\n\n{doc}"),
         };
-        if !tip.is_empty() {
-            response.on_hover_text(tip);
+        if clipped || !tip.is_empty() {
+            response.on_hover_text(if clipped && shown != label {
+                format!("{shown}\n{tip}")
+            } else if tip.is_empty() {
+                shown
+            } else {
+                tip
+            });
         }
         add(ui)
     })
@@ -531,11 +526,11 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
     // than interact_size would otherwise grow the row after X and shift the remaining axes.
     let style = ui.style().drag_value_text_style.clone();
     let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&style) + 2.0 * ui.spacing().button_padding.y).ceil();
-    let badge_w = 22.0;
+    let badge_w = if compact { 16. } else { 18. };
     let padding = if compact { 2.0 } else { ui.spacing().button_padding.x };
     // Measure the actual DragValue style at its maximum precision. A monospace estimate
     // wraps even ordinary negative directions with the editor's proportional buttons.
-    let min_axis = if path.starts_with("transform.") { 60. } else { axis_min(ui, meta, &a, badge_w, padding) };
+    let min_axis = if path.starts_with("transform.") { 52. } else { axis_min(ui, meta, &a, badge_w, padding) };
     let linked = path == "transform.scale" && cx.link_scale;
     let columns = ((available + gap) / (min_axis + gap)).floor().clamp(1.0, N as f32) as usize;
     let width = ((available + gap) / columns as f32 - gap).max(badge_w + 1.0).floor();
@@ -551,7 +546,7 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                             let can_reset = !meta.read_only
                                 && matches!(path, "transform.position" | "transform.rotation" | "transform.scale" | "material.tiling");
                             let (badge, hit) = ui.allocate_exact_size(
-                                egui::vec2(badge_w, row_h - 2.0),
+                                egui::vec2(badge_w, row_h),
                                 if can_reset { egui::Sense::click() } else { egui::Sense::hover() },
                             );
                             if can_reset {
@@ -590,8 +585,10 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                             let highlighted = cx.highlight == Some(i);
                             let bg = if highlighted {
                                 theme::AXES[i]
+                            } else if hit.hovered() {
+                                theme::RAISED
                             } else {
-                                theme::AXES[i].gamma_multiply(if hit.hovered() { 0.42 } else { 0.16 })
+                                theme::INPUT_BG
                             };
                             ui.painter().rect_filled(badge, cr, bg);
                             // Center the visible ink, not the font box: at fractional zoom the
@@ -628,6 +625,13 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
 fn variant_caption<'a>(salt: &str, name: &'a str) -> &'a str {
     if salt.starts_with("body.") || salt.starts_with("body2d.") {
         return physics::variant(salt, name).unwrap_or(name);
+    }
+    if salt == "particles.blend" {
+        match name {
+            "alpha" => return t("mat_studio.blend_alpha"),
+            "add" | "additive" => return t("property.additive"),
+            _ => {}
+        }
     }
     if salt != "mesh" {
         return captions::caption(name).unwrap_or(name);
@@ -693,7 +697,7 @@ fn variant_combo(
             current.to_owned()
         };
         egui::ComboBox::from_id_salt(("inspector-combo", salt))
-            .width(ui.available_width().clamp(36.0, 170.0))
+            .width(ui.available_width().max(36.))
             .selected_text(caption)
             .truncate()
             .show_ui(ui, |ui| {
@@ -1071,7 +1075,7 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
             let mut linked = can_link && ui.data(|d| d.get_temp::<bool>(lock_id).unwrap_or_default());
             let saved = linked;
             let mut clear = false;
-            let action_size = if short { 18. } else { 24. };
+            let action_size = if short { 16. } else { 20. };
             let toggle = |ui: &mut egui::Ui, linked: &mut bool| {
                 ui.add_enabled_ui(can_link, |ui| {
                     let glyph = if *linked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
@@ -1091,26 +1095,28 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
             let reset_hint =
                 if matches!(path, "transform.scale" | "material.tiling") { t("inspect_ui.reset_one") } else { t("inspect_ui.reset_zero") };
             let tip = &format!("{caption} · {reset_hint}");
-            // Align X under X and the reset controls along the right edge. Use the same
-            // text measurements as the actual DragValue; wide numbers fall back to rows.
-            let caption_width = [
-                format!("{} · {}", t("inspector.position"), t("inspect_ui.metres")),
-                format!("{} · °", t("inspector.rotation")),
-                t("inspector.scale").to_string(),
-            ]
-            .into_iter()
-            .map(|name| ui.painter().layout_no_wrap(name, egui::FontId::proportional(12.0), tint).size().x)
-            .fold(0.0, f32::max)
-            .ceil()
-                + 23.0;
+            // Reserve the same trailing reset slot even for unchanged axes.
+            let caption_width = (label_width(ui) + 3.).min((ui.available_width() - 188.).max(82.));
             let inputs = ui.available_width() - caption_width - 6.0 - action_size;
-            let inline = path.starts_with("transform.") && inputs >= 189.;
+            let inline = path.starts_with("transform.") && inputs >= 162.;
             if inline {
                 ui.horizontal(|ui| {
                     let cell =
                         ui.allocate_ui_with_layout(egui::vec2(caption_width, field_height), Layout::left_to_right(Align::Center), |ui| {
                             ui.set_min_width(caption_width);
-                            ui.add(egui::Label::new(RichText::new(&caption).size(12.0).color(tint)).truncate()).on_hover_text(&hint);
+                            let w = caption_width - if variable { action_size + 3. } else { 0. };
+                            let (rect, hit) = ui.allocate_exact_size(egui::vec2(w, field_height), egui::Sense::hover());
+                            ui.painter_at(rect).text(
+                                rect.left_center(),
+                                egui::Align2::LEFT_CENTER,
+                                &caption,
+                                egui::FontId::proportional(12.),
+                                tint,
+                            );
+                            if changed {
+                                ui.painter().vline(rect.left() - 4., rect.shrink(6.).y_range(), (2., theme::ACCENT));
+                            }
+                            hit.on_hover_text(&hint);
                             if variable {
                                 toggle(ui, &mut linked);
                             }
@@ -1506,15 +1512,18 @@ fn property_menu(header: &egui::Response, component: &ComponentInfo, value: &Val
     focus
 }
 
-/// A component section: a rounded card with the component's icon and name in its header.
+/// Shared property surface beneath a full-width header.
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(theme::SURFACE)
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS + 2))
-        .inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 6 })
+        .fill(theme::PANEL)
+        .inner_margin(egui::Margin { left: 6, right: 6, top: 0, bottom: 4 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.;
+            ui.spacing_mut().item_spacing.y = 3.;
+            ui.spacing_mut().indent = 10.;
+            let visuals = ui.visuals_mut();
+            visuals.widgets.inactive.weak_bg_fill = theme::INPUT_BG;
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1., theme::INPUT_BORDER);
             add(ui)
         })
         .inner
@@ -1538,7 +1547,7 @@ fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32,
         16.0
     };
     let mut job = egui::text::LayoutJob::default();
-    RichText::new(title).size(14.5).strong().color(theme::TEXT).append_to(
+    RichText::new(title).size(13.0).strong().color(theme::TEXT).append_to(
         &mut job,
         ui.style(),
         egui::FontSelection::Default,
@@ -1678,6 +1687,17 @@ impl InspectorPanel {
         }
     }
 
+    /// Show a component in the screenshot session without writing the scene.
+    pub(crate) fn preview_section(&mut self, doc: &mut SceneDocument, section: &str) {
+        self.prepare_scene(doc);
+        let ids = self.targets(doc).to_vec();
+        self.synchronize(doc, &ids);
+        if let Err(error) = doc.add_component(&ids, section, None) {
+            log::warn!("{error}");
+        }
+        self.filter = section.into();
+    }
+
     /// Populate the ordinary search field without choosing or attaching a component.
     pub(crate) fn filter_components(&mut self, query: &str) {
         if let Some(picker) = &mut self.picker {
@@ -1762,10 +1782,10 @@ impl InspectorPanel {
                 add = theme::icon_button_sized(ui, theme::icon::PLUS, false, t("inspector.add_component"), 22.).clicked();
             } else {
                 if target.is_some() && ui.available_width() > 116. {
-                    let w = (ui.available_width() - 32.).min(208.);
+                    let w = (ui.available_width() - 32.).max(1.);
                     let title = if w > 169. { t("inspector.add_component") } else { t("inspector.add") };
-                    let button = egui::Button::new(RichText::new(format!("{}  {title}", theme::icon::PLUS)).color(theme::ACCENT_HOVER))
-                        .fill(theme::SELECT)
+                    let button = egui::Button::new(RichText::new(format!("{}  {title}", theme::icon::PLUS)).color(theme::TEXT))
+                        .fill(theme::SURFACE)
                         .truncate();
                     add = ui.add_sized([w, 26.], button).on_hover_text(t("inspector.add_component")).clicked();
                 } else if target.is_some() {
@@ -1965,7 +1985,7 @@ impl InspectorPanel {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            let menu_width = if ui.available_width() > 265. { 96. } else { 30. };
+            let menu_width = 28.;
             let width = (ui.available_width() - menu_width - 6.).max(40.);
             let search = theme::search_field(ui, &mut self.filter, t("inspect_ui.filter_fields"), width);
             changed = search.changed();
@@ -1974,8 +1994,7 @@ impl InspectorPanel {
                 self.compact_filter = false;
                 changed = true;
             }
-            let label =
-                if menu_width > 40. { format!("{}  {}", theme::icon::LIST, t("studio.sections")) } else { theme::icon::LIST.into() };
+            let label = theme::icon::LIST;
             let response = ui.add_sized([menu_width, 26.], egui::Button::new(label).truncate()).on_hover_text(t("studio.jump"));
             egui::Popup::menu(&response).show(|ui| {
                 for (state, key) in [(true, t("inspect_ui.expand_all")), (false, t("inspect_ui.hide_all"))] {
@@ -2005,10 +2024,6 @@ impl InspectorPanel {
                 });
             });
         });
-        if !self.filter.is_empty() && ui.small_button(format!("{}  {}", theme::icon::CLOSE, t("studio.clear"))).clicked() {
-            self.filter.clear();
-            changed = true;
-        }
         changed
     }
 
@@ -2121,6 +2136,12 @@ impl InspectorPanel {
                 }
                 let searching = !needle.is_empty();
                 card(ui, |ui| {
+                    let band = egui::Rect::from_min_size(
+                        ui.next_widget_position() - egui::vec2(6., 0.),
+                        egui::vec2(ui.available_width() + 12., 26.),
+                    );
+                    ui.painter().rect_filled(band, 0., theme::SURFACE);
+                    ui.painter().hline(band.x_range(), band.top(), (1., theme::BG));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let reserve = if component.required && name != "transform" { 0.0 } else { 28.0 };
@@ -2202,7 +2223,7 @@ impl InspectorPanel {
                             });
                         } else if !component.required {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let button = theme::icon_button_sized(ui, theme::icon::TRASH, false, t("inspector.remove_hint"), 22.0);
+                                let button = theme::icon_button_sized(ui, theme::icon::MENU, false, t("inspector.remove_hint"), 22.0);
                                 egui::Popup::menu(&button).width(230.0).show(|ui| {
                                     let subject = if selection.len() == 1 {
                                         doc.display_name(id)
@@ -2263,13 +2284,6 @@ impl InspectorPanel {
                 }
             });
         }
-        // Keep a full-size, named affordance at the end of long inspectors and in narrow docks.
-        let add = theme::primary_button(format!("{}  {}", theme::icon::PLUS, t("inspector.add_component")))
-            .min_size(egui::vec2(ui.available_width(), 26.0))
-            .truncate();
-        if ui.add(add).clicked() {
-            self.open_components(doc);
-        }
     }
 
     fn header(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, selection: &[NodeId], events: &mut Vec<SceneEvent>) {
@@ -2323,25 +2337,31 @@ impl InspectorPanel {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let check_space = explain::space(ui.available_width(), 1);
-            let ask = self.matches_selection(doc) && ui.available_width() > 225.;
-            let width = (ui.available_width() - check_space - if ask { 66. } else { 34. }).max(18.);
-            let identifier = egui::Button::new(RichText::new(format!("{}  #{id}", theme::icon::COPY)).size(11.5).color(theme::TEXT_DIM))
-                .right_text("")
+            let width = (ui.available_width() - check_space - 35.).max(16.);
+            let identifier = egui::Button::new(RichText::new(format!("{}  #{id}", theme::icon::COPY)).size(12.).color(theme::TEXT_DIM))
                 .truncate()
                 .frame(false);
-            if ui.add_sized([width, 20.0], identifier).on_hover_text(format!("{}: {id}", t("inspect_ui.copy_id"))).clicked() {
+            if ui.add_sized([width, 20.], identifier).on_hover_text(t("inspect_ui.copy_id")).clicked() {
                 ui.ctx().copy_text(id.to_string());
             }
             if explain::button(ui, check_space, self.explaining) {
                 self.explaining = !self.explaining;
             }
-            if ask && theme::icon_button(ui, theme::icon::ASSISTANT, false, t("ai.ask_selection")).clicked() {
-                crate::ai::panel::ask_selection(ui, doc);
-            }
-            let tip = if tags.is_empty() { t("inspect_ui.show_tags").to_owned() } else { format!("{}: {tags}", t("inspector.tags")) };
-            if theme::icon_button_sized(ui, theme::icon::TAG, self.show_tags, &tip, 20.0).clicked() {
-                self.show_tags = !self.show_tags;
-            }
+            let more = theme::icon_button_sized(ui, theme::icon::MENU, self.show_tags, t("shell.properties"), 20.);
+            egui::Popup::menu(&more).show(|ui| {
+                if ui
+                    .selectable_label(self.show_tags, format!("{}  {}", theme::icon::TAG, t("inspector.tags")))
+                    .on_hover_text(&tags)
+                    .clicked()
+                {
+                    self.show_tags = !self.show_tags;
+                    ui.close();
+                }
+                if self.matches_selection(doc) && ui.button(format!("{}  {}", theme::icon::ASSISTANT, t("ai.ask_selection"))).clicked() {
+                    crate::ai::panel::ask_selection(ui, doc);
+                    ui.close();
+                }
+            });
         });
         if self.show_tags || self.text.contains_key("tags") {
             row(ui, t("inspector.tags"), t("inspector.tags_hint"), |ui| {
@@ -2595,19 +2615,14 @@ impl InspectorPanel {
             _ => String::new(),
         };
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t("inspector.script_path")).small().color(theme::TEXT_DIM))
-                .on_hover_text(t("inspector.script_path_hint"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button(format!("{}  {}", theme::icon::CODE, t("inspector.open_script"))).clicked() {
-                    events.push(crate::scene::open_script(doc.root(), &path));
-                }
-            });
-        });
         let mut selected = None;
         let mut browsing = false;
-        ui.horizontal(|ui| {
-            selected = text_field(ui, cx.text, "script.path", &path, true, (ui.available_width() - 42.).max(20.));
+        row(ui, t("inspector.script_path"), t("inspector.script_path_hint"), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            selected = text_field(ui, cx.text, "script.path", &path, true, (ui.available_width() - 68.).max(20.));
+            if theme::icon_button_sized(ui, theme::icon::CODE, false, t("inspector.open_script"), 22.).clicked() {
+                events.push(crate::scene::open_script(doc.root(), &path));
+            }
             ui.menu_button(theme::icon::FOLDER_OPEN, |ui| {
                 browsing = true;
                 if let Some(file) = self.script_files.choose(ui, doc, "script.path", &["luau", "lua"]) {

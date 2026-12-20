@@ -387,7 +387,7 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool, height: f32) -> egui:
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(6), theme::SELECT);
+            painter.rect_filled(rect, CornerRadius::same(3), theme::SELECT);
             painter.rect_filled(
                 egui::Rect::from_min_size(rect.min + vec2(0.0, 7.0), vec2(3.0, rect.height() - 14.0)),
                 CornerRadius::same(2),
