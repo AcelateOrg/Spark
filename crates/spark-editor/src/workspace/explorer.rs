@@ -63,6 +63,21 @@ struct Search {
     scroll_top: bool,
 }
 
+pub(crate) fn file_kind(path: &Path) -> &'static str {
+    match spark_project::assets::kind_of(path.file_name().and_then(|n| n.to_str()).unwrap_or_default()) {
+        Some("texture") => "image",
+        Some(kind) => kind,
+        None => match path_icon(path).0 {
+            icon::SCRIPT => "script",
+            icon::IMAGE => "image",
+            icon::SHADER => "shader",
+            icon::SETTINGS => "config",
+            icon::FILE_TEXT => "text",
+            _ => "other",
+        },
+    }
+}
+
 impl Search {
     /// Classify once in the scan worker. The project registry owns the asset formats;
     /// fall back to the browser's own file types for scripts and editor-only formats.
@@ -70,18 +85,7 @@ impl Search {
         if node.dir {
             return "folder";
         }
-        match spark_project::assets::kind_of(&node.name) {
-            Some("texture") => "image",
-            Some(kind) => kind,
-            None => match path_icon(&node.path).0 {
-                icon::SCRIPT => "script",
-                icon::IMAGE => "image",
-                icon::SHADER => "shader",
-                icon::SETTINGS => "config",
-                icon::FILE_TEXT => "text",
-                _ => "other",
-            },
-        }
+        file_kind(&node.path)
     }
 
     fn build(root: &Path, nodes: &[Node]) -> Self {
@@ -112,22 +116,6 @@ impl Search {
         index
     }
 
-    /// Only a leading type: token is special. The remainder is one literal name or path, including spaces.
-    fn parts(input: &str) -> (Option<&str>, &str) {
-        let input = input.trim();
-        let (first, rest) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
-        if let Some((prefix, kind)) = first.split_once(':')
-            && prefix.eq_ignore_ascii_case("type")
-            && !kind.is_empty()
-            && kind.bytes().all(|b| b.is_ascii_alphabetic())
-        {
-            let kind = if kind.eq_ignore_ascii_case("texture") { "image" } else { kind };
-            (Some(kind), rest.trim_start())
-        } else {
-            (None, input)
-        }
-    }
-
     /// The empty query uses the ordinary tree. Keep the last hits so clearing and retyping can reuse them.
     fn update(&mut self, input: &str) -> bool {
         let input = input.trim();
@@ -150,7 +138,7 @@ impl Search {
         self.query = needle;
         self.scroll_top = true;
         self.hits.clear();
-        let (kind, text) = Self::parts(&self.query);
+        let (kind, text) = crate::project_index::parts(&self.query);
         let kind = if let Some(name) = kind {
             // While typing a kind that isn't in the index, skip the file pass altogether.
             let Some(slot) = self.kinds.iter().position(|&k| k == name) else { return true };
@@ -173,13 +161,7 @@ impl Search {
         if !text.is_empty() {
             self.hits.sort_by_key(|&id| {
                 let path = self.files[id].folded.as_ref();
-                if path == text {
-                    0
-                } else if path.rsplit('/').next() == Some(text) {
-                    1
-                } else {
-                    2
-                }
+                crate::project_index::priority(path, text)
             });
         }
         // A folder is scanned before loose files. Enter on a project filename must not

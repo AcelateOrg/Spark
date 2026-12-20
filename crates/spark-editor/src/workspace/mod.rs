@@ -13,6 +13,7 @@ mod dialogs;
 mod documents;
 mod drawer;
 mod explorer;
+pub(crate) use explorer::file_kind;
 mod export_plan;
 mod game;
 mod intake;
@@ -737,6 +738,30 @@ impl Workspace {
 
     pub(super) fn editing_scene(&self) -> bool {
         self.inspector.editing() || self.hierarchy.editing()
+    }
+
+    /// One list for exit and launch review. Include a field that could not
+    /// be committed even if the scene's saved revision is still current.
+    fn pending_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<_> = self.docs.iter().filter(|d| d.is_dirty()).map(|d| d.path.clone()).collect();
+        if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty() || self.editing_scene() || self.material_preview.pending()) {
+            files.push(scene.path().to_owned());
+        }
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    pub(crate) fn pending_summary(&self) -> Vec<String> {
+        let mut items: Vec<_> =
+            self.pending_files().iter().map(|p| p.strip_prefix(&self.project.root).unwrap_or(p).display().to_string()).collect();
+        if self.pending_brush() {
+            items.push(t("heightmap.review").to_owned());
+        }
+        if self.editing_scene() {
+            items.push(t("studio.pending").to_owned());
+        }
+        items
     }
 
     pub fn has_unsaved(&self) -> bool {

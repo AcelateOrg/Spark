@@ -113,15 +113,10 @@ impl Workspace {
         if target == Target::Check && self.game.is_checking() {
             return Some((action, default_save));
         }
-        let mut files: Vec<_> = self.docs.iter().filter(|d| d.is_dirty()).map(|d| d.path.clone()).collect();
-        if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty() || self.material_preview.pending()) {
-            files.push(scene.path().to_owned());
-        }
+        let files = self.pending_files();
         if files.is_empty() {
             return Some((action, default_save));
         }
-        files.sort();
-        files.dedup();
         if let Some(previous) = prior
             && files == previous.files
         {

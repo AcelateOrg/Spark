@@ -273,7 +273,7 @@ impl Explorer {
                     }
                     let quick = theme::command_button(ui, icon::MARKER, quick_label, false, t("asset_cards.quick_hint"));
                     egui::Popup::menu(&quick).show(|ui| self.quick_access(ui));
-                    let filtered = Search::parts(&self.filter).0.is_some();
+                    let filtered = crate::project_index::parts(&self.filter).0.is_some();
                     let types = theme::command_button(ui, icon::TAG, type_label, filtered, t("asset_cards.filter"));
                     egui::Popup::menu(&types).show(|ui| self.type_filter(ui));
                     if theme::command_button(ui, icon::IMPORT, import_label, false, t("intake.menu")).clicked() {
@@ -311,7 +311,7 @@ impl Explorer {
         let mut kinds = self.search.kinds.clone();
         kinds.sort_unstable();
         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-            let (filter, name) = Search::parts(&self.filter);
+            let (filter, name) = crate::project_index::parts(&self.filter);
             for kind in kinds {
                 let active = filter.is_some_and(|k| k.eq_ignore_ascii_case(kind));
                 if ui.selectable_label(active, format!("type:{kind}")).clicked() {

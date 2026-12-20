@@ -110,14 +110,26 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
         return (0..entries.len()).collect();
     }
     let normalized = query.trim().replace('\\', "/").to_lowercase();
+    let (kind, term) = crate::project_index::parts(&normalized);
+    let term = term.trim_start_matches("./");
     let mut scored: Vec<(i32, usize)> = entries
         .iter()
         .enumerate()
         .filter_map(|(i, e)| {
-            if matches!(e.group, Group::File)
-                && (e.label.to_lowercase() == normalized || format!("{}/{}", e.detail, e.label).to_lowercase() == normalized)
+            if let Some(kind) = kind
+                && (e.group != Group::File || super::file_kind(Path::new(&e.label)) != kind)
             {
-                return Some((i32::MAX, i));
+                return None;
+            }
+            if e.group == Group::File {
+                let full = if e.detail.is_empty() { e.label.to_lowercase() } else { format!("{}/{}", e.detail, e.label).to_lowercase() };
+                let priority = crate::project_index::priority(&full, term);
+                if priority < 2 {
+                    return Some((i32::MAX - i32::from(priority), i));
+                }
+                if kind.is_some() || term.contains('/') {
+                    return fuzzy_score(term, &full).map(|score| (score, i));
+                }
             }
             // Only match a complete binding: F5 must not also offer Shift+F5 or Ctrl+F5.
             if e.group == Group::Command && !e.detail.is_empty() && e.detail.eq_ignore_ascii_case(query.trim()) {
