@@ -199,6 +199,7 @@ pub enum Action {
     /// Select a node of the open scene and look at it.
     SceneSelect(engine::NodeId),
     SceneSelectByName(String),
+    FrameSelection,
     /// Place an instance of this prefab (game path) where the scene view looks.
     ScenePrefab(String),
     /// Show the code area: the last code tab, else the start page.

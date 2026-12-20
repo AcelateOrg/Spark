@@ -409,6 +409,16 @@ impl Workspace {
                     toasts.info(t("scene.none_open"));
                 }
             }
+            Action::FrameSelection => {
+                if let Some(doc) = &self.scene
+                    && let Some(id) = doc.primary()
+                {
+                    self.scene_view.focus(doc, id);
+                    self.hierarchy.reveal(doc, id);
+                    self.scene_focus = true;
+                    self.show_tab(Tab::SceneView);
+                }
+            }
             Action::SceneSelect(id) => {
                 if let Some(doc) = &mut self.scene {
                     doc.select(id.clone());

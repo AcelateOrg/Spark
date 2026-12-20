@@ -477,6 +477,7 @@ impl Workspace {
                 out.push(command(icon::COMPONENT, t("inspector.add_component"), String::new(), Action::AddComponent));
             }
             if let Some(target) = self.scene_selection() {
+                out.push(command(icon::FRAME, t("inspect_ui.locate"), "F".into(), Action::FrameSelection));
                 out.push(command(
                     icon::COPY,
                     &target.label(t("hierarchy.duplicate")),

@@ -119,10 +119,24 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
             {
                 return Some((i32::MAX, i));
             }
+            // Only match a complete binding: F5 must not also offer Shift+F5 or Ctrl+F5.
+            if e.group == Group::Command && !e.detail.is_empty() && e.detail.eq_ignore_ascii_case(query.trim()) {
+                return Some((i32::MAX, i));
+            }
             let aliases = match &e.action {
                 Action::TogglePlay => "play run start запуск играть",
                 Action::Stop => "stop остановить",
-                Action::SaveActive => "save сохранить",
+                Action::FrameSelection => "frame focus selection кадрировать выделение",
+                Action::ShowTab(super::Tab::Inspector) => "inspector properties инспектор свойства",
+                Action::ShowTab(super::Tab::Hierarchy) => "hierarchy scene tree иерархия дерево узлы",
+                Action::ShowTab(super::Tab::Explorer) => "project assets explorer ресурсы проект",
+                Action::ShowTab(super::Tab::Problems) => "problems diagnostics ошибки проблемы",
+                Action::ShowTab(super::Tab::Console) => "console logs консоль журнал",
+                Action::ShowTab(super::Tab::SceneView) => "scene viewport сцена",
+                Action::ShowTab(super::Tab::Viewport) => "game игра",
+                Action::ShowTab(super::Tab::Profiler) => "profiler профайлер",
+                Action::ShowTab(super::Tab::Debug) => "debug отладка",
+                Action::SaveScene | Action::SaveActive => "save сохранить",
                 Action::SaveAll => "save all сохранить всё",
                 Action::Check => "check проверка",
                 Action::Build => "build export сборка",
