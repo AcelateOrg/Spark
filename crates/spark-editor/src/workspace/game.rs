@@ -311,7 +311,7 @@ impl GameSession {
             return Err(reason.into());
         }
         let args = ["assets", ".", "--export-plan", "--json"].map(String::from);
-        Job::spawn(JobKind::ExportPlan, spark, &args, &self.root)
+        Job::spawn_with_env(JobKind::ExportPlan, spark, &args, &self.root, &[("SPARK_EDITOR_EXPORT_PATHS", "1")])
     }
 
     pub fn build(&mut self, spark: &Path, clock: &Instant) -> Result<LogLine, String> {

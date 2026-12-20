@@ -279,6 +279,9 @@ impl Workspace {
 
         let changes = self.watcher.as_ref().map(Watcher::changes).unwrap_or_default();
         if !changes.is_empty() {
+            if let Some(super::Dialog::ExportPlan(preview)) = &mut self.dialog {
+                preview.stale = true;
+            }
             self.viewport.files_changed(&changes);
             self.assets.files_changed(&changes);
             self.explorer.invalidate();

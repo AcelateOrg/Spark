@@ -791,6 +791,7 @@ struct Canvas {
     last: Option<(usize, usize)>,
     cursor: Option<(usize, usize)>,
     solo: bool,
+    sampling: bool,
     fill: bool,
 }
 
@@ -1072,6 +1073,7 @@ impl Canvas {
             last: None,
             cursor: None,
             solo: false,
+            sampling: false,
             fill: false,
         }
     }
@@ -1082,6 +1084,7 @@ impl Canvas {
 
     fn select_target(&mut self, target: Target) {
         if target != self.target() {
+            self.sampling = false;
             self.board.finish();
             self.last = None;
             match target {
@@ -1179,8 +1182,15 @@ impl Canvas {
             ui.label(format!("{}  {reason}", theme::icon::LOCK));
         }
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.fill, false, t("tiles.brush"));
-            ui.selectable_value(&mut self.fill, true, t("tiles.fill"));
+            if ui.selectable_value(&mut self.fill, false, t("tiles.brush")).clicked() {
+                self.sampling = false;
+                if self.brush == 0 {
+                    self.brush = atlas.firstgid;
+                }
+            }
+            if ui.selectable_value(&mut self.fill, true, t("tiles.fill")).clicked() {
+                self.sampling = false;
+            }
             if let Some(set) = &atlas.external {
                 // Reuse the tool row, not another full line in the short inspector.
                 let name = set.file_name().unwrap_or_default().to_string_lossy();
@@ -1223,7 +1233,7 @@ impl Canvas {
             if map.atlases.0.len() > 1 {
                 let width = (ui.available_width() * 0.32).clamp(72.0, 148.0);
                 ui.scope(|ui| {
-                    // ComboBox::width is only a minimum. Long names must leave room for Erase and the brushes.
+                    // ComboBox::width is only a minimum. Long names must leave room for brushes.
                     ui.set_max_width(width);
                     egui::ComboBox::from_id_salt("tile-atlas")
                         .width(width)
@@ -1233,6 +1243,7 @@ impl Canvas {
                             for (i, set) in map.atlases.0.iter().enumerate() {
                                 if ui.selectable_value(&mut self.palette, i, set.label()).on_hover_text(&set.image).changed() {
                                     self.brush = set.firstgid;
+                                    self.sampling = false;
                                     self.reveal_brush = true;
                                     self.last = None;
                                 }
@@ -1245,9 +1256,6 @@ impl Canvas {
             let atlas = &map.atlases.0[self.palette];
             let image = &self.sheets[self.palette].image;
             let image_size = image.size_vec2();
-            if ui.selectable_label(self.brush == 0, t("tiles.erase")).clicked() {
-                self.brush = 0;
-            }
             let mut strip =
                 egui::ScrollArea::horizontal().id_salt(("tile-palette", self.palette)).min_scrolled_width(35.0).max_height(35.0);
             let content = PALETTE_STEP * atlas.tilecount as f32;
@@ -1269,6 +1277,7 @@ impl Canvas {
                     });
                     if response.clicked() {
                         self.brush = gid;
+                        self.sampling = false;
                     }
                     let border = if self.brush & ID == gid {
                         theme::ACCENT
@@ -1317,6 +1326,30 @@ impl Canvas {
                     .response
                     .on_hover_text(format!("{tip}: {layer_title}"));
             });
+            if matches!(selected, Target::Tiles(_)) {
+                if ui.selectable_label(!self.fill && !self.sampling && self.brush != 0, t("tiles.brush")).clicked() {
+                    self.sampling = false;
+                    self.fill = false;
+                    if self.brush == 0 {
+                        self.brush = map.atlases.0[self.palette].firstgid;
+                    }
+                }
+                if ui.selectable_label(self.fill && !self.sampling, t("tiles.fill")).clicked() {
+                    self.sampling = false;
+                    self.fill = true;
+                }
+                if ui.selectable_label(self.sampling, t("studio.sample_tile")).on_hover_text(t("tiles.controls")).clicked() {
+                    self.sampling = !self.sampling;
+                }
+                if self.sampling && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    self.sampling = false;
+                }
+                if ui.selectable_label(self.brush == 0 && !self.sampling && !self.fill, t("tiles.erase")).clicked() {
+                    self.brush = 0;
+                    self.sampling = false;
+                    self.fill = false;
+                }
+            }
             for (redo, icon, key, enabled) in [
                 (false, theme::icon::UNDO, "scene.undo", !map.undo.is_empty()),
                 (true, theme::icon::REDO, "scene.redo", !map.redo.is_empty()),
@@ -1489,7 +1522,8 @@ impl Canvas {
                     if let Some(code) = map.lookup(self.layer, x, y) {
                         ui.ctx().copy_text(code);
                     }
-                } else if response.middle_clicked() && (self.solo || !active.hidden()) {
+                } else if (response.middle_clicked() || self.sampling && response.clicked()) && (self.solo || !active.hidden()) {
+                    self.sampling = false;
                     // Eyedropper samples the orientation as well as the atlas cell.
                     self.brush = active.cells[y * map.width + x];
                     if let Some(index) = map.atlases.index(self.brush) {
@@ -1497,7 +1531,7 @@ impl Canvas {
                         self.reveal_brush = true;
                         ui.ctx().request_repaint();
                     }
-                } else if active.read_only().is_none() {
+                } else if !self.sampling && active.read_only().is_none() {
                     let erase = if filling { response.secondary_clicked() } else { pointer(egui::PointerButton::Secondary) };
                     let paint = if filling { response.clicked() } else { pointer(egui::PointerButton::Primary) };
                     if erase {
