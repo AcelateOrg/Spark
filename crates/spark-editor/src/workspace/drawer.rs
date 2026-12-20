@@ -295,28 +295,44 @@ impl Workspace {
         let tab = leaf.tabs.get(leaf.active.0)?;
         matches!(
             tab,
-            Tab::Doc(_) | Tab::Asset(_) | Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Start
+            Tab::Doc(_)
+                | Tab::Asset(_)
+                | Tab::SceneView
+                | Tab::MaterialPreview
+                | Tab::AnimationPreview
+                | Tab::ParticlePreview
+                | Tab::Viewport
+                | Tab::Start
         )
         .then_some(tab)
     }
 
     pub(super) fn editing_scene_visible(&self) -> bool {
-        [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview].iter().any(|tab| tab_visible(&self.dock, tab))
+        [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview].iter().any(|tab| tab_visible(&self.dock, tab))
     }
 
     pub(super) fn editing_tab(&self) -> Option<Tab> {
         let visible = |tab: &Tab| {
-            matches!(tab, Tab::Doc(_) | Tab::Asset(_) | Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Start)
-                && tab_visible(&self.dock, tab)
+            matches!(
+                tab,
+                Tab::Doc(_)
+                    | Tab::Asset(_)
+                    | Tab::SceneView
+                    | Tab::MaterialPreview
+                    | Tab::AnimationPreview
+                    | Tab::ParticlePreview
+                    | Tab::Start
+            ) && tab_visible(&self.dock, tab)
         };
         if let Some(tab) = self.work_tab().filter(|tab| visible(tab)) {
             return Some(tab.clone());
         }
         if self.scene_focus {
-            if let Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview)) = self.focused_work() {
+            if let Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)) = self.focused_work() {
                 return Some(tab.clone());
             }
-            if let Some(tab) = [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview].into_iter().find(visible) {
+            if let Some(tab) = [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview].into_iter().find(visible)
+            {
                 return Some(tab);
             }
         }

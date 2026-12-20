@@ -178,11 +178,14 @@ impl Workspace {
                 Some(Tab::MaterialPreview) if self.material_preview.pending() => {
                     toasts.warning(t("surface_study.review"));
                 }
-                Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview)) => {
+                Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)) => {
                     if let Some(at) = self.dock.find_tab(&tab) {
                         self.dock.remove_tab(at);
                     }
-                    self.scene_focus = matches!(self.focused_work(), Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview));
+                    self.scene_focus = matches!(
+                        self.focused_work(),
+                        Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)
+                    );
                 }
                 _ => {
                     if let Some(path) = self.active_doc.clone() {
@@ -869,13 +872,20 @@ impl Workspace {
         }
         // Explorer and assistant reveals bypass Action::ShowTab.
         match &tab {
-            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => self.scene_focus = true,
+            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.scene_focus = true,
             Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
             _ => {}
         }
         if matches!(
             &tab,
-            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start
+            Tab::SceneView
+                | Tab::MaterialPreview
+                | Tab::AnimationPreview
+                | Tab::ParticlePreview
+                | Tab::Viewport
+                | Tab::Doc(_)
+                | Tab::Asset(_)
+                | Tab::Start
         ) {
             self.recent_work = Some(tab.clone());
             if let Tab::Doc(path) = &tab {
@@ -891,6 +901,7 @@ impl Workspace {
                     Tab::SceneView
                         | Tab::MaterialPreview
                         | Tab::AnimationPreview
+                        | Tab::ParticlePreview
                         | Tab::Viewport
                         | Tab::Doc(_)
                         | Tab::Asset(_)
@@ -906,7 +917,15 @@ impl Workspace {
                         .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
-                Tab::Inspector | Tab::Assistant | Tab::ParticlePreview => {
+                Tab::Inspector => {
+                    let tree = self.dock.main_surface_mut();
+                    if tree.is_empty() {
+                        tree.push_to_first_leaf(tab);
+                    } else {
+                        tree.split_right(egui_dock::NodeIndex::root(), 0.76, vec![tab]);
+                    }
+                }
+                Tab::Assistant | Tab::ParticlePreview => {
                     let mounting_chat = tab == Tab::Assistant;
                     let near = self.dock.find_tab(&Tab::SceneView);
                     self.push_near(near, tab);

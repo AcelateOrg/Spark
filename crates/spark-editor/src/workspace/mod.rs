@@ -849,7 +849,7 @@ impl Workspace {
         }
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
             let file = display(&doc.path, &self.project.root);
-            if doc.conflict || engine::file_tx::read_revision(&doc.path).is_ok_and(|now| now != doc.disk_version()) {
+            if doc.conflict || engine::file_tx::read_revision(&doc.path).map_or(true, |now| now != doc.disk_version()) {
                 doc.conflict = true;
                 failed.push(file);
             } else {
@@ -867,6 +867,9 @@ impl Workspace {
             );
             self.console.push(editor_line(JobKind::Run, Level::Error, report.clone(), &self.clock));
             toasts.error(report);
+            if self.dialog.is_none() && self.scene.as_ref().is_some_and(|s| s.conflict && s.is_dirty()) {
+                self.open_dialog(Dialog::SceneConflict);
+            }
             return false;
         }
         if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty()) {

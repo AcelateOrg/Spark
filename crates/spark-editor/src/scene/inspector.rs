@@ -1287,6 +1287,16 @@ pub struct InspectorPanel {
 }
 
 /// Accept both display names and the canonical paths used by Spark's scene tools.
+fn section_order(name: &str) -> u8 {
+    match name {
+        "transform" => 0,
+        "script" => 1,
+        "mesh" => 2,
+        "material" => 4,
+        _ => 3,
+    }
+}
+
 /// A component match reveals the whole section; a field match narrows it to the relevant rows.
 fn property_term<'a>(component: &'static str, needle: &'a str) -> Option<&'a str> {
     if needle.is_empty() {
@@ -1860,7 +1870,9 @@ impl InspectorPanel {
                 }
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                    for component in registry().components {
+                    let mut sections: Vec<_> = registry().components.iter().collect();
+                    sections.sort_by_key(|c| section_order(c.name));
+                    for component in sections {
                         if !component.required && !selection.iter().all(|id| has_component(doc, id, component)) {
                             continue;
                         }
@@ -1931,13 +1943,7 @@ impl InspectorPanel {
             })
             .filter(|(c, _)| c.required || selection.iter().all(|other| other == id || has_component(doc, other, c)))
             .collect();
-        common.sort_by_key(|(c, _)| match c.name {
-            "transform" => 0,
-            "script" => 1,
-            "mesh" => 2,
-            "material" => 4,
-            _ => 3,
-        });
+        common.sort_by_key(|(c, _)| section_order(c.name));
         if selection.len() > 1 {
             let partial = registry()
                 .components

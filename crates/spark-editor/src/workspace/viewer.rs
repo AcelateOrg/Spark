@@ -344,7 +344,14 @@ impl TabViewer for Viewer<'_> {
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
             if matches!(
                 tab,
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start
+                Tab::SceneView
+                    | Tab::MaterialPreview
+                    | Tab::AnimationPreview
+                    | Tab::ParticlePreview
+                    | Tab::Viewport
+                    | Tab::Doc(_)
+                    | Tab::Asset(_)
+                    | Tab::Start
             ) {
                 self.clicked_work = Some(tab.clone());
             }
@@ -386,7 +393,8 @@ impl TabViewer for Viewer<'_> {
                     self.animation_preview,
                     self.material_preview,
                 );
-                self.assets.ui(ui, (self.root, path), self.docs, target, self.separate && self.asset == Some(path), self.actions);
+                self.assets.separate_inspector = self.separate && self.asset == Some(path);
+                self.assets.ui(ui, self.root, path, self.docs, target, self.actions);
             }
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::Problems => self.problems.ui(
@@ -621,12 +629,19 @@ impl TabViewer for Viewer<'_> {
         if response.clicked() {
             if matches!(
                 tab,
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start
+                Tab::SceneView
+                    | Tab::MaterialPreview
+                    | Tab::AnimationPreview
+                    | Tab::ParticlePreview
+                    | Tab::Viewport
+                    | Tab::Doc(_)
+                    | Tab::Asset(_)
+                    | Tab::Start
             ) {
                 self.clicked_work = Some(tab.clone());
             }
             match tab {
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => self.clicked_scene = Some(true),
+                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.clicked_scene = Some(true),
                 Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.clicked_scene = Some(false),
                 _ => {}
             }
@@ -644,7 +659,7 @@ impl TabViewer for Viewer<'_> {
                 self.material_preview.request_review();
                 OnCloseResponse::Focus
             }
-            Tab::MaterialPreview | Tab::AnimationPreview => {
+            Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
                 // The dock chooses the successor *after* this callback. Release
                 // the scene override so a revealed script owns Ctrl+S/Ctrl+Z.
                 self.clicked_scene = Some(false);

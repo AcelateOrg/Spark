@@ -143,7 +143,8 @@ impl Workspace {
         let recent = self.recent_work.as_ref().filter(|tab| tab_visible(&self.dock, tab));
         let current = self.focused_work();
         if self.scene_focus && self.editing_scene_visible() {
-            let scene_tab = |tab: &&Tab| matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview);
+            let scene_tab =
+                |tab: &&Tab| matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview);
             if let Some(tab) = current.filter(scene_tab).or_else(|| recent.filter(scene_tab)) {
                 return Some(tab);
             }
@@ -164,6 +165,7 @@ impl Workspace {
                     | Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::ParticlePreview
                     | Tab::Start
                     | Tab::Doc(_)
                     | Tab::Asset(_) => {
@@ -186,7 +188,7 @@ impl Workspace {
     pub(super) fn work_area(&self) -> WorkArea {
         match self.work_tab() {
             Some(Tab::Viewport) => WorkArea::Game,
-            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview) => WorkArea::Scene,
+            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview) => WorkArea::Scene,
             Some(Tab::Asset(_)) => WorkArea::Asset,
             _ => WorkArea::Script,
         }

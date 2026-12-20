@@ -87,7 +87,8 @@ impl LaunchReview {
                 ui.add(egui::Label::new(path.strip_prefix(root).unwrap_or(path).display().to_string()).wrap());
             }
         });
-        match Actions::new(self.title()).show(ui) {
+        let confirm = if self.target == Target::Build { t("studio.save_build") } else { self.title() };
+        match Actions::new(confirm).show(ui) {
             Choice::Primary => actions.push(Action::ConfirmLaunch(self.clone())),
             Choice::Cancel => {}
             Choice::Secondary | Choice::None => return false,

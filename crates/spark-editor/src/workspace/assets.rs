@@ -74,6 +74,7 @@ pub struct AssetPreviews {
     audio_error: Option<String>,
     registry: Option<(PathBuf, Option<std::time::SystemTime>, spark_project::assets::Registry)>,
     imports: Option<ProfileView>,
+    pub(super) separate_inspector: bool,
 }
 
 impl AssetPreviews {
@@ -277,10 +278,10 @@ impl AssetPreviews {
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        (root, path): (&Path, &Path),
+        root: &Path,
+        path: &Path,
         docs: &Documents,
         target: Result<&SceneDocument, &'static str>,
-        inspector: bool,
         actions: &mut Vec<Action>,
     ) {
         if !self.previews.contains_key(path) {
@@ -314,7 +315,7 @@ impl AssetPreviews {
             let doc = docs.get(&file);
             let profile = ProfileView::get(&mut self.imports, &file, doc);
             ui.push_id(("texture-import", path), |ui| {
-                if !inspector {
+                if !self.separate_inspector {
                     import_bar(ui, path, &file, &relative, doc, profile, actions);
                 }
                 if let Ok(profile) = profile

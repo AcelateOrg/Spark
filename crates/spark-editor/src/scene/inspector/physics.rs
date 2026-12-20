@@ -125,7 +125,24 @@ pub(super) fn fields(
         }
     });
     let single = selection.len() == 1;
-    for field in component.info().fields.iter().filter(|f| super::matches_field(component.name, f, term)) {
+    let group = |name: &str| match name {
+        "kind" | "shape" | "colliders" => 0,
+        "mass" | "friction" | "bounciness" => 1,
+        "sensor" | "layer" | "ccd" => 2,
+        _ => 3,
+    };
+    let mut fields: Vec<_> = component.info().fields.iter().filter(|f| super::matches_field(component.name, f, term)).collect();
+    fields.sort_by_key(|f| group(f.name));
+    let mut previous = None;
+    for field in fields {
+        let section = group(field.name);
+        if previous != Some(section) {
+            if previous.is_some() {
+                ui.add_space(6.);
+            }
+            ui.strong(t(["studio.geometry", "studio.surface", "studio.contact", "studio.motion"][section]));
+            previous = Some(section);
+        }
         if field.name == "colliders" && !planar {
             if let Some(body) = &scene[oid].body {
                 super::collider_widgets(ui, cx, field, &body.colliders, single)?;

@@ -551,6 +551,16 @@ impl AnimationPreview {
                     ui.strong(t("anim_track.title"));
                     ui.label(blocked.text());
                     Self::select_root(ui, doc);
+                    if doc.edits_environment()
+                        && ui.button(t("studio.add_rig")).clicked()
+                        && let Some(path) =
+                            rfd::FileDialog::new().set_directory(doc.root()).add_filter("glTF", &["glb", "gltf"]).pick_file()
+                    {
+                        match rig::insert(doc, &path, None) {
+                            Ok(_) => ui.ctx().request_repaint(),
+                            Err(error) => events.push(SceneEvent::Error(error)),
+                        }
+                    }
                     if matches!(blocked, Blocked::NoModel)
                         && doc.selection().len() == 1
                         && markers::machine(doc).is_none()

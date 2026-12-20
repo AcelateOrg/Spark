@@ -406,6 +406,18 @@ impl Workspace {
         {
             self.viewport.maximized = !self.viewport.maximized;
         }
+        if !dialog
+            && !game
+            && !typing
+            && !self.scene_view.wants_keyboard()
+            && matches!(self.work_tab(), Some(Tab::SceneView))
+            && let Some(doc) = &self.scene
+            && let Some(id) = doc.primary()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F))
+        {
+            self.scene_view.focus(doc, id);
+            self.hierarchy.reveal(doc, id);
+        }
         let active_map = self.visible_map();
         let has_history = match &active_map {
             // JSON mode leaves the key to TextEdit, never to a hidden scene.
