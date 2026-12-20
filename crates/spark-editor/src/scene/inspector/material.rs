@@ -239,8 +239,16 @@ impl Files {
         }
         let size = ui.ctx().content_rect().size();
         ui.set_width((size.x - 56.0).clamp(110.0, 320.0));
-        theme::search_field(ui, &mut self.search, t("inspect_ui.browse"), ui.available_width());
-        let picked = self.index.choose(ui, &self.search, (size.y * 0.45).min(270.), theme::icon::IMAGE);
+        let search = theme::search_field(ui, &mut self.search, t("inspect_ui.browse"), ui.available_width());
+        if ui.is_sizing_pass() {
+            search.request_focus();
+        }
+        let symbol = match field {
+            "script.path" => theme::icon::SCRIPT,
+            "shader" => theme::icon::CODE,
+            _ => theme::icon::IMAGE,
+        };
+        let picked = self.index.choose(ui, &self.search, (size.y * 0.45).min(270.), symbol, search.has_focus() || search.lost_focus());
         if picked.is_some() {
             ui.close();
         }

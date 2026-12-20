@@ -335,7 +335,7 @@ impl Picker {
         let mut add = !opening && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let height = dialog::body_height(ui, 340.);
         if let Some(index) = &mut self.scripts
-            && let Some(file) = index.choose(ui, &self.path, height, icon::SCRIPT)
+            && let Some(file) = index.choose(ui, &self.path, height, icon::SCRIPT, false)
         {
             self.path = file;
             self.error = None;

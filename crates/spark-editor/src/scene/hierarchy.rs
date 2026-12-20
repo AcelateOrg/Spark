@@ -304,6 +304,7 @@ pub struct HierarchyPanel {
     // Expansion changes invalidate this explicitly. Selection/hover never rebuild a large scene.
     cached_rows: Option<(std::path::PathBuf, u64, String, Vec<Row>)>,
     filter: String,
+    previous_filter: Option<String>,
     /// The whole tree is one tab stop, not one per currently painted row.
     tree_focus: Option<egui::Id>,
     renaming: Option<Rename>,
@@ -452,12 +453,21 @@ impl HierarchyPanel {
                 let add = theme::icon_button(ui, theme::icon::PLUS, false, t("hierarchy.create"));
                 egui::Popup::menu(&add).show(|ui| create_items(ui, None, &mut actions));
                 let reveal = !self.filter.is_empty() && doc.primary().is_some() && ui.available_width() >= 112.0;
+                let restore = self.filter.is_empty() && self.previous_filter.is_some() && ui.available_width() >= 112.0;
                 let response = theme::search_field(
                     ui,
                     &mut self.filter,
                     t("hierarchy.search"),
-                    ui.available_width() - if reveal { 28.0 } else { 0.0 },
+                    ui.available_width() - if reveal || restore { 28.0 } else { 0.0 },
                 );
+                if response.changed() {
+                    self.previous_filter = None;
+                } else if restore
+                    && theme::icon_button_sized(ui, theme::icon::ARROW_LEFT, false, t("hierarchy.return_results"), 24.0).clicked()
+                {
+                    self.filter = self.previous_filter.take().unwrap_or_default();
+                    self.scroll_to = doc.primary().cloned();
+                }
                 if reveal
                     && theme::icon_button_sized(ui, theme::icon::LOCAL, false, t("hierarchy.restore_selection"), 24.0).clicked()
                     && let Some(id) = doc.primary()
@@ -664,7 +674,7 @@ impl HierarchyPanel {
             Action::ClearSelection => doc.clear_selection(),
             Action::Focus(id) => events.push(SceneEvent::Focus(id)),
             Action::Reveal(id) => {
-                self.filter.clear();
+                self.previous_filter = Some(std::mem::take(&mut self.filter));
                 doc.select(id.clone());
                 self.reveal(doc, &id);
             }

@@ -825,8 +825,13 @@ impl SceneView {
                     } else {
                         root_position(doc, at).and_then(|position| doc.place_asset(&relative, position, kind == "model"))
                     };
-                    if let Err(e) = result {
-                        events.push(SceneEvent::Error(e));
+                    match result {
+                        Ok(_) => {
+                            // The drag can originate in a filtered Project view. A successful
+                            // drop gives the scene (not the search box) the next Undo.
+                            response.request_focus();
+                        }
+                        Err(e) => events.push(SceneEvent::Error(e)),
                     }
                 }
                 None => events.push(SceneEvent::Info(t("view_tools.no_surface").to_owned())),

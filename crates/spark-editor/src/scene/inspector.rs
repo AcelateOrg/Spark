@@ -405,7 +405,14 @@ fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui
     if long && (doc.starts_with("script.props.") || doc.starts_with("body") || doc.starts_with("camera.")) {
         return ui
             .vertical(|ui| {
-                ui.add(egui::Label::new(RichText::new(pretty).color(theme::TEXT_DIM)).wrap()).on_hover_text(doc);
+                let caption = ui.add(egui::Label::new(RichText::new(pretty).color(theme::TEXT_DIM)).wrap().sense(egui::Sense::click()));
+                if caption.has_focus() {
+                    ui.add(egui::Label::new(RichText::new(doc).small().color(theme::INFO)).wrap().selectable(true));
+                }
+                if caption.clicked() {
+                    ui.ctx().copy_text(doc.to_owned());
+                }
+                caption.on_hover_text(doc);
                 ui.horizontal(add);
             })
             .response;
@@ -735,7 +742,7 @@ impl ProjectFiles {
     fn start(root: &std::path::Path, exts: &[&str]) -> Self {
         Self { root: root.to_owned(), extensions: exts.iter().map(|x| x.to_string()).collect(), ..Default::default() }
     }
-    fn choose(&mut self, ui: &mut egui::Ui, needle: &str, height: f32, glyph: &str) -> Option<String> {
+    fn choose(&mut self, ui: &mut egui::Ui, needle: &str, height: f32, glyph: &str, accept_first: bool) -> Option<String> {
         let Some(snapshot) = crate::project_index::Snapshot::read(ui.ctx(), &self.root) else {
             ui.spinner();
             ui.weak(t("studio.scan"));
@@ -748,15 +755,23 @@ impl ProjectFiles {
         if !std::sync::Arc::ptr_eq(&self.source, &snapshot.paths) || needle != self.query {
             self.source = snapshot.paths;
             self.query = needle;
+            let (kind, text) = crate::project_index::parts(&self.query);
+            let text = text.trim_start_matches("./");
             self.matches = self
                 .source
                 .iter()
                 .enumerate()
                 .filter_map(|(n, path)| {
                     let ext = std::path::Path::new(path).extension()?;
-                    (self.extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)) && path.to_lowercase().contains(&self.query)).then_some(n)
+                    (self.extensions.iter().any(|e| ext.eq_ignore_ascii_case(e))
+                        && kind.is_none_or(|k| crate::workspace::file_kind(std::path::Path::new(path)) == k)
+                        && path.to_lowercase().contains(text))
+                    .then_some(n)
                 })
                 .collect();
+            if !text.is_empty() {
+                self.matches.sort_by_cached_key(|&n| crate::project_index::priority(&self.source[n].to_lowercase(), text));
+            }
         }
         let mut picked = None;
         ui.small(format!("{}  ·  {}", self.extensions.join(", "), self.matches.len()));
@@ -764,17 +779,29 @@ impl ProjectFiles {
             ui.weak(t("inspect_ui.empty_search"));
             return None;
         }
+        if accept_first
+            && let Some(&first) = self.matches.first()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            return Some(self.source[first].clone());
+        }
         egui::ScrollArea::vertical()
             .id_salt(("picker", &self.query))
             .max_height((height - 21.).max(26.))
             .min_scrolled_height(26.)
-            .show_rows(ui, 26., self.matches.len(), |ui, range| {
+            .show_rows(ui, 39. + ui.spacing().item_spacing.y, self.matches.len(), |ui, range| {
                 for n in range {
                     let path = &self.source[self.matches[n]];
-                    let button = egui::Button::selectable(false, format!("{glyph}  {path}")).right_text("").truncate();
-                    if ui.add_sized([ui.available_width(), 26.], button).on_hover_text(path).clicked() {
+                    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    let button = egui::Button::selectable(false, format!("{glyph}  {name}")).right_text("").truncate();
+                    if ui.add_sized([ui.available_width(), 23.], button).on_hover_text(path).clicked() {
                         picked = Some(path.clone());
                     }
+                    ui.add_sized(
+                        [ui.available_width(), 16.],
+                        egui::Label::new(RichText::new(folder).small().color(theme::TEXT_DIM)).truncate(),
+                    )
+                    .on_hover_text(path);
                 }
             });
         picked
@@ -1044,11 +1071,18 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
             let mut linked = can_link && ui.data(|d| d.get_temp::<bool>(lock_id).unwrap_or_default());
             let saved = linked;
             let mut clear = false;
+            let action_size = if short { 18. } else { 24. };
             let toggle = |ui: &mut egui::Ui, linked: &mut bool| {
                 ui.add_enabled_ui(can_link, |ui| {
                     let glyph = if *linked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
-                    if theme::icon_button_sized(ui, glyph, *linked, if can_link { t("shell.link") } else { t("shell.no_link") }, 18.0)
-                        .clicked()
+                    if theme::icon_button_sized(
+                        ui,
+                        glyph,
+                        *linked,
+                        if can_link { t("shell.link") } else { t("shell.no_link") },
+                        action_size,
+                    )
+                    .clicked()
                     {
                         *linked = !*linked;
                     }
@@ -1069,7 +1103,7 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
             .fold(0.0, f32::max)
             .ceil()
                 + 23.0;
-            let inputs = ui.available_width() - caption_width - 3.0 - 21.0;
+            let inputs = ui.available_width() - caption_width - 6.0 - action_size;
             let inline = path.starts_with("transform.") && inputs >= 189.;
             if inline {
                 ui.horizontal(|ui| {
@@ -1088,7 +1122,7 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
                         simple_widget(ui, cx, ty, meta, path, value)
                     });
                     if changed && !meta.read_only {
-                        clear = theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, 18.0).clicked();
+                        clear = theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, action_size).clicked();
                     }
                 });
             } else {
@@ -1125,7 +1159,8 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
                     }
                     if changed && !meta.read_only {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            clear = theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, if short { 14.0 } else { 18.0 }).clicked();
+                            clear = theme::icon_button_sized(ui, theme::icon::UNDO, false, tip, if short { 14.0 } else { action_size })
+                                .clicked();
                         });
                     }
                 });
@@ -1247,7 +1282,12 @@ fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[
     ui.horizontal_wrapped(|ui| {
         ui.label(physics::label(field.name).unwrap_or(field.name));
         ui.weak(format!("[{}]", parts.len()));
-        if editable && ui.small_button(t("inspector.collider_add")).clicked() {
+        if editable
+            && ui
+                .add(egui::Button::new(t("inspector.collider_short")).min_size(egui::vec2(0., 24.)))
+                .on_hover_text(t("inspector.collider_add"))
+                .clicked()
+        {
             action = Some(ColliderAction::Add);
         } else if !editable {
             ui.label(t("inspector.collider_single"));
@@ -1266,7 +1306,7 @@ fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[
         .id_salt(&prefix)
         .show(ui, |ui| {
             struct_fields(ui, cx, ColliderPart::type_info(), &prefix, &part.to_value(), !editable);
-            if editable && ui.small_button(t("inspector.collider_remove")).clicked() {
+            if editable && ui.add(egui::Button::new(t("inspector.collider_remove")).min_size(egui::vec2(0., 24.))).clicked() {
                 action = Some(ColliderAction::Remove(i));
             }
         });

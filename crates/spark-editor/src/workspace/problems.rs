@@ -278,61 +278,54 @@ impl Problems {
             {
                 actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
             }
-            for p in &self.items {
-                // Luau prefixes some exceptions with a frame ("in start()"). Keep that
-                // context by the location so a two-line drawer also shows the actual failure.
-                let mut detail = p.message.as_str();
+            for (index, p) in self.items.iter().enumerate() {
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(icon::ERROR).color(theme::ERROR));
                     if let Some(file) = &p.file {
-                        let place = match p.line {
-                            Some(l) => format!("{file}:{l}"),
-                            None => file.clone(),
-                        };
-                        if ui
-                            .add(egui::Button::new(RichText::new(&place).monospace().color(theme::INFO)).frame(false).truncate())
-                            .on_hover_text(place)
-                            .clicked()
-                        {
+                        let place = p.line.map_or_else(|| file.clone(), |l| format!("{file}:{l}"));
+                        if ui.link(RichText::new(&place).monospace().color(theme::INFO)).on_hover_text(&place).clicked() {
                             actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
                         }
                     }
-                    if theme::icon_button(ui, icon::ASSISTANT, false, t("ai.ask_problem")).clicked() {
-                        crate::ai::panel::ask_problem(ui, root, p.file.as_deref(), p.line);
-                    }
-                    ui.label(RichText::new(icon::ERROR).color(theme::ERROR));
-                    let tag = match p.source {
-                        Source::Check => t("problems.source_check"),
-                        Source::Build => t("game.build"),
-                        Source::Runtime => t("problems.source_runtime"),
-                    };
-                    ui.label(RichText::new(tag).small().color(theme::TEXT_DIM));
-                    if let Some(run) = p.run {
-                        let stamp = tf("problems.run_stamp", &[("run", &run.id), ("time", &format!("{:.2}", run.start))]);
-                        let records = tf("console.records", &[("count", &run.records)]);
-                        if ui.small_button(format!("{stamp} · {records}")).on_hover_text(t("problems.open_run")).clicked() {
-                            actions.push(Action::ShowRun(run.id));
-                        }
-                    }
-                    if theme::icon_button(ui, icon::COPY, false, t("problems.copy")).clicked() {
+                    if theme::icon_button_sized(ui, icon::COPY, false, t("problems.copy"), 24.).clicked() {
                         ui.ctx().copy_text(p.message.clone());
                     }
-                    if let Some(code) = &p.code {
-                        ui.label(RichText::new(code).monospace().color(theme::ERROR));
-                    }
-                    if let Some((frame, message)) = p.message.split_once('\n')
-                        && frame.starts_with("in ")
-                        && frame.trim_end().ends_with("()")
-                        && !message.trim().is_empty()
-                    {
-                        ui.add(egui::Label::new(RichText::new(frame.trim_end()).small().color(theme::TEXT_DIM)).truncate())
-                            .on_hover_text(frame);
-                        detail = message;
-                    }
                 });
+                let (frame, detail) = match p.message.split_once('\n') {
+                    Some((frame, msg)) if frame.starts_with("in ") && frame.trim_end().ends_with("()") && !msg.trim().is_empty() => {
+                        (Some(frame), msg)
+                    }
+                    _ => (None, p.message.as_str()),
+                };
                 ui.add(egui::Label::new(RichText::new(detail).color(theme::TEXT)).wrap().selectable(true));
                 if let Some(hint) = p.hint.as_deref().filter(|h| !h.trim().is_empty() && !p.message.contains(h)) {
                     ui.add(egui::Label::new(RichText::new(hint).color(theme::INFO)).wrap().selectable(true));
                 }
+                if let Some(run) = p.run {
+                    let stamp = tf("problems.run_stamp", &[("run", &run.id), ("time", &format!("{:.2}", run.start))]);
+                    let records = tf("console.records", &[("count", &run.records)]);
+                    if ui.button(format!("{stamp} · {records}")).on_hover_text(t("problems.open_run")).clicked() {
+                        actions.push(Action::ShowRun(run.id));
+                    }
+                }
+                let tag = match p.source {
+                    Source::Check => t("problems.source_check"),
+                    Source::Build => t("game.build"),
+                    Source::Runtime => t("problems.source_runtime"),
+                };
+                let title = p.code.as_ref().map_or_else(|| tag.to_owned(), |code| format!("{tag} · {code}"));
+                egui::CollapsingHeader::new(RichText::new(title).small().color(theme::TEXT_DIM))
+                    .id_salt((index, &p.file, p.line, p.run.map(|r| r.id)))
+                    .show(ui, |ui| {
+                        if let Some(frame) = frame {
+                            ui.add(egui::Label::new(frame).wrap().selectable(true));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(t("ai.ask_problem")).clicked() {
+                                crate::ai::panel::ask_problem(ui, root, p.file.as_deref(), p.line);
+                            }
+                        });
+                    });
                 ui.separator();
             }
         });
