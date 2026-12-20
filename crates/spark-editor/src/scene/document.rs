@@ -214,6 +214,7 @@ pub struct SceneDocument {
     selection: Vec<NodeId>,
     /// A view mask only. Never serialized or pushed onto the command stack.
     pub(super) hidden: HashSet<NodeId>,
+    recent_deletion: Option<(u64, std::time::Instant, String, usize)>,
     /// Baselines for hot reload, including instances only in history. A matching id does not imply membership.
     instances: HashMap<NodeId, PrefabInstance>,
     /// Prefab versions used to build the current world, retained until reload.
@@ -259,6 +260,7 @@ impl SceneDocument {
             creation_names: Default::default(),
             selection: Vec::new(),
             hidden: HashSet::new(),
+            recent_deletion: None,
             instances: HashMap::new(),
             prefab_loader: FsLoader::new(root, true),
             override_cache: None,
@@ -994,8 +996,22 @@ impl SceneDocument {
             return Err(e);
         }
         let cmds: Vec<Command> = tops.iter().map(|n| Command::Delete { node: n.clone() }).collect();
+        let first = self.display_name(&tops[0]);
+        let before = self.world.scene.len();
         self.apply(Command::Batch(cmds))?;
+        let removed = before.saturating_sub(self.world.scene.len());
+        self.recent_deletion = Some((self.revision, std::time::Instant::now(), first, removed));
         Ok(tops.len())
+    }
+
+    /// Only expose Undo while the deletion is still the top operation.
+    pub(super) fn recent_deletion(&self) -> Option<(&str, usize, std::time::Duration)> {
+        let (revision, when, name, count) = self.recent_deletion.as_ref()?;
+        if self.revision != *revision || !self.can_undo() {
+            return None;
+        }
+        let remaining = std::time::Duration::from_secs(8).checked_sub(when.elapsed())?;
+        Some((name, *count, remaining))
     }
 
     pub fn delete_selected(&mut self) -> Result<usize, String> {

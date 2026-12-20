@@ -1,6 +1,6 @@
 //! Dock tab viewer, global keyboard shortcuts, insert presets, and empty-project start page.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
 use egui_dock::TabViewer;
@@ -28,11 +28,27 @@ use super::profiler::{GameRun, ProfilerPanel};
 use super::viewport::Viewport;
 use super::{Action, Tab};
 
+impl Viewer<'_> {
+    /// Keep adding ancestors only while another open document has the same suffix.
+    fn tab_name(&self, path: &Path) -> String {
+        let local = path.strip_prefix(self.root).unwrap_or(path);
+        let mut suffix = PathBuf::new();
+        for part in local.components().rev() {
+            suffix = Path::new(part.as_os_str()).join(suffix);
+            if !self.open_paths.iter().any(|other| other != path && other.ends_with(&suffix)) {
+                break;
+            }
+        }
+        suffix.components().collect::<PathBuf>().display().to_string()
+    }
+}
+
 /// Draws the tabs; borrows the parts of the workspace the panels need.
 pub(super) struct Viewer<'a> {
     pub(super) root: &'a Path,
     pub(super) drawer: Option<(Tab, bool)>,
     pub(super) current: Option<Tab>,
+    pub(super) open_paths: Vec<PathBuf>,
     pub(super) dock_groups: Vec<(egui_dock::NodePath, Tab)>,
     pub(super) pinned: bool,
     pub(super) separate: bool,
@@ -265,12 +281,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Start => plain(icon::HOME, t("tab.start")),
             Tab::Explorer => plain(icon::FOLDER, t("tab.explorer")),
             Tab::Doc(path) => {
-                let duplicate = self.docs.iter().any(|d| d.path.as_path() != path.as_path() && d.path.file_name() == path.file_name());
-                let name = if duplicate {
-                    path.strip_prefix(self.root).unwrap_or(path).display().to_string()
-                } else {
-                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                };
+                let name = self.tab_name(path);
                 let (glyph, _) = explorer::path_icon(path);
                 match self.docs.get(path) {
                     Some(d) if d.conflict => RichText::new(format!("{}  {name}", icon::WARN)).color(theme::ERROR).into(),
@@ -278,11 +289,7 @@ impl TabViewer for Viewer<'_> {
                     _ => plain(glyph, &name),
                 }
             }
-            Tab::Asset(path) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let folder = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or_default();
-                plain(assets::icon_for(path), &format!("{name}  ·  {folder}"))
-            }
+            Tab::Asset(path) => plain(assets::icon_for(path), &self.tab_name(path)),
             Tab::Console => {
                 let (warnings, errors) = self.console.counts();
                 if warnings + errors > 0 {
@@ -365,6 +372,15 @@ impl TabViewer for Viewer<'_> {
                             || (matches!(tab, Tab::Hierarchy | Tab::Inspector)
                                 && (self.code().is_none() || self.pinned && matches!(tab, Tab::Inspector))))),
             );
+        }
+        if matches!(tab, Tab::Inspector)
+            && self.pinned
+            && (self.tilemap.is_some() || self.asset.is_some() || self.current == Some(Tab::Viewport))
+            && let Some(doc) = self.scene.as_ref()
+            && let Some(name) = self.inspector.pinned_name(doc)
+        {
+            let text = format!("{} · {name}", t("studio.pin_paused"));
+            ui.add(egui::Label::new(RichText::new(&text).small().color(theme::WARN)).truncate()).on_hover_text(text);
         }
         match tab {
             Tab::Start => start_page(ui, self.actions, self.settings.play_key.label()),

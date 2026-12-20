@@ -39,7 +39,8 @@ pub use terrain::TerrainTarget;
 
 /// Width of the label column: a share of the panel, within limits.
 fn label_width(ui: &egui::Ui) -> f32 {
-    (ui.available_width() * 0.38).clamp(78.0, 150.0)
+    let fraction = ui.data(|d| d.get_temp::<f32>(egui::Id::new("property-label-share"))).unwrap_or(0.38);
+    (ui.available_width() * fraction).clamp(78., (ui.available_width() - 85.).clamp(78., 280.))
 }
 
 /// Ranges in the registry use `f32::MAX` / `f32::MIN` for "no bound"; anything this large is treated as unbounded
@@ -418,7 +419,25 @@ fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui
         } else {
             label_width(ui)
         };
+        let full_width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ui.spacing().interact_size.y), egui::Sense::hover());
+        if full_width >= 205. && !doc.starts_with("body.") && !doc.starts_with("body2d.") {
+            let divider = egui::Rect::from_center_size(rect.right_center() + egui::vec2(2., 0.), egui::vec2(6., rect.height()));
+            let response = ui
+                .interact(divider, ui.next_auto_id().with("resize-caption"), egui::Sense::click_and_drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            let id = egui::Id::new("property-label-share");
+            if response.double_clicked() {
+                ui.data_mut(|d| d.remove::<f32>(id));
+            } else if response.dragged()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                ui.data_mut(|d| d.insert_temp(id, ((pos.x - rect.left()) / full_width).clamp(0.24, 0.65)));
+            }
+            if response.hovered() || response.dragged() {
+                ui.painter().vline(divider.center().x, divider.y_range(), (2., theme::ACCENT));
+            }
+        }
         // `place` paints into the reserved cell without moving the cursor a
         // second time according to the width of each translated label.
         let shown = theme::pretty(label);
@@ -1508,6 +1527,10 @@ impl InspectorPanel {
         if self.world_mode { &[] } else { self.locked.as_ref().map_or_else(|| doc.selection(), std::slice::from_ref) }
     }
 
+    pub(crate) fn pinned_name(&self, doc: &SceneDocument) -> Option<String> {
+        self.locked.as_ref().map(|id| doc.display_name(id))
+    }
+
     /// Global selection commands must never edit an unrelated pinned inspector.
     pub(crate) fn pinned_to(&self, doc: &SceneDocument) -> bool {
         self.scene == doc.path() && self.locked.as_ref().is_some_and(|id| doc.object(id).is_some())
@@ -1805,7 +1828,7 @@ impl InspectorPanel {
             match picker.show(ui, doc, &selection) {
                 picker::Outcome::Waiting => {}
                 picker::Outcome::Cancelled => self.picker = None,
-                picker::Outcome::Attached(name) => {
+                picker::Outcome::Attached(name) | picker::Outcome::Inspect(name) => {
                     self.picker = None;
                     self.last_error = None;
                     self.filter.clear();
@@ -1848,6 +1871,10 @@ impl InspectorPanel {
         }
         if !compact {
             ui.label(RichText::new(t("inspector.environment_hint")).color(theme::TEXT_DIM).small());
+            let response = theme::search_field(ui, &mut self.filter, t("inspect_ui.filter_fields"), ui.available_width());
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.filter.clear();
+            }
             ui.add_space(4.0);
         }
         let value = Environment::of(&doc.world.scene).to_value();
@@ -1862,7 +1889,32 @@ impl InspectorPanel {
             if compact {
                 ui.spacing_mut().item_spacing.y = 2.0;
             }
-            struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false);
+            let query = self.filter.trim().to_lowercase();
+            if compact || query.is_empty() {
+                struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false);
+            } else {
+                let mut found = false;
+                for field in Environment::type_info().fields {
+                    if field.flags.contains(FieldFlags::HIDDEN) || field.flags.contains(FieldFlags::TRANSIENT) {
+                        continue;
+                    }
+                    let matches =
+                        |path: &str| path.contains(&query) || field_label(path, true).is_some_and(|s| s.to_lowercase().contains(&query));
+                    let children: &[&str] = match field.name {
+                        "sun" => &["sun.direction", "sun.color", "sun.intensity"],
+                        "fog" => &["fog.near", "fog.far", "fog.color"],
+                        "sky" => &["sky.top", "sky.bottom", "sky.blend", "sky.lighting"],
+                        _ => &[],
+                    };
+                    if matches(field.name) || children.iter().any(|name| matches(name)) {
+                        field_row(ui, &mut cx, field, false, field.name, value.field(field.name).unwrap_or(&Value::None));
+                        found = true;
+                    }
+                }
+                if !found {
+                    ui.weak(t("hierarchy.no_results"));
+                }
+            }
         });
         if let Err(error) = property::Menu::show(&mut cx, None) {
             events.push(SceneEvent::Error(error));

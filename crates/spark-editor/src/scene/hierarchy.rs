@@ -431,6 +431,21 @@ impl HierarchyPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, failed: &HashSet<NodeId>, events: &mut Vec<SceneEvent>) {
         let mut actions = Vec::new();
         let panel_id = ui.id().with(("hierarchy", doc.path()));
+        if let Some((name, count, remaining)) = doc.recent_deletion() {
+            ui.ctx().request_repaint_after(remaining);
+            let text = format!("{} · {name} ({count})", t("studio.removed"));
+            let undo = ui
+                .horizontal(|ui| {
+                    let width = (ui.available_width() - 86.).max(1.);
+                    ui.add_sized([width, 24.], egui::Label::new(egui::RichText::new(&text).color(theme::WARN)).truncate())
+                        .on_hover_text(&text);
+                    ui.button(t("scene.undo")).on_hover_text("Ctrl+Z").clicked()
+                })
+                .inner;
+            if undo && let Err(error) = doc.undo() {
+                events.push(SceneEvent::Error(error));
+            }
+        }
         let search = ui
             .horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;

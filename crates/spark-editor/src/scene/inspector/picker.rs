@@ -78,7 +78,7 @@ fn conflict(doc: &SceneDocument, selection: &[NodeId], name: &str) -> Option<Str
         _ => return None,
     })?;
     let names = selection.iter().filter(|id| super::has_component(doc, id, other)).map(|id| doc.display_name(id)).collect::<Vec<_>>();
-    (!names.is_empty()).then(|| format!("{} · {} · {}", t("inspect_ui.incompatible"), describe(other.name).title, names.join(", ")))
+    (!names.is_empty()).then(|| format!("{} · {} · {}", t("studio.body_conflict"), describe(other.name).title, names.join(", ")))
 }
 
 /// All mutations go through the normal command path. A batch fills missing slots without
@@ -109,6 +109,7 @@ pub(super) enum Outcome {
     Waiting,
     Cancelled,
     Attached(&'static str),
+    Inspect(&'static str),
 }
 
 pub(super) struct Picker {
@@ -140,6 +141,7 @@ impl Picker {
         let ctx = ui.ctx();
         let mut close = false;
         let mut choice = None;
+        let mut inspect = None;
         let mut back = false;
         let target = match selection {
             [one] => doc.display_name(one),
@@ -170,7 +172,15 @@ impl Picker {
                 let (picked, current) = self.component_ui(ui);
                 let problem = current.and_then(|name| conflict(doc, selection, name));
                 if let Some(message) = &problem {
-                    ui.colored_label(theme::WARN, message);
+                    ui.horizontal(|ui| {
+                        if selection.len() == 1 {
+                            let name = if current == Some("body") { "body2d" } else { "body" };
+                            if ui.link(t("studio.show_body")).clicked() {
+                                inspect = Some(name);
+                            }
+                        }
+                        ui.add(egui::Label::new(RichText::new(message).color(theme::WARN)).truncate()).on_hover_text(message);
+                    });
                 }
                 let label = if current == Some("script") { format!("{}…", t("inspector.add")) } else { t("inspector.add").to_owned() };
                 match Actions::new(&label).enabled(current.is_some() && problem.is_none()).navigation().show(ui) {
@@ -181,6 +191,9 @@ impl Picker {
                 }
             }
         });
+        if let Some(name) = inspect {
+            return Outcome::Inspect(name);
+        }
         if close || modal.is_none() {
             return Outcome::Cancelled;
         }

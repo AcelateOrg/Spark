@@ -9,6 +9,7 @@ use spark_project::template::Template;
 use crate::app::AppAction;
 use crate::i18n::{Lang, t, tf};
 mod preferences;
+mod starters;
 use crate::settings::{Settings, now_unix};
 use crate::theme::{self, icon};
 pub(crate) use preferences::{Decision, Preferences};
@@ -376,6 +377,7 @@ impl WelcomeScreen {
         ui.add_space(4.0);
         let query = self.search.trim().to_lowercase();
         let mut pending = None;
+        let mut starter = None;
         let mut rows = |ui: &mut egui::Ui| {
             let mut found = 0;
             let mut missed = 0;
@@ -398,6 +400,9 @@ impl WelcomeScreen {
                     ui.add(egui::Label::new(RichText::new(t("welcome.empty_title")).strong().size(16.0)).wrap());
                     ui.add(egui::Label::new(RichText::new(t("welcome.empty_body")).color(theme::TEXT_DIM)).wrap());
                     ui.add_space(8.0);
+                    if scroll && self.rows.is_empty() {
+                        starter = starters::choose(ui);
+                    }
                 } else if missed == 0 {
                     ui.label(t("hub.no_match"));
                 } else if query.is_empty() {
@@ -431,6 +436,9 @@ impl WelcomeScreen {
             egui::ScrollArea::vertical().id_salt("hub-recent").auto_shrink([false, false]).show(ui, rows);
         } else {
             rows(ui);
+        }
+        if let Some(template) = starter {
+            self.start(settings, template);
         }
         if let Some((path, cmd)) = pending {
             self.notice = None;
@@ -481,6 +489,12 @@ impl WelcomeScreen {
                 let name = ui.add(egui::TextEdit::singleline(&mut np.name).desired_width(f32::INFINITY)).labelled_by(name_label.id);
                 if std::mem::take(&mut np.focus) {
                     name.request_focus();
+                    let mut state = egui::TextEdit::load_state(ui.ctx(), name.id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(np.name.chars().count()),
+                    )));
+                    state.store(ui.ctx(), name.id);
                 }
                 let location_label = ui.label(t("welcome.location"));
                 let location = ui
@@ -497,6 +511,10 @@ impl WelcomeScreen {
                         response
                     })
                     .inner;
+                if let Some(error) = &np.error {
+                    let field = if error == t("hub.bad_location") { &location } else { &name };
+                    ui.painter().rect_stroke(field.rect, 4., (1.5, theme::ERROR), egui::StrokeKind::Inside);
+                }
                 if location.changed() || name.changed() {
                     np.error = None;
                 }
@@ -506,7 +524,8 @@ impl WelcomeScreen {
             });
             let target = PathBuf::from(np.location.trim()).join(np.name.trim());
             let preview = if ui.available_width() < 410. {
-                format!("… / {}", np.name.trim())
+                let parent = Path::new(np.location.trim()).file_name().unwrap_or_default().to_string_lossy();
+                format!("… / {parent} / {}", np.name.trim())
             } else {
                 tf("welcome.will_create", &[("path", &target.display())])
             };

@@ -792,7 +792,16 @@ impl Workspace {
         let pinned = self.scene.as_ref().is_some_and(|doc| self.inspector.pinned_to(doc));
         let separate = tab_visible(&self.dock, &Tab::Inspector) && !pinned;
         let dock_groups = self.dock.iter_leaves().filter_map(|(path, leaf)| Some((path, leaf.tabs.get(leaf.active.0)?.clone()))).collect();
+        let open_paths = self
+            .dock
+            .iter_all_tabs()
+            .filter_map(|(_, tab)| match tab {
+                Tab::Asset(path) | Tab::Doc(path) => Some(path.to_owned()),
+                _ => None,
+            })
+            .collect();
         let mut viewer = Viewer {
+            open_paths,
             dock_groups,
             current,
             pinned,

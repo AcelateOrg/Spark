@@ -253,6 +253,7 @@ impl Console {
         let font = FontId::monospace(12.5);
         let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
         let narrow = ui.available_width() < 420.0;
+        let mut isolate = None;
         egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(
             ui,
             row_height,
@@ -262,6 +263,27 @@ impl Console {
                     let line = &self.lines[span.start - self.dropped];
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        let more = theme::icon_button_sized(ui, icon::MENU, false, t("studio.read_line"), row_height);
+                        egui::Popup::menu(&more).id(ui.id().with(("log-detail", span.start))).show(|ui| {
+                            let available = ui.ctx().content_rect().size();
+                            ui.set_width((available.x - 56.).clamp(128., 520.));
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(run) = line.run
+                                    && ui.button(format!("{} #{run}", t("studio.focus_run"))).clicked()
+                                {
+                                    isolate = Some(run);
+                                    ui.close();
+                                }
+                                if theme::icon_button(ui, icon::COPY, false, t("console.copy_hint")).clicked() {
+                                    ui.ctx().copy_text(line.text.clone());
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
+                            egui::ScrollArea::vertical().max_height((available.y * 0.5).min(320.)).show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&line.text).font(font.clone())).wrap().selectable(true));
+                            });
+                        });
                         if !narrow {
                             ui.label(RichText::new(format!("{:>8.2}", line.time)).font(font.clone()).color(theme::TEXT_FAINT));
                             ui.label(RichText::new(job_tag(line.job)).font(font.clone()).color(theme::TEXT_DIM));
@@ -296,6 +318,9 @@ impl Console {
                 }
             },
         );
+        if let Some(id) = isolate {
+            self.focus_run(Some(id));
+        }
     }
 }
 
