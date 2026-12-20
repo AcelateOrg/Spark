@@ -11,12 +11,37 @@ use crate::i18n::{Lang, t};
 
 const MAX_RECENT: usize = 30;
 
+/// Restrict the binding to keys that do not overlap an editor or OS command.
+/// Stop and restart keep their existing, independent shortcuts.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PlayKey {
+    F9,
+    F10,
+    #[default]
+    #[serde(other)]
+    F5,
+}
+impl PlayKey {
+    pub fn key(self) -> eframe::egui::Key {
+        use eframe::egui::Key;
+        match self {
+            Self::F5 => Key::F5,
+            Self::F9 => Key::F9,
+            Self::F10 => Key::F10,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        self.key().name()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     /// `None` = follow the OS language.
     pub language: Option<Lang>,
     pub ui_scale: f32,
+    pub play_key: PlayKey,
     pub editor_font_size: f32,
     /// Explicit `spark` executable (`None` = auto-detect).
     pub spark_path: Option<PathBuf>,
@@ -44,6 +69,7 @@ impl Default for Settings {
         Self {
             language: None,
             ui_scale: 1.0,
+            play_key: PlayKey::default(),
             editor_font_size: 14.0,
             spark_path: None,
             save_before_run: true,

@@ -425,7 +425,24 @@ impl ParticlePreview {
             Ok(spec) => spec,
             Err(blocked) => {
                 self.clear();
-                ui.label(blocked.text());
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.16).clamp(0., 60.));
+                    theme::symbol_label(ui, icon::PARTICLES, 34., theme::ACCENT);
+                    ui.strong(t("tab.particle_preview"));
+                    ui.label(blocked.text());
+                    if let [id] = doc.selection()
+                        && matches!(blocked, Blocked::NoParticles)
+                    {
+                        let label = format!("{} · {}", t("studio.emitter"), doc.display_name(id));
+                        if ui.button(label).clicked()
+                            && let Err(error) = doc.add_component(&[id.clone()], "particles", None)
+                        {
+                            events.push(SceneEvent::Error(error));
+                        }
+                    } else if ui.button(t("tab.hierarchy")).clicked() {
+                        events.push(SceneEvent::ShowHierarchy);
+                    }
+                });
                 return;
             }
         };

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Align, Color32, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use engine::{NodeId, Vec3};
+use spark_reflect::Value;
 
 use super::document::{NewNode, NodeKind, PrefabRole, SceneDocument};
 use super::{AssetDrag, SceneEvent};
@@ -159,7 +160,27 @@ pub fn build_rows(doc: &SceneDocument, is_open: impl Fn(&NodeId, usize) -> bool)
 pub fn filter_rows(doc: &SceneDocument, needle: &str) -> Vec<Row> {
     let needle = needle.trim().to_lowercase();
     let mut rows = build_rows(doc, |_, _| true);
-    rows.retain(|r| matches(&doc.name(&r.id), r.id.as_ref(), &needle));
+    let component = needle.strip_prefix("type:").and_then(|key| engine::registry::registry().component(key.trim()));
+    rows.retain(|r| {
+        if let Some(component) = component {
+            return doc.object(&r.id).is_some_and(|o| (component.get)(&doc.world.scene[o]).is_some());
+        }
+        let name = doc.name(&r.id);
+        if matches(&name, r.id.as_ref(), &needle) {
+            return true;
+        }
+        if !needle.contains('/') {
+            return false;
+        }
+        let mut segments = vec![doc.display_name(&r.id)];
+        let mut parent = doc.parent(&r.id);
+        while let Some(p) = parent {
+            segments.push(doc.display_name(&p));
+            parent = doc.parent(&p);
+        }
+        segments.reverse();
+        segments.join("/").to_lowercase().contains(&needle)
+    });
     let exact = needle.trim_start_matches('#');
     rows.sort_by_key(|r| r.id.as_ref().to_lowercase() != exact);
     for r in &mut rows {
@@ -176,7 +197,10 @@ pub fn matches(name: &str, id: &str, needle_lower: &str) -> bool {
     if let Some(key) = needle_lower.strip_prefix('#') {
         return id == key;
     }
-    needle_lower.is_empty() || name.to_lowercase().contains(needle_lower) || id.contains(needle_lower)
+    needle_lower.is_empty()
+        || name.to_lowercase().contains(needle_lower)
+        || id == needle_lower
+        || (name.is_empty() && id.contains(needle_lower))
 }
 
 /// Where on a row something is dropped.
@@ -249,6 +273,7 @@ enum Action {
     Script(NodeId),
     SetOpen(NodeId, usize, bool),
     SetVisible(NodeId, bool),
+    GameVisibility(NodeId, bool),
     Create(NewNode, Option<NodeId>),
     Duplicate,
     StartRename(NodeId),
@@ -479,15 +504,16 @@ impl HierarchyPanel {
         }
 
         ui.spacing_mut().item_spacing.y = 0.0;
+        let row_height = if filtering { 44. } else { ROW };
         let mut area = egui::ScrollArea::vertical().id_salt((panel_id, filtering)).auto_shrink([false, false]);
         if let Some(i) = self.scroll_to.take().and_then(|id| rows.iter().position(|r| r.id == id)) {
-            area = area.vertical_scroll_offset((i as f32 * ROW - (list_rect.height() - ROW) * 0.5).max(0.0));
+            area = area.vertical_scroll_offset((i as f32 * row_height - (list_rect.height() - row_height) * 0.5).max(0.0));
         }
         let mut renaming = self.renaming.take();
         let mut rename_done = false;
         // A drop that a row took must not also count as a drop on the empty space behind it.
         let mut row_took_drop = false;
-        area.show_rows(ui, ROW, rows.len(), |ui, range| {
+        area.show_rows(ui, row_height, rows.len(), |ui, range| {
             if rows.is_empty() {
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| {
@@ -624,6 +650,7 @@ impl HierarchyPanel {
                 }
             }
             Action::SetOpen(id, depth, open) => self.set_open(id, depth, open),
+            Action::GameVisibility(id, visible) => doc.set_property(&[id], "visible", Value::Bool(visible), false)?,
             Action::SetVisible(id, visible) => {
                 if visible {
                     doc.hidden.remove(&id);
@@ -693,7 +720,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     let doc = ctx.doc;
     let id = &row.id;
     let width = ui.available_width().max(1.0);
-    let (_, rect) = ui.allocate_space(vec2(width, ROW));
+    let (_, rect) = ui.allocate_space(vec2(width, if ctx.filtering { 44. } else { ROW }));
     // The id comes from the node, not from the position in the list: a drag survives scrolling.
     let key: &str = id.as_ref();
     let mut resp = ui.interact(rect, ctx.panel_id.with(("row", key)), Sense::CLICK | Sense::DRAG);
@@ -762,12 +789,16 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             (Some(PrefabRole::Member(_)), _) => (name, theme::TEXT_DIM),
             (None, _) => (name, if visible { theme::TEXT } else { theme::TEXT_DIM }),
         };
-        let text = if ctx.filtering {
-            let parent = row.parent.as_ref().map(|p| doc.display_name(p)).unwrap_or_default();
-            format!("{text}  ·  #{id}  {parent}")
-        } else {
-            text
-        };
+        if ctx.filtering {
+            let parent = row.parent.as_ref().map(|p| format!("{} / ", doc.display_name(p))).unwrap_or_default();
+            painter.with_clip_rect(name_rect).text(
+                pos2(name_rect.left(), y + 8.),
+                egui::Align2::LEFT_CENTER,
+                format!("{parent}#{id}"),
+                FontId::proportional(11.5),
+                theme::TEXT_DIM,
+            );
+        }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, &text));
         let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(13.5), color);
         job.sections[0].format.italics = member;
@@ -789,7 +820,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
                 ui.weak(t("hierarchy.keys"));
             }
         });
-        let pos = pos2(name_rect.left(), y - galley.size().y * 0.5);
+        let pos = pos2(name_rect.left(), y - galley.size().y * 0.5 - if ctx.filtering { 8. } else { 0. });
         painter.with_clip_rect(name_rect).galley(pos, galley, color);
     }
     if is_failed {
@@ -910,6 +941,16 @@ fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, fi
         }
         if ui.button(format!("{}  {}", icon::CAMERA, t("hierarchy.frame"))).clicked() {
             actions.push(Action::Focus(id.clone()));
+        }
+        if let Some(oid) = doc.object(id) {
+            let mut shown = !doc.hidden.contains(id);
+            if ui.checkbox(&mut shown, t("studio.editor_visible")).changed() {
+                actions.push(Action::SetVisible(id.clone(), shown));
+            }
+            let mut game = doc.world.scene[oid].visible;
+            if ui.checkbox(&mut game, t("studio.game_visible")).changed() {
+                actions.push(Action::GameVisibility(id.clone(), game));
+            }
         }
         if script_path(doc, id).is_some() && ui.button(format!("{}  {}", icon::SCRIPT, t("hierarchy.script"))).clicked() {
             actions.push(Action::Script(id.clone()));

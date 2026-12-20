@@ -170,6 +170,18 @@ impl Search {
             let key = if by_path { file.folded.as_ref() } else { file.folded.rsplit('/').next().unwrap_or_default() };
             key.contains(text).then_some(i)
         }));
+        if !text.is_empty() {
+            self.hits.sort_by_key(|&id| {
+                let path = self.files[id].folded.as_ref();
+                if path == text {
+                    0
+                } else if path.rsplit('/').next() == Some(text) {
+                    1
+                } else {
+                    2
+                }
+            });
+        }
         // A folder is scanned before loose files. Enter on a project filename must not
         // open a nested project's manifest instead. Preserve qualified paths and type filters.
         if let Some(slot) = ROOT_DOCUMENTS.iter().position(|&(name, _)| text.eq_ignore_ascii_case(name))
@@ -337,6 +349,8 @@ impl Explorer {
                     self.nodes = scan.nodes;
                     self.search = scan.search;
                     self.scan_issue = scan.first_issue;
+                    let paths = self.palette_files().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+                    crate::project_index::Snapshot::publish(ctx, &self.root, paths, self.scan_issue.is_some());
                     // A scan started before a create/rename is already stale. Reconcile only
                     // against a complete, current snapshot; never stat selected files in the UI.
                     if !self.needs_scan && self.scan_issue.is_none() {

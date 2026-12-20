@@ -240,30 +240,10 @@ impl Files {
         let size = ui.ctx().content_rect().size();
         ui.set_width((size.x - 56.0).clamp(110.0, 320.0));
         theme::search_field(ui, &mut self.search, t("inspect_ui.browse"), ui.available_width());
-        let needle = self.search.trim().to_lowercase();
-        let mut picked = None;
-        egui::ScrollArea::vertical().max_height((size.y * 0.45).min(270.0)).show(ui, |ui| {
-            if !self.index.ready(ui) {
-                return;
-            }
-            let mut matching = self.index.paths.iter().filter(|p| p.to_lowercase().contains(&needle)).peekable();
-            if matching.peek().is_none() {
-                ui.weak(if self.index.paths.is_empty() { t("inspect_ui.no_files") } else { t("hierarchy.no_results") });
-            }
-            for path in matching.by_ref().take(200) {
-                let button = egui::Button::selectable(false, path.as_str())
-                    .right_text("")
-                    .truncate()
-                    .min_size(egui::vec2(ui.available_width(), 24.0));
-                if ui.add(button).on_hover_text(path).clicked() {
-                    picked = Some(path.clone());
-                    ui.close();
-                }
-            }
-            if matching.next().is_some() {
-                ui.weak(t("inspect_ui.too_many"));
-            }
-        });
+        let picked = self.index.choose(ui, &self.search, (size.y * 0.45).min(270.), theme::icon::IMAGE);
+        if picked.is_some() {
+            ui.close();
+        }
         picked
     }
 }
@@ -287,18 +267,6 @@ impl InspectorPanel {
         if filtered && !engine::MATERIAL_ASSETS.iter().any(|f| matches(f, needle)) {
             self.files = Files::default();
             return;
-        }
-        // The studio follows the live scene selection, not a pinned Inspector.
-        if !filtered
-            && selection.len() == 1
-            && doc.world.scene[oid].mesh.is_some()
-            && self.matches_selection(doc)
-            && ui
-                .add(egui::Button::new(t("tab.material_preview")).min_size(egui::vec2(ui.available_width(), 26.)).truncate())
-                .on_hover_text(t("surface_study.open"))
-                .clicked()
-        {
-            events.push(SceneEvent::MaterialWorkbench);
         }
         let populated = engine::MATERIAL_ASSETS.iter().filter(|f| doc.world.material_asset(&material, f).is_some()).count();
         let title = format!("{}  ·  {populated}/{}", t("inspect_ui.maps"), engine::MATERIAL_ASSETS.len());

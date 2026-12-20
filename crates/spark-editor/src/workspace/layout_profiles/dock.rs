@@ -136,7 +136,7 @@ impl Board {
 }
 
 impl Workspace {
-    pub(super) fn layout_snapshot(&self) -> Option<toml::Value> {
+    pub(in crate::workspace) fn layout_snapshot(&self) -> Option<toml::Value> {
         let bounds = self.dock.main_surface().root_node()?.rect()?;
         let mut surfaces = Vec::new();
         for (index, surface) in self.dock.iter_surfaces_indexed() {

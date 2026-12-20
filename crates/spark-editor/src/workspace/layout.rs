@@ -82,11 +82,14 @@ impl Workspace {
                 Err(e) => log::warn!("file watcher: {e}"),
             }
         }
+        self.play_key = settings.play_key;
         self.poll(toasts);
         if !self.viewport.play_active() && self.before_play.is_some() {
             self.return_from_play();
         }
         self.poll_assistant(&ctx);
+        // Keep shared file pickers usable when the Project drawer is folded.
+        self.explorer.palette_index(&ctx);
         if let Some(text) = self.shot_ask.take() {
             self.show_tab(Tab::Assistant);
             self.assistant_send(text, settings, true);
@@ -432,7 +435,12 @@ impl Workspace {
                 }
             });
         }
-        let table = global_shortcuts();
+        let mut table = global_shortcuts();
+        for (binding, action) in &mut table {
+            if matches!(action, Action::TogglePlay) && binding.modifiers == Modifiers::NONE {
+                binding.logical_key = self.play_key.key();
+            }
+        }
         let on = shortcut_fires(ShortcutScope::Global, dialog, game, typing);
         ui.input_mut(|i| {
             for (shortcut, action) in table {
@@ -581,7 +589,7 @@ impl Workspace {
             });
             ui.menu_button(t("menu.game"), |ui| {
                 let viewport_idle = !self.viewport.play_active();
-                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), "F5", viewport_idle) {
+                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), self.play_key.label(), viewport_idle) {
                     actions.push(Action::TogglePlay);
                 }
                 if item(ui, &format!("{} {}", icon::RUN, t("game.run_devtools")), "", !running) {
@@ -636,7 +644,9 @@ impl Workspace {
                     }
                 }
                 ui.separator();
-                ui.menu_button(t("layouts.title"), |ui| super::layout_profiles::menu(ui, profiles, actions));
+                ui.menu_button(t("layouts.title"), |ui| {
+                    super::layout_profiles::menu(ui, profiles, self.layout_snapshot().as_ref(), actions)
+                });
                 if let Some((_, folded)) = self.drawer_state()
                     && item(ui, if folded { t("workbench.unfold") } else { t("workbench.fold") }, "Ctrl+J", true)
                 {

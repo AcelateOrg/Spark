@@ -781,6 +781,20 @@ impl SceneDocument {
         self.world.find_node(id)
     }
 
+    pub(super) fn masked(&self, id: &NodeId) -> bool {
+        if self.hidden.is_empty() {
+            return false;
+        }
+        let mut current = self.object(id);
+        while let Some(oid) = current {
+            if self.world.node_id_of(oid).is_some_and(|node| self.hidden.contains(node)) {
+                return true;
+            }
+            current = self.world.scene[oid].parent();
+        }
+        false
+    }
+
     pub fn id_of(&self, oid: ObjectId) -> Option<NodeId> {
         self.world.node_id_of(oid).cloned()
     }

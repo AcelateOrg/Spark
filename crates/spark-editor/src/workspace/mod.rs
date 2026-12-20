@@ -311,6 +311,7 @@ pub struct Workspace {
     dock_lang: Option<Lang>,
     geometry: drawer::Geometry,
     layout_fit: Option<layout_profiles::Fit>,
+    play_key: crate::settings::PlayKey,
     /// A play session borrows the middle view; Stop returns to this exact editor tab if still open.
     before_play: Option<Tab>,
     recent_work: Option<Tab>,
@@ -430,6 +431,7 @@ impl Workspace {
             dock: default_layout(),
             geometry: drawer::Geometry::default(),
             layout_fit: None,
+            play_key: settings.play_key,
             before_play: None,
             recent_work: None,
             dock_lang: None,
@@ -833,6 +835,40 @@ impl Workspace {
         let mut written = Vec::new();
         let mut failed = Vec::new();
         let display = |p: &std::path::Path, root: &std::path::Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        // Avoid partial writes for conflicts already known at the start of Save All.
+        // Each writer still rechecks its revision at the actual commit point.
+        let mut waiting = Vec::new();
+        if let Some(scene) = self.scene.as_mut().filter(|s| s.is_dirty()) {
+            let file = display(scene.path(), &self.project.root);
+            if scene.conflict || scene.changed_on_disk() {
+                scene.conflict = true;
+                failed.push(file);
+            } else {
+                waiting.push(file);
+            }
+        }
+        for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
+            let file = display(&doc.path, &self.project.root);
+            if doc.conflict || engine::file_tx::read_revision(&doc.path).is_ok_and(|now| now != doc.disk_version()) {
+                doc.conflict = true;
+                failed.push(file);
+            } else {
+                waiting.push(file);
+            }
+        }
+        if !failed.is_empty() {
+            self.write_drafts();
+            let report = format!(
+                "{} · {}\n{} · {}",
+                t("studio.conflict"),
+                failed.join(", "),
+                t("studio.waiting"),
+                if waiting.is_empty() { "—".to_owned() } else { waiting.join(", ") }
+            );
+            self.console.push(editor_line(JobKind::Run, Level::Error, report.clone(), &self.clock));
+            toasts.error(report);
+            return false;
+        }
         if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty()) {
             let file = display(scene.path(), &self.project.root);
             if self.save_scene(toasts) {

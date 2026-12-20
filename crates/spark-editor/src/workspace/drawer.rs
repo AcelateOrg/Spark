@@ -9,6 +9,8 @@ use egui_dock::{DockState, Node, NodePath};
 #[derive(Default)]
 pub(super) struct Geometry {
     size: Vec2,
+    short_drawer: bool,
+    folded_before_short: bool,
     compact: bool,
     preferences: WorkspaceLayout,
     // Chat width is temporary: don't persist it as the Inspector preference.
@@ -67,7 +69,11 @@ impl Workspace {
     pub(super) fn layout_preferences(&self) -> WorkspaceLayout {
         let (cards, folders) = self.explorer.view_options();
         WorkspaceLayout {
-            folded: self.drawer_state().is_some_and(|(_, folded)| folded),
+            folded: if self.geometry.short_drawer {
+                self.geometry.folded_before_short
+            } else {
+                self.drawer_state().is_some_and(|(_, folded)| folded)
+            },
             tree_view: !cards,
             hide_folders: !folders,
             ..self.geometry.preferences
@@ -198,6 +204,16 @@ impl Workspace {
         let before = self.standard_splits()?;
         let compact = size.x < NARROW;
         let assistant_side = self.fit_assistant(true);
+        let short = size.y < 330.;
+        if short != self.geometry.short_drawer {
+            if short {
+                self.geometry.folded_before_short = self.drawer_state().is_some_and(|(_, folded)| folded);
+                self.fold_drawer(true);
+            } else {
+                self.fold_drawer(self.geometry.folded_before_short);
+            }
+            self.geometry.short_drawer = short;
+        }
         if self.geometry.size == size && self.geometry.assistant_side == assistant_side {
             return Some(before);
         }

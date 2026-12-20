@@ -32,6 +32,7 @@ mod os;
 mod process;
 
 mod preview;
+mod project_index;
 mod scene;
 mod settings;
 mod syntax;

@@ -18,13 +18,18 @@ use crate::toasts::Toasts;
 
 pub(super) use fit::Fit;
 
-pub(super) fn menu(ui: &mut Ui, profiles: &toml::Table, actions: &mut Vec<Action>) {
+pub(super) fn menu(ui: &mut Ui, profiles: &toml::Table, current: Option<&toml::Value>, actions: &mut Vec<Action>) {
     let mut command = None;
     ui.set_max_width(288.0);
+    ui.add(egui::Label::new(RichText::new(t("layouts.scope")).small().color(theme::TEXT_DIM)).wrap());
     if !profiles.is_empty() {
+        if current.is_some_and(|snapshot| !profiles.values().any(|p| p == snapshot)) {
+            ui.small(t("studio.layout_custom"));
+        }
         egui::ScrollArea::vertical().id_salt("saved-layouts").max_height(190.0).auto_shrink([false, true]).show(ui, |ui| {
             for name in profiles.keys() {
-                if ui.add(egui::Button::new(name).truncate()).on_hover_text(name).clicked() {
+                let active = current.is_some() && current == profiles.get(name);
+                if ui.add(egui::Button::selectable(active, name).truncate()).on_hover_text(name).clicked() {
                     command = Some(Action::ApplyLayout(name.clone()));
                 }
             }

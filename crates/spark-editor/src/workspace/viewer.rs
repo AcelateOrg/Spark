@@ -178,40 +178,76 @@ impl Viewer<'_> {
         });
         let mut files = self.docs.iter().map(|d| (&d.path, d.is_dirty(), d.conflict)).collect::<Vec<_>>();
         files.sort_by_key(|(path, _, _)| *path);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 24.0, files.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for &(path, dirty, conflict) in &files[range] {
-                let active = matches!(&self.current,Some(Tab::Doc(current)) if current==path);
-                let label = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-                let glyph = if conflict {
-                    icon::WARN
-                } else if dirty {
-                    icon::DOT
-                } else {
-                    icon::FILE_TEXT
-                };
-                let tint = if conflict {
-                    theme::ERROR
-                } else if dirty {
-                    theme::WARN
-                } else {
-                    theme::TEXT
-                };
-                let button = egui::Button::selectable(active, RichText::new(format!("{glyph}  {label}")).size(12.5).color(tint)).truncate();
-                let row = ui.add_sized([ui.available_width(), 24.0], button).on_hover_text(label);
-                if row.clicked() {
-                    self.actions.push(Action::ShowTab(Tab::Doc(path.clone())));
+        egui::ScrollArea::vertical()
+            .id_salt("open-documents")
+            .max_height(ui.available_height() * 0.32)
+            .auto_shrink([false, true])
+            .show_rows(ui, 24.0, files.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for &(path, dirty, conflict) in &files[range] {
+                    let active = matches!(&self.current,Some(Tab::Doc(current)) if current==path);
+                    let label = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+                    let glyph = if conflict {
+                        icon::WARN
+                    } else if dirty {
+                        icon::DOT
+                    } else {
+                        icon::FILE_TEXT
+                    };
+                    let tint = if conflict {
+                        theme::ERROR
+                    } else if dirty {
+                        theme::WARN
+                    } else {
+                        theme::TEXT
+                    };
+                    let button =
+                        egui::Button::selectable(active, RichText::new(format!("{glyph}  {label}")).size(12.5).color(tint)).truncate();
+                    let row = ui.add_sized([ui.available_width(), 24.0], button).on_hover_text(label);
+                    if row.clicked() {
+                        self.actions.push(Action::ShowTab(Tab::Doc(path.clone())));
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button(t("workbench.files")).clicked() {
+                            self.actions.push(Action::Locate(path.clone()));
+                            ui.close();
+                        }
+                        if ui.button(t("menu.close_tab")).clicked() {
+                            self.actions.push(Action::CloseDoc(path.clone()));
+                            ui.close();
+                        }
+                    });
                 }
-                row.context_menu(|ui| {
-                    if ui.button(t("workbench.files")).clicked() {
-                        self.actions.push(Action::Locate(path.clone()));
-                        ui.close();
+            });
+        ui.separator();
+        ui.strong(t("studio.source_files"));
+        let Some(snapshot) = crate::project_index::Snapshot::read(ui.ctx(), self.root) else {
+            ui.spinner();
+            return;
+        };
+        let files = snapshot.paths.iter().filter(|name| name.ends_with(".luau") || name.ends_with(".lua") || name.ends_with(".wgsl"));
+        let mut groups = std::collections::BTreeMap::new();
+        for path in files {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            groups.entry(folder).or_insert_with(Vec::new).push((path, name));
+        }
+        egui::ScrollArea::vertical().id_salt("project-sources").show(ui, |ui| {
+            for (folder, entries) in groups {
+                let mut list = |ui: &mut egui::Ui| {
+                    for (path, name) in &entries {
+                        let file = self.root.join(path);
+                        let active = matches!(&self.current,Some(Tab::Doc(current)) if *current==file);
+                        let link = egui::Button::selectable(active, format!("{}  {name}", icon::SCRIPT)).right_text("").truncate();
+                        if ui.add_sized([ui.available_width(), 25.], link).on_hover_text(*path).clicked() {
+                            self.actions.push(Action::OpenFile(file));
+                        }
                     }
-                    if ui.button(t("menu.close_tab")).clicked() {
-                        self.actions.push(Action::CloseDoc(path.clone()));
-                        ui.close();
-                    }
-                });
+                };
+                if folder.is_empty() {
+                    list(ui);
+                } else {
+                    egui::CollapsingHeader::new(format!("{}  {folder}", icon::FOLDER)).default_open(folder == "src").show(ui, list);
+                }
             }
         });
     }
@@ -272,7 +308,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Hierarchy if self.tilemap.is_some() => plain(icon::BODY_2D, t("studio.map_layers")),
             Tab::Inspector if self.play_panels => plain(icon::INFO, t("studio.runtime")),
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
-            Tab::Hierarchy if self.code().is_some() => plain(icon::FILE_TEXT, t("shell.files")),
+            Tab::Hierarchy if self.code().is_some() => plain(icon::FILE_TEXT, t("studio.source_files")),
             Tab::Hierarchy => plain(icon::HIERARCHY, t("studio.nodes")),
             Tab::Inspector
                 if self.pinned
@@ -324,7 +360,7 @@ impl TabViewer for Viewer<'_> {
             );
         }
         match tab {
-            Tab::Start => start_page(ui, self.actions),
+            Tab::Start => start_page(ui, self.actions, self.settings.play_key.label()),
             Tab::Explorer => self.explorer.ui(ui, self.settings.show_hidden_files, self.actions),
             Tab::Doc(path) => {
                 ui.push_id(("document-tools", path.as_path()), |ui| {
@@ -650,7 +686,7 @@ impl TabViewer for Viewer<'_> {
 }
 
 /// The code area when no file is open: what to do next.
-fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>, play_key: &str) {
     ui.add_space(ui.available_height() * 0.14);
     ui.vertical_centered(|ui| {
         crate::brand::mark(ui, 42.0, theme::ACCENT);
@@ -680,7 +716,7 @@ fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
                     for (keys, what) in [
                         ("Ctrl+K", t("palette.title")),
                         ("Ctrl+Shift+A", t("insert.title")),
-                        ("F5", t("game.run")),
+                        (play_key, t("game.run")),
                         ("Shift+F5", t("game.stop")),
                         ("F6", t("game.pause")),
                         ("F8", t("game.check")),

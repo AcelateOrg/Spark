@@ -11,6 +11,7 @@ use crate::theme::{self, icon};
 pub(crate) struct Preferences {
     draft: Settings,
     search: String,
+    preview: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +23,7 @@ pub(crate) enum Decision {
 
 impl Preferences {
     pub(crate) fn new(settings: &Settings) -> Self {
-        Self { draft: settings.clone(), search: String::new() }
+        Self { draft: settings.clone(), search: String::new(), preview: false }
     }
 
     /// The rest of Settings also holds live session state. Applying a preference
@@ -31,6 +32,7 @@ impl Preferences {
         let form = &self.draft;
         settings.language = form.language;
         settings.ui_scale = form.ui_scale;
+        settings.play_key = form.play_key;
         settings.editor_font_size = form.editor_font_size;
         settings.save_before_run = form.save_before_run;
         settings.check_on_save = form.check_on_save;
@@ -59,6 +61,15 @@ impl Preferences {
                     ui.add(egui::Label::new(RichText::new(&storage).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(storage);
                 }
             });
+        if ui.input(|i| {
+            i.raw.events.iter().any(|e| matches!(e,egui::Event::Key { key:egui::Key::Num0,modifiers,pressed:true,.. } if modifiers.command))
+        }) {
+            self.draft.ui_scale = 1.;
+            self.preview = false;
+        }
+        if self.preview && !ui.input(|i| i.pointer.any_down()) {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("scale-preview"), self.draft.ui_scale));
+        }
         match Actions::new(t("preferences.apply")).show(ui) {
             Choice::Primary => {
                 self.apply(settings);
@@ -97,7 +108,14 @@ impl Preferences {
                     draft.ui_scale = 1.0;
                 }
             });
+            if ui.selectable_label(self.preview, t("studio.preview_scale")).clicked() {
+                self.preview = !self.preview;
+            }
             ui.weak(t("studio.reset_zoom"));
+            let width = ui.ctx().content_rect().width() * ui.ctx().zoom_factor();
+            if (width / draft.ui_scale < 700.) != (ui.ctx().content_rect().width() < 700.) {
+                ui.colored_label(theme::WARN, t("studio.scale_warning"));
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("settings.font_size"));
                 ui.add(egui::Slider::new(&mut draft.editor_font_size, 8.0..=32.0).step_by(1.0).suffix(" px"));
@@ -128,12 +146,21 @@ impl Preferences {
         }
         if section(&[
             t("settings.run"),
+            t("studio.play_key"),
+            "F5 F9 F10 play",
             t("settings.save_before_run"),
             t("settings.check_on_save"),
             t("settings.spark_path"),
             "save_before_run check_on_save spark_path spark.exe cli",
         ]) {
             section_heading(ui, icon::RUN, t("settings.run"));
+            ui.horizontal_wrapped(|ui| {
+                use crate::settings::PlayKey;
+                ui.label(t("studio.play_key"));
+                for key in [PlayKey::F5, PlayKey::F9, PlayKey::F10] {
+                    ui.selectable_value(&mut draft.play_key, key, key.label());
+                }
+            });
             ui.checkbox(&mut draft.save_before_run, t("settings.save_before_run"));
             ui.checkbox(&mut draft.check_on_save, t("settings.check_on_save"));
             ui.add_space(4.0);

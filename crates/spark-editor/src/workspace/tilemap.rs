@@ -245,6 +245,7 @@ struct Preserved {
     rotated: usize,
     other: usize,
     layers: usize,
+    omitted: Vec<String>,
 }
 
 impl Preserved {
@@ -346,6 +347,9 @@ impl Board {
             };
             if !matches!(layer.kind.as_str(), "group" | "tilelayer" | "objectgroup") {
                 preserved.layers += 1;
+                let name = if prefix.is_empty() { layer.name } else { format!("{prefix}/{}", layer.name) };
+                path_budget = path_budget.checked_sub(name.len()).ok_or(unsupported)?;
+                preserved.omitted.push(name);
                 continue;
             }
             let style = parent.child(&layer, tile).ok_or(unsupported)?;
@@ -1333,6 +1337,29 @@ impl Canvas {
             if ui.button("+").clicked() {
                 zoom_step = 1.25;
             }
+            ui.menu_button(t("studio.coverage"), |ui| {
+                ui.set_max_width(320.);
+                egui::ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                    let mut line = |name: String, reason: Option<&str>| {
+                        if let Some(reason) = reason {
+                            ui.label(format!("{name} · {reason}"));
+                        } else {
+                            ui.colored_label(theme::TEXT, format!("{name} · {}", t("studio.editable")));
+                        }
+                    };
+                    for (n, layer) in map.layers.iter().enumerate() {
+                        line(layer.title(n), layer.read_only());
+                    }
+                    for (n, layer) in map.object_layers.iter().enumerate() {
+                        line(layer.title(n), layer.read_only());
+                    }
+                    for name in &map.preserved.omitted {
+                        line(name.clone(), Some(t("studio.only_json")));
+                    }
+                    ui.separator();
+                    ui.label(t("tiles.preserved_hint"));
+                });
+            });
             if ui.button(t("studio.tile_json")).on_hover_text(t("studio.tile_history")).clicked() {
                 as_text = true;
             }

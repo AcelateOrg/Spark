@@ -347,6 +347,11 @@ impl eframe::App for EditorApp {
             Some(AppAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             None => {}
         }
+        let zoom = ctx.data_mut(|d| d.remove_temp::<f32>(egui::Id::new("scale-preview"))).unwrap_or(self.settings.ui_scale);
+        if !ctx.input(|i| i.pointer.any_down()) && self.applied_scale != zoom {
+            self.applied_scale = zoom;
+            ctx.set_zoom_factor(zoom);
+        }
         self.handle_close_request(&ctx);
         self.quit_dialog(&ctx);
         theme::dialog::finish_frame(&ctx);

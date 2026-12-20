@@ -397,6 +397,7 @@ impl SceneView {
     fn toolbars(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         use theme::icon;
         let short = rect.height() < 197.;
+        let tiny = rect.height() < 96.;
         let strip = if short {
             Rect::from_min_size(rect.left_bottom() + egui::vec2(6., -40.), egui::vec2(rect.width() - 12., 36.))
         } else {
@@ -409,7 +410,7 @@ impl SceneView {
         }));
         theme::overlay_frame().show(&mut left, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(2.);
-            let side = if short { ((strip.width() - 18.) / 5.).clamp(16., 28.) } else { 28. };
+            let side = if short { ((strip.width() - if tiny { 74. } else { 24. }) / 5.).clamp(16., 28.) } else { 28. };
             for (tool, glyph, label, key) in [
                 (Tool::Select, icon::SELECT, "sceneview.select", "Q"),
                 (Tool::Move, icon::MOVE, "sceneview.move", "W"),
@@ -446,7 +447,7 @@ impl SceneView {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 // Always keep both sets of controls available. On a narrow dock they share a single flyout.
                 let compact = bar.width() < 460.0;
-                let view = if bar.width() >= 160.0 {
+                let view = if !tiny && bar.width() >= 160.0 {
                     theme::tool_button(
                         ui,
                         icon::EYE,
@@ -650,7 +651,7 @@ impl SceneView {
         if self.shape.is_some() {
             return self.shape_gizmo(doc, cam, screen);
         }
-        if doc.hidden.contains(doc.primary()?) {
+        if doc.masked(doc.primary()?) {
             return None;
         }
         let oid = doc.object(doc.primary()?)?;
@@ -764,8 +765,8 @@ impl SceneView {
             return Some(marker.id.clone());
         }
         let (origin, dir) = cam.screen_to_ray(mouse, screen);
-        let hit = doc.world.pick_from_view(cam.position, origin, dir, cam.far.max(1000.0), None)?;
-        doc.id_of(hit.object).filter(|id| !doc.hidden.contains(id))
+        let hit = pick_visible(doc, cam.position, origin, dir, cam.far.max(1000.))?;
+        doc.id_of(hit.object)
     }
 
     fn drop_asset(
@@ -896,7 +897,7 @@ impl SceneView {
             theme::symbol(&painter, p, glyph, 15.0, color);
         }
         // The extra visual bounds would obscure the editable collision volume.
-        for id in doc.selection().iter().filter(|_| self.shape.is_none()) {
+        for id in doc.selection().iter().filter(|id| self.shape.is_none() && !doc.masked(id)) {
             let Some(oid) = doc.object(id) else { continue };
             let c = if let Some(bounds) = terrain_bounds(doc, oid) {
                 bounds.corners()
@@ -1084,9 +1085,25 @@ fn drag_command(tool: Tool, delta: Delta, pivot: Vec3, nodes: &[(NodeId, NodeSta
     Command::Batch(cmds)
 }
 
+fn pick_visible(doc: &SceneDocument, eye: Vec3, origin: Vec3, ray: Vec3, far: f32) -> Option<engine::PickHit> {
+    let hit = doc.world.pick_from_view(eye, origin, ray, far, None)?;
+    if doc.hidden.is_empty() {
+        return Some(hit);
+    }
+    let mut current = Some(hit.object);
+    while let Some(oid) = current {
+        if doc.world.node_id_of(oid).is_some_and(|node| doc.hidden.contains(node)) {
+            let other = doc.world.pick_from_view(eye, origin, ray, far, Some(oid))?;
+            return (!doc.world.node_id_of(other.object).is_some_and(|id| doc.masked(id))).then_some(other);
+        }
+        current = doc.world.scene[oid].parent();
+    }
+    Some(hit)
+}
+
 /// Match object picking: snap to actual triangles of the frontmost visible mesh, not a collider or its AABB.
 fn surface_point(doc: &SceneDocument, eye: Vec3, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
-    doc.world.pick_from_view(eye, origin, ray, far, None).map(|h| h.point).filter(|p| p.is_finite())
+    pick_visible(doc, eye, origin, ray, far).map(|h| h.point).filter(|p| p.is_finite())
 }
 
 /// SceneDocument takes positions in the parent's space. A nested instance must hit the
@@ -1177,6 +1194,9 @@ impl SceneView {
                 continue;
             }
             let Some(id) = doc.world.node_id_of(oid) else { continue };
+            if doc.masked(id) {
+                continue;
+            }
             let Some((pos, depth)) = cam.world_to_screen(scene.world_position(oid), screen) else { continue };
             if !(0.0..=1.0).contains(&depth) || !(0.0..screen.x).contains(&pos.x) || !(0.0..screen.y).contains(&pos.y) {
                 continue;

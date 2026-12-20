@@ -26,6 +26,7 @@ use super::document::SceneDocument;
 use crate::i18n::{t, tf};
 use crate::theme;
 
+mod captions;
 mod explain;
 mod lists;
 pub(crate) mod material;
@@ -312,6 +313,7 @@ struct Cx<'a> {
     mixed: HashSet<String>,
     colors: std::collections::HashMap<String, [u8; 4]>,
     affected: String,
+    overrides: std::collections::HashMap<String, String>,
     link_scale: bool,
     multiple: bool,
     highlight: Option<usize>,
@@ -329,6 +331,7 @@ impl<'a> Cx<'a> {
             mixed: HashSet::new(),
             colors: Default::default(),
             affected: String::new(),
+            overrides: Default::default(),
             link_scale: false,
             multiple: false,
             highlight: None,
@@ -596,7 +599,7 @@ fn variant_caption<'a>(salt: &str, name: &'a str) -> &'a str {
         return physics::variant(salt, name).unwrap_or(name);
     }
     if salt != "mesh" {
-        return name;
+        return captions::caption(name).unwrap_or(name);
     }
     match name {
         "cube" => t("hierarchy.cube"),
@@ -695,82 +698,62 @@ fn checked_script(root: &std::path::Path, path: &str) -> Result<String, String> 
     checked_file(root, path, &["luau", "lua"]).ok_or_else(|| t("inspect_ui.bad_script").to_owned())
 }
 
-/// Folder traversal is shared by script, texture and heightmap pickers. A dropped
-/// picker disconnects its receiver so a stale scan cannot overwrite a newer query.
+/// Filter the shared project snapshot once per query. Never truncate a long list.
 #[derive(Default)]
 struct ProjectFiles {
-    paths: Vec<String>,
-    pending: Option<std::sync::mpsc::Receiver<(Vec<String>, usize)>>,
-    skipped: usize,
+    root: std::path::PathBuf,
+    extensions: Vec<String>,
+    source: std::sync::Arc<Vec<String>>,
+    query: String,
+    matches: Vec<usize>,
 }
 impl ProjectFiles {
     fn start(root: &std::path::Path, exts: &[&str]) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let root = root.to_owned();
-        let extensions = exts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let _ = std::thread::Builder::new().name("spark-resource-picker".into()).spawn(move || {
-            let mut paths = Vec::new();
-            let mut skipped = 0;
-            let mut dirs = vec![root.clone()];
-            while let Some(dir) = dirs.pop() {
-                let Ok(entries) = std::fs::read_dir(dir) else {
-                    skipped += 1;
-                    continue;
-                };
-                for entry in entries {
-                    let Ok(e) = entry else {
-                        skipped += 1;
-                        continue;
-                    };
-                    let name = e.file_name();
-                    let name = name.to_string_lossy();
-                    if name.starts_with('.') || matches!(name.as_ref(), "dist" | "target" | "screenshots") {
-                        continue;
-                    }
-                    let Ok(kind) = e.file_type() else {
-                        skipped += 1;
-                        continue;
-                    };
-                    if kind.is_symlink() {
-                        continue;
-                    }
-                    let path = e.path();
-                    if kind.is_dir() {
-                        dirs.push(path);
-                    } else if kind.is_file()
-                        && path.extension().is_some_and(|x| extensions.iter().any(|w| x.eq_ignore_ascii_case(w)))
-                        && let Ok(rel) = path.strip_prefix(&root)
-                    {
-                        paths.push(rel.to_string_lossy().replace('\\', "/"));
-                    }
-                }
-            }
-            paths.sort();
-            let _ = tx.send((paths, skipped));
-        });
-        Self { pending: Some(rx), ..Default::default() }
+        Self { root: root.to_owned(), extensions: exts.iter().map(|x| x.to_string()).collect(), ..Default::default() }
     }
-    fn ready(&mut self, ui: &mut egui::Ui) -> bool {
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok((paths, skipped)) => {
-                    self.paths = paths;
-                    self.skipped = skipped;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ui.spinner();
-                    ui.weak(t("studio.scan"));
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(32));
-                    return false;
-                }
-                Err(_) => self.skipped = 1,
-            }
-            self.pending = None;
+    fn choose(&mut self, ui: &mut egui::Ui, needle: &str, height: f32, glyph: &str) -> Option<String> {
+        let Some(snapshot) = crate::project_index::Snapshot::read(ui.ctx(), &self.root) else {
+            ui.spinner();
+            ui.weak(t("studio.scan"));
+            return None;
+        };
+        if snapshot.incomplete {
+            ui.colored_label(theme::WARN, t("explorer.index_incomplete"));
         }
-        if self.skipped > 0 {
-            ui.colored_label(theme::WARN, format!("{} · {}", t("studio.unreadable"), self.skipped));
+        let needle = needle.trim().to_lowercase().replace('\\', "/");
+        if !std::sync::Arc::ptr_eq(&self.source, &snapshot.paths) || needle != self.query {
+            self.source = snapshot.paths;
+            self.query = needle;
+            self.matches = self
+                .source
+                .iter()
+                .enumerate()
+                .filter_map(|(n, path)| {
+                    let ext = std::path::Path::new(path).extension()?;
+                    (self.extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)) && path.to_lowercase().contains(&self.query)).then_some(n)
+                })
+                .collect();
         }
-        true
+        let mut picked = None;
+        ui.small(format!("{}  ·  {}", self.extensions.join(", "), self.matches.len()));
+        if self.matches.is_empty() {
+            ui.weak(t("inspect_ui.empty_search"));
+            return None;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("picker", &self.query))
+            .max_height((height - 21.).max(26.))
+            .min_scrolled_height(26.)
+            .show_rows(ui, 26., self.matches.len(), |ui, range| {
+                for n in range {
+                    let path = &self.source[self.matches[n]];
+                    let button = egui::Button::selectable(false, format!("{glyph}  {path}")).right_text("").truncate();
+                    if ui.add_sized([ui.available_width(), 26.], button).on_hover_text(path).clicked() {
+                        picked = Some(path.clone());
+                    }
+                }
+            });
+        picked
     }
 }
 
@@ -903,7 +886,8 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
             .and_then(transform_label)
             .or_else(|| path.strip_prefix("terrain.").and_then(terrain::label))
             .or_else(|| path.strip_prefix("material.").and_then(material::label))
-            .or_else(|| physics::field(path));
+            .or_else(|| physics::field(path))
+            .or_else(|| captions::caption(path.rsplit('.').next()?));
     }
     Some(match path {
         "ambient" => t("inspector.env_ambient"),
@@ -956,6 +940,12 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
         return;
     }
     let label = translated.unwrap_or(f.name);
+    if let Some(detail) = cx.overrides.get(path) {
+        let start = ui.next_widget_position();
+        let marker = egui::Rect::from_min_size(start - egui::vec2(6., 0.), egui::vec2(4., ui.spacing().interact_size.y));
+        ui.painter().rect_filled(marker, 2., theme::INFO);
+        ui.interact(marker.expand(2.), ui.make_persistent_id(("prefab-field", path)), egui::Sense::hover()).on_hover_text(detail);
+    }
     let doc = if matches!(cx.owner, FieldOwner::Mesh) && matches!(path, "cell" | "tile" | "surface") {
         match path {
             "cell" => t("mesh_ui.cell_hint"),
@@ -1650,15 +1640,16 @@ impl InspectorPanel {
                     }
                 }
             });
+            if (self.world_mode || !compact || ui.available_width() > 188.)
+                && theme::icon_button_sized(ui, theme::icon::WORLD, self.world_mode, t("inspector.environment"), 24.).clicked()
+            {
+                self.world_mode = !self.world_mode;
+            }
             let target = self.targets(doc).last().cloned().filter(|id| doc.object(id).is_some());
-            let check_space = explain::space(ui.available_width(), self.targets(doc).len());
+            let check_space = if compact { 22. } else { explain::space(ui.available_width(), self.targets(doc).len()) };
             if compact {
                 reveal_header = self.compact_controls(ui, doc, target.as_ref(), check_space);
             } else {
-                if theme::icon_button_sized(ui, theme::icon::WORLD, self.world_mode, t("inspector.environment"), 24.).clicked() {
-                    self.world_mode = !self.world_mode;
-                    self.locked = None;
-                }
                 if target.is_some() && ui.available_width() > 116. {
                     let w = (ui.available_width() - 32.).min(208.);
                     let title = if w > 169. { t("inspector.add_component") } else { t("inspector.add") };
@@ -1954,12 +1945,20 @@ impl InspectorPanel {
                 .filter(|c| !c.required && component_matches(c, &filter))
                 .filter_map(|c| {
                     let count = selection.iter().filter(|id| has_component(doc, id, c)).count();
-                    (count > 0 && count < selection.len())
-                        .then(|| format!("{}  {count}/{}", picker::describe(c.name).title, selection.len()))
+                    (count > 0 && count < selection.len()).then_some((c, count))
                 })
                 .collect::<Vec<_>>();
             if !partial.is_empty() {
-                ui.label(RichText::new(format!("{} · {}", t("studio.partial"), partial.join(" · "))).small().color(theme::WARN));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().interact_size.y = 15.;
+                    ui.label(RichText::new(t("studio.partial")).small().color(theme::WARN));
+                    for (c, count) in partial {
+                        let group = format!("{}  {count}/{}", picker::describe(c.name).title, selection.len());
+                        if ui.link(RichText::new(group).small()).on_hover_text(t("studio.select_group")).clicked() {
+                            doc.set_selection(selection.iter().filter(|id| has_component(doc, id, c)).cloned().collect());
+                        }
+                    }
+                });
             }
         }
         for (component, value) in common {
@@ -1984,7 +1983,11 @@ impl InspectorPanel {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let reserve = if component.required && name != "transform" { 0.0 } else { 28.0 };
-                        let available = (ui.available_width() - reserve).max(1.0);
+                        let workshop = name == "material"
+                            && selection.len() == 1
+                            && doc.world.scene[oid].mesh.is_some()
+                            && self.matches_selection(doc);
+                        let available = (ui.available_width() - reserve - if workshop { 28. } else { 0. }).max(1.0);
                         let title = if replaced {
                             format!("{}  {}", info.title, theme::icon::PREFAB)
                         } else if name == "transform" && doc.parent(id).is_some() {
@@ -2029,6 +2032,9 @@ impl InspectorPanel {
                         }
                         if reveal == Some(name) {
                             header.scroll_to_me(Some(Align::Min));
+                        }
+                        if workshop && theme::icon_button_sized(ui, theme::icon::MATERIAL, false, t("surface_study.open"), 24.).clicked() {
+                            events.push(SceneEvent::MaterialWorkbench);
                         }
                         if name == "transform" {
                             let more = theme::icon_button_sized(ui, theme::icon::MENU, false, t("shell.properties"), 22.0);
@@ -2236,6 +2242,28 @@ impl InspectorPanel {
     ) {
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
         cx.multiple = selection.len() > 1;
+        if let [id] = selection
+            && let Some(root) = prefab_root(doc, id)
+            && let Ok(diff) = doc.prefab_diff(&root)
+        {
+            for change in &diff.rows {
+                if change.node == *id
+                    && let Some(path) = change.property()
+                    && path.split('.').next() == Some(component.name)
+                {
+                    cx.overrides.insert(
+                        path.into(),
+                        format!(
+                            "{} · {}\n{} · {}",
+                            t("prefab_diff.source"),
+                            prefab_value(&change.inherited),
+                            t("prefab_diff.local"),
+                            prefab_value(&change.local)
+                        ),
+                    );
+                }
+            }
+        }
         if cx.multiple && component.name == "material" {
             cx.affected = selection.iter().take(12).map(|id| doc.display_name(id)).collect::<Vec<_>>().join(", ");
             if selection.len() > 12 {
@@ -2303,8 +2331,8 @@ impl InspectorPanel {
             let p = doc.world.scene.world_position(oid);
             let world = format!("{}: {:.3} · {:.3} · {:.3} {}", t("scene.world_position"), p.x, p.y, p.z, t("inspect_ui.metres"));
             let local = tf("inspect_ui.local_parent", &[("name", &doc.display_name(&parent))]);
-            ui.add(egui::Label::new(RichText::new(&world).small().color(theme::TEXT_DIM)).wrap())
-                .on_hover_text(format!("{world}\n{local}"));
+            ui.add(egui::Label::new(RichText::new(local).small().color(theme::TEXT_DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(world).small().color(theme::TEXT_DIM)).wrap());
         }
         if component.name == "terrain" && component.info().fields.iter().any(|f| f.name == "heightmap" && matches_field("terrain", f, term))
         {
@@ -2511,7 +2539,10 @@ fn prefab_value(v: &Value) -> String {
 fn prefab_changes(ui: &mut egui::Ui, doc: &mut SceneDocument, root: &NodeId, events: &mut Vec<SceneEvent>) {
     let id = ui.make_persistent_id(("prefab_changes", root));
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    if card_header(ui, state.is_open(), theme::icon::LIST, theme::INFO, t("prefab_diff.title"), t("prefab_diff.hint")).clicked() {
+    let title = doc
+        .prefab_diff(root)
+        .map_or_else(|_| t("prefab_diff.title").to_string(), |report| format!("{} · {}", t("prefab_diff.title"), report.rows.len()));
+    if card_header(ui, state.is_open(), theme::icon::LIST, theme::INFO, &title, t("prefab_diff.hint")).clicked() {
         state.toggle(ui);
     }
     state.store(ui.ctx());

@@ -74,9 +74,9 @@ impl BarPlan {
 struct Transport;
 
 impl Transport {
-    fn show(ui: &mut egui::Ui, state: GameState, embedded: bool, actions: &mut Vec<Action>) {
+    fn show(ui: &mut egui::Ui, state: GameState, embedded: bool, play_key: &str, actions: &mut Vec<Action>) {
         if state == GameState::Stopped {
-            let toggle = theme::icon_button_sized(ui, icon::RUN, false, &format!("{} (F5)", t("game.run")), BUTTON);
+            let toggle = theme::icon_button_sized(ui, icon::RUN, false, &format!("{} ({play_key})", t("game.run")), BUTTON);
             if toggle.clicked() {
                 actions.push(Action::TogglePlay);
             }
@@ -84,7 +84,7 @@ impl Transport {
             egui::Popup::menu(&arrow).show(|ui| {
                 let first = ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
                 for (glyph, label, key, action) in [
-                    (icon::RUN, t("game.run"), "F5", Action::TogglePlay),
+                    (icon::RUN, t("game.run"), play_key, Action::TogglePlay),
                     (icon::FIRST_FRAME, t("game.first_frame"), first.as_str(), Action::FirstFrame),
                     (icon::VIEWPORT, t("game.run_devtools"), "", Action::Run),
                     (icon::SETTINGS, t("project_options.title"), "", Action::ProjectSettings),
@@ -197,11 +197,17 @@ impl Workspace {
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
         let plan = BarPlan::fit(ui, bar, &self.project.title);
         let mut project = BarPlan::row(ui, "project-switch", plan.project);
-        if plan.project.width() >= BRAND + 40.0 {
+        if plan.compact && plan.project.width() >= BRAND + 40. {
+            if theme::icon_button_sized(&mut project, icon::HIERARCHY, tab_visible(&self.dock, &Tab::Hierarchy), t("tab.hierarchy"), BRAND)
+                .clicked()
+            {
+                actions.push(Action::ShowTab(Tab::Hierarchy));
+            }
+        } else if plan.project.width() >= BRAND + 40.0 {
             crate::brand::mark(&mut project, 18.0, theme::ACCENT);
         }
         let name = if plan.compact {
-            format!("{}  {}", icon::LIST, t("studio.menu"))
+            if project.available_width() < 94. { t("studio.menu").to_owned() } else { format!("{}  {}", icon::LIST, t("studio.menu")) }
         } else if self.has_unsaved() {
             format!("{}  •", self.project.title)
         } else {
@@ -248,7 +254,7 @@ impl Workspace {
             self.menu_bar(&mut menus, actions, false, profiles);
         }
         let mut play = BarPlan::row(ui, "play-controls", plan.play);
-        Transport::show(&mut play, self.transport_state(), self.viewport.play_active(), actions);
+        Transport::show(&mut play, self.transport_state(), self.viewport.play_active(), self.play_key.label(), actions);
 
         let mut tools = BarPlan::row(ui, "global-tools", plan.globals);
         let ui = &mut tools;
@@ -450,7 +456,7 @@ impl Workspace {
                 out.push(command(icon::RESTART, t("game.restart"), fmt(ctrl, Key::F5), Action::Restart));
             }
         } else {
-            out.push(command(icon::RUN, t("game.run"), "F5".into(), Action::TogglePlay));
+            out.push(command(icon::RUN, t("game.run"), self.play_key.label().into(), Action::TogglePlay));
             out.push(command(icon::FIRST_FRAME, t("game.first_frame"), fmt(ctrl, Key::F7), Action::FirstFrame));
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }

@@ -320,35 +320,14 @@ impl Picker {
             self.error = None;
         }
         let mut add = !opening && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let needle = self.path.trim().to_lowercase().replace('\\', "/");
-        egui::ScrollArea::vertical().id_salt("scripts").max_height(dialog::body_height(ui, 340.0)).auto_shrink([false, false]).show(
-            ui,
-            |ui| {
-                let Some(index) = &mut self.scripts else { return };
-                if !index.ready(ui) {
-                    return;
-                }
-                let mut files = index.paths.iter().filter(|f| f.to_lowercase().contains(&needle));
-                let mut shown = false;
-                for file in files.by_ref().take(200) {
-                    shown = true;
-                    let button = egui::Button::selectable(false, format!("{}  {file}", icon::SCRIPT))
-                        .right_text("")
-                        .truncate()
-                        .min_size(egui::vec2(ui.available_width(), 26.0));
-                    if ui.add(button).on_hover_text(file).clicked() {
-                        self.path.clone_from(file);
-                        add = false;
-                    }
-                }
-                if !shown {
-                    ui.weak(t("inspect_ui.empty_search"));
-                }
-                if files.next().is_some() {
-                    ui.weak(t("inspect_ui.too_many"));
-                }
-            },
-        );
+        let height = dialog::body_height(ui, 340.);
+        if let Some(index) = &mut self.scripts
+            && let Some(file) = index.choose(ui, &self.path, height, icon::SCRIPT)
+        {
+            self.path = file;
+            self.error = None;
+            add = false;
+        }
         add
     }
 }

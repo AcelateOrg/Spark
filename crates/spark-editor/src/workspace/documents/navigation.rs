@@ -17,6 +17,7 @@ use crate::i18n::t;
 use crate::syntax::Lang;
 use crate::theme::{self, icon};
 
+mod project;
 pub(super) mod selection_menu;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub(super) struct Navigation {
     pub(super) input: Option<egui::Event>,
     pub(super) picker: Option<picker::Picker>,
     pending: Option<Edit>,
+    project: Option<project::Search>,
 }
 
 pub(super) fn byte_at(text: &str, index: usize) -> usize {
@@ -95,6 +97,7 @@ fn begin(doc: &mut Document, ui: &egui::Ui, id: egui::Id, mode: Mode) {
     } else {
         nav.line.clear();
     }
+    nav.project = None;
     nav.mode = Some(mode);
     nav.message = None;
     nav.focus = true;
@@ -112,7 +115,7 @@ fn next_match(doc: &mut Document, ui: &egui::Ui, id: egui::Id, back: bool) {
     }
 }
 
-fn search_row(ui: &mut egui::Ui, doc: &mut Document, id: egui::Id, input_id: egui::Id) {
+fn search_row(ui: &mut egui::Ui, doc: &mut Document, id: egui::Id, input_id: egui::Id, root: &Path, actions: &mut Vec<Action>) {
     let Some(mode) = doc.navigation.mode else { return };
     let mut close = false;
     let mut go = false;
@@ -124,6 +127,7 @@ fn search_row(ui: &mut egui::Ui, doc: &mut Document, id: egui::Id, input_id: egu
         let width = (ui.available_width() - 136.0).clamp(82.0, 350.0);
         let response = ui.add(egui::TextEdit::singleline(edit).id(input_id).hint_text(hint).desired_width(width));
         if response.changed() {
+            nav.project = None;
             nav.message = None;
         }
         if std::mem::take(&mut nav.focus) {
@@ -139,6 +143,16 @@ fn search_row(ui: &mut egui::Ui, doc: &mut Document, id: egui::Id, input_id: egu
         if mode == Mode::Find {
             previous = theme::icon_button(ui, icon::ARROW_LEFT, false, t("code_tools.previous")).clicked() || shift_enter;
             go = theme::icon_button(ui, icon::ARROW_RIGHT, false, t("code_tools.next")).clicked() || enter;
+            if ui
+                .add_enabled(
+                    !nav.query.trim().is_empty() && !nav.project.as_ref().is_some_and(project::Search::busy),
+                    egui::Button::new(t("studio.in_project")),
+                )
+                .on_hover_text(t("studio.search_scope"))
+                .clicked()
+            {
+                nav.project = Some(project::Search::start(ui.ctx(), root, nav.query.clone()));
+            }
         } else {
             go = ui.button(t("code_tools.go")).clicked() || enter;
         }
@@ -148,7 +162,14 @@ fn search_row(ui: &mut egui::Ui, doc: &mut Document, id: egui::Id, input_id: egu
             ui.colored_label(theme::WARN, message);
         }
     });
+    if let Some(search) = &mut nav.project
+        && let Some(open) = search.show(ui)
+    {
+        actions.push(open);
+        close = true;
+    }
     if close {
+        nav.project = None;
         nav.mode = None;
         nav.message = None;
         ui.memory_mut(|m| m.request_focus(id));
@@ -384,8 +405,19 @@ pub(in crate::workspace) fn toolbar(
             Edit::Back => actions.push(Action::VisitModule { from: path.into(), caret: None }),
             Edit::Jump(request) => {
                 if let Err(message) = picker::start(ui, doc, id, request, actions) {
-                    actions.push(Action::Toast(false, message.into()));
-                    ui.memory_mut(|m| m.request_focus(id));
+                    if matches!(request, picker::Request::Definition)
+                        && let Some(word) =
+                            doc.navigation.index.word(&doc.text, byte_at(&doc.text, current_selection(ui, id).primary.index.0))
+                    {
+                        doc.navigation.query = word.to_owned();
+                        doc.navigation.mode = Some(Mode::Find);
+                        doc.navigation.project = None;
+                        doc.navigation.message = Some(message);
+                        doc.navigation.focus = true;
+                    } else {
+                        actions.push(Action::Toast(false, message.into()));
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
                 }
             }
         }
@@ -411,5 +443,5 @@ pub(in crate::workspace) fn toolbar(
     }
     nav.markers.sort_by_key(|(line, _)| *line);
     picker::show(ui, doc, id);
-    search_row(ui, doc, id, input_id);
+    search_row(ui, doc, id, input_id, root, actions);
 }

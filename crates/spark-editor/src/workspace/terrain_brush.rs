@@ -389,6 +389,43 @@ impl Brush {
         }
     }
 
+    /// Orthographic view of the draft, sampled from the same grid as the brush.
+    /// Draw back to front and bound tessellation independently of source resolution.
+    fn relief_view(&self, ui: &mut egui::Ui) {
+        let w = ui.available_width().min(280.);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, w * 0.55), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) || self.side < 2 {
+            return;
+        }
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4., theme::BG);
+        let cells = (self.side - 1).min(42);
+        let (dx, dz) = self.target.as_ref().map_or(((self.side - 1) as f32, (self.side - 1) as f32), |t| (t.spec.width, t.spec.depth));
+        let span = dx + dz;
+        let scale = (rect.width() * 0.92 / span).min(rect.height() * 0.94 / (span * 0.28 + 255. * self.metres()));
+        let mut mesh = egui::Mesh::default();
+        for j in 0..=cells {
+            for i in 0..=cells {
+                let x = i * (self.side - 1) / cells;
+                let z = j * (self.side - 1) / cells;
+                let h = self.grid[z * self.side + x] as f32;
+                let u = (x as f32 / (self.side - 1) as f32 - 0.5) * dx;
+                let v = (z as f32 / (self.side - 1) as f32 - 0.5) * dz;
+                let pos = rect.center() + egui::vec2(u - v, (u + v) * 0.28 - (h - 127.5) * self.metres()) * scale;
+                let light = 0.44 + 0.72 * self.normal(x, z).dot(Vec3::new(-0.65, 0.8, -0.5).normalize()).max(0.);
+                let color = Vec3::new(56., 134., 125.).lerp(Vec3::new(248., 211., 141.), h / 255.) * light;
+                mesh.colored_vertex(pos, Color32::from_rgb(color.x as u8, color.y as u8, color.z as u8));
+                if i > 0 && j > 0 {
+                    let b = (j * (cells + 1) + i) as u32;
+                    let a = b - cells as u32 - 1;
+                    mesh.add_triangle(a - 1, a, b);
+                    mesh.add_triangle(a - 1, b, b - 1);
+                }
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+
     fn tools(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.mode, Mode::Raise, t("heightmap.raise"));
@@ -433,6 +470,10 @@ impl Brush {
             ui.small(tf("terrain_slot.extent", &[("x", &spec.width), ("z", &spec.depth), ("y", &spec.height_scale)]));
         } else {
             ui.small(t("heightmap.scale"));
+        }
+        self.relief_view(ui);
+        if let Some(target) = &self.target {
+            ui.small(format!("{} · {}", t("studio.target"), target.name));
         }
         ui.weak(t("heightmap.help"));
     }

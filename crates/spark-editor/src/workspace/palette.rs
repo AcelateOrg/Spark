@@ -109,10 +109,16 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
     if query.trim().is_empty() {
         return (0..entries.len()).collect();
     }
+    let normalized = query.trim().replace('\\', "/").to_lowercase();
     let mut scored: Vec<(i32, usize)> = entries
         .iter()
         .enumerate()
         .filter_map(|(i, e)| {
+            if matches!(e.group, Group::File)
+                && (e.label.to_lowercase() == normalized || format!("{}/{}", e.detail, e.label).to_lowercase() == normalized)
+            {
+                return Some((i32::MAX, i));
+            }
             let aliases = match &e.action {
                 Action::TogglePlay => "play run start запуск играть",
                 Action::Stop => "stop остановить",
