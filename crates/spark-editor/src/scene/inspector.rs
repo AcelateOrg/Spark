@@ -307,8 +307,7 @@ struct Cx<'a> {
     /// A drag stopped or a field lost focus: the undo step is complete.
     end: bool,
     text: &'a mut TextBuffer,
-    /// A color button changed a value: the step ends when the mouse button is released (the picker popup gives no
-    /// "drag stopped" of its own).
+    /// An open picker holds an uncommitted color for this selection.
     color_dirty: &'a mut bool,
     /// Mixed values across the selection: the property path or a specific vector axis.
     mixed: HashSet<String>,
@@ -814,9 +813,9 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
         (FieldType::Vec3, Value::Vec3(a)) => vector(ui, cx, meta, path, *a, Value::Vec3),
         (FieldType::Vec4, Value::Vec4(a)) => vector(ui, cx, meta, path, *a, Value::Vec4),
         (FieldType::Color, Value::Color(a) | Value::Vec4(a)) => {
-            let mut bytes = color_to_u8(*a);
-            let response = ui.add_enabled_ui(!meta.read_only, |ui| ui.color_edit_button_srgba_unmultiplied(&mut bytes)).inner;
-            if cx.mixed.contains(path) {
+            let (response, pending, chosen) = input::color_field(ui, path, color_to_u8(*a), !meta.read_only, &cx.affected);
+            *cx.color_dirty |= pending;
+            if !pending && cx.mixed.contains(path) {
                 let rect = response.rect.shrink(2.);
                 let [r, g, b, a] = cx.colors.get(path).copied().unwrap_or([72, 76, 83, 255]);
                 let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
@@ -828,9 +827,8 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
                 ui.painter().line_segment([rect.right_top(), rect.left_bottom()], egui::Stroke::new(1.5, theme::TEXT));
                 response.clone().on_hover_text(format!("{}\n{}", t("inspect_ui.mixed"), cx.affected));
             }
-            if response.changed() {
-                cx.push(path, Value::Color(color_from_u8(bytes)), true);
-                *cx.color_dirty = true;
+            if let Some(bytes) = chosen {
+                cx.push(path, Value::Color(color_from_u8(bytes)), false);
             }
         }
         (FieldType::Enum(info), v @ (Value::Enum { .. } | Value::Str(_))) => enum_combo(ui, cx, info(), meta, path, v),
@@ -1294,7 +1292,7 @@ fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[
 pub struct InspectorPanel {
     /// The text field being typed into.
     text: TextBuffer,
-    /// A color was changed and the mouse button is still down.
+    /// An open color picker has uncommitted changes.
     color_dirty: bool,
     /// The mesh recipe being dragged, not committed yet: `(node it was read from, recipe)`.
     mesh_pending: Option<(NodeId, MeshSource)>,
@@ -1595,7 +1593,7 @@ impl InspectorPanel {
     }
 
     pub(crate) fn editing(&self) -> bool {
-        !self.text.is_empty()
+        self.color_dirty || !self.text.is_empty()
     }
 
     fn prepare_scene(&mut self, doc: &SceneDocument) {
@@ -1766,6 +1764,8 @@ impl InspectorPanel {
         }
         let target = selection.last().cloned().filter(|id| doc.object(id).is_some());
         reveal_header |= self.synchronize(doc, &selection);
+        // Only a picker actually shown this frame can still hold an edit.
+        self.color_dirty = false;
         let mut expand = None;
         let pinned = !compact && self.locked.is_some() && target.is_some();
         if pinned {
@@ -1838,17 +1838,6 @@ impl InspectorPanel {
                     ui.ctx().request_repaint();
                 }
             }
-        }
-    }
-
-    /// Closes the undo step when a widget finished its interaction (or a color drag was released).
-    fn finish_interaction(&mut self, ui: &egui::Ui, doc: &mut SceneDocument, mut end: bool) {
-        if self.color_dirty && !ui.input(|i| i.pointer.any_down()) {
-            self.color_dirty = false;
-            end = true;
-        }
-        if end {
-            doc.end_interaction();
         }
     }
 
@@ -1925,7 +1914,9 @@ impl InspectorPanel {
                 events.push(SceneEvent::Error(error));
             }
         }
-        self.finish_interaction(ui, doc, end);
+        if end {
+            doc.end_interaction();
+        }
     }
 
     /// Keep search and component navigation outside the scroll area so they
@@ -2438,7 +2429,7 @@ impl InspectorPanel {
         if component.name == "material" {
             self.material_assets(ui, doc, selection, events, term.split('.').next().unwrap_or_default());
         }
-        self.apply(ui, doc, selection, edits, end, events);
+        self.apply(doc, selection, edits, end, events);
         if component.name == "transform"
             && let [id] = selection
             && let Some(parent) = doc.parent(id)
@@ -2456,15 +2447,7 @@ impl InspectorPanel {
         }
     }
 
-    fn apply(
-        &mut self,
-        ui: &egui::Ui,
-        doc: &mut SceneDocument,
-        selection: &[NodeId],
-        edits: Vec<Edit>,
-        end: bool,
-        events: &mut Vec<SceneEvent>,
-    ) {
+    fn apply(&mut self, doc: &mut SceneDocument, selection: &[NodeId], edits: Vec<Edit>, end: bool, events: &mut Vec<SceneEvent>) {
         for e in edits {
             let result = match e.axis {
                 Some((axis, x)) => doc.set_axis(selection, &e.path, axis, x, e.continuous),
@@ -2474,7 +2457,9 @@ impl InspectorPanel {
                 events.push(SceneEvent::Error(error));
             }
         }
-        self.finish_interaction(ui, doc, end);
+        if end {
+            doc.end_interaction();
+        }
     }
 
     /// The mesh recipe. Edits go to a pending copy; it becomes one `set_mesh` when the interaction ends.
@@ -2622,7 +2607,7 @@ impl InspectorPanel {
             }
         }
         let (edits, end) = cx.finish();
-        self.apply(ui, doc, selection, edits, end, events);
+        self.apply(doc, selection, edits, end, events);
     }
 }
 

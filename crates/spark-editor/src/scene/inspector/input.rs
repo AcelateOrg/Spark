@@ -68,6 +68,60 @@ pub(super) fn text_field(
     None
 }
 
+/// Stage the whole popup, including repeated drags, outside scene history.
+/// Esc never needs to reconstruct distinct per-node colors or prefab overrides.
+pub(super) fn color_field(
+    ui: &mut egui::Ui,
+    path: &str,
+    original: [u8; 4],
+    enabled: bool,
+    affected: &str,
+) -> (egui::Response, bool, Option<[u8; 4]>) {
+    use egui::{Popup, color_picker, ecolor::Hsva};
+    let id = ui.make_persistent_id(("color", path));
+    let active = Popup::is_id_open(ui.ctx(), id);
+    let mut draft = if active { ui.data(|d| d.get_temp::<Hsva>(id)) } else { None };
+    let tint = draft.map_or(original, |c| c.to_srgba_unmultiplied());
+    let [r, g, b, a] = tint;
+    let size = ui.spacing().interact_size;
+    let response = ui.add_enabled(enabled, egui::Button::new("").min_size(size));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, enabled, accessible_name(path)));
+    color_picker::show_color_at(ui.painter(), egui::Color32::from_rgba_unmultiplied(r, g, b, a), response.rect.shrink(2.));
+    let mut cancel = escape_pressed(ui) || !enabled;
+    let mut apply = super::super::finish_edit(ui);
+    Popup::menu(&response).id(id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let width = (ui.ctx().content_rect().width() - 48.).clamp(150., 275.);
+        ui.set_width(width);
+        ui.spacing_mut().slider_width = width;
+        if !affected.is_empty() {
+            ui.add(egui::Label::new(affected).truncate()).on_hover_text(affected);
+        }
+        let mut color = draft.unwrap_or_else(|| Hsva::from_srgba_unmultiplied(original));
+        if color_picker::color_picker_hsva_2d(ui, &mut color, color_picker::Alpha::OnlyBlend) {
+            draft = Some(color);
+        }
+        ui.horizontal_wrapped(|ui| {
+            apply |= ui.button(t("preferences.apply")).clicked();
+            cancel |= ui.button(t("common.cancel")).clicked();
+        });
+        apply |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+    });
+    if (cancel || apply) && Popup::is_id_open(ui.ctx(), id) {
+        Popup::close_id(ui.ctx(), id);
+    }
+    if let Some(color) = draft
+        && Popup::is_id_open(ui.ctx(), id)
+    {
+        ui.data_mut(|d| d.insert_temp(id, color));
+        return (response, true, None);
+    }
+    if active {
+        ui.data_mut(|d| d.remove::<Hsva>(id));
+    }
+    let chosen = draft.filter(|_| !cancel).map(|c| c.to_srgba_unmultiplied());
+    (response, false, chosen)
+}
+
 pub(super) fn escape_pressed(ui: &egui::Ui) -> bool {
     ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })))
 }
