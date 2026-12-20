@@ -434,8 +434,9 @@ impl ParticlePreview {
                         && matches!(blocked, Blocked::NoParticles)
                     {
                         let label = format!("{} · {}", t("studio.emitter"), doc.display_name(id));
+                        let target = id.clone();
                         if ui.button(label).clicked()
-                            && let Err(error) = doc.add_component(&[id.clone()], "particles", None)
+                            && let Err(error) = doc.add_component(&[target], "particles", None)
                         {
                             events.push(SceneEvent::Error(error));
                         }

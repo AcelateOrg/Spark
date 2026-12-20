@@ -190,6 +190,16 @@ impl AssetPreviews {
                 let profile = ProfileView::get(&mut self.imports, &file, doc);
                 if model {
                     model_bar(ui, path, &file, &key, doc, profile, actions);
+                } else if engine::ImageData::is_source(path) {
+                    import_bar(ui, path, &file, &key, doc, profile, actions);
+                    if let Some(draft) = doc.filter(|d| d.is_dirty()) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(theme::WARN, t("asset.cache_save"));
+                            if ui.button(t("menu.save")).clicked() {
+                                actions.push(Action::Save(draft.path.clone()));
+                            }
+                        });
+                    }
                 }
                 let reason = write_blocker.or_else(|| {
                     if profile.is_err() {
@@ -267,10 +277,10 @@ impl AssetPreviews {
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        root: &Path,
-        path: &Path,
+        (root, path): (&Path, &Path),
         docs: &Documents,
         target: Result<&SceneDocument, &'static str>,
+        inspector: bool,
         actions: &mut Vec<Action>,
     ) {
         if !self.previews.contains_key(path) {
@@ -304,7 +314,9 @@ impl AssetPreviews {
             let doc = docs.get(&file);
             let profile = ProfileView::get(&mut self.imports, &file, doc);
             ui.push_id(("texture-import", path), |ui| {
-                import_bar(ui, path, &file, &relative, doc, profile, actions);
+                if !inspector {
+                    import_bar(ui, path, &file, &relative, doc, profile, actions);
+                }
                 if let Ok(profile) = profile
                     && let Some(codec) = profile.resolve(&relative).codec
                     && let Some(Preview::Image(preview)) = self.previews.get(path)

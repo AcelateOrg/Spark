@@ -386,7 +386,7 @@ impl TabViewer for Viewer<'_> {
                     self.animation_preview,
                     self.material_preview,
                 );
-                self.assets.ui(ui, self.root, path, self.docs, target, self.actions);
+                self.assets.ui(ui, (self.root, path), self.docs, target, self.separate && self.asset == Some(path), self.actions);
             }
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::Problems => self.problems.ui(

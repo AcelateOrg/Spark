@@ -24,7 +24,14 @@ struct Outcome {
     error: Option<String>,
 }
 
+struct Check {
+    details: Vec<Result<u64, String>>,
+}
+
 pub(super) struct Batch {
+    check: Option<JoinHandle<Check>>,
+    details: Vec<Result<u64, String>>,
+    copied: usize,
     root: PathBuf,
     dir: PathBuf,
     files: Vec<PathBuf>,
@@ -34,7 +41,24 @@ pub(super) struct Batch {
 
 impl Batch {
     pub(super) fn new(root: &Path, dir: PathBuf, files: Vec<PathBuf>) -> Self {
-        Self { root: root.into(), dir, files, job: None, error: None }
+        let sources = files.clone();
+        let target = dir.clone();
+        let check = std::thread::Builder::new()
+            .name("spark-import-check".into())
+            .spawn(move || {
+                let details = sources
+                    .iter()
+                    .take(MAX_FILES)
+                    .map(|p| {
+                        let mut room = LIMIT_MIB * 1024 * 1024;
+                        let (_, bytes) = stage(p, &target, &mut HashSet::new(), &[], &mut room)?;
+                        Ok(bytes.len() as u64)
+                    })
+                    .collect();
+                Check { details }
+            })
+            .ok();
+        Self { root: root.into(), dir, files, job: None, error: None, check, details: Vec::new(), copied: 0 }
     }
 
     pub(super) fn running(&self) -> bool {
@@ -57,22 +81,76 @@ impl Batch {
         }
         if let Some(job) = self.job.take() {
             let result = job.join().unwrap_or_else(|_| Outcome { copied: 0, error: Some(t("intake.failed").into()) });
-            if result.copied > 0 {
-                let Some(name) = self.files.first().and_then(|f| f.file_name()) else { return true };
-                let first = self.dir.join(name);
-                actions.push(Action::Locate(first.clone()));
-                if self.files.len() == 1 && super::assets::kind(&first).is_some() {
-                    actions.push(Action::OpenFile(first));
+            self.copied = result.copied;
+            self.error = result.error;
+        }
+        if self.copied > 0 {
+            ui.strong(tf("intake.done", &[("count", &self.copied), ("total", &self.files.len())]));
+            if let Some(error) = &self.error {
+                ui.colored_label(theme::WARN, error);
+            }
+            let mut selected = None;
+            dialog::body(ui, 300., |ui| {
+                ui.weak(t("studio.import_result"));
+                for file in self.files.iter().take(self.copied) {
+                    if let Some(name) = file.file_name() {
+                        let path = self.dir.join(name);
+                        let label = path.strip_prefix(&self.root).unwrap_or(&path).display().to_string();
+                        if ui.link(label).clicked() {
+                            selected = Some(path);
+                        }
+                    }
                 }
-                let done = tf("intake.done", &[("count", &result.copied), ("total", &self.files.len())]);
-                if let Some(error) = result.error {
-                    actions.push(Action::Toast(true, format!("{done} · {error}")));
-                } else {
-                    actions.push(Action::Toast(false, done));
+            });
+            let choice = Actions::new(t("studio.inspect_import")).discard(t("dialog.done")).required().show(ui);
+            if choice == Choice::Primary && selected.is_none() {
+                selected = self.files.first().and_then(|f| f.file_name()).map(|name| self.dir.join(name));
+            }
+            if let Some(path) = selected {
+                actions.push(Action::Locate(path.clone()));
+                if super::assets::kind(&path).is_some() {
+                    actions.push(Action::OpenFile(path));
+                    actions.push(Action::ShowTab(super::Tab::Inspector));
                 }
                 return true;
             }
-            self.error = result.error;
+            return choice == Choice::Secondary;
+        }
+        if self.check.as_ref().is_some_and(|job| !job.is_finished()) {
+            ui.spinner();
+            ui.weak(t("studio.scan"));
+            ui.ctx().request_repaint_after(Duration::from_millis(60));
+            return false;
+        }
+        if let Some(job) = self.check.take()
+            && let Ok(result) = job.join()
+        {
+            self.details = result.details;
+        }
+        let mut names = HashSet::new();
+        let mut total = 0_u64;
+        let issues = self
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let name = f.file_name().unwrap_or_default();
+                if !names.insert(name.to_string_lossy().to_lowercase()) || docs.get(&self.dir.join(name)).is_some() {
+                    return Some(tf("dialog.exists", &[("name", &name.to_string_lossy())]));
+                }
+                match self.details.get(i) {
+                    Some(Ok(size)) => {
+                        total += size;
+                        None
+                    }
+                    Some(Err(message)) => Some(message.clone()),
+                    None => Some(t("intake.limit").to_string()),
+                }
+            })
+            .collect::<Vec<_>>();
+        let oversize = total > LIMIT_MIB as u64 * 1024 * 1024 || self.files.len() > MAX_FILES;
+        if oversize {
+            ui.colored_label(theme::WARN, t("intake.limit"));
         }
         ui.add(egui::Label::new(tf("intake.limits", &[("count", &MAX_FILES), ("size", &LIMIT_MIB)])).wrap());
         if let Some(error) = blocker.or(self.error.as_deref()) {
@@ -95,7 +173,19 @@ impl Batch {
                                     remove = Some(i);
                                 }
                                 let title = file.file_name().unwrap_or_default().to_string_lossy();
-                                ui.add(egui::Label::new(title.as_ref()).truncate()).on_hover_text(file.display().to_string());
+                                if let Some(reason) = &issues[i] {
+                                    if ui.small_button(t("studio.skip")).clicked() {
+                                        remove = Some(i);
+                                    }
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(format!("{title} · {reason}")).color(theme::WARN)).truncate(),
+                                    )
+                                    .on_hover_text(reason);
+                                } else {
+                                    let kb = self.details[i].as_ref().copied().unwrap_or_default().div_ceil(1024);
+                                    ui.add(egui::Label::new(format!("✓  {title}  ·  {kb} KiB")).truncate())
+                                        .on_hover_text(file.display().to_string());
+                                }
                             });
                         });
                     }
@@ -104,14 +194,22 @@ impl Batch {
         ui.add(egui::Label::new(egui::RichText::new(t("intake.bundle")).small().color(theme::TEXT_DIM)).wrap());
         if let Some(i) = remove {
             self.files.remove(i);
+            if i < self.details.len() {
+                let _ = self.details.remove(i);
+            }
+            if self.files.len() == MAX_FILES && self.details.len() < self.files.len() {
+                *self = Self::new(&self.root, self.dir.clone(), std::mem::take(&mut self.files));
+                return false;
+            }
             self.error = None;
             if self.files.is_empty() {
                 return true;
             }
         }
         let label = tf("intake.confirm", &[("count", &self.files.len())]);
-        let choice = Actions::new(&label).enabled(blocker.is_none() && !self.files.is_empty()).show(ui);
-        if choice == Choice::Primary && blocker.is_none() {
+        let ready = blocker.is_none() && !self.files.is_empty() && !oversize && !issues.iter().any(Option::is_some);
+        let choice = Actions::new(&label).enabled(ready).show(ui);
+        if choice == Choice::Primary && ready {
             let root = self.root.clone();
             let dir = self.dir.clone();
             let files = self.files.clone();
@@ -160,42 +258,7 @@ pub(super) fn copy_files(root: &Path, dir: &Path, files: &[PathBuf], opened: &[P
     let mut staged = Vec::new();
     let mut room = LIMIT_MIB * 1024 * 1024;
     for file in files {
-        let name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| valid_file_name(n) && !n.starts_with('.'))
-            .ok_or_else(|| t("dialog.bad_name").to_string())?;
-        let unsupported = || tf("intake.unsupported", &[("name", &name)]);
-        let kind = kind_of(name);
-        let model =
-            kind == Some("model") && file.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf") || e.eq_ignore_ascii_case("glb"));
-        if !model && !matches!(kind, Some("texture" | "audio" | "font" | "video")) {
-            return Err(unsupported());
-        }
-        let target = dir.join(name);
-        if !names.insert(name.to_lowercase())
-            || !matches!(target.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
-            || opened.iter().any(|p| p == &target || cfg!(windows) && p.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
-        {
-            return Err(tf("dialog.exists", &[("name", &name)]));
-        }
-        let read_error = |e: std::io::Error| format!("{name}: {e}");
-        let meta = file.symlink_metadata().map_err(read_error)?;
-        if !meta.is_file() || meta.len() == 0 {
-            return Err(unsupported());
-        }
-        if meta.len() > room as u64 {
-            return Err(t("intake.limit").into());
-        }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        fs::File::open(file).map_err(read_error)?.take(room as u64 + 1).read_to_end(&mut bytes).map_err(read_error)?;
-        if bytes.len() as u64 != meta.len() {
-            return Err(tf("intake.changed", &[("name", &name)]));
-        }
-        if model && !standalone_model_source(&bytes) {
-            return Err(unsupported());
-        }
-        room -= bytes.len();
+        let (target, bytes) = stage(file, dir, &mut names, opened, &mut room)?;
         staged.push((target, bytes));
     }
     for (target, bytes) in staged {
@@ -206,4 +269,43 @@ pub(super) fn copy_files(root: &Path, dir: &Path, files: &[PathBuf], opened: &[P
         *copied += 1;
     }
     Ok(())
+}
+
+fn stage(file: &Path, dir: &Path, names: &mut HashSet<String>, opened: &[PathBuf], room: &mut usize) -> Result<(PathBuf, Vec<u8>), String> {
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| valid_file_name(n) && !n.starts_with('.'))
+        .ok_or_else(|| t("dialog.bad_name").to_string())?;
+    let unsupported = || tf("intake.unsupported", &[("name", &name)]);
+    let kind = kind_of(name);
+    let model = kind == Some("model") && file.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf") || e.eq_ignore_ascii_case("glb"));
+    if !model && !matches!(kind, Some("texture" | "audio" | "font" | "video")) {
+        return Err(unsupported());
+    }
+    let target = dir.join(name);
+    if !names.insert(name.to_lowercase())
+        || !matches!(target.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+        || opened.iter().any(|p| p == &target || cfg!(windows) && p.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
+    {
+        return Err(tf("dialog.exists", &[("name", &name)]));
+    }
+    let read_error = |e: std::io::Error| format!("{name}: {e}");
+    let meta = file.symlink_metadata().map_err(read_error)?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(unsupported());
+    }
+    if meta.len() > *room as u64 {
+        return Err(t("intake.limit").into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    fs::File::open(file).map_err(read_error)?.take(*room as u64 + 1).read_to_end(&mut bytes).map_err(read_error)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(tf("intake.changed", &[("name", &name)]));
+    }
+    if model && !standalone_model_source(&bytes) {
+        return Err(unsupported());
+    }
+    *room -= bytes.len();
+    Ok((target, bytes))
 }

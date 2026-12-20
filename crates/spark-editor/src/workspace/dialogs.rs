@@ -169,7 +169,7 @@ impl Workspace {
                 Dialog::ImportAssets(batch) => {
                     let running = batch.running();
                     close = batch.ui(ui, &self.docs, self.game.write_blocker(), actions);
-                    if running && close {
+                    if running && !batch.running() {
                         self.explorer.invalidate();
                         self.explorer.focus_files();
                     }
