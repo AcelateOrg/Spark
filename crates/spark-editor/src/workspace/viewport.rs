@@ -1244,9 +1244,12 @@ impl Viewport {
                 } else if self.mode == Mode::Play {
                     if ui.available_width() >= 30.0 {
                         let hint = if self.focused { t("shell.release_input") } else { t("viewport.click_to_play") };
-                        let text = RichText::new(if self.focused { "Shift+Esc".to_owned() } else { format!("{}  {hint}", icon::VIEWPORT) })
-                            .size(12.0)
-                            .color(if self.focused { theme::INFO } else { theme::TEXT_DIM });
+                        let caption = match (self.focused, ui.available_width() >= 190.) {
+                            (true, true) => hint.to_owned(),
+                            (true, false) => "Shift+Esc".to_owned(),
+                            (false, _) => format!("{}  {hint}", icon::VIEWPORT),
+                        };
+                        let text = RichText::new(caption).size(12.0).color(if self.focused { theme::INFO } else { theme::TEXT_DIM });
                         if ui
                             .add_sized([ui.available_width(), 22.0], egui::Button::new(text).frame(false).truncate())
                             .on_hover_text(hint)

@@ -1993,7 +1993,24 @@ impl InspectorPanel {
         let Some(id) = selection.last() else { return };
         let Some(oid) = doc.object(id) else { return };
         if self.explaining && selection.len() == 1 {
-            ui.push_id("why", |ui| self.explain(ui, doc, id, events, compact));
+            // Keep the property rows still while inspecting a diagnostic. In a narrow
+            // window use the existing scroll area so the report cannot cover the form.
+            let bounds = ui.ctx().content_rect();
+            let dock = ui.clip_rect();
+            let left = dock.left() - bounds.left();
+            let right = bounds.right() - dock.right();
+            if left.max(right) >= 372. && bounds.height() >= 260. {
+                let x = if left >= right { dock.left() - 362. } else { dock.right() + 8. };
+                let y = (dock.top() + 52.).min(bounds.bottom() - 240.);
+                egui::Area::new(ui.id().with("why")).fixed_pos(egui::pos2(x, y)).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+                    ui.set_width(350.);
+                    egui::ScrollArea::vertical().max_height(bounds.bottom() - y - 16.).show(ui, |ui| {
+                        self.explain(ui, doc, id, events, compact);
+                    });
+                });
+            } else {
+                ui.push_id("why", |ui| self.explain(ui, doc, id, events, compact));
+            }
         }
         // The text fields commit on focus loss. Render an active one for its final frame even if
         // the user just collapsed the disclosure button or shortened the dock.
