@@ -286,9 +286,8 @@ struct Edit {
     axis: Option<(usize, f32)>,
 }
 
-/// A text field being typed into: `(key, text)`. Text fields commit when they lose focus, so the text lives here
-/// (not in the document) while the field has focus.
-type TextBuffer = Option<(String, String)>;
+mod input;
+use input::{TextBuffer, number, text_field};
 
 /// Environment and mesh recipes use the same unprefixed field keys. The scope is
 /// for presentation only: never translate IDs, property paths or values.
@@ -413,77 +412,6 @@ fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui
         add(ui)
     })
     .response
-}
-
-/// A single-line text field that reports its text once, when it loses focus with a changed text.
-fn text_field(ui: &mut egui::Ui, buffer: &mut TextBuffer, key: &str, current: &str, enabled: bool, width: f32) -> Option<String> {
-    let mut text = match buffer {
-        Some((k, text)) if k == key => text.clone(),
-        _ => current.to_string(),
-    };
-    let edit = egui::TextEdit::singleline(&mut text).id(ui.make_persistent_id(("inspector-text", key))).desired_width(width);
-    let response = ui.add_enabled(enabled, edit);
-    if response.has_focus() {
-        *buffer = Some((key.to_string(), text.clone()));
-    } else if buffer.as_ref().is_some_and(|(k, _)| k == key) {
-        *buffer = None;
-    }
-    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    (response.lost_focus() && !cancelled && text != current).then_some(text)
-}
-
-/// A drag value in shown units. Returns the new stored value and whether the change is part of a drag / typing.
-#[allow(clippy::too_many_arguments)] // one widget, every argument is a property of it
-fn number(
-    ui: &mut egui::Ui,
-    cx: &mut Cx,
-    meta: &Meta,
-    key: &str,
-    is_int: bool,
-    x: f64,
-    prefix: &'static str,
-    suffix: bool,
-) -> Option<(f64, bool)> {
-    let mut shown = to_shown(meta, x);
-    let (min, max) = shown_range(meta);
-    // A changed text buffer is not necessarily a number. In particular,
-    // typing a minus into a mixed field must not copy the primary value to
-    // every other object. Only a parsed, committed value can unify the group.
-    let mixed = cx.mixed.contains(key);
-    let mut accepted = false;
-    let mut drag = egui::DragValue::from_get_set(|value| {
-        if let Some(value) = value.filter(|x| x.is_finite()) {
-            shown = value;
-            accepted = true;
-        }
-        shown
-    })
-    .speed(drag_speed(is_int, meta))
-    .range(min..=max)
-    .clamp_existing_to_range(false);
-    if mixed {
-        drag = drag.custom_formatter(|_, _| "\u{2014}".into()).update_while_editing(false);
-    }
-    drag = if is_int { drag.fixed_decimals(0) } else { drag.max_decimals(4) };
-    if !prefix.is_empty() {
-        drag = drag.prefix(prefix);
-    }
-    if suffix {
-        drag = drag.suffix(unit_suffix(meta));
-    }
-    let original = ui.spacing().interact_size.x;
-    if suffix && ui.available_width().is_finite() {
-        ui.spacing_mut().interact_size.x = ui.available_width().max(1.);
-    }
-    let response = ui.add_enabled(!meta.read_only, drag);
-    ui.spacing_mut().interact_size.x = original;
-    if response.drag_stopped() || response.lost_focus() {
-        cx.end = true;
-    }
-    // Deliberately entering the primary object's current value is also
-    // meaningful for a mixed field, even when egui sees no numeric change.
-    (!meta.read_only && accepted && (mixed || response.changed()))
-        .then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
 }
 
 const AXIS_LABELS: [&str; 4] = ["X", "Y", "Z", "W"];
@@ -1205,8 +1133,8 @@ fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[
         }
         edits.extend(cx.edits.drain(start..).map(|edit| (i, edit)));
     }
-    if action.is_some() && cx.text.as_ref().is_some_and(|(key, _)| key.starts_with(COLLIDERS)) {
-        *cx.text = None;
+    if action.is_some() {
+        cx.text.retain(|key, _| !key.starts_with(COLLIDERS));
     }
     if editable && let Some(edit) = collider_edit(parts, edits, action)? {
         cx.edits.push(edit);
@@ -1478,6 +1406,10 @@ impl InspectorPanel {
         details || search
     }
 
+    pub(crate) fn editing(&self) -> bool {
+        !self.text.is_empty()
+    }
+
     fn prepare_scene(&mut self, doc: &SceneDocument) {
         if self.scene != doc.path() {
             *self = Self { scene: doc.path().to_owned(), ..Self::default() };
@@ -1492,7 +1424,7 @@ impl InspectorPanel {
             return false;
         }
         doc.end_interaction();
-        self.text = None;
+        self.text.clear();
         self.color_dirty = false;
         self.mesh_pending = None;
         self.picker = None;
@@ -1689,6 +1621,7 @@ impl InspectorPanel {
                     self.filter.clear();
                     self.compact_filter = false;
                     self.reveal = Some(name);
+                    ui.memory_mut(|m| m.stop_text_input());
                     ui.ctx().request_repaint();
                 }
             }
@@ -1816,7 +1749,7 @@ impl InspectorPanel {
         }
         // The text fields commit on focus loss. Render an active one for its final frame even if
         // the user just collapsed the disclosure button or shortened the dock.
-        let editing_header = self.text.as_ref().is_some_and(|(key, _)| matches!(key.as_str(), "name" | "tags"));
+        let editing_header = self.text.contains_key("name") || self.text.contains_key("tags");
         if !compact || self.compact_details || editing_header {
             self.header(ui, doc, id, selection, events);
         }
@@ -2076,7 +2009,7 @@ impl InspectorPanel {
                 self.show_tags = !self.show_tags;
             }
         });
-        if self.show_tags || self.text.as_ref().is_some_and(|(key, _)| key == "tags") {
+        if self.show_tags || self.text.contains_key("tags") {
             row(ui, t("inspector.tags"), t("inspector.tags_hint"), |ui| {
                 if let Some(new) = text_field(ui, &mut self.text, "tags", &tags, true, f32::INFINITY)
                     && let Err(error) = doc.set_property(selection, "tags", tags_value(&parse_tags(&new)), false)
@@ -2299,7 +2232,10 @@ impl InspectorPanel {
         if let Some(new) = text_field(ui, cx.text, "script.path", &path, true, f32::INFINITY) {
             match checked_script(doc.root(), &new) {
                 Ok(new) => cx.push("script.path", Value::Str(new), false),
-                Err(message) => events.push(SceneEvent::Error(message)),
+                Err(message) => {
+                    input::reject(ui, cx.text, "script.path", new, &message);
+                    events.push(SceneEvent::Error(message));
+                }
             }
         }
         if let Some(Value::Map(props)) = value.field("props") {

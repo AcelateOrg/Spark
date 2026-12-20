@@ -382,6 +382,7 @@ impl InspectorPanel {
                                 .ok_or_else(|| t("inspect_ui.bad_asset").to_owned())
                         };
                         if let Err(error) = result.and_then(|v| doc.set_property(selection, &path, v, false)) {
+                            super::input::reject(ui, &mut self.text, &path, file, &error);
                             events.push(SceneEvent::Error(error));
                         }
                     }

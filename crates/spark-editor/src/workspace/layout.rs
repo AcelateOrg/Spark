@@ -27,6 +27,30 @@ fn show_play_panels(dock: &egui_dock::DockState<Tab>, playing: bool, scene_focus
     playing && tab_visible(dock, &Tab::Viewport) && !(scene_focus && tab_visible(dock, &Tab::SceneView))
 }
 
+impl Action {
+    fn needs_scene_input(&self) -> bool {
+        matches!(
+            self,
+            Self::SaveActive
+                | Self::SaveScene
+                | Self::SaveAll
+                | Self::SaveAllAndCloseProject
+                | Self::SaveAndOpenScene(_)
+                | Self::CloseProject
+                | Self::CloseActive
+                | Self::Run
+                | Self::Restart
+                | Self::TogglePlay
+                | Self::FirstFrame
+                | Self::Reload
+                | Self::ReloadViewport
+                | Self::Check
+                | Self::Build
+                | Self::ConfirmLaunch(_)
+        )
+    }
+}
+
 impl Workspace {
     // ------------------------------------------------------------------ frame
 
@@ -92,6 +116,8 @@ impl Workspace {
             )
             .show_separator_line(false)
             .show(ui, |ui| self.status_bar(ui, &mut actions));
+        let close = ctx.input(|i| i.viewport().close_requested());
+        crate::scene::set_finish_edit(&ctx, close || actions.iter().any(Action::needs_scene_input));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(3))).show(ui, |ui| {
             if self.viewport.maximized && tab_visible(&self.dock, &Tab::Viewport) {
                 self.viewport.ui(ui, self.scene.as_mut(), &mut actions);
@@ -113,8 +139,19 @@ impl Workspace {
             }
         }
 
+        crate::scene::set_finish_edit(&ctx, false);
+        let rejected = actions.iter().any(|a| matches!(a, Action::Toast(true, _)));
         let mut result = self.dialogs(&ctx, settings, &mut actions);
         for action in actions {
+            if action.needs_scene_input()
+                && (rejected || self.editing_scene())
+                && !matches!(action, Action::CloseProject | Action::CloseActive)
+            {
+                if !rejected {
+                    toasts.warning(t("studio.pending"));
+                }
+                continue;
+            }
             if let Some(a) = self.handle(action, settings, toasts) {
                 result = Some(a);
             }
@@ -354,7 +391,7 @@ impl Workspace {
         // being edited, editor-wide keys still work; only undoing the scene would steal the field's own undo.
         let dialog = self.dialog.is_some() || self.palette.mode().is_some() || ui.ctx().memory(|m| m.top_modal_layer().is_some());
         let game = self.viewport.wants_keyboard();
-        let typing = ui.ctx().egui_wants_keyboard_input()
+        let typing = ui.ctx().text_edit_focused()
             && !self.hierarchy.owns_keyboard(ui.ctx())
             && !self.scene_view.owns_keyboard(ui.ctx())
             && !self.animation_preview.owns_keyboard(ui.ctx());

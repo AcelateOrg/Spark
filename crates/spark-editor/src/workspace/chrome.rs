@@ -323,7 +323,7 @@ impl Workspace {
                 }
             }
             // Report the edit target of Ctrl+S. A clean scene does not mean an open script is saved.
-            let current = if work_area == WorkArea::Script {
+            let current = if work_area == WorkArea::Script && !self.scene_shortcuts() {
                 self.active_doc
                     .as_deref()
                     .and_then(|p| self.docs.get(p))
@@ -333,7 +333,7 @@ impl Workspace {
                         let icon = if doc.is_tilemap() { icon::BODY_2D } else { icon::SCRIPT };
                         (path.clone(), doc.is_dirty(), icon, path, Tab::Doc(doc.path.clone()))
                     })
-            } else if work_area == WorkArea::Scene {
+            } else if self.scene_shortcuts() {
                 self.scene.as_ref().map(|doc| {
                     let path = doc.game_path();
                     let nodes = tf("status.nodes", &[("count", &doc.node_count())]);
@@ -345,8 +345,14 @@ impl Workspace {
             };
             if let Some((path, dirty, icon, hint, tab)) = current {
                 let name = path.rsplit('/').next().unwrap_or(&path);
-                let state = if dirty { t("status.unsaved") } else { t("status.saved_to_disk") };
-                let text = format!("{icon} {name} · {state}");
+                let state = if self.editing_scene() && self.scene_shortcuts() {
+                    t("studio.editing")
+                } else if dirty {
+                    t("status.unsaved")
+                } else {
+                    t("status.saved_to_disk")
+                };
+                let text = format!("{icon} {name} · {state}  Ctrl+S");
                 let max_width = (ui.available_width() - 230.0).clamp(54.0, 240.0);
                 let label = small(text, if dirty { theme::WARN } else { theme::TEXT_DIM });
                 if ui

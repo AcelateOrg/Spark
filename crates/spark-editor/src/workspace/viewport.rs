@@ -748,6 +748,7 @@ impl Viewport {
                 // The panel may have been opened or closed while the game was building.
                 if let Some(session) = &mut self.session {
                     apply_profiling(&mut session.world.profile, play && self.profiling);
+                    session.world.audio.set_output_muted(self.mute);
                 }
                 if play {
                     self.render_history = Default::default();
@@ -1203,8 +1204,8 @@ impl Viewport {
             let sound = if self.mute { icon::MUTE } else { icon::VOLUME };
             if theme::icon_button_sized(ui, sound, self.mute, t("viewport.sound_hint"), 22.0).clicked() {
                 self.mute = !self.mute;
-                if self.play_active() {
-                    actions.push(Action::ReloadViewport);
+                if let Some(session) = &mut self.session {
+                    session.world.audio.set_output_muted(self.mute);
                 }
             }
             let scale = if self.maximized { t("shell.restore") } else { t("shell.expand") };
@@ -1547,8 +1548,9 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
     if profile {
         apply_profiling(&mut world.profile, true);
     }
-    if !mute && let Some(audio) = engine::audio::KiraBackend::new() {
+    if play && let Some(audio) = engine::audio::KiraBackend::new() {
         world.audio.set_backend(Box::new(audio));
+        world.audio.set_output_muted(mute);
     }
     if let Some(size) = size {
         world.canvas.set_output_size(size.0, size.1);

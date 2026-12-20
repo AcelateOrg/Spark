@@ -282,6 +282,10 @@ pub struct HierarchyPanel {
 }
 
 impl HierarchyPanel {
+    pub(crate) fn editing(&self) -> bool {
+        self.renaming.is_some()
+    }
+
     /// Starts the inline rename of a node (F2).
     pub fn start_rename(&mut self, id: NodeId) {
         self.renaming = Some(Rename { id, text: String::new(), focus: true });
@@ -720,7 +724,8 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         if rename.focus {
             edit.request_focus();
             rename.focus = false;
-        } else if edit.lost_focus() {
+        } else if edit.lost_focus() || super::finish_edit(ui) {
+            edit.surrender_focus();
             // Escape gives the focus up without a change; Enter or a click elsewhere commits.
             if !ui.input(|i| i.key_pressed(Key::Escape)) {
                 actions.push(Action::Rename(id.clone(), rename.text.clone()));

@@ -20,6 +20,13 @@ use std::path::PathBuf;
 
 use engine::NodeId;
 
+pub(crate) fn set_finish_edit(ctx: &eframe::egui::Context, finish: bool) {
+    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("finish-scene-input"), finish));
+}
+fn finish_edit(ui: &eframe::egui::Ui) -> bool {
+    ui.data(|d| d.get_temp::<bool>(eframe::egui::Id::new("finish-scene-input")).unwrap_or_default())
+}
+
 /// What a scene panel asks the workspace to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneEvent {

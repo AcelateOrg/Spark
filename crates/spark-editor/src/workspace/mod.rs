@@ -41,7 +41,7 @@ use egui_dock::{DockState, NodeIndex};
 use spark_project::Project;
 
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
-use crate::i18n::{Lang, tf};
+use crate::i18n::{Lang, t, tf};
 use crate::preview;
 use crate::process::{JobKind, Level, editor_line};
 use crate::scene::document::{NewNode, SceneDocument};
@@ -730,8 +730,13 @@ impl Workspace {
         matches!(&self.dialog, Some(Dialog::TerrainBrush(brush)) if brush.pending())
     }
 
+    pub(super) fn editing_scene(&self) -> bool {
+        self.inspector.editing() || self.hierarchy.editing()
+    }
+
     pub fn has_unsaved(&self) -> bool {
-        self.pending_brush()
+        self.editing_scene()
+            || self.pending_brush()
             || self.material_preview.pending()
             || self.docs.any_dirty()
             || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
@@ -810,6 +815,10 @@ impl Workspace {
     /// Saves the scene and every code file. `false` when something could not be written: whatever wanted to go on
     /// (close, quit, run, build) must stop then.
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
+        if self.editing_scene() {
+            toasts.warning(t("studio.pending"));
+            return false;
+        }
         if self.pending_brush() {
             toasts.warning(crate::i18n::t("heightmap.review"));
             return false;
@@ -819,21 +828,40 @@ impl Workspace {
             toasts.warning(crate::i18n::t("surface_study.review"));
             return false;
         }
-        let mut ok = self.scene.as_ref().is_none_or(|d| !d.is_dirty()) || self.save_scene(toasts);
+        let mut written = Vec::new();
+        let mut failed = Vec::new();
+        let display = |p: &std::path::Path, root: &std::path::Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty()) {
+            let file = display(scene.path(), &self.project.root);
+            if self.save_scene(toasts) {
+                written.push(file);
+            } else {
+                failed.push(file);
+            }
+        }
         let manifest_path = self.project.root.join(spark_project::manifest::FILE);
         let mut saved_manifest = None;
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
             if let Err(e) = doc.save_with_recovery(&self.drafts) {
                 toasts.error(e);
-                ok = false;
-            } else if doc.path == manifest_path {
+                failed.push(display(&doc.path, &self.project.root));
+                continue;
+            }
+            written.push(display(&doc.path, &self.project.root));
+            if doc.path == manifest_path {
                 saved_manifest = Some(spark_project::Manifest::parse(&doc.text));
             }
         }
         if let Some(parsed) = saved_manifest {
             self.manifest_saved(parsed, toasts);
         }
-        ok
+        if !failed.is_empty() {
+            self.write_drafts();
+            let report = format!("{} · {}\n{} · {}", t("studio.saved"), written.join(", "), t("studio.failed"), failed.join(", "));
+            self.console.push(editor_line(JobKind::Run, Level::Error, report.clone(), &self.clock));
+            toasts.error(report);
+        }
+        failed.is_empty()
     }
 
     /// Writes what is unsaved as drafts (for the case that the editor does not get to ask).

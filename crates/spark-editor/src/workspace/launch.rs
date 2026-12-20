@@ -16,6 +16,7 @@ enum Target {
     External,
     Reload,
     Check,
+    Build,
 }
 
 impl Target {
@@ -28,6 +29,7 @@ impl Target {
             Action::Run | Action::Restart => Self::External,
             Action::Reload => Self::Reload,
             Action::Check => Self::Check,
+            Action::Build => Self::Build,
             _ => return None,
         })
     }
@@ -40,6 +42,7 @@ impl Target {
             Self::External => Action::Run,
             Self::Reload => Action::Reload,
             Self::Check => Action::Check,
+            Self::Build => Action::Build,
         }
     }
 }
@@ -61,6 +64,7 @@ impl LaunchReview {
             Target::External => "game.run_devtools",
             Target::Reload => "game.reload",
             Target::Check => "game.check",
+            Target::Build => "game.build",
         })
     }
 
@@ -69,7 +73,12 @@ impl LaunchReview {
             if self.target == Target::Snapshot {
                 ui.label(t("viewport.capture_hint"));
             }
-            ui.checkbox(&mut self.save, t("launch.save_once"));
+            if self.target == Target::Build {
+                self.save = true;
+            } else {
+                ui.radio_value(&mut self.save, true, t("studio.save_run"));
+                ui.radio_value(&mut self.save, false, t("studio.disk"));
+            }
             ui.strong(t(if self.save { "launch.will_save" } else { "launch.from_disk" }));
             if !self.save {
                 ui.label(t("launch.excluded"));
@@ -118,7 +127,7 @@ impl Workspace {
             return Some((action, previous.save));
         }
         // A newly dirty tab was never offered for saving. Ask again for the new set.
-        self.open_dialog(Dialog::Launch(LaunchReview { target, files, save: default_save }));
+        self.open_dialog(Dialog::Launch(LaunchReview { target, files, save: target == Target::Build || default_save }));
         None
     }
 

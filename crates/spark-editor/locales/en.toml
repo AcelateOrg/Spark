@@ -1701,3 +1701,12 @@ welcome_tpl_arena = "3D Arena"
 welcome_tpl_arena_hint = "Starter 3D level with floor and props"
 welcome_tpl_2d = "2D Starter"
 welcome_tpl_2d_hint = "Orthographic 2D setup"
+
+[studio]
+invalid_number = "Enter a complete number within range. Esc cancels the edit."
+pending = "Finish the highlighted edit or press Esc"
+editing = "Editing"
+saved = "Written"
+failed = "Still unsaved"
+save_run = "Save changes and continue"
+disk = "Use the last saved version"
