@@ -212,6 +212,8 @@ pub struct SceneDocument {
     member_of: std::cell::RefCell<(Option<u64>, HashMap<NodeId, NodeId>)>,
     creation_names: CreationNames,
     selection: Vec<NodeId>,
+    /// A view mask only. Never serialized or pushed onto the command stack.
+    pub(super) hidden: HashSet<NodeId>,
     /// Baselines for hot reload, including instances only in history. A matching id does not imply membership.
     instances: HashMap<NodeId, PrefabInstance>,
     /// Prefab versions used to build the current world, retained until reload.
@@ -256,6 +258,7 @@ impl SceneDocument {
             member_of: Default::default(),
             creation_names: Default::default(),
             selection: Vec::new(),
+            hidden: HashSet::new(),
             instances: HashMap::new(),
             prefab_loader: FsLoader::new(root, true),
             override_cache: None,
@@ -862,6 +865,72 @@ impl SceneDocument {
         names.taken.insert(name);
         names.revision = Some((self.revision, self.world.scene.revision()));
         Ok(id)
+    }
+
+    /// Import static geometry as authored nodes. Construct the complete subtree before
+    /// spawning so a failed load cannot leave a partial model in the document.
+    pub(super) fn place_asset(&mut self, path: &str, position: Vec3, model: bool) -> Result<NodeId, String> {
+        let file = super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "png", "jpg", "jpeg", "webp"])
+            .ok_or_else(|| crate::i18n::t("studio.drop_file").to_owned())?;
+        let stem = Path::new(&file).file_stem().and_then(|n| n.to_str()).unwrap_or("Asset");
+        let name = self.unique_name(stem);
+        let mut root = NodeDoc::named(&name);
+        if model {
+            let asset = self.world.assets.load_model(&file)?;
+            let empty = || crate::i18n::t("studio.empty_model").to_owned();
+            let data = self.world.assets.model(asset).ok_or_else(empty)?;
+            let mut queue: Vec<_> = data.roots.iter().rev().map(|&i| (i, None)).collect();
+            let mut seen = HashSet::new();
+            let mut nodes = Vec::<(NodeDoc, Option<usize>)>::new();
+            let mut parts = 0;
+            while let Some((index, parent)) = queue.pop() {
+                if !seen.insert(index) {
+                    continue;
+                }
+                let source = data.nodes.get(index).ok_or_else(empty)?;
+                let mut node = NodeDoc::named(&source.name);
+                node.transform.position = source.translation;
+                node.transform.rotation = source.rotation;
+                node.transform.scale = source.scale;
+                if let Some(mesh) = source.mesh.and_then(|m| data.meshes.get(m)) {
+                    for (n, part) in mesh.iter().enumerate() {
+                        let mut child = NodeDoc::named(&format!("{}.{n}", source.name));
+                        let target = if n == 0 { &mut node } else { &mut child };
+                        target.material = part.material;
+                        target.mesh = Some(MeshState {
+                            mesh: MeshDoc::from_source(self.world.assets.mesh_source(part.mesh).clone()),
+                            lod: Vec::new(),
+                        });
+                        if n > 0 {
+                            node.children.push(child);
+                        }
+                        parts += 1;
+                    }
+                }
+                let here = nodes.len();
+                queue.extend(source.children.iter().rev().map(|&i| (i, Some(here))));
+                nodes.push((node, parent));
+            }
+            if parts == 0 {
+                return Err(empty());
+            }
+            while let Some((mut node, parent)) = nodes.pop() {
+                node.children.reverse();
+                match parent {
+                    Some(p) => nodes[p].0.children.push(node),
+                    None => root.children.push(node),
+                }
+            }
+            root.children.reverse();
+        } else {
+            let texture = self.world.assets.load_texture(&file)?;
+            let aspect = self.world.assets.texture(texture).map_or(1., |image| image.width as f32 / image.height.max(1) as f32);
+            root =
+                NewNode::Mesh(MeshSource::Quad { width: aspect, height: 1., tile: None, cell: None, surface: false }).node(&name, position);
+            root.material.texture = Some(texture);
+        }
+        root.transform.position = position;
+        self.spawn(root, None, None)
     }
 
     /// Spawns a prepared subtree as one undo step and selects its root.

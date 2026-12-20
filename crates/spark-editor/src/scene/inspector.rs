@@ -27,6 +27,7 @@ use crate::i18n::{t, tf};
 use crate::theme;
 
 mod explain;
+mod lists;
 pub(crate) mod material;
 mod physics;
 mod picker;
@@ -309,9 +310,11 @@ struct Cx<'a> {
     color_dirty: &'a mut bool,
     /// Mixed values across the selection: the property path or a specific vector axis.
     mixed: HashSet<String>,
+    colors: std::collections::HashMap<String, [u8; 4]>,
+    affected: String,
     link_scale: bool,
-    /// Widest formatted axis in this Transform, shared by all three rows.
-    transform_axis: f32,
+    multiple: bool,
+    highlight: Option<usize>,
     menu: Option<property::Menu>,
 }
 
@@ -324,8 +327,11 @@ impl<'a> Cx<'a> {
             text,
             color_dirty,
             mixed: HashSet::new(),
+            colors: Default::default(),
+            affected: String::new(),
             link_scale: false,
-            transform_axis: 0.,
+            multiple: false,
+            highlight: None,
             menu: None,
         }
     }
@@ -388,6 +394,17 @@ fn mixed_values(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
 
 /// A label in the left column (the field name as words, the raw name and the doc in its tooltip), then the widgets.
 fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let pretty = theme::pretty(label);
+    let long =
+        ui.painter().layout_no_wrap(pretty.clone(), egui::TextStyle::Body.resolve(ui.style()), theme::TEXT).size().x > label_width(ui);
+    if long && (doc.starts_with("script.props.") || doc.starts_with("body") || doc.starts_with("camera.")) {
+        return ui
+            .vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(pretty).color(theme::TEXT_DIM)).wrap()).on_hover_text(doc);
+                ui.horizontal(add);
+            })
+            .response;
+    }
     ui.horizontal(|ui| {
         // Longer localized physics captions (in particular CCD) should
         // not stay truncated when the dock has room for the entire name.
@@ -484,11 +501,11 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
     // than interact_size would otherwise grow the row after X and shift the remaining axes.
     let style = ui.style().drag_value_text_style.clone();
     let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&style) + 2.0 * ui.spacing().button_padding.y).ceil();
-    let badge_w = if compact { 15.0 } else { 17.0 };
+    let badge_w = 22.0;
     let padding = if compact { 2.0 } else { ui.spacing().button_padding.x };
     // Measure the actual DragValue style at its maximum precision. A monospace estimate
     // wraps even ordinary negative directions with the editor's proportional buttons.
-    let min_axis = axis_min(ui, meta, &a, badge_w, padding).max(cx.transform_axis);
+    let min_axis = axis_min(ui, meta, &a, badge_w, padding);
     let linked = path == "transform.scale" && cx.link_scale;
     let columns = ((available + gap) / (min_axis + gap)).floor().clamp(1.0, N as f32) as usize;
     let width = ((available + gap) / columns as f32 - gap).max(badge_w + 1.0).floor();
@@ -511,7 +528,7 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                                 let reset = if matches!(path, "transform.scale" | "material.tiling") { 1.0 } else { 0.0 };
                                 let mut apply = hit.double_clicked();
                                 hit.context_menu(|ui| {
-                                    if ui.button(t("shell.reset_axis")).clicked() {
+                                    if ui.button(format!("{} · {}", t("shell.reset_axis"), AXIS_LABELS[i])).clicked() {
                                         apply = true;
                                         ui.close();
                                     }
@@ -530,19 +547,28 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                                         axis: Some((i, reset)),
                                     });
                                 }
-                                hit.on_hover_text(t("shell.axis_hint")).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                hit.clone().on_hover_text(t("shell.axis_hint")).on_hover_cursor(egui::CursorIcon::PointingHand);
                             }
                             let cr = egui::CornerRadius { nw: theme::RADIUS, sw: theme::RADIUS, ne: 0, se: 0 };
-                            ui.painter().rect_filled(badge, cr, theme::AXES[i]);
+                            hit.clone().widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, can_reset, format!("{path}.{}", AXIS_LABELS[i]))
+                            });
+                            let highlighted = cx.highlight == Some(i);
+                            let bg = if highlighted {
+                                theme::AXES[i]
+                            } else {
+                                theme::AXES[i].gamma_multiply(if hit.hovered() { 0.42 } else { 0.16 })
+                            };
+                            ui.painter().rect_filled(badge, cr, bg);
                             // Center the visible ink, not the font box: at fractional zoom the
                             // glyphs can have different ascenders after pixel snapping.
                             let ink = ui.painter().layout_no_wrap(
                                 if path == "material.tiling" && i < 2 { ["U", "V"][i].to_owned() } else { AXIS_LABELS[i].to_owned() },
                                 egui::FontId::proportional(12.),
-                                theme::AXIS_INK,
+                                if highlighted { theme::AXIS_INK } else { theme::AXES[i] },
                             );
                             let origin = badge.center() - ink.mesh_bounds.center().to_vec2();
-                            ui.painter().galley(origin, ink, theme::AXIS_INK);
+                            ui.painter().galley(origin, ink, if highlighted { theme::AXIS_INK } else { theme::AXES[i] });
                             ui.spacing_mut().interact_size.x = ui.available_width().max(1.0);
                             number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), "", false)
                         })
@@ -669,32 +695,83 @@ fn checked_script(root: &std::path::Path, path: &str) -> Result<String, String> 
     checked_file(root, path, &["luau", "lua"]).ok_or_else(|| t("inspect_ui.bad_script").to_owned())
 }
 
-/// Files of the project with one of the extensions, as game paths, sorted (generated and hidden folders left out).
-fn project_files(root: &std::path::Path, exts: &[&str]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut dirs = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = dirs.pop() {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let p = e.path();
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || matches!(name.as_str(), "dist" | "target" | "screenshots") {
-                continue;
+/// Folder traversal is shared by script, texture and heightmap pickers. A dropped
+/// picker disconnects its receiver so a stale scan cannot overwrite a newer query.
+#[derive(Default)]
+struct ProjectFiles {
+    paths: Vec<String>,
+    pending: Option<std::sync::mpsc::Receiver<(Vec<String>, usize)>>,
+    skipped: usize,
+}
+impl ProjectFiles {
+    fn start(root: &std::path::Path, exts: &[&str]) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = root.to_owned();
+        let extensions = exts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let _ = std::thread::Builder::new().name("spark-resource-picker".into()).spawn(move || {
+            let mut paths = Vec::new();
+            let mut skipped = 0;
+            let mut dirs = vec![root.clone()];
+            while let Some(dir) = dirs.pop() {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    skipped += 1;
+                    continue;
+                };
+                for entry in entries {
+                    let Ok(e) = entry else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    if name.starts_with('.') || matches!(name.as_ref(), "dist" | "target" | "screenshots") {
+                        continue;
+                    }
+                    let Ok(kind) = e.file_type() else {
+                        skipped += 1;
+                        continue;
+                    };
+                    if kind.is_symlink() {
+                        continue;
+                    }
+                    let path = e.path();
+                    if kind.is_dir() {
+                        dirs.push(path);
+                    } else if kind.is_file()
+                        && path.extension().is_some_and(|x| extensions.iter().any(|w| x.eq_ignore_ascii_case(w)))
+                        && let Ok(rel) = path.strip_prefix(&root)
+                    {
+                        paths.push(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                }
             }
-            let Ok(kind) = e.file_type() else {
-                continue;
-            };
-            if kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() && depth < 8 {
-                dirs.push((p, depth + 1));
-            } else if kind.is_file() && p.extension().is_some_and(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w))) {
-                out.push(p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
-            }
-        }
+            paths.sort();
+            let _ = tx.send((paths, skipped));
+        });
+        Self { pending: Some(rx), ..Default::default() }
     }
-    out.sort();
-    out
+    fn ready(&mut self, ui: &mut egui::Ui) -> bool {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok((paths, skipped)) => {
+                    self.paths = paths;
+                    self.skipped = skipped;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.weak(t("studio.scan"));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(32));
+                    return false;
+                }
+                Err(_) => self.skipped = 1,
+            }
+            self.pending = None;
+        }
+        if self.skipped > 0 {
+            ui.colored_label(theme::WARN, format!("{} · {}", t("studio.unreadable"), self.skipped));
+        }
+        true
+    }
 }
 
 /// The widget of a value that fits in one row. Types without an editor yet (lists, node references, assets) and
@@ -731,6 +808,18 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
         (FieldType::Color, Value::Color(a) | Value::Vec4(a)) => {
             let mut bytes = color_to_u8(*a);
             let response = ui.add_enabled_ui(!meta.read_only, |ui| ui.color_edit_button_srgba_unmultiplied(&mut bytes)).inner;
+            if cx.mixed.contains(path) {
+                let rect = response.rect.shrink(2.);
+                let [r, g, b, a] = cx.colors.get(path).copied().unwrap_or([72, 76, 83, 255]);
+                let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![rect.right_top(), rect.right_bottom(), rect.left_bottom()],
+                    color,
+                    egui::Stroke::NONE,
+                ));
+                ui.painter().line_segment([rect.right_top(), rect.left_bottom()], egui::Stroke::new(1.5, theme::TEXT));
+                response.clone().on_hover_text(format!("{}\n{}", t("inspect_ui.mixed"), cx.affected));
+            }
             if response.changed() {
                 cx.push(path, Value::Color(color_from_u8(bytes)), true);
                 *cx.color_dirty = true;
@@ -793,6 +882,19 @@ fn transform_label(field: &str) -> Option<&'static str> {
 /// Display-only translations. Keep the reflection path in the tooltip and in every edit.
 fn field_label(path: &str, environment: bool) -> Option<&'static str> {
     if !environment {
+        if let Some(label) = lists::title(path) {
+            return Some(label);
+        }
+        if let Some(field) = path.strip_prefix("camera.") {
+            return Some(t(match field {
+                "fov" => "studio.camera_fov",
+                "active" => "studio.camera_active",
+                "near" => "studio.camera_near",
+                "far" => "studio.camera_far",
+                "ortho" => "studio.camera_ortho",
+                _ => return None,
+            }));
+        }
         if path == "animator.initial" {
             return Some(t("shell.initial_clip"));
         }
@@ -847,6 +949,12 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
         FieldOwner::Component => field_label(path, false),
     };
     let (ty, meta) = (&f.ty, &meta);
+    if let (FieldType::List(inner), Value::List(items)) = (ty, value)
+        && let Some(title) = lists::title(path)
+    {
+        lists::draw(ui, cx, path, title, inner, items, meta);
+        return;
+    }
     let label = translated.unwrap_or(f.name);
     let doc = if matches!(cx.owner, FieldOwner::Mesh) && matches!(path, "cell" | "tile" | "surface") {
         match path {
@@ -913,8 +1021,9 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
                     }
                 });
             };
-            let tip =
+            let reset_hint =
                 if matches!(path, "transform.scale" | "material.tiling") { t("inspect_ui.reset_one") } else { t("inspect_ui.reset_zero") };
+            let tip = &format!("{caption} · {reset_hint}");
             // Align X under X and the reset controls along the right edge. Use the same
             // text measurements as the actual DragValue; wide numbers fall back to rows.
             let caption_width = [
@@ -928,8 +1037,7 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
             .ceil()
                 + 23.0;
             let inputs = ui.available_width() - caption_width - 3.0 - 21.0;
-            let inline = path.starts_with("transform.")
-                && matches!(value,Value::Vec3(a) if inputs>=3.0*axis_min(ui,meta,a,17.0,3.0).max(cx.transform_axis)+9.0);
+            let inline = path.starts_with("transform.") && matches!(value,Value::Vec3(a) if inputs>=3.0*axis_min(ui,meta,a,22.0,3.0)+9.0);
             if inline {
                 ui.horizontal(|ui| {
                     let cell =
@@ -1103,7 +1211,8 @@ fn collider_edit(parts: &[ColliderPart], edits: Vec<(usize, Edit)>, action: Opti
 
 fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[ColliderPart], editable: bool) -> Result<(), String> {
     let mut action = None;
-    row(ui, physics::label(field.name).unwrap_or(field.name), COLLIDERS, |ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(physics::label(field.name).unwrap_or(field.name));
         ui.weak(format!("[{}]", parts.len()));
         if editable && ui.small_button(t("inspector.collider_add")).clicked() {
             action = Some(ColliderAction::Add);
@@ -1161,6 +1270,7 @@ pub struct InspectorPanel {
     current_section: Option<&'static str>,
     files: material::Files,
     terrain_files: material::Files,
+    script_files: material::Files,
     /// Reclaimed on a scene switch, even when node IDs are reused.
     scene: std::path::PathBuf,
     /// Keep a failed edit in context after the global toast disappears.
@@ -1176,6 +1286,7 @@ pub struct InspectorPanel {
     explaining: bool,
     /// Locked target node: stays inspected even when the scene selection changes.
     locked: Option<NodeId>,
+    world_mode: bool,
     transform_buffer: Option<TransformFields>,
     /// Buffers from the previous node must never be applied to a newly selected node.
     displayed: Vec<NodeId>,
@@ -1195,6 +1306,9 @@ fn property_term<'a>(component: &'static str, needle: &'a str) -> Option<&'a str
     let friendly = theme::pretty(component).to_lowercase();
     if let Some((owner, rest)) = needle.split_once('.') {
         let owner = owner.trim();
+        if component == "transform" && axis_index(rest).is_some() {
+            return Some(needle);
+        }
         return (component == owner || title == owner || friendly == owner).then_some(rest.trim());
     }
     if component.contains(needle) || title.contains(needle) || friendly.contains(needle) || physics::query(component, needle) {
@@ -1204,17 +1318,37 @@ fn property_term<'a>(component: &'static str, needle: &'a str) -> Option<&'a str
     }
 }
 
+fn axis_index(s: &str) -> Option<usize> {
+    AXIS_LABELS.iter().position(|a| a.eq_ignore_ascii_case(s.trim()))
+}
+
 fn matches_field(component: &str, f: &FieldInfo, term: &str) -> bool {
     if f.flags.contains(FieldFlags::HIDDEN) {
         return false;
     }
     let field = term.split('.').next().unwrap_or_default();
+    if let Some((_, tail)) = term.split_once('.') {
+        let n = match f.ty {
+            FieldType::Vec2 => 2,
+            FieldType::Vec3 => 3,
+            FieldType::Vec4 => 4,
+            _ => 0,
+        };
+        if n > 0 {
+            return (f.name == field || field_label(&join_path(component, f.name), false).is_some_and(|s| s.to_lowercase() == field))
+                && axis_index(tail).is_some_and(|a| a < n);
+        }
+        if !matches!(f.ty, FieldType::Struct(_) | FieldType::Enum(_) | FieldType::List(_) | FieldType::Option(_)) {
+            return false;
+        }
+    }
     if component == "material" {
         return material::matches(f.name, field);
     }
     !f.flags.contains(FieldFlags::TRANSIENT)
         && (field.is_empty()
             || f.name.to_lowercase().contains(field)
+            || field_label(&join_path(component, f.name), false).is_some_and(|s| s.to_lowercase().contains(field))
             || theme::pretty(f.name).to_lowercase().contains(field)
             || (matches!(component, "body" | "body2d") && physics::label(f.name).is_some_and(|s| s.to_lowercase().contains(field)))
             || (component == "terrain" && terrain::label(f.name).is_some_and(|s| s.to_lowercase().contains(field)))
@@ -1292,12 +1426,12 @@ fn property_menu(header: &egui::Response, component: &ComponentInfo, value: &Val
 /// A component section: a rounded card with the component's icon and name in its header.
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(theme::SURFACE.gamma_multiply(0.55))
-        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .fill(theme::SURFACE)
         .corner_radius(egui::CornerRadius::same(theme::RADIUS + 2))
         .inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 6 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.;
             add(ui)
         })
         .inner
@@ -1305,7 +1439,7 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 
 /// One hit target across the whole header. The removal menu owns its own reserved area.
 fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32, title: &str, doc: &str) -> egui::Response {
-    let (row, response) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), 20.0), egui::Sense::click());
+    let (row, response) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), 26.0), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), title));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let paint = ui.painter_at(row);
@@ -1321,7 +1455,12 @@ fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32,
         16.0
     };
     let mut job = egui::text::LayoutJob::default();
-    RichText::new(title).strong().color(theme::TEXT).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+    RichText::new(title).size(14.5).strong().color(theme::TEXT).append_to(
+        &mut job,
+        ui.style(),
+        egui::FontSelection::Default,
+        Align::Center,
+    );
     job.wrap = egui::text::TextWrapping::truncate_at_width((row.width() - left - 3.0).max(1.0));
     let label = paint.layout_job(job);
     let clipped = label.elided;
@@ -1340,7 +1479,7 @@ fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32,
 
 impl InspectorPanel {
     fn targets<'a>(&'a self, doc: &'a SceneDocument) -> &'a [NodeId] {
-        self.locked.as_ref().map_or_else(|| doc.selection(), std::slice::from_ref)
+        if self.world_mode { &[] } else { self.locked.as_ref().map_or_else(|| doc.selection(), std::slice::from_ref) }
     }
 
     /// Global selection commands must never edit an unrelated pinned inspector.
@@ -1435,6 +1574,8 @@ impl InspectorPanel {
         self.explaining = false;
         self.files = material::Files::default();
         self.terrain_files = material::Files::default();
+        self.script_files = Default::default();
+        self.filter.clear();
         selection.clone_into(&mut self.displayed);
         true
     }
@@ -1485,6 +1626,7 @@ impl InspectorPanel {
                         if doc.object(&self.history[p]).is_some() {
                             self.history_pos = Some(p);
                             self.locked = None;
+                            self.world_mode = false;
                             doc.select(self.history[p].clone());
                             break;
                         }
@@ -1501,6 +1643,7 @@ impl InspectorPanel {
                         if doc.object(&self.history[p]).is_some() {
                             self.history_pos = Some(p);
                             self.locked = None;
+                            self.world_mode = false;
                             doc.select(self.history[p].clone());
                             break;
                         }
@@ -1511,25 +1654,21 @@ impl InspectorPanel {
             let check_space = explain::space(ui.available_width(), self.targets(doc).len());
             if compact {
                 reveal_header = self.compact_controls(ui, doc, target.as_ref(), check_space);
-            } else if let Some(id) = &target {
-                let targets = self.targets(doc);
-                let name = if targets.len() > 1 { tf("inspector.selected", &[("count", &targets.len())]) } else { doc.display_name(id) };
-                let parent = doc.parent(id).map(|p| doc.display_name(&p)).unwrap_or_else(|| doc.file_name());
-                let pinned = if self.locked.is_some() { t("inspect_ui.edit_pinned") } else { t("inspect_ui.edit_object") };
-                let hint = format!("{pinned}\n{parent} / {name}  #{id}");
-                let reserve = check_space + if ui.available_width() > 430. { 258. } else { 82. };
-                let width = (ui.available_width() - reserve).max(1.);
-                let parent_width = if targets.len() == 1 && width >= 122. { (width * 0.40).floor() } else { 0. };
-                let mut cell = |text, w| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.), egui::Sense::hover());
-                    ui.place(rect, egui::Label::new(text).halign(Align::Min).truncate()).on_hover_text(&hint);
-                };
-                cell(RichText::new(name).strong().color(theme::TEXT), width - parent_width);
-                if parent_width > 0. {
-                    cell(RichText::new(format!("{} {parent}", theme::icon::ARROW_LEFT)).small().color(theme::TEXT_DIM), parent_width - 2.);
+            } else {
+                if theme::icon_button_sized(ui, theme::icon::WORLD, self.world_mode, t("inspector.environment"), 24.).clicked() {
+                    self.world_mode = !self.world_mode;
+                    self.locked = None;
                 }
-            } else if ui.available_width() > 100. {
-                ui.label(RichText::new(t("inspect_ui.edit_scene")).small().color(theme::TEXT_DIM));
+                if target.is_some() && ui.available_width() > 116. {
+                    let w = (ui.available_width() - 32.).min(208.);
+                    let title = if w > 169. { t("inspector.add_component") } else { t("inspector.add") };
+                    let button = egui::Button::new(RichText::new(format!("{}  {title}", theme::icon::PLUS)).color(theme::ACCENT_HOVER))
+                        .fill(theme::SELECT)
+                        .truncate();
+                    add = ui.add_sized([w, 26.], button).on_hover_text(t("inspector.add_component")).clicked();
+                } else if target.is_some() {
+                    add = theme::icon_button_sized(ui, theme::icon::PLUS, false, t("inspector.add_component"), 22.).clicked();
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let is_locked = self.locked.is_some();
@@ -1542,31 +1681,43 @@ impl InspectorPanel {
                 })
                 .response
                 .on_disabled_hover_text(t("inspect_ui.pin_one"));
-                if target.is_some() {
-                    let caption = t("inspector.add_component");
-                    add = if !compact && ui.available_width() > 226.0 {
-                        ui.add(theme::primary_button(format!("{}  {caption}", theme::icon::PLUS)).truncate()).clicked()
-                    } else {
-                        theme::icon_button_sized(ui, theme::icon::PLUS, self.picker.is_some(), caption, 20.0).clicked()
-                    };
+                if compact && target.is_some() {
+                    add = theme::icon_button_sized(ui, theme::icon::PLUS, false, t("inspector.add_component"), 20.).clicked();
                     if self.targets(doc).len() == 1 && explain::button(ui, check_space, self.explaining) {
                         self.explaining = !self.explaining;
-                        reveal_header = true;
-                    }
-                    if !compact
-                        && self.matches_selection(doc)
-                        && theme::icon_button(ui, theme::icon::ASSISTANT, false, t("ai.ask_selection")).clicked()
-                    {
-                        crate::ai::panel::ask_selection(ui, doc);
                     }
                 }
             });
         });
 
-        // Navigation and locking above may have changed both the node and the write targets.
-        let selection = self.targets(doc).to_vec();
+        // Finish a focus-loss frame against the original nodes even when Hierarchy ran first.
+        let mut selection = self.targets(doc).to_vec();
+        let defer = selection != self.displayed && self.editing() && self.displayed.iter().all(|id| doc.object(id).is_some());
+        if defer {
+            selection.clone_from(&self.displayed);
+            if !self.text.values().any(input::needs_correction) {
+                super::set_finish_edit(ui.ctx(), true);
+                ui.ctx().request_repaint();
+            }
+        }
         let target = selection.last().cloned().filter(|id| doc.object(id).is_some());
         reveal_header |= self.synchronize(doc, &selection);
+        if let Some(id) = &target
+            && !compact
+        {
+            if self.locked.is_some() {
+                let selected = doc.primary().map(|n| doc.display_name(n)).unwrap_or_else(|| "—".into());
+                let label = format!(
+                    "{}  {} · {}   /   {} · {selected}",
+                    theme::icon::LOCK,
+                    t("studio.target"),
+                    doc.display_name(id),
+                    t("studio.scene")
+                );
+                ui.add(egui::Label::new(RichText::new(label).color(theme::WARN)).wrap());
+            }
+            ui.push_id(("inspector-identity", &selection), |ui| self.header(ui, doc, id, &selection, events));
+        }
         if let Some(error) = &self.last_error {
             let close = ui
                 .horizontal(|ui| {
@@ -1597,13 +1748,16 @@ impl InspectorPanel {
             self.open_components(doc);
         }
         scroll.show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = 7.0;
             // Keep focus, popups and pending drags private to the set of actual write targets.
             ui.push_id(("inspected", &selection), |ui| match target {
                 Some(_) => self.node(ui, doc, &selection, events, compact, expand),
                 None => self.environment(ui, doc, events, compact),
             });
         });
+        if defer {
+            super::set_finish_edit(ui.ctx(), false);
+        }
         if let Some(message) = events[event_start..].iter().rev().find_map(|e| match e {
             SceneEvent::Error(message) => Some(message),
             _ => None,
@@ -1692,7 +1846,7 @@ impl InspectorPanel {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            let menu_width = (ui.available_width() * 0.39).clamp(28., 146.);
+            let menu_width = if ui.available_width() > 265. { 96. } else { 30. };
             let width = (ui.available_width() - menu_width - 6.).max(40.);
             let search = theme::search_field(ui, &mut self.filter, t("inspect_ui.filter_fields"), width);
             changed = search.changed();
@@ -1701,9 +1855,9 @@ impl InspectorPanel {
                 self.compact_filter = false;
                 changed = true;
             }
-            let title = self.current_section.map_or(t("inspect_ui.jump"), |name| picker::describe(name).title);
-            let button = egui::Button::new(format!("{}  {title}", theme::icon::MENU)).truncate();
-            let response = ui.add_sized([menu_width, 22.], button).on_hover_text(title);
+            let label =
+                if menu_width > 40. { format!("{}  {}", theme::icon::LIST, t("studio.sections")) } else { theme::icon::LIST.into() };
+            let response = ui.add_sized([menu_width, 26.], egui::Button::new(label).truncate()).on_hover_text(t("studio.jump"));
             egui::Popup::menu(&response).show(|ui| {
                 for (state, key) in [(true, t("inspect_ui.expand_all")), (false, t("inspect_ui.hide_all"))] {
                     if ui.button(key).clicked() {
@@ -1730,6 +1884,10 @@ impl InspectorPanel {
                 });
             });
         });
+        if !self.filter.is_empty() && ui.small_button(format!("{}  {}", theme::icon::CLOSE, t("studio.clear"))).clicked() {
+            self.filter.clear();
+            changed = true;
+        }
         changed
     }
 
@@ -1750,7 +1908,7 @@ impl InspectorPanel {
         // The text fields commit on focus loss. Render an active one for its final frame even if
         // the user just collapsed the disclosure button or shortened the dock.
         let editing_header = self.text.contains_key("name") || self.text.contains_key("tags");
-        if !compact || self.compact_details || editing_header {
+        if compact && (self.compact_details || editing_header) {
             self.header(ui, doc, id, selection, events);
         }
 
@@ -1789,6 +1947,21 @@ impl InspectorPanel {
             "material" => 4,
             _ => 3,
         });
+        if selection.len() > 1 {
+            let partial = registry()
+                .components
+                .iter()
+                .filter(|c| !c.required && component_matches(c, &filter))
+                .filter_map(|c| {
+                    let count = selection.iter().filter(|id| has_component(doc, id, c)).count();
+                    (count > 0 && count < selection.len())
+                        .then(|| format!("{}  {count}/{}", picker::describe(c.name).title, selection.len()))
+                })
+                .collect::<Vec<_>>();
+            if !partial.is_empty() {
+                ui.label(RichText::new(format!("{} · {}", t("studio.partial"), partial.join(" · "))).small().color(theme::WARN));
+            }
+        }
         for (component, value) in common {
             shown += 1;
             let name = component.name;
@@ -1796,7 +1969,7 @@ impl InspectorPanel {
             let replaced = selection.len() == 1 && whole_replacement(doc, id, name);
             let mut remove = false;
             ui.push_id(("inspector-component", name), |ui| {
-                let state_id = ui.make_persistent_id("section");
+                let state_id = egui::Id::new(("inspector-section", doc.path(), name));
                 let default_open =
                     name != "material" || selection.iter().all(|item| doc.object(item).is_some_and(|o| doc.world.scene[o].mesh.is_some()));
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, default_open);
@@ -1812,7 +1985,13 @@ impl InspectorPanel {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let reserve = if component.required && name != "transform" { 0.0 } else { 28.0 };
                         let available = (ui.available_width() - reserve).max(1.0);
-                        let title = if replaced { format!("{}  {}", info.title, theme::icon::PREFAB) } else { info.title.to_owned() };
+                        let title = if replaced {
+                            format!("{}  {}", info.title, theme::icon::PREFAB)
+                        } else if name == "transform" && doc.parent(id).is_some() {
+                            format!("{} · {}", info.title, t("studio.local"))
+                        } else {
+                            info.title.to_owned()
+                        };
                         let hint = if replaced {
                             format!("{}\n{}", info.summary, t("inspect_ui.replacement"))
                         } else {
@@ -1985,7 +2164,7 @@ impl InspectorPanel {
                 events.push(SceneEvent::Error(error));
             }
             let eye = if all_visible { theme::icon::EYE } else { theme::icon::EYE_SLASH };
-            if theme::icon_button_sized(ui, eye, !all_visible, t("inspector.visible"), 22.0).clicked()
+            if theme::icon_button_sized(ui, eye, !all_visible, t("studio.visibility"), 22.0).clicked()
                 && let Err(error) = doc.set_property(selection, "visible", Value::Bool(!all_visible), false)
             {
                 events.push(SceneEvent::Error(error));
@@ -1996,13 +2175,21 @@ impl InspectorPanel {
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let width = (ui.available_width() - 34.0).max(18.0);
+            let check_space = explain::space(ui.available_width(), 1);
+            let ask = self.matches_selection(doc) && ui.available_width() > 225.;
+            let width = (ui.available_width() - check_space - if ask { 66. } else { 34. }).max(18.);
             let identifier = egui::Button::new(RichText::new(format!("{}  #{id}", theme::icon::COPY)).size(11.5).color(theme::TEXT_DIM))
                 .right_text("")
                 .truncate()
                 .frame(false);
             if ui.add_sized([width, 20.0], identifier).on_hover_text(format!("{}: {id}", t("inspect_ui.copy_id"))).clicked() {
                 ui.ctx().copy_text(id.to_string());
+            }
+            if explain::button(ui, check_space, self.explaining) {
+                self.explaining = !self.explaining;
+            }
+            if ask && theme::icon_button(ui, theme::icon::ASSISTANT, false, t("ai.ask_selection")).clicked() {
+                crate::ai::panel::ask_selection(ui, doc);
             }
             let tip = if tags.is_empty() { t("inspect_ui.show_tags").to_owned() } else { format!("{}: {tags}", t("inspector.tags")) };
             if theme::icon_button_sized(ui, theme::icon::TAG, self.show_tags, &tip, 20.0).clicked() {
@@ -2048,19 +2235,26 @@ impl InspectorPanel {
         events: &mut Vec<SceneEvent>,
     ) {
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
-        if component.name == "transform" {
-            // One wide coordinate may require stacking the label above the
-            // values. Apply that choice to the whole card, not one row.
-            for field in component.info().fields {
-                if let Some(Value::Vec3(vector)) = value.field(field.name) {
-                    let min = axis_min(ui, &Meta::of(field, false), vector, 17., 3.);
-                    cx.transform_axis = cx.transform_axis.max(min);
-                }
+        cx.multiple = selection.len() > 1;
+        if cx.multiple && component.name == "material" {
+            cx.affected = selection.iter().take(12).map(|id| doc.display_name(id)).collect::<Vec<_>>().join(", ");
+            if selection.len() > 12 {
+                cx.affected.push_str(" …");
             }
         }
+        cx.highlight = self.filter.trim().rsplit_once('.').and_then(|(_, axis)| axis_index(axis));
         for id in selection.iter().rev().skip(1) {
             if let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) {
                 mixed_values(component.name, value, &other, &mut cx.mixed);
+                if let Value::Map(fields) = &other {
+                    for (field, color) in fields {
+                        if let Value::Color(rgba) = color
+                            && value.field(field) != Some(color)
+                        {
+                            cx.colors.entry(join_path(component.name, field)).or_insert_with(|| color_to_u8(*rgba));
+                        }
+                    }
+                }
             }
         }
         let needle = self.filter.trim().to_lowercase();
@@ -2175,7 +2369,19 @@ impl InspectorPanel {
         let mut cx = Cx::new(&mut self.text, &mut color_dirty);
         if let Some(variant) = info.variant(variant_of(&value)) {
             cx.owner = FieldOwner::Mesh;
-            variant_fields(ui, &mut cx, variant, "", &value, !editable);
+            let needle = self.filter.trim().to_lowercase();
+            let term = property_term("mesh", &needle).unwrap_or_default();
+            if term.is_empty() || source.variant_name().contains(term) {
+                variant_fields(ui, &mut cx, variant, "", &value, !editable);
+            } else {
+                for f in variant
+                    .fields
+                    .iter()
+                    .filter(|f| f.name.contains(term) || mesh_label(f.name).is_some_and(|s| s.to_lowercase().contains(term)))
+                {
+                    field_row(ui, &mut cx, f, !editable, f.name, value.field(f.name).unwrap_or(&Value::None));
+                }
+            }
         }
         if let Err(error) = property::Menu::show(&mut cx, None) {
             events.push(SceneEvent::Error(error));
@@ -2229,7 +2435,23 @@ impl InspectorPanel {
                 }
             });
         });
-        if let Some(new) = text_field(ui, cx.text, "script.path", &path, true, f32::INFINITY) {
+        let mut selected = None;
+        let mut browsing = false;
+        ui.horizontal(|ui| {
+            selected = text_field(ui, cx.text, "script.path", &path, true, (ui.available_width() - 42.).max(20.));
+            ui.menu_button(theme::icon::FOLDER_OPEN, |ui| {
+                browsing = true;
+                if let Some(file) = self.script_files.choose(ui, doc, "script.path", &["luau", "lua"]) {
+                    selected = Some(file);
+                }
+            })
+            .response
+            .on_hover_text(t("inspect_ui.browse"));
+        });
+        if !browsing {
+            self.script_files = Default::default();
+        }
+        if let Some(new) = selected {
             match checked_script(doc.root(), &new) {
                 Ok(new) => cx.push("script.path", Value::Str(new), false),
                 Err(message) => {
@@ -2247,7 +2469,7 @@ impl InspectorPanel {
                     continue;
                 }
                 let prop_path = format!("script.props.{name}");
-                row(ui, name, "", |ui| match prop_type(prop) {
+                row(ui, name, &prop_path, |ui| match prop_type(prop) {
                     Some(ty) => simple_widget(ui, &mut cx, &ty, &Meta::PLAIN, &prop_path, prop),
                     None => {
                         ui.weak(value_text(prop));
@@ -2319,46 +2541,37 @@ fn prefab_changes(ui: &mut egui::Ui, doc: &mut SceneDocument, root: &NodeId, eve
     let mut revert = None;
     let top = ui.spacing().interact_size.y.max(21.0);
     let line = ui.text_style_height(&egui::TextStyle::Small).ceil().max(15.0);
-    let height = top + 3.0 * (line + 1.0);
-    egui::ScrollArea::vertical().id_salt(id).max_height(3.5 * height).auto_shrink([false, true]).show_rows(
-        ui,
-        height,
-        report.rows.len(),
-        |ui, range| {
-            for row in &report.rows[range] {
-                ui.push_id((&row.key, revision), |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    let (member, field) = row.key.rsplit_once('/').expect("canonical prefab key");
-                    let target = format!("{}\n#{}", row.key, row.node);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let action = (ui.available_width() * 0.43).clamp(1.0, 72.0);
-                        let width = (ui.available_width() - action - 4.0).max(1.0);
-                        ui.add_sized([width, top], egui::Label::new(RichText::new(member).small().color(theme::INFO)).truncate())
-                            .on_hover_text(&target);
-                        if row.property().is_some() {
-                            let button = egui::Button::new(RichText::new(t("prefab_diff.revert")).small()).truncate();
-                            if ui.add_sized([action, top], button).on_hover_text(t("prefab_diff.revert_hint")).clicked() {
-                                revert = Some(row.clone());
-                            }
-                        } else {
-                            let label = RichText::new(t("prefab_diff.whole")).small().color(theme::TEXT_DIM);
-                            ui.add_sized([action, top], egui::Label::new(label).truncate()).on_hover_text(t("prefab_diff.whole_hint"));
-                        }
-                    });
-                    let width = ui.available_width();
-                    ui.add_sized([width, line], egui::Label::new(RichText::new(field).small().strong()).truncate()).on_hover_text(target);
-                    for (label, value, color) in
-                        [(t("prefab_diff.source"), &row.inherited, theme::TEXT_DIM), (t("prefab_diff.local"), &row.local, theme::TEXT)]
-                    {
-                        let text = format!("{label}: {}", prefab_value(value));
-                        ui.add_sized([width, line], egui::Label::new(RichText::new(&text).small().color(color)).truncate())
-                            .on_hover_text(text);
+    for row in &report.rows {
+        ui.push_id((&row.key, revision), |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let (member, field) = row.key.rsplit_once('/').expect("canonical prefab key");
+            let target = format!("{}\n#{}", row.key, row.node);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let action = (ui.available_width() * 0.43).clamp(1.0, 72.0);
+                let width = (ui.available_width() - action - 4.0).max(1.0);
+                ui.add_sized([width, top], egui::Label::new(RichText::new(member).small().color(theme::INFO)).truncate())
+                    .on_hover_text(&target);
+                if row.property().is_some() {
+                    let button = egui::Button::new(RichText::new(t("prefab_diff.revert")).small()).truncate();
+                    if ui.add_sized([action, top], button).on_hover_text(t("prefab_diff.revert_hint")).clicked() {
+                        revert = Some(row.clone());
                     }
-                });
+                } else {
+                    let label = RichText::new(t("prefab_diff.whole")).small().color(theme::TEXT_DIM);
+                    ui.add_sized([action, top], egui::Label::new(label).truncate()).on_hover_text(t("prefab_diff.whole_hint"));
+                }
+            });
+            let width = ui.available_width();
+            ui.add_sized([width, line], egui::Label::new(RichText::new(field).small().strong()).truncate()).on_hover_text(target);
+            for (label, value, color) in
+                [(t("prefab_diff.source"), &row.inherited, theme::TEXT_DIM), (t("prefab_diff.local"), &row.local, theme::TEXT)]
+            {
+                let text = format!("{label}: {}", prefab_value(value));
+                ui.add_sized([width, line], egui::Label::new(RichText::new(&text).small().color(color)).truncate()).on_hover_text(text);
             }
-        },
-    );
+        });
+    }
     if let Some(row) = revert {
         if let Err(message) = doc.revert_override(root, &row) {
             events.push(SceneEvent::Error(message));

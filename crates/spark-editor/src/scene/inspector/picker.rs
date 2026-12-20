@@ -4,7 +4,7 @@ use eframe::egui::{self, Align, Key, Modifiers, RichText};
 use engine::{MeshSource, NodeId};
 use spark_reflect::Value;
 
-use super::{SceneDocument, checked_script, project_files, registry, t, tf, theme};
+use super::{ProjectFiles, SceneDocument, checked_script, registry, t, tf, theme};
 use crate::theme::dialog::{self, Actions, Choice, Sheet};
 use crate::theme::icon;
 
@@ -71,6 +71,16 @@ impl Entry {
     }
 }
 
+fn conflict(doc: &SceneDocument, selection: &[NodeId], name: &str) -> Option<String> {
+    let other = registry().component(match name {
+        "body" => "body2d",
+        "body2d" => "body",
+        _ => return None,
+    })?;
+    let names = selection.iter().filter(|id| super::has_component(doc, id, other)).map(|id| doc.display_name(id)).collect::<Vec<_>>();
+    (!names.is_empty()).then(|| format!("{} · {} · {}", t("inspect_ui.incompatible"), describe(other.name).title, names.join(", ")))
+}
+
 /// All mutations go through the normal command path. A batch fills missing slots without
 /// replacing an existing component on the primary node or any of its selected siblings.
 pub(super) fn attach(doc: &mut SceneDocument, selection: &[NodeId], name: &str, script: &str) -> Result<(), String> {
@@ -87,15 +97,8 @@ pub(super) fn attach(doc: &mut SceneDocument, selection: &[NodeId], name: &str, 
             doc.set_mesh(&targets, &MeshSource::Cube { size: 1.0 })
         }
         _ => {
-            let conflict = match name {
-                "body" => Some("body2d"),
-                "body2d" => Some("body"),
-                _ => None,
-            };
-            if let Some(other) = conflict.and_then(|key| registry().component(key))
-                && selection.iter().filter_map(|id| doc.object(id)).any(|o| (other.get)(&doc.world.scene[o]).is_some())
-            {
-                return Err(t("inspect_ui.incompatible").to_owned());
+            if let Some(message) = conflict(doc, selection, name) {
+                return Err(message);
             }
             doc.add_component(selection, name, None)
         }
@@ -111,7 +114,7 @@ pub(super) enum Outcome {
 pub(super) struct Picker {
     options: Vec<Entry>,
     query: String,
-    scripts: Option<Vec<String>>,
+    scripts: Option<ProjectFiles>,
     path: String,
     selected: usize,
     focus: bool,
@@ -165,12 +168,16 @@ impl Picker {
                 }
             } else {
                 let (picked, current) = self.component_ui(ui);
-                // Luau opens the script chooser first; all other rows attach now.
+                let problem = current.and_then(|name| conflict(doc, selection, name));
+                if let Some(message) = &problem {
+                    ui.colored_label(theme::WARN, message);
+                }
                 let label = if current == Some("script") { format!("{}…", t("inspector.add")) } else { t("inspector.add").to_owned() };
-                match Actions::new(&label).enabled(current.is_some()).navigation().show(ui) {
+                match Actions::new(&label).enabled(current.is_some() && problem.is_none()).navigation().show(ui) {
                     Choice::Primary => choice = current,
                     Choice::Cancel => close = true,
-                    _ => choice = picked,
+                    _ if problem.is_none() => choice = picked,
+                    _ => {}
                 }
             }
         });
@@ -184,7 +191,7 @@ impl Picker {
         } else if let Some(name) = choice {
             if name == "script" && self.scripts.is_none() {
                 // Script browsing is opt-in. Enumerate once, not once per egui frame.
-                self.scripts = Some(project_files(doc.root(), &["luau", "lua"]));
+                self.scripts = Some(ProjectFiles::start(doc.root(), &["luau", "lua"]));
                 self.error = None;
                 self.focus = true;
             } else {
@@ -207,9 +214,9 @@ impl Picker {
             .horizontal(|ui| {
                 let width = ui.available_width();
                 let show_count = width >= 240.;
-                let search_width = if show_count { width - 64. - ui.spacing().item_spacing.x } else { width };
+                let search_width = if show_count { width - 112. - ui.spacing().item_spacing.x } else { width };
                 let search = theme::search_field(ui, &mut self.query, t("inspector.component_search"), search_width);
-                let counter = show_count.then(|| ui.allocate_exact_size(egui::vec2(64., 26.), egui::Sense::hover()).0);
+                let counter = show_count.then(|| ui.allocate_exact_size(egui::vec2(112., 26.), egui::Sense::hover()).0);
                 (search, counter)
             })
             .inner;
@@ -228,11 +235,15 @@ impl Picker {
         // scrollbar. Show the *filtered* position after keyboard navigation.
         let position = |ui: &mut egui::Ui, index: usize| {
             if let Some(rect) = counter {
-                let text = if results.is_empty() { "0".to_owned() } else { format!("{} / {}", index + 1, results.len()) };
+                let text = if results.len() <= 2 {
+                    format!("{} {}", t("studio.found"), results.len())
+                } else {
+                    format!("{} / {}", index + 1, results.len())
+                };
                 ui.place(rect, egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).halign(Align::Max).selectable(false));
             }
         };
-        let height = dialog::body_height(ui, 380.0);
+        let height = dialog::body_height(ui, if query.is_empty() { 380. } else { (results.len() as f32 * 38. + 68.).clamp(124., 380.) });
         if results.is_empty() {
             position(ui, 0);
             ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
@@ -263,7 +274,7 @@ impl Picker {
                 }
             });
         }
-        let detail = if height >= 136.0 { 44.0 } else { 0. };
+        let detail = if height >= 108.0 { 44.0 } else { 0. };
         let list = (height - detail - ui.spacing().item_spacing.y).max(0.);
         egui::ScrollArea::vertical().id_salt("components").max_height(list).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -278,6 +289,9 @@ impl Picker {
                     self.selected = index;
                 }
                 if response.clicked() {
+                    self.selected = index;
+                }
+                if response.double_clicked() {
                     choice = Some(entry.name);
                 }
                 if reveal && self.selected == index {
@@ -310,7 +324,11 @@ impl Picker {
         egui::ScrollArea::vertical().id_salt("scripts").max_height(dialog::body_height(ui, 340.0)).auto_shrink([false, false]).show(
             ui,
             |ui| {
-                let mut files = self.scripts.iter().flatten().filter(|f| f.to_lowercase().contains(&needle));
+                let Some(index) = &mut self.scripts else { return };
+                if !index.ready(ui) {
+                    return;
+                }
+                let mut files = index.paths.iter().filter(|f| f.to_lowercase().contains(&needle));
                 let mut shown = false;
                 for file in files.by_ref().take(200) {
                     shown = true;
@@ -320,7 +338,7 @@ impl Picker {
                         .min_size(egui::vec2(ui.available_width(), 26.0));
                     if ui.add(button).on_hover_text(file).clicked() {
                         self.path.clone_from(file);
-                        add = true;
+                        add = false;
                     }
                 }
                 if !shown {

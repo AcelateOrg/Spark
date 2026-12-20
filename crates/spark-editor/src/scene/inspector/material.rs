@@ -4,9 +4,7 @@ use engine::{Command, Material, NodeId};
 use spark_reflect::{FieldFlags, TypeInfo, Value};
 
 use super::super::AssetDrag;
-use super::{
-    Cx, InspectorPanel, SceneDocument, SceneEvent, checked_file, field_row, inspected_object, project_files, t, text_field, theme,
-};
+use super::{Cx, InspectorPanel, ProjectFiles, SceneDocument, SceneEvent, checked_file, field_row, inspected_object, t, text_field, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shading {
@@ -199,6 +197,7 @@ pub(super) fn fields(
                 && !matches!(f.name, "pbr" | "unlit")
                 && !f.flags.contains(FieldFlags::HIDDEN)
                 && !f.flags.contains(FieldFlags::TRANSIENT)
+                && (by_name || lighting.available(f.name))
                 && (!by_name || matches(f.name, needle))
         };
         let mut visible = info.fields.iter().filter(show).peekable();
@@ -227,7 +226,7 @@ pub(super) fn fields(
 #[derive(Default)]
 pub(crate) struct Files {
     field: &'static str,
-    paths: Vec<String>,
+    index: ProjectFiles,
     search: String,
 }
 
@@ -235,7 +234,7 @@ impl Files {
     pub(crate) fn choose(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, field: &'static str, exts: &[&str]) -> Option<String> {
         if self.field != field {
             self.field = field;
-            self.paths = project_files(doc.root(), exts);
+            self.index = ProjectFiles::start(doc.root(), exts);
             self.search.clear();
         }
         let size = ui.ctx().content_rect().size();
@@ -244,9 +243,12 @@ impl Files {
         let needle = self.search.trim().to_lowercase();
         let mut picked = None;
         egui::ScrollArea::vertical().max_height((size.y * 0.45).min(270.0)).show(ui, |ui| {
-            let mut matching = self.paths.iter().filter(|p| p.to_lowercase().contains(&needle)).peekable();
+            if !self.index.ready(ui) {
+                return;
+            }
+            let mut matching = self.index.paths.iter().filter(|p| p.to_lowercase().contains(&needle)).peekable();
             if matching.peek().is_none() {
-                ui.weak(if self.paths.is_empty() { t("inspect_ui.no_files") } else { t("hierarchy.no_results") });
+                ui.weak(if self.index.paths.is_empty() { t("inspect_ui.no_files") } else { t("hierarchy.no_results") });
             }
             for path in matching.by_ref().take(200) {
                 let button = egui::Button::selectable(false, path.as_str())

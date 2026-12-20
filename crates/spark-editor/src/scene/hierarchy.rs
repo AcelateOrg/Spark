@@ -13,17 +13,16 @@ use std::path::Path;
 
 use eframe::egui::{self, Align, Color32, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use engine::{NodeId, Vec3};
-use spark_reflect::Value;
 
 use super::document::{NewNode, NodeKind, PrefabRole, SceneDocument};
 use super::{AssetDrag, SceneEvent};
 use crate::i18n::t;
 use crate::theme;
 
-const ROW: f32 = 24.0;
+const ROW: f32 = 28.0;
 const INDENT: f32 = 16.0;
 /// The width of the visibility toggle at the right edge of a row.
-const EYE: f32 = 24.0;
+const EYE: f32 = 26.0;
 
 /// Use the recipe, not the name: a renamed sphere and an imported model keep their symbols.
 /// Borrow the source instead of cloning potentially large triangle lists for every painted row.
@@ -161,6 +160,8 @@ pub fn filter_rows(doc: &SceneDocument, needle: &str) -> Vec<Row> {
     let needle = needle.trim().to_lowercase();
     let mut rows = build_rows(doc, |_, _| true);
     rows.retain(|r| matches(&doc.name(&r.id), r.id.as_ref(), &needle));
+    let exact = needle.trim_start_matches('#');
+    rows.sort_by_key(|r| r.id.as_ref().to_lowercase() != exact);
     for r in &mut rows {
         r.depth = 0;
         r.has_children = false;
@@ -169,11 +170,13 @@ pub fn filter_rows(doc: &SceneDocument, needle: &str) -> Vec<Row> {
     rows
 }
 
-/// Whether a node is found by the (already lowercased) search text: by its name, or by its id when it has no name
-/// (that is what its row shows).
+/// A copied ID with a hash is an exact lookup. Unqualified terms also match display names.
 pub fn matches(name: &str, id: &str, needle_lower: &str) -> bool {
-    let shown = if name.is_empty() { id } else { name };
-    needle_lower.is_empty() || shown.to_lowercase().contains(needle_lower)
+    let id = id.to_lowercase();
+    if let Some(key) = needle_lower.strip_prefix('#') {
+        return id == key;
+    }
+    needle_lower.is_empty() || name.to_lowercase().contains(needle_lower) || id.contains(needle_lower)
 }
 
 /// Where on a row something is dropped.
@@ -273,6 +276,8 @@ pub struct HierarchyPanel {
     /// (two sets rather than one "toggled" set: a node keeps its state when it moves to or from the root).
     expanded: HashSet<NodeId>,
     collapsed_roots: HashSet<NodeId>,
+    // Expansion changes invalidate this explicitly. Selection/hover never rebuild a large scene.
+    cached_rows: Option<(std::path::PathBuf, u64, String, Vec<Row>)>,
     filter: String,
     /// The whole tree is one tab stop, not one per currently painted row.
     tree_focus: Option<egui::Id>,
@@ -307,11 +312,13 @@ impl HierarchyPanel {
 
     /// Opens a node wherever it is in the tree.
     fn open(&mut self, id: &NodeId) {
+        self.cached_rows = None;
         self.expanded.insert(id.clone());
         self.collapsed_roots.remove(id);
     }
 
     fn set_open(&mut self, id: NodeId, depth: usize, open: bool) {
+        self.cached_rows = None;
         if depth == 0 {
             if open {
                 self.collapsed_roots.remove(&id);
@@ -438,7 +445,14 @@ impl HierarchyPanel {
         }
 
         let filtering = !self.filter.trim().is_empty();
-        let rows = if filtering { filter_rows(doc, &self.filter) } else { build_rows(doc, |id, depth| self.is_open(id, depth)) };
+        let (path, revision, query, rows) = self
+            .cached_rows
+            .take()
+            .filter(|(path, revision, query, _)| path == doc.path() && *revision == doc.revision() && query == &self.filter)
+            .unwrap_or_else(|| {
+                let rows = if filtering { filter_rows(doc, &self.filter) } else { build_rows(doc, |id, depth| self.is_open(id, depth)) };
+                (doc.path().into(), doc.revision(), self.filter.clone(), rows)
+            });
 
         // The empty space of the panel: made before the rows, so the rows are on top of it.
         let list_rect = ui.available_rect_before_wrap();
@@ -447,8 +461,7 @@ impl HierarchyPanel {
         let valid = ui.is_enabled() && self.renaming.is_none() && !egui::Popup::is_any_open(ui.ctx());
         if valid && search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             if let Some(row) = rows.first() {
-                actions.push(Action::Select(row.id.clone()));
-                self.scroll_to = Some(row.id.clone());
+                actions.push(Action::Reveal(row.id.clone()));
                 background.request_focus();
             }
         } else if valid && background.has_focus() && !ui.ctx().text_edit_focused() {
@@ -520,7 +533,8 @@ impl HierarchyPanel {
 
         // The rows shown this frame, for Shift+click.
         let order: Vec<NodeId> =
-            if actions.iter().any(|a| matches!(a, Action::Range(_))) { rows.into_iter().map(|r| r.id).collect() } else { Vec::new() };
+            if actions.iter().any(|a| matches!(a, Action::Range(_))) { rows.iter().map(|r| r.id.clone()).collect() } else { Vec::new() };
+        self.cached_rows = Some((path, revision, query, rows));
         for action in actions {
             if let Err(e) = self.apply(doc, action, &order, events) {
                 events.push(SceneEvent::Error(e));
@@ -610,7 +624,13 @@ impl HierarchyPanel {
                 }
             }
             Action::SetOpen(id, depth, open) => self.set_open(id, depth, open),
-            Action::SetVisible(id, visible) => doc.set_property(&[id], "visible", Value::Bool(visible), false)?,
+            Action::SetVisible(id, visible) => {
+                if visible {
+                    doc.hidden.remove(&id);
+                } else {
+                    doc.hidden.insert(id);
+                }
+            }
             Action::Create(what, parent) => {
                 // A child appears at its parent's origin; a root rests on the ground.
                 let position = if parent.is_some() { Vec3::ZERO } else { Vec3::new(0.0, what.lift(), 0.0) };
@@ -626,6 +646,7 @@ impl HierarchyPanel {
             Action::Rename(id, name) => doc.rename(&id, name.trim())?,
             Action::Delete => {
                 doc.delete_selected()?;
+                events.push(SceneEvent::Info(t("studio.deleted").into()));
             }
             Action::InvalidDrop(error) => return Err(error),
             Action::MoveToRoot => {
@@ -715,7 +736,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     let script_rect = eye_rect.translate(vec2(-EYE, 0.0));
     let name_right = if script.is_some() { script_rect.left() } else { eye_rect.left() };
     let name_rect = Rect::from_min_max(pos2(x, rect.top()), pos2((name_right - if is_failed { 16.0 } else { 0.0 }).max(x), rect.bottom()));
-    let visible = doc.object(id).is_some_and(|o| doc.world.scene[o].visible);
+    let visible = !doc.hidden.contains(id);
 
     if let Some(rename) = editing {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect).layout(egui::Layout::left_to_right(Align::Center)));
@@ -741,6 +762,12 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             (Some(PrefabRole::Member(_)), _) => (name, theme::TEXT_DIM),
             (None, _) => (name, if visible { theme::TEXT } else { theme::TEXT_DIM }),
         };
+        let text = if ctx.filtering {
+            let parent = row.parent.as_ref().map(|p| doc.display_name(p)).unwrap_or_default();
+            format!("{text}  ·  #{id}  {parent}")
+        } else {
+            text
+        };
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, &text));
         let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(13.5), color);
         job.sections[0].format.italics = member;
@@ -748,7 +775,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         resp = resp.on_hover_ui(|ui| {
             let pointer = ui.input(|i| i.pointer.hover_pos());
             if pointer.is_some_and(|p| eye_rect.contains(p)) {
-                ui.label(t("hierarchy.visibility"));
+                ui.label(t("studio.hidden"));
             } else if let Some(path) = script.filter(|_| pointer.is_some_and(|p| script_rect.contains(p))) {
                 ui.label(t("hierarchy.script"));
                 ui.monospace(path);

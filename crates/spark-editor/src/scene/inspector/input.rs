@@ -9,11 +9,14 @@ pub(super) struct Draft {
     text: String,
     error: Option<String>,
     focus: bool,
-    numeric_focus: bool,
+}
+
+pub(super) fn needs_correction(draft: &Draft) -> bool {
+    draft.error.is_some()
 }
 
 pub(super) fn reject(ui: &egui::Ui, buffer: &mut TextBuffer, key: &str, text: String, message: &str) {
-    buffer.insert(key.into(), Draft { numeric_focus: false, text, error: Some(message.into()), focus: true });
+    buffer.insert(key.into(), Draft { text, error: Some(message.into()), focus: true });
     ui.ctx().request_repaint();
 }
 
@@ -26,7 +29,7 @@ pub(super) fn text_field(
     width: f32,
 ) -> Option<String> {
     let id = ui.make_persistent_id(("inspector-text", key));
-    let mut draft = buffer.remove(key).unwrap_or_else(|| Draft { numeric_focus: false, text: current.into(), error: None, focus: false });
+    let mut draft = buffer.remove(key).unwrap_or_else(|| Draft { text: current.into(), error: None, focus: false });
     let edit = egui::TextEdit::singleline(&mut draft.text).id(id).desired_width(width);
     let response = ui.add_enabled(enabled, edit);
     if draft.focus {
@@ -41,7 +44,8 @@ pub(super) fn text_field(
         ui.painter().rect_stroke(response.rect, 4., egui::Stroke::new(1.5, theme::ERROR), egui::StrokeKind::Inside);
         response.clone().on_hover_text(message);
     }
-    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if (response.lost_focus() || response.has_focus()) && escape_pressed(ui) {
+        response.surrender_focus();
         return None;
     }
     if response.lost_focus() || (response.has_focus() && super::super::finish_edit(ui)) {
@@ -52,6 +56,10 @@ pub(super) fn text_field(
         buffer.insert(key.into(), draft);
     }
     None
+}
+
+pub(super) fn escape_pressed(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })))
 }
 
 fn parse_number(text: &str, integer: bool, range: (f64, f64)) -> Option<f64> {
@@ -77,10 +85,7 @@ pub(super) fn number(
     let mut shown = to_shown(meta, x);
     let range = shown_range(meta);
     let mixed = cx.mixed.contains(key);
-    // Keep an invalid literal editable. Never substitute a valid prefix, zero or a clamped limit.
-    if cx.text.get(key).is_some_and(|d| d.numeric_focus) {
-        cx.text.remove(key);
-    } else if cx.text.contains_key(key) {
+    if cx.text.contains_key(key) {
         let current = if mixed { String::new() } else { shown.to_string() };
         let raw = text_field(ui, cx.text, key, &current, !meta.read_only, ui.available_width())?;
         cx.end = true;
@@ -93,7 +98,6 @@ pub(super) fn number(
         };
     }
     let mut accepted = false;
-    let invalid = std::cell::Cell::new(None);
     let mut drag = egui::DragValue::from_get_set(|value| {
         if let Some(n) = value.filter(|n| n.is_finite()) {
             shown = n;
@@ -105,13 +109,7 @@ pub(super) fn number(
     .range(range.0..=range.1)
     .clamp_existing_to_range(false)
     .update_while_editing(false)
-    .custom_parser(|raw| {
-        let parsed = parse_number(raw, is_int, range);
-        if parsed.is_none() && !(mixed && raw == "—") {
-            invalid.set(Some(raw.to_owned()));
-        }
-        parsed
-    });
+    .custom_parser(|_| None);
     if mixed {
         drag = drag.custom_formatter(|_, _| "—".into());
     }
@@ -126,21 +124,23 @@ pub(super) fn number(
     if suffix && ui.available_width().is_finite() {
         ui.spacing_mut().interact_size.x = ui.available_width().max(1.);
     }
-    let id = ui.next_auto_id();
-    if super::super::finish_edit(ui) {
-        ui.memory_mut(|m| m.surrender_focus(id));
-    }
     let response = ui.add_enabled(!meta.read_only, drag);
     ui.spacing_mut().interact_size.x = original;
-    if response.has_focus() {
-        cx.text.insert(key.into(), Draft { numeric_focus: true, text: String::new(), error: None, focus: false });
+    // DragValue retains the last literal across focus changes. Hand typing off to
+    // the same explicit draft as strings so cancellation cannot reapply it later.
+    if response.has_focus() && !meta.read_only {
+        use egui::text::{CCursor, CCursorRange};
+        response.surrender_focus();
+        let id = ui.make_persistent_id(("inspector-text", key));
+        let text = if mixed { String::new() } else { shown.to_string() };
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()))));
+        state.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+        cx.text.insert(key.into(), Draft { text, error: None, focus: false });
     }
     if response.drag_stopped() || response.lost_focus() {
         cx.end = true;
-    }
-    if let Some(raw) = invalid.into_inner() {
-        reject(ui, cx.text, key, raw, t("studio.invalid_number"));
-        return None;
     }
     (!meta.read_only && accepted && (mixed || response.changed()))
         .then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))

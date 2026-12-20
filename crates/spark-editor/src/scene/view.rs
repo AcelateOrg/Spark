@@ -208,7 +208,7 @@ impl SceneView {
             target: None,
             cam: Fly::default(),
             projection: Projection::Scene,
-            gizmo_pixels: super::gizmo::GIZMO_PIXELS,
+            gizmo_pixels: 88.,
             gizmo_stroke: 2.5,
             tool: Tool::Move,
             space: Space::World,
@@ -323,9 +323,16 @@ impl SceneView {
         let saved = doc.world.scene.camera;
         doc.world.scene.camera = cam;
         doc.world.canvas.set_output_size(target.size.0, target.size.1);
+        let masked: Vec<_> = doc.hidden.iter().filter_map(|id| doc.object(id)).filter(|&oid| doc.world.scene[oid].visible).collect();
+        for &oid in &masked {
+            doc.world.scene[oid].visible = false;
+        }
         let world = &doc.world;
         let result = crate::workspace::run_guarded(|| r.render_to_view(world, &target.view, VIEW_FORMAT));
         doc.world.scene.camera = saved;
+        for oid in masked {
+            doc.world.scene[oid].visible = true;
+        }
         self.error = match result {
             Ok(Ok(_)) => None,
             Ok(Err(e)) | Err(e) => Some(e),
@@ -389,10 +396,20 @@ impl SceneView {
     /// The floating toolbars over the view: the tools on the left (Q / W / E / R), the view options on the right.
     fn toolbars(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         use theme::icon;
-        let strip = Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(40.0, rect.height() - 20.0));
-        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::top_down(egui::Align::Min)));
+        let short = rect.height() < 197.;
+        let strip = if short {
+            Rect::from_min_size(rect.left_bottom() + egui::vec2(6., -40.), egui::vec2(rect.width() - 12., 36.))
+        } else {
+            Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(40.0, rect.height() - 20.0))
+        };
+        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(if short {
+            egui::Layout::left_to_right(egui::Align::Center)
+        } else {
+            egui::Layout::top_down(egui::Align::Min)
+        }));
         theme::overlay_frame().show(&mut left, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(2.);
+            let side = if short { ((strip.width() - 18.) / 5.).clamp(16., 28.) } else { 28. };
             for (tool, glyph, label, key) in [
                 (Tool::Select, icon::SELECT, "sceneview.select", "Q"),
                 (Tool::Move, icon::MOVE, "sceneview.move", "W"),
@@ -400,15 +417,17 @@ impl SceneView {
                 (Tool::Scale, icon::SCALE, "sceneview.scale", "R"),
             ] {
                 let label = if self.shape.is_some() && tool == Tool::Scale { "view_tools.size" } else { label };
-                if theme::icon_button_sized(ui, glyph, self.tool == tool, &format!("{} ({key})", t(label)), 28.0).clicked() {
+                if theme::icon_button_sized(ui, glyph, self.tool == tool, &format!("{} ({key})", t(label)), side).clicked() {
                     self.set_tool(tool);
                 }
             }
             ui.add_space(2.0);
-            let (line, _) = ui.allocate_exact_size(egui::vec2(28.0, 1.0), egui::Sense::hover());
-            ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
+            if !short {
+                let (line, _) = ui.allocate_exact_size(egui::vec2(28.0, 1.0), egui::Sense::hover());
+                ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
+            }
             ui.add_space(2.0);
-            if theme::icon_button_sized(ui, icon::FRAME, false, &format!("{} (F)", t("sceneview.frame")), 28.0).clicked() {
+            if theme::icon_button_sized(ui, icon::FRAME, false, &format!("{} (F)", t("sceneview.frame")), side).clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
                 } else {
@@ -458,7 +477,7 @@ impl SceneView {
                         ui.checkbox(&mut self.grid, t("sceneview.grid"));
                         ui.collapsing(t("view_tools.handles"), |ui| {
                             ui.horizontal(|ui| {
-                                for pixels in [96., 120., 144.] {
+                                for pixels in [64., 88., 120., 144.] {
                                     ui.selectable_value(&mut self.gizmo_pixels, pixels, format!("{pixels}"));
                                 }
                             });
@@ -631,6 +650,9 @@ impl SceneView {
         if self.shape.is_some() {
             return self.shape_gizmo(doc, cam, screen);
         }
+        if doc.hidden.contains(doc.primary()?) {
+            return None;
+        }
         let oid = doc.object(doc.primary()?)?;
         let world = doc.world.scene.world_matrix(oid);
         let origin = world.w_axis.truncate();
@@ -638,7 +660,13 @@ impl SceneView {
         // drag can explain which parent needs repair in the inspector.
         let rotation = if world.determinant().is_normal() { world.to_scale_rotation_translation().1 } else { Quat::IDENTITY };
         let mut gizmo = Gizmo::new(origin, rotation, self.effective_space(), cam, screen.y);
-        gizmo.size *= self.gizmo_pixels / super::gizmo::GIZMO_PIXELS;
+        // Painting and picking share this size. Reserve the floating toolbar and the arrow tip.
+        let (p, _) = cam.world_to_screen(origin, screen)?;
+        let room = (p.x - 12.).min(screen.x - p.x - 12.).min(p.y - 56.).min(screen.y - p.y - 12.);
+        if room < 18. {
+            return None;
+        }
+        gizmo.size *= self.gizmo_pixels.min(room) / super::gizmo::GIZMO_PIXELS;
         Some(gizmo)
     }
 
@@ -737,7 +765,7 @@ impl SceneView {
         }
         let (origin, dir) = cam.screen_to_ray(mouse, screen);
         let hit = doc.world.pick_from_view(cam.position, origin, dir, cam.far.max(1000.0), None)?;
-        doc.id_of(hit.object)
+        doc.id_of(hit.object).filter(|id| !doc.hidden.contains(id))
     }
 
     fn drop_asset(
@@ -747,12 +775,22 @@ impl SceneView {
         doc: &mut SceneDocument,
         events: &mut Vec<SceneEvent>,
     ) -> Option<(Pos2, &'static str, bool)> {
-        let released = response.dnd_release_payload::<AssetDrag>().is_some();
-        let Some(game) = super::hierarchy::prefab_game_path(doc.root(), path) else {
-            if released {
-                events.push(SceneEvent::Info(t("sceneview.drop_prefab_only").into()));
-            }
+        if response.ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            egui::DragAndDrop::clear_payload(&response.ctx);
             return None;
+        }
+        let released = response.dnd_release_payload::<AssetDrag>().is_some();
+        let relative = path.strip_prefix(doc.root()).ok()?.to_str()?.replace('\\', "/");
+        let kind = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "prefab" => "prefab",
+            "glb" | "gltf" | "fbx" => "model",
+            "png" | "jpg" | "jpeg" | "webp" => "image",
+            _ => {
+                if released {
+                    events.push(SceneEvent::Info(t("studio.drop_file").into()));
+                }
+                return Some((response.ctx.pointer_latest_pos()?, t("studio.drop_file"), false));
+            }
         };
         // A drag started in Project never hovers Scene in egui's sense. The DnD
         // response already checked contains_pointer; map the pointer to this dock.
@@ -771,9 +809,20 @@ impl SceneView {
             Some(super::gizmo::plane_hit(Vec3::ZERO, Vec3::Y, o, d).unwrap_or_else(|| self.spawn_point()))
         };
         if released {
+            let Some(relative) =
+                super::inspector::checked_file(doc.root(), &relative, &["prefab", "glb", "gltf", "fbx", "png", "jpg", "jpeg", "webp"])
+            else {
+                events.push(SceneEvent::Error(t("studio.drop_file").into()));
+                return None;
+            };
             match at {
                 Some(at) => {
-                    if let Err(e) = place_prefab(doc, &game, at) {
+                    let result = if kind == "prefab" {
+                        place_prefab(doc, &relative, at)
+                    } else {
+                        root_position(doc, at).and_then(|position| doc.place_asset(&relative, position, kind == "model"))
+                    };
+                    if let Err(e) = result {
                         events.push(SceneEvent::Error(e));
                     }
                 }
@@ -783,6 +832,10 @@ impl SceneView {
         }
         let hint = if at.is_none() {
             t("view_tools.no_surface")
+        } else if kind == "model" {
+            t("studio.drop_model")
+        } else if kind == "image" {
+            t("studio.drop_image")
         } else if surface {
             t("view_tools.surface_target")
         } else {
@@ -982,8 +1035,11 @@ impl SceneView {
             painter.rect_filled(area, theme::RADIUS, Color32::from_black_alpha(212));
             painter.galley(area.min + egui::vec2(6., 4.), text, Color32::WHITE);
         }
+        if rect.height() < 197. {
+            return;
+        }
         let projection = if cam.ortho.is_some() { t("view_tools.ortho") } else { t("view_tools.perspective") };
-        let info = format!("{}  ·  {projection}  ·  {:.1} m/s", doc.game_path(), self.cam.speed);
+        let info = if self.wants_keyboard() { format!("{projection}  ·  {:.1} m/s", self.cam.speed) } else { projection.to_owned() };
         let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), Color32::from_gray(210));
         let at = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
         painter.rect_filled(
@@ -991,6 +1047,12 @@ impl SceneView {
             6.0,
             Color32::from_black_alpha(120),
         );
+        let hint = Rect::from_min_size(at, galley.size());
+        ui.interact(hint, ui.id().with("view-hint"), egui::Sense::hover()).on_hover_text(format!(
+            "{}\n{}",
+            doc.game_path(),
+            t("studio.nav")
+        ));
         painter.galley(at, galley, Color32::from_gray(210));
     }
 }

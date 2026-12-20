@@ -92,7 +92,7 @@ fn planar_parts(ui: &mut egui::Ui, parts: &[ColliderPart2d]) {
             .id_salt(&path)
             .default_open(parts.len() == 1)
             .show(ui, |ui| {
-                let (mut text, mut dirty) = (None, false);
+                let (mut text, mut dirty) = (super::TextBuffer::default(), false);
                 let mut preview = Cx::new(&mut text, &mut dirty);
                 ui.add_enabled_ui(false, |ui| {
                     super::struct_fields(ui, &mut preview, ColliderPart2d::type_info(), &path, &part.to_value(), true);
