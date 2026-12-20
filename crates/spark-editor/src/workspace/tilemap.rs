@@ -988,6 +988,7 @@ impl TileEditor {
     pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, path: &Path, text: &mut String) -> bool {
         if self.as_text {
             ui.horizontal_wrapped(|ui| {
+                ui.colored_label(theme::WARN, t("studio.tile_history"));
                 if ui.button(t("tiles.show")).clicked() {
                     self.as_text = false;
                     if self.error.take().is_some() {
@@ -1332,7 +1333,7 @@ impl Canvas {
             if ui.button("+").clicked() {
                 zoom_step = 1.25;
             }
-            if ui.button("JSON").on_hover_text(t("asset.open_text")).clicked() {
+            if ui.button(t("studio.tile_json")).on_hover_text(t("studio.tile_history")).clicked() {
                 as_text = true;
             }
         });

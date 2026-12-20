@@ -73,13 +73,30 @@ impl Trace {
         }
         let paint = ui.painter_at(rect);
         paint.rect_filled(rect, 4, theme::RAISED);
-        let plot = rect.shrink(5.0);
+        let mut plot = rect.shrink(5.0);
+        if rect.width() > 180. {
+            plot.min.x += 55.;
+        }
         let axis = self.axis;
         let mut low = data.iter().map(|p| p.position[axis]).fold(f32::INFINITY, f32::min);
         let mut high = data.iter().map(|p| p.position[axis]).fold(f32::NEG_INFINITY, f32::max);
         if self.armed || self.triggered.is_some() {
             low = low.min(self.threshold);
             high = high.max(self.threshold);
+        }
+        if rect.width() > 180. {
+            let font = egui::FontId::monospace(11.);
+            paint.text(rect.left_top() + egui::vec2(4., 2.), egui::Align2::LEFT_TOP, format!("{high:.2}"), font.clone(), theme::TEXT);
+            paint.text(rect.left_bottom() + egui::vec2(4., -2.), egui::Align2::LEFT_BOTTOM, format!("{low:.2}"), font.clone(), theme::TEXT);
+            if let (Some(first), Some(last)) = (data.front(), data.back()) {
+                paint.text(
+                    rect.right_bottom() - egui::vec2(5., 2.),
+                    egui::Align2::RIGHT_BOTTOM,
+                    format!("#{}–{} · {:.2} s", first.frame, last.frame, last.time - first.time),
+                    font,
+                    theme::TEXT_DIM,
+                );
+            }
         }
         let span = (f64::from(high) - f64::from(low)).max(0.001);
         let mid = (f64::from(low) + f64::from(high)) * 0.5;

@@ -286,7 +286,10 @@ impl Console {
                                     .on_hover_text(tf("console.open_at", &[("file", &loc.file), ("line", &loc.line)]));
                             }
                             None => {
-                                ui.label(RichText::new(&line.text).font(font.clone()).color(color));
+                                ui.label(RichText::new(&line.text).font(font.clone()).color(color)).on_hover_ui(|ui| {
+                                    ui.set_max_width(500.);
+                                    ui.add(egui::Label::new(&line.text).wrap().selectable(true));
+                                });
                             }
                         }
                     });

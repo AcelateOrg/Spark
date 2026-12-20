@@ -301,11 +301,27 @@ impl Workspace {
                             .and_then(|(doc, _)| {
                                 let batch = scene_batch(&input)?;
                                 command_from_json(&batch, &|_| None).map_err(|e| format!("bad command: {e}"))?;
-                                Ok((doc.game_path(), batch))
+                                let mut deleted = Vec::new();
+                                let mut queue = vec![&batch];
+                                while let Some(c) = queue.pop() {
+                                    if let Some(items) = c["commands"].as_array() {
+                                        queue.extend(items.iter().rev());
+                                    }
+                                    if c["op"] == "delete"
+                                        && let Some(id) = c["node"].as_str().and_then(|s| engine::NodeId::new(s).ok())
+                                    {
+                                        let mut branch = vec![id];
+                                        while let Some(id) = branch.pop() {
+                                            deleted.push(format!("{}  #{id}", doc.display_name(&id)));
+                                            branch.extend(doc.children(&id));
+                                        }
+                                    }
+                                }
+                                Ok((doc.game_path(), batch, deleted))
                             });
                         match batch {
-                            Ok((path, batch)) => {
-                                self.assistant.ask_scene(PendingScene { path, batch, reply });
+                            Ok((path, batch, deleted)) => {
+                                self.assistant.ask_scene(PendingScene { path, batch, reply, deleted });
                                 self.show_tab(Tab::Assistant);
                             }
                             Err(e) => {

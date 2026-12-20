@@ -365,6 +365,13 @@ impl Brush {
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
         if let Some(texture) = &self.relief {
             painter.image(texture.id(), rect, uv, Color32::WHITE);
+            if edge > 135. {
+                let label = format!("X →    Z ↓   ·   0 – {:.1} m", self.metres() * 255.);
+                let galley = painter.layout_no_wrap(label, egui::FontId::monospace(11.5), Color32::WHITE);
+                let at = rect.left_bottom() + vec2(9., -galley.size().y - 9.);
+                painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(4.), 3., Color32::from_black_alpha(180));
+                painter.galley(at, galley, Color32::WHITE);
+            }
         }
         if let Some(at) = sample {
             let center = rect.min + (at + Vec2::splat(0.5)) * px;

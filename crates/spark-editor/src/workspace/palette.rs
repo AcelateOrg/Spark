@@ -113,7 +113,22 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(i, e)| {
-            let label = fuzzy_score(query, &e.label);
+            let aliases = match &e.action {
+                Action::TogglePlay => "play run start запуск играть",
+                Action::Stop => "stop остановить",
+                Action::SaveActive => "save сохранить",
+                Action::SaveAll => "save all сохранить всё",
+                Action::Check => "check проверка",
+                Action::Build => "build export сборка",
+                Action::AddComponent => "add component добавить компонент",
+                Action::SceneUndo => "undo отменить",
+                Action::SceneRedo => "redo повторить",
+                Action::Restart => "restart перезапуск",
+                Action::TogglePause => "pause resume пауза",
+                Action::Step => "step шаг",
+                _ => "",
+            };
+            let label = fuzzy_score(query, &e.label).max(fuzzy_score(query, aliases));
             // Files also match by their folder; the label match counts more.
             let detail = match e.group {
                 Group::File if query.contains(['/', '\\']) => {

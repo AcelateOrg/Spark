@@ -220,11 +220,16 @@ impl Workspace {
             }
             Action::Rename(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.open_dialog(Dialog::Rename { path, name, error: None });
+                self.open_dialog(Dialog::Rename {
+                    impact: super::dialogs::Impact::start(&self.project.root, &path),
+                    path,
+                    name,
+                    error: None,
+                });
             }
             Action::Delete(path) => {
                 if path != self.project.root {
-                    self.open_dialog(Dialog::Delete { path });
+                    self.open_dialog(Dialog::Delete { impact: super::dialogs::Impact::start(&self.project.root, &path), path });
                 }
             }
             Action::MoveToTrash(path) => self.move_to_trash(&path, toasts),
@@ -903,7 +908,7 @@ impl Workspace {
                 }
                 Tab::Inspector | Tab::Assistant | Tab::ParticlePreview => {
                     let mounting_chat = tab == Tab::Assistant;
-                    let near = [Tab::Inspector, Tab::Assistant, Tab::ParticlePreview].iter().find_map(|t| self.dock.find_tab(t));
+                    let near = self.dock.find_tab(&Tab::SceneView);
                     self.push_near(near, tab);
                     if mounting_chat {
                         self.assistant_mounted();

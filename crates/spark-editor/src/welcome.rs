@@ -241,7 +241,16 @@ impl WelcomeScreen {
         if !body.is_positive() {
             return;
         }
-        if body.width() >= 760.0 {
+        if self.rows.is_empty() {
+            let width = body.width().min(760.);
+            let rect = egui::Rect::from_center_size(body.center(), vec2(width, body.height()));
+            let mut start = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+            start.add_space(12.);
+            start.heading(t("welcome.empty_title"));
+            start.label(RichText::new(t("welcome.empty_body")).color(theme::TEXT_DIM));
+            start.add_space(16.);
+            self.templates(&mut start, settings, true);
+        } else if body.width() >= 760.0 {
             // Reserve both siblings before either can grow the parent's min_rect.
             // A side panel followed by set_width() cannot shrink a painted header.
             let mut templates = body;
@@ -292,7 +301,7 @@ impl WelcomeScreen {
                         let id = ui.id().with("choose");
                         let hot = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
                         let frame = egui::Frame::new()
-                            .fill(if hot { theme::RAISED } else { theme::PANEL })
+                            .fill(if hot { theme::RAISED } else { theme::SURFACE })
                             .corner_radius(theme::RADIUS)
                             .inner_margin(Margin::same(8))
                             .show(ui, |ui| {
@@ -304,11 +313,24 @@ impl WelcomeScreen {
                                         ui.set_width(width);
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.add(egui::Label::new(RichText::new(title).strong().color(theme::TEXT).size(14.0)).wrap());
+                                        if matches!(template, Template::Scene | Template::D3) {
+                                            let source = if matches!(template, Template::Scene) {
+                                                t("studio.source_scene")
+                                            } else {
+                                                t("studio.source_code")
+                                            };
+                                            ui.add(egui::Label::new(RichText::new(source).small().color(color)).wrap());
+                                        }
                                         ui.add(egui::Label::new(RichText::new(hint).small().color(theme::TEXT_DIM)).wrap());
                                     });
                                 });
                             });
-                        ui.interact(frame.response.rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand)
+                        let choice = ui.interact(frame.response.rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        choice.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title));
+                        if choice.has_focus() {
+                            theme::focus_ring(ui, choice.rect);
+                        }
+                        choice
                     })
                     .inner;
                 if response.clicked() {
@@ -482,9 +504,13 @@ impl WelcomeScreen {
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
             });
             let target = PathBuf::from(np.location.trim()).join(np.name.trim());
-            let preview = tf("welcome.will_create", &[("path", &target.display())]);
+            let preview = if ui.available_width() < 410. {
+                format!("… / {}", np.name.trim())
+            } else {
+                tf("welcome.will_create", &[("path", &target.display())])
+            };
             let (text, color) = if let Some(error) = &np.error { (error, theme::ERROR) } else { (&preview, theme::TEXT_DIM) };
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate()).on_hover_text(text);
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate()).on_hover_text(target.display().to_string());
             let enabled = !np.name.trim().is_empty() && !np.location.trim().is_empty();
             match Actions::new(t("welcome.create")).enabled(enabled).show(ui) {
                 Choice::None if enabled && submit => Choice::Primary,

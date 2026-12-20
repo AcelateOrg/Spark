@@ -262,7 +262,7 @@ impl EditorApp {
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) || self.quit_confirmed {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.quit_confirmed || self.shot.is_some() {
             return;
         }
         if let Screen::Workspace(ws) = &self.screen
@@ -331,6 +331,10 @@ impl eframe::App for EditorApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Num0)) {
+            self.settings.ui_scale = 1.;
+            self.apply_settings(&ctx);
+        }
         let action = match &mut self.screen {
             Screen::Welcome(w) => w.ui(ui, &mut self.settings),
             Screen::Workspace(ws) => ws.ui(ui, frame.wgpu_render_state(), &mut self.settings, &mut self.toasts),

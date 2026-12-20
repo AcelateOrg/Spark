@@ -545,7 +545,7 @@ fn import_bar(
                         }
                     })
                     .response
-                    .on_hover_text(t("asset.codec_hint"));
+                    .on_hover_text(format!("{}\n{}", t("asset.codec_hint"), t("studio.codec")));
                 let rule = (pinned || next != current).then_some(next);
                 if rule != expected {
                     actions.push(Action::TextureImport { image: image.to_path_buf(), expected, rule });

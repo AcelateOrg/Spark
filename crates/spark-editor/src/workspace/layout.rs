@@ -721,7 +721,7 @@ impl Workspace {
         style.main_surface_border_stroke = egui::Stroke::NONE;
         style.tab_bar.bg_fill = theme::PANEL;
         style.tab_bar.hline_color = theme::BORDER;
-        style.tab_bar.height = 30.0;
+        style.tab_bar.height = 34.0;
         style.tab_bar.corner_radius = top;
         style.separator.width = 3.0;
         // One-row browser + controls. The default 175 pt minimum made resized drawers snap back on large screens.
@@ -731,9 +731,9 @@ impl Workspace {
         style.separator.color_hovered = theme::ACCENT_DIM;
         style.separator.color_dragged = theme::ACCENT;
         style.tab.tab_body.bg_fill = theme::PANEL;
-        style.tab.tab_body.stroke = egui::Stroke::new(1.0, theme::BORDER);
+        style.tab.tab_body.stroke = egui::Stroke::NONE;
         style.tab.tab_body.corner_radius = bottom;
-        style.tab.tab_body.inner_margin = egui::Margin::same(4);
+        style.tab.tab_body.inner_margin = egui::Margin::same(6);
         style.tab.spacing = 2.0;
         style.tab.minimum_width = Some(68.0);
         let tab_style = |bg: egui::Color32, text: egui::Color32| egui_dock::TabInteractionStyle {
@@ -743,7 +743,7 @@ impl Workspace {
             text_color: text,
         };
         style.tab.active = tab_style(theme::SURFACE, theme::TEXT);
-        style.tab.focused = tab_style(theme::RAISED, egui::Color32::WHITE);
+        style.tab.focused = tab_style(theme::SURFACE, theme::ACCENT_HOVER);
         style.tab.inactive = tab_style(theme::PANEL, theme::TEXT_DIM);
         style.tab.hovered = tab_style(theme::SURFACE, theme::TEXT);
         style.tab.active_with_kb_focus = style.tab.active.clone();
@@ -808,8 +808,8 @@ impl Workspace {
             .window_bounds(bounds)
             .style(style)
             .show_leaf_collapse_buttons(false)
-            .show_add_buttons(true)
-            .show_add_popup(true)
+            .show_add_buttons(false)
+            .show_add_popup(false)
             .show_leaf_close_all_buttons(false)
             .show_inside(ui, &mut viewer);
         let scene_events = std::mem::take(&mut viewer.scene_events);

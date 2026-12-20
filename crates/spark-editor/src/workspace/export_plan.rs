@@ -104,6 +104,7 @@ enum State {
 }
 
 pub(super) struct Preview {
+    filter: String,
     state: State,
     section: Section,
     drafts: bool,
@@ -115,7 +116,7 @@ impl Preview {
             Ok(job) => State::Reading(job),
             Err(error) => State::Done(Err(error)),
         };
-        Self { state, section: Section::Files, drafts }
+        Self { state, section: Section::Files, drafts, filter: String::new() }
     }
 
     pub(super) fn loading(&self) -> bool {
@@ -164,16 +165,19 @@ impl Preview {
             });
         }
         ui.separator();
+        let search = crate::theme::search_field(ui, &mut self.filter, t("studio.output_filter"), ui.available_width());
+        let filter = self.filter.trim().to_lowercase();
         let mut scroll = egui::ScrollArea::vertical()
+            .min_scrolled_height(20.)
             .id_salt("export-results")
             .auto_shrink([false, result.is_err()])
             .max_height(dialog::body_height(ui, 384.0));
-        if fresh || previous != self.section {
+        if search.changed() || fresh || previous != self.section {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
         let before = actions.len();
         scroll.show(ui, |ui| match result {
-            Ok(report) => report.list(ui, self.section, root, actions),
+            Ok(report) => report.list(ui, self.section, root, actions, &filter),
             Err(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, t("export.unavailable"));
                 text(ui, error);
@@ -188,7 +192,7 @@ fn text(ui: &mut egui::Ui, value: &str) {
 }
 
 impl Report {
-    fn list(&self, ui: &mut egui::Ui, section: Section, root: &Path, actions: &mut Vec<Action>) {
+    fn list(&self, ui: &mut egui::Ui, section: Section, root: &Path, actions: &mut Vec<Action>, filter: &str) {
         let paths = match section {
             Section::Files => Some(&self.export_plan.files),
             Section::Links => Some(&self.export_plan.skipped_links),
@@ -202,7 +206,7 @@ impl Report {
             ui.strong(tf("export.truncated", &[("shown", &shown), ("count", &count)]));
         }
         if let Some(paths) = paths {
-            for path in paths.paths.iter().take(shown) {
+            for path in paths.paths.iter().take(shown).filter(|p| p.to_lowercase().contains(filter)) {
                 if section == Section::Files
                     && let Ok(file) = engine::vfs::jail(root, path)
                 {
@@ -215,7 +219,13 @@ impl Report {
                 }
             }
         } else {
-            for (index, item) in self.items.iter().take(shown).enumerate() {
+            for (index, item) in self
+                .items
+                .iter()
+                .take(shown)
+                .filter(|i| filter.is_empty() || format!("{} {:?}", i.location(), i.description()).to_lowercase().contains(filter))
+                .enumerate()
+            {
                 if index > 0 {
                     ui.separator();
                 }

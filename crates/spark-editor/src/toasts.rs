@@ -65,7 +65,7 @@ impl Toasts {
         }
         let mut close = None;
         egui::Area::new(egui::Id::new("spark-toasts"))
-            .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -36.0))
+            .anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -36.0))
             .order(egui::Order::Tooltip)
             .interactable(true)
             .show(ctx, |ui| {

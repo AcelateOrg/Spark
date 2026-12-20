@@ -200,7 +200,13 @@ impl Workspace {
         if plan.project.width() >= BRAND + 40.0 {
             crate::brand::mark(&mut project, 18.0, theme::ACCENT);
         }
-        let name = if self.has_unsaved() { format!("{}  •", self.project.title) } else { self.project.title.clone() };
+        let name = if plan.compact {
+            format!("{}  {}", icon::LIST, t("studio.menu"))
+        } else if self.has_unsaved() {
+            format!("{}  •", self.project.title)
+        } else {
+            self.project.title.clone()
+        };
         let width = project.available_width().max(0.0);
         let (rect, project_button) = project.allocate_exact_size(egui::vec2(width, BUTTON), egui::Sense::click());
         let project_button =

@@ -170,6 +170,12 @@ impl Viewer<'_> {
     }
 
     fn open_documents(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong(t("studio.files_here"));
+            if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("tab.explorer")).clicked() {
+                self.actions.push(Action::ShowTab(Tab::Explorer));
+            }
+        });
         let mut files = self.docs.iter().map(|d| (&d.path, d.is_dirty(), d.conflict)).collect::<Vec<_>>();
         files.sort_by_key(|(path, _, _)| *path);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 24.0, files.len(), |ui, range| {
@@ -238,7 +244,8 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Asset(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                plain(assets::icon_for(path), &name)
+                let folder = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or_default();
+                plain(assets::icon_for(path), &format!("{name}  ·  {folder}"))
             }
             Tab::Console => {
                 let (warnings, errors) = self.console.counts();
@@ -261,9 +268,12 @@ impl TabViewer for Viewer<'_> {
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
             Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
+            Tab::Hierarchy if self.play_panels => plain(icon::RUN, t("studio.runtime")),
+            Tab::Hierarchy if self.tilemap.is_some() => plain(icon::BODY_2D, t("studio.map_layers")),
+            Tab::Inspector if self.play_panels => plain(icon::INFO, t("studio.runtime")),
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
             Tab::Hierarchy if self.code().is_some() => plain(icon::FILE_TEXT, t("shell.files")),
-            Tab::Hierarchy => plain(icon::HIERARCHY, t("tab.hierarchy")),
+            Tab::Hierarchy => plain(icon::HIERARCHY, t("studio.nodes")),
             Tab::Inspector
                 if self.pinned
                     && self.current != Some(Tab::Viewport)
@@ -537,7 +547,8 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
-    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, group: egui_dock::NodePath) {
+        ui.menu_button(format!("{}   {}", icon::LAYOUT, t("workbench.panels")), |ui| self.add_popup(ui, group));
         let path = match tab {
             Tab::Doc(path) | Tab::Asset(path) => Some(path.as_path()),
             Tab::SceneView => self.scene.as_ref().map(|doc| doc.path()),

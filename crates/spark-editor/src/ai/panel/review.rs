@@ -30,16 +30,16 @@ fn describe(command: &Value) -> String {
             let item = &command["node"];
             let name = item["name"].as_str().or_else(|| item["id"].as_str()).unwrap_or("…");
             let types = item["components"].as_object().map(|map| map.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
-            format!("{} · {parent} / {name}  {types}", t("ai.spawn"))
+            format!("{} · {parent} / {name}  {types}\n{item}", t("ai.spawn"))
         }
         "delete" => format!("{} · {node}", t("ai.delete")),
         "set" => {
             let value = &command["value"];
-            let value = if value.is_object() { "…".into() } else { value.to_string() };
+            let value = value.to_string();
             format!("{node} · {} → {value}", get("path"))
         }
         "reparent" => format!("{} · {node} → {parent}", t("ai.reparent")),
-        "add_component" => format!("{node} · + {}", get("component")),
+        "add_component" => format!("{node} · + {}  {}", get("component"), command.get("value").map(Value::to_string).unwrap_or_default()),
         "remove_component" => format!("{node} · − {}", get("component")),
         _ => get("op").to_string(),
     }
@@ -62,6 +62,12 @@ fn scene_ui(ui: &mut egui::Ui, scene: &PendingScene) -> Option<bool> {
     ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::SCENE, scene.path)).strong()).wrap());
     ui.label(RichText::new(t("ai.scene_scope")).small().color(theme::TEXT_DIM));
     ui.separator();
+    if !scene.deleted.is_empty() {
+        ui.colored_label(theme::WARN, format!("{} · {}", t("studio.delete_branch"), scene.deleted.len()));
+        for node in &scene.deleted {
+            ui.label(node);
+        }
+    }
     changes(ui, &scene.batch);
     ui.collapsing(t("ai.details"), |ui| {
         let pretty = serde_json::to_string_pretty(&scene.batch).unwrap_or_else(|_| scene.batch.to_string());

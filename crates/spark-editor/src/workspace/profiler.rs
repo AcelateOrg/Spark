@@ -374,6 +374,21 @@ impl ProfilerPanel {
             if let Some(report) = self.report() {
                 let header = tf("profiler.frames", &[("frames", &report.frames), ("mean", &format!("{:.3}", report.mean_ms()))]);
                 ui.label(RichText::new(header).monospace().small().color(theme::TEXT_DIM));
+                let ms = report.mean_ms() as f32;
+                let fill = if ms <= 1000. / 60. {
+                    theme::OK
+                } else if ms <= 1000. / 30. {
+                    theme::WARN
+                } else {
+                    theme::ERROR
+                };
+                ui.add(
+                    egui::ProgressBar::new((ms / (1000. / 60.)).clamp(0., 1.))
+                        .fill(fill)
+                        .desired_width(132.)
+                        .text(format!("{ms:.1} / 16.7 {}", t("profiler.ms"))),
+                )
+                .on_hover_text(t("studio.budget"));
             }
             if render.gpu_supported == Some(false) {
                 ui.label(RichText::new(t("profiler.gpu_unavailable")).small().color(theme::TEXT_DIM)).on_hover_text(t("profiler.gpu_hint"));

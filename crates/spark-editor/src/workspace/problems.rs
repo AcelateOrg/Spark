@@ -269,11 +269,33 @@ impl Problems {
         }
         egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            let open_first = ui.rect_contains_pointer(ui.clip_rect())
+                && !ui.ctx().egui_wants_keyboard_input()
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if open_first
+                && let Some(p) = self.items.iter().find(|p| p.file.is_some())
+                && let Some(file) = &p.file
+            {
+                actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
+            }
             for p in &self.items {
                 // Luau prefixes some exceptions with a frame ("in start()"). Keep that
                 // context by the location so a two-line drawer also shows the actual failure.
                 let mut detail = p.message.as_str();
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(file) = &p.file {
+                        let place = match p.line {
+                            Some(l) => format!("{file}:{l}"),
+                            None => file.clone(),
+                        };
+                        if ui
+                            .add(egui::Button::new(RichText::new(&place).monospace().color(theme::INFO)).frame(false).truncate())
+                            .on_hover_text(place)
+                            .clicked()
+                        {
+                            actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
+                        }
+                    }
                     if theme::icon_button(ui, icon::ASSISTANT, false, t("ai.ask_problem")).clicked() {
                         crate::ai::panel::ask_problem(ui, root, p.file.as_deref(), p.line);
                     }
@@ -296,19 +318,6 @@ impl Problems {
                     }
                     if let Some(code) = &p.code {
                         ui.label(RichText::new(code).monospace().color(theme::ERROR));
-                    }
-                    if let Some(file) = &p.file {
-                        let place = match p.line {
-                            Some(l) => format!("{file}:{l}"),
-                            None => file.clone(),
-                        };
-                        if ui
-                            .add(egui::Button::new(RichText::new(&place).monospace().color(theme::INFO)).frame(false).truncate())
-                            .on_hover_text(place)
-                            .clicked()
-                        {
-                            actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
-                        }
                     }
                     if let Some((frame, message)) = p.message.split_once('\n')
                         && frame.starts_with("in ")

@@ -25,7 +25,7 @@ pub(super) fn is_panel(tab: &Tab) -> bool {
 const ROOT: NodePath = NodePath::MAIN_ROOT;
 const WORK: NodePath = ROOT.left_node();
 const CENTER: NodePath = WORK.right_node();
-const NARROW: f32 = 1024.;
+const NARROW: f32 = 700.;
 
 fn drawer(dock: &DockState<Tab>) -> Option<NodePath> {
     // Older named layouts have a bottom split across the whole window.
@@ -44,16 +44,16 @@ fn drawer(dock: &DockState<Tab>) -> Option<NodePath> {
 fn dimensions(size: Vec2, layout: WorkspaceLayout, compact: bool) -> [f32; 3] {
     let area = size.max(Vec2::splat(1.));
     let height = if layout.drawer_height == 0 { (area.y * 0.24).clamp(128., 264.) } else { layout.drawer_height as f32 };
-    let width = if layout.sidebar_width == 0 { (area.x * 0.24).clamp(284., 412.) } else { layout.sidebar_width as f32 };
-    let hierarchy = if layout.hierarchy_width == 0 { (area.x * 0.18).clamp(192., 316.) } else { layout.hierarchy_width as f32 };
+    let width = if layout.sidebar_width == 0 { (area.x * 0.26).clamp(280., 440.) } else { layout.sidebar_width as f32 };
+    let hierarchy = if layout.hierarchy_width == 0 { (area.x * 0.17).clamp(164., 316.) } else { layout.hierarchy_width as f32 };
     let bottom = height.clamp(96., (area.y - 198.).max(96.));
     // Keep an editable viewport even when a wider previous screen allowed
     // large sidebars. Temporary constraints must not overwrite those choices.
-    let min_work = if compact { 260. } else { 580. };
+    let min_work = if compact { 230. } else { 438. };
     let side = width.clamp(158., (area.x - min_work).max(158.));
     let left = (1. - side / area.x).clamp(0.38, 0.96);
     let work = (left * area.x).max(1.);
-    let tree = if compact { 0. } else { hierarchy.clamp(158., (work - 380.).max(158.)) / work };
+    let tree = if compact { 0. } else { hierarchy.clamp(150., (work - 280.).max(150.)) / work };
     [(1. - bottom / area.y).clamp(0.35, 0.96), left, tree]
 }
 
@@ -197,7 +197,7 @@ impl Workspace {
         }
         let before = self.standard_splits()?;
         let compact = size.x < NARROW;
-        let assistant_side = self.fit_assistant(compact);
+        let assistant_side = self.fit_assistant(true);
         if self.geometry.size == size && self.geometry.assistant_side == assistant_side {
             return Some(before);
         }

@@ -147,7 +147,7 @@ impl Default for RecentProject {
             last_opened: 0,
             open_files: Vec::new(),
             active_file: None,
-            layout: WorkspaceLayout::default(),
+            layout: WorkspaceLayout { hide_folders: true, ..Default::default() },
             browser: BrowserPreferences::default(),
         }
     }

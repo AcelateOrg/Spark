@@ -46,14 +46,19 @@ impl Preferences {
         theme::search_field(ui, &mut self.search, t("preferences.search"), width);
         let height = dialog::body_height(ui, 414.0);
         let query = self.search.trim().to_lowercase();
-        egui::ScrollArea::vertical().id_salt(("preferences", &query)).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-            self.fields(ui, &query);
-            if let Some(path) = Settings::file() {
-                ui.separator();
-                let storage = tf("settings.stored_in", &[("path", &path.display())]);
-                ui.add(egui::Label::new(RichText::new(&storage).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(storage);
-            }
-        });
+        egui::ScrollArea::vertical()
+            .id_salt(("preferences", &query))
+            .min_scrolled_height(20.)
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.fields(ui, &query);
+                if let Some(path) = Settings::file() {
+                    ui.separator();
+                    let storage = tf("settings.stored_in", &[("path", &path.display())]);
+                    ui.add(egui::Label::new(RichText::new(&storage).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(storage);
+                }
+            });
         match Actions::new(t("preferences.apply")).show(ui) {
             Choice::Primary => {
                 self.apply(settings);
@@ -86,12 +91,13 @@ impl Preferences {
                 super::language_picker(ui, draft);
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(t("settings.ui_scale"));
+                ui.label(t("settings.ui_scale")).on_hover_text(t("studio.reset_zoom"));
                 ui.add(egui::Slider::new(&mut draft.ui_scale, 0.75..=2.5).step_by(0.05).fixed_decimals(2).suffix("×"));
                 if theme::icon_button(ui, icon::UNDO, false, t("preferences.reset_scale")).clicked() {
                     draft.ui_scale = 1.0;
                 }
             });
+            ui.weak(t("studio.reset_zoom"));
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("settings.font_size"));
                 ui.add(egui::Slider::new(&mut draft.editor_font_size, 8.0..=32.0).step_by(1.0).suffix(" px"));

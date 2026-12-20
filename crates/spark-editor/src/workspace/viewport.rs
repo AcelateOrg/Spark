@@ -214,7 +214,7 @@ impl PlayTree {
     fn ui(&mut self, ui: &mut egui::Ui, world: &World) {
         self.refresh(world);
         let panel_id = ui.make_persistent_id(("play-tree", self.level));
-        let count = tf("scene.count", &[("count", &self.count)]);
+        let count = format!("{} · {}", t("studio.source"), self.count);
         let changed = game::runtime_filter(ui, panel_id, &mut self.query, count, false);
         let mut scroll =
             egui::ScrollArea::vertical().id_salt(panel_id).auto_shrink(false).min_scrolled_height(ui.spacing().interact_size.y);
@@ -1167,8 +1167,13 @@ impl Viewport {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if self.play_active() {
-                if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.).clicked() {
-                    actions.push(Action::ReloadViewport);
+                let paused = self.is_paused();
+                let (glyph, label) = if paused { (icon::RUN, t("game.resume")) } else { (icon::PAUSE, t("game.pause")) };
+                if theme::icon_button_sized(ui, glyph, paused, &format!("{label} · F6"), 24.).clicked() {
+                    actions.push(Action::TogglePause);
+                }
+                if theme::icon_button_sized(ui, icon::STEP, false, &format!("{} · F7", t("game.step")), 24.).clicked() {
+                    actions.push(Action::Step);
                 }
             } else if self.pending.is_none() {
                 if ui.available_width() >= 500. {
@@ -1222,7 +1227,7 @@ impl Viewport {
                         }
                     })
                     .response
-                    .on_hover_text(t("shell.resolution"));
+                    .on_hover_text(t("studio.frame"));
             } else {
                 let frame = theme::icon_button_sized(ui, icon::VIEWPORT, false, t("shell.resolution"), 22.0);
                 egui::Popup::menu(&frame).show(|ui| {
@@ -1239,11 +1244,9 @@ impl Viewport {
                 } else if self.mode == Mode::Play {
                     if ui.available_width() >= 30.0 {
                         let hint = if self.focused { t("shell.release_input") } else { t("viewport.click_to_play") };
-                        let text = RichText::new(format!("{}  {hint}", icon::VIEWPORT)).size(12.0).color(if self.focused {
-                            theme::INFO
-                        } else {
-                            theme::TEXT_DIM
-                        });
+                        let text = RichText::new(if self.focused { "Shift+Esc".to_owned() } else { format!("{}  {hint}", icon::VIEWPORT) })
+                            .size(12.0)
+                            .color(if self.focused { theme::INFO } else { theme::TEXT_DIM });
                         if ui
                             .add_sized([ui.available_width(), 22.0], egui::Button::new(text).frame(false).truncate())
                             .on_hover_text(hint)
@@ -1322,6 +1325,28 @@ impl Viewport {
                 egui::StrokeKind::Inside,
             );
             painter.galley(banner.min + egui::vec2(8.0, 4.0), galley, theme::ERROR);
+        }
+        if rect.width() > 185. && rect.height() > 84. && self.gpu_error.is_none() && self.last_error.is_none() {
+            let (w, h) = self.target.as_ref().map_or((0, 0), |t| t.size);
+            let scaled = rect.width() * ui.ctx().pixels_per_point() * 100. / w.max(1) as f32;
+            let source = match self.mode {
+                Mode::Play if self.focused => "Shift+Esc".to_string(),
+                Mode::Play => t("studio.playing").to_string(),
+                Mode::Pause => tf("viewport.paused_frame", &[("frame", &self.session.as_ref().map_or(0, |s| s.world.time.frame))]),
+                Mode::Edit => String::new(),
+            };
+            let dimensions = format!("{w}×{h} · {scaled:.0}%");
+            let label = if source.is_empty() {
+                dimensions
+            } else if rect.width() < 310. {
+                source
+            } else {
+                format!("{source}   {dimensions}")
+            };
+            let caption = painter.layout_no_wrap(label, egui::FontId::proportional(12.), theme::TEXT);
+            let bg = Rect::from_min_size(rect.right_bottom() - caption.size() - egui::vec2(20., 15.), caption.size() + egui::vec2(12., 7.));
+            painter.rect_filled(bg, 4., egui::Color32::from_black_alpha(198));
+            painter.galley(bg.min + egui::vec2(6., 3.), caption, theme::TEXT);
         }
         if self.mode == Mode::Play || self.gpu_error.is_some() || self.last_error.is_some() {
             return;

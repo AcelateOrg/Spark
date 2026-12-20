@@ -254,11 +254,13 @@ enum Dialog {
         error: Option<String>,
     },
     Rename {
+        impact: dialogs::Impact,
         path: PathBuf,
         name: String,
         error: Option<String>,
     },
     Delete {
+        impact: dialogs::Impact,
         path: PathBuf,
     },
     /// Closing a document with unsaved changes.

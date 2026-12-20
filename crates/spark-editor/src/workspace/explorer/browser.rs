@@ -58,7 +58,7 @@ impl Explorer {
                 _ => {}
             }
         }
-        if self.grid_mode && self.sidebar && ui.available_width() >= 410.0 {
+        if self.grid_mode && self.sidebar && ui.available_width() >= 465.0 {
             let width = (ui.available_width() * 0.21).clamp(125.0, 225.0);
             let height = ui.available_height().max(0.0);
             ui.horizontal_top(|ui| {
@@ -116,11 +116,11 @@ impl Explorer {
         let small = w < 320.0;
         // Surface the two primary actions without crowding the path or search.
         // On very small docks Import is still reachable from the Create menu.
-        let captions = w >= 710.0;
+        let captions = w >= 615.0;
         let create_label = if captions { t("asset_browser.create") } else { "" };
         let import_label = if captions { t("symbols.import") } else { "" };
-        let type_label = if w >= 940.0 { t("asset_cards.filter") } else { "" };
-        let quick_label = if w >= 940.0 { t("asset_cards.quick") } else { "" };
+        let type_label = if w >= 915.0 { t("asset_cards.filter") } else { "" };
+        let quick_label = if w >= 915.0 { t("asset_cards.quick") } else { "" };
         let mut key = None;
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
@@ -145,26 +145,8 @@ impl Explorer {
             } else {
                 57.0
             };
-            // Preserve a useful search field in a very narrow dock. As with Import, keep a
-            // menu route there; elsewhere give the project files their own one-click targets.
-            let count = self.search.root_documents.iter().flatten().count() as f32;
-            let inline = !small || ui.available_width() >= 55.0 + 66.0 + 25.0 * count;
-            let preferred = (w * 0.25).clamp(115.0, 250.0);
-            let labels = ROOT_DOCUMENTS
-                .iter()
-                .zip(self.search.root_documents)
-                .filter(|(_, entry)| entry.is_some())
-                .map(|((name, _), _)| theme::command_width(ui, name) + 3.0)
-                .sum::<f32>();
-            let show_labels = !small && ui.available_width() - buttons - preferred >= labels + 80.0;
-            let reserved = if !inline {
-                0.0
-            } else if show_labels {
-                labels
-            } else {
-                25.0 * count
-            };
-            let available = ui.available_width() - reserved;
+            let preferred = (w * 0.30).clamp(120., 310.);
+            let available = ui.available_width();
             let search = if small { (available - 55.0).clamp(66.0, 220.0) } else { preferred };
             let path_width = available - search - buttons - 6.0;
             if !small && path_width > 28.0 {
@@ -175,9 +157,6 @@ impl Explorer {
             }
             let response =
                 theme::search_field(ui, &mut self.filter, t("editor_ui.explorer_filter"), search).on_hover_text(t("asset_browser.find"));
-            if inline {
-                self.project_documents(ui, actions, show_labels);
-            }
             if std::mem::take(&mut self.focus_search) {
                 self.focus_files = false;
                 response.request_focus();
@@ -219,9 +198,7 @@ impl Explorer {
                 let settings = theme::icon_button_sized(ui, icon::MENU, false, t("asset_browser.options"), 22.0);
                 egui::Popup::menu(&settings).show(|ui| {
                     ui.add(egui::Label::new(RichText::new(name).small().color(theme::TEXT_DIM)).truncate());
-                    if !inline {
-                        self.project_documents(ui, actions, true);
-                    }
+                    self.project_documents(ui, actions, true);
                     if self.current_dir != self.root && ui.button(t("asset_browser.parent")).clicked() {
                         self.up();
                     }

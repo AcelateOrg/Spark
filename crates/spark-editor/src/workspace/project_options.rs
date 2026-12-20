@@ -389,6 +389,7 @@ impl ProjectOptions {
                     ui.separator();
                     ui.label(RichText::new(tf("project_options.profile", &[("version", &import_profile::FORMAT_VERSION)])).strong());
                     ui.label(t("project_options.safe"));
+                    ui.weak(t("studio.profile"));
                     match &self.profile {
                         Ok(profile) => profile.details(ui),
                         Err(error) => {

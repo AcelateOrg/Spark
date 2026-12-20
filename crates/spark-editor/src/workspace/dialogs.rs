@@ -13,6 +13,72 @@ use crate::theme::{self, icon};
 
 use super::{Action, Dialog, Tab, Workspace, dismissable};
 
+/// A read-only disk snapshot for the confirmation sheet. Actual file renames still
+/// use the asset transaction and its own conflict checks immediately before writing.
+pub(super) struct Impact {
+    worker: Option<std::thread::JoinHandle<Result<Vec<String>, String>>>,
+    rows: Result<Vec<String>, String>,
+    folder: bool,
+}
+impl Impact {
+    pub(super) fn start(root: &Path, path: &Path) -> Self {
+        let folder = path.is_dir();
+        let relative = path.strip_prefix(root).unwrap_or(path).to_owned();
+        let root = root.to_owned();
+        let worker = std::thread::Builder::new()
+            .name("spark-reference-preview".into())
+            .spawn(move || {
+                let assets = spark_project::assets::scan(&root)?;
+                let refs = spark_project::assets::references(&root, &assets)?;
+                let mut rows = Vec::new();
+                for reference in refs {
+                    if let Some(target) = reference.resolved
+                        && Path::new(&target).starts_with(&relative)
+                    {
+                        rows.push(format!("{}:{} → {target}", reference.from, reference.line));
+                    }
+                }
+                rows.sort();
+                rows.dedup();
+                Ok(rows)
+            })
+            .ok();
+        Self { worker, rows: Err(t("studio.unreadable").into()), folder }
+    }
+    fn show(&mut self, ui: &mut egui::Ui, deleting: bool) -> bool {
+        if self.worker.as_ref().is_some_and(|job| !job.is_finished()) {
+            ui.weak(t("studio.scan"));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            return false;
+        }
+        if let Some(job) = self.worker.take() {
+            self.rows = job.join().unwrap_or_else(|_| Err(t("studio.unreadable").into()));
+        }
+        let height = (ui.available_height() * 0.33).clamp(36., 155.);
+        egui::ScrollArea::vertical().id_salt("asset-references").max_height(height).min_scrolled_height(20.).show(ui, |ui| {
+            if !deleting && self.folder {
+                ui.colored_label(theme::WARN, t("studio.folder_warning"));
+            }
+            match &self.rows {
+                Err(message) => {
+                    ui.colored_label(theme::WARN, message);
+                }
+                Ok(rows) => {
+                    ui.strong(format!("{} · {}", t("studio.asset_refs"), rows.len()));
+                    if deleting && !rows.is_empty() {
+                        ui.colored_label(theme::WARN, t("studio.ref_warning"));
+                    }
+                    for row in rows {
+                        ui.add(egui::Label::new(row).wrap().selectable(true));
+                    }
+                }
+            }
+            ui.weak(t("studio.incomplete"));
+        });
+        true
+    }
+}
+
 fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
     let relative = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
     let folder = |dir: &Path| tf("dialog.in_folder", &[("path", &format!("/{}", relative(dir)))]);
@@ -129,9 +195,10 @@ impl Workspace {
                     }
                     close |= choice == Choice::Cancel;
                 }
-                Dialog::Rename { path, name, error } => {
+                Dialog::Rename { path, name, error, impact } => {
+                    let ready = impact.show(ui, false);
                     let choice = name_form(ui, name, error.as_deref(), focus, focus && path.is_file(), t("dialog.rename_ok"));
-                    if choice == Choice::Primary {
+                    if ready && choice == Choice::Primary {
                         let target = path.with_file_name(name.trim());
                         if !valid_file_name(name.trim()) {
                             *error = Some(t("dialog.bad_name").into());
@@ -197,12 +264,13 @@ impl Workspace {
                     }
                     close |= choice == Choice::Cancel;
                 }
-                Dialog::Delete { path } => {
+                Dialog::Delete { path, impact } => {
+                    let ready = impact.show(ui, true);
                     let rel = path.strip_prefix(&self.project.root).unwrap_or(path);
                     dialog::body(ui, 240.0, |ui| {
                         ui.add(egui::Label::new(tf("dialog.delete_body", &[("name", &rel.display())])).wrap().selectable(true));
                     });
-                    let choice = Actions::new(t("dialog.delete_ok")).destructive().show(ui);
+                    let choice = Actions::new(t("dialog.delete_ok")).enabled(ready).destructive().show(ui);
                     if choice == Choice::Primary {
                         actions.push(Action::MoveToTrash(path.clone()));
                     }

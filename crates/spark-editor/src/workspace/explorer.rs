@@ -255,7 +255,7 @@ impl Explorer {
             card_size: CardSize::Regular,
             shortcuts: Shortcuts::default(),
             thumbnails: Thumbnails::default(),
-            sidebar: true,
+            sidebar: false,
             focus_search: false,
             focus_files: false,
             folder_anchor: None,
