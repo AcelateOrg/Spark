@@ -20,6 +20,15 @@ pub(super) fn reject(ui: &egui::Ui, buffer: &mut TextBuffer, key: &str, text: St
     ui.ctx().request_repaint();
 }
 
+pub(super) fn accessible_name(key: &str) -> String {
+    let (path, axis) = key.rsplit_once('#').map_or((key, None), |(path, n)| (path, n.parse::<usize>().ok()));
+    let name = super::field_label(path, false).unwrap_or(path);
+    let Some(axis) = axis else { return name.to_owned() };
+    let labels: &[&str] = if path == "material.tiling" { &["U", "V"] } else { &super::AXIS_LABELS };
+    let unit = if path == "transform.position" { t("studio.metres") } else { "" };
+    format!("{name} {} {unit}", labels.get(axis).unwrap_or(&"")).trim_end().to_owned()
+}
+
 pub(super) fn text_field(
     ui: &mut egui::Ui,
     buffer: &mut TextBuffer,
@@ -32,6 +41,7 @@ pub(super) fn text_field(
     let mut draft = buffer.remove(key).unwrap_or_else(|| Draft { text: current.into(), error: None, focus: false });
     let edit = egui::TextEdit::singleline(&mut draft.text).id(id).desired_width(width);
     let response = ui.add_enabled(enabled, edit);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, enabled, accessible_name(key)));
     if draft.focus {
         response.request_focus();
         response.scroll_to_me(None);
@@ -120,11 +130,44 @@ pub(super) fn number(
     if suffix {
         drag = drag.suffix(unit_suffix(meta));
     }
+    // Keep the transform grid stationary while dragging. The exact literal
+    // remains available on hover and on entry into text mode.
+    let narrow = !mixed && key.starts_with("transform.") && key.contains('#');
+    if narrow {
+        let max = (ui.available_width() - 2. * ui.spacing().button_padding.x).max(1.);
+        let font = ui.style().drag_value_text_style.resolve(ui.style());
+        let painter = ui.painter().clone();
+        drag = drag.custom_formatter(move |v, range| {
+            let full = egui::emath::format_with_decimals_in_range(v, range);
+            let fits = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x <= max;
+            if fits(&full) {
+                return full;
+            }
+            for digits in (0..=3).rev() {
+                let short = format!("{v:.digits$}");
+                if fits(&short) {
+                    return short;
+                }
+            }
+            format!("{v:.0e}")
+        });
+    }
     let original = ui.spacing().interact_size.x;
     if suffix && ui.available_width().is_finite() {
         ui.spacing_mut().interact_size.x = ui.available_width().max(1.);
     }
     let response = ui.add_enabled(!meta.read_only, drag);
+    let response = if narrow { response.on_hover_text(format!("{} · {}", accessible_name(key), shown as f32)) } else { response };
+    response.widget_info(|| {
+        let name = accessible_name(key);
+        if mixed {
+            egui::WidgetInfo::labeled(egui::WidgetType::DragValue, !meta.read_only, format!("{} · {}", name, t("inspect_ui.mixed")))
+        } else {
+            let mut info = egui::WidgetInfo::drag_value(!meta.read_only, shown);
+            info.label = Some(name);
+            info
+        }
+    });
     ui.spacing_mut().interact_size.x = original;
     // DragValue retains the last literal across focus changes. Hand typing off to
     // the same explicit draft as strings so cancellation cannot reapply it later.

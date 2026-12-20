@@ -144,8 +144,8 @@ impl Workspace {
         (center != side && (current == side || current == center)).then_some(current == center)
     }
 
-    pub(super) fn assistant_mounted(&mut self) {
-        self.geometry.assistant_auto = self.assistant_document().filter(|_| self.layout_fit.is_none());
+    pub(super) fn assistant_mounted(&mut self, beside_code: bool) {
+        self.geometry.assistant_auto = self.assistant_document().filter(|_| beside_code && self.layout_fit.is_none());
     }
 
     pub(super) fn toggle_assistant_host(&mut self) {
@@ -202,8 +202,8 @@ impl Workspace {
             return None;
         }
         let before = self.standard_splits()?;
-        let compact = size.x < NARROW;
-        let assistant_side = self.fit_assistant(true);
+        let compact = size.x < NARROW || (size.x < 960. && size.y < 480.);
+        let assistant_side = self.fit_assistant(size.x < 1000.);
         let short = size.y < 330.;
         if short != self.geometry.short_drawer {
             if short {

@@ -272,8 +272,8 @@ enum Action {
     Reveal(NodeId),
     Script(NodeId),
     SetOpen(NodeId, usize, bool),
+    EditorVisibility(NodeId, bool),
     SetVisible(NodeId, bool),
-    GameVisibility(NodeId, bool),
     Create(NewNode, Option<NodeId>),
     Duplicate,
     StartRename(NodeId),
@@ -562,10 +562,19 @@ impl HierarchyPanel {
             if actions.iter().any(|a| matches!(a, Action::Range(_))) { rows.iter().map(|r| r.id.clone()).collect() } else { Vec::new() };
         self.cached_rows = Some((path, revision, query, rows));
         for action in actions {
-            if let Err(e) = self.apply(doc, action, &order, events) {
+            if let Err(e) = self.dispatch(doc, action, &order, events) {
                 events.push(SceneEvent::Error(e));
             }
         }
+    }
+
+    fn dispatch(&mut self, doc: &mut SceneDocument, action: Action, order: &[NodeId], events: &mut Vec<SceneEvent>) -> Result<(), String> {
+        let deleted = matches!(action, Action::Delete) && !doc.selection().is_empty();
+        self.apply(doc, action, order, events)?;
+        if deleted {
+            events.push(SceneEvent::Info(t("studio.deleted").into()));
+        }
+        Ok(())
     }
 
     /// Reuse the hierarchy's target handling, labels and command path in the
@@ -596,7 +605,7 @@ impl HierarchyPanel {
                     self.reveal(doc, id);
                     events.push(SceneEvent::ShowHierarchy);
                 }
-                self.apply(doc, action, &[], events)
+                self.dispatch(doc, action, &[], events)
             };
             if let Err(error) = result {
                 events.push(SceneEvent::Error(error));
@@ -650,8 +659,8 @@ impl HierarchyPanel {
                 }
             }
             Action::SetOpen(id, depth, open) => self.set_open(id, depth, open),
-            Action::GameVisibility(id, visible) => doc.set_property(&[id], "visible", Value::Bool(visible), false)?,
-            Action::SetVisible(id, visible) => {
+            Action::SetVisible(id, visible) => doc.set_property(&[id], "visible", Value::Bool(visible), false)?,
+            Action::EditorVisibility(id, visible) => {
                 if visible {
                     doc.hidden.remove(&id);
                 } else {
@@ -673,7 +682,6 @@ impl HierarchyPanel {
             Action::Rename(id, name) => doc.rename(&id, name.trim())?,
             Action::Delete => {
                 doc.delete_selected()?;
-                events.push(SceneEvent::Info(t("studio.deleted").into()));
             }
             Action::InvalidDrop(error) => return Err(error),
             Action::MoveToRoot => {
@@ -852,7 +860,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         } else if on_arrow {
             actions.push(Action::SetOpen(id.clone(), row.depth, !row.open));
         } else if on_eye {
-            actions.push(Action::SetVisible(id.clone(), !visible));
+            actions.push(Action::EditorVisibility(id.clone(), !visible));
         } else {
             let modifiers = ui.input(|i| i.modifiers);
             actions.push(if modifiers.command {
@@ -945,11 +953,11 @@ fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, fi
         if let Some(oid) = doc.object(id) {
             let mut shown = !doc.hidden.contains(id);
             if ui.checkbox(&mut shown, t("studio.editor_visible")).changed() {
-                actions.push(Action::SetVisible(id.clone(), shown));
+                actions.push(Action::EditorVisibility(id.clone(), shown));
             }
             let mut game = doc.world.scene[oid].visible;
             if ui.checkbox(&mut game, t("studio.game_visible")).changed() {
-                actions.push(Action::GameVisibility(id.clone(), game));
+                actions.push(Action::SetVisible(id.clone(), game));
             }
         }
         if script_path(doc, id).is_some() && ui.button(format!("{}  {}", icon::SCRIPT, t("hierarchy.script"))).clicked() {

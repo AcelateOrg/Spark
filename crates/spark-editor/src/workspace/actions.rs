@@ -927,10 +927,13 @@ impl Workspace {
                 }
                 Tab::Assistant | Tab::ParticlePreview => {
                     let mounting_chat = tab == Tab::Assistant;
-                    let near = self.dock.find_tab(&Tab::SceneView);
+                    // Preserve the source while discussing code, and preserve
+                    // the inspector while working on an object.
+                    let beside_code = mounting_chat && matches!(self.work_tab(),Some(Tab::Doc(path)) if !super::tilemap::is_map(path));
+                    let near = self.dock.find_tab(if beside_code { &Tab::Inspector } else { &Tab::SceneView });
                     self.push_near(near, tab);
                     if mounting_chat {
-                        self.assistant_mounted();
+                        self.assistant_mounted(beside_code);
                     }
                 }
                 Tab::Hierarchy => {

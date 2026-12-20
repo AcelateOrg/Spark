@@ -632,10 +632,12 @@ impl SceneView {
         {
             self.focus(doc, &id);
         }
-        if pressed(egui::Key::Delete)
-            && let Err(e) = doc.delete_selected()
-        {
-            events.push(SceneEvent::Error(e));
+        if pressed(egui::Key::Delete) {
+            match doc.delete_selected() {
+                Ok(0) => {}
+                Ok(_) => events.push(SceneEvent::Info(t("studio.deleted").into())),
+                Err(e) => events.push(SceneEvent::Error(e)),
+            }
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D))
             && let Err(e) = doc.duplicate_selected()

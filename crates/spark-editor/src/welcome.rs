@@ -241,7 +241,7 @@ impl WelcomeScreen {
         if !body.is_positive() {
             return;
         }
-        if self.rows.is_empty() {
+        if self.rows.is_empty() && body.width() < 760. {
             let width = body.width().min(760.);
             let rect = egui::Rect::from_center_size(body.center(), vec2(width, body.height()));
             let mut start = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
@@ -254,7 +254,8 @@ impl WelcomeScreen {
             // Reserve both siblings before either can grow the parent's min_rect.
             // A side panel followed by set_width() cannot shrink a painted header.
             let mut templates = body;
-            templates.min.x = body.right() - (body.width() * 0.43).min(510.0);
+            let share = if self.rows.is_empty() { 0.59 } else { 0.43 };
+            templates.min.x = body.right() - (body.width() * share).min(620.0);
             let mut recent = body;
             recent.max.x = templates.left() - 16.0;
             ui.advance_cursor_after_rect(body);

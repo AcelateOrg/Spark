@@ -235,7 +235,7 @@ impl Picker {
         // scrollbar. Show the *filtered* position after keyboard navigation.
         let position = |ui: &mut egui::Ui, index: usize| {
             if let Some(rect) = counter {
-                let text = if results.len() <= 2 {
+                let text = if results.len() <= 1 {
                     format!("{} {}", t("studio.found"), results.len())
                 } else {
                     format!("{} / {}", index + 1, results.len())

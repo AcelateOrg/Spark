@@ -849,7 +849,7 @@ impl Workspace {
         }
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
             let file = display(&doc.path, &self.project.root);
-            if doc.conflict || engine::file_tx::read_revision(&doc.path).map_or(true, |now| now != doc.disk_version()) {
+            if doc.conflict || engine::file_tx::read_revision(&doc.path).is_ok_and(|now| now != doc.disk_version()) {
                 doc.conflict = true;
                 failed.push(file);
             } else {

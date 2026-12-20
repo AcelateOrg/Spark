@@ -121,6 +121,11 @@ impl Explorer {
         let import_label = if captions { t("symbols.import") } else { "" };
         let type_label = if w >= 915.0 { t("asset_cards.filter") } else { "" };
         let quick_label = if w >= 915.0 { t("asset_cards.quick") } else { "" };
+        // While searching a subfolder, keep the project-level files reachable
+        // without losing the query. Reserve the actual button widths first.
+        let documents = w >= 880. && self.current_dir != self.root && !self.filter.is_empty();
+        let docs_width =
+            if documents { ROOT_DOCUMENTS.iter().map(|(name, _)| theme::command_width(ui, name) + 4.).sum::<f32>() } else { 0. };
         let mut key = None;
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
@@ -148,7 +153,8 @@ impl Explorer {
             let preferred = (w * 0.30).clamp(120., 310.);
             let available = ui.available_width();
             let search = if small { (available - 55.0).clamp(66.0, 220.0) } else { preferred };
-            let path_width = available - search - buttons - 6.0;
+            let search = search.min((available - buttons - docs_width - 10.).max(80.));
+            let path_width = available - search - buttons - docs_width - 6.0;
             if !small && path_width > 28.0 {
                 ui.allocate_ui_with_layout(vec2(path_width, 23.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
@@ -198,7 +204,9 @@ impl Explorer {
                 let settings = theme::icon_button_sized(ui, icon::MENU, false, t("asset_browser.options"), 22.0);
                 egui::Popup::menu(&settings).show(|ui| {
                     ui.add(egui::Label::new(RichText::new(name).small().color(theme::TEXT_DIM)).truncate());
-                    self.project_documents(ui, actions, true);
+                    if !documents {
+                        self.project_documents(ui, actions, true);
+                    }
                     if self.current_dir != self.root && ui.button(t("asset_browser.parent")).clicked() {
                         self.up();
                     }
@@ -255,6 +263,9 @@ impl Explorer {
                     }
                     super::copy_paths(ui, &self.root, &self.current_dir);
                 });
+                if documents {
+                    self.project_documents(ui, actions, true);
+                }
                 if wide {
                     let icon = if self.grid_mode { icon::LIST } else { icon::SQUARES };
                     if theme::icon_button_sized(ui, icon, false, self.view_hint(), 22.0).clicked() {
