@@ -5,7 +5,7 @@
 // depths, and `samples` points in the normal-oriented hemisphere of `radius` meters are tested
 // against the same depth buffer. A per-pixel rotation breaks the sample pattern into noise.
 //
-// Stage 2 (`post`) upsamples the AO image bilinearly with a depth-aware bilateral weight (a half-res
+// Stage 2 (`post`) upsamples the AO image with a depth-aware bilateral weight (a half-res
 // AO sample only counts if it belongs to the same surface) and multiplies the image by it.
 //
 // AO still multiplies the lit image: the engine has no separate ambient/indirect target yet, so it
@@ -18,9 +18,30 @@ struct Params {
     bias: f32,      // depth bias in meters against self-occlusion on flat surfaces
 }
 
-// View-space position of the surface at uv (camera at origin, looking down -Z).
-fn view_pos_at(uv: vec2<f32>) -> vec3<f32> {
-    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, raw_depth(uv), 1.0);
+// A half-resolution pixel centre falls on a full-resolution texel boundary.
+// Interpolated UVs can round either way on adjacent rows. Choose the texel
+// once, then use its centre for both the depth lookup and the camera ray.
+// The composite must use the same mapping, including odd-sized targets.
+fn ao_depth_pixel(pixel: vec2<i32>, ao_size: vec2<i32>, size: vec2<i32>) -> vec2<i32> {
+    let q = clamp(pixel, vec2<i32>(0), ao_size - vec2<i32>(1));
+    // For ceil(size / 2), the nearest sample is 2q on odd axes and
+    // 2q+1 on even axes. Avoid integer division in the 4x4 filter.
+    let delta = size - 2 * ao_size;
+    if (all(delta >= vec2<i32>(-1)) && all(delta <= vec2<i32>(0))) {
+        return 2 * q + vec2<i32>(1) + delta;
+    }
+    // A previous post stage may have changed resolution.
+    return ((2 * q + vec2<i32>(1)) * size) / (2 * ao_size);
+}
+
+fn depth_uv(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
+    return (vec2<f32>(pixel) + vec2<f32>(0.5)) / vec2<f32>(size);
+}
+
+fn view_pos_at(pixel: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
+    let q = clamp(pixel, vec2<i32>(0), size - vec2<i32>(1));
+    let uv = depth_uv(q, size);
+    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, textureLoad(depth_texture, q, 0), 1.0);
     let w = frame.inv_view_proj * ndc;
     return (frame.view * vec4<f32>(w.xyz / w.w, 1.0)).xyz;
 }
@@ -31,19 +52,19 @@ fn ssao_hash(p: vec2<f32>) -> f32 {
 
 @fragment
 fn ssao_ao(p: PostInput) -> @location(0) vec4<f32> {
-    let uv = p.uv;
-    if (scene_depth(uv) >= 1.0) {
-        return vec4<f32>(1.0, 1.0, 1.0, 1.0); // sky / nothing drawn
+    let size = vec2<i32>(textureDimensions(depth_texture));
+    let q = ao_depth_pixel(vec2<i32>(p.position.xy), vec2<i32>(output_size()), size);
+    if (textureLoad(depth_texture, q, 0) <= 0.0) {
+        return vec4<f32>(1.0);
     }
-    let pos = view_pos_at(uv);
-    let texel = 1.0 / vec2<f32>(textureDimensions(depth_texture));
+    let pos = view_pos_at(q, size);
     let radius = max(params.radius, 0.0001);
 
     // Normal from the neighbour on the side with the smaller depth step (no halos at edges).
-    let pr = view_pos_at(uv + vec2<f32>(texel.x, 0.0));
-    let pl = view_pos_at(uv - vec2<f32>(texel.x, 0.0));
-    let pd = view_pos_at(uv + vec2<f32>(0.0, texel.y));
-    let pu = view_pos_at(uv - vec2<f32>(0.0, texel.y));
+    let pr = view_pos_at(q + vec2<i32>(1, 0), size);
+    let pl = view_pos_at(q - vec2<i32>(1, 0), size);
+    let pd = view_pos_at(q + vec2<i32>(0, 1), size);
+    let pu = view_pos_at(q - vec2<i32>(0, 1), size);
     let dx = select(pr - pos, pos - pl, abs(pl.z - pos.z) < abs(pr.z - pos.z));
     let dy = select(pd - pos, pos - pu, abs(pu.z - pos.z) < abs(pd.z - pos.z));
     // A depth step of zero (screen border, a degenerate pair) has no normal; treating it as
@@ -86,7 +107,7 @@ fn ssao_ao(p: PostInput) -> @location(0) vec4<f32> {
         if (any(suv < vec2<f32>(0.0)) || any(suv > vec2<f32>(1.0))) {
             continue;
         }
-        let scene_z = view_pos_at(suv).z;
+        let scene_z = -linear_depth(suv);
         // Ignore occluders far outside the radius (e.g. a wall far in front of the pixel).
         let dist = abs(pos.z - scene_z);
         let range = 1.0 - smoothstep(0.0, radius, dist);
@@ -103,17 +124,18 @@ fn ssao_ao(p: PostInput) -> @location(0) vec4<f32> {
 // metres apart yet the same surface, and an absolute weight there picked one noisy row and drew stripes.
 fn post(p: PostInput) -> vec4<f32> {
     let src = textureSampleLevel(texture1, linear_sampler, p.uv, 0.0);
-    let dims = vec2<f32>(textureDimensions(input_texture));
-    let center_depth = max(linear_depth(p.uv), 0.0001);
-    let base = floor(p.uv * dims - vec2<f32>(0.5));
+    let dims = vec2<i32>(textureDimensions(input_texture));
+    let size = vec2<i32>(textureDimensions(depth_texture));
+    let uv = p.position.xy / output_size();
+    let center_depth = max(linear_depth(uv), 0.0001);
+    let base = vec2<i32>(floor(uv * vec2<f32>(dims) - vec2<f32>(0.5)));
     var ao = 0.0;
     var wsum = 0.0;
     for (var y = -1; y < 3; y = y + 1) {
         for (var x = -1; x < 3; x = x + 1) {
-            let texel = base + vec2<f32>(f32(x), f32(y));
-            let uv = (texel + vec2<f32>(0.5)) / dims;
-            let a = textureSampleLevel(input_texture, nearest_sampler, uv, 0.0).r;
-            let d = linear_depth(uv);
+            let q = clamp(base + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
+            let a = textureLoad(input_texture, q, 0).r;
+            let d = linear_depth(depth_uv(ao_depth_pixel(q, dims, size), size));
             // A sample 3 % nearer or farther than the pixel weighs half: another surface, not this one.
             let w = 1.0 / (1.0 + abs(d - center_depth) / center_depth * 33.0);
             ao = ao + a * w;
