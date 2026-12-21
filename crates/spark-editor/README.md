@@ -18,6 +18,19 @@ for example `check_on_save`, then choose **Apply**. **File → Project Settings*
 window in `game.toml`, not the editor's size. Resolve any pending manifest edits or recovery draft
 first. **Extensions** shows the data-only `spark.import.toml` rules, not executable plugins.
 
+## Place and find things faster
+
+- Select a camera to see its picture in the corner of the scene. **C** looks through it, **Shift+C** lets the view steer
+  it, **Ctrl+Shift+F** moves it to where you are looking. **Ctrl+1…9** saves a view, **1…9** returns to it.
+- **/** isolates the selection, **H** hides it, **Alt+H** shows everything, **L** locks it. This lives in your local
+  editor settings, not in the scene file.
+- **End** sets objects down on whatever is under them. Drag a rectangle to select, Alt+drag a handle to move a copy.
+- **History** lists every undo step; click one to go there. Right-click a property to pin it to **Favorites**. Number
+  fields take `2*5` and `+=1`.
+- Drag files and folders between panels, onto objects, into fields and into code. Ctrl copies files, Esc cancels. A move
+  shows the references it will update, and the ones it cannot, before it happens.
+- **Ctrl+P** opens a file, **Ctrl+Shift+P** any command. Change every key in **Editor Preferences → Keyboard**.
+
 ## Choose a panel layout
 
 Move the panels into place, then use **View → Panel layouts → Save layout as…**. Choose the

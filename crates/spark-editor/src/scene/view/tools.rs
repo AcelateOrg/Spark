@@ -82,7 +82,7 @@ impl SceneView {
         if bounds.is_empty() { Vec3::ZERO } else { (bounds.min + bounds.max) * 0.5 }
     }
 
-    /// Objects whose middle lies in the rectangle. Ctrl or Shift adds to the selection.
+    /// Objects that lie mostly in the rectangle. Ctrl or Shift adds to the selection.
     pub(super) fn select_marquee(&mut self, ui: &egui::Ui, rect: Rect, doc: &mut SceneDocument) {
         let (Some(from), Some(to)) = (self.marquee, ui.input(|i| i.pointer.latest_pos())) else { return };
         let area = Rect::from_two_pos(from, rect.clamp(to));
@@ -106,11 +106,18 @@ impl SceneView {
                 continue;
             }
             let bounds = scene.world_bounds(oid);
-            let middle = if bounds.is_empty() { scene.world_position(oid) } else { (bounds.min + bounds.max) * 0.5 };
-            if let Some((p, depth)) = cam.world_to_screen(middle, screen)
-                && (0.0..=1.0).contains(&depth)
-                && area.contains(egui::pos2(rect.min.x + p.x, rect.min.y + p.y))
-            {
+            let inside = |p: Vec3| {
+                cam.world_to_screen(p, screen)
+                    .is_some_and(|(p, depth)| (0.0..=1.0).contains(&depth) && area.contains(egui::pos2(rect.min.x + p.x, rect.min.y + p.y)))
+            };
+            // Half of the corners as well: the floor under everything has its middle in every rectangle.
+            let hit = if bounds.is_empty() {
+                inside(scene.world_position(oid))
+            } else {
+                let corners = super::box_corners(bounds.min, bounds.max);
+                inside((bounds.min + bounds.max) * 0.5) && corners.into_iter().filter(|p| inside(*p)).count() >= 4
+            };
+            if hit {
                 found.push(id);
             }
         }
@@ -197,7 +204,7 @@ impl SceneView {
         }
         let mut open = self.bookmarks_open;
         let mut chosen = None;
-        egui::Popup::from_response(&button)
+        egui::Popup::menu(&button)
             .id(id)
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
