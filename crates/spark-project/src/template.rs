@@ -206,10 +206,10 @@ fn starter_sources(kind: Template) -> Vec<(&'static str, &'static str)> {
             source!("3d", "main.luau"),
             source!("3d", "scenes/main.scene"),
             source!("3d", "src/spinner.luau"),
-            source!("3d", "tests/template_smoke.luau"),
+            ("tests/template_smoke.luau", include_str!("starters/3d.luau")),
         ],
         Template::D2 => vec![source!("2d", "main.luau")],
-        Template::App => vec![source!("app", "main.luau"), source!("app", "tests/template_smoke.luau")],
+        Template::App => vec![source!("app", "main.luau"), ("tests/template_smoke.luau", include_str!("starters/app.luau"))],
         Template::Empty => vec![source!("empty", "main.luau")],
     }
 }
