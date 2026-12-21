@@ -2027,8 +2027,12 @@ impl InspectorPanel {
             let label = theme::icon::LIST;
             let response = theme::icon_button_sized(ui, label, false, t("studio.jump"), 26.);
             egui::Popup::menu(&response).show(|ui| {
+                ui.set_min_width(210.);
+                theme::subsection(ui, t("studio.jump"));
                 for (state, key) in [(true, t("inspect_ui.expand_all")), (false, t("inspect_ui.hide_all"))] {
-                    if ui.button(key).clicked() {
+                    if theme::menu_action(ui, if state { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT }, key, "", true)
+                        .clicked()
+                    {
                         *expand = Some(state);
                         self.filter.clear();
                         changed = true;
@@ -2507,7 +2511,9 @@ impl InspectorPanel {
                         if index > 0 {
                             ui.add_space(4.);
                         }
-                        theme::subsection(ui, t(title));
+                        if !theme::property_group(ui, (component.name, index), t(title), false) {
+                            break;
+                        }
                         first = false;
                     }
                     field_row(

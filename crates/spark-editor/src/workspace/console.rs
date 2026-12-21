@@ -183,7 +183,20 @@ impl Console {
             } else {
                 530.0
             };
-            theme::search_field(ui, &mut self.search, t("console.filter"), (width - reserve).clamp(20.0, 240.0));
+            let searching = !self.search.is_empty();
+            let show_count = searching && (width > 850. || (quick && width > 500.));
+            theme::search_field(
+                ui,
+                &mut self.search,
+                t("console.filter"),
+                (width - reserve - if show_count { 72. } else { 0. }).clamp(20.0, 240.0),
+            );
+            if show_count {
+                self.update_filter();
+                let count = self.matches.len();
+                ui.label(RichText::new(count.to_string()).monospace().color(if count == 0 { theme::WARN } else { theme::TEXT_DIM }))
+                    .on_hover_text(tf("console.records", &[("count", &count)]));
+            }
             if compact {
                 if quick {
                     theme::divider(ui);

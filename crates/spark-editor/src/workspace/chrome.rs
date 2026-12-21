@@ -320,6 +320,31 @@ impl Workspace {
                 {
                     actions.push(Action::ToggleDrawer);
                 }
+                if self.can_resize_drawer() {
+                    let height = self.layout_preferences().drawer_height;
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    let button = theme::icon_button_sized(ui, icon::INSPECTOR, false, t("sections.drawer_size"), 18.);
+                    egui::Popup::menu(&button).show(|ui| {
+                        ui.set_min_width(194.);
+                        theme::subsection(ui, t("sections.drawer_size"));
+                        for (h, label) in [
+                            (0, "sections.auto_size"),
+                            (112, "sections.short_size"),
+                            (200, "sections.normal_size"),
+                            (300, "sections.tall_size"),
+                        ] {
+                            let detail = if h == 0 { String::new() } else { format!("{h} px") };
+                            if ui
+                                .add_sized([ui.available_width(), 27.], egui::Button::selectable(h == height, t(label)).right_text(detail))
+                                .clicked()
+                            {
+                                actions.push(Action::DrawerHeight(h));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.spacing_mut().item_spacing.x = 8.;
+                }
                 theme::divider(ui);
             }
             let external = self.game.state();
@@ -382,12 +407,19 @@ impl Workspace {
                 } else {
                     t("status.saved_to_disk")
                 };
-                let text = format!("{icon}  {name}  ·  {state}");
+                let text = if ui.available_width() < 455. {
+                    format!("{icon}  {name}{}", if dirty { " *" } else { "" })
+                } else {
+                    format!("{icon}  {name}  ·  {state}")
+                };
                 let hint = format!("{hint}\nCtrl+S");
                 let max_width = (ui.available_width() - 230.0).clamp(54.0, 240.0);
                 let label = small(text, if dirty { theme::WARN } else { theme::TEXT_DIM });
                 if ui
-                    .add_sized([max_width, 18.0], egui::Label::new(label).truncate().sense(egui::Sense::click()))
+                    .allocate_ui_with_layout(egui::vec2(max_width, 18.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(label).truncate().sense(egui::Sense::click()))
+                    })
+                    .inner
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(hint)
                     .clicked()

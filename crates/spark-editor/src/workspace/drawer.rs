@@ -45,7 +45,7 @@ fn drawer(dock: &DockState<Tab>) -> Option<NodePath> {
 
 fn dimensions(size: Vec2, layout: WorkspaceLayout, compact: bool) -> [f32; 3] {
     let area = size.max(Vec2::splat(1.));
-    let height = if layout.drawer_height == 0 { (area.y * 0.24).clamp(128., 264.) } else { layout.drawer_height as f32 };
+    let height = if layout.drawer_height == 0 { (area.y * 0.28).clamp(144., 286.) } else { layout.drawer_height as f32 };
     let width = if layout.sidebar_width == 0 { (area.x * 0.26).clamp(280., 440.) } else { layout.sidebar_width as f32 };
     let hierarchy = if layout.hierarchy_width == 0 { (area.x * 0.17).clamp(164., 316.) } else { layout.hierarchy_width as f32 };
     let bottom = height.clamp(96., (area.y - 198.).max(96.));
@@ -83,6 +83,18 @@ impl Workspace {
     pub(super) fn drawer_state(&self) -> Option<(&Tab, bool)> {
         let leaf = self.dock.leaf(drawer(&self.dock)?).ok()?;
         Some((leaf.tabs.get(leaf.active.0)?, leaf.collapsed))
+    }
+
+    pub(super) fn can_resize_drawer(&self) -> bool {
+        self.layout_fit.is_none() && !self.geometry.short_drawer && self.standard_splits().is_some()
+    }
+
+    pub(super) fn resize_drawer(&mut self, height: u16) {
+        if self.can_resize_drawer() {
+            self.fold_drawer(false);
+            self.geometry.preferences.drawer_height = height;
+            self.geometry.size = Vec2::ZERO;
+        }
     }
 
     pub(super) fn fold_drawer(&mut self, folded: bool) {

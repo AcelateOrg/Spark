@@ -337,13 +337,6 @@ impl Problems {
                     if let Some(hint) = p.hint.as_deref().filter(|h| !h.trim().is_empty() && !p.message.contains(h)) {
                         ui.add(egui::Label::new(RichText::new(hint).color(theme::INFO)).wrap().selectable(true));
                     }
-                    if let Some(run) = p.run {
-                        let stamp = tf("problems.run_stamp", &[("run", &run.id), ("time", &format!("{:.2}", run.start))]);
-                        let records = tf("console.records", &[("count", &run.records)]);
-                        if ui.button(format!("{stamp} · {records}")).on_hover_text(t("problems.open_run")).clicked() {
-                            actions.push(Action::ShowRun(run.id));
-                        }
-                    }
                     let tag = match p.source {
                         Source::Check => t("problems.source_check"),
                         Source::Build => t("game.build"),
@@ -351,6 +344,15 @@ impl Problems {
                     };
                     ui.horizontal_wrapped(|ui| {
                         ui.weak(tag);
+                        if let Some(run) = p.run {
+                            let stamp = tf("problems.run_stamp", &[("run", &run.id), ("time", &format!("{:.2}", run.start))]);
+                            let records = tf("console.records", &[("count", &run.records)]);
+                            if theme::command_button(ui, icon::CONSOLE, &format!("{stamp} · {records}"), false, t("problems.open_run"))
+                                .clicked()
+                            {
+                                actions.push(Action::ShowRun(run.id));
+                            }
+                        }
                         if let Some(frame) = frame {
                             ui.separator();
                             ui.add(egui::Label::new(egui::RichText::new(frame).monospace()).wrap().selectable(true));

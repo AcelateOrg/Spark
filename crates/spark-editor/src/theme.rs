@@ -660,6 +660,45 @@ pub fn initials(name: &str) -> String {
 }
 
 /// A full-width section label for settings and tools.
+/// Keep the disclosure state local to the inspected component and language-independent.
+pub fn property_group(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, title: &str, searching: bool) -> bool {
+    let id = ui.make_persistent_id(("property-group", key));
+    let mut closed = !searching && ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width().max(1.), 23.), if searching { Sense::hover() } else { Sense::click() });
+    if hit.clicked() && !searching {
+        closed = !closed;
+        ui.data_mut(|d| d.insert_temp(id, closed));
+    }
+    let paint = ui.painter_at(r);
+    paint.rect_filled(r, 3., if hit.hovered() && !searching { RAISED } else { INPUT_BG });
+    symbol(
+        &paint,
+        r.left_center() + vec2(11., 0.),
+        if searching {
+            icon::SEARCH
+        } else if closed {
+            icon::CARET_RIGHT
+        } else {
+            icon::CARET_DOWN
+        },
+        12.,
+        TEXT_DIM,
+    );
+    paint.text(
+        r.left_center() + vec2(23., 0.),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.5),
+        if closed { TEXT_DIM } else { TEXT },
+    );
+    if hit.has_focus() {
+        focus_ring(ui, r);
+    }
+    hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, !searching, !closed, title));
+    hit.on_hover_text(title);
+    !closed
+}
+
 pub fn subsection(ui: &mut Ui, label: &str) {
     let (row, hit) = ui.allocate_exact_size(vec2(ui.available_width().max(1.), 20.), Sense::hover());
     let p = ui.painter_at(row);

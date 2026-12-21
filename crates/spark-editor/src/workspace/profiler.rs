@@ -409,18 +409,21 @@ impl ProfilerPanel {
             if render.gpu_supported == Some(false) {
                 ui.label(RichText::new(t("profiler.gpu_unavailable")).small().color(theme::TEXT_DIM)).on_hover_text(t("profiler.gpu_hint"));
             } else {
-                ui.checkbox(&mut self.profile_gpu, t("profiler.gpu")).on_hover_text(t("profiler.gpu_hint"));
+                theme::setting_switch(ui, &mut self.profile_gpu, t("profiler.gpu")).on_hover_text(t("profiler.gpu_hint"));
             }
             let ready = self.report().is_some();
-            if ui
-                .add_enabled(ready, egui::Button::new(format!("{} {}", icon::RELOAD, t("profiler.reset"))))
-                .on_hover_text(t("profiler.reset_hint"))
+            if !ready {
+                return;
+            }
+            let compact = ui.available_width() < 235.;
+            if theme::command_button(ui, icon::RELOAD, if compact { "" } else { t("profiler.reset") }, false, t("profiler.reset_hint"))
                 .clicked()
             {
                 actions.push(Action::ResetProfile);
             }
             if (!self.show_render || self.render_report.is_none())
-                && ui.add_enabled(ready, egui::Button::new(t("profiler.copy_json"))).on_hover_text(t("profiler.copy_hint")).clicked()
+                && theme::command_button(ui, icon::COPY, if compact { "" } else { t("profiler.copy_json") }, false, t("profiler.copy_hint"))
+                    .clicked()
                 && let Some(report) = self.report()
             {
                 // The same string `spark profile --json` prints: an agent or a bug report gets the identical shape.
@@ -428,7 +431,14 @@ impl ProfilerPanel {
             }
             if self.show_render
                 && let Some(render) = &self.render_report
-                && ui.button(t("profiler.copy_render")).on_hover_text(t("profiler.render_hint")).clicked()
+                && theme::command_button(
+                    ui,
+                    icon::COPY,
+                    if compact { "" } else { t("profiler.copy_render") },
+                    false,
+                    t("profiler.render_hint"),
+                )
+                .clicked()
                 && let Ok(json) = serde_json::to_string(render)
             {
                 ui.ctx().copy_text(json);

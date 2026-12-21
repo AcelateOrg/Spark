@@ -239,6 +239,37 @@ pub(super) fn panel(ui: &mut egui::Ui, doc: &mut Document, root: &Path, problems
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.spacing_mut().indent = 10.0;
     ui.visuals_mut().collapsing_header_frame = true;
+    if !popup && ui.available_height() > 270. && ui.available_width() > 188. {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            let w = (ui.available_width() - if doc.lang == Lang::Luau { 98. } else { 34. }).max(48.);
+            let file = doc.path.file_name().unwrap_or_default().to_string_lossy();
+            if ui
+                .add_sized([w, 25.], egui::Button::new(egui::RichText::new(file.as_ref()).color(theme::TEXT)).truncate())
+                .on_hover_text(t("code_tools.reveal"))
+                .clicked()
+            {
+                actions.push(Action::Locate(doc.path.clone()));
+            }
+            if theme::icon_button(ui, icon::COPY, false, t("code_tools.copy_path")).clicked() {
+                ui.ctx().copy_text(doc.path.strip_prefix(root).unwrap_or(&doc.path).display().to_string());
+            }
+            if doc.lang == Lang::Luau {
+                if ui
+                    .add_enabled_ui(!problems.checking && !doc.conflict && !doc.has_recovery(), |ui| {
+                        theme::icon_button(ui, icon::CHECK, false, &format!("{} (Ctrl+Enter)", t("code_context.check_disk")))
+                    })
+                    .inner
+                    .clicked()
+                {
+                    actions.push(Action::CheckDocument(doc.path.clone()));
+                }
+                if theme::icon_button(ui, icon::ASSISTANT, false, &tf("code_context.ask_line", &[("n", &doc.cursor.0)])).clicked() {
+                    crate::ai::panel::ask_script(ui, root, &doc.path, doc.cursor.0);
+                }
+            }
+        });
+    }
     let changed = ui
         .horizontal(|ui| {
             let width = (ui.available_width() - 42.0).max(28.0);

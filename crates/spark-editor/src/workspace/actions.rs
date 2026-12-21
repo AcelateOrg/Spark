@@ -361,6 +361,7 @@ impl Workspace {
                 }
             }
             Action::ToggleAssistantHost => self.toggle_assistant_host(),
+            Action::DrawerHeight(height) => self.resize_drawer(height),
             Action::ToggleDrawer => {
                 if let Some((_, folded)) = self.drawer_state() {
                     self.fold_drawer(!folded);

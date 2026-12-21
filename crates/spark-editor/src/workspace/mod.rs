@@ -188,6 +188,7 @@ pub enum Action {
     ConfirmLayout,
     ResetLayout,
     ToggleDrawer,
+    DrawerHeight(u16),
     ToggleAssistantHost,
     FocusProject,
     Settings,
@@ -587,6 +588,7 @@ impl Workspace {
             "layouts" => {
                 self.handle(Action::ManageLayouts, settings, toasts);
             }
+            "drawer_tall" => self.resize_drawer(300),
             "drawer_folded" => self.fold_drawer(true),
             "drawer_project" | "drawer_tree" | "drawer_short" => {
                 self.restore_layout(crate::settings::WorkspaceLayout {
