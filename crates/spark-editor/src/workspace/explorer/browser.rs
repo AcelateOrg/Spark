@@ -185,7 +185,7 @@ impl Explorer {
             if !small && path_width > 28.0 {
                 ui.allocate_ui_with_layout(vec2(path_width, 23.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                    self.breadcrumbs(ui);
+                    self.breadcrumbs(ui, actions);
                 });
             }
             let response =
@@ -355,7 +355,7 @@ impl Explorer {
         if self.grid_mode { t("editor_ui.explorer_tree") } else { t("editor_ui.explorer_grid") }
     }
 
-    fn breadcrumbs(&mut self, ui: &mut egui::Ui) {
+    fn breadcrumbs(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let folder = self.current_dir.clone();
         let mut parts: Vec<_> = folder.ancestors().take_while(|p| p.starts_with(&self.root)).collect();
         parts.reverse();
@@ -386,6 +386,10 @@ impl Explorer {
                 if active { RichText::new(label).strong().color(theme::TEXT) } else { RichText::new(label).color(theme::TEXT_DIM) };
             let width = if active { ui.available_width() } else { (ui.available_width() / (parts.len() - i) as f32 - 22.0).max(16.0) };
             let response = ui.add_sized([width.min(natural).max(1.0), 22.0], egui::Label::new(letters).truncate().sense(Sense::click()));
+            // A file dropped on the path moves up to that folder.
+            if drop_into(&self.root, &response, dir, actions) {
+                dnd::mark(ui.painter(), response.rect, true);
+            }
             if response.on_hover_text(dir.display().to_string()).clicked() {
                 self.navigate(dir.to_path_buf());
             }
