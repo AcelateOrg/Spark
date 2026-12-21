@@ -108,6 +108,26 @@ pub(super) fn color_field(
             ui.add(egui::Label::new(affected).truncate()).on_hover_text(affected);
         }
         let mut color = draft.unwrap_or_else(|| Hsva::from_srgba_unmultiplied(original));
+        ui.horizontal(|ui| {
+            let (chips, hit) = ui.allocate_exact_size(egui::vec2(58., 24.), egui::Sense::click());
+            let mut half = chips;
+            half.max.x = chips.center().x;
+            let [rr, gg, bb, aa] = original;
+            color_picker::show_color_at(ui.painter(), egui::Color32::from_rgba_unmultiplied(rr, gg, bb, aa), half);
+            color_picker::show_color_at(
+                ui.painter(),
+                egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+                half.translate(egui::vec2(half.width(), 0.)),
+            );
+            if hit.on_hover_text(t("sections.restore_color")).clicked() {
+                color = Hsva::from_srgba_unmultiplied(original);
+                draft = None;
+            }
+            let hex = format!("#{r:02X}{g:02X}{b:02X}{a:02X}");
+            if ui.button(egui::RichText::new(&hex).monospace()).on_hover_text(t("sections.copy_color")).clicked() {
+                ui.ctx().copy_text(hex);
+            }
+        });
         if color_picker::color_picker_hsva_2d(ui, &mut color, color_picker::Alpha::OnlyBlend) {
             draft = Some(color);
         }

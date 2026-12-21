@@ -708,15 +708,20 @@ impl Explorer {
                 ui.spinner();
                 ui.weak(t("explorer.indexing"));
             } else if searching {
+                theme::symbol_label(ui, icon::SEARCH, 17., theme::TEXT_FAINT);
                 ui.weak(t("asset_browser.no_results"));
                 if ui.button(t("asset_browser.clear")).clicked() {
                     self.filter.clear();
                     self.focus_search = true;
                 }
             } else if self.scan_issue.is_none() {
+                theme::symbol_label(ui, icon::FOLDER_OPEN, 20., FOLDER_COLOR);
                 ui.weak(t("asset_browser.empty"));
-                if ui.button(t("explorer.new_file")).clicked() {
+                if theme::command_button(ui, icon::FILE_TEXT, t("explorer.new_file"), false, t("menu.new_file")).clicked() {
                     actions.push(Action::NewFile(self.current_dir.clone()));
+                }
+                if theme::command_button(ui, icon::FOLDER_PLUS, t("menu.new_folder"), false, t("menu.new_folder")).clicked() {
+                    actions.push(Action::NewFolder(self.current_dir.clone()));
                 }
             }
         });
@@ -781,8 +786,23 @@ fn card(p: &egui::Painter, r: egui::Rect, node: &Node, selected: bool, hovered: 
         }
     } else {
         let (glyph, color) = file_icon(node, false);
-        p.rect_filled(egui::Rect::from_center_size(center, vec2(size, size)), theme::RADIUS, color.gamma_multiply(0.12));
-        theme::symbol(p, center, glyph, size * 0.79, color);
+        if stacked {
+            let page = egui::Rect::from_center_size(center, vec2(size * 0.84, size));
+            p.rect(page, 3., color.gamma_multiply(0.09), egui::Stroke::new(1., color.gamma_multiply(0.46)), egui::StrokeKind::Inside);
+            theme::symbol(p, center - vec2(0., size * 0.12), glyph, size * 0.53, color);
+            if let Some(ext) = node.path.extension().and_then(|v| v.to_str()).filter(|v| v.len() <= 5) {
+                p.text(
+                    page.center_bottom() - vec2(0., 2.),
+                    Align2::CENTER_BOTTOM,
+                    ext.to_ascii_uppercase(),
+                    FontId::monospace((size * 0.22).clamp(8., 11.)),
+                    color,
+                );
+            }
+        } else {
+            p.rect_filled(egui::Rect::from_center_size(center, vec2(size, size)), theme::RADIUS, color.gamma_multiply(0.12));
+            theme::symbol(p, center, glyph, size * 0.79, color);
+        }
     }
     if stacked {
         p.rect_filled(

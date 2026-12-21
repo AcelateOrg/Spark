@@ -510,6 +510,47 @@ pub fn overlay_frame() -> egui::Frame {
         .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(90) })
 }
 
+/// Keep the entire caption clickable, including in narrow settings sheets.
+pub fn switch(ui: &mut Ui, value: &mut bool, mixed: bool, caption: &str, name: &str) -> Response {
+    let label =
+        ui.painter().layout(caption.to_owned(), egui::TextStyle::Body.resolve(ui.style()), TEXT, (ui.available_width() - 40.).max(20.));
+    let width = if caption.is_empty() { 32. } else { 40. + label.size().x };
+    let (rect, mut hit) = ui.allocate_exact_size(vec2(width, label.size().y.max(22.)), Sense::click());
+    if hit.clicked() {
+        *value = mixed || !*value;
+        hit.mark_changed();
+    }
+    hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, name));
+    let center = rect.left_center() + vec2(16., 0.);
+    let track = egui::Rect::from_center_size(center, vec2(30., 16.));
+    let active = *value && !mixed;
+    let tint = if active { ACCENT } else { RAISED };
+    let paint = ui.painter();
+    paint.rect_filled(track, 8., tint);
+    let dot = if active { INPUT_BG } else { TEXT };
+    if mixed {
+        paint.rect_filled(egui::Rect::from_center_size(center, vec2(10., 2.)), 1., dot);
+    } else {
+        paint.circle_filled(center + vec2(if active { 7. } else { -7. }, 0.), 5.5, dot);
+    }
+    if hit.hovered() || hit.has_focus() {
+        paint.rect_stroke(
+            track.expand(1.5),
+            10.,
+            Stroke::new(1., if hit.has_focus() { ACCENT } else { TEXT_DIM }),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if !caption.is_empty() {
+        paint.galley(rect.left_center() + vec2(40., -label.size().y * 0.5), label, TEXT);
+    }
+    hit
+}
+
+pub fn setting_switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
+    switch(ui, value, false, label, label)
+}
+
 /// A short vertical divider inside a horizontal toolbar.
 pub fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());

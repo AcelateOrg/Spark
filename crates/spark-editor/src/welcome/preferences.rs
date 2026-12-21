@@ -145,13 +145,14 @@ impl Preferences {
                     draft.ui_scale = 1.0;
                 }
             });
-            ui.checkbox(&mut self.preview, t("studio.preview_scale")).on_hover_text(t("studio.reset_zoom"));
+            theme::setting_switch(ui, &mut self.preview, t("studio.preview_scale")).on_hover_text(t("studio.reset_zoom"));
             ui.add(egui::Label::new(RichText::new(t("studio.reset_zoom")).small().color(theme::TEXT_DIM)).wrap());
-            theme::panel_header(ui, icon::CODE, t("sections.code_font"), "Luau", theme::INFO);
             let width = ui.ctx().content_rect().width() * ui.ctx().zoom_factor();
             if (width / draft.ui_scale < 700.) != (ui.ctx().content_rect().width() < 700.) {
                 ui.colored_label(theme::WARN, t("studio.scale_warning"));
             }
+            ui.add_space(4.);
+            theme::panel_header(ui, icon::CODE, t("sections.code_font"), "Luau", theme::INFO);
             theme::form_row(ui, t("settings.font_size"), |ui| {
                 ui.add(egui::Slider::new(&mut draft.editor_font_size, 8.0..=32.0).step_by(1.0).suffix(" px"));
                 if theme::icon_button(ui, icon::UNDO, false, t("preferences.reset_font")).clicked() {
@@ -198,7 +199,7 @@ impl Preferences {
                     draft.projects_dir = None;
                 }
             });
-            ui.checkbox(&mut draft.show_hidden_files, t("settings.show_hidden"));
+            theme::setting_switch(ui, &mut draft.show_hidden_files, t("settings.show_hidden"));
         }
         if section(
             2,
@@ -220,11 +221,11 @@ impl Preferences {
                     ui.selectable_value(&mut draft.play_key, key, key.label());
                 }
             });
-            ui.checkbox(&mut draft.save_before_run, t("settings.save_before_run"));
-            ui.checkbox(&mut draft.check_on_save, t("settings.check_on_save"));
+            theme::setting_switch(ui, &mut draft.save_before_run, t("settings.save_before_run"));
+            theme::setting_switch(ui, &mut draft.check_on_save, t("settings.check_on_save"));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(t("settings.spark_path"));
+                theme::section_bar(ui, icon::CONSOLE, t("settings.spark_path"));
                 if ui.button(t("common.browse")).clicked()
                     && let Some(path) = rfd::FileDialog::new().pick_file()
                 {

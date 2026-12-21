@@ -139,6 +139,7 @@ impl Workspace {
         let scene_name = self.scene.as_ref().map(SceneDocument::file_name).unwrap_or_default();
         let closing = matches!(self.dialog, Some(Dialog::CloseProject))
             .then(|| format!("{}\n\n{}", t("dialog.close_project_body"), self.pending_summary().join("\n")));
+        let layout = if matches!(self.dialog, Some(Dialog::Layouts(_))) { self.layout_snapshot() } else { None };
         let dialog = self.dialog.as_mut()?;
         let mut close = false;
         let mut result = None;
@@ -403,7 +404,7 @@ impl Workspace {
                         || Action::SceneReload,
                     );
                 }
-                Dialog::Layouts(form) => close = form.ui(ui, settings, actions),
+                Dialog::Layouts(form) => close = form.ui(ui, settings, actions, layout.as_ref()),
                 Dialog::Settings(form) => {
                     let decision = form.ui(ui, settings);
                     if decision == crate::welcome::Decision::Applied {

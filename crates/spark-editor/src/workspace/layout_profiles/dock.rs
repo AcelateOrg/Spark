@@ -66,6 +66,69 @@ const MAX_LEVEL: usize = 10;
 const MAX_SURFACES: usize = 32;
 const MAX_PARTS: usize = 255;
 
+/// Traverse the same breadth-first split records as populate, without opening any tabs.
+pub(super) fn preview(ui: &mut eframe::egui::Ui, snapshot: &toml::Value) {
+    use crate::{i18n::t, theme};
+    use eframe::egui::{self, vec2};
+    let Ok(profile) = snapshot.clone().try_into::<Profile>() else {
+        return;
+    };
+    let Some(main) = profile.surfaces.first() else {
+        return;
+    };
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 78.), egui::Sense::hover());
+    let painter = ui.painter_at(area);
+    painter.rect_filled(area, 4., theme::INPUT_BG);
+    let bounds = egui::Rect::from_center_size(area.center(), vec2((area.width() - 12.).clamp(1., 184.), 68.));
+    let mut queue = VecDeque::from([bounds]);
+    let mut count = 0;
+    for part in main.nodes.iter().take(MAX_PARTS) {
+        let Some(rect) = queue.pop_front() else {
+            break;
+        };
+        match part {
+            Part::Split { vertical, share } => {
+                let mut a = rect;
+                let mut b = rect;
+                let fraction = f32::from(*share).clamp(1., 999.) / 1000.;
+                if *vertical {
+                    a.max.y += rect.height() * (fraction - 1.);
+                    b.min.y = a.max.y;
+                } else {
+                    a.max.x += rect.width() * (fraction - 1.);
+                    b.min.x = a.max.x;
+                }
+                queue.extend([a, b]);
+            }
+            Part::Tabs { slots, active, .. } => {
+                count += 1;
+                let leaf = rect.shrink(1.5);
+                if leaf.width() < 2. || leaf.height() < 3. {
+                    continue;
+                }
+                let main = matches!(
+                    slots.get(*active).map(String::as_str),
+                    Some("scene" | "game" | "document" | "material" | "animation" | "particles")
+                );
+                painter.rect_filled(leaf, 2., if main { theme::ACCENT.gamma_multiply(0.26) } else { theme::RAISED });
+                let mut tab = leaf;
+                tab.max.y += 3. - leaf.height();
+                tab.max.x = leaf.left() + (leaf.width() * 0.55).min(28.);
+                painter.rect_filled(tab, 1., if main { theme::ACCENT } else { theme::TEXT_FAINT });
+            }
+        }
+    }
+    if area.width() > 380. {
+        painter.text(
+            area.left_center() + vec2(12., 0.),
+            egui::Align2::LEFT_CENTER,
+            format!("{} · {count}", t("sections.regions")),
+            egui::FontId::proportional(12.),
+            theme::TEXT_DIM,
+        );
+    }
+}
+
 impl Board {
     fn capture(tree: &Tree<Tab>, window: Option<[u16; 4]>) -> Option<Self> {
         let mut nodes = Vec::new();

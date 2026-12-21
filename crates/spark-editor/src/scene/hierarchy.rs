@@ -505,9 +505,35 @@ impl HierarchyPanel {
             });
 
         // The empty space of the panel: made before the rows, so the rows are on top of it.
+        let mut expand_tree = None;
         if ui.available_height() > 112. {
             let name = doc.path().file_name().unwrap_or_default().to_string_lossy();
-            theme::panel_header(ui, theme::icon::SCENE, &name, &rows.len().to_string(), theme::INFO);
+            let tree = !filtering && ui.available_width() >= 148. && rows.iter().any(|r| r.has_children);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                let w = ui.available_width() - if tree { 28. } else { 0. };
+                ui.allocate_ui_with_layout(vec2(w, 26.), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w);
+                    theme::panel_header(
+                        ui,
+                        if filtering { theme::icon::SEARCH } else { theme::icon::SCENE },
+                        &name,
+                        &rows.len().to_string(),
+                        theme::INFO,
+                    );
+                });
+                if tree {
+                    let closed = rows.iter().any(|r| r.has_children && !r.open);
+                    let (glyph, label) = if closed {
+                        (theme::icon::CARET_RIGHT, "sections.expand_all")
+                    } else {
+                        (theme::icon::CARET_DOWN, "sections.collapse_all")
+                    };
+                    if theme::icon_button_sized(ui, glyph, false, t(label), 26.).clicked() {
+                        expand_tree = Some(closed);
+                    }
+                }
+            });
         }
         let list_rect = ui.available_rect_before_wrap();
         let background = ui.interact(list_rect, panel_id.with("background"), Sense::click());
@@ -547,7 +573,15 @@ impl HierarchyPanel {
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| {
                     if filtering {
+                        theme::symbol_label(ui, theme::icon::SEARCH, 22., theme::TEXT_FAINT);
                         ui.colored_label(theme::TEXT_DIM, t("hierarchy.no_results"));
+                        if ui.button(t("asset_browser.clear")).clicked() {
+                            self.filter.clear();
+                            self.previous_filter = None;
+                            if let Some(id) = doc.primary() {
+                                self.reveal(doc, id);
+                            }
+                        }
                     } else {
                         let add = ui.button(format!("{}  {}", theme::icon::PLUS, t("hierarchy.create_here")));
                         egui::Popup::menu(&add).show(|ui| create_items(ui, None, &mut actions));
@@ -589,7 +623,19 @@ impl HierarchyPanel {
         // The rows shown this frame, for Shift+click.
         let order: Vec<NodeId> =
             if actions.iter().any(|a| matches!(a, Action::Range(_))) { rows.iter().map(|r| r.id.clone()).collect() } else { Vec::new() };
-        self.cached_rows = Some((path, revision, query, rows));
+        if let Some(expand) = expand_tree {
+            self.cached_rows = None;
+            self.expanded.clear();
+            self.collapsed_roots.clear();
+            if expand {
+                self.expanded.extend(build_rows(doc, |_, _| true).into_iter().filter(|r| r.has_children && r.depth > 0).map(|r| r.id));
+            } else {
+                self.collapsed_roots.extend(rows.iter().filter(|r| r.depth == 0 && r.has_children).map(|r| r.id.clone()));
+            }
+            ui.ctx().request_repaint();
+        } else {
+            self.cached_rows = Some((path, revision, query, rows));
+        }
         for action in actions {
             if let Err(e) = self.dispatch(doc, action, &order, events) {
                 events.push(SceneEvent::Error(e));

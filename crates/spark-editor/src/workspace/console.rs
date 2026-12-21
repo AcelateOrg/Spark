@@ -175,10 +175,28 @@ impl Console {
             ui.spacing_mut().item_spacing.x = 4.0;
             let width = ui.available_width();
             let compact = width < 740.0;
-            let reserve = if compact { if width < 210.0 { 30.0 } else { 90.0 } } else { 530.0 };
+            let quick = compact && width >= 365.;
+            let reserve = if quick {
+                240.
+            } else if compact {
+                if width < 210.0 { 34.0 } else { 96.0 }
+            } else {
+                530.0
+            };
             theme::search_field(ui, &mut self.search, t("console.filter"), (width - reserve).clamp(20.0, 240.0));
             if compact {
-                let menu = theme::icon_button(ui, icon::MENU, false, t("console.options"));
+                if quick {
+                    theme::divider(ui);
+                    for (flag, glyph, count, color, label) in [
+                        (&mut self.show_warn, icon::WARN, self.warnings, theme::WARN, t("console.warnings")),
+                        (&mut self.show_error, icon::ERROR, self.errors, theme::ERROR, t("console.errors")),
+                    ] {
+                        let text = RichText::new(format!("{glyph} {count}")).color(if *flag { color } else { theme::TEXT_FAINT });
+                        ui.toggle_value(flag, text).on_hover_text(label);
+                    }
+                }
+                let filtered = !(self.show_debug && self.show_info && self.show_warn && self.show_error);
+                let menu = theme::icon_button(ui, icon::MENU, filtered, t("console.options"));
                 egui::Popup::menu(&menu).show(|ui| {
                     ui.set_min_width(148.0);
                     self.level_filters(ui, true);
@@ -219,7 +237,8 @@ impl Console {
         });
         if let Some(run) = self.run {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{} #{run}", t("console.run")));
+                theme::symbol_label(ui, icon::RUN, 14., theme::OK);
+                ui.label(RichText::new(format!("{} #{run}", t("console.run"))).monospace());
                 if ui.small_button(t("console.show_all")).clicked() {
                     self.focus_run(None);
                 }

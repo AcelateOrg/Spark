@@ -426,6 +426,11 @@ fn row(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui
                 ui.painter().vline(divider.center().x, divider.y_range(), (2., theme::ACCENT));
             }
         }
+        let whole = egui::Rect::from_min_size(rect.min, egui::vec2(full_width, rect.height()));
+        if ui.rect_contains_pointer(whole) {
+            ui.painter().rect_filled(whole, 3., egui::Color32::from_white_alpha(8));
+            ui.painter().vline(rect.left() - 2., rect.shrink(3.).y_range(), (2., theme::ACCENT));
+        }
         let clipped = galley.elided;
         ui.painter_at(rect).galley(rect.left_center() - egui::vec2(0., galley.size().y * 0.5), galley, theme::TEXT_DIM);
         let copy = doc.starts_with("script.props.") || doc.starts_with("body") || doc.starts_with("camera.");
@@ -822,7 +827,7 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
         (FieldType::Bool, Value::Bool(b)) => {
             let mixed = cx.mixed.contains(path);
             let mut on = !mixed && *b;
-            let response = ui.add_enabled(!meta.read_only, egui::Checkbox::without_text(&mut on).indeterminate(mixed));
+            let response = ui.add_enabled_ui(!meta.read_only, |ui| theme::switch(ui, &mut on, mixed, "", path)).inner;
             if response.changed() {
                 cx.push(path, Value::Bool(on), false);
             }
@@ -1201,7 +1206,10 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
                     false
                 }
             } else {
-                ui.add_enabled(!meta.read_only, egui::Checkbox::without_text(&mut set)).on_hover_text(t("inspector.option_set")).changed()
+                ui.add_enabled_ui(!meta.read_only, |ui| theme::switch(ui, &mut set, false, "", path))
+                    .inner
+                    .on_hover_text(t("inspector.option_set"))
+                    .changed()
             };
             if changed {
                 cx.push(path, if set { default_value(inner, meta) } else { Value::None }, false);

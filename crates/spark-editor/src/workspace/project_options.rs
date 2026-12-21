@@ -174,11 +174,11 @@ impl WindowForm {
         });
         theme::subsection(ui, t("sections.frame_settings"));
         let mut options = |ui: &mut egui::Ui| {
-            ui.checkbox(&mut draft.fullscreen, t("project_options.fullscreen"));
-            ui.checkbox(&mut draft.vsync, t("project_options.vsync"));
-            ui.checkbox(&mut draft.splash, t("project_options.splash"));
+            theme::setting_switch(ui, &mut draft.fullscreen, t("project_options.fullscreen"));
+            theme::setting_switch(ui, &mut draft.vsync, t("project_options.vsync"));
+            theme::setting_switch(ui, &mut draft.splash, t("project_options.splash"));
             let mut fps = draft.show_fps.unwrap_or(self.title.trim().is_empty());
-            if ui.checkbox(&mut fps, t("project_options.fps")).changed() {
+            if theme::setting_switch(ui, &mut fps, t("project_options.fps")).changed() {
                 draft.show_fps = Some(fps);
             }
         };

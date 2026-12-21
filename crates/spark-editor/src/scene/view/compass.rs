@@ -97,7 +97,7 @@ impl SceneView {
         if rect.width() < 210. || rect.height() < 178. {
             return;
         }
-        let center = egui::pos2(rect.right() - HALF - 10., rect.top() + 10. + HALF);
+        let center = egui::pos2(rect.right() - HALF - 10., rect.top() + 54. + HALF);
         let pad = Rect::from_center_size(center, egui::Vec2::splat(HALF * 2.));
         let hit = ui.interact(pad, ui.id().with("viewport-orientation-gizmo"), egui::Sense::click_and_drag());
         let points = self.cam.endpoints(center);

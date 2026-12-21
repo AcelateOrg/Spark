@@ -85,13 +85,13 @@ impl Form {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) -> bool {
+    pub(super) fn ui(&mut self, ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>, current: Option<&toml::Value>) -> bool {
         // A scrolled catalog and the following name field should not share scroll or keyboard state.
         let page = std::mem::discriminant(&*self);
-        ui.push_id(page, |ui| self.page(ui, &settings.layout_profiles, actions)).inner
+        ui.push_id(page, |ui| self.page(ui, &settings.layout_profiles, actions, current)).inner
     }
 
-    fn page(&mut self, ui: &mut Ui, profiles: &toml::Table, actions: &mut Vec<Action>) -> bool {
+    fn page(&mut self, ui: &mut Ui, profiles: &toml::Table, actions: &mut Vec<Action>, current: Option<&toml::Value>) -> bool {
         let choice = match self {
             Self::List => {
                 let mut next = None;
@@ -137,6 +137,9 @@ impl Form {
             Self::Name { old, value, focus } => {
                 let mut enabled = false;
                 let enter = dialog::body(ui, 190.0, |ui| {
+                    if let Some(snapshot) = old.as_ref().and_then(|key| profiles.get(key)).or(current) {
+                        dock::preview(ui, snapshot);
+                    }
                     let label = ui.label(t("layouts.name"));
                     let field = dialogs::name_field(ui, value, std::mem::take(focus), false).labelled_by(label.id);
                     let name = value.trim();
@@ -164,6 +167,9 @@ impl Form {
                     tf("layouts.replace_confirm", &[("name", &name)])
                 };
                 dialog::body(ui, 190.0, |ui| {
+                    if let Some(snapshot) = profiles.get(&name) {
+                        dock::preview(ui, snapshot);
+                    }
                     ui.add(egui::Label::new(message).wrap());
                 });
                 if deleting {
