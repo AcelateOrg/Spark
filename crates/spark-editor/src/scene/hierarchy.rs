@@ -505,6 +505,10 @@ impl HierarchyPanel {
             });
 
         // The empty space of the panel: made before the rows, so the rows are on top of it.
+        if ui.available_height() > 112. {
+            let name = doc.path().file_name().unwrap_or_default().to_string_lossy();
+            theme::panel_header(ui, theme::icon::SCENE, &name, &rows.len().to_string(), theme::INFO);
+        }
         let list_rect = ui.available_rect_before_wrap();
         let background = ui.interact(list_rect, panel_id.with("background"), Sense::click());
         self.tree_focus = Some(background.id);
@@ -774,7 +778,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     let indent = row.depth.min(((width - 136.0) / INDENT).max(0.0) as usize);
     for d in 0..indent {
         let gx = rect.left() + 10.0 + d as f32 * INDENT;
-        painter.vline(gx, rect.y_range(), Stroke::new(1.0, Color32::from_white_alpha(12)));
+        painter.vline(gx, rect.y_range(), Stroke::new(1.0, Color32::from_white_alpha(25)));
     }
 
     let y = rect.center().y;

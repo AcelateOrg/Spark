@@ -162,7 +162,12 @@ impl AssetPreviews {
         let dock_height = ui.available_height();
         egui::ScrollArea::vertical().id_salt(("asset-info", path)).show(ui, |ui| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let title = ui.add(egui::Label::new(RichText::new(format!("{}  {name}", icon_for(path))).strong()).wrap());
+            let title = ui
+                .horizontal(|ui| {
+                    theme::symbol_label(ui, icon_for(path), 18., theme::INFO);
+                    ui.add(egui::Label::new(RichText::new(name).size(15.).strong()).wrap());
+                })
+                .response;
             let summary = match preview {
                 Preview::Image(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
                 Preview::Sound(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
@@ -175,7 +180,14 @@ impl AssetPreviews {
                     Preview::Sound(p) => &p.error,
                     Preview::Model(p) => &p.error,
                 };
-                ui.weak(error.as_deref().unwrap_or_else(|| t("asset.loading")));
+                if let Some(error) = error {
+                    ui.colored_label(theme::ERROR, error);
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak(t("asset.loading"));
+                    });
+                }
                 return;
             };
             let Ok(relative) = path.strip_prefix(root) else { return };
@@ -186,6 +198,14 @@ impl AssetPreviews {
                 ui.add(egui::Label::new(summary.as_str()).wrap());
             }
             if import_path(root, path).is_some() {
+                ui.add_space(4.);
+                theme::panel_header(
+                    ui,
+                    icon::IMPORT,
+                    t("sections.import"),
+                    path.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                    theme::INFO,
+                );
                 let file = root.join(import_profile::FILE);
                 let doc = docs.get(&file);
                 let profile = ProfileView::get(&mut self.imports, &file, doc);
@@ -245,7 +265,8 @@ impl AssetPreviews {
                     }
                 });
             }
-            ui.separator();
+            ui.add_space(4.);
+            theme::panel_header(ui, icon::CODE, "Luau", "", theme::OK);
             let code = luau_use(relative, &key);
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button(t("explorer.copy_path")).clicked() {
@@ -258,17 +279,51 @@ impl AssetPreviews {
                 }
             });
             if let Some(code) = code {
-                ui.add(egui::Label::new(RichText::new(code).monospace().small()).wrap());
+                egui::Frame::new().fill(theme::INPUT_BG).inner_margin(6).corner_radius(3).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(code).monospace().color(theme::TEXT_DIM).size(12.)).wrap().selectable(true));
+                });
             } else {
                 ui.weak(t("asset.preview_only"));
             }
-            if model {
-                // The preview already displays the geometry statistics. Never push copy actions below
-                // the fold to repeat them in a short Inspector; the full text is also on the file title.
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let stats = ui.painter().layout(summary.clone(), font, theme::TEXT, ui.available_width());
-                if ui.min_size().y + ui.spacing().item_spacing.y + stats.size().y <= dock_height {
-                    ui.add(egui::Label::new(stats));
+            if let Preview::Model(p) = preview {
+                if dock_height >= 360. && ui.available_width() >= 180. {
+                    ui.add_space(4.);
+                    theme::panel_header(ui, icon::MODEL, t("sections.geometry"), &fmt_bytes(p.size_on_disk), theme::ACCENT);
+                    let stats = &p.stats;
+                    for (key, value) in [
+                        ("sections.nodes", fmt_count(stats.nodes)),
+                        ("sections.meshes", fmt_count(stats.meshes)),
+                        ("sections.vertices", fmt_count(stats.vertices)),
+                        ("sections.triangles", fmt_count(stats.triangles)),
+                        ("sections.materials", fmt_count(stats.materials)),
+                        ("sections.clips", p.clips.len().to_string()),
+                        ("sections.skins", stats.skins.to_string()),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(t(key)).color(theme::TEXT_DIM));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.monospace(value);
+                            });
+                        });
+                    }
+                    ui.separator();
+                    ui.label(tf(
+                        "asset.size_m",
+                        &[
+                            ("x", &format!("{:.2}", stats.size.x)),
+                            ("y", &format!("{:.2}", stats.size.y)),
+                            ("z", &format!("{:.2}", stats.size.z)),
+                        ],
+                    ));
+                } else {
+                    // The preview already displays the geometry statistics. Never push copy actions below
+                    // the fold to repeat them in a short Inspector; the full text is also on the file title.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let stats = ui.painter().layout(summary.clone(), font, theme::TEXT, ui.available_width());
+                    if ui.min_size().y + ui.spacing().item_spacing.y + stats.size().y <= dock_height {
+                        ui.add(egui::Label::new(stats));
+                    }
                 }
                 title.on_hover_text(summary);
             }
@@ -1697,11 +1752,13 @@ impl ModelPreview {
                 }
             }
             ui.separator();
-            ui.toggle_value(&mut self.spin, crate::theme::icon::SPIN).on_hover_text(t("asset.spin_hint"));
-            if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("asset.frame_hint")).clicked() {
+            if theme::icon_button(ui, icon::SPIN, self.spin, t("asset.spin_hint")).clicked() {
+                self.spin = !self.spin;
+            }
+            if theme::icon_button(ui, icon::CAMERA_RESET, false, t("asset.frame_hint")).clicked() {
                 self.reset_view();
             }
-            if ui.button(icon::RELOAD).on_hover_text(t("asset.reload_hint")).clicked() {
+            if theme::icon_button(ui, icon::RELOAD, false, t("asset.reload_hint")).clicked() {
                 self.reload();
             }
             ui.separator();
@@ -1797,7 +1854,13 @@ impl ModelPreview {
         if let Some(e) = &self.gpu_error {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, e, egui::FontId::proportional(12.0), theme::ERROR);
         }
-        hint(&painter, rect, &format!("{}\n{}", self.summary(), t("asset.model_hint")));
+        hint(&painter, rect, t("asset.model_hint"));
+        let info = egui::Rect::from_center_size(rect.right_top() + egui::vec2(-18., 18.), egui::vec2(24., 24.));
+        if rect.contains_rect(info) {
+            painter.circle_filled(info.center(), 12., Color32::from_black_alpha(155));
+            theme::symbol(&painter, info.center(), icon::INFO, 16., theme::TEXT);
+            ui.interact(info, ui.id().with("model-stats"), egui::Sense::hover()).on_hover_text(self.summary());
+        }
     }
 
     fn summary(&self) -> String {

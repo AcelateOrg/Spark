@@ -73,6 +73,13 @@ impl InspectorPanel {
         self.filter = "terrain".into();
     }
 
+    pub(crate) fn brush_for_shot(&mut self, doc: &mut SceneDocument) -> Option<TerrainTarget> {
+        self.show_terrain(doc);
+        let selection = doc.selection().to_vec();
+        self.synchronize(doc, &selection);
+        self.terrain_target(doc)
+    }
+
     fn terrain_target(&self, doc: &SceneDocument) -> Option<TerrainTarget> {
         let [node] = doc.selection() else { return None };
         if self.scene != doc.path() || self.displayed != doc.selection() || !self.matches_selection(doc) || doc.conflict {

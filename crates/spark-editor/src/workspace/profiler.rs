@@ -261,6 +261,7 @@ pub struct ProfilerPanel {
     /// The table of that report: formatted once per read, not once per editor frame.
     rows: Vec<Row>,
     pub(super) profile_gpu: bool,
+    pub(super) show_render: bool,
     render: Vec<String>,
     render_lang: Lang,
     render_report: Option<RenderReport>,
@@ -371,11 +372,23 @@ impl ProfilerPanel {
             self.render = self.render_report.as_ref().map(RenderReport::lines).unwrap_or_default();
         }
         ui.horizontal_wrapped(|ui| {
+            let wide = ui.available_width() >= 700.;
+            if self.report.is_some() && self.render_report.is_some() {
+                ui.selectable_value(&mut self.show_render, false, t("sections.phases"));
+                ui.selectable_value(&mut self.show_render, true, t("sections.render"));
+                ui.separator();
+            }
             let (label, color) = self.run().badge();
             ui.label(RichText::new(format!("{} {label}", icon::DOT)).color(color).strong());
             if let Some(report) = self.report() {
                 let header = tf("profiler.frames", &[("frames", &report.frames), ("mean", &format!("{:.3}", report.mean_ms()))]);
-                ui.label(RichText::new(header).monospace().small().color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new(format!("{}  ·  {:.2} {}", report.frames, report.mean_ms(), t("profiler.ms")))
+                        .monospace()
+                        .size(12.)
+                        .color(theme::TEXT_DIM),
+                )
+                .on_hover_text(header);
                 let ms = report.mean_ms() as f32;
                 let fill = if ms <= 1000. / 60. {
                     theme::OK
@@ -384,13 +397,14 @@ impl ProfilerPanel {
                 } else {
                     theme::ERROR
                 };
-                ui.add(
-                    egui::ProgressBar::new((ms / (1000. / 60.)).clamp(0., 1.))
-                        .fill(fill)
-                        .desired_width(132.)
-                        .text(format!("{ms:.1} / 16.7 {}", t("profiler.ms"))),
-                )
-                .on_hover_text(t("studio.budget"));
+                if wide {
+                    let (budget, hit) = ui.allocate_exact_size(egui::vec2(74., 7.), egui::Sense::hover());
+                    ui.painter().rect_filled(budget, 2., theme::INPUT_BG);
+                    let mut used = budget;
+                    used.max.x = budget.left() + budget.width() * (ms / (1000. / 60.)).clamp(0., 1.);
+                    ui.painter().rect_filled(used, 2., fill);
+                    hit.on_hover_text(format!("{} · {ms:.2} / 16.67 {}", t("studio.budget"), t("profiler.ms")));
+                }
             }
             if render.gpu_supported == Some(false) {
                 ui.label(RichText::new(t("profiler.gpu_unavailable")).small().color(theme::TEXT_DIM)).on_hover_text(t("profiler.gpu_hint"));
@@ -405,13 +419,15 @@ impl ProfilerPanel {
             {
                 actions.push(Action::ResetProfile);
             }
-            if ui.add_enabled(ready, egui::Button::new(t("profiler.copy_json"))).on_hover_text(t("profiler.copy_hint")).clicked()
+            if (!self.show_render || self.render_report.is_none())
+                && ui.add_enabled(ready, egui::Button::new(t("profiler.copy_json"))).on_hover_text(t("profiler.copy_hint")).clicked()
                 && let Some(report) = self.report()
             {
                 // The same string `spark profile --json` prints: an agent or a bug report gets the identical shape.
                 ui.ctx().copy_text(report.to_json());
             }
-            if let Some(render) = &self.render_report
+            if self.show_render
+                && let Some(render) = &self.render_report
                 && ui.button(t("profiler.copy_render")).on_hover_text(t("profiler.render_hint")).clicked()
                 && let Ok(json) = serde_json::to_string(render)
             {
@@ -420,28 +436,31 @@ impl ProfilerPanel {
         });
 
         let Some(report) = self.report() else {
-            ui.add_space(12.0);
+            ui.separator();
             theme::empty_state(ui, theme::icon::PROFILER, t("profiler.no_data"));
             return;
         };
         if report.frames == 0 {
-            ui.add_space(12.0);
+            ui.separator();
             theme::empty_state(ui, theme::icon::PROFILER, t("profiler.no_frames"));
             return;
         }
-        ui.add_space(4.0);
+        ui.separator();
         let width = ui.available_width();
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            // The phase table may scroll sideways; the live metrics still fit a narrow dock.
-            ui.scope(|ui| {
-                ui.set_max_width((width - ui.spacing().item_spacing.x).max(1.0));
-                for line in &self.render {
-                    ui.add(egui::Label::new(RichText::new(line).monospace().small()).wrap()).on_hover_text(t("profiler.render_hint"));
+        let render_page = self.show_render && self.render_report.is_some();
+        egui::ScrollArea::both().id_salt(("profile-data", render_page)).auto_shrink([false, false]).show(ui, |ui| {
+            if render_page {
+                ui.scope(|ui| {
+                    ui.set_max_width((width - ui.spacing().item_spacing.x).max(1.0));
+                    for line in &self.render {
+                        ui.add(egui::Label::new(RichText::new(line).monospace().small()).wrap()).on_hover_text(t("profiler.render_hint"));
+                    }
+                });
+                if report.timer_overhead > Duration::ZERO {
+                    let ms = report.timer_overhead_per_frame().as_secs_f64() * 1000.0;
+                    ui.label(RichText::new(tf("profiler.overhead", &[("ms", &format!("{:.4}", ms))])).small().color(theme::TEXT_DIM));
                 }
-            });
-            if report.timer_overhead > Duration::ZERO {
-                let ms = report.timer_overhead_per_frame().as_secs_f64() * 1000.0;
-                ui.label(RichText::new(tf("profiler.overhead", &[("ms", &format!("{:.4}", ms))])).small().color(theme::TEXT_DIM));
+                return;
             }
             egui::Grid::new("profiler-table").num_columns(5).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
                 for head in ["profiler.system", "profiler.calls", "profiler.mean", "profiler.last", "profiler.share"] {

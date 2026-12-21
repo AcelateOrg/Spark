@@ -30,6 +30,7 @@ pub(in crate::workspace) fn inspector_ui(
 fn section(label: &str, count: usize, open: bool, search: bool) -> egui::CollapsingHeader {
     let title = if count == 0 { label.to_owned() } else { format!("{label}  {count}") };
     egui::CollapsingHeader::new(RichText::new(title).strong().size(13.0))
+        .show_background(true)
         .id_salt((label, count != 0))
         .default_open(open)
         .open(search.then_some(true))
@@ -198,7 +199,9 @@ fn reference(
         }
         for name in hits {
             let Some(entry) = catalog.get(name) else { continue };
-            let header = egui::CollapsingHeader::new(RichText::new(name).monospace().size(13.0).color(theme::INFO)).id_salt(("api", name));
+            let header = egui::CollapsingHeader::new(RichText::new(name).monospace().size(13.0).color(theme::INFO))
+                .show_background(false)
+                .id_salt(("api", name));
             header
                 .show_unindented(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(&entry.signature).monospace().size(13.0)).wrap().selectable(true));
@@ -226,6 +229,7 @@ fn reference(
 pub(super) fn panel(ui: &mut egui::Ui, doc: &mut Document, root: &Path, problems: &Problems, actions: &mut Vec<Action>, popup: bool) {
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.spacing_mut().indent = 10.0;
+    ui.visuals_mut().collapsing_header_frame = true;
     let changed = ui
         .horizontal(|ui| {
             let width = (ui.available_width() - 42.0).max(28.0);

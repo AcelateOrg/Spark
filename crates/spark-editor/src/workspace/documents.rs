@@ -530,7 +530,8 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
             ui.spacing_mut().item_spacing.x = 6.0;
             let (_, gutter) = ui.allocate_space(egui::vec2(gutter_width, ui.available_height().max(1.0)));
             let numbers = ui.painter_at(gutter);
-            numbers.rect_filled(gutter, 0.0, theme::PANEL);
+            numbers.rect_filled(gutter, 0.0, theme::INPUT_BG);
+            numbers.vline(gutter.right() - 1., gutter.y_range(), (1., theme::BORDER));
             let mut clicked = None;
             let gutter_click = ui.interact(gutter, id.with("gutter"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.vertical(|ui| {
@@ -638,9 +639,21 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                             egui::Rect::from_min_size(egui::pos2(gutter.left(), y), egui::vec2(gutter.width(), row.rect().height()));
                         let current = n == cursor.0;
                         if current {
-                            numbers.rect_filled(row_rect, 0.0, theme::RAISED);
+                            numbers.rect_filled(row_rect, 0.0, theme::SURFACE);
+                            numbers.vline(gutter.left() + 1., row_rect.y_range(), (2., theme::ACCENT));
                             let full = egui::Rect::from_x_y_ranges(clip.x_range(), row_rect.y_range());
                             ui.painter().set(active, egui::Shape::rect_filled(full, 0.0, theme::PANEL));
+                        }
+                        // Follow shaped glyph positions so tabs and horizontal scrolling stay aligned.
+                        let mut spaces = 0;
+                        for glyph in row.glyphs.iter().take_while(|g| g.chr == ' ' || g.chr == '\t') {
+                            if spaces == 0 {
+                                let x = output.galley_pos.x + glyph.pos.x;
+                                if clip.x_range().contains(x) {
+                                    ui.painter().vline(x, row_rect.y_range(), (1., theme::BORDER));
+                                }
+                            }
+                            spaces = if glyph.chr == '\t' { 0 } else { (spaces + 1) % 4 };
                         }
                         let issue = navigation.markers.binary_search_by_key(&(n as u32), |(line, _)| *line).ok();
                         if let Some(index) = issue {

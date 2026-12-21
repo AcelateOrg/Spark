@@ -261,7 +261,7 @@ pub fn apply(ctx: &egui::Context, ui_scale: f32) {
         s.spacing.menu_margin = Margin::same(6);
         s.spacing.window_margin = Margin::same(12);
         s.spacing.combo_height = 320.0;
-        s.spacing.scroll.bar_width = 6.0;
+        s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = true;
         s.interaction.tooltip_delay = 0.35;
         s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
@@ -404,6 +404,10 @@ fn caption_galley(ui: &Ui, label: &str) -> Option<Arc<egui::Galley>> {
 /// Measure actual localized text before deciding whether a command can include its caption.
 pub fn command_width(ui: &Ui, label: &str) -> f32 {
     22.0 + caption_galley(ui, label).map_or(0.0, |g| g.size().x + 6.0)
+}
+
+pub fn launch_button(ui: &mut Ui, hint: &str, width: f32, label: &str) -> Response {
+    control(ui, icon::RUN, label, false, hint, vec2(width, 28.), OK)
 }
 
 fn control(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str, slot: egui::Vec2, tint: Color32) -> Response {
@@ -608,24 +612,53 @@ pub fn initials(name: &str) -> String {
 
 /// A full-width section label for settings and tools.
 pub fn section_bar(ui: &mut Ui, glyph: &str, label: &str) {
+    panel_header(ui, glyph, label, "", TEXT_DIM);
+}
+
+/// A fixed trailing measurement leaves the full heading available on hover.
+pub fn panel_header(ui: &mut Ui, glyph: &str, label: &str, detail: &str, tint: Color32) {
     let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
     let paint = ui.painter_at(rect);
     paint.rect_filled(rect, 0., SURFACE);
-    symbol(&paint, rect.left_center() + vec2(14., 0.), glyph, 15., TEXT_DIM);
-    paint.text(rect.left_center() + vec2(28., 0.), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.), TEXT);
-    hit.on_hover_text(label);
+    symbol(&paint, rect.left_center() + vec2(14., 0.), glyph, 15., tint);
+    let mut end = rect.right() - 6.;
+    if !detail.is_empty() && rect.width() > 154. {
+        let data = paint.layout_no_wrap(detail.to_owned(), FontId::monospace(11.5), TEXT_DIM);
+        if data.size().x < rect.width() * 0.48 {
+            end -= data.size().x;
+            paint.galley(egui::pos2(end, rect.center().y - data.size().y * 0.5), data, TEXT_DIM);
+            end -= 9.;
+        }
+    }
+    let mut job = egui::text::LayoutJob::simple(label.to_owned(), FontId::proportional(13.), TEXT, (end - rect.left() - 28.).max(1.));
+    job.wrap.max_rows = 1;
+    let title = paint.layout_job(job);
+    paint.galley(rect.left_center() + vec2(28., -title.size().y * 0.5), title, TEXT);
+    hit.on_hover_text(if detail.is_empty() { label.to_owned() } else { format!("{label}  ·  {detail}") });
 }
 
 /// Compact empty state that also fits a shallow bottom dock.
 pub fn empty_state(ui: &mut Ui, glyph: &str, text: &str) {
-    ui.separator();
-    ui.add_space((ui.available_height() * 0.22).min(42.));
-    ui.vertical_centered(|ui| {
-        if ui.available_height() > 58. {
-            symbol_label(ui, glyph, 22., TEXT_FAINT);
-        }
-        ui.add(egui::Label::new(RichText::new(text).color(TEXT_DIM)).wrap());
-    });
+    let room = ui.available_height();
+    let width = ui.available_width();
+    let color = match glyph {
+        icon::CHECK => OK,
+        icon::PROFILER => ASSISTANT,
+        icon::VIEWPORT | icon::LIVE => INFO,
+        _ => TEXT_DIM,
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout(text.to_owned(), font, TEXT_DIM, (width - 48.).clamp(20., 520.));
+    let height = (galley.size().y + 8.).max(32.);
+    ui.add_space(((room - height) * 0.4).clamp(0., 64.));
+    let (area, hit) = ui.allocate_exact_size(vec2(width.max(1.), height), Sense::hover());
+    let paint = ui.painter_at(area);
+    let x = area.center().x - (galley.size().x + 40.) * 0.5;
+    let mid = egui::pos2(x + 14., area.center().y);
+    paint.circle_filled(mid, 14., color.gamma_multiply(0.10));
+    symbol(&paint, mid, glyph, 17., color);
+    paint.galley(egui::pos2(x + 40., area.center().y - galley.size().y * 0.5), galley, TEXT_DIM);
+    hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
 }
 
 /// Align form controls on one baseline. Narrow dialogs stack the caption.

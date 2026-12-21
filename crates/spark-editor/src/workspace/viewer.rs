@@ -187,7 +187,13 @@ impl Viewer<'_> {
 
     fn open_documents(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong(t("studio.files_here"));
+            ui.allocate_ui_with_layout(
+                egui::vec2((ui.available_width() - 32.).max(1.), 26.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    theme::panel_header(ui, icon::FILE_TEXT, t("studio.files_here"), &self.docs.iter().count().to_string(), theme::INFO);
+                },
+            );
             if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("tab.explorer")).clicked() {
                 self.actions.push(Action::ShowTab(Tab::Explorer));
             }
@@ -217,8 +223,9 @@ impl Viewer<'_> {
                     } else {
                         theme::TEXT
                     };
-                    let button =
-                        egui::Button::selectable(active, RichText::new(format!("{glyph}  {label}")).size(12.5).color(tint)).truncate();
+                    let button = egui::Button::selectable(active, RichText::new(format!("{glyph}  {label}")).size(12.5).color(tint))
+                        .right_text("")
+                        .truncate();
                     let row = ui.add_sized([ui.available_width(), 24.0], button).on_hover_text(label);
                     if row.clicked() {
                         self.actions.push(Action::ShowTab(Tab::Doc(path.clone())));
@@ -236,7 +243,7 @@ impl Viewer<'_> {
                 }
             });
         ui.separator();
-        ui.strong(t("studio.source_files"));
+        theme::section_bar(ui, icon::SCRIPT, t("studio.source_files"));
         let Some(snapshot) = crate::project_index::Snapshot::read(ui.ctx(), self.root) else {
             ui.spinner();
             return;

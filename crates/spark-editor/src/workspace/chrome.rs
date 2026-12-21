@@ -51,7 +51,7 @@ impl BarPlan {
         let desired = BRAND + (measure(project) + 30.0).clamp(84.0, 198.0);
         let project_w = desired.min(available);
         let end = bar.left() + project_w + menu_w;
-        let play_x = (bar.center().x - BUTTON - GAP * 0.5).max(end + GROUP_GAP).min(latest_play);
+        let play_x = (bar.center().x - TRANSPORT * 0.5).max(end + GROUP_GAP).min(latest_play);
         let rect = |x, w| egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(w, bar.height()));
         Self {
             project: rect(bar.left(), project_w),
@@ -76,7 +76,9 @@ struct Transport;
 impl Transport {
     fn show(ui: &mut egui::Ui, state: GameState, embedded: bool, play_key: &str, actions: &mut Vec<Action>) {
         if state == GameState::Stopped {
-            let toggle = theme::icon_button_sized(ui, icon::RUN, false, &format!("{} ({play_key})", t("game.run")), BUTTON);
+            let label = t("sections.play");
+            let label = if theme::command_width(ui, label) + 6. <= TRANSPORT - BUTTON - GAP { label } else { play_key };
+            let toggle = theme::launch_button(ui, &format!("{} ({play_key})", t("game.run")), TRANSPORT - BUTTON - GAP, label);
             if toggle.clicked() {
                 actions.push(Action::TogglePlay);
             }
@@ -255,11 +257,13 @@ impl Workspace {
             let mut menus = BarPlan::row(ui, "main-menu", plan.menus);
             self.menu_bar(&mut menus, actions, false, profiles);
         }
-        let mut transport = plan.play.shrink2(egui::vec2(0., 1.));
-        if self.transport_state() == GameState::Stopped {
-            transport.max.x = transport.left() + BUTTON * 2. + GAP;
-        }
+        let transport = plan.play.shrink2(egui::vec2(0., 1.));
         ui.painter().rect_filled(transport, theme::RADIUS, theme::BG);
+        if self.transport_state() == GameState::Stopped {
+            let mut start = transport;
+            start.max.x -= BUTTON + GAP;
+            ui.painter().rect_filled(start, theme::RADIUS, theme::OK.gamma_multiply(0.13));
+        }
         if !plan.compact {
             ui.painter().vline(plan.project.right(), bar.shrink(7.).y_range(), (1., theme::BORDER));
             ui.painter().vline(plan.globals.left() - 3., bar.shrink(7.).y_range(), (1., theme::BORDER));
@@ -375,7 +379,8 @@ impl Workspace {
                 } else {
                     t("status.saved_to_disk")
                 };
-                let text = format!("{icon} {name} · {state}  Ctrl+S");
+                let text = format!("{icon}  {name}  ·  {state}");
+                let hint = format!("{hint}\nCtrl+S");
                 let max_width = (ui.available_width() - 230.0).clamp(54.0, 240.0);
                 let label = small(text, if dirty { theme::WARN } else { theme::TEXT_DIM });
                 if ui
@@ -394,7 +399,7 @@ impl Workspace {
                 actions.push(Action::ShowTab(Tab::Problems));
             }
             // The console is historical. Only unresolved problems get a red badge.
-            let log = tf("console.records", &[("count", &(warnings + errors))]);
+            let log = if warnings + errors == 0 { "0".to_owned() } else { tf("console.records", &[("count", &(warnings + errors))]) };
             let summary = tf("status.log", &[("warnings", &warnings), ("errors", &errors)]);
             if clickable(ui, small(format!("{} {log}", icon::CONSOLE), theme::TEXT_DIM)).on_hover_text(summary).clicked() {
                 actions.push(Action::ShowTab(Tab::Console));

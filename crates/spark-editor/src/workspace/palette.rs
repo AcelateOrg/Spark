@@ -415,6 +415,11 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool, height: f32) -> egui:
             egui::pos2(rect.right() - detail_width - 10.0, rect.top()),
             egui::pos2(rect.right() - 10.0, rect.bottom()),
         );
+        if e.group == Group::Command && !e.detail.is_empty() && detail_width == detail_galley.size().x {
+            let chip = egui::Rect::from_center_size(detail_rect.center(), vec2(detail_width + 10., 20.));
+            painter.rect_filled(chip, 3., if selected { theme::PANEL } else { theme::INPUT_BG });
+            painter.rect_stroke(chip, 3., (1., theme::BORDER), egui::StrokeKind::Inside);
+        }
         painter.with_clip_rect(detail_rect).galley(
             egui::pos2(detail_rect.left(), y - detail_galley.size().y * 0.5),
             detail_galley,

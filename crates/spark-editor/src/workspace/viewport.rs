@@ -214,7 +214,7 @@ impl PlayTree {
     fn ui(&mut self, ui: &mut egui::Ui, world: &World) {
         self.refresh(world);
         let panel_id = ui.make_persistent_id(("play-tree", self.level));
-        let count = format!("{} · {}", t("studio.source"), self.count);
+        let count = tf("scene.count", &[("count", &self.count)]);
         let changed = game::runtime_filter(ui, panel_id, &mut self.query, count, false);
         let mut scroll =
             egui::ScrollArea::vertical().id_salt(panel_id).auto_shrink(false).min_scrolled_height(ui.spacing().interact_size.y);
@@ -464,10 +464,17 @@ impl Viewport {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.session.is_none() {
-                if document.is_some() {
-                    ui.strong(t("viewport.document"));
-                    ui.label(t("viewport.document_help"));
-                    if ui.button(t("tab.scene_view")).clicked() {
+                if let Some(doc) = document {
+                    theme::panel_header(ui, icon::CAMERA, t("viewport.document"), "", theme::INFO);
+                    ui.add_space(3.);
+                    ui.add(
+                        egui::Label::new(RichText::new(doc.path().file_name().unwrap_or_default().to_string_lossy()).monospace())
+                            .truncate(),
+                    )
+                    .on_hover_text(doc.path().display().to_string());
+                    ui.add(egui::Label::new(RichText::new(t("viewport.document_help")).color(theme::TEXT_DIM)).wrap());
+                    ui.add_space(4.);
+                    if theme::command_button(ui, icon::SCENE, t("tab.scene_view"), false, t("tab.scene_view")).clicked() {
                         actions.push(Action::ShowTab(Tab::SceneView));
                     }
                 } else {
@@ -475,13 +482,14 @@ impl Viewport {
                 }
                 Self::capture_button(ui, actions);
             } else {
-                ui.strong(t("shell.frozen"));
+                theme::panel_header(ui, icon::FIRST_FRAME, t("shell.frozen"), "", theme::WARN);
                 if let Some(target) = &self.target {
                     ui.label(format!("{} × {}", target.size.0, target.size.1));
                 }
                 ui.label(t("shell.frozen_help"));
             }
-            ui.separator();
+            ui.add_space(8.);
+            theme::section_bar(ui, icon::FOLDER, t("sections.shortcuts"));
             if theme::command_button(ui, icon::CODE, t("shell.entry"), false, t("shell.entry")).clicked() {
                 actions.push(Action::OpenFile(self.entry.clone()));
             }
@@ -1095,7 +1103,7 @@ impl Viewport {
     }
 
     fn capture_button(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        if ui.button(t("viewport.capture")).on_hover_text(t("viewport.capture_hint")).clicked() {
+        if theme::command_button(ui, icon::FIRST_FRAME, t("viewport.capture"), false, t("viewport.capture_hint")).clicked() {
             actions.push(Action::ReloadViewport);
         }
     }

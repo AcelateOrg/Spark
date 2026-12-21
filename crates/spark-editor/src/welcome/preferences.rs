@@ -145,10 +145,9 @@ impl Preferences {
                     draft.ui_scale = 1.0;
                 }
             });
-            if ui.selectable_label(self.preview, t("studio.preview_scale")).clicked() {
-                self.preview = !self.preview;
-            }
-            ui.weak(t("studio.reset_zoom"));
+            ui.checkbox(&mut self.preview, t("studio.preview_scale")).on_hover_text(t("studio.reset_zoom"));
+            ui.add(egui::Label::new(RichText::new(t("studio.reset_zoom")).small().color(theme::TEXT_DIM)).wrap());
+            theme::panel_header(ui, icon::CODE, t("sections.code_font"), "Luau", theme::INFO);
             let width = ui.ctx().content_rect().width() * ui.ctx().zoom_factor();
             if (width / draft.ui_scale < 700.) != (ui.ctx().content_rect().width() < 700.) {
                 ui.colored_label(theme::WARN, t("studio.scale_warning"));
@@ -161,7 +160,24 @@ impl Preferences {
             });
             egui::Frame::new().fill(theme::INPUT_BG).corner_radius(theme::RADIUS).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new("local speed = 8").monospace().size(draft.editor_font_size)).truncate());
+                use crate::syntax::Token;
+                let mut sample = egui::text::LayoutJob::default();
+                for (text, kind) in [
+                    ("local ", Token::Keyword),
+                    ("speed = ", Token::Text),
+                    ("8", Token::Number),
+                    ("\nprint", Token::Builtin),
+                    ("(", Token::Punct),
+                    ("\"Spark\"", Token::String),
+                    (", speed)", Token::Text),
+                ] {
+                    sample.append(
+                        text,
+                        0.,
+                        egui::TextFormat::simple(egui::FontId::monospace(draft.editor_font_size), theme::token_color(kind)),
+                    );
+                }
+                ui.add(egui::Label::new(sample).wrap());
             });
         }
         if section(

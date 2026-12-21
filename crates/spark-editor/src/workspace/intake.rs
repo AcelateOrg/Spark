@@ -152,7 +152,25 @@ impl Batch {
         if oversize {
             ui.colored_label(theme::WARN, t("intake.limit"));
         }
-        ui.add(egui::Label::new(tf("intake.limits", &[("count", &MAX_FILES), ("size", &LIMIT_MIB)])).wrap());
+        theme::panel_header(
+            ui,
+            icon::IMPORT,
+            t("sections.import"),
+            &format!("{} / {MAX_FILES}", self.files.len()),
+            if oversize { theme::WARN } else { theme::INFO },
+        );
+        let capacity = total as f32 / (LIMIT_MIB as f32 * 1024. * 1024.);
+        ui.add(egui::ProgressBar::new(capacity.min(1.)).desired_width(ui.available_width()).desired_height(4.).fill(if oversize {
+            theme::WARN
+        } else {
+            theme::INFO
+        }));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tf("intake.limits", &[("count", &MAX_FILES), ("size", &LIMIT_MIB)])).color(theme::TEXT_DIM).small(),
+            )
+            .wrap(),
+        );
         if let Some(error) = blocker.or(self.error.as_deref()) {
             ui.add(egui::Label::new(egui::RichText::new(error).color(theme::ERROR)).truncate()).on_hover_text(error);
         }
@@ -162,7 +180,7 @@ impl Batch {
             ui.spacing_mut().item_spacing.y = 2.0;
             egui::ScrollArea::vertical()
                 .id_salt("import-files")
-                .max_height((dialog::body_height(ui, 424.0) - 76.0).max(row_height))
+                .max_height((dialog::body_height(ui, 424.0) - 114.0).max(row_height))
                 .auto_shrink([false, true])
                 .show_rows(ui, row_height, self.files.len(), |ui, rows| {
                     for i in rows {
@@ -172,6 +190,8 @@ impl Batch {
                                 if theme::icon_button_sized(ui, icon::CLOSE, false, t("intake.remove"), 24.0).clicked() {
                                     remove = Some(i);
                                 }
+                                let (glyph, ink) = super::explorer::path_icon(file);
+                                theme::symbol_label(ui, glyph, 16., ink);
                                 let title = file.file_name().unwrap_or_default().to_string_lossy();
                                 if let Some(reason) = &issues[i] {
                                     if ui.small_button(t("studio.skip")).clicked() {
@@ -183,7 +203,7 @@ impl Batch {
                                     .on_hover_text(reason);
                                 } else {
                                     let kb = self.details[i].as_ref().copied().unwrap_or_default().div_ceil(1024);
-                                    ui.add(egui::Label::new(format!("✓  {title}  ·  {kb} KiB")).truncate())
+                                    ui.add(egui::Label::new(format!("{title}  ·  {kb} KiB")).truncate())
                                         .on_hover_text(file.display().to_string());
                                 }
                             });

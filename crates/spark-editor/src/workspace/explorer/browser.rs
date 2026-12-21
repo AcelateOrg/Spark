@@ -468,15 +468,20 @@ impl Explorer {
         } else {
             (Files::Tree(tree_rows(nodes, &self.expanded, false)), ui.make_persistent_id("project-tree"))
         };
+        let auto_width = 144.;
+        let auto_cols = ((w - 12.) / auto_width).floor().max(1.) as usize;
+        let auto_rows = files.len().div_ceil(auto_cols).max(1);
+        let available_per_row = (h + 4.) / auto_rows as f32;
+        let fits = w >= 320. && available_per_row >= 48.;
         let cards = match &files {
             Files::Cards(nodes) => match self.folder_view {
                 FolderView::Cards => true,
                 FolderView::List => false,
                 FolderView::Auto => {
-                    // A fixed sample keeps large projects bounded. Directories and source files
-                    // are compact by default; image/model folders benefit from the thumbnail grid.
+                    // Use tiles when a small folder fits without scrolling. Keep dense
+                    // text lists in narrow docks and thumbnail grids for visual assets.
                     let sample = &nodes[..nodes.len().min(24)];
-                    sample.iter().filter(|n| !n.dir && matches!(file_icon(n, false).0, icon::IMAGE | icon::MODEL)).count() * 2
+                    fits || sample.iter().filter(|n| !n.dir && matches!(file_icon(n, false).0, icon::IMAGE | icon::MODEL)).count() * 2
                         > sample.len()
                 }
             },
@@ -486,7 +491,12 @@ impl Explorer {
         self.sync_selection(&files, view);
         let surface = ui.interact(bounds, id.with("surface"), Sense::hover());
         let gap = if cards { 4.0 } else { 0.0 };
-        let (card_width, card_height) = self.card_size.dimensions(h);
+        let (card_width, card_height) = if cards && self.folder_view == FolderView::Auto && fits {
+            let height = (available_per_row - 4.).floor();
+            (auto_width, height.min(if height < 80. { 58. } else { 94. }))
+        } else {
+            self.card_size.dimensions(h)
+        };
         let cols = if cards { ((w - 12.0) / card_width).floor().max(1.0) as usize } else { 1 };
         let item_width = ((w - 12.0 + gap) / cols as f32 - gap).max(1.0);
         // Only the card itself becomes denser. The path, selection and folder tree do not depend on height.
@@ -751,6 +761,11 @@ fn card(p: &egui::Painter, r: egui::Rect, node: &Node, selected: bool, hovered: 
         theme::symbol(p, center, glyph, size * 0.79, color);
     }
     if stacked {
+        p.rect_filled(
+            egui::Rect::from_min_max(r.left_bottom() + vec2(1., -25.), r.right_bottom() - vec2(1., 1.)),
+            1.,
+            if selected || hovered { fill } else { theme::PANEL },
+        );
         let mut label = egui::Rect::from_min_max(r.left_bottom() + vec2(8., -25.), r.right_bottom() - vec2(7., 2.));
         if preview.is_some() {
             let (glyph, color) = file_icon(node, false);

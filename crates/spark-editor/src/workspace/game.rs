@@ -519,6 +519,9 @@ impl GameSession {
             } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run_devtools")))).clicked() {
                 actions.push(Action::Run);
             }
+            if !running {
+                return;
+            }
             let live = matches!(state, GameState::Running | GameState::Paused);
             let pause_label =
                 if self.paused { format!("{} {}", icon::RUN, t("game.resume")) } else { format!("{} {}", icon::PAUSE, t("game.pause")) };
@@ -571,13 +574,7 @@ impl GameSession {
 
         ui.add_space(8.0);
         let Some(s) = self.stats.as_ref().filter(|_| state != GameState::Stopped) else {
-            ui.add_space(12.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(if state == GameState::Starting { t("game.waiting") } else { t("game.not_running") })
-                        .color(theme::TEXT_DIM),
-                );
-            });
+            theme::empty_state(ui, icon::LIVE, if state == GameState::Starting { t("game.waiting") } else { t("game.not_running") });
             return;
         };
         let metrics = |ui: &mut egui::Ui| {
@@ -768,8 +765,13 @@ fn scene_count(scene: &SceneSnapshot) -> (String, bool) {
 }
 
 pub(super) fn runtime_filter(ui: &mut egui::Ui, id: egui::Id, filter: &mut String, count: String, truncated: bool) -> bool {
+    let stacked = ui.available_width() < 332. && ui.available_height() > 105.;
+    let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
+    if stacked {
+        theme::panel_header(ui, icon::LIVE, &count, "", if truncated { theme::WARN } else { theme::OK });
+    }
     ui.horizontal(|ui| {
-        let width = (ui.available_width() * 0.53).clamp(54.0, 210.0);
+        let width = if stacked { (ui.available_width() - 12.).max(32.) } else { (ui.available_width() * 0.53).clamp(54.0, 210.0) };
         let changed = ui
             .add(
                 egui::TextEdit::singleline(filter)
@@ -778,9 +780,10 @@ pub(super) fn runtime_filter(ui: &mut egui::Ui, id: egui::Id, filter: &mut Strin
                     .desired_width(width),
             )
             .changed();
-        let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
-        ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
-            .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
+        if !stacked {
+            ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
+                .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
+        }
         changed
     })
     .inner
@@ -793,8 +796,7 @@ fn runtime_properties(ui: &mut egui::Ui, title: String, rows: &[(&str, String)])
         .min_scrolled_height(ui.spacing().interact_size.y)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            let heading = format!("{}  {title}", icon::LIVE);
-            ui.add(egui::Label::new(RichText::new(heading).strong().color(theme::OK)).truncate()).on_hover_text(title);
+            theme::panel_header(ui, icon::LIVE, &title, "", theme::OK);
             for (name, value) in rows {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() * 0.37).min(128.0);

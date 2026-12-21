@@ -592,7 +592,8 @@ impl Workspace {
             "export_plan" => {
                 self.handle(Action::PreviewExport, settings, toasts);
             }
-            "profiler" | "profiler_gpu" => {
+            "profiler" | "profiler_gpu" | "profiler_render" => {
+                self.profiler.show_render = step == "profiler_render";
                 self.profiler.profile_gpu = step == "profiler_gpu";
                 self.show_tab(Tab::Profiler);
             }
@@ -645,6 +646,22 @@ impl Workspace {
             "script" => {
                 let tab = self.active_doc.clone().map(Tab::Doc).unwrap_or(Tab::Start);
                 self.show_tab(tab);
+            }
+            "brush" => {
+                if let Some(target) = self.scene.as_mut().and_then(|doc| self.inspector.brush_for_shot(doc))
+                    && let Err(error) = self.open_terrain_brush(target)
+                {
+                    log::warn!("terrain preview unavailable: {error}");
+                }
+            }
+            step if step.starts_with("import:") => {
+                let root = &self.project.root;
+                let files: Vec<_> =
+                    step[7..].split('|').filter_map(|path| engine::vfs::jail(root, path).ok()).filter(|path| path.is_file()).collect();
+                if !files.is_empty() {
+                    let dir = root.join("assets");
+                    self.handle(Action::ImportAssets { dir, files }, settings, toasts);
+                }
             }
             "terrain" => {
                 if let Some(doc) = &mut self.scene

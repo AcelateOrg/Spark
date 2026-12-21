@@ -555,12 +555,20 @@ impl AnimationPreview {
         self.sync_selection(doc);
         if let Some(blocked) = &self.loaded.blocked {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                theme::section_bar(ui, icon::ANIMATOR, t("anim_track.title"));
+                theme::panel_header(ui, icon::ANIMATOR, t("anim_track.title"), "GLB / glTF", theme::ASSISTANT);
                 ui.vertical_centered(|ui| {
-                    ui.add_space((ui.available_height() * 0.13).clamp(10., 55.));
-                    theme::symbol_label(ui, icon::ANIMATOR, 28., theme::TEXT_FAINT);
-                    ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
-                    ui.add_space(4.);
+                    ui.add_space((ui.available_height() * 0.18).clamp(10., 88.));
+                    theme::symbol_label(ui, icon::ANIMATOR, 34., theme::ASSISTANT);
+                    ui.add_space(5.);
+                    if matches!(blocked, Blocked::NoSelection) {
+                        ui.label(egui::RichText::new(t("sections.anim_pick")).size(16.).strong());
+                    } else {
+                        ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
+                    }
+                    if doc.edits_environment() {
+                        ui.weak(t("anim_track.drop_hint"));
+                    }
+                    ui.add_space(8.);
                     Self::select_root(ui, doc);
                     if doc.edits_environment()
                         && ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("studio.add_rig")))).clicked()
@@ -583,8 +591,11 @@ impl AnimationPreview {
                     }
                     if doc.edits_environment() {
                         ui.add_space(6.0);
-                        ui.weak(t("anim_track.drop_hint"));
-                        ui.weak(t("anim_track.open_project"));
+                        ui.label(
+                            egui::RichText::new(format!("{}   Ctrl+Shift+E", t("anim_track.open_project")))
+                                .size(12.)
+                                .color(theme::TEXT_DIM),
+                        );
                     }
                 });
             });

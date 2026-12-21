@@ -401,7 +401,7 @@ impl ParticlePreview {
         let mut browsing = false;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.menu_button(t("vfx_slice.sprite"), |ui| {
+            ui.menu_button(format!("{}  {}", icon::IMAGE, t("vfx_slice.sprite")), |ui| {
                 browsing = true;
                 pick = self.files.choose(ui, doc, "particles.texture", engine::ImageData::SOURCE_EXTENSIONS);
             })
@@ -416,8 +416,11 @@ impl ParticlePreview {
             let name = doc.world.emitter_asset(&spec, "texture");
             let hint = if spec.texture.is_some() { t("vfx_slice.generated") } else { t("vfx_slice.drop") };
             let full = name.as_deref().unwrap_or(hint);
-            let short = name.as_deref().and_then(|path| path.rsplit('/').next()).unwrap_or(hint);
-            ui.add(egui::Label::new(RichText::new(short).small()).truncate()).on_hover_text(full);
+            let short = name
+                .as_deref()
+                .and_then(|path| path.rsplit('/').next())
+                .unwrap_or_else(|| if spec.texture.is_none() { t("sections.drop") } else { hint });
+            ui.add(egui::Label::new(RichText::new(short).color(theme::TEXT_DIM).size(12.)).truncate()).on_hover_text(full);
         });
         if !browsing {
             self.files = Files::default();
@@ -451,8 +454,14 @@ impl ParticlePreview {
                 self.clear();
                 theme::section_bar(ui, icon::PARTICLES, t("tab.particle_preview"));
                 ui.vertical_centered(|ui| {
-                    ui.add_space(10.);
-                    ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
+                    ui.add_space((ui.available_height() * 0.18).clamp(10., 88.));
+                    theme::symbol_label(ui, icon::PARTICLES, 34., theme::ACCENT);
+                    ui.add_space(5.);
+                    if matches!(blocked, Blocked::NoSelection) {
+                        ui.label(egui::RichText::new(t("sections.particle_pick")).size(16.).strong());
+                    } else {
+                        ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
+                    }
                     ui.add_space(4.);
                     if let [id] = doc.selection()
                         && matches!(blocked, Blocked::NoParticles)

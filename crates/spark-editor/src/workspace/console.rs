@@ -251,7 +251,7 @@ impl Console {
             ui.label(RichText::new(tf("console.dropped", &[("count", &self.dropped)])).small().color(theme::TEXT_DIM));
         }
         let font = FontId::monospace(13.);
-        let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
+        let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 6.0;
         let narrow = ui.available_width() < 420.0;
         let mut isolate = None;
         egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(
@@ -295,8 +295,22 @@ impl Console {
                             });
                         });
                         if !narrow {
-                            ui.label(RichText::new(format!("{:>8.2}", line.time)).font(font.clone()).color(theme::TEXT_FAINT));
-                            ui.label(RichText::new(job_tag(line.job)).font(font.clone()).color(theme::TEXT_DIM));
+                            ui.label(RichText::new(format!("{:>6.2}", line.time)).monospace().size(11.5).color(theme::TEXT_FAINT));
+                            let tag = match line.job {
+                                JobKind::Run => theme::OK,
+                                JobKind::Check => theme::INFO,
+                                JobKind::Build | JobKind::ExportPlan => theme::WARN,
+                                JobKind::Import => theme::ASSISTANT,
+                            };
+                            let (area, _) = ui.allocate_exact_size(egui::vec2(54., 18.), egui::Sense::hover());
+                            ui.painter().rect_filled(area, 3., tag.gamma_multiply(0.13));
+                            ui.painter().text(
+                                area.center(),
+                                egui::Align2::CENTER_CENTER,
+                                job_tag(line.job).trim(),
+                                FontId::monospace(11.5),
+                                tag,
+                            );
                         }
                         if span.len() > 1 {
                             ui.label(RichText::new(format!("×{}", span.len())).font(font.clone()).color(theme::TEXT_DIM));

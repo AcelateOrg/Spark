@@ -1939,8 +1939,22 @@ impl InspectorPanel {
                 ui.spacing_mut().item_spacing.y = 2.0;
             }
             let query = self.filter.trim().to_lowercase();
-            if compact || query.is_empty() {
+            if compact {
                 struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false);
+            } else if query.is_empty() {
+                for (air, glyph, label) in
+                    [(false, theme::icon::POINT_LIGHT, t("sections.lighting")), (true, theme::icon::WORLD, t("sections.air"))]
+                {
+                    if air {
+                        ui.add_space(5.);
+                    }
+                    theme::panel_header(ui, glyph, label, "", if air { theme::INFO } else { theme::WARN });
+                    for field in Environment::type_info().fields {
+                        if matches!(field.name, "sky" | "fog") == air {
+                            fields(ui, &mut cx, std::slice::from_ref(field), "", &value, false);
+                        }
+                    }
+                }
             } else {
                 let mut found = false;
                 for field in Environment::type_info().fields {
@@ -1987,7 +2001,12 @@ impl InspectorPanel {
             ui.spacing_mut().item_spacing.x = 4.;
             let menu_width = 28.;
             let width = (ui.available_width() - menu_width - 6.).max(40.);
-            let search = theme::search_field(ui, &mut self.filter, t("inspect_ui.filter_fields"), width);
+            let search = theme::search_field(
+                ui,
+                &mut self.filter,
+                if width < 260. { t("sections.filter") } else { t("inspect_ui.filter_fields") },
+                width,
+            );
             changed = search.changed();
             if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.filter.clear();
