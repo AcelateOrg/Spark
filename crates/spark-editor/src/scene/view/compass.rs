@@ -28,7 +28,7 @@ impl Fly {
         self.pos = center - self.forward() * self.distance;
     }
 
-    fn align(&mut self, index: usize) {
+    pub(super) fn align(&mut self, index: usize) {
         let same = self.forward().dot(-DIRECTIONS[index]) > 0.99999;
         let (yaw, pitch) = match index ^ usize::from(same) {
             0 => (FRAC_PI_2, 0.),

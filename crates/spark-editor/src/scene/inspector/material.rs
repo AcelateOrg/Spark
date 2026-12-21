@@ -3,7 +3,6 @@ use eframe::egui::{self, RichText};
 use engine::{Command, Material, NodeId};
 use spark_reflect::{FieldFlags, TypeInfo, Value};
 
-use super::super::AssetDrag;
 use super::{Cx, InspectorPanel, ProjectFiles, SceneDocument, SceneEvent, checked_file, field_row, inspected_object, t, text_field, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,8 +315,11 @@ impl InspectorPanel {
                             } else if let Some(file) = current.as_deref() {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let symbol = if field == "shader" { theme::icon::CODE } else { theme::icon::IMAGE };
-                                    let tip = format!("{}: {file}", t("inspect_ui.edit_asset"));
-                                    if theme::icon_button_sized(ui, symbol, false, &tip, 20.0).clicked() {
+                                    let tip = format!("{}: {file}\n{}", t("inspect_ui.edit_asset"), t("references.locate"));
+                                    let clicked = theme::icon_button_sized(ui, symbol, false, &tip, 20.0).clicked();
+                                    if clicked && ui.input(|i| i.modifiers.command) {
+                                        events.push(SceneEvent::Locate(doc.root().join(file)));
+                                    } else if clicked {
                                         let checked = checked_file(doc.root(), file, extensions).map(|p| doc.root().join(p));
                                         if let Some(path) = checked
                                             && (field == "shader" || crate::preview::asset::kind(&path).is_some())
@@ -349,11 +351,8 @@ impl InspectorPanel {
                             }
                         });
                     });
-                    if let Some(dragged) = row.response.dnd_release_payload::<AssetDrag>() {
-                        match dragged.0.strip_prefix(doc.root()) {
-                            Ok(rel) => selected = Some(rel.to_string_lossy().replace('\\', "/")),
-                            Err(_) => events.push(SceneEvent::Error(t("inspect_ui.bad_asset").to_owned())),
-                        }
+                    if let Some(file) = super::favorites::file_slot(ui, &row.response, doc, title, extensions) {
+                        selected = Some(file);
                     }
                     if let Some(file) = selected {
                         let result = if file.trim().is_empty() {

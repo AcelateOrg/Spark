@@ -83,6 +83,7 @@ impl EditorApp {
             }
         }
         i18n::set_lang(settings.language());
+        crate::keys::install(&settings.keymap, settings.play_key);
         theme::apply(&cc.egui_ctx, settings.ui_scale);
         let mut app = Self {
             screen: Screen::Welcome(WelcomeScreen::new(&settings)),
@@ -252,6 +253,7 @@ impl EditorApp {
 
     fn apply_settings(&mut self, ctx: &egui::Context) {
         i18n::set_lang(self.settings.language());
+        crate::keys::install(&self.settings.keymap, self.settings.play_key);
         if self.settings.ui_scale != self.applied_scale {
             ctx.set_zoom_factor(self.settings.ui_scale);
             self.applied_scale = self.settings.ui_scale;

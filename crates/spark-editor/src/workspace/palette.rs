@@ -24,6 +24,10 @@ pub enum Mode {
     Commands,
     /// Objects and prefabs to add to the open scene.
     Insert,
+    /// Project files only.
+    Files,
+    /// Lines of text in the project's files.
+    Text,
 }
 
 /// The group an entry is listed under.
@@ -36,6 +40,8 @@ pub enum Group {
     Light,
     Other,
     Prefab,
+    /// A line found by the text search: already filtered, in file order.
+    Text,
 }
 
 impl Group {
@@ -48,6 +54,7 @@ impl Group {
             Group::Light => t("insert.lights"),
             Group::Other => t("insert.other"),
             Group::Prefab => t("insert.prefabs"),
+            Group::Text => t("search.title"),
         }
     }
 }
@@ -106,7 +113,7 @@ pub fn fuzzy_score(needle: &str, hay: &str) -> Option<i32> {
 
 /// The entries that match the query, best first; an empty query keeps the given order.
 pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
-    if query.trim().is_empty() {
+    if query.trim().is_empty() || entries.first().is_some_and(|e| e.group == Group::Text) {
         return (0..entries.len()).collect();
     }
     let normalized = query.trim().replace('\\', "/").to_lowercase();
@@ -136,9 +143,10 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
                 return Some((i32::MAX, i));
             }
             let aliases = match &e.action {
-                Action::TogglePlay => "play run start запуск играть",
-                Action::Stop => "stop остановить",
-                Action::FrameSelection => "frame focus selection кадрировать выделение",
+                Action::Cmd(cmd) => {
+                    let other = crate::i18n::Lang::ALL.iter().map(|lang| crate::i18n::t_in(*lang, cmd.spec().label));
+                    return other.filter_map(|name| fuzzy_score(query, name)).max().map(|score| (score, i));
+                }
                 Action::ShowTab(super::Tab::Inspector) => "inspector properties инспектор свойства",
                 Action::ShowTab(super::Tab::Hierarchy) => "hierarchy scene tree иерархия дерево узлы",
                 Action::ShowTab(super::Tab::Explorer) => "project assets explorer ресурсы проект",
@@ -148,16 +156,8 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
                 Action::ShowTab(super::Tab::Viewport) => "game игра",
                 Action::ShowTab(super::Tab::Profiler) => "profiler профайлер",
                 Action::ShowTab(super::Tab::Debug) => "debug отладка",
-                Action::SaveScene | Action::SaveActive => "save сохранить",
-                Action::SaveAll => "save all сохранить всё",
-                Action::Check => "check проверка",
                 Action::Build => "build export сборка",
                 Action::AddComponent => "add component добавить компонент",
-                Action::SceneUndo => "undo отменить",
-                Action::SceneRedo => "redo повторить",
-                Action::Restart => "restart перезапуск",
-                Action::TogglePause => "pause resume пауза",
-                Action::Step => "step шаг",
                 _ => "",
             };
             let label = fuzzy_score(query, &e.label).max(fuzzy_score(query, aliases));
@@ -237,6 +237,10 @@ impl Palette {
         *self = Self::default();
     }
 
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn mode(&self) -> Option<Mode> {
         self.mode
     }
@@ -254,6 +258,7 @@ impl Palette {
     fn scopes(&mut self, ui: &mut egui::Ui, mode: Mode) -> bool {
         let groups: &[Group] = match mode {
             Mode::Commands => &[Group::Command, Group::Node, Group::File],
+            Mode::Files | Mode::Text => return false,
             Mode::Insert => &[Group::Shape, Group::Light, Group::Other, Group::Prefab],
         };
         let mut clicked = false;
@@ -274,9 +279,11 @@ impl Palette {
         let mode = self.mode?;
         let (glyph, title, hint) = match mode {
             Mode::Commands => (icon::COMMAND, t("palette.title"), t("palette.hint")),
+            Mode::Files => (icon::SEARCH, t("cmd.quick_open"), t("palette.files_hint")),
+            Mode::Text => (icon::SEARCH, t("cmd.project_search"), t("search.hint")),
             Mode::Insert => (icon::PLUS, t("insert.title"), t("insert.hint")),
         };
-        let id = egui::Id::new(("palette", mode == Mode::Insert));
+        let id = egui::Id::new(("palette", mode as u8));
         let result = Sheet::new(glyph, title, 580.0).show(ctx, id, |ui| {
             let before = self.query.clone();
             let focused = ctx.memory(|m| m.focused());

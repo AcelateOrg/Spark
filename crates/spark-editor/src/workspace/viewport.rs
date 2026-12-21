@@ -1230,7 +1230,9 @@ impl Viewport {
                 }
             }
             let scale = if self.maximized { t("shell.restore") } else { t("shell.expand") };
-            if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &format!("{scale} (F11)"), 22.0).clicked() {
+            if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &crate::keys::with_keys(scale, crate::keys::Cmd::Maximize), 22.0)
+                .clicked()
+            {
                 self.maximized = !self.maximized;
             }
             if ui.available_width() > 165. {

@@ -32,6 +32,13 @@ pub struct Entry {
     state: u64,
 }
 
+impl Entry {
+    /// The document state after this step (compare with [`History::state_id`] at the time of a save).
+    pub fn state(&self) -> u64 {
+        self.state
+    }
+}
+
 /// The coalescing key of a command: see [`Entry::merge_key`].
 fn merge_key(cmd: &Command) -> Option<Vec<(NodeId, String)>> {
     match cmd {
@@ -87,6 +94,11 @@ impl History {
     /// new state (what was saved before it is not this document any more).
     pub fn state_id(&self) -> u64 {
         self.undo.last().map_or(self.base_state, |e| e.state)
+    }
+
+    /// The state the document is in when every step is undone.
+    pub fn base_state(&self) -> u64 {
+        self.base_state
     }
 
     /// The undo steps, oldest first (for a history panel).
@@ -170,6 +182,19 @@ impl History {
             (Command::Batch(steps.into_iter().map(|e| e.forward).collect()), Command::Batch(inverses))
         };
         self.undo.push(Entry { label, forward, inverse, merge_key: None, state });
+    }
+
+    /// Folds every step recorded after the document was in `state` into one step called `label`: what a tool made with
+    /// several edits, each of which may itself be a step or a group, is undone at once.
+    pub fn fold_since(&mut self, state: u64, label: impl Into<String>) {
+        self.end_group();
+        let start = match self.undo.iter().position(|e| e.state == state) {
+            Some(at) => at + 1,
+            None if state == self.base_state => 0,
+            None => return,
+        };
+        self.group = Some((label.into(), start));
+        self.end_group();
     }
 
     /// Whether a group is open (see [`History::begin_group`]).

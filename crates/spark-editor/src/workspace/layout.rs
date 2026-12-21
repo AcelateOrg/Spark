@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
+use eframe::egui::{self, RichText};
 use egui_dock::DockArea;
 
 use crate::app::AppAction;
 use crate::i18n::{self, t, tf};
+use crate::keys::Cmd;
 use crate::process::{JobKind, Level, editor_line};
 use crate::scene::document::{DiskChange, SceneDocument};
 use crate::scene::{SceneEvent, live};
@@ -17,7 +18,7 @@ use crate::toasts::Toasts;
 
 use super::game::{GameState, SessionEvent};
 use super::palette;
-use super::viewer::{ShortcutScope, Viewer, global_shortcuts, insert_presets, shortcut_fires};
+use super::viewer::{Viewer, insert_presets};
 use super::viewport::ViewportEvent;
 use super::watcher::Watcher;
 use super::{Action, Dialog, Tab, Workspace, tab_visible};
@@ -31,7 +32,17 @@ impl Action {
     fn needs_scene_input(&self) -> bool {
         matches!(
             self,
-            Self::SaveActive
+            Self::Cmd(
+                crate::keys::Cmd::Save
+                    | crate::keys::Cmd::SaveAs
+                    | crate::keys::Cmd::SaveAll
+                    | crate::keys::Cmd::CloseTab
+                    | crate::keys::Cmd::Play
+                    | crate::keys::Cmd::Restart
+                    | crate::keys::Cmd::FirstFrame
+                    | crate::keys::Cmd::Reload
+                    | crate::keys::Cmd::Check
+            ) | Self::SaveActive
                 | Self::SaveScene
                 | Self::SaveAll
                 | Self::SaveAllAndCloseProject
@@ -122,6 +133,7 @@ impl Workspace {
         let close = ctx.input(|i| i.viewport().close_requested());
         crate::scene::set_finish_edit(&ctx, close || actions.iter().any(Action::needs_scene_input));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(1))).show(ui, |ui| {
+            self.hovered_tab = None;
             if self.viewport.maximized && tab_visible(&self.dock, &Tab::Viewport) {
                 self.viewport.ui(ui, self.scene.as_mut(), &mut actions);
             } else {
@@ -129,12 +141,20 @@ impl Workspace {
                 self.dock_ui(ui, settings, &mut actions);
             }
         });
-        if self.palette.mode().is_some() {
-            let (index, status) = self.explorer.palette_index(&ctx);
+        self.outside_drop(&ctx, &mut actions);
+        crate::dnd::paint(&ctx);
+        if let Some(mode) = self.palette.mode() {
+            let (mut index, mut status) = self.explorer.palette_index(&ctx);
+            if mode == palette::Mode::Text {
+                let files = self.explorer.palette_files().map(std::path::Path::to_path_buf).collect();
+                self.search.update(&ctx, &self.project.root, files, self.palette.query());
+                index = self.search.version;
+                status = self.search.status();
+            }
             let revision = self.scene.as_ref().map(|s| (s.path().to_owned(), s.revision()));
             let key = palette::Source { index, revision, transport: self.transport_state() };
             if self.palette.stale(&key) {
-                let entries = self.palette_entries(&ctx);
+                let entries = self.palette_entries();
                 self.palette.refresh(key, entries);
             }
             if let Some(action) = self.palette.ui(&ctx, status) {
@@ -148,7 +168,7 @@ impl Workspace {
         for action in actions {
             if action.needs_scene_input()
                 && (rejected || self.editing_scene())
-                && !matches!(action, Action::CloseProject | Action::CloseActive)
+                && !matches!(action, Action::CloseProject | Action::CloseActive | Action::Cmd(crate::keys::Cmd::CloseTab))
             {
                 if !rejected {
                     toasts.warning(t("studio.pending"));
@@ -159,6 +179,12 @@ impl Workspace {
                 result = Some(a);
             }
         }
+        if let Some(text) = self.clipboard_text.take() {
+            ctx.copy_text(text);
+        }
+        self.note_visit();
+        self.marks_due = !ctx.input(|i| i.pointer.any_down());
+        self.keep_marks();
         if self.game.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -362,20 +388,6 @@ impl Workspace {
         (self.scene_focus || self.work_area() == super::chrome::WorkArea::Scene) && self.scene_commands()
     }
 
-    pub(super) fn scene_selection(&self) -> Option<super::SceneSelection> {
-        if self.work_area() != super::chrome::WorkArea::Scene || !self.scene_commands() {
-            return None;
-        }
-        let doc = self.scene.as_ref()?;
-        let mut title = doc.name(doc.primary()?);
-        if doc.selection().len() > 1 {
-            title.push_str(&format!(" +{}", doc.selection().len() - 1));
-        }
-        let file = doc.path().file_name().unwrap_or_default().to_string_lossy();
-        title.push_str(&format!(" · {file}"));
-        Some(super::SceneSelection { path: doc.path().to_owned(), revision: doc.revision(), nodes: doc.selection().to_vec(), title })
-    }
-
     pub(super) fn can_add_component(&self) -> bool {
         self.scene_commands() && self.scene.as_ref().is_some_and(|doc| self.inspector.matches_selection(doc))
     }
@@ -390,94 +402,9 @@ impl Workspace {
         Some(path.as_path())
     }
 
-    pub(super) fn shortcuts(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let ctrl = Modifiers::COMMAND;
-        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        // A dialog is open, or the game in the viewport has the keyboard (F5 is its key then). While a text field is
-        // being edited, editor-wide keys still work; only undoing the scene would steal the field's own undo.
-        let dialog = self.dialog.is_some() || self.palette.mode().is_some() || ui.ctx().memory(|m| m.top_modal_layer().is_some());
-        let game = self.viewport.wants_keyboard();
-        let typing = ui.ctx().text_edit_focused()
-            && !self.hierarchy.owns_keyboard(ui.ctx())
-            && !self.scene_view.owns_keyboard(ui.ctx())
-            && !self.animation_preview.owns_keyboard(ui.ctx());
-        if !dialog
-            && !game
-            && !typing
-            && self.work_area() == super::chrome::WorkArea::Game
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11))
-        {
-            self.viewport.maximized = !self.viewport.maximized;
-        }
-        if !dialog
-            && !game
-            && !typing
-            && !self.scene_view.wants_keyboard()
-            && matches!(self.work_tab(), Some(Tab::SceneView))
-            && let Some(doc) = &self.scene
-            && let Some(id) = doc.primary()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F))
-        {
-            self.scene_view.focus(doc, id);
-            self.hierarchy.reveal(doc, id);
-        }
-        let active_map = self.visible_map();
-        let has_history = match &active_map {
-            // JSON mode leaves the key to TextEdit, never to a hidden scene.
-            Some(path) => self.docs.get(path).is_some_and(|d| d.is_tilemap()),
-            // A script tab without keyboard focus is not permission to undo the scene.
-            None => self.scene_shortcuts(),
-        };
-        if has_history && !self.scene_view.wants_keyboard() {
-            let scene_keys = [
-                (KeyboardShortcut::new(ctrl_shift, Key::Z), Action::SceneRedo),
-                (KeyboardShortcut::new(ctrl, Key::Z), Action::SceneUndo),
-                (KeyboardShortcut::new(ctrl, Key::Y), Action::SceneRedo),
-            ];
-            let on = shortcut_fires(ShortcutScope::Scene, dialog, game, typing);
-            ui.input_mut(|i| {
-                for (shortcut, action) in scene_keys {
-                    if !on || !i.consume_shortcut(&shortcut) {
-                        continue;
-                    }
-                    if let Some(path) = &active_map {
-                        if let Some(doc) = self.docs.get_mut(path) {
-                            doc.tile_history(matches!(action, Action::SceneRedo));
-                        }
-                    } else {
-                        actions.push(action);
-                    }
-                }
-            });
-        }
-        let mut table = global_shortcuts();
-        for (binding, action) in &mut table {
-            if matches!(action, Action::TogglePlay) && binding.modifiers == Modifiers::NONE {
-                binding.logical_key = self.play_key.key();
-            }
-        }
-        let on = shortcut_fires(ShortcutScope::Global, dialog, game, typing);
-        ui.input_mut(|i| {
-            for (shortcut, action) in table {
-                if on && i.consume_shortcut(&shortcut) {
-                    actions.push(action);
-                }
-            }
-        });
-    }
-
     // ------------------------------------------------------------------ chrome
 
     pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, compact: bool, profiles: &toml::Table) {
-        let ctx = ui.ctx().clone();
-        let fmt = |s: &KeyboardShortcut| ctx.format_shortcut(s);
-        let sc_save = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S));
-        let sc_save_all = fmt(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S));
-        let sc_close = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W));
-        let sc_settings = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma));
-        let sc_restart = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F5));
-        let sc_first = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
-        let sc_reload = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::R));
         let root = self.project.root.clone();
         let item = |ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool| -> bool {
             ui.set_min_width((ui.ctx().content_rect().width() - 32.).clamp(118., 242.));
@@ -494,8 +421,13 @@ impl Workspace {
 
         let mut menus = |ui: &mut egui::Ui| {
             ui.menu_button(t("menu.file"), |ui| {
-                if item(ui, &format!("{}   {}", icon::SCENE, t("scene.new")), "", true) {
+                if item(ui, &format!("{}   {}", icon::SCENE, t("scene.new")), &Cmd::NewScene.keys(), true) {
                     actions.push(Action::NewScene(root.join("scenes")));
+                }
+                for (glyph, cmd) in [(icon::FOLDER_OPEN, Cmd::Open), (icon::SEARCH, Cmd::QuickOpen)] {
+                    if item(ui, &format!("{glyph}   {}", cmd.label()), &cmd.keys(), true) {
+                        actions.push(Action::Cmd(cmd));
+                    }
                 }
                 if item(ui, &format!("{}   {}", icon::FILE_PLUS, t("menu.new_file")), "", true) {
                     actions.push(Action::NewFile(self.explorer.target_dir()));
@@ -507,8 +439,11 @@ impl Workspace {
                     actions.push(Action::ImportAssets { dir: self.explorer.target_dir(), files: Vec::new() });
                 }
                 ui.separator();
-                if item(ui, &format!("{}   {}", icon::SAVE, t("menu.save")), &sc_save, has_doc || self.scene.is_some()) {
+                if item(ui, &format!("{}   {}", icon::SAVE, t("menu.save")), &Cmd::Save.keys(), has_doc || self.scene.is_some()) {
                     actions.push(Action::SaveActive);
+                }
+                if item(ui, &format!("{}   {}", icon::SAVE, Cmd::SaveAs.label()), &Cmd::SaveAs.keys(), has_doc || self.scene.is_some()) {
+                    actions.push(Action::Cmd(Cmd::SaveAs));
                 }
                 if item(
                     ui,
@@ -518,11 +453,14 @@ impl Workspace {
                 ) {
                     actions.push(Action::SaveScene);
                 }
-                if item(ui, &format!("{}   {}", icon::SAVE, t("menu.save_all")), &sc_save_all, self.has_unsaved()) {
+                if item(ui, &format!("{}   {}", icon::SAVE, t("menu.save_all")), &Cmd::SaveAll.keys(), self.has_unsaved()) {
                     actions.push(Action::SaveAll);
                 }
-                if item(ui, &format!("{}   {}", icon::CLOSE, t("menu.close_tab")), &sc_close, has_doc) {
+                if item(ui, &format!("{}   {}", icon::CLOSE, t("menu.close_tab")), &Cmd::CloseTab.keys(), has_doc) {
                     actions.push(Action::CloseActive);
+                }
+                if item(ui, &format!("{}   {}", icon::UNDO, Cmd::ReopenTab.label()), &Cmd::ReopenTab.keys(), !self.closed_tabs.is_empty()) {
+                    actions.push(Action::Cmd(Cmd::ReopenTab));
                 }
                 ui.separator();
                 if item(ui, &format!("{}   {}", icon::BUILD, t("export.menu")), "", self.game.write_blocker().is_none()) {
@@ -534,7 +472,7 @@ impl Workspace {
                 if item(ui, &format!("{}   {}", icon::SETTINGS, t("project_options.title")), "", true) {
                     actions.push(Action::ProjectSettings);
                 }
-                if item(ui, &format!("{}   {}", icon::SETTINGS, t("settings.title")), &sc_settings, true) {
+                if item(ui, &format!("{}   {}", icon::SETTINGS, t("settings.title")), &Cmd::Settings.keys(), true) {
                     actions.push(Action::Settings);
                 }
                 ui.separator();
@@ -548,8 +486,8 @@ impl Workspace {
             ui.menu_button(t("shell.edit"), |ui| {
                 if let Some(path) = self.context_doc() {
                     if self.docs.get(&path).is_some_and(|doc| doc.is_tilemap()) {
-                        for (label, key, redo) in [(t("scene.undo"), Key::Z, false), (t("scene.redo"), Key::Y, true)] {
-                            if item(ui, label, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, key)), true)
+                        for (label, key, redo) in [(t("scene.undo"), Cmd::Undo, false), (t("scene.redo"), Cmd::Redo, true)] {
+                            if item(ui, label, &key.keys(), true)
                                 && let Some(doc) = self.docs.get_mut(&path)
                             {
                                 doc.tile_history(redo);
@@ -561,7 +499,6 @@ impl Workspace {
                     return;
                 }
                 let open = self.scene_commands();
-                let target = self.scene_selection();
                 let (can_undo, can_redo) = self.scene.as_ref().map_or((false, false), |d| (d.can_undo(), d.can_redo()));
 
                 let undo = self
@@ -574,10 +511,10 @@ impl Workspace {
                     .as_ref()
                     .and_then(|d| d.redo_label())
                     .map_or(t("scene.redo").to_string(), |l| format!("{}: {l}", t("scene.redo")));
-                if item(ui, &undo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), open && can_undo) {
+                if item(ui, &undo, &Cmd::Undo.keys(), open && can_undo) {
                     actions.push(Action::SceneUndo);
                 }
-                if item(ui, &redo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)), open && can_redo) {
+                if item(ui, &redo, &Cmd::Redo.keys(), open && can_redo) {
                     actions.push(Action::SceneRedo);
                 }
                 ui.separator();
@@ -598,31 +535,30 @@ impl Workspace {
                 if item(ui, &format!("{}   {}", icon::PLUS, t("inspector.add_component")), "", self.can_add_component()) {
                     actions.push(Action::AddComponent);
                 }
-                if let Some(target) = target {
-                    let keys = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D));
-                    if item(ui, &target.label(t("hierarchy.duplicate")), &keys, true) {
-                        actions.push(Action::SceneDuplicate(target.clone()));
-                    }
-                    if item(ui, &target.label(t("hierarchy.delete")), "Del", true) {
-                        actions.push(Action::SceneDelete(target));
-                    }
+                ui.separator();
+                for (glyph, title, commands) in super::menus::GROUPS {
+                    ui.menu_button(format!("{glyph}  {}", t(title)), |ui| {
+                        for cmd in *commands {
+                            super::menus::entry(ui, self, *cmd, actions);
+                        }
+                    });
                 }
             });
             ui.menu_button(t("menu.game"), |ui| {
                 let viewport_idle = !self.viewport.play_active();
-                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), self.play_key.label(), viewport_idle) {
+                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), &Cmd::Play.keys(), viewport_idle) {
                     actions.push(Action::TogglePlay);
                 }
                 if item(ui, &format!("{} {}", icon::RUN, t("game.run_devtools")), "", !running) {
                     actions.push(Action::Run);
                 }
-                if item(ui, &format!("{} {}", icon::STOP, t("game.stop")), "Shift+F5", running || !viewport_idle) {
+                if item(ui, &format!("{} {}", icon::STOP, t("game.stop")), &Cmd::Stop.keys(), running || !viewport_idle) {
                     actions.push(Action::Stop);
                 }
                 if item(
                     ui,
                     &format!("{} {}", icon::RESTART, t("game.restart")),
-                    &sc_restart,
+                    &Cmd::Restart.keys(),
                     !matches!(state, GameState::Stopped | GameState::Stopping),
                 ) {
                     actions.push(Action::Restart);
@@ -631,20 +567,25 @@ impl Workspace {
                 let paused = state == GameState::Paused;
                 let can_control = matches!(state, GameState::Running | GameState::Paused);
                 let pause = if paused { t("game.resume") } else { t("game.pause") };
-                if item(ui, pause, "F6", can_control) {
+                if item(ui, pause, &Cmd::Pause.keys(), can_control) {
                     actions.push(Action::TogglePause);
                 }
-                if item(ui, &format!("{}   {}", icon::FIRST_FRAME, t("game.first_frame")), &sc_first, state == GameState::Stopped) {
+                if item(
+                    ui,
+                    &format!("{}   {}", icon::FIRST_FRAME, t("game.first_frame")),
+                    &Cmd::FirstFrame.keys(),
+                    state == GameState::Stopped,
+                ) {
                     actions.push(Action::FirstFrame);
                 }
-                if item(ui, &format!("{}   {}", icon::STEP, t("game.step")), "F7", can_control) {
+                if item(ui, &format!("{}   {}", icon::STEP, t("game.step")), &Cmd::Step.keys(), can_control) {
                     actions.push(Action::Step);
                 }
-                if item(ui, &format!("{}   {}", icon::RELOAD, t("game.reload")), &sc_reload, live) {
+                if item(ui, &format!("{}   {}", icon::RELOAD, t("game.reload")), &Cmd::Reload.keys(), live) {
                     actions.push(Action::Reload);
                 }
                 ui.separator();
-                if item(ui, &format!("{} {}", icon::CHECK, t("game.check")), "F8", !self.game.is_checking()) {
+                if item(ui, &format!("{} {}", icon::CHECK, t("game.check")), &Cmd::Check.keys(), !self.game.is_checking()) {
                     actions.push(Action::Check);
                 }
                 if item(ui, &format!("{} {}", icon::BUILD, t("game.build")), "", self.game.write_blocker().is_none()) {
@@ -656,11 +597,11 @@ impl Workspace {
             });
             ui.menu_button(t("menu.view"), |ui| {
                 for (glyph, caption, shortcut, action) in [
-                    (icon::SCENE, t("workspace.mode_scene"), "Alt+1", Action::ShowTab(Tab::SceneView)),
-                    (icon::VIEWPORT, t("workspace.mode_game"), "Alt+2", Action::ShowTab(Tab::Viewport)),
-                    (icon::CODE, t("workbench.code"), "Alt+3", Action::ShowScript),
+                    (icon::SCENE, t("workspace.mode_scene"), Cmd::ShowScene.keys(), Action::ShowTab(Tab::SceneView)),
+                    (icon::VIEWPORT, t("workspace.mode_game"), Cmd::ShowGame.keys(), Action::ShowTab(Tab::Viewport)),
+                    (icon::CODE, t("workbench.code"), Cmd::ShowCode.keys(), Action::ShowScript),
                 ] {
-                    if item(ui, &format!("{glyph}  {caption}"), shortcut, true) {
+                    if item(ui, &format!("{glyph}  {caption}"), &shortcut, true) {
                         actions.push(action);
                     }
                 }
@@ -669,24 +610,30 @@ impl Workspace {
                     super::layout_profiles::menu(ui, profiles, self.layout_snapshot().as_ref(), actions)
                 });
                 if let Some((_, folded)) = self.drawer_state()
-                    && item(ui, if folded { t("workbench.unfold") } else { t("workbench.fold") }, "Ctrl+J", true)
+                    && item(ui, if folded { t("workbench.unfold") } else { t("workbench.fold") }, &Cmd::Drawer.keys(), true)
                 {
                     actions.push(Action::ToggleDrawer);
                 }
-                if item(ui, &format!("{}   {}", icon::FOLDER, t("tab.explorer")), "Ctrl+Shift+E", true) {
+                if item(ui, &format!("{}   {}", icon::FOLDER, t("tab.explorer")), &Cmd::Project.keys(), true) {
                     actions.push(Action::FocusProject);
                 }
                 for (tab, label, shortcut) in [
                     (Tab::Hierarchy, t("tab.hierarchy"), ""),
                     (Tab::Inspector, t("tab.inspector"), ""),
-                    (Tab::Assistant, t("tab.assistant"), "Ctrl+L"),
+                    (Tab::Assistant, t("tab.assistant"), "Assistant"),
+                    (Tab::History, t("tab.history"), "History"),
                     (Tab::Console, t("tab.console"), ""),
                     (Tab::Problems, t("tab.problems"), ""),
                     (Tab::Debug, t("tab.debug"), ""),
                     (Tab::Profiler, t("tab.profiler"), ""),
                     (Tab::Scene, t("tab.scene"), ""),
                 ] {
-                    if item(ui, label, shortcut, true) {
+                    let keys = match tab {
+                        Tab::Assistant => Cmd::Assistant.keys(),
+                        Tab::History => Cmd::History.keys(),
+                        _ => shortcut.to_owned(),
+                    };
+                    if item(ui, label, &keys, true) {
                         actions.push(Action::ShowTab(tab));
                     }
                 }
@@ -840,22 +787,45 @@ impl Workspace {
             assistant_action: None,
             failed_nodes: &self.failed_nodes,
             scene_events: Vec::new(),
+            history: &mut self.history,
+            pinned_tabs: &self.local.state.pinned_tabs,
+            hovered: None,
             clicked_scene: None,
             settings,
             actions,
         };
-        DockArea::new(&mut self.dock)
-            .window_bounds(bounds)
-            .style(style)
-            .show_leaf_collapse_buttons(false)
-            .show_add_buttons(false)
-            .show_add_popup(false)
-            .show_leaf_close_all_buttons(false)
-            .show_inside(ui, &mut viewer);
+        let mut full = self.maximized.clone();
+        if let Some(tab) = &mut full {
+            egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(24.);
+                    let title = egui_dock::TabViewer::title(&mut viewer, tab);
+                    ui.label(title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let hint = crate::keys::with_keys(t("shell.restore"), Cmd::Maximize);
+                        if theme::icon_button_sized(ui, icon::FRAME, true, &hint, 22.).clicked() {
+                            viewer.actions.push(Action::Cmd(Cmd::Maximize));
+                        }
+                    });
+                });
+                egui_dock::TabViewer::ui(&mut viewer, ui, tab);
+            });
+        } else {
+            DockArea::new(&mut self.dock)
+                .window_bounds(bounds)
+                .style(style)
+                .show_leaf_collapse_buttons(false)
+                .show_add_buttons(false)
+                .show_add_popup(false)
+                .show_leaf_close_all_buttons(false)
+                .show_inside(ui, &mut viewer);
+        }
+        let hovered = viewer.hovered.take();
         let scene_events = std::mem::take(&mut viewer.scene_events);
         let clicked_scene = viewer.clicked_scene;
         let clicked_work = viewer.clicked_work.take();
         let assistant_action = viewer.assistant_action.take();
+        self.hovered_tab = hovered;
         self.resized_splits(geometry);
         if let Some(action) = assistant_action {
             self.assistant_action(action, settings);
@@ -883,6 +853,10 @@ impl Workspace {
                         self.show_tab(Tab::SceneView);
                     }
                 }
+                SceneEvent::Command(cmd) => actions.push(Action::Cmd(cmd)),
+                SceneEvent::ReplaceScript(nodes, path) => self.open_dialog(Dialog::ReplaceScript { nodes, path }),
+                SceneEvent::Reveal(id) => actions.push(Action::SceneSelect(id)),
+                SceneEvent::Locate(path) => actions.push(Action::Locate(path)),
                 SceneEvent::OpenFile(path) => actions.push(Action::OpenFile(path)),
                 SceneEvent::SaveScene => actions.push(Action::SaveScene),
                 SceneEvent::SculptTerrain(target) => {

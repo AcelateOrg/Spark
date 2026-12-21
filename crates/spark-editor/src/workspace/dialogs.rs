@@ -78,6 +78,10 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
         Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
             .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
+        Dialog::Transfer(job) => Sheet::new(icon::FOLDER_OPEN, job.title(), 560.0).context(project),
+        Dialog::NewScript { dir, .. } => Sheet::new(icon::SCRIPT, t("dialog.new_script"), 448.0).context(folder(dir)),
+        Dialog::ReplaceScript { .. } => Sheet::new(icon::SCRIPT, t("dialog.replace_script"), 480.0).warning().context(scene),
+        Dialog::DeleteMany { .. } => Sheet::new(icon::TRASH, t("dialog.delete"), 480.0).warning().context(project),
         Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),
         Dialog::NewFile { dir, .. } => Sheet::new(icon::FILE_PLUS, t("dialog.new_file"), 448.0).context(folder(dir)),
         Dialog::NewFolder { dir, .. } => Sheet::new(icon::FOLDER_PLUS, t("dialog.new_folder"), 448.0).context(folder(dir)),
@@ -143,6 +147,7 @@ impl Workspace {
         let dialog = self.dialog.as_mut()?;
         let mut close = false;
         let mut result = None;
+        let mut relocated: Vec<(PathBuf, PathBuf)> = Vec::new();
         let focus = std::mem::take(&mut self.focus_dialog);
         let id = egui::Id::new(("workspace-dialog", std::mem::discriminant(&*dialog)));
         let modal = sheet(dialog, &self.project.title, &self.project.root, &scene_name).show(ctx, id, |ui| {
@@ -166,6 +171,60 @@ impl Workspace {
                         self.explorer.invalidate();
                         self.explorer.focus_files();
                     }
+                }
+                Dialog::Transfer(job) => {
+                    let scene = self.scene.as_ref().map(|doc| (doc.path(), doc.is_dirty() || doc.conflict));
+                    close = job.ui(ui, &self.docs, scene, self.game.write_blocker(), actions);
+                    relocated = job.take_moved();
+                    if close {
+                        self.explorer.invalidate();
+                    }
+                }
+                Dialog::NewScript { dir, name, error } => {
+                    let choice = name_form(ui, name, error.as_deref(), focus, true, t("dialog.create"));
+                    if choice == Choice::Primary {
+                        match super::transfer::create_script(dir, name) {
+                            Ok(path) => {
+                                self.explorer.invalidate();
+                                self.explorer.locate(&path);
+                                actions.push(Action::OpenFile(path));
+                                close = true;
+                            }
+                            Err(e) => *error = Some(e),
+                        }
+                    }
+                    close |= choice == Choice::Cancel;
+                }
+                Dialog::ReplaceScript { nodes, path } => {
+                    let current = self
+                        .scene
+                        .as_ref()
+                        .and_then(|doc| nodes.iter().find_map(|id| doc.world.scene[doc.object(id)?].script().map(|s| s.path.clone())));
+                    let current = current.unwrap_or_default();
+                    dialog::body(ui, 200.0, |ui| {
+                        let text = tf("dialog.replace_script_body", &[("old", &current), ("new", path), ("n", &nodes.len())]);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                    let choice = Actions::new(t("dialog.replace")).show(ui);
+                    if choice == Choice::Primary {
+                        actions.push(Action::ReplaceScript(nodes.clone(), path.clone()));
+                    }
+                    close = choice != Choice::None;
+                }
+                Dialog::DeleteMany { files } => {
+                    dialog::body(ui, 300.0, |ui| {
+                        ui.add(egui::Label::new(tf("dialog.delete_many", &[("n", &files.len())])).wrap());
+                        for path in files.iter() {
+                            let name = path.strip_prefix(&self.project.root).unwrap_or(path).display().to_string();
+                            ui.add(egui::Label::new(name).truncate());
+                        }
+                        ui.colored_label(theme::WARN, t("dialog.delete_many_refs"));
+                    });
+                    let choice = Actions::new(t("dialog.delete_ok")).destructive().show(ui);
+                    if choice == Choice::Primary {
+                        actions.extend(files.iter().cloned().map(Action::MoveToTrash));
+                    }
+                    close = choice != Choice::None;
                 }
                 Dialog::NewFile { dir, name, error } | Dialog::NewFolder { dir, name, error } => {
                     let choice = name_form(ui, name, error.as_deref(), focus, is_file, t("dialog.create"));
@@ -259,23 +318,7 @@ impl Workspace {
                             })();
                             match rename {
                                 Ok(()) => {
-                                    self.docs.rename(path, &target);
-                                    self.assets.rename(path, &target);
-                                    if let Some(doc) = &mut self.scene {
-                                        let new = moved(doc.path(), path, &target);
-                                        doc.set_path(&new);
-                                    }
-                                    for (_, tab) in self.dock.iter_all_tabs_mut() {
-                                        if let Tab::Doc(p) | Tab::Asset(p) = tab {
-                                            *p = moved(p, path, &target);
-                                        }
-                                    }
-                                    if let Some(a) = &mut self.active_doc {
-                                        *a = moved(a, path, &target);
-                                    }
-                                    if let Some(Tab::Doc(p) | Tab::Asset(p)) = &mut self.before_play {
-                                        *p = moved(p, path, &target);
-                                    }
+                                    relocated.push((path.clone(), target.clone()));
                                     self.explorer.invalidate();
                                     self.explorer.locate(&target);
                                     self.explorer.focus_files();
@@ -417,10 +460,44 @@ impl Workspace {
                 }
             }
         });
+        for (from, to) in relocated {
+            self.relocated(&from, &to);
+        }
         if (modal.is_none() && self.dialog.as_ref().is_none_or(dismissable)) || close {
             self.dialog = None;
         }
         result
+    }
+
+    /// Open tabs, the scene and what is remembered about files follow a file or folder that moved.
+    pub(super) fn relocated(&mut self, from: &Path, to: &Path) {
+        self.docs.rename(from, to);
+        self.assets.rename(from, to);
+        if let Some(doc) = &mut self.scene {
+            let new = moved(doc.path(), from, to);
+            doc.set_path(&new);
+        }
+        for (_, tab) in self.dock.iter_all_tabs_mut() {
+            if let Tab::Doc(p) | Tab::Asset(p) = tab {
+                *p = moved(p, from, to);
+            }
+        }
+        if let Some(a) = &mut self.active_doc {
+            *a = moved(a, from, to);
+        }
+        for tab in self.before_play.iter_mut().chain(&mut self.recent_work).chain(&mut self.visited).chain(&mut self.closed_tabs) {
+            if let Tab::Doc(p) | Tab::Asset(p) = tab {
+                *p = moved(p, from, to);
+            }
+        }
+        let root = &self.project.root;
+        let key = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let scenes = std::mem::take(&mut self.local.state.scenes);
+        self.local.state.scenes = scenes.into_iter().map(|(name, marks)| (key(&moved(&root.join(name), from, to)), marks)).collect();
+        for pin in &mut self.local.state.pinned_tabs {
+            *pin = key(&moved(&root.join(&*pin), from, to));
+        }
+        self.explorer.invalidate();
     }
 
     pub(super) fn open_dialog(&mut self, dialog: Dialog) {

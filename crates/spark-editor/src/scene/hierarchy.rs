@@ -16,8 +16,11 @@ use engine::{NodeId, Vec3};
 use spark_reflect::Value;
 
 use super::document::{NewNode, NodeKind, PrefabRole, SceneDocument};
+use super::view::{AssetKind, assign, attach_script, game_file, refusal};
 use super::{AssetDrag, SceneEvent};
-use crate::i18n::t;
+use crate::dnd::{self, Verb};
+use crate::i18n::{t, tf};
+use crate::keys::{self, Cmd};
 use crate::theme;
 
 const ROW: f32 = 25.0;
@@ -56,11 +59,11 @@ pub fn kind_icon(doc: &SceneDocument, id: &NodeId) -> (&'static str, Color32) {
 
 /// A drag belongs to one document revision and one selection. Cache only
 /// feedback for its last destination; the actual move still validates again.
-struct NodeDrag {
+pub struct NodeDrag {
     scene: std::path::PathBuf,
     revision: u64,
     selection: Vec<NodeId>,
-    ids: Vec<NodeId>,
+    pub ids: Vec<NodeId>,
     preview: std::sync::Mutex<Option<MovePreview>>,
 }
 
@@ -115,6 +118,11 @@ impl NodeDrag {
             }
         }
         let valid = reason.is_none();
+        match (&reason, &parent) {
+            (Some(message), _) => dnd::hint(&response.ctx, Verb::No, message.clone()),
+            (None, Some(id)) => dnd::hint(&response.ctx, Verb::Move, tf("drop.into", &[("name", &doc.display_name(id))])),
+            (None, None) => dnd::hint(&response.ctx, Verb::Move, t("drop.to_root")),
+        }
         if response.dnd_release_payload::<NodeDrag>().is_some() {
             actions.push(match reason {
                 Some(error) => Action::InvalidDrop(error),
@@ -286,10 +294,14 @@ enum Action {
         parent: Option<NodeId>,
         index: Option<usize>,
     },
-    Prefab {
-        path: String,
-        parent: Option<NodeId>,
+    /// Project files dropped on a node or on the empty space.
+    Files {
+        files: Vec<std::path::PathBuf>,
+        target: Option<NodeId>,
     },
+    Branch(NodeId, bool),
+    Lock(NodeId, bool),
+    Command(Cmd),
     /// Save the node as a prefab file and make it an instance of it.
     MakePrefab(NodeId),
 }
@@ -319,6 +331,7 @@ impl HierarchyPanel {
 
     /// Starts the inline rename of a node (F2).
     pub fn start_rename(&mut self, id: NodeId) {
+        self.filter.clear();
         self.renaming = Some(Rename { id, text: String::new(), focus: true });
     }
 
@@ -366,22 +379,33 @@ impl HierarchyPanel {
     /// No commands can affect hidden rows while a filter is active.
     fn navigate(&mut self, ui: &egui::Ui, doc: &SceneDocument, rows: &[Row], actions: &mut Vec<Action>) {
         let pressed = ui.input_mut(|input| {
-            [
-                Key::ArrowDown,
-                Key::ArrowUp,
-                Key::Home,
-                Key::End,
-                Key::ArrowLeft,
-                Key::ArrowRight,
-                Key::Enter,
-                Key::Space,
-                Key::Delete,
-                Key::D,
-                Key::F2,
-            ]
-            .into_iter()
-            .find(|k| input.consume_key(if *k == Key::D { Modifiers::COMMAND } else { Modifiers::NONE }, *k))
+            [Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Space]
+                .into_iter()
+                .find(|k| input.consume_key(Modifiers::NONE, *k))
         });
+        // Changing nodes that the filter hides would be a surprise.
+        let all_shown = doc.selection().len() == 1 || doc.selection().iter().all(|s| rows.iter().any(|r| &r.id == s));
+        for cmd in [Cmd::Rename, Cmd::Duplicate, Cmd::Delete] {
+            if ui.input_mut(|i| keys::pressed(i, cmd))
+                && let Some(id) = doc.primary()
+                && (cmd == Cmd::Rename || all_shown)
+            {
+                actions.push(match cmd {
+                    Cmd::Rename => Action::StartRename(id.clone()),
+                    Cmd::Duplicate => Action::Duplicate,
+                    _ => Action::Delete,
+                });
+            }
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::ArrowDown) || i.consume_key(Modifiers::SHIFT, Key::ArrowUp)) {
+            let down = ui.input(|i| i.key_down(Key::ArrowDown));
+            if let Some(at) = doc.primary().and_then(|id| rows.iter().position(|row| &row.id == id)) {
+                let next = if down { (at + 1).min(rows.len() - 1) } else { at.saturating_sub(1) };
+                self.scroll_to = Some(rows[next].id.clone());
+                actions.push(Action::Range(rows[next].id.clone()));
+            }
+            return;
+        }
         let Some(key) = pressed else { return };
         if rows.is_empty() {
             return;
@@ -414,12 +438,6 @@ impl HierarchyPanel {
                     }
                     Key::Enter => actions.push(Action::Focus(id)),
                     Key::Space => actions.push(Action::Select(id)),
-                    Key::F2 => actions.push(Action::StartRename(id)),
-                    Key::Delete | Key::D
-                        if doc.selection().len() == 1 || doc.selection().iter().all(|s| rows.iter().any(|r| &r.id == s)) =>
-                    {
-                        actions.push(if key == Key::D { Action::Duplicate } else { Action::Delete })
-                    }
                     _ => {}
                 }
                 return;
@@ -440,7 +458,7 @@ impl HierarchyPanel {
                     let width = (ui.available_width() - 86.).max(1.);
                     ui.add_sized([width, 24.], egui::Label::new(egui::RichText::new(&text).color(theme::WARN)).truncate())
                         .on_hover_text(&text);
-                    ui.button(t("scene.undo")).on_hover_text("Ctrl+Z").clicked()
+                    ui.button(t("scene.undo")).on_hover_text(Cmd::Undo.keys()).clicked()
                 })
                 .inner;
             if undo && let Err(error) = doc.undo() {
@@ -568,7 +586,9 @@ impl HierarchyPanel {
         let mut rename_done = false;
         // A drop that a row took must not also count as a drop on the empty space behind it.
         let mut row_took_drop = false;
+        let mut unfold = None;
         area.show_rows(ui, row_height, rows.len(), |ui, range| {
+            dnd::autoscroll(ui, list_rect);
             if rows.is_empty() {
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| {
@@ -594,8 +614,12 @@ impl HierarchyPanel {
                 let out = draw_row(ui, &ctx, row, editing, &mut actions);
                 rename_done |= out.rename_done;
                 row_took_drop |= out.took_drop;
+                unfold = out.unfold.or(unfold.take());
             }
         });
+        if let Some((id, depth)) = unfold {
+            actions.push(Action::SetOpen(id, depth, true));
+        }
         self.renaming = if rename_done { None } else { renaming };
         if (rename_done && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape)))
             || actions
@@ -612,11 +636,8 @@ impl HierarchyPanel {
         if !row_took_drop {
             if let Some(drag) = background.dnd_hover_payload::<NodeDrag>() {
                 drag.offer(doc, &background, None, None, &mut actions);
-            } else if let Some(path) = background.dnd_hover_payload::<AssetDrag>().and_then(|a| prefab_game_path(doc.root(), &a.0)) {
-                ui.painter().rect_stroke(list_rect.shrink(1.0), 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
-                if background.dnd_release_payload::<AssetDrag>().is_some() {
-                    actions.push(Action::Prefab { path, parent: None });
-                }
+            } else if offer_files(doc, &background, None, &mut actions) {
+                dnd::mark(ui.painter(), list_rect.shrink(1.0), true);
             }
         }
 
@@ -742,6 +763,27 @@ impl HierarchyPanel {
                     doc.hidden.insert(id);
                 }
             }
+            Action::Branch(id, open) => {
+                self.cached_rows = None;
+                let mut todo = vec![id];
+                while let Some(id) = todo.pop() {
+                    let depth = usize::from(doc.parent(&id).is_some());
+                    todo.extend(doc.children(&id));
+                    self.set_open(id, depth, open);
+                }
+            }
+            Action::Lock(id, on) => {
+                // On one of several selected nodes the lock means all of them.
+                let ids = if doc.is_selected(&id) { doc.selection().to_vec() } else { vec![id] };
+                for id in ids {
+                    if on {
+                        doc.locked.insert(id);
+                    } else {
+                        doc.locked.remove(&id);
+                    }
+                }
+            }
+            Action::Command(cmd) => events.push(SceneEvent::Command(cmd)),
             Action::Create(what, parent) => {
                 // A child appears at its parent's origin; a root rests on the ground.
                 let position = if parent.is_some() { Vec3::ZERO } else { Vec3::new(0.0, what.lift(), 0.0) };
@@ -768,15 +810,100 @@ impl HierarchyPanel {
                 // The workspace asks for the path before the document owns the file.
                 events.push(SceneEvent::MakePrefab(id));
             }
-            Action::Prefab { path, parent } => {
-                doc.instantiate_prefab(&path, parent.as_ref(), Vec3::ZERO)?;
-                if let Some(p) = &parent {
-                    self.open(p);
-                }
-            }
+            Action::Files { files, target } => self.take_files(doc, &files, target, events)?,
         }
         Ok(())
     }
+}
+
+impl HierarchyPanel {
+    /// Prefabs and models become children, everything else goes to the node itself.
+    fn take_files(
+        &mut self,
+        doc: &mut SceneDocument,
+        files: &[std::path::PathBuf],
+        target: Option<NodeId>,
+        events: &mut Vec<SceneEvent>,
+    ) -> Result<(), String> {
+        for file in files {
+            let kind = AssetKind::of(file);
+            let Some(path) = game_file(doc, file) else { return Err(t("inspect_ui.bad_asset").into()) };
+            match (kind, &target) {
+                (AssetKind::Prefab, _) => drop(doc.instantiate_prefab(&path, target.as_ref(), Vec3::ZERO)?),
+                (AssetKind::Model, _) | (AssetKind::Image, None) => {
+                    let parent = target.clone();
+                    let id = doc.as_one("history.placed", |doc| {
+                        let id = doc.place_asset(&path, Vec3::ZERO, kind == AssetKind::Model)?;
+                        if let Some(parent) = &parent {
+                            doc.reparent(std::slice::from_ref(&id), Some(parent), None)?;
+                            let place = [("transform.position", [0.0; 3]), ("transform.rotation", [0.0; 3]), ("transform.scale", [1.0; 3])];
+                            for (field, value) in place {
+                                doc.set_property(std::slice::from_ref(&id), field, Value::Vec3(value), false)?;
+                            }
+                        }
+                        Ok(id)
+                    })?;
+                    doc.select(id);
+                }
+                (AssetKind::Script, Some(id)) => {
+                    let ids = if doc.is_selected(id) { doc.selection().to_vec() } else { vec![id.clone()] };
+                    if !attach_script(doc, &ids, &path, false)? {
+                        events.push(SceneEvent::ReplaceScript(ids, path));
+                    }
+                }
+                (AssetKind::Image | AssetKind::Shader, Some(id)) => {
+                    let ids = if doc.is_selected(id) { doc.selection().to_vec() } else { vec![id.clone()] };
+                    assign(doc, &ids, &path, kind)?;
+                }
+                _ => return Err(refusal(kind).into()),
+            }
+        }
+        if let Some(p) = &target {
+            self.open(p);
+        }
+        Ok(())
+    }
+}
+
+/// Files over a row (or over the empty space): says what they would do and takes the drop.
+fn offer_files(doc: &SceneDocument, response: &egui::Response, target: Option<&NodeId>, actions: &mut Vec<Action>) -> bool {
+    let Some(drag) = response.dnd_hover_payload::<AssetDrag>() else { return false };
+    let files = if drag.1.is_empty() { vec![drag.0.clone()] } else { drag.1.clone() };
+    let kind = AssetKind::of(&drag.0);
+    let name = target.map(|id| doc.display_name(id)).unwrap_or_default();
+    let mixed = files.iter().any(|f| AssetKind::of(f) != kind);
+    let ctx = &response.ctx;
+    let valid = match (kind, target) {
+        _ if mixed => {
+            dnd::hint(ctx, Verb::No, t("drop.mixed"));
+            false
+        }
+        (AssetKind::Prefab | AssetKind::Model, Some(_)) => {
+            dnd::hint(ctx, Verb::Create, tf("drop.into", &[("name", &name)]));
+            true
+        }
+        (AssetKind::Prefab | AssetKind::Model | AssetKind::Image, None) => {
+            dnd::hint(ctx, Verb::Create, t("drop.to_root"));
+            true
+        }
+        (AssetKind::Script | AssetKind::Image | AssetKind::Shader, Some(_)) if files.len() == 1 => {
+            let key = match kind {
+                AssetKind::Script => "drop.script_to",
+                AssetKind::Shader => "drop.shader_to",
+                _ => "drop.texture_to",
+            };
+            dnd::hint(ctx, Verb::Assign, tf(key, &[("name", &name)]));
+            true
+        }
+        _ => {
+            dnd::hint(ctx, Verb::No, refusal(kind));
+            false
+        }
+    };
+    if response.dnd_release_payload::<AssetDrag>().is_some() && valid {
+        actions.push(Action::Files { files, target: target.cloned() });
+    }
+    valid
 }
 
 /// What every row of a frame needs to draw itself.
@@ -796,6 +923,8 @@ fn script_path<'a>(doc: &'a SceneDocument, id: &NodeId) -> Option<&'a str> {
 struct RowOut {
     rename_done: bool,
     took_drop: bool,
+    /// A drag rested on this closed branch: open it.
+    unfold: Option<(NodeId, usize)>,
 }
 
 fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Rename>, actions: &mut Vec<Action>) -> RowOut {
@@ -843,10 +972,21 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
 
     let eye_rect = Rect::from_min_max(pos2(rect.right() - EYE, rect.top()), rect.right_bottom());
     let script = script_path(doc, id).filter(|_| width >= 152.0 && editing.is_none());
-    let script_rect = eye_rect.translate(vec2(-EYE, 0.0));
-    let name_right = if script.is_some() { script_rect.left() } else { eye_rect.left() };
+    let locked = doc.is_locked(id);
+    // The lock takes its place next to the eye when it is on, or while the row is under the pointer.
+    let shows_lock = locked || (resp.hovered() && width >= 176.);
+    let lock_rect = eye_rect.translate(vec2(-EYE + 4., 0.));
+    let script_rect = if shows_lock { lock_rect.translate(vec2(-EYE + 4., 0.)) } else { eye_rect.translate(vec2(-EYE, 0.0)) };
+    let name_right = if script.is_some() {
+        script_rect.left()
+    } else if shows_lock {
+        lock_rect.left()
+    } else {
+        eye_rect.left()
+    };
     let name_rect = Rect::from_min_max(pos2(x, rect.top()), pos2((name_right - if is_failed { 16.0 } else { 0.0 }).max(x), rect.bottom()));
     let visible = !doc.hidden.contains(id);
+    let dim = !visible || locked || doc.masked(id);
 
     if let Some(rename) = editing {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect).layout(egui::Layout::left_to_right(Align::Center)));
@@ -870,7 +1010,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             (_, true) => (id.to_string(), theme::TEXT_DIM),
             (Some(PrefabRole::Root(_)), _) => (name, theme::INFO),
             (Some(PrefabRole::Member(_)), _) => (name, theme::TEXT_DIM),
-            (None, _) => (name, if visible { theme::TEXT } else { theme::TEXT_DIM }),
+            (None, _) => (name, if dim { theme::TEXT_DIM } else { theme::TEXT }),
         };
         if ctx.filtering {
             let parent = row.parent.as_ref().map(|p| format!("{} / ", doc.display_name(p))).unwrap_or_default();
@@ -890,6 +1030,8 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             let pointer = ui.input(|i| i.pointer.hover_pos());
             if pointer.is_some_and(|p| eye_rect.contains(p)) {
                 ui.label(t("studio.hidden"));
+            } else if shows_lock && pointer.is_some_and(|p| lock_rect.contains(p)) {
+                ui.label(if locked { t("lock.unlock") } else { t("lock.lock") });
             } else if let Some(path) = script.filter(|_| pointer.is_some_and(|p| script_rect.contains(p))) {
                 ui.label(t("hierarchy.script"));
                 ui.monospace(path);
@@ -917,6 +1059,18 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         theme::symbol(&painter, eye_rect.center(), glyph, 15.0, color);
     }
 
+    if shows_lock {
+        let hot = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| lock_rect.contains(p));
+        let glyph = if locked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
+        let color = if hot {
+            Color32::WHITE
+        } else if locked {
+            theme::WARN
+        } else {
+            theme::TEXT_FAINT
+        };
+        theme::symbol(&painter, lock_rect.center(), glyph, 14.0, color);
+    }
     if script.is_some() {
         let hot = resp.hovered() && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| script_rect.contains(p)));
         theme::symbol(&painter, script_rect.center(), theme::icon::SCRIPT, 15.0, if hot { theme::TEXT } else { theme::OK });
@@ -927,13 +1081,21 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     let pointer = resp.interact_pointer_pos();
     let on_arrow = row.has_children && pointer.is_some_and(|p| arrow_rect.contains(p));
     let on_eye = pointer.is_some_and(|p| eye_rect.contains(p));
+    let on_lock = shows_lock && pointer.is_some_and(|p| lock_rect.contains(p));
     let on_script = script.is_some() && pointer.is_some_and(|p| script_rect.contains(p));
     if resp.clicked() {
         if on_script {
             actions.push(Action::Select(id.clone()));
             actions.push(Action::Script(id.clone()));
+        } else if on_lock {
+            actions.push(Action::Lock(id.clone(), !locked));
         } else if on_arrow {
-            actions.push(Action::SetOpen(id.clone(), row.depth, !row.open));
+            // Alt on the arrow opens or closes the whole branch.
+            if ui.input(|i| i.modifiers.alt) {
+                actions.push(Action::Branch(id.clone(), !row.open));
+            } else {
+                actions.push(Action::SetOpen(id.clone(), row.depth, !row.open));
+            }
         } else if on_eye {
             actions.push(Action::EditorVisibility(id.clone(), !visible));
         } else {
@@ -947,7 +1109,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             });
         }
     }
-    if resp.double_clicked() && !on_arrow && !on_eye && !on_script {
+    if resp.double_clicked() && !on_arrow && !on_eye && !on_script && !on_lock {
         actions.push(Action::Focus(id.clone()));
     }
     // The menu acts on the selection: a right click on a row outside it selects that row first.
@@ -956,9 +1118,18 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
     }
     resp.context_menu(|ui| node_menu(ui, doc, Some(id), ctx.filtering, actions));
 
-    if resp.drag_started() {
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         let ids = if selected { doc.selected_roots() } else { vec![id.clone()] };
-        egui::DragAndDrop::set_payload(ui.ctx(), NodeDrag::new(doc, ids));
+        let item = dnd::Item { icon: glyph, color: glyph_color, label: doc.display_name(id), count: ids.len() };
+        dnd::begin(ui.ctx(), NodeDrag::new(doc, ids), item);
+    }
+    if egui::DragAndDrop::has_any_payload(ui.ctx())
+        && row.has_children
+        && !row.open
+        && resp.contains_pointer()
+        && dnd::dwell(ui.ctx(), resp.id, 0.65)
+    {
+        out.unfold = Some((id.clone(), row.depth));
     }
 
     // Drops. A node cannot be dropped on itself; between rows only makes sense in the tree, not in a search result.
@@ -980,11 +1151,10 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
             DropZone::After => drop(painter.hline(line_x, rect.bottom() - 1.0, stroke)),
             DropZone::On => drop(painter.rect_stroke(rect, 3.0, Stroke::new(1.5, color), StrokeKind::Inside)),
         }
-    } else if let Some(path) = resp.dnd_hover_payload::<AssetDrag>().and_then(|a| prefab_game_path(doc.root(), &a.0)) {
-        painter.rect_stroke(rect, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
-        if resp.dnd_release_payload::<AssetDrag>().is_some() {
-            actions.push(Action::Prefab { path, parent: Some(id.clone()) });
-            out.took_drop = true;
+    } else if resp.dnd_hover_payload::<AssetDrag>().is_some() {
+        out.took_drop = true;
+        if offer_files(doc, &resp, Some(id), actions) {
+            dnd::mark(&painter, rect, true);
         }
     }
     out
@@ -1028,7 +1198,7 @@ fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, fi
         if filtering && ui.button(format!("{}  {}", icon::LOCAL, t("hierarchy.reveal_match"))).clicked() {
             actions.push(Action::Reveal(id.clone()));
         }
-        if theme::menu_action(ui, icon::FRAME, t("hierarchy.frame"), "F", true).clicked() {
+        if theme::menu_action(ui, icon::FRAME, t("hierarchy.frame"), &Cmd::Frame.keys(), true).clicked() {
             actions.push(Action::Focus(id.clone()));
         }
         if let Some(oid) = doc.object(id) {
@@ -1050,16 +1220,94 @@ fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, fi
     ui.separator();
     let any = target.is_some() || !doc.selection().is_empty();
     let rename = target.or(doc.primary());
-    if theme::menu_action(ui, icon::COPY, t("hierarchy.duplicate"), "Ctrl+D", any).clicked() {
+    let mut command = |ui: &mut egui::Ui, glyph: &str, cmd: Cmd, enabled: bool| {
+        if theme::menu_action(ui, glyph, cmd.label(), &cmd.keys(), enabled).clicked() {
+            actions.push(Action::Command(cmd));
+            ui.close();
+        }
+    };
+    command(ui, icon::BROOM_NEW, Cmd::Cut, any);
+    command(ui, icon::COPY, Cmd::Copy, any);
+    command(ui, icon::IMPORT, Cmd::Paste, true);
+    if theme::menu_action(ui, icon::COPY, t("hierarchy.duplicate"), &Cmd::Duplicate.keys(), any).clicked() {
         actions.push(Action::Duplicate);
     }
-    if let (true, Some(id)) = (theme::menu_action(ui, icon::TEXT_T, t("hierarchy.rename"), "F2", rename.is_some()).clicked(), rename) {
+    if let (true, Some(id)) =
+        (theme::menu_action(ui, icon::TEXT_T, t("hierarchy.rename"), &Cmd::Rename.keys(), rename.is_some()).clicked(), rename)
+    {
         actions.push(Action::StartRename(id.clone()));
     }
-    if theme::menu_action(ui, icon::TRASH, t("hierarchy.delete"), "Del", any).clicked() {
+    if theme::menu_action(ui, icon::TRASH, t("hierarchy.delete"), &Cmd::Delete.keys(), any).clicked() {
         actions.push(Action::Delete);
     }
     ui.separator();
+    let mut command = |ui: &mut egui::Ui, glyph: &str, cmd: Cmd, enabled: bool| {
+        if theme::menu_action(ui, glyph, cmd.label(), &cmd.keys(), enabled).clicked() {
+            actions.push(Action::Command(cmd));
+            ui.close();
+        }
+    };
+    command(ui, icon::HIERARCHY, Cmd::Group, any);
+    if any && doc.selection().iter().any(|id| !doc.children(id).is_empty()) {
+        command(ui, icon::HIERARCHY, Cmd::Ungroup, true);
+    }
+    command(ui, icon::MOVE, Cmd::DropFloor, any);
+    if target.is_some_and(|id| super::view::has_camera(doc, id)) {
+        ui.menu_button(format!("{}   {}", icon::CAMERA, t("menus.camera")), |ui| {
+            for cmd in [Cmd::LookThrough, Cmd::AlignCamera, Cmd::AlignView, Cmd::ActivateCamera, Cmd::LockCamera] {
+                command(ui, icon::CAMERA, cmd, true);
+            }
+        });
+    }
+    ui.menu_button(format!("{}   {}", icon::EYE, t("menus.visibility")), |ui| {
+        for (glyph, cmd) in [
+            (icon::LOCAL, Cmd::Isolate),
+            (icon::PLUS, Cmd::IsolateAdd),
+            (icon::CLOSE, Cmd::IsolateRemove),
+            (icon::EYE_SLASH, Cmd::HideSelected),
+            (icon::EYE_SLASH, Cmd::HideOthers),
+        ] {
+            command(ui, glyph, cmd, any);
+        }
+        command(ui, icon::EYE, Cmd::ShowAll, !doc.hidden.is_empty() || doc.isolated.is_some());
+    });
+    ui.menu_button(format!("{}   {}", icon::LOCK, t("menus.lock")), |ui| {
+        command(ui, icon::LOCK, Cmd::LockSelected, any);
+        command(ui, icon::LOCK, Cmd::LockChildren, any);
+        command(ui, icon::LOCK_OPEN, Cmd::UnlockSelected, any);
+        command(ui, icon::LOCK_OPEN, Cmd::UnlockAll, !doc.locked.is_empty());
+    });
+    if let Some(id) = target {
+        ui.menu_button(format!("{}   {}", icon::COPY, t("hierarchy.copy_as")), |ui| {
+            let mut path = vec![doc.display_name(id)];
+            let mut parent = doc.parent(id);
+            while let Some(p) = parent {
+                path.push(doc.display_name(&p));
+                parent = doc.parent(&p);
+            }
+            path.reverse();
+            for (label, text) in [
+                (t("hierarchy.copy_name"), doc.name(id)),
+                (t("hierarchy.copy_path"), path.join("/")),
+                (t("hierarchy.copy_id"), format!("#{id}")),
+            ] {
+                if ui.button(label).on_hover_text(&text).clicked() {
+                    ui.ctx().copy_text(text);
+                    ui.close();
+                }
+            }
+        });
+        if !doc.children(id).is_empty() {
+            for (open, label) in [(true, t("hierarchy.expand_branch")), (false, t("hierarchy.collapse_branch"))] {
+                let glyph = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+                if theme::menu_action(ui, glyph, label, "", true).clicked() {
+                    actions.push(Action::Branch(id.clone(), open));
+                    ui.close();
+                }
+            }
+        }
+        ui.separator();
+    }
     if ui.add_enabled(any, egui::Button::new(format!("{}  {}", icon::ROOT, t("hierarchy.move_to_root")))).clicked() {
         actions.push(Action::MoveToRoot);
     }

@@ -43,16 +43,24 @@ pub enum SceneEvent {
     Info(String),
     /// Move the scene view's camera to look at this node.
     Focus(NodeId),
+    /// Select this node and look at it.
+    Reveal(NodeId),
+    /// Show a file in the Project panel.
+    Locate(PathBuf),
     /// Open a project file in the editor (a script of a node, a prefab).
     OpenFile(PathBuf),
+    /// Run an editor command (a button inside a panel for something the workspace does).
+    Command(crate::keys::Cmd),
+    /// The nodes already have another script: ask before replacing it.
+    ReplaceScript(Vec<NodeId>, String),
     /// Ask the workspace for a path, then save this node as a prefab.
     MakePrefab(NodeId),
 }
 
-/// Drag-and-drop payload: a project file dragged from the explorer (absolute path). Panels accept it with
-/// `Response::dnd_release_payload::<AssetDrag>()`.
+/// Drag-and-drop payload: the project file or folder under the pointer (absolute path) and everything dragged with it.
+/// Panels accept it with `Response::dnd_release_payload::<AssetDrag>()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssetDrag(pub PathBuf);
+pub struct AssetDrag(pub PathBuf, pub Vec<PathBuf>);
 
 /// Both the tree and Inspector go to the project's script tab. Keep the
 /// project's spelling as its document key; resolve links only for the check.

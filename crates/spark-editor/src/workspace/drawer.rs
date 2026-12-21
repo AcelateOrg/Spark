@@ -21,7 +21,7 @@ pub(super) struct Geometry {
 }
 
 pub(super) fn is_panel(tab: &Tab) -> bool {
-    matches!(tab, Tab::Explorer | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene)
+    matches!(tab, Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene)
 }
 
 const ROOT: NodePath = NodePath::MAIN_ROOT;

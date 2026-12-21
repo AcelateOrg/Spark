@@ -13,6 +13,7 @@ pub(crate) struct Preferences {
     search: String,
     preview: bool,
     section: usize,
+    keys: super::keyboard::KeyPage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,12 @@ pub(crate) enum Decision {
 
 impl Preferences {
     pub(crate) fn new(settings: &Settings) -> Self {
-        Self { draft: settings.clone(), search: String::new(), preview: false, section: 0 }
+        Self { draft: settings.clone(), search: String::new(), preview: false, section: 0, keys: Default::default() }
+    }
+
+    /// Opens on the list of commands and their keys.
+    pub(crate) fn keyboard(settings: &Settings) -> Self {
+        Self { section: 3, ..Self::new(settings) }
     }
 
     /// The rest of Settings also holds live session state. Applying a preference
@@ -34,6 +40,7 @@ impl Preferences {
         settings.language = form.language;
         settings.ui_scale = form.ui_scale;
         settings.play_key = form.play_key;
+        settings.keymap.clone_from(&form.keymap);
         settings.editor_font_size = form.editor_font_size;
         settings.save_before_run = form.save_before_run;
         settings.check_on_save = form.check_on_save;
@@ -53,9 +60,10 @@ impl Preferences {
             (icon::TEXT_T, t("preferences.appearance")),
             (icon::FOLDER, t("settings.explorer")),
             (icon::RUN, t("settings.run")),
+            (icon::KEYBOARD, t("keys.nav")),
             (icon::INFO, t("preferences.unknown")),
         ];
-        let count = if self.draft.unrecognized.is_empty() { 3 } else { 4 };
+        let count = if self.draft.unrecognized.is_empty() { 4 } else { 5 };
         let mut body = |ui: &mut egui::Ui| {
             if query.is_empty() && width < 560. {
                 ui.horizontal_wrapped(|ui| {
@@ -246,8 +254,13 @@ impl Preferences {
                 ui.colored_label(theme::WARN, t("settings.spark_missing"));
             }
         }
+        let keys = if query.is_empty() { self.section == 3 } else { super::keyboard::KeyPage::matches(query) };
+        if keys {
+            any = true;
+            self.keys.ui(ui, draft, query);
+        }
         if !draft.unrecognized.is_empty()
-            && ((query.is_empty() && self.section == 3)
+            && ((query.is_empty() && self.section == 4)
                 || (!query.is_empty() && draft.unrecognized.keys().any(|name| name.to_lowercase().contains(query))))
         {
             any = true;

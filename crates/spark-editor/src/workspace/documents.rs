@@ -575,6 +575,24 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                             .layouter(&mut layouter)
                             .show(ui)
                     });
+                    if let Some(drag) = output.response.response.dnd_hover_payload::<crate::scene::AssetDrag>()
+                        && let Some(pointer) = ui.ctx().pointer_latest_pos()
+                    {
+                        let alone = ui.input(|i| i.modifiers.shift);
+                        let snippet = path_snippet(root, &drag, lang, alone);
+                        let at = output.galley.cursor_from_pos(pointer - output.galley_pos);
+                        // Show where the text will go.
+                        let caret = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
+                        ui.painter().vline(caret.left(), caret.y_range(), (2., theme::ACCENT));
+                        crate::dnd::hint(ui.ctx(), crate::dnd::Verb::Insert, snippet.lines().next().unwrap_or_default());
+                        if output.response.response.dnd_release_payload::<crate::scene::AssetDrag>().is_some() {
+                            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(at)));
+                            output.state.clone().store(ui.ctx(), id);
+                            // The next frame types it, so it is one ordinary, undoable edit.
+                            navigation.input = Some(egui::Event::Paste(snippet));
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     navigation::selection_menu::show(
                         ui,
                         &mut output,
@@ -706,6 +724,54 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
         });
     });
     event
+}
+
+/// A string literal Luau reads back as `text`.
+pub(crate) fn luau_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// What a dropped project file becomes in the text: the call that loads it in a script (Shift = only its path), the
+/// path everywhere else. Always the game's own path, never one of this computer.
+fn path_snippet(root: &Path, drag: &crate::scene::AssetDrag, lang: Lang, alone: bool) -> String {
+    use crate::scene::view::AssetKind;
+    let files: Vec<&PathBuf> = if drag.1.is_empty() { vec![&drag.0] } else { drag.1.iter().collect() };
+    let one = |path: &Path| {
+        let game = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        if lang != Lang::Luau {
+            return game;
+        }
+        let text = luau_string(&game);
+        if alone || path.is_dir() {
+            return text;
+        }
+        match AssetKind::of(path) {
+            AssetKind::Image => format!("Texture.load({text})"),
+            AssetKind::Model => format!("Model.load({text})"),
+            AssetKind::Shader => format!("Shader.load({text})"),
+            AssetKind::Sound => format!("sound.play({text})"),
+            AssetKind::Script => {
+                // Modules are named from the game folder, without the extension.
+                let module = game.trim_end_matches(".luau").trim_end_matches(".lua");
+                format!("require({})", luau_string(&format!("@game/{module}")))
+            }
+            AssetKind::Prefab => format!("spawn({text})"),
+            _ => text,
+        }
+    };
+    files.into_iter().map(|p| one(p)).collect::<Vec<_>>().join(if lang == Lang::Luau { ", " } else { "\n" })
 }
 
 fn layout_job(text: &str, spans: Vec<syntax::Span>, font: &FontId) -> LayoutJob {

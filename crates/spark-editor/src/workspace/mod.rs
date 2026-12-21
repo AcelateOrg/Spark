@@ -8,6 +8,7 @@ mod actions;
 mod assets;
 mod assistant;
 mod chrome;
+mod commands;
 mod console;
 mod dialogs;
 mod documents;
@@ -16,16 +17,20 @@ mod explorer;
 pub(crate) use explorer::file_kind;
 mod export_plan;
 mod game;
+mod history;
 mod intake;
 mod launch;
 mod layout;
 mod layout_profiles;
+mod menus;
 mod palette;
 mod problems;
 mod profiler;
 mod project_options;
+mod search;
 mod terrain_brush;
 mod tilemap;
+mod transfer;
 mod viewer;
 mod viewport;
 mod watcher;
@@ -74,6 +79,28 @@ pub enum ImportPin {
 #[derive(Clone, Debug)]
 pub enum Action {
     OpenFile(PathBuf),
+    /// A command of the shared registry.
+    Cmd(crate::keys::Cmd),
+    /// Go to a saved view, or (`true`) save the current one under this digit.
+    Bookmark(u8, bool),
+    /// Move (or, `true`, copy) project files into a folder: asks first.
+    Transfer(Vec<PathBuf>, PathBuf, bool),
+    /// Several files to the trash, after one question.
+    DeleteFiles(Vec<PathBuf>),
+    /// Bring files and folders from outside the project into a folder of it.
+    ImportDropped(PathBuf, Vec<PathBuf>),
+    /// A new script with the usual callbacks.
+    NewScript(PathBuf),
+    /// Select the nodes of the open scene that use this file.
+    SelectUsers(PathBuf),
+    TabClosed(Tab),
+    /// Close the other files of the tab's group, or (`true`) the ones after it.
+    CloseOthers(Tab, bool),
+    TogglePin(Tab),
+    /// Open the dialog that saves the node as a prefab in this folder.
+    PrefabInto(engine::NodeId, PathBuf),
+    /// Replace the scripts of the nodes (confirmed).
+    ReplaceScript(Vec<engine::NodeId>, String),
     /// Navigate inside the project, without opening another editor or an external program.
     Locate(PathBuf),
     /// Open in the code editor even if the file has a preview (`.gltf`).
@@ -164,8 +191,6 @@ pub enum Action {
     NewScene(PathBuf),
     /// Add a node to the open scene (at the place the scene view looks at).
     SceneCreate(NewNode),
-    SceneDelete(SceneSelection),
-    SceneDuplicate(SceneSelection),
     AddComponent,
     /// Ask for the prefab path, then create it from this node.
     MakePrefab(engine::NodeId),
@@ -201,7 +226,6 @@ pub enum Action {
     /// Select a node of the open scene and look at it.
     SceneSelect(engine::NodeId),
     SceneSelectByName(String),
-    FrameSelection,
     /// Place an instance of this prefab (game path) where the scene view looks.
     ScenePrefab(String),
     /// Show the code area: the last code tab, else the start page.
@@ -227,6 +251,8 @@ pub enum Tab {
     Viewport,
     /// The nodes of the open scene document.
     Hierarchy,
+    /// The undo steps of the open scene.
+    History,
     /// Properties of the selected node (or of the scene's environment).
     Inspector,
     /// The scene document in 3D: select and transform nodes.
@@ -244,6 +270,19 @@ pub enum Tab {
 enum Dialog {
     Launch(LaunchReview),
     ImportAssets(Box<intake::Batch>),
+    Transfer(Box<transfer::Transfer>),
+    NewScript {
+        dir: PathBuf,
+        name: String,
+        error: Option<String>,
+    },
+    ReplaceScript {
+        nodes: Vec<engine::NodeId>,
+        path: String,
+    },
+    DeleteMany {
+        files: Vec<PathBuf>,
+    },
     TerrainBrush(Box<terrain_brush::Brush>),
     ExportPlan(Box<export_plan::Preview>),
     NewFile {
@@ -304,6 +343,7 @@ fn dismissable(d: &Dialog) -> bool {
     !matches!(d, Dialog::TerrainBrush(brush) if brush.pending())
         && !matches!(d, Dialog::SceneDraft { .. })
         && !matches!(d, Dialog::ImportAssets(batch) if batch.running())
+        && !matches!(d, Dialog::Transfer(job) if job.running())
 }
 
 pub struct Workspace {
@@ -353,6 +393,20 @@ pub struct Workspace {
     drafted: u64,
     /// The command palette and the insert picker.
     palette: Palette,
+    search: search::TextSearch,
+    history: history::HistoryPanel,
+    /// What the editor remembers about this project outside of it.
+    local: crate::project_state::Store,
+    marks_due: bool,
+    clipboard: Option<crate::scene::document::Clipboard>,
+    /// Names of the copied nodes, for the system clipboard.
+    clipboard_text: Option<String>,
+    /// A panel shown over the whole window.
+    maximized: Option<Tab>,
+    hovered_tab: Option<Tab>,
+    closed_tabs: Vec<Tab>,
+    visited: Vec<Tab>,
+    visited_at: usize,
     /// Credentials of the assistant, looked up when the panel is first shown.
     ai_auth: Option<Result<crate::ai::claude::Auth, String>>,
     /// The provider and endpoint the assistant's conversation runs on.
@@ -360,22 +414,6 @@ pub struct Workspace {
     /// A question for the assistant from the screenshot mode, sent on the next frame.
     pub(crate) shot_ask: Option<String>,
     shot_asked: bool,
-}
-
-/// A selection command is a reference to the objects shown in the menu,
-/// not an instruction to act on whichever nodes happen to be selected later.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SceneSelection {
-    path: PathBuf,
-    revision: u64,
-    nodes: Vec<engine::NodeId>,
-    title: String,
-}
-
-impl SceneSelection {
-    fn label(&self, action: &str) -> String {
-        format!("{action}: {}", self.title)
-    }
 }
 
 /// Initial topology only. The first draw adapts the sizes to the viewport in logical points.
@@ -386,7 +424,7 @@ fn default_layout() -> DockState<Tab> {
     // Hierarchy beside Project without moving any document or tool tabs.
     let [authoring, _inspector] = tree.split_right(NodeIndex::root(), 0.76, vec![Tab::Inspector]);
     let [center, _hierarchy] = tree.split_left(authoring, 0.22, vec![Tab::Hierarchy]);
-    tree.split_below(center, 0.76, vec![Tab::Explorer, Tab::Console, Tab::Problems]);
+    tree.split_below(center, 0.76, vec![Tab::Explorer, Tab::Console, Tab::Problems, Tab::History]);
     dock
 }
 
@@ -466,6 +504,17 @@ impl Workspace {
             },
             drafted: 0,
             palette: Palette::default(),
+            search: Default::default(),
+            history: Default::default(),
+            local: crate::project_state::Store::load(&project.root),
+            marks_due: false,
+            clipboard: None,
+            clipboard_text: None,
+            maximized: None,
+            hovered_tab: None,
+            closed_tabs: Vec::new(),
+            visited: Vec::new(),
+            visited_at: 0,
             assistant: Default::default(),
             ai_auth: None,
             ai_agent_for: None,
@@ -728,6 +777,20 @@ impl Workspace {
                     self.inspector.preview_section(doc, &step[8..]);
                 }
             }
+            step if step.starts_with("cmd:") => {
+                if let Some(spec) = crate::keys::COMMANDS.iter().find(|spec| spec.id == &step[4..]) {
+                    self.run_command(spec.cmd, settings, toasts);
+                }
+            }
+            step if step.starts_with("pick:") => {
+                // Names separated by `+`.
+                if let Some(doc) = &mut self.scene {
+                    let names: Vec<&str> = step[5..].split('+').collect();
+                    let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                    let ids = rows.into_iter().map(|r| r.id).filter(|id| names.contains(&doc.name(id).as_str())).collect();
+                    doc.set_selection(ids);
+                }
+            }
             "select" => {
                 if let Some(doc) = &mut self.scene {
                     let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
@@ -867,6 +930,7 @@ impl Workspace {
         self.hierarchy = HierarchyPanel::default();
         self.inspector = InspectorPanel::default();
         self.failed_nodes.clear();
+        self.load_marks();
         self.show_tab(Tab::SceneView);
     }
 

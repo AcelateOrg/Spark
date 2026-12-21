@@ -8,6 +8,7 @@ use spark_project::template::Template;
 
 use crate::app::AppAction;
 use crate::i18n::{Lang, t, tf};
+mod keyboard;
 mod preferences;
 mod starters;
 use crate::settings::{Settings, now_unix};

@@ -19,8 +19,12 @@ use engine::{
 use spark_reflect::Value;
 use spark_scene::{FsLoader, PrefabSource, ReloadReport, collapse, expand_named, load_scene, reload_prefabs_with, to_string};
 
+mod floor;
 mod overrides;
 mod reparent;
+mod tools;
+pub use floor::Settle;
+pub use tools::{Clipboard, Step};
 
 /// Something the editor can create from its menus.
 #[derive(Clone, Debug, PartialEq)]
@@ -213,7 +217,13 @@ pub struct SceneDocument {
     creation_names: CreationNames,
     selection: Vec<NodeId>,
     /// A view mask only. Never serialized or pushed onto the command stack.
-    pub(super) hidden: HashSet<NodeId>,
+    pub(crate) hidden: HashSet<NodeId>,
+    /// Isolation mode: only these nodes (with their children) are shown. Like `hidden`, never part of the file.
+    pub(crate) isolated: Option<HashSet<NodeId>>,
+    /// Protected from edits and from picking in the view. The workspace keeps the set in the project's local state.
+    pub(crate) locked: HashSet<NodeId>,
+    /// What an undo step was, for the history panel: a command alone does not tell a paste from a new object.
+    notes: HashMap<u64, &'static str>,
     recent_deletion: Option<(u64, std::time::Instant, String, usize)>,
     /// Baselines for hot reload, including instances only in history. A matching id does not imply membership.
     instances: HashMap<NodeId, PrefabInstance>,
@@ -260,6 +270,9 @@ impl SceneDocument {
             creation_names: Default::default(),
             selection: Vec::new(),
             hidden: HashSet::new(),
+            isolated: None,
+            locked: HashSet::new(),
+            notes: HashMap::new(),
             recent_deletion: None,
             instances: HashMap::new(),
             prefab_loader: FsLoader::new(root, true),
@@ -312,6 +325,7 @@ impl SceneDocument {
         let mut fresh = Self::open(&self.root, &self.path)?;
         fresh.revision = self.revision + 1;
         fresh.selection = self.selection.iter().filter(|id| fresh.world.find_node(id).is_some()).cloned().collect();
+        self.hand_over_marks(&mut fresh);
         *self = fresh;
         Ok(())
     }
@@ -330,6 +344,7 @@ impl SceneDocument {
         doc.conflict = base != self.disk;
         doc.saved_state = u64::MAX;
         doc.revision = self.revision + 1;
+        self.hand_over_marks(&mut doc);
         *self = doc;
         Ok(())
     }
@@ -570,6 +585,7 @@ impl SceneDocument {
     }
 
     fn run(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
+        self.check_locks(&cmd)?;
         let state = self.history.state_id();
         let applied = self.history.apply(&mut self.world, cmd.clone()).map_err(|e| e.to_string())?;
         // Recording a command clears the redo stack: a prefab step that was undone and is now unreachable forgets its
@@ -577,7 +593,12 @@ impl SceneDocument {
         if let Some(post) = self.prefab_pre.remove(&state) {
             self.prefab_steps.remove(&post);
         }
-        self.applied.push(applied.resolved.clone().unwrap_or(cmd));
+        let done = applied.resolved.clone().unwrap_or(cmd);
+        // What is created while isolating belongs to the isolated set, or it would vanish at once.
+        if let Some(isolated) = &mut self.isolated {
+            spawned_ids(&done, isolated);
+        }
+        self.applied.push(done);
         self.after_change();
         Ok(applied.changed)
     }
@@ -640,18 +661,14 @@ impl SceneDocument {
         self.history.can_redo()
     }
 
-    /// Label of the step undo would revert (also for a file-owning prefab step, whose command has no useful label).
+    /// What undo would revert, in the user's language.
     pub fn undo_label(&self) -> Option<String> {
-        self.prefab_steps.get(&self.history.state_id()).map(|s| s.label.clone()).or_else(|| self.history.undo_label().map(str::to_string))
+        self.history.undo_steps().last().map(|step| self.describe(step).caption())
     }
 
-    /// Label of the step redo would re-apply.
+    /// What redo would bring back.
     pub fn redo_label(&self) -> Option<String> {
-        self.prefab_pre
-            .get(&self.history.state_id())
-            .and_then(|post| self.prefab_steps.get(post))
-            .map(|s| s.label.clone())
-            .or_else(|| self.history.redo_label().map(str::to_string))
+        self.history.redo_steps().last().map(|step| self.describe(step).caption())
     }
 
     /// Reverts the last step. `Ok(Some(label))` names what was undone; `Ok(None)` = nothing to undo.
@@ -783,20 +800,6 @@ impl SceneDocument {
         self.world.find_node(id)
     }
 
-    pub(super) fn masked(&self, id: &NodeId) -> bool {
-        if self.hidden.is_empty() {
-            return false;
-        }
-        let mut current = self.object(id);
-        while let Some(oid) = current {
-            if self.world.node_id_of(oid).is_some_and(|node| self.hidden.contains(node)) {
-                return true;
-            }
-            current = self.world.scene[oid].parent();
-        }
-        false
-    }
-
     pub fn id_of(&self, oid: ObjectId) -> Option<NodeId> {
         self.world.node_id_of(oid).cloned()
     }
@@ -885,7 +888,7 @@ impl SceneDocument {
 
     /// Import static geometry as authored nodes. Construct the complete subtree before
     /// spawning so a failed load cannot leave a partial model in the document.
-    pub(super) fn place_asset(&mut self, path: &str, position: Vec3, model: bool) -> Result<NodeId, String> {
+    pub(crate) fn place_asset(&mut self, path: &str, position: Vec3, model: bool) -> Result<NodeId, String> {
         let file = super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "png", "jpg", "jpeg", "webp"])
             .ok_or_else(|| crate::i18n::t("studio.drop_file").to_owned())?;
         let stem = Path::new(&file).file_stem().and_then(|n| n.to_str()).unwrap_or("Asset");
@@ -971,12 +974,13 @@ impl SceneDocument {
 
     /// The name for messages: the node's name, or its id when it has none.
     /// A free game path for a prefab made from `id`: `prefabs/<name>.prefab`, numbered when that exists.
-    pub fn suggest_prefab_path(&self, id: &NodeId) -> String {
+    pub fn suggest_prefab_path(&self, id: &NodeId, folder: &str) -> String {
+        let folder = if folder.is_empty() { String::new() } else { format!("{}/", folder.trim_end_matches('/')) };
         let name = self.display_name(id);
         let stem: String =
             name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c.to_ascii_lowercase() } else { '_' }).collect();
         (1..)
-            .map(|n| if n == 1 { format!("prefabs/{stem}.prefab") } else { format!("prefabs/{stem}_{n}.prefab") })
+            .map(|n| if n == 1 { format!("{folder}{stem}.prefab") } else { format!("{folder}{stem}_{n}.prefab") })
             .find(|p| !self.root.join(p).exists())
             .unwrap_or_default()
     }
@@ -1058,15 +1062,15 @@ impl SceneDocument {
             let shift = places[..n].iter().filter(|(p, i)| *p == parent && *i < at).count();
             let index = at.map(|i| i + 1 + shift);
             cmds.push(Command::Spawn { subtree: SceneDoc::new(copy), parent, index });
-            if let Some(inst) = self.world.prefab_instance(id) {
-                let members = inst.members.iter().filter_map(|(p, w)| map.get(w).map(|n| (p.clone(), n.clone()))).collect();
-                let replaced_components =
-                    inst.replaced_components.iter().filter_map(|(id, names)| map.get(id).map(|new| (new.clone(), names.clone()))).collect();
-                let copy = PrefabInstance { path: inst.path.clone(), members, replaced_components };
-                cmds.push(Command::Restore { node: map[id].clone(), state: ComponentState::Prefab(Some(copy)) });
+            // The instance itself, and every instance placed under a copied group.
+            let nested: Vec<(NodeId, PrefabInstance)> =
+                map.iter().filter_map(|(old, new)| Some((new.clone(), remap_instance(self.world.prefab_instance(old)?, &map)))).collect();
+            for (root, instance) in nested {
+                cmds.push(Command::Restore { node: root, state: ComponentState::Prefab(Some(instance)) });
             }
         }
         self.apply(Command::Batch(cmds))?;
+        self.note("history.duplicated");
         self.remember_instances();
         self.selection = roots.clone();
         Ok(roots)
@@ -1095,7 +1099,7 @@ impl SceneDocument {
                 None => true, // node fields and tags
             }
         };
-        let targets: Vec<&NodeId> = ids.iter().filter(has).collect();
+        let targets: Vec<&NodeId> = self.unlocked(ids)?.into_iter().filter(has).collect();
         let set = |id: &NodeId| Command::SetProperty { node: id.clone(), path: path.to_string(), value: value.clone() };
         let cmd = match targets.as_slice() {
             [] => return Ok(()),
@@ -1109,7 +1113,7 @@ impl SceneDocument {
     /// step, like [`SceneDocument::set_property`]).
     pub fn set_axis(&mut self, ids: &[NodeId], path: &str, axis: usize, x: f32, continuous: bool) -> Result<(), String> {
         let mut cmds = Vec::new();
-        for id in ids {
+        for id in self.unlocked(ids)? {
             let Some(o) = self.object(id) else { continue };
             let Ok(mut value) = engine::registry::registry().get_prop(&self.world.scene[o], path) else { continue };
             let slot = match &mut value {
@@ -1247,14 +1251,14 @@ impl SceneDocument {
             ));
         }
         let path = FsLoader::new(&self.root, true).resolve(prefab)?;
-        // The prefab's own place in the world is not part of it: instances say where they are.
-        let mut alone = World::new();
-        alone.assets.root = self.root.clone();
-        alone.assets.confine = true;
-        let mut root = subtree;
-        root.transform = engine::Transform::default();
-        alone.apply(&Command::Spawn { subtree: SceneDoc::new(root), parent: None, index: None }).map_err(|e| e.to_string())?;
-        let mut file = capture(&mut alone);
+        // The prefab's own place in the world is not part of it: instances say where they are. The capture runs in this
+        // world, because texture and mesh handles mean nothing in another one.
+        let place = std::mem::take(&mut self.world.scene[oid].transform);
+        let mut file = engine::doc::capture_subtrees(&mut self.world, &[oid]);
+        self.world.scene[oid].transform = place;
+        if let Some(root) = file.nodes.first_mut() {
+            root.parent = None;
+        }
         file.kind = FileKind::Prefab;
         file.environment = Environment::default();
         let text = to_string(&file).map_err(|e| e.to_string())?;
@@ -1284,6 +1288,7 @@ impl SceneDocument {
         self.history.seal();
         let post = self.history.state_id();
         self.prefab_pre.insert(pre, post);
+        self.note("history.prefab");
         self.prefab_steps.insert(post, PrefabStep { label, path, text, before, after, root: id.clone(), instance: inst });
         self.after_change();
         Ok(())
@@ -1308,6 +1313,16 @@ impl SceneDocument {
     pub fn mesh_source(&self, id: &NodeId) -> Option<MeshSource> {
         let o = &self.world.scene[self.object(id)?];
         o.mesh.map(|m| self.world.assets.mesh_source(m).clone())
+    }
+
+    /// The first mesh of a model file, and how many the file has.
+    pub(crate) fn model_mesh(&mut self, file: &str) -> Result<(MeshSource, usize), String> {
+        let empty = || crate::i18n::t("studio.empty_model").to_owned();
+        let model = self.world.assets.load_model(file)?;
+        let data = self.world.assets.model(model).ok_or_else(empty)?;
+        let parts: Vec<_> = data.meshes.iter().flatten().map(|part| part.mesh).collect();
+        let first = *parts.first().ok_or_else(empty)?;
+        Ok((self.world.assets.mesh_source(first).clone(), parts.len()))
     }
 
     /// Places an instance of a prefab file (game path, `prefabs/door.prefab`) under `parent` at `position` (in the
@@ -1397,6 +1412,18 @@ fn remap_copy(n: &mut NodeDoc, world: &mut World, reserved: &mut HashSet<NodeId>
     }
     for c in &mut n.children {
         remap_copy(c, world, reserved, map);
+    }
+}
+
+fn remap_instance(inst: &PrefabInstance, map: &HashMap<NodeId, NodeId>) -> PrefabInstance {
+    PrefabInstance {
+        path: inst.path.clone(),
+        members: inst.members.iter().filter_map(|(p, w)| map.get(w).map(|n| (p.clone(), n.clone()))).collect(),
+        replaced_components: inst
+            .replaced_components
+            .iter()
+            .filter_map(|(id, names)| map.get(id).map(|new| (new.clone(), names.clone())))
+            .collect(),
     }
 }
 

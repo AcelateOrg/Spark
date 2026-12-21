@@ -325,10 +325,7 @@ impl Binding {
 
     /// Usable while a text field has the focus: it cannot type a character.
     fn while_typing(self) -> bool {
-        (self.ctrl != self.alt && !matches!(self.key, Key::ArrowLeft | Key::ArrowRight))
-            || (self.ctrl && self.alt)
-            || self.alt
-            || function_key(self.key)
+        self.ctrl || self.alt || function_key(self.key)
     }
 
     fn matches(self, event: &Event) -> bool {
@@ -394,10 +391,7 @@ pub fn take(input: &mut egui::InputState, scope: Scope, typing: bool, allowed: i
     let mut out = Vec::new();
     for spec in COMMANDS.iter().filter(|spec| spec.scope == scope) {
         for binding in bindings(spec.cmd) {
-            if (!typing || binding.while_typing())
-                && input.events.iter().any(|e| binding.matches(e))
-                && allowed(spec.cmd)
-            {
+            if (!typing || binding.while_typing()) && input.events.iter().any(|e| binding.matches(e)) && allowed(spec.cmd) {
                 input.events.retain(|e| !binding.matches(e));
                 out.push(spec.cmd);
             }

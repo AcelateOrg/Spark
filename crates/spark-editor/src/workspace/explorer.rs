@@ -8,9 +8,11 @@ use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, vec2};
 
 use super::Action;
 use crate::i18n::{t, tf};
+use crate::keys::Cmd;
 use crate::theme::{self, icon};
 
 mod browser;
+mod files;
 mod navigation;
 mod selection;
 mod shortcuts;
@@ -224,6 +226,11 @@ pub struct Explorer {
     pending_scan: Option<Receiver<Scan>>,
     index_version: u64,
     scan_issue: Option<String>,
+    focus_id: Option<egui::Id>,
+    held: files::Held,
+    /// Folders to go back and forward to.
+    behind: Vec<PathBuf>,
+    ahead: Vec<PathBuf>,
 }
 
 impl Explorer {
@@ -259,6 +266,10 @@ impl Explorer {
             pending_scan: None,
             index_version: 0,
             scan_issue: None,
+            focus_id: None,
+            held: Default::default(),
+            behind: Vec::new(),
+            ahead: Vec::new(),
         }
     }
 
@@ -444,7 +455,10 @@ fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
     if theme::menu_action(ui, icon::FILE_PLUS, t("explorer.new_file"), "", true).clicked() {
         actions.push(Action::NewFile(dir.to_path_buf()));
     }
-    if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), "", true).clicked() {
+    if theme::menu_action(ui, icon::SCRIPT, t("explorer.new_script"), "", true).clicked() {
+        actions.push(Action::NewScript(dir.to_path_buf()));
+    }
+    if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), &Cmd::FilesFolder.keys(), true).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }
     if theme::menu_action(ui, icon::IMPORT, t("intake.menu"), "", true).clicked() {
@@ -508,11 +522,14 @@ fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Acti
         actions.push(Action::Reveal(path.to_path_buf()));
     }
     copy_paths(ui, root, path);
+    if theme::menu_action(ui, icon::HIERARCHY, t("explorer.show_users"), "", true).clicked() {
+        actions.push(Action::SelectUsers(path.to_path_buf()));
+    }
     ui.separator();
-    if theme::menu_action(ui, icon::TEXT_T, t("explorer.rename"), "", true).clicked() {
+    if theme::menu_action(ui, icon::TEXT_T, t("explorer.rename"), &Cmd::FilesRename.keys(), true).clicked() {
         actions.push(Action::Rename(path.to_path_buf()));
     }
-    if theme::menu_action(ui, icon::TRASH, t("explorer.delete"), "", true).clicked() {
+    if theme::menu_action(ui, icon::TRASH, t("explorer.delete"), &Cmd::FilesDelete.keys(), true).clicked() {
         actions.push(Action::Delete(path.to_path_buf()));
     }
 }

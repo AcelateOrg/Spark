@@ -26,14 +26,6 @@ impl Workspace {
             other => other,
         };
         let (action, save_before_run) = self.review_launch(action, settings.save_before_run)?;
-        // Repeat the context check at dispatch: palette and menu entries are
-        // not permission to change the selection later in a different workspace.
-        if let Action::SceneDelete(target) | Action::SceneDuplicate(target) = &action
-            && self.scene_selection().as_ref() != Some(target)
-        {
-            toasts.info(t("hierarchy.selection_changed"));
-            return None;
-        }
         if self.scene.is_some()
             && !self.scene_commands()
             && matches!(
@@ -50,6 +42,46 @@ impl Workspace {
         }
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {
+            Action::Cmd(cmd) => return self.run_command(cmd, settings, toasts),
+            Action::Bookmark(slot, save) => self.use_bookmark(slot, save, toasts),
+            Action::Transfer(files, dir, copy) => {
+                if self.dialog.is_none() {
+                    match super::transfer::Transfer::new(&self.project.root, files, dir, copy) {
+                        Ok(Some(job)) => self.open_dialog(Dialog::Transfer(Box::new(job))),
+                        Ok(None) => {}
+                        Err(e) => toasts.info(e),
+                    }
+                }
+            }
+            Action::ImportDropped(dir, files) => {
+                if let [one] = files.as_slice()
+                    && (one.file_name().is_some_and(|n| n == spark_project::manifest::FILE)
+                        || one.join(spark_project::manifest::FILE).is_file())
+                {
+                    return self.open_outside(one.clone(), toasts);
+                }
+                return self.handle(Action::ImportAssets { dir, files }, settings, toasts);
+            }
+            Action::DeleteFiles(files) => self.open_dialog(Dialog::DeleteMany { files }),
+            Action::NewScript(dir) => self.open_dialog(Dialog::NewScript { dir, name: "script.luau".into(), error: None }),
+            Action::SelectUsers(path) => self.select_users(&path, toasts),
+            Action::TabClosed(tab) => self.tab_closed(tab),
+            Action::CloseOthers(tab, after) => self.close_others(&tab, after),
+            Action::TogglePin(tab) => self.toggle_pin(&tab),
+            Action::PrefabInto(id, dir) => {
+                if let Some(doc) = &self.scene {
+                    let folder = dir.strip_prefix(&self.project.root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+                    let path = doc.suggest_prefab_path(&id, &folder);
+                    self.open_dialog(Dialog::MakePrefab { node: id, path, error: None });
+                }
+            }
+            Action::ReplaceScript(nodes, path) => {
+                if let Some(doc) = &mut self.scene
+                    && let Err(e) = crate::scene::view::attach_script(doc, &nodes, &path, true)
+                {
+                    toasts.error(e);
+                }
+            }
             Action::OpenFile(path) => self.open_file(&path, None, toasts),
             Action::Locate(path) => {
                 self.explorer.locate(&path);
@@ -410,16 +442,6 @@ impl Workspace {
                     toasts.info(t("scene.none_open"));
                 }
             }
-            Action::FrameSelection => {
-                if let Some(doc) = &self.scene
-                    && let Some(id) = doc.primary()
-                {
-                    self.scene_view.focus(doc, id);
-                    self.hierarchy.reveal(doc, id);
-                    self.scene_focus = true;
-                    self.show_tab(Tab::SceneView);
-                }
-            }
             Action::SceneSelect(id) => {
                 if let Some(doc) = &mut self.scene {
                     doc.select(id.clone());
@@ -471,11 +493,6 @@ impl Workspace {
                     toasts.info(t("scene.none_open"));
                 }
             }
-            Action::SceneDelete(_) => {
-                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::delete_selected) {
-                    toasts.error(e);
-                }
-            }
             Action::AddComponent => {
                 if self.can_add_component() {
                     self.show_tab(Tab::Inspector);
@@ -486,17 +503,12 @@ impl Workspace {
                     toasts.info(t("hierarchy.check_selection"));
                 }
             }
-            Action::SceneDuplicate(_) => {
-                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::duplicate_selected) {
-                    toasts.error(e);
-                }
-            }
             Action::MakePrefab(id) => {
                 let Some(doc) = &self.scene else {
                     toasts.info(t("scene.none_open"));
                     return None;
                 };
-                let path = doc.suggest_prefab_path(&id);
+                let path = doc.suggest_prefab_path(&id, "prefabs");
                 self.open_dialog(Dialog::MakePrefab { node: id, path, error: None });
             }
             Action::CreatePrefab(id, path) => {
@@ -504,6 +516,13 @@ impl Workspace {
                     toasts.info(t("scene.none_open"));
                     return None;
                 };
+                // A drop may name a folder that is not there yet.
+                if let Some(dir) = self.project.root.join(&path).parent()
+                    && let Err(e) = std::fs::create_dir_all(dir)
+                {
+                    toasts.error(e.to_string());
+                    return None;
+                }
                 match doc.make_prefab(&id, &path) {
                     Ok(()) => {
                         self.explorer.invalidate();
@@ -795,7 +814,7 @@ impl Workspace {
         }
     }
 
-    fn request_close_doc(&mut self, path: PathBuf) {
+    pub(super) fn request_close_doc(&mut self, path: PathBuf) {
         if self.docs.get(&path).is_some_and(|doc| doc.requires_review()) {
             self.open_dialog(Dialog::CloseUnsaved { path });
         } else {
@@ -803,7 +822,8 @@ impl Workspace {
         }
     }
 
-    fn close_asset(&mut self, path: &Path) {
+    pub(super) fn close_asset(&mut self, path: &Path) {
+        self.tab_closed(Tab::Asset(path.to_path_buf()));
         if let Some(at) = self.dock.find_tab(&Tab::Asset(path.to_path_buf())) {
             self.dock.remove_tab(at);
         }
@@ -811,6 +831,7 @@ impl Workspace {
     }
 
     fn close_doc(&mut self, path: &Path) {
+        self.tab_closed(Tab::Doc(path.to_path_buf()));
         if let Some(at) = self.dock.find_tab(&Tab::Doc(path.to_path_buf())) {
             self.dock.remove_tab(at);
         }
@@ -881,6 +902,9 @@ impl Workspace {
         if tab != Tab::Viewport {
             self.viewport.maximized = false;
         }
+        if self.maximized.as_ref().is_some_and(|shown| *shown != tab) {
+            self.maximized = None;
+        }
         // Explorer and assistant reveals bypass Action::ShowTab.
         match &tab {
             Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.scene_focus = true,
@@ -922,7 +946,7 @@ impl Workspace {
                 }
             }
             None => match &tab {
-                Tab::Explorer | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
+                Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
                     let near = [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]
                         .iter()
                         .find_map(|t| self.dock.find_tab(t));

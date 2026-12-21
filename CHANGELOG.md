@@ -13,6 +13,19 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+- Spark Editor: preview the selected camera inside the scene view, look and steer through it, align cameras and views
+  (Ctrl+Shift+F), and keep up to nine view bookmarks per scene on the digit keys.
+- Spark Editor: isolate, hide and lock objects without changing the scene file, set them down on the surface below
+  (End), group them (Ctrl+G) and copy them between scenes.
+- Spark Editor: a History panel over the existing undo steps, favorite inspector properties, expressions such as `2*5`
+  and `+=1` in number fields, and copying whole components.
+- Spark Editor: drag files, folders and objects between all panels. Moving files updates the references Spark tracks and
+  lists the ones it cannot update before anything is moved.
+- Spark Editor: every shortcut can be changed in the settings. **Changed defaults:** Ctrl+P opens a file (was Play, use
+  F5), Ctrl+Shift+P opens the command palette (was Pause, use F6), Ctrl+Shift+S saves under a new name (Save all is
+  Ctrl+Alt+S).
+- A prefab made from a textured object keeps its textures.
+
 - Spark Editor and `spark new` now offer exactly four starters. Use `3d` for the editable scene (formerly `scene`), `2d` for a square, `app` for native Spark UI controls and `empty` for Luau callbacks. The previous genre templates have been removed. Existing projects keep their files.
 
 - The [examples](examples/README.md) now start with two small projects: Tiny Kite (2D) and Alpine Post (3D).

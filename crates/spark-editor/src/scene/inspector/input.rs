@@ -1,4 +1,5 @@
 //! Keep keystrokes outside the scene history. Dragging still produces one continuous edit.
+use super::math::{self, Typed};
 use super::{Cx, Meta, drag_speed, from_shown, shown_range, t, theme, to_shown, unit_suffix};
 use eframe::egui;
 use std::collections::HashMap;
@@ -157,12 +158,12 @@ pub(super) fn escape_pressed(ui: &egui::Ui) -> bool {
     ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })))
 }
 
-fn parse_number(text: &str, integer: bool, range: (f64, f64)) -> Option<f64> {
-    let normalized = text.trim().replace('−', "-").replace(',', ".");
-    let n = normalized.parse::<f64>().ok()?;
+fn accept(n: f64, integer: bool, range: (f64, f64)) -> Option<f64> {
+    // 10/3 in a whole-number field means the nearest one.
+    let n = if integer { n.round() } else { n };
     (n.is_finite()
         && (range.0..=range.1).contains(&n)
-        && if integer { n.fract() == 0. && n >= i64::MIN as f64 && n < i64::MAX as f64 } else { n.abs() <= f32::MAX as f64 })
+        && if integer { n >= i64::MIN as f64 && n < i64::MAX as f64 } else { n.abs() <= f32::MAX as f64 })
     .then_some(n)
 }
 
@@ -184,7 +185,28 @@ pub(super) fn number(
         let current = if mixed { String::new() } else { shown.to_string() };
         let raw = text_field(ui, cx.text, key, &current, !meta.read_only, ui.available_width())?;
         cx.end = true;
-        return match parse_number(&raw, is_int, range) {
+        let typed = math::parse(&raw);
+        if let Some(Typed::Change(op, by)) = typed
+            && cx.multiple
+            && matches!(cx.owner, super::FieldOwner::Component)
+        {
+            let (path, axis) = key.rsplit_once('#').map_or((key, None), |(path, n)| (path, n.parse::<usize>().ok()));
+            // Angles are shown in degrees: a sum is converted, a factor is not.
+            let by = if matches!(op, '+' | '-') { from_shown(meta, by) } else { by };
+            cx.edits.push(super::Edit {
+                path: path.to_owned(),
+                value: super::Value::None,
+                continuous: false,
+                axis: axis.map(|axis| (axis, 0.)),
+                change: Some((op, by)),
+            });
+            return None;
+        }
+        let typed = typed.map(|typed| match typed {
+            Typed::Set(n) => n,
+            Typed::Change(op, by) => math::change(op, shown, by),
+        });
+        return match typed.and_then(|n| accept(n, is_int, range)) {
             Some(n) => Some((from_shown(meta, n), false)),
             None => {
                 reject(ui, cx.text, key, raw, t("studio.invalid_number"));
@@ -200,7 +222,8 @@ pub(super) fn number(
         }
         shown
     })
-    .speed(drag_speed(is_int, meta))
+    // Shift slows a drag down (egui does that), Alt speeds it up.
+    .speed(drag_speed(is_int, meta) * if ui.input(|i| i.modifiers.alt) { 10. } else { 1. })
     .range(range.0..=range.1)
     .clamp_existing_to_range(false)
     .update_while_editing(false)

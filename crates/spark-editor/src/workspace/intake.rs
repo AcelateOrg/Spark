@@ -34,13 +34,58 @@ pub(super) struct Batch {
     copied: usize,
     root: PathBuf,
     dir: PathBuf,
-    files: Vec<PathBuf>,
+    /// Source and its place below `dir`: a dropped folder keeps its structure.
+    files: Vec<(PathBuf, PathBuf)>,
+    /// Files inside dropped folders that the project cannot use.
+    skipped: usize,
     job: Option<JoinHandle<Outcome>>,
     error: Option<String>,
 }
 
+fn supported(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let script = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("luau") || e.eq_ignore_ascii_case("lua"));
+    script || kind_of(&name).is_some()
+}
+
+/// Files of a dropped folder, below a folder of the same name. Links and hidden folders are not followed.
+fn expand(folder: &Path, below: &Path, depth: usize, out: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut usize) {
+    let mut entries: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten().collect();
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let name = entry.file_name();
+        let Ok(kind) = entry.file_type() else { continue };
+        if out.len() > MAX_FILES || name.to_string_lossy().starts_with('.') || kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            if depth < 12 {
+                expand(&entry.path(), &below.join(&name), depth + 1, out, skipped);
+            }
+        } else if supported(&entry.path()) {
+            out.push((entry.path(), below.join(&name)));
+        } else {
+            *skipped += 1;
+        }
+    }
+}
+
 impl Batch {
-    pub(super) fn new(root: &Path, dir: PathBuf, files: Vec<PathBuf>) -> Self {
+    pub(super) fn new(root: &Path, dir: PathBuf, sources: Vec<PathBuf>) -> Self {
+        let mut files = Vec::new();
+        let mut skipped = 0;
+        for path in sources {
+            let name = PathBuf::from(path.file_name().unwrap_or_default());
+            if path.is_dir() {
+                expand(&path, &name, 0, &mut files, &mut skipped);
+            } else {
+                files.push((path, name));
+            }
+        }
+        Self { skipped, ..Self::checked(root, dir, files) }
+    }
+
+    fn checked(root: &Path, dir: PathBuf, files: Vec<(PathBuf, PathBuf)>) -> Self {
         let sources = files.clone();
         let target = dir.clone();
         let check = std::thread::Builder::new()
@@ -49,16 +94,16 @@ impl Batch {
                 let details = sources
                     .iter()
                     .take(MAX_FILES)
-                    .map(|p| {
+                    .map(|(p, place)| {
                         let mut room = LIMIT_MIB * 1024 * 1024;
-                        let (_, bytes) = stage(p, &target, &mut HashSet::new(), &[], &mut room)?;
+                        let (_, bytes) = stage(p, place, &target, &mut HashSet::new(), &[], &mut room)?;
                         Ok(bytes.len() as u64)
                     })
                     .collect();
                 Check { details }
             })
             .ok();
-        Self { root: root.into(), dir, files, job: None, error: None, check, details: Vec::new(), copied: 0 }
+        Self { root: root.into(), dir, files, skipped: 0, job: None, error: None, check, details: Vec::new(), copied: 0 }
     }
 
     pub(super) fn running(&self) -> bool {
@@ -92,19 +137,17 @@ impl Batch {
             let mut selected = None;
             dialog::body(ui, 300., |ui| {
                 ui.weak(t("studio.import_result"));
-                for file in self.files.iter().take(self.copied) {
-                    if let Some(name) = file.file_name() {
-                        let path = self.dir.join(name);
-                        let label = path.strip_prefix(&self.root).unwrap_or(&path).display().to_string();
-                        if ui.link(label).clicked() {
-                            selected = Some(path);
-                        }
+                for (_, place) in self.files.iter().take(self.copied) {
+                    let path = self.dir.join(place);
+                    let label = path.strip_prefix(&self.root).unwrap_or(&path).display().to_string();
+                    if ui.link(label).clicked() {
+                        selected = Some(path);
                     }
                 }
             });
             let choice = Actions::new(t("studio.inspect_import")).discard(t("dialog.done")).required().show(ui);
             if choice == Choice::Primary && selected.is_none() {
-                selected = self.files.first().and_then(|f| f.file_name()).map(|name| self.dir.join(name));
+                selected = self.files.first().map(|(_, place)| self.dir.join(place));
             }
             if let Some(path) = selected {
                 actions.push(Action::Locate(path.clone()));
@@ -133,8 +176,7 @@ impl Batch {
             .files
             .iter()
             .enumerate()
-            .map(|(i, f)| {
-                let name = f.file_name().unwrap_or_default();
+            .map(|(i, (_, name))| {
                 if !names.insert(name.to_string_lossy().to_lowercase()) || docs.get(&self.dir.join(name)).is_some() {
                     return Some(tf("dialog.exists", &[("name", &name.to_string_lossy())]));
                 }
@@ -148,6 +190,9 @@ impl Batch {
                 }
             })
             .collect::<Vec<_>>();
+        if self.skipped > 0 {
+            ui.colored_label(theme::WARN, tf("intake.skipped", &[("n", &self.skipped)]));
+        }
         let oversize = total > LIMIT_MIB as u64 * 1024 * 1024 || self.files.len() > MAX_FILES;
         if oversize {
             ui.colored_label(theme::WARN, t("intake.limit"));
@@ -184,7 +229,7 @@ impl Batch {
                 .auto_shrink([false, true])
                 .show_rows(ui, row_height, self.files.len(), |ui, rows| {
                     for i in rows {
-                        let file = &self.files[i];
+                        let (file, place) = &self.files[i];
                         ui.push_id((i, file), |ui| {
                             ui.horizontal(|ui| {
                                 if theme::icon_button_sized(ui, icon::CLOSE, false, t("intake.remove"), 24.0).clicked() {
@@ -192,7 +237,7 @@ impl Batch {
                                 }
                                 let (glyph, ink) = super::explorer::path_icon(file);
                                 theme::symbol_label(ui, glyph, 16., ink);
-                                let title = file.file_name().unwrap_or_default().to_string_lossy();
+                                let title = place.to_string_lossy().replace('\\', "/");
                                 if let Some(reason) = &issues[i] {
                                     if ui.small_button(t("studio.skip")).clicked() {
                                         remove = Some(i);
@@ -218,7 +263,7 @@ impl Batch {
                 let _ = self.details.remove(i);
             }
             if self.files.len() == MAX_FILES && self.details.len() < self.files.len() {
-                *self = Self::new(&self.root, self.dir.clone(), std::mem::take(&mut self.files));
+                *self = Self::checked(&self.root, self.dir.clone(), std::mem::take(&mut self.files));
                 return false;
             }
             self.error = None;
@@ -267,7 +312,13 @@ fn destination(root: &Path, dir: &Path) -> bool {
 
 /// The exact bytes checked here are the bytes written. Don't parse a source twice or copy an
 /// unbounded folder by accident. A late I/O conflict stops the batch and reports the committed prefix.
-pub(super) fn copy_files(root: &Path, dir: &Path, files: &[PathBuf], opened: &[PathBuf], copied: &mut usize) -> Result<(), String> {
+pub(super) fn copy_files(
+    root: &Path,
+    dir: &Path,
+    files: &[(PathBuf, PathBuf)],
+    opened: &[PathBuf],
+    copied: &mut usize,
+) -> Result<(), String> {
     if !destination(root, dir) {
         return Err(t("intake.destination").into());
     }
@@ -277,13 +328,19 @@ pub(super) fn copy_files(root: &Path, dir: &Path, files: &[PathBuf], opened: &[P
     let mut names = HashSet::new();
     let mut staged = Vec::new();
     let mut room = LIMIT_MIB * 1024 * 1024;
-    for file in files {
-        let (target, bytes) = stage(file, dir, &mut names, opened, &mut room)?;
+    for (file, place) in files {
+        let (target, bytes) = stage(file, place, dir, &mut names, opened, &mut room)?;
         staged.push((target, bytes));
     }
     for (target, bytes) in staged {
         if !destination(root, dir) {
             return Err(t("intake.destination").into());
+        }
+        if let Some(folder) = target.parent().filter(|p| *p != dir) {
+            fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            if !destination(root, folder) {
+                return Err(t("intake.destination").into());
+            }
         }
         engine::file_tx::save(&target, None, &bytes).map_err(|e| e.to_string())?;
         *copied += 1;
@@ -291,7 +348,14 @@ pub(super) fn copy_files(root: &Path, dir: &Path, files: &[PathBuf], opened: &[P
     Ok(())
 }
 
-fn stage(file: &Path, dir: &Path, names: &mut HashSet<String>, opened: &[PathBuf], room: &mut usize) -> Result<(PathBuf, Vec<u8>), String> {
+fn stage(
+    file: &Path,
+    place: &Path,
+    dir: &Path,
+    names: &mut HashSet<String>,
+    opened: &[PathBuf],
+    room: &mut usize,
+) -> Result<(PathBuf, Vec<u8>), String> {
     let name = file
         .file_name()
         .and_then(|n| n.to_str())
@@ -300,11 +364,17 @@ fn stage(file: &Path, dir: &Path, names: &mut HashSet<String>, opened: &[PathBuf
     let unsupported = || tf("intake.unsupported", &[("name", &name)]);
     let kind = kind_of(name);
     let model = kind == Some("model") && file.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf") || e.eq_ignore_ascii_case("glb"));
-    if !model && !matches!(kind, Some("texture" | "audio" | "font" | "video")) {
+    let script = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("luau") || e.eq_ignore_ascii_case("lua"));
+    let plain =
+        matches!(kind, Some("texture" | "audio" | "font" | "video" | "shader" | "scene" | "prefab" | "data" | "tilemap" | "tileset"));
+    if !model && !script && !plain {
         return Err(unsupported());
     }
-    let target = dir.join(name);
-    if !names.insert(name.to_lowercase())
+    if place.components().any(|c| !matches!(c, Component::Normal(part) if part.to_str().is_some_and(valid_file_name))) {
+        return Err(t("dialog.bad_name").into());
+    }
+    let target = dir.join(place);
+    if !names.insert(place.to_string_lossy().to_lowercase())
         || !matches!(target.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
         || opened.iter().any(|p| p == &target || cfg!(windows) && p.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
     {

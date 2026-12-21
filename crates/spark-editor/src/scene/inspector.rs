@@ -28,14 +28,36 @@ use crate::theme;
 
 mod captions;
 mod explain;
+mod favorites;
 mod lists;
 pub(crate) mod material;
+mod math;
 mod physics;
 mod picker;
 mod property;
 mod terrain;
 
 pub use terrain::TerrainTarget;
+
+/// The name of a component in the user's language.
+pub(crate) fn component_title(name: &str) -> String {
+    registry().component(name).map_or_else(|| theme::pretty(name), |c| picker::describe(c.name).title.to_owned())
+}
+
+/// The name of a property in the user's language, by its full path.
+pub(crate) fn property_title(path: &str, environment: bool) -> String {
+    if let Some((_, prop)) = path.strip_prefix("script:").and_then(|rest| rest.split_once('#')) {
+        return theme::pretty(prop);
+    }
+    match path {
+        "visible" => return t("inspector.visible").to_owned(),
+        "tags" => return t("inspector.tags").to_owned(),
+        "script.path" => return t("inspector.script_path").to_owned(),
+        _ if !path.contains('.') && !environment => return component_title(path),
+        _ => {}
+    }
+    field_label(path, environment).map_or_else(|| theme::pretty(path.rsplit('.').next().unwrap_or(path)), str::to_owned)
+}
 
 /// Width of the label column: a share of the panel, within limits.
 fn label_width(ui: &egui::Ui) -> f32 {
@@ -287,6 +309,8 @@ struct Edit {
     continuous: bool,
     /// Only this axis of a vector changed (`value` is the primary node's whole vector).
     axis: Option<(usize, f32)>,
+    /// `+=5` typed over several objects: each one changes its own value.
+    change: Option<(char, f64)>,
 }
 
 mod input;
@@ -317,6 +341,8 @@ struct Cx<'a> {
     revert: Option<String>,
     link_scale: bool,
     multiple: bool,
+    /// The selection is locked: values can be read and copied, not changed.
+    read_only: bool,
     highlight: Option<usize>,
     menu: Option<property::Menu>,
 }
@@ -336,13 +362,14 @@ impl<'a> Cx<'a> {
             revert: None,
             link_scale: false,
             multiple: false,
+            read_only: false,
             highlight: None,
             menu: None,
         }
     }
 
     fn push(&mut self, path: &str, value: Value, continuous: bool) {
-        self.edits.push(Edit { path: path.to_string(), value, continuous, axis: None });
+        self.edits.push(Edit { path: path.to_string(), value, continuous, axis: None, change: None });
     }
 
     fn finish(self) -> (Vec<Edit>, bool) {
@@ -575,6 +602,7 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                                         value: wrap(out),
                                         continuous: false,
                                         axis: Some((i, reset)),
+                                        change: None,
                                     });
                                 }
                                 hit.clone().on_hover_text(t("shell.axis_hint")).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -621,7 +649,13 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                                 cx.push(path, wrap(scale), continuous);
                             }
                         } else {
-                            cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, clean)) });
+                            cx.edits.push(Edit {
+                                path: path.to_string(),
+                                value: wrap(out),
+                                continuous,
+                                axis: Some((i, clean)),
+                                change: None,
+                            });
                         }
                     }
                 }
@@ -989,7 +1023,7 @@ fn identity(path: &str) -> Option<Value> {
 
 /// One field: its label row, plus an indented block for structs, data enums and options of them.
 fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, path: &str, value: &Value) {
-    let mut meta = Meta::of(f, read_only);
+    let mut meta = Meta::of(f, read_only || cx.read_only);
     let translated = match cx.owner {
         FieldOwner::Mesh => {
             if matches!(path, "cell" | "tile") {
@@ -1291,7 +1325,7 @@ fn collider_edit(parts: &[ColliderPart], edits: Vec<(usize, Edit)>, action: Opti
         }
         None => {}
     }
-    Ok(Some(Edit { path: COLLIDERS.into(), value: parts.to_val(), continuous, axis: None }))
+    Ok(Some(Edit { path: COLLIDERS.into(), value: parts.to_val(), continuous, axis: None, change: None }))
 }
 
 fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[ColliderPart], editable: bool) -> Result<(), String> {
@@ -1361,6 +1395,13 @@ pub struct InspectorPanel {
     files: material::Files,
     terrain_files: material::Files,
     script_files: material::Files,
+    /// Pinned properties, in display order. The workspace keeps them with the project.
+    pub(crate) favorites: Vec<String>,
+    favorite_text: TextBuffer,
+    show: favorites::Show,
+    copied: Option<favorites::CopiedComponent>,
+    /// Folded sections, by component.
+    pub(crate) folded: std::collections::BTreeSet<String>,
     /// Reclaimed on a scene switch, even when node IDs are reused.
     scene: std::path::PathBuf,
     /// Keep a failed edit in context after the global toast disappears.
@@ -1489,13 +1530,46 @@ fn property_paths(component: &ComponentInfo, value: &Value) -> Vec<String> {
     paths
 }
 
-fn property_menu(header: &egui::Response, component: &ComponentInfo, value: &Value, events: &mut Vec<SceneEvent>) -> bool {
-    let mut focus = false;
+/// What the menu of a section header asks for.
+enum Request {
+    Focus,
+    Copy,
+    /// Values only, or (`true`) also add the component where it is missing.
+    Paste(bool),
+}
+
+fn property_menu(
+    header: &egui::Response,
+    component: &ComponentInfo,
+    value: &Value,
+    copied: Option<&'static str>,
+    events: &mut Vec<SceneEvent>,
+) -> Option<Request> {
+    let mut request = None;
     header.context_menu(|ui| {
         ui.set_width((ui.ctx().content_rect().width() - 56.0).clamp(124.0, 282.0));
         if ui.button(format!("{}  {}", theme::icon::SEARCH, t("inspect_ui.focus_component"))).clicked() {
-            focus = true;
+            request = Some(Request::Focus);
             ui.close();
+        }
+        favorites::menu_line(ui, component.name);
+        ui.separator();
+        if ui.button(format!("{}  {}", theme::icon::COPY, t("inspect_ui.copy_component"))).clicked() {
+            request = Some(Request::Copy);
+            ui.close();
+        }
+        let same = copied == Some(component.name);
+        let paste = egui::Button::new(format!("{}  {}", theme::icon::IMPORT, t("inspect_ui.paste_component_values")));
+        if ui.add_enabled(same, paste).on_disabled_hover_text(t("inspect_ui.other_component")).clicked() {
+            request = Some(Request::Paste(false));
+            ui.close();
+        }
+        if let Some(name) = copied.filter(|name| *name != component.name) {
+            let label = tf("inspect_ui.paste_component", &[("name", &component_title(name))]);
+            if ui.button(format!("{}  {label}", theme::icon::IMPORT)).clicked() {
+                request = Some(Request::Paste(true));
+                ui.close();
+            }
         }
         let paths = property_paths(component, value);
         if paths.is_empty() {
@@ -1520,7 +1594,7 @@ fn property_menu(header: &egui::Response, component: &ComponentInfo, value: &Val
                 }
             });
     });
-    focus
+    request
 }
 
 /// Shared property surface beneath a full-width header.
@@ -1653,12 +1727,18 @@ impl InspectorPanel {
     }
 
     pub(crate) fn editing(&self) -> bool {
-        self.color_dirty || !self.text.is_empty()
+        self.color_dirty || !self.text.is_empty() || !self.favorite_text.is_empty()
     }
 
     fn prepare_scene(&mut self, doc: &SceneDocument) {
         if self.scene != doc.path() {
-            *self = Self { scene: doc.path().to_owned(), ..Self::default() };
+            *self = Self {
+                scene: doc.path().to_owned(),
+                favorites: std::mem::take(&mut self.favorites),
+                folded: std::mem::take(&mut self.folded),
+                copied: self.copied.take(),
+                ..Self::default()
+            };
         }
         if self.locked.as_ref().is_some_and(|id| doc.object(id).is_none()) {
             self.locked = None;
@@ -1671,6 +1751,7 @@ impl InspectorPanel {
         }
         doc.end_interaction();
         self.text.clear();
+        self.favorite_text.clear();
         self.color_dirty = false;
         self.mesh_pending = None;
         self.picker = None;
@@ -1718,6 +1799,9 @@ impl InspectorPanel {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         self.prepare_scene(doc);
+        self.publish_favorites(ui.ctx());
+        let panel = ui.max_rect();
+        self.offer_drop(ui, panel, doc);
         let event_start = events.len();
         if self.locked.is_none()
             && let Some(primary) = doc.primary().cloned()
@@ -1828,7 +1912,7 @@ impl InspectorPanel {
         let defer = selection != self.displayed && self.editing() && self.displayed.iter().all(|id| doc.object(id).is_some());
         if defer {
             selection.clone_from(&self.displayed);
-            if !self.text.values().any(input::needs_correction) {
+            if !self.text.values().chain(self.favorite_text.values()).any(input::needs_correction) {
                 super::set_finish_edit(ui.ctx(), true);
                 ui.ctx().request_repaint();
             }
@@ -1888,6 +1972,8 @@ impl InspectorPanel {
         if defer {
             super::set_finish_edit(ui.ctx(), false);
         }
+        self.collect_favorite(ui.ctx());
+        self.take_drop(ui, panel, doc, events);
         if let Some(message) = events[event_start..].iter().rev().find_map(|e| match e {
             SceneEvent::Error(message) => Some(message),
             _ => None,
@@ -2025,7 +2111,8 @@ impl InspectorPanel {
                 changed = true;
             }
             let label = theme::icon::LIST;
-            let response = theme::icon_button_sized(ui, label, false, t("studio.jump"), 26.);
+            let filtered = self.show != favorites::Show::All;
+            let response = theme::icon_button_sized(ui, label, filtered, t("studio.jump"), 26.);
             egui::Popup::menu(&response).show(|ui| {
                 ui.set_min_width(210.);
                 theme::subsection(ui, t("studio.jump"));
@@ -2035,6 +2122,18 @@ impl InspectorPanel {
                     {
                         *expand = Some(state);
                         self.filter.clear();
+                        changed = true;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for (mode, label) in [
+                    (favorites::Show::All, t("inspect_ui.show_all_fields")),
+                    (favorites::Show::Changed, t("inspect_ui.show_changed")),
+                    (favorites::Show::Favorites, t("inspect_ui.show_favorites")),
+                ] {
+                    if ui.selectable_label(self.show == mode, label).clicked() {
+                        self.show = mode;
                         changed = true;
                         ui.close();
                     }
@@ -2099,6 +2198,31 @@ impl InspectorPanel {
             self.header(ui, doc, id, selection, events);
         }
 
+        let locked = selection.iter().filter(|id| doc.is_locked(id)).count();
+        if locked > 0 {
+            ui.horizontal(|ui| {
+                let text = if selection.len() == 1 {
+                    t("lock.locked").to_owned()
+                } else {
+                    tf("lock.some", &[("n", &locked), ("all", &selection.len())])
+                };
+                let width = (ui.available_width() - 118.).max(60.);
+                let text = RichText::new(format!("{}  {text}", theme::icon::LOCK)).color(theme::WARN);
+                ui.allocate_ui_with_layout(egui::vec2(width, 24.), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(width);
+                    ui.add(egui::Label::new(text).truncate()).on_hover_text(t("lock.hint"));
+                });
+                if ui.button(t("lock.unlock")).clicked() {
+                    for id in selection {
+                        doc.locked.remove(id);
+                    }
+                }
+            });
+        }
+        if self.filter.trim().is_empty() {
+            ui.push_id("favorites", |ui| self.favorites_section(ui, doc, selection, events));
+        }
+
         let mut top = None;
         let filter = self.filter.clone();
         let needle = filter.trim().to_lowercase();
@@ -2126,6 +2250,20 @@ impl InspectorPanel {
                 Some((c, value))
             })
             .filter(|(c, _)| c.required || selection.iter().all(|other| other == id || has_component(doc, other, c)))
+            .filter(|(c, value)| {
+                if !needle.is_empty() {
+                    return true;
+                }
+                // A camera or a light has nothing the material could be seen on.
+                let bare = |id: &NodeId| {
+                    doc.object(id).is_some_and(|o| {
+                        let node = &doc.world.scene[o];
+                        node.mesh.is_none() && node.terrain_spec.is_none() && node.child_ids().is_empty()
+                    })
+                };
+                let idle = c.name == "material" && selection.iter().all(bare);
+                !idle && !self.pinned_whole(c.name) && self.passes(c, value)
+            })
             .collect();
         common.sort_by_key(|(c, _)| section_order(c.name));
         if selection.len() > 1 {
@@ -2159,8 +2297,9 @@ impl InspectorPanel {
             let mut remove = false;
             ui.push_id(("inspector-component", name), |ui| {
                 let state_id = egui::Id::new(("inspector-section", doc.path(), name));
-                let default_open =
-                    name != "material" || selection.iter().all(|item| doc.object(item).is_some_and(|o| doc.world.scene[o].mesh.is_some()));
+                let default_open = !self.folded.contains(name)
+                    && (name != "material"
+                        || selection.iter().all(|item| doc.object(item).is_some_and(|o| doc.world.scene[o].mesh.is_some())));
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, default_open);
                 if let Some(open) = expand {
                     state.set_open(open);
@@ -2212,10 +2351,21 @@ impl InspectorPanel {
                         if header.rect.top() <= ui.clip_rect().top() + 8. {
                             top = Some(name);
                         }
-                        if property_menu(&header, component, &value, events) {
-                            self.filter = name.to_owned();
-                            self.reveal = Some(name);
-                            self.compact_filter = compact;
+                        match property_menu(&header, component, &value, self.copied.as_ref().map(|c| c.name), events) {
+                            Some(Request::Focus) => {
+                                self.filter = name.to_owned();
+                                self.reveal = Some(name);
+                                self.compact_filter = compact;
+                            }
+                            Some(Request::Copy) => self.copied = favorites::CopiedComponent::take(doc, id, component),
+                            Some(Request::Paste(add)) => {
+                                if let Some(copied) = &self.copied
+                                    && let Err(error) = copied.paste(doc, selection, add)
+                                {
+                                    events.push(SceneEvent::Error(error));
+                                }
+                            }
+                            None => {}
                         }
                         if header.clicked() {
                             if searching {
@@ -2279,6 +2429,11 @@ impl InspectorPanel {
                         }
                     });
                     state.store(ui.ctx());
+                    if state.is_open() {
+                        self.folded.remove(name);
+                    } else {
+                        self.folded.insert(name.to_owned());
+                    }
                     if searching || state.is_open() {
                         ui.add_space(2.0);
                         // The timeline follows selection, never an unrelated pinned inspector.
@@ -2355,7 +2510,7 @@ impl InspectorPanel {
             ui.painter().rect_filled(tile, 3., color.gamma_multiply(0.12));
             theme::symbol(ui.painter(), tile.center(), glyph, 17., color);
             let width = (ui.available_width() - 52.0).max(24.0);
-            if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, width)
+            if let Some(new) = text_field(ui, &mut self.text, "name", &name, !doc.is_locked(id), width)
                 && let Err(error) = doc.rename(id, &new)
             {
                 events.push(SceneEvent::Error(error));
@@ -2438,8 +2593,10 @@ impl InspectorPanel {
         value: &Value,
         events: &mut Vec<SceneEvent>,
     ) {
+        let wanted: Vec<_> = component.info().fields.iter().filter(|f| self.field_passes(component.name, f, value)).collect();
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
         cx.multiple = selection.len() > 1;
+        cx.read_only = selection.iter().all(|id| doc.is_locked(id));
         if let [id] = selection
             && let Some(root) = prefab_root(doc, id)
             && let Ok(diff) = doc.prefab_diff(&root)
@@ -2476,7 +2633,12 @@ impl InspectorPanel {
         }
         let needle = self.filter.trim().to_lowercase();
         let term = property_term(component.name, &needle).unwrap_or_default();
-        if matches!(component.name, "body" | "body2d") {
+        if self.show != favorites::Show::All && term.is_empty() {
+            for field in wanted {
+                let path = join_path(component.name, field.name);
+                field_row(ui, &mut cx, field, false, &path, value.field(field.name).unwrap_or(&Value::None));
+            }
+        } else if matches!(component.name, "body" | "body2d") {
             if let Err(error) = physics::fields(ui, &mut cx, doc, selection, component, value, term) {
                 events.push(SceneEvent::Error(error));
             }
@@ -2585,6 +2747,12 @@ impl InspectorPanel {
 
     fn apply(&mut self, doc: &mut SceneDocument, selection: &[NodeId], edits: Vec<Edit>, end: bool, events: &mut Vec<SceneEvent>) {
         for e in edits {
+            if let Some((op, by)) = e.change {
+                if let Err(error) = change_each(doc, selection, &e.path, e.axis.map(|(axis, _)| axis), op, by) {
+                    events.push(SceneEvent::Error(error));
+                }
+                continue;
+            }
             let result = match e.axis {
                 Some((axis, x)) => doc.set_axis(selection, &e.path, axis, x, e.continuous),
                 None => doc.set_property(selection, &e.path, e.value, e.continuous),
@@ -2621,7 +2789,7 @@ impl InspectorPanel {
         let mut changed = false;
         let mut commit = false;
 
-        row(ui, t("inspector.mesh_kind"), t("inspect_ui.about_mesh"), |ui| {
+        let slot = row(ui, t("inspector.mesh_kind"), t("inspect_ui.about_mesh"), |ui| {
             let picked = variant_combo(ui, "mesh", source.variant_name(), MESH_PRIMITIVES.iter().copied(), true);
             if let Some(new) = picked.and_then(|p| variant_default(info, p)) {
                 value = new;
@@ -2629,7 +2797,21 @@ impl InspectorPanel {
                 commit = true;
             }
         });
-        let editable = MESH_PRIMITIVES.contains(&variant_of(&value));
+        if let Some(file) = favorites::file_slot(ui, &slot, doc, t("inspector.mesh_kind"), &["glb", "gltf", "fbx"]) {
+            match doc.model_mesh(&file) {
+                Ok((source, parts)) => {
+                    if parts > 1 {
+                        events.push(SceneEvent::Info(tf("drop.first_part", &[("n", &parts)])));
+                    }
+                    if let Err(error) = doc.set_mesh(selection, &source) {
+                        events.push(SceneEvent::Error(error));
+                    }
+                }
+                Err(error) => events.push(SceneEvent::Error(error)),
+            }
+            return;
+        }
+        let editable = !doc.is_locked(id) && MESH_PRIMITIVES.contains(&variant_of(&value));
         let mut color_dirty = false;
         let mut cx = Cx::new(&mut self.text, &mut color_dirty);
         if let Some(variant) = info.variant(variant_of(&value)) {
@@ -2691,13 +2873,26 @@ impl InspectorPanel {
             _ => String::new(),
         };
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
+        cx.read_only = selection.iter().all(|id| doc.is_locked(id));
         let mut selected = None;
         let mut browsing = false;
-        row(ui, t("inspector.script_path"), t("inspector.script_path_hint"), |ui| {
+        let slot = row(ui, t("inspector.script_path"), t("inspector.script_path_hint"), |ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             selected = text_field(ui, cx.text, "script.path", &path, true, (ui.available_width() - 68.).max(20.));
-            if theme::icon_button_sized(ui, theme::icon::CODE, false, t("inspector.open_script"), 22.).clicked() {
-                events.push(crate::scene::open_script(doc.root(), &path));
+            if theme::icon_button_sized(
+                ui,
+                theme::icon::CODE,
+                false,
+                &format!("{}\n{}", t("inspector.open_script"), t("references.locate")),
+                22.,
+            )
+            .clicked()
+            {
+                if ui.input(|i| i.modifiers.command) {
+                    events.push(SceneEvent::Locate(doc.root().join(&path)));
+                } else {
+                    events.push(crate::scene::open_script(doc.root(), &path));
+                }
             }
             ui.menu_button(theme::icon::FOLDER_OPEN, |ui| {
                 browsing = true;
@@ -2708,6 +2903,9 @@ impl InspectorPanel {
             .response
             .on_hover_text(t("inspect_ui.browse"));
         });
+        if let Some(file) = favorites::file_slot(ui, &slot, doc, t("inspector.script_path"), &["luau", "lua"]) {
+            selected = Some(file);
+        }
         if !browsing {
             self.script_files = Default::default();
         }
@@ -2728,17 +2926,89 @@ impl InspectorPanel {
                 if !term.is_empty() && term != "props" && !name.to_lowercase().contains(field) {
                     continue;
                 }
-                let prop_path = format!("script.props.{name}");
-                row(ui, name, &prop_path, |ui| match prop_type(prop) {
-                    Some(ty) => simple_widget(ui, &mut cx, &ty, &Meta::PLAIN, &prop_path, prop),
-                    None => {
-                        ui.weak(value_text(prop));
-                    }
-                });
+                favorites::script_prop(ui, &mut cx, doc, &path, name, prop, events);
             }
         }
         let (edits, end) = cx.finish();
         self.apply(doc, selection, edits, end, events);
+    }
+}
+
+/// `*=2` over a selection: every object multiplies its own value, all in one undo step.
+fn change_each(doc: &mut SceneDocument, ids: &[NodeId], path: &str, axis: Option<usize>, op: char, by: f64) -> Result<(), String> {
+    let mut commands = Vec::new();
+    for id in ids.iter().filter(|id| !doc.is_locked(id)) {
+        let Some(oid) = doc.object(id) else { continue };
+        let Ok(mut value) = registry().get_prop(&doc.world.scene[oid], path) else { continue };
+        let slot = |values: &mut [f32]| {
+            if let Some(x) = axis.and_then(|axis| values.get_mut(axis)) {
+                *x = math::change(op, f64::from(*x), by) as f32;
+            }
+        };
+        match &mut value {
+            Value::Float(x) => *x = math::change(op, *x, by),
+            Value::Int(x) => *x = math::change(op, *x as f64, by).round() as i64,
+            Value::Vec2(a) => slot(a),
+            Value::Vec3(a) => slot(a),
+            Value::Vec4(a) => slot(a),
+            _ => continue,
+        }
+        commands.push(engine::Command::SetProperty { node: id.clone(), path: path.to_owned(), value });
+    }
+    if commands.is_empty() {
+        return Ok(());
+    }
+    doc.apply(engine::Command::Batch(commands)).map(|_| ())
+}
+
+impl InspectorPanel {
+    /// What a file dropped anywhere on the panel would do to the inspected nodes. Its fields say more when they are hit.
+    fn offer_drop(&self, ui: &egui::Ui, panel: egui::Rect, doc: &SceneDocument) {
+        use super::view::AssetKind;
+        let Some(drag) = egui::DragAndDrop::payload::<super::AssetDrag>(ui.ctx()) else { return };
+        if !ui.rect_contains_pointer(panel) {
+            return;
+        }
+        let targets = self.targets(doc);
+        let kind = AssetKind::of(&drag.0);
+        let name = targets.last().map(|id| doc.display_name(id)).unwrap_or_default();
+        let (verb, text) = match kind {
+            _ if targets.is_empty() => (crate::dnd::Verb::No, t("inspector.no_selection").to_owned()),
+            AssetKind::Script => (crate::dnd::Verb::Assign, tf("drop.script_to", &[("name", &name)])),
+            AssetKind::Image => (crate::dnd::Verb::Assign, tf("drop.texture_to", &[("name", &name)])),
+            AssetKind::Shader => (crate::dnd::Verb::Assign, tf("drop.shader_to", &[("name", &name)])),
+            _ => (crate::dnd::Verb::No, super::view::refusal(kind).to_owned()),
+        };
+        crate::dnd::hint(ui.ctx(), verb, text);
+    }
+
+    fn take_drop(&self, ui: &egui::Ui, panel: egui::Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        use super::view::{AssetKind, assign, attach_script, game_file};
+        if !ui.input(|i| i.pointer.any_released()) || !ui.rect_contains_pointer(panel) {
+            return;
+        }
+        let Some(drag) = egui::DragAndDrop::take_payload::<super::AssetDrag>(ui.ctx()) else { return };
+        let kind = AssetKind::of(&drag.0);
+        let ids = self.targets(doc).to_vec();
+        if ids.is_empty() || !matches!(kind, AssetKind::Script | AssetKind::Image | AssetKind::Shader) {
+            return;
+        }
+        let Some(file) = game_file(doc, &drag.0) else {
+            events.push(SceneEvent::Error(t("inspect_ui.bad_asset").to_owned()));
+            return;
+        };
+        let result = if kind == AssetKind::Script {
+            attach_script(doc, &ids, &file, false).map(|done| {
+                if !done {
+                    events.push(SceneEvent::ReplaceScript(ids, file));
+                }
+            })
+        } else {
+            assign(doc, &ids, &file, kind)
+        };
+        if let Err(error) = result {
+            events.push(SceneEvent::Error(error));
+        }
     }
 }
 

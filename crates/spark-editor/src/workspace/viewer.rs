@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
+use eframe::egui::{self, RichText};
 use egui_dock::TabViewer;
 use egui_dock::tab_viewer::OnCloseResponse;
 
 use crate::drafts::Drafts;
 use crate::i18n::{t, tf};
+use crate::keys::Cmd;
 use crate::preview;
 use crate::scene::SceneEvent;
 use crate::scene::document::{NewNode, SceneDocument};
@@ -29,6 +30,12 @@ use super::viewport::Viewport;
 use super::{Action, Tab};
 
 impl Viewer<'_> {
+    fn is_pinned(&self, tab: &Tab) -> bool {
+        let (Tab::Doc(path) | Tab::Asset(path)) = tab else { return false };
+        let key = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        self.pinned_tabs.contains(&key)
+    }
+
     /// Keep adding ancestors only while another open document has the same suffix.
     fn tab_name(&self, path: &Path) -> String {
         let local = path.strip_prefix(self.root).unwrap_or(path);
@@ -78,6 +85,10 @@ pub(super) struct Viewer<'a> {
     pub(super) assistant_action: Option<crate::ai::panel::PanelAction>,
     pub(super) failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     pub(super) scene_events: Vec<SceneEvent>,
+    pub(super) history: &'a mut super::history::HistoryPanel,
+    pub(super) pinned_tabs: &'a [String],
+    /// The panel under the pointer.
+    pub(super) hovered: Option<Tab>,
     /// A panel was clicked this frame: `Some(true)` = a scene panel, `Some(false)` = any other.
     pub(super) clicked_scene: Option<bool>,
     pub(super) settings: &'a Settings,
@@ -103,37 +114,6 @@ pub(super) enum ShortcutScope {
 /// text field being edited.
 pub(super) fn shortcut_fires(scope: ShortcutScope, dialog_open: bool, game_has_keyboard: bool, typing: bool) -> bool {
     !dialog_open && !game_has_keyboard && (scope == ShortcutScope::Global || !typing)
-}
-
-/// The editor-wide keys, drawn from the central table so closing or docking a panel cannot disable them.
-pub(super) fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
-    let none = Modifiers::NONE;
-    let ctrl = Modifiers::COMMAND;
-    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-    vec![
-        (KeyboardShortcut::new(ctrl_shift, Key::S), Action::SaveAll),
-        (KeyboardShortcut::new(ctrl, Key::S), Action::SaveActive),
-        (KeyboardShortcut::new(ctrl, Key::W), Action::CloseActive),
-        (KeyboardShortcut::new(Modifiers::SHIFT, Key::F5), Action::Stop),
-        (KeyboardShortcut::new(ctrl, Key::F5), Action::Restart),
-        (KeyboardShortcut::new(none, Key::F5), Action::TogglePlay),
-        (KeyboardShortcut::new(ctrl, Key::P), Action::TogglePlay),
-        (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
-        (KeyboardShortcut::new(ctrl_shift, Key::P), Action::TogglePause),
-        (KeyboardShortcut::new(ctrl, Key::F7), Action::FirstFrame),
-        (KeyboardShortcut::new(none, Key::F7), Action::Step),
-        (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
-        (KeyboardShortcut::new(none, Key::F8), Action::Check),
-        (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
-        (KeyboardShortcut::new(ctrl, Key::J), Action::ToggleDrawer),
-        (KeyboardShortcut::new(ctrl_shift, Key::E), Action::FocusProject),
-        (KeyboardShortcut::new(Modifiers::ALT, Key::Num1), Action::ShowTab(Tab::SceneView)),
-        (KeyboardShortcut::new(Modifiers::ALT, Key::Num2), Action::ShowTab(Tab::Viewport)),
-        (KeyboardShortcut::new(Modifiers::ALT, Key::Num3), Action::ShowScript),
-        (KeyboardShortcut::new(ctrl, Key::K), Action::OpenPalette(palette::Mode::Commands)),
-        (KeyboardShortcut::new(ctrl, Key::L), Action::ShowTab(Tab::Assistant)),
-        (KeyboardShortcut::new(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)),
-    ]
 }
 
 /// Something the "Insert" picker (Ctrl+Shift+A) and Scene/Hierarchy menus can add to the scene.
@@ -330,6 +310,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
             Tab::Hierarchy if self.code().is_some() => plain(icon::FILE_TEXT, t("studio.source_files")),
             Tab::Hierarchy => plain(icon::HIERARCHY, t("studio.nodes")),
+            Tab::History => plain(icon::UNDO, t("tab.history")),
             Tab::Inspector
                 if self.pinned
                     && self.current != Some(Tab::Viewport)
@@ -361,6 +342,9 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        if ui.rect_contains_pointer(ui.max_rect()) {
+            self.hovered = Some(tab.clone());
+        }
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
             if matches!(
                 tab,
@@ -396,7 +380,7 @@ impl TabViewer for Viewer<'_> {
             ui.add(egui::Label::new(RichText::new(&text).small().color(theme::WARN)).truncate()).on_hover_text(text);
         }
         match tab {
-            Tab::Start => start_page(ui, self.actions, self.settings.play_key.label()),
+            Tab::Start => start_page(ui, self.actions),
             Tab::Explorer => self.explorer.ui(ui, self.settings.show_hidden_files, self.actions),
             Tab::Doc(path) => {
                 ui.push_id(("document-tools", path.as_path()), |ui| {
@@ -426,6 +410,10 @@ impl TabViewer for Viewer<'_> {
                 self.assets.ui(ui, self.root, path, self.docs, target, self.actions);
             }
             Tab::Console => self.console.ui(ui, self.actions),
+            Tab::History => match self.scene.as_mut() {
+                Some(doc) => self.history.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
             Tab::Problems => self.problems.ui(
                 ui,
                 self.root,
@@ -588,8 +576,9 @@ impl TabViewer for Viewer<'_> {
             }
         };
         match active {
-            Tab::Explorer | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
+            Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
                 for (glyph, label, tab) in [
+                    (icon::UNDO, t("tab.history"), Tab::History),
                     (icon::BUG, t("tab.debug"), Tab::Debug),
                     (icon::PROFILER, t("tab.profiler"), Tab::Profiler),
                     (icon::LIVE, t("tab.scene"), Tab::Scene),
@@ -638,9 +627,44 @@ impl TabViewer for Viewer<'_> {
             }
             ui.separator();
         }
+        if theme::menu_action(ui, icon::FRAME, Cmd::Maximize.label(), &Cmd::Maximize.keys(), true).clicked() {
+            self.hovered = Some(tab.clone());
+            self.actions.push(Action::Cmd(Cmd::Maximize));
+            ui.close();
+        }
+        if matches!(tab, Tab::Doc(_) | Tab::Asset(_)) {
+            let pinned = self.is_pinned(tab);
+            let label = if pinned { t("tabs.unpin") } else { t("tabs.pin") };
+            for (glyph, label, keys, action) in [
+                (icon::MARKER, label, String::new(), Action::TogglePin(tab.clone())),
+                (icon::CLOSE, t("tabs.close_others"), String::new(), Action::CloseOthers(tab.clone(), false)),
+                (icon::ARROW_RIGHT, t("tabs.close_right"), String::new(), Action::CloseOthers(tab.clone(), true)),
+                (icon::UNDO, Cmd::ReopenTab.label(), Cmd::ReopenTab.keys(), Action::Cmd(Cmd::ReopenTab)),
+            ] {
+                if theme::menu_action(ui, glyph, label, &keys, true).clicked() {
+                    self.actions.push(action);
+                    ui.close();
+                }
+            }
+        }
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        // Resting on a tab during a drag shows its panel, so the drop can go there.
+        if egui::DragAndDrop::has_any_payload(&response.ctx)
+            && response.contains_pointer()
+            && crate::dnd::dwell(&response.ctx, response.id.with("open"), 0.55)
+        {
+            self.actions.push(Action::ShowTab(tab.clone()));
+        }
+        if response.double_clicked() && !super::drawer::is_panel(tab) {
+            self.hovered = Some(tab.clone());
+            self.actions.push(Action::Cmd(Cmd::Maximize));
+        }
+        if self.is_pinned(tab) {
+            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
+            theme::symbol(&paint, response.rect.left_top() + egui::vec2(7., 7.), icon::MARKER, 9., theme::ACCENT);
+        }
         if self.current.as_ref() == Some(&*tab) || self.drawer.as_ref().is_some_and(|(active, folded)| !*folded && *active == *tab) {
             let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
             paint.hline(response.rect.x_range().shrink(1.), response.rect.top() + 1., (2., theme::ACCENT));
@@ -705,11 +729,13 @@ impl TabViewer for Viewer<'_> {
                     OnCloseResponse::Focus
                 } else {
                     self.docs.close(path);
+                    self.actions.push(Action::TabClosed(tab.clone()));
                     OnCloseResponse::Close
                 }
             }
             Tab::Asset(path) => {
                 self.assets.close(path);
+                self.actions.push(Action::TabClosed(tab.clone()));
                 OnCloseResponse::Close
             }
             _ => OnCloseResponse::Close,
@@ -734,7 +760,7 @@ impl TabViewer for Viewer<'_> {
 }
 
 /// The code area when no file is open: what to do next.
-fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>, play_key: &str) {
+fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.add_space(((ui.available_height() - 328.) * 0.36).max(10.));
         ui.vertical_centered(|ui| {
@@ -748,11 +774,12 @@ fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>, play_key: &str) {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 5.;
                 for (glyph, label, key, action) in [
-                    (icon::RUN, t("game.run"), play_key, Action::TogglePlay),
-                    (icon::CHECK, t("game.check"), "F8", Action::Check),
-                    (icon::PLUS, t("insert.title"), "Ctrl+Shift+A", Action::OpenPalette(palette::Mode::Insert)),
-                    (icon::COMMAND, t("palette.title"), "Ctrl+K", Action::OpenPalette(palette::Mode::Commands)),
+                    (icon::RUN, t("game.run"), Cmd::Play, Action::TogglePlay),
+                    (icon::CHECK, t("game.check"), Cmd::Check, Action::Check),
+                    (icon::PLUS, t("insert.title"), Cmd::Insert, Action::OpenPalette(palette::Mode::Insert)),
+                    (icon::COMMAND, t("palette.title"), Cmd::Palette, Action::OpenPalette(palette::Mode::Commands)),
                 ] {
+                    let key = key.keys();
                     let response = ui.add_sized([width, 40.], egui::Button::new("").fill(theme::PANEL));
                     let rect = response.rect;
                     let active = response.hovered() || response.has_focus();
@@ -777,7 +804,7 @@ fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>, play_key: &str) {
                             .text(
                                 rect.right_center() - egui::vec2(14., 0.),
                                 egui::Align2::RIGHT_CENTER,
-                                key,
+                                &key,
                                 egui::FontId::monospace(12.),
                                 theme::TEXT_DIM,
                             )

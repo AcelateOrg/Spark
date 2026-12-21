@@ -313,7 +313,7 @@ impl SceneView {
             (Drag::begin(self.tool, handle, gizmo, cam, screen, mouse)?, None)
         };
         let start = Start { node: id.clone(), source: body.colliders.clone(), frame, index, face, revision: doc.revision() };
-        Some(Dragging { drag, target: DragTarget::Part(Box::new(start)), last: None, applied: false })
+        Some(Dragging { drag, target: DragTarget::Part(Box::new(start)), last: None, copies: false, applied: false })
     }
 
     pub(super) fn shape_controls(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &SceneDocument) {

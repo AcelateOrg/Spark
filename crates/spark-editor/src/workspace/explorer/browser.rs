@@ -7,7 +7,10 @@ use super::{
     dir_menu, egui, file_caption, file_icon, grid_items, icon, project_path, t, tf, theme, tree_rows, vec2,
 };
 
+use super::files::drop_into;
 use super::selection::Grid;
+use crate::dnd;
+use crate::keys::Cmd;
 use crate::settings::{CardSize, FolderView};
 
 impl CardSize {
@@ -39,7 +42,16 @@ impl Explorer {
         self.thumbnails.begin(ui.ctx(), self.index_version);
         let bounds = ui.available_rect_before_wrap();
         let focus = ui.make_persistent_id("project-files");
+        self.focus_id = Some(focus);
         let body = ui.interact(bounds, focus, Sense::focusable_noninteractive());
+        if ui.rect_contains_pointer(bounds) && !egui::Popup::is_any_open(ui.ctx()) {
+            for (button, forward) in [(egui::PointerButton::Extra1, false), (egui::PointerButton::Extra2, true)] {
+                if ui.input(|i| i.pointer.button_pressed(button)) {
+                    self.travel(forward);
+                }
+            }
+            self.wheel_zoom(ui);
+        }
         let key = self.header(ui, actions);
         let nodes = std::mem::take(&mut self.nodes);
         let mut search = std::mem::take(&mut self.search);
@@ -84,7 +96,7 @@ impl Explorer {
                 (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>())
             });
             if !files.is_empty() {
-                actions.push(Action::ImportAssets { dir: self.target_dir(), files });
+                actions.push(Action::ImportDropped(self.target_dir(), files));
             } else if hovering {
                 let area = bounds.shrink(2.0);
                 ui.painter().rect_filled(area, theme::RADIUS, theme::PANEL.gamma_multiply(0.94));
@@ -134,6 +146,18 @@ impl Explorer {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let name = self.current_dir.display().to_string();
+            if w >= 420. {
+                for (forward, glyph, list, cmd) in [
+                    (false, icon::ARROW_LEFT, self.behind.is_empty(), Cmd::Back),
+                    (true, icon::ARROW_RIGHT, self.ahead.is_empty(), Cmd::Forward),
+                ] {
+                    let clicked =
+                        ui.add_enabled_ui(!list, |ui| theme::icon_button_sized(ui, glyph, false, &cmd.hint(), 20.0).clicked()).inner;
+                    if clicked {
+                        self.travel(forward);
+                    }
+                }
+            }
             let home = theme::icon_button_sized(ui, icon::HOME, false, &self.title, 22.0);
             if home.clicked() {
                 self.navigate(self.root.clone());
@@ -398,6 +422,7 @@ impl Explorer {
             }
         }
         let shown = tree.show_rows(ui, ROW, rows.len() + 1, |ui, range| {
+            dnd::autoscroll(ui, ui.clip_rect());
             for i in range {
                 let (dir, caption, depth, branches) = if i == 0 {
                     (self.root.clone(), self.title.as_str(), 0, false)
@@ -433,6 +458,12 @@ impl Explorer {
                 file_caption(&painter, label, caption, if selected { Color32::WHITE } else { theme::TEXT });
                 if resp.has_focus() {
                     theme::focus_ring(ui, rect);
+                }
+                if drop_into(&self.root, &resp, &dir, actions) {
+                    dnd::mark(&painter, rect, true);
+                    if branches && !expanded && dnd::dwell(ui.ctx(), resp.id, 0.6) {
+                        self.expanded.insert(dir.clone());
+                    }
                 }
                 if resp.clicked() {
                     if branches && resp.interact_pointer_pos().is_some_and(|point| point.x < x + 14.0) {
@@ -520,6 +551,9 @@ impl Explorer {
                 self.select_only(None);
                 self.focus_files = true;
             }
+            if drop_into(&self.root, &surface, &self.current_dir, actions) {
+                dnd::mark(&ui.painter_at(bounds), bounds.shrink(1.), false);
+            }
             self.empty(ui, matches!(files, Files::Results(..)), actions);
             self.show_file_menu(&surface, &files, actions);
             return;
@@ -532,8 +566,10 @@ impl Explorer {
         ui.spacing_mut().item_spacing.y = gap;
         let rows = files.len().div_ceil(cols);
         let mut preview = None;
+        let mut enter = None;
         let out = area.show_rows(ui, row_height, rows, |ui, range| {
             let origin = ui.next_widget_position() - vec2(0., range.start as f32 * stride);
+            dnd::autoscroll(ui, bounds);
             let mut canvas = bounds.intersect(ui.clip_rect());
             canvas.max.y = canvas.max.y.min(bounds.top() + h);
             canvas.max.x = canvas.max.x.min(bounds.right() - 12.);
@@ -613,8 +649,18 @@ impl Explorer {
                         if active {
                             theme::focus_ring(ui, rect);
                         }
-                        if !node.dir {
-                            response.dnd_set_drag_payload(crate::scene::AssetDrag(node.path.clone()));
+                        if self.fading(&node.path) {
+                            painter.rect_filled(rect, 1., theme::PANEL.gamma_multiply(0.55));
+                        }
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            self.start_drag(ui.ctx(), node);
+                        }
+                        if node.dir && drop_into(&self.root, &response, &node.path, actions) {
+                            dnd::mark(&painter, rect, true);
+                            // Resting on a folder opens it, so a drop can go deeper.
+                            if dnd::dwell(ui.ctx(), response.id, 0.8) {
+                                enter = Some(node.path.clone());
+                            }
                         }
                         let click_id = id.with("plain-click");
                         if response.secondary_clicked() {
@@ -675,6 +721,10 @@ impl Explorer {
             }
             self.marquee(&blank, &files, canvas, Grid { origin, columns: cols, width: item_width, stride, gap });
         });
+        // A file row or the empty space: the folder that is open.
+        if drop_into(&self.root, &surface, &self.current_dir, actions) {
+            dnd::mark(&ui.painter_at(bounds), bounds.shrink(1.), false);
+        }
         self.scroll_anchor = Some(ScrollAnchor { id, cols, stride, offset: out.state.offset.y, height: out.inner_rect.height() });
         self.show_file_menu(&surface, &files, actions);
         if show_preview {
@@ -699,6 +749,34 @@ impl Explorer {
             }
             ui.advance_cursor_after_rect(strip);
         }
+        if let Some(dir) = enter {
+            if matches!(files, Files::Tree(_)) {
+                self.expanded.insert(dir);
+            } else {
+                self.navigate(dir);
+            }
+        }
+    }
+
+    /// Ctrl and the wheel change the size of the cards, like in a file manager.
+    fn wheel_zoom(&mut self, ui: &egui::Ui) {
+        let zoom = ui.input(|i| i.zoom_delta());
+        let slot = egui::Id::new("project-card-zoom");
+        let total = ui.data(|d| d.get_temp::<f32>(slot)).unwrap_or(1.) * zoom;
+        let next = match self.card_size {
+            _ if (0.87..1.15).contains(&total) => None,
+            CardSize::Compact if total > 1. => Some(CardSize::Regular),
+            CardSize::Regular if total > 1. => Some(CardSize::Large),
+            CardSize::Large if total < 1. => Some(CardSize::Regular),
+            CardSize::Regular if total < 1. => Some(CardSize::Compact),
+            _ => None,
+        };
+        if let Some(size) = next {
+            self.card_size = size;
+            self.folder_view = FolderView::Cards;
+        }
+        let keep = if (0.87..1.15).contains(&total) { total } else { 1. };
+        ui.data_mut(|d| d.insert_temp(slot, keep));
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, searching: bool, actions: &mut Vec<Action>) {
