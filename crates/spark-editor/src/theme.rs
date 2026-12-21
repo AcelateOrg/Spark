@@ -144,6 +144,10 @@ pub mod icon {
     pub const WORLD: &str = p::GLOBE;
     pub const LOCAL: &str = p::CUBE_FOCUS;
     pub const SNAP: &str = p::MAGNET;
+    pub const BRUSH: &str = p::PAINT_BRUSH;
+    pub const FILL: &str = p::PAINT_BUCKET;
+    pub const PICK: &str = p::EYEDROPPER;
+    pub const ERASER: &str = p::ERASER;
     pub const GRID: &str = p::GRID_FOUR;
     pub const MARKER: &str = p::MAP_PIN;
     pub const FRAME: &str = p::CORNERS_OUT;
@@ -406,10 +410,6 @@ pub fn command_width(ui: &Ui, label: &str) -> f32 {
     22.0 + caption_galley(ui, label).map_or(0.0, |g| g.size().x + 6.0)
 }
 
-pub fn launch_button(ui: &mut Ui, hint: &str, width: f32, label: &str) -> Response {
-    control(ui, icon::RUN, label, false, hint, vec2(width, 28.), OK)
-}
-
 fn control(ui: &mut Ui, glyph: &str, label: &str, on: bool, hint: &str, slot: egui::Vec2, tint: Color32) -> Response {
     let side = slot.y;
     let caption = caption_galley(ui, label);
@@ -556,6 +556,14 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
 }
 
 /// A keyboard shortcut drawn as a little key cap: `Ctrl+K`.
+/// Align captions and key hints in both context menus and the application menu.
+pub fn menu_action(ui: &mut Ui, glyph: &str, label: &str, shortcut: &str, enabled: bool) -> Response {
+    ui.set_min_width((ui.ctx().content_rect().width() - 32.).clamp(110., 210.));
+    let caption = RichText::new(format!("{glyph}   {label}"));
+    let caption = if glyph == icon::TRASH { caption.color(ERROR) } else { caption };
+    ui.add_enabled(enabled, egui::Button::new(caption).shortcut_text(shortcut).min_size(vec2(0., 25.)))
+}
+
 pub fn key_chip(ui: &mut Ui, keys: &str) {
     egui::Frame::new()
         .fill(RAISED)
@@ -611,6 +619,16 @@ pub fn initials(name: &str) -> String {
 }
 
 /// A full-width section label for settings and tools.
+pub fn subsection(ui: &mut Ui, label: &str) {
+    let (row, hit) = ui.allocate_exact_size(vec2(ui.available_width().max(1.), 20.), Sense::hover());
+    let p = ui.painter_at(row);
+    let bounds = p.text(row.left_center(), egui::Align2::LEFT_CENTER, label, FontId::proportional(12.), TEXT_FAINT);
+    if bounds.right() + 12. < row.right() {
+        p.hline(bounds.right() + 9. ..=row.right(), row.center().y, (1., BORDER));
+    }
+    hit.on_hover_text(label);
+}
+
 pub fn section_bar(ui: &mut Ui, glyph: &str, label: &str) {
     panel_header(ui, glyph, label, "", TEXT_DIM);
 }

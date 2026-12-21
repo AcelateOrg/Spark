@@ -207,7 +207,8 @@ pub(super) fn fields(
         if visible.peek().is_none() {
             continue;
         }
-        egui::CollapsingHeader::new(RichText::new(title).color(theme::TEXT))
+        ui.add_space(2.);
+        egui::CollapsingHeader::new(RichText::new(title).size(12.).color(theme::TEXT_DIM))
             .id_salt(("material-group", index))
             .default_open(index == 0)
             .open(by_name.then_some(true))

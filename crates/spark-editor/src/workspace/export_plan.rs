@@ -169,7 +169,7 @@ impl Preview {
             if self.stale {
                 ui.weak(t("export.disk"));
             } else if report.ok {
-                crate::theme::section_bar(ui, icon::CHECK, t("export.valid"));
+                crate::theme::panel_header(ui, icon::CHECK, t("export.valid"), "", crate::theme::OK);
             } else {
                 ui.colored_label(ui.visuals().error_fg_color, tf("export.blocked", &[("count", &report.errors)]));
             }
@@ -224,14 +224,16 @@ impl Report {
         }
         if let Some(paths) = paths {
             let matches: Vec<_> = paths.paths.iter().filter(|p| filter.is_empty() || p.to_lowercase().contains(filter)).collect();
-            if matches.is_empty() && count != 0 {
-                ui.label(t("export.empty"));
+            if matches.is_empty() {
+                crate::theme::empty_state(ui, icon::FOLDER, t(if count == 0 { "sections.empty_export" } else { "export.empty" }));
+                return;
             }
             let height = ui.spacing().interact_size.y.max(24.);
             scroll.show_rows(ui, height, matches.len(), |ui, rows| {
                 for &path in &matches[rows] {
                     if section == Section::Files {
-                        let button = egui::Button::new(RichText::new(path).monospace().color(crate::theme::TEXT))
+                        let (glyph, _) = super::explorer::path_icon(Path::new(path));
+                        let button = egui::Button::new(RichText::new(format!("{glyph}   {path}")).color(crate::theme::TEXT))
                             .right_text(icon::FOLDER_OPEN)
                             .frame(false)
                             .truncate();
@@ -249,6 +251,10 @@ impl Report {
                 }
             });
         } else {
+            if count == 0 {
+                crate::theme::empty_state(ui, icon::CHECK, t("sections.no_findings"));
+                return;
+            }
             scroll.show(ui, |ui| {
                 for (index, item) in self
                     .items

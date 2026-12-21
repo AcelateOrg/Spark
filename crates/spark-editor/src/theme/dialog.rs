@@ -65,7 +65,9 @@ impl Sheet {
                 .horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (mark, _) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
-                    super::symbol(ui.painter(), mark.center(), self.glyph, 18.0, if self.warning { WARN } else { ACCENT });
+                    let ink = if self.warning { WARN } else { ACCENT };
+                    ui.painter().rect_filled(mark.expand(2.), 5., ink.gamma_multiply(0.1));
+                    super::symbol(ui.painter(), mark.center(), self.glyph, 17.0, ink);
                     let reserve = if self.required { 0.0 } else { 34.0 };
                     ui.allocate_ui_with_layout(vec2((ui.available_width() - reserve).max(1.0), 22.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_min_width(ui.available_width());
@@ -167,8 +169,13 @@ impl<'a> Actions<'a> {
         let mut choice = Choice::None;
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let action =
-                if self.destructive { egui::Button::new(RichText::new(self.primary).color(ERROR)) } else { primary_button(self.primary) };
+            let action = if self.destructive {
+                egui::Button::new(RichText::new(self.primary).color(ERROR).strong())
+                    .fill(ERROR.gamma_multiply(0.12))
+                    .stroke(egui::Stroke::new(1., ERROR.gamma_multiply(0.45)))
+            } else {
+                primary_button(self.primary)
+            };
             if ui.add_enabled(self.enabled, action.min_size(vec2(88.0, 28.0))).clicked() {
                 choice = Choice::Primary;
             }

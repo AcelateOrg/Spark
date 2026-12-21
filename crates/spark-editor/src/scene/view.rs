@@ -348,6 +348,12 @@ impl SceneView {
         hierarchy: &mut super::hierarchy::HierarchyPanel,
         events: &mut Vec<SceneEvent>,
     ) {
+        let docked = ui.available_width() >= 230. && ui.available_height() >= 145.;
+        if docked {
+            let (tools, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.), egui::Sense::hover());
+            ui.painter().rect_filled(tools, 0., theme::INPUT_BG);
+            self.toolbars(ui, tools, doc, events, true);
+        }
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         if self.gpu.is_none() {
@@ -388,29 +394,27 @@ impl SceneView {
         if response.has_focus() {
             theme::focus_ring(ui, rect.shrink(1.));
         }
-        self.orientation_gizmo(ui, rect, doc);
-        self.toolbars(ui, rect, doc, events);
+        if docked {
+            self.orientation_gizmo(ui, rect, doc);
+        } else {
+            self.toolbars(ui, rect, doc, events, false);
+        }
         self.shape_controls(ui, rect, doc);
     }
 
-    /// The floating toolbars over the view: the tools on the left (Q / W / E / R), the view options on the right.
-    fn toolbars(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+    /// One rail above the camera. Shallow split panes keep controls over the image.
+    fn toolbars(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>, docked: bool) {
         use theme::icon;
-        let short = rect.height() < 197.;
-        let tiny = rect.height() < 96.;
-        let strip = if short {
-            Rect::from_min_size(rect.left_bottom() + egui::vec2(6., -40.), egui::vec2(rect.width() - 12., 36.))
-        } else {
-            Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(40.0, rect.height() - 20.0))
-        };
-        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(if short {
-            egui::Layout::left_to_right(egui::Align::Center)
-        } else {
-            egui::Layout::top_down(egui::Align::Min)
-        }));
-        theme::overlay_frame().show(&mut left, |ui| {
+        let bar = if docked { rect.shrink2(egui::vec2(4., 0.)) } else { rect.shrink(4.) };
+        let tiny = !docked && rect.height() < 82.;
+        let side = ((bar.width() - if tiny { 55. } else { 38. }) / 5.).clamp(16., 26.);
+        let strip = Rect::from_min_size(egui::pos2(bar.left(), bar.bottom() - 30.), egui::vec2(bar.width(), 30.));
+        let mut left = ui.new_child(
+            egui::UiBuilder::new().id_salt("transform-tools").max_rect(strip).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let frame = if docked { egui::Frame::NONE } else { theme::overlay_frame() };
+        frame.show(&mut left, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(2.);
-            let side = if short { ((strip.width() - if tiny { 74. } else { 24. }) / 5.).clamp(16., 28.) } else { 28. };
             for (tool, glyph, label, key) in [
                 (Tool::Select, icon::SELECT, "sceneview.select", "Q"),
                 (Tool::Move, icon::MOVE, "sceneview.move", "W"),
@@ -422,12 +426,7 @@ impl SceneView {
                     self.set_tool(tool);
                 }
             }
-            ui.add_space(2.0);
-            if !short {
-                let (line, _) = ui.allocate_exact_size(egui::vec2(28.0, 1.0), egui::Sense::hover());
-                ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
-            }
-            ui.add_space(2.0);
+            theme::divider(ui);
             if theme::icon_button_sized(ui, icon::FRAME, false, &format!("{} (F)", t("sceneview.frame")), side).clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
@@ -437,17 +436,18 @@ impl SceneView {
             }
         });
 
-        let bar = rect.shrink(10.0);
-        if bar.width() < 90.0 || bar.height() < 34.0 {
+        if bar.width() < 85. || bar.height() < 22. {
             return;
         }
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)));
-        theme::overlay_frame().show(&mut right, |ui| {
+        let controls = if docked { Rect::from_min_max(egui::pos2(strip.left() + side * 5. + 24., strip.top()), strip.max) } else { bar };
+        let mut right = ui.new_child(
+            egui::UiBuilder::new().id_salt("scene-options").max_rect(controls).layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        frame.show(&mut right, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                // Always keep both sets of controls available. On a narrow dock they share a single flyout.
-                let compact = bar.width() < 460.0;
-                let view = if !tiny && bar.width() >= 160.0 {
+                ui.spacing_mut().item_spacing.x = 2.;
+                let compact = controls.width() < 384.;
+                let view = if !tiny && controls.width() >= 100.0 {
                     theme::tool_button(
                         ui,
                         icon::EYE,
@@ -465,16 +465,22 @@ impl SceneView {
                         ui.set_width(260.0);
                         ui.spacing_mut().item_spacing.y = 6.0;
                         if compact {
+                            theme::section_bar(ui, icon::SNAP, t("sections.axes_help"));
                             self.axes_controls(ui);
                             ui.separator();
                             self.snap_controls(ui);
                             ui.separator();
                         }
+                        theme::section_bar(ui, icon::CAMERA, t("sections.projection"));
                         let camera = self.camera(doc);
                         let mut ortho = camera.ortho.is_some();
                         if ui.checkbox(&mut ortho, t("view_tools.ortho")).changed() {
                             self.toggle_projection(&camera);
                         }
+                        ui.label(t("sections.fly_speed")).on_hover_text(t("studio.nav"));
+                        ui.spacing_mut().slider_width = 154.;
+                        ui.add(egui::Slider::new(&mut self.cam.speed, 0.2..=500.).logarithmic(true).suffix(" m/s").max_decimals(1));
+                        theme::section_bar(ui, icon::EYE, t("sections.display"));
                         ui.checkbox(&mut self.grid, t("sceneview.grid"));
                         ui.collapsing(t("view_tools.handles"), |ui| {
                             ui.horizontal(|ui| {
@@ -489,6 +495,12 @@ impl SceneView {
                             ui.add(egui::Label::new(t("sceneview.help")).wrap());
                         });
                     });
+                if controls.width() >= 146.
+                    && (!docked || compact || controls.width() >= 420.)
+                    && theme::icon_button(ui, icon::GRID, self.grid, t("sceneview.grid")).clicked()
+                {
+                    self.grid = !self.grid;
+                }
                 if !compact {
                     theme::divider(ui);
                     let effective = self.snap != ui.input(|i| i.modifiers.command);
@@ -496,7 +508,7 @@ impl SceneView {
                     let snap = theme::tool_button(
                         ui,
                         icon::SNAP,
-                        &format!("{}: {step} {}", t("view_tools.snap"), icon::CARET_DOWN),
+                        &format!("{step} {}", icon::CARET_DOWN),
                         if effective { theme::ACCENT } else { theme::TEXT_DIM },
                         t("sceneview.snap_hint"),
                     );
@@ -515,7 +527,7 @@ impl SceneView {
                     let axes = theme::tool_button(
                         ui,
                         glyph,
-                        &format!("{}: {name} {}", t("view_tools.axes"), icon::CARET_DOWN),
+                        &format!("{name} {}", icon::CARET_DOWN),
                         theme::TEXT_DIM,
                         if self.tool == Tool::Scale { t("view_tools.own") } else { t("sceneview.space_hint") },
                     );
@@ -526,6 +538,14 @@ impl SceneView {
                             ui.set_width(242.0);
                             self.axes_controls(ui);
                         });
+                }
+                if docked && (controls.width() >= 480. || (compact && controls.width() >= 300.)) {
+                    theme::divider(ui);
+                    let camera = self.camera(doc);
+                    let label = if camera.ortho.is_some() { t("view_tools.ortho") } else { t("view_tools.perspective") };
+                    if theme::command_button(ui, icon::CAMERA, label, false, t("view_tools.compass_hint")).clicked() {
+                        self.toggle_projection(&camera);
+                    }
                 }
             });
         });
@@ -1046,22 +1066,13 @@ impl SceneView {
         if rect.height() < 197. {
             return;
         }
-        let projection = if cam.ortho.is_some() { t("view_tools.ortho") } else { t("view_tools.perspective") };
-        let info = if self.wants_keyboard() { format!("{projection}  ·  {:.1} m/s", self.cam.speed) } else { projection.to_owned() };
-        let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), Color32::from_gray(210));
-        let at = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
-        painter.rect_filled(
-            Rect::from_min_size(at - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0)),
-            6.0,
-            Color32::from_black_alpha(120),
-        );
-        let hint = Rect::from_min_size(at, galley.size());
-        ui.interact(hint, ui.id().with("view-hint"), egui::Sense::hover()).on_hover_text(format!(
-            "{}\n{}",
-            doc.game_path(),
-            t("studio.nav")
-        ));
-        painter.galley(at, galley, Color32::from_gray(210));
+        if self.wants_keyboard() {
+            let label = format!("{}   {:.1} m/s", theme::icon::CAMERA, self.cam.speed);
+            let text = painter.layout_no_wrap(label, FontId::monospace(12.), theme::TEXT);
+            let at = rect.right_bottom() - text.size() - egui::vec2(15., 14.);
+            painter.rect_filled(Rect::from_min_size(at, text.size()).expand2(egui::vec2(7., 4.)), 3., Color32::from_black_alpha(185));
+            painter.galley(at, text, theme::TEXT);
+        }
     }
 }
 

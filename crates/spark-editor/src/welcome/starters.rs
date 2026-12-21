@@ -10,20 +10,38 @@ pub(super) fn preview(ui: &egui::Ui, rect: egui::Rect, template: Template) {
         Template::App => include_bytes!("../../assets/templates/app.png"),
 
         Template::Empty => {
-            for (i, line) in ["function start()", "end", "", "function update(dt)", "end"].iter().enumerate() {
-                paint.text(
-                    rect.center() + vec2(-72., (i as f32 - 2.) * 17.),
-                    Align2::LEFT_CENTER,
-                    *line,
-                    FontId::monospace(12.),
-                    if i % 3 == 0 { theme::INFO } else { theme::TEXT_DIM },
-                );
+            if rect.width() < 160. {
+                theme::symbol(&paint, rect.center(), icon::CODE, rect.height().min(28.), theme::INFO);
+                return;
+            }
+            for (i, line) in
+                ["function start()", "end", "", "function update(dt)", "end", "", "function render()", "end"].iter().enumerate()
+            {
+                let step = (rect.height() / 9.).clamp(11., 19.);
+                let font = FontId::monospace((step * 0.8).min(14.));
+                let at = rect.center() + vec2(-step * 3.9, (i as f32 - 3.5) * step);
+                paint.text(at - vec2(13., 0.), Align2::RIGHT_CENTER, (i + 1).to_string(), font.clone(), theme::TEXT_FAINT);
+                let keyword = line.split_whitespace().next().unwrap_or("");
+                let head = paint.text(at, Align2::LEFT_CENTER, keyword, font.clone(), theme::token_color(crate::syntax::Token::Keyword));
+                if let Some(tail) = line.strip_prefix("function ") {
+                    paint.text(
+                        head.right_center() + vec2(step * 0.42, 0.),
+                        Align2::LEFT_CENTER,
+                        tail,
+                        font,
+                        theme::token_color(crate::syntax::Token::Function),
+                    );
+                }
             }
             return;
         }
     };
     if let Some(tex) = crate::brand::texture(ui.ctx(), template_info(template).1, png) {
-        let height = if matches!(template, Template::D3) { rect.height().max(rect.width() * 9. / 16.) } else { rect.height() };
+        let height = match template {
+            Template::D3 => rect.height().max(rect.width() * 9. / 16.),
+            Template::App => (rect.height() * 1.14).min(rect.width() * 0.658),
+            _ => rect.height(),
+        };
         if matches!(template, Template::App | Template::D2) {
             paint.rect_filled(rect, 0., Color32::from_rgb(21, 23, 31));
         }
@@ -57,9 +75,15 @@ pub(super) fn gallery(ui: &mut egui::Ui) -> Option<Template> {
                     let art = egui::Rect::from_min_size(rect.min, vec2(w, h));
                     preview(ui, art, template);
                     let at = art.left_bottom() + vec2(18., 19.);
-                    theme::symbol(&p, at, glyph, 17., if hot { theme::ACCENT } else { theme::TEXT_DIM });
+                    theme::symbol(&p, at, glyph, 18., if hot { theme::ACCENT } else { theme::TEXT });
                     p.text(at + vec2(17., 0.), Align2::LEFT_CENTER, title, FontId::proportional(15.), theme::TEXT);
-                    theme::symbol(&p, art.right_bottom() + vec2(-20., 19.), icon::ARROW_RIGHT, 15., theme::TEXT_DIM);
+                    theme::symbol(
+                        &p,
+                        art.right_bottom() + vec2(-20., 19.),
+                        icon::ARROW_RIGHT,
+                        16.,
+                        if hot { theme::ACCENT } else { theme::TEXT_DIM },
+                    );
                     let mut job =
                         egui::text::LayoutJob::simple(hint.to_owned(), FontId::proportional(12.), theme::TEXT_DIM, (w - 46.).max(1.));
                     job.wrap.max_rows = 2;

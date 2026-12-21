@@ -194,7 +194,7 @@ impl Default for ParticlePreview {
             elapsed: 0.0,
             remainder: 0.0,
             burst_count: 32,
-            backdrop: Backdrop::Scene,
+            backdrop: Backdrop::Dark,
             files: Files::default(),
             offline: None,
             orbit: Orbit::framed(Vec3::ZERO, 1.0),
@@ -341,6 +341,9 @@ impl ParticlePreview {
                 self.update(0.0);
             }
             ui.separator();
+            if ui.available_width() > 332. {
+                ui.small(t("sections.burst_size"));
+            }
             ui.add(egui::DragValue::new(&mut self.burst_count).range(1..=limit)).on_hover_text(t("vfx_slice.count"));
             ui.add_enabled_ui(self.alive() < limit, |ui| {
                 if theme::command_button(ui, icon::PARTICLES, t("vfx_slice.burst"), false, t("vfx_slice.burst_hint")).clicked() {
@@ -355,8 +358,10 @@ impl ParticlePreview {
         let alive = self.alive();
         ui.horizontal_wrapped(|ui| {
             theme::readout(ui, t("preview.alive"), format!("{alive} / {limit}"), theme::TEXT);
-            if ui.available_width() > 290. {
-                let (bar, _) = ui.allocate_exact_size(egui::vec2(88., 5.), egui::Sense::hover());
+            if ui.available_width() > 385. {
+                let w = (ui.available_width() - 315.).clamp(60., 220.);
+                let (bar, response) = ui.allocate_exact_size(egui::vec2(w, 6.), egui::Sense::hover());
+                response.on_hover_text(format!("{:.1} %", 100. * alive as f32 / limit as f32));
                 ui.painter().rect_filled(bar, 1., theme::RAISED);
                 let mut fill = bar;
                 fill.max.x = bar.left() + bar.width() * (alive as f32 / limit as f32).min(1.);
@@ -507,7 +512,10 @@ impl ParticlePreview {
             ui.set_width(ui.available_width());
             self.transport(ui, spec);
         });
-        self.counters(ui, spec);
+        egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.counters(ui, spec);
+        });
         if spec.rate <= 0.0 && self.alive() == 0 {
             ui.weak(t("vfx_slice.still"));
         }

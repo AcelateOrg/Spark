@@ -98,8 +98,24 @@ impl Trace {
         }
         if rect.width() > 180. {
             let font = egui::FontId::monospace(11.);
-            paint.text(rect.left_top() + egui::vec2(4., 2.), egui::Align2::LEFT_TOP, format!("{high:.2}"), font.clone(), theme::TEXT);
-            paint.text(rect.left_bottom() + egui::vec2(4., -2.), egui::Align2::LEFT_BOTTOM, format!("{low:.2}"), font.clone(), theme::TEXT);
+            if (high - low).abs() < 0.00001 {
+                paint.text(
+                    egui::pos2(rect.left() + 4., plot.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{high:.3}"),
+                    font.clone(),
+                    ink,
+                );
+            } else {
+                paint.text(rect.left_top() + egui::vec2(4., 2.), egui::Align2::LEFT_TOP, format!("{high:.2}"), font.clone(), theme::TEXT);
+                paint.text(
+                    rect.left_bottom() + egui::vec2(4., -2.),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{low:.2}"),
+                    font.clone(),
+                    theme::TEXT,
+                );
+            }
             if let (Some(first), Some(last)) = (data.front(), data.back()) {
                 paint.text(
                     rect.right_bottom() - egui::vec2(5., 2.),
@@ -120,7 +136,8 @@ impl Trace {
         }
         let points: Vec<_> = data.iter().enumerate().map(|(i, p)| egui::pos2(x(i), y(p.position[axis]))).collect();
         if let Some(point) = points.last() {
-            paint.circle_filled(*point, 3., ink);
+            paint.circle_filled(*point, 5., ink.gamma_multiply(0.25));
+            paint.circle_filled(*point, 2.8, ink);
         }
         if let Some(index) = self.triggered.and_then(|hit| data.iter().position(|sample| sample.frame == hit)) {
             paint.vline(x(index), plot.y_range(), egui::Stroke::new(1.0, theme::WARN));
@@ -138,6 +155,15 @@ impl Trace {
         }
     }
 
+    fn select_axis(&mut self, axis: usize, current: Sample) {
+        if self.axis != axis {
+            self.axis = axis;
+            self.threshold = current.position[axis];
+            self.armed = false;
+            self.triggered = None;
+        }
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui) {
         let Some(current) = self.history.back().copied() else { return };
         let axes = ["X", "Y", "Z"];
@@ -146,10 +172,8 @@ impl Trace {
             ui.weak(t("watch.world"));
         }
         for (i, key) in axes.iter().enumerate() {
-            if ui.selectable_value(&mut self.axis, i, RichText::new(*key).color(theme::AXES[i])).changed() {
-                self.threshold = current.position[i];
-                self.armed = false;
-                self.triggered = None;
+            if ui.selectable_label(self.axis == i, RichText::new(*key).color(theme::AXES[i])).clicked() {
+                self.select_axis(i, current);
             }
         }
         ui.monospace(format!("{:.3}", current.position[self.axis]));
@@ -299,12 +323,12 @@ impl Watches {
                 trace.controls(ui);
             }
         });
-        if let Some(trace) = self.tabs.iter().find(|trace| Some(trace.id) == self.current) {
+        if let Some(trace) = self.tabs.iter_mut().find(|trace| Some(trace.id) == self.current) {
             let used = ui.next_widget_position().y - ui.min_rect().top();
             let height = (ui.clip_rect().height() - used - 6.0).clamp(28.0, 144.0);
             if ui.available_width() >= 540.
                 && height >= 60.
-                && let Some(sample) = trace.history.back()
+                && let Some(sample) = trace.history.back().copied()
             {
                 ui.horizontal_top(|ui| {
                     let w = ui.available_width() - 140.;
@@ -317,9 +341,10 @@ impl Watches {
                         ui.spacing_mut().interact_size.y = 18.;
                         for (i, axis) in ["X", "Y", "Z"].iter().enumerate() {
                             let color = theme::AXES[i];
-                            let row = ui.label(RichText::new(format!("{axis} {:>10.3}", sample.position[i])).monospace().color(color));
-                            if trace.axis == i {
-                                ui.painter().hline(row.rect.x_range(), row.rect.bottom(), (1., color));
+                            let row = egui::Button::selectable(trace.axis == i, RichText::new(*axis).color(color).size(12.))
+                                .right_text(RichText::new(format!("{:.3}", sample.position[i])).monospace().size(12.).color(theme::TEXT));
+                            if ui.add_sized([125., 18.], row).clicked() {
+                                trace.select_axis(i, sample);
                             }
                         }
                     });

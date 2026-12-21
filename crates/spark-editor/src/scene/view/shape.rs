@@ -324,7 +324,7 @@ impl SceneView {
         }
         let index = self.shape.as_ref().map_or(0, |s| s.index);
         let frame = Frame::read(doc, index);
-        let panel = Rect::from_min_size(rect.left_bottom() + egui::vec2(60., -50.), egui::vec2(rect.width() - 70., 40.));
+        let panel = Rect::from_min_size(rect.left_bottom() + egui::vec2(10., -48.), egui::vec2(rect.width() - 20., 38.));
         let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::left_to_right(egui::Align::Center)));
         theme::overlay_frame().show(&mut bar, |ui| {
             let editing = self.shape.is_some();

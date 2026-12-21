@@ -41,7 +41,7 @@ impl BarPlan {
         let font = egui::TextStyle::Button.resolve(ui.style());
         let measure = |name: &str| ui.painter().layout_no_wrap(name.into(), font.clone(), theme::TEXT).size().x;
         // MenuBar replaces normal spacing. Account for each button's margins, not just its text.
-        let menu_w: f32 = MENU_KEYS.into_iter().map(|name| measure(t(name)) + 2.0 * ui.spacing().button_padding.x + 7.0).sum();
+        let menu_w: f32 = MENU_KEYS.into_iter().map(|name| measure(t(name)) + 2.0 * ui.spacing().button_padding.x.min(4.) + GAP).sum();
         let global_x = bar.right() - GLOBALS;
         let latest_play = global_x - GROUP_GAP - TRANSPORT;
         let left_limit = (latest_play - GROUP_GAP - bar.left()).max(0.0);
@@ -76,9 +76,7 @@ struct Transport;
 impl Transport {
     fn show(ui: &mut egui::Ui, state: GameState, embedded: bool, play_key: &str, actions: &mut Vec<Action>) {
         if state == GameState::Stopped {
-            let label = t("sections.play");
-            let label = if theme::command_width(ui, label) + 6. <= TRANSPORT - BUTTON - GAP { label } else { play_key };
-            let toggle = theme::launch_button(ui, &format!("{} ({play_key})", t("game.run")), TRANSPORT - BUTTON - GAP, label);
+            let toggle = theme::icon_button_sized(ui, icon::RUN, false, &format!("{} ({play_key})", t("game.run")), BUTTON);
             if toggle.clicked() {
                 actions.push(Action::TogglePlay);
             }
@@ -257,18 +255,23 @@ impl Workspace {
             let mut menus = BarPlan::row(ui, "main-menu", plan.menus);
             self.menu_bar(&mut menus, actions, false, profiles);
         }
-        let transport = plan.play.shrink2(egui::vec2(0., 1.));
-        ui.painter().rect_filled(transport, theme::RADIUS, theme::BG);
-        if self.transport_state() == GameState::Stopped {
-            let mut start = transport;
-            start.max.x -= BUTTON + GAP;
-            ui.painter().rect_filled(start, theme::RADIUS, theme::OK.gamma_multiply(0.13));
+        let mut transport = plan.play;
+        let idle = self.transport_state() == GameState::Stopped;
+        if idle {
+            let half = BUTTON + GAP * 0.5;
+            let x = bar.center().x.max(plan.menus.right() + GROUP_GAP + half).min(plan.globals.left() - GROUP_GAP - half);
+            transport = egui::Rect::from_center_size(egui::pos2(x, transport.center().y), egui::vec2(half * 2., transport.height()));
+        }
+        let bg = transport.shrink2(egui::vec2(0., 1.));
+        ui.painter().rect_filled(bg, theme::RADIUS, theme::INPUT_BG);
+        if idle {
+            ui.painter().vline(bg.center().x, bg.shrink(6.).y_range(), (1., theme::BORDER));
         }
         if !plan.compact {
             ui.painter().vline(plan.project.right(), bar.shrink(7.).y_range(), (1., theme::BORDER));
             ui.painter().vline(plan.globals.left() - 3., bar.shrink(7.).y_range(), (1., theme::BORDER));
         }
-        let mut play = BarPlan::row(ui, "play-controls", plan.play);
+        let mut play = BarPlan::row(ui, "play-controls", transport);
         Transport::show(&mut play, self.transport_state(), self.viewport.play_active(), self.play_key.label(), actions);
 
         let mut tools = BarPlan::row(ui, "global-tools", plan.globals);

@@ -591,6 +591,9 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                                 theme::INPUT_BG
                             };
                             ui.painter().rect_filled(badge, cr, bg);
+                            if !highlighted && !hit.hovered() {
+                                ui.painter().rect_filled(badge, cr, theme::AXES[i].gamma_multiply(0.10));
+                            }
                             // Center the visible ink, not the font box: at fractional zoom the
                             // glyphs can have different ascenders after pixel snapping.
                             let ink = ui.painter().layout_no_wrap(
@@ -2014,7 +2017,7 @@ impl InspectorPanel {
                 changed = true;
             }
             let label = theme::icon::LIST;
-            let response = ui.add_sized([menu_width, 26.], egui::Button::new(label).truncate()).on_hover_text(t("studio.jump"));
+            let response = theme::icon_button_sized(ui, label, false, t("studio.jump"), 26.);
             egui::Popup::menu(&response).show(|ui| {
                 for (state, key) in [(true, t("inspect_ui.expand_all")), (false, t("inspect_ui.hide_all"))] {
                     if ui.button(key).clicked() {
@@ -2336,7 +2339,9 @@ impl InspectorPanel {
         let tags = tags_text(&registry().get_prop(&doc.world.scene[oid], "tags").unwrap_or(Value::None));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            theme::symbol_label(ui, glyph, 18.0, color);
+            let (tile, _) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::hover());
+            ui.painter().rect_filled(tile, 3., color.gamma_multiply(0.12));
+            theme::symbol(ui.painter(), tile.center(), glyph, 17., color);
             let width = (ui.available_width() - 52.0).max(24.0);
             if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, width)
                 && let Err(error) = doc.rename(id, &new)
@@ -2358,6 +2363,7 @@ impl InspectorPanel {
             let check_space = explain::space(ui.available_width(), 1);
             let width = (ui.available_width() - check_space - 35.).max(16.);
             let identifier = egui::Button::new(RichText::new(format!("{}  #{id}", theme::icon::COPY)).size(12.).color(theme::TEXT_DIM))
+                .right_text("")
                 .truncate()
                 .frame(false);
             if ui.add_sized([width, 20.], identifier).on_hover_text(t("inspect_ui.copy_id")).clicked() {
@@ -2468,6 +2474,43 @@ impl InspectorPanel {
                 && let Err(error) = material::set_mode(doc, selection, chosen)
             {
                 events.push(SceneEvent::Error(error));
+            }
+        } else if term.is_empty() && matches!(component.name, "particles" | "camera" | "trail") {
+            let headings: &[&str] = if component.name == "camera" {
+                &["sections.optics", "sections.clip"]
+            } else {
+                &["sections.emit", "sections.travel", "sections.appearance", "sections.simulation"]
+            };
+            let section = |name: &str| match (component.name, name) {
+                ("camera", "near" | "far") => 1,
+                ("camera", _) => 0,
+                (_, "rate" | "life" | "shape" | "duration" | "length_seconds" | "min_distance") => 0,
+                (_, "speed" | "direction" | "spread" | "gravity" | "drag" | "local") => 1,
+                (_, "max" | "seed") => 3,
+                _ => 2,
+            };
+            for (index, title) in headings.iter().enumerate() {
+                let group = component.info().fields.iter().filter(|f| {
+                    section(f.name) == index && !f.flags.contains(FieldFlags::HIDDEN) && !f.flags.contains(FieldFlags::TRANSIENT)
+                });
+                let mut first = true;
+                for field in group {
+                    if first {
+                        if index > 0 {
+                            ui.add_space(4.);
+                        }
+                        theme::subsection(ui, t(title));
+                        first = false;
+                    }
+                    field_row(
+                        ui,
+                        &mut cx,
+                        field,
+                        false,
+                        &join_path(component.name, field.name),
+                        value.field(field.name).unwrap_or(&Value::None),
+                    );
+                }
             }
         } else if term.is_empty() && component.name != "terrain" {
             struct_fields(ui, &mut cx, component.info(), component.name, value, false);

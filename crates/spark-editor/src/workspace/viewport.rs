@@ -1202,6 +1202,9 @@ impl Viewport {
                     self.discard_session();
                 }
             }
+            if ui.available_width() > 355. {
+                theme::divider(ui);
+            }
             if self.mode != Mode::Play
                 && self.pending.is_none()
                 && self.last_error.is_none()
@@ -1209,7 +1212,7 @@ impl Viewport {
             {
                 let label = if self.inspecting { t("viewport.camera_reset") } else { t("viewport.inspect") };
                 let response = if ui.available_width() > 320. {
-                    ui.selectable_label(self.inspecting, label).on_hover_text(t("viewport.inspect_hint"))
+                    theme::command_button(ui, icon::CAMERA_RESET, label, self.inspecting, t("viewport.inspect_hint"))
                 } else {
                     theme::icon_button_sized(ui, icon::CAMERA_RESET, self.inspecting, label, 22.)
                 };
@@ -1230,9 +1233,13 @@ impl Viewport {
             if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &format!("{scale} (F11)"), 22.0).clicked() {
                 self.maximized = !self.maximized;
             }
+            if ui.available_width() > 165. {
+                theme::divider(ui);
+            }
             if ui.available_width() >= 125.0 {
                 egui::ComboBox::from_id_salt("game-output")
                     .width(112.0)
+                    .truncate()
                     .selected_text(self.output.label())
                     .show_ui(ui, |ui| {
                         for f in GameFrame::CHOICES {

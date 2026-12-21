@@ -65,6 +65,9 @@ impl Explorer {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                    if height > 142. {
+                        theme::section_bar(ui, icon::FOLDER, t("sections.folders"));
+                    }
                     self.folders(ui, &nodes, actions);
                 });
                 ui.separator();
@@ -131,7 +134,7 @@ impl Explorer {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let name = self.current_dir.display().to_string();
-            let home = theme::icon_button_sized(ui, icon::HOME, self.current_dir == self.root, &self.title, 22.0);
+            let home = theme::icon_button_sized(ui, icon::HOME, false, &self.title, 22.0);
             if home.clicked() {
                 self.navigate(self.root.clone());
             }
@@ -581,10 +584,22 @@ impl Explorer {
                             }
                             let (glyph, color) = file_icon(node, open);
                             theme::symbol(&painter, egui::pos2(x + 8.0, y), glyph, 16.0, color);
-                            let label = egui::Rect::from_min_max(
+                            let mut label = egui::Rect::from_min_max(
                                 egui::pos2(x + 22.0, rect.top()),
                                 rect.right_bottom() - vec2(if pinned { 20. } else { 0. }, 0.),
                             );
+                            if label.width() > 385. {
+                                let kind = description(node);
+                                let meta = egui::Rect::from_min_max(egui::pos2(label.right() - 112., rect.top()), label.max);
+                                painter.with_clip_rect(meta).text(
+                                    meta.right_center() - vec2(6., 0.),
+                                    Align2::RIGHT_CENTER,
+                                    kind,
+                                    FontId::proportional(11.5),
+                                    theme::TEXT_FAINT,
+                                );
+                                label.max.x = meta.left() - 8.;
+                            }
                             file_caption(
                                 &painter,
                                 label,
@@ -755,6 +770,15 @@ fn card(p: &egui::Painter, r: egui::Rect, node: &Node, selected: bool, hovered: 
             p.rect_filled(f(-0.39, -0.21, 0.78, 0.35), 1.0, Color32::from_rgb(255, 235, 195));
         }
         p.rect_filled(f(-0.49, -0.11, 0.98, 0.50), 2.0, color);
+        if stacked && r.width() > 104. {
+            p.text(
+                r.right_top() + vec2(if pinned { -25. } else { -7. }, 6.),
+                Align2::RIGHT_TOP,
+                node.children.len().to_string(),
+                FontId::monospace(11.),
+                theme::TEXT_DIM,
+            );
+        }
     } else {
         let (glyph, color) = file_icon(node, false);
         p.rect_filled(egui::Rect::from_center_size(center, vec2(size, size)), theme::RADIUS, color.gamma_multiply(0.12));

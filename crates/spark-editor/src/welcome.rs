@@ -435,13 +435,27 @@ impl WelcomeScreen {
                         ui.allocate_ui_with_layout(vec2(194., 330.), Layout::top_down(Align::Min), |ui| {
                             ui.spacing_mut().item_spacing.y = 4.;
                             ui.set_width(194.);
-                            ui.label(RichText::new(t("hub.template")).small().color(theme::TEXT_DIM));
+                            theme::subsection(ui, t("hub.template"));
                             for template in TEMPLATES {
                                 let (glyph, title, hint) = template_info(template);
-                                let button = egui::Button::selectable(template == np.template, format!("{glyph}   {title}"))
-                                    .right_text("")
-                                    .truncate();
-                                if ui.add_sized([194., 36.], button).on_hover_text(hint).clicked() {
+                                let (row, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 62.), Sense::click());
+                                let chosen = template == np.template;
+                                hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, title));
+                                let p = ui.painter_at(row);
+                                if chosen || hit.hovered() {
+                                    p.rect_filled(row, 2., if chosen { theme::SELECT } else { theme::SURFACE });
+                                }
+                                if chosen {
+                                    p.vline(row.left() + 1., row.shrink(5.).y_range(), (2., theme::ACCENT));
+                                }
+                                let mini = egui::Rect::from_center_size(row.left_center() + vec2(45., 0.), vec2(72., 42.));
+                                starters::preview(ui, mini, template);
+                                let label = row.left_center() + vec2(90., 0.);
+                                p.text(label, Align2::LEFT_CENTER, title, FontId::proportional(13.), theme::TEXT);
+                                if hit.has_focus() {
+                                    theme::focus_ring(ui, row);
+                                }
+                                if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{glyph}  {hint}")).clicked() {
                                     np.template = template;
                                 }
                             }
@@ -462,8 +476,11 @@ impl WelcomeScreen {
                                     }
                                 });
                         }
+                        if wide {
+                            theme::subsection(ui, template_info(np.template).1);
+                        }
                         let w = ui.available_width();
-                        let (rect, _) = ui.allocate_exact_size(vec2(w, if wide { 196. } else { (w * 0.4).min(110.) }), Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(vec2(w, if wide { 178. } else { (w * 0.4).min(110.) }), Sense::hover());
                         starters::preview(ui, rect, np.template);
                         ui.add(egui::Label::new(RichText::new(template_info(np.template).2).small().color(theme::TEXT_DIM)).wrap());
                         ui.separator();
@@ -517,7 +534,11 @@ impl WelcomeScreen {
                 tf("welcome.will_create", &[("path", &target.display())])
             };
             let (text, color) = if let Some(error) = &np.error { (error, theme::ERROR) } else { (&preview, theme::TEXT_DIM) };
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate()).on_hover_text(target.display().to_string());
+            ui.horizontal(|ui| {
+                theme::symbol_label(ui, if np.error.is_some() { icon::WARN } else { icon::FOLDER }, 15., color);
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate())
+                    .on_hover_text(target.display().to_string());
+            });
             let enabled = !np.name.trim().is_empty() && !np.location.trim().is_empty();
             match Actions::new(t("welcome.create")).enabled(enabled).show(ui) {
                 Choice::None if enabled && submit => Choice::Primary,

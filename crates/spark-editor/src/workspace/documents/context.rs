@@ -28,7 +28,16 @@ pub(in crate::workspace) fn inspector_ui(
 }
 
 fn section(label: &str, count: usize, open: bool, search: bool) -> egui::CollapsingHeader {
-    let title = if count == 0 { label.to_owned() } else { format!("{label}  {count}") };
+    let glyph = if label == t("code_context.diagnostics") {
+        icon::WARN
+    } else if label == t("code_context.scene_links") {
+        icon::SCENE
+    } else if label == t("code_context.api") {
+        icon::CODE
+    } else {
+        icon::LIST
+    };
+    let title = if count == 0 { format!("{glyph}  {label}") } else { format!("{glyph}  {label}   ·   {count}") };
     egui::CollapsingHeader::new(RichText::new(title).strong().size(13.0))
         .show_background(true)
         .id_salt((label, count != 0))
@@ -47,11 +56,11 @@ fn file_menu(ui: &mut egui::Ui, doc: &Document, root: &Path, problems: &Problems
     let relative = doc.path.strip_prefix(root).unwrap_or(&doc.path).display().to_string();
     ui.set_max_width((ui.ctx().content_rect().width() - 60.0).clamp(150.0, 360.0));
     ui.add(egui::Label::new(RichText::new(&relative).strong()).truncate()).on_hover_text(doc.path.display().to_string());
-    if ui.button(t("code_tools.reveal")).clicked() {
+    if theme::menu_action(ui, icon::FRAME, t("code_tools.reveal"), "", true).clicked() {
         actions.push(Action::Locate(doc.path.clone()));
         ui.close();
     }
-    if ui.button(t("code_tools.copy_path")).clicked() {
+    if theme::menu_action(ui, icon::COPY, t("code_tools.copy_path"), "", true).clicked() {
         ui.ctx().copy_text(relative);
         ui.close();
     }

@@ -1127,14 +1127,12 @@ impl Canvas {
             Target::Objects(i) => objects[i].hidden(),
         };
         let count = layers.len() + objects.len();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{}  {}  ·  {}", crate::theme::icon::GRID, t("tiles.layers"), count)).color(crate::theme::TEXT),
-            );
-            if count > 1 || hidden {
+        theme::panel_header(ui, theme::icon::GRID, t("tiles.layers"), &count.to_string(), theme::INFO);
+        if count > 1 || hidden {
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.solo, t("tiles.solo"));
-            }
-        });
+            });
+        }
         if !objects.is_empty() {
             ui.weak(t("tile_objects.title"));
             for (index, layer) in objects.iter().enumerate().rev() {
@@ -1182,7 +1180,13 @@ impl Canvas {
             selection.inspector(ui, &board.object_layers[selection.layer]);
             return;
         }
-        theme::section_bar(ui, theme::icon::GRID, t("tiles.brush"));
+        theme::panel_header(
+            ui,
+            theme::icon::BRUSH,
+            t("sections.tile_tools"),
+            &format!("{} × {}", board.width, board.height),
+            theme::ACCENT,
+        );
         let atlas = &board.atlases.0[self.palette];
         let image = &self.sheets[self.palette].image;
         if let Some(reason) = board.layers[self.layer].read_only() {
@@ -1308,15 +1312,19 @@ impl Canvas {
         let mut zoom_step = 1.0;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.strong(format!("{}×{}", map.width, map.height));
+            let wide = ui.available_width() >= 940.;
+            if wide {
+                ui.strong(format!("{}×{}", map.width, map.height));
+            }
             let (layer_title, tip) = match selected {
                 Target::Tiles(i) => (map.layers[i].title(i), t("tiles.layer")),
                 Target::Objects(i) => (map.object_layers[i].title(i), t("tile_objects.title")),
             };
+            let layer_width = (ui.available_width() * 0.18).clamp(97., 154.);
             ui.scope(|ui| {
-                ui.set_max_width(97.0);
+                ui.set_max_width(layer_width);
                 egui::ComboBox::from_id_salt("tile-layer")
-                    .width(97.0)
+                    .width(layer_width)
                     .selected_text(&layer_title)
                     .truncate()
                     .show_ui(ui, |ui| {
@@ -1334,29 +1342,33 @@ impl Canvas {
                     .on_hover_text(format!("{tip}: {layer_title}"));
             });
             if matches!(selected, Target::Tiles(_)) {
-                if ui.selectable_label(!self.fill && !self.sampling && self.brush != 0, t("tiles.brush")).clicked() {
+                theme::divider(ui);
+                let mut tool =
+                    |glyph: &str, label: &str, active: bool| theme::command_button(ui, glyph, if wide { label } else { "" }, active, label);
+                if tool(theme::icon::BRUSH, t("tiles.brush"), !self.fill && !self.sampling && self.brush != 0).clicked() {
                     self.sampling = false;
                     self.fill = false;
                     if self.brush == 0 {
                         self.brush = map.atlases.0[self.palette].firstgid;
                     }
                 }
-                if ui.selectable_label(self.fill && !self.sampling, t("tiles.fill")).clicked() {
+                if tool(theme::icon::FILL, t("tiles.fill"), self.fill && !self.sampling).clicked() {
                     self.sampling = false;
                     self.fill = true;
                 }
-                if ui.selectable_label(self.sampling, t("studio.sample_tile")).on_hover_text(t("tiles.controls")).clicked() {
+                if tool(theme::icon::PICK, t("studio.sample_tile"), self.sampling).clicked() {
                     self.sampling = !self.sampling;
                 }
-                if self.sampling && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                    self.sampling = false;
-                }
-                if ui.selectable_label(self.brush == 0 && !self.sampling && !self.fill, t("tiles.erase")).clicked() {
+                if tool(theme::icon::ERASER, t("tiles.erase"), self.brush == 0 && !self.sampling && !self.fill).clicked() {
                     self.brush = 0;
                     self.sampling = false;
                     self.fill = false;
                 }
+                if self.sampling && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    self.sampling = false;
+                }
             }
+            theme::divider(ui);
             for (redo, icon, key, enabled) in [
                 (false, theme::icon::UNDO, "scene.undo", !map.undo.is_empty()),
                 (true, theme::icon::REDO, "scene.redo", !map.redo.is_empty()),
@@ -1400,7 +1412,11 @@ impl Canvas {
                     ui.label(t("tiles.preserved_hint"));
                 });
             });
-            if ui.button(t("studio.tile_json")).on_hover_text(t("studio.tile_history")).clicked() {
+            let json_label = if wide { t("studio.tile_json") } else { "JSON" };
+            if theme::command_button(ui, theme::icon::CODE, json_label, false, t("studio.tile_json"))
+                .on_hover_text(t("studio.tile_history"))
+                .clicked()
+            {
                 as_text = true;
             }
         });

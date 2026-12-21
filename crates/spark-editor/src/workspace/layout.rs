@@ -480,7 +480,8 @@ impl Workspace {
         let sc_reload = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::R));
         let root = self.project.root.clone();
         let item = |ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool| -> bool {
-            let clicked = ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(shortcut)).clicked();
+            ui.set_min_width((ui.ctx().content_rect().width() - 32.).clamp(118., 242.));
+            let clicked = ui.add_enabled(enabled, egui::Button::new(text).min_size(egui::vec2(0., 25.)).shortcut_text(shortcut)).clicked();
             if clicked {
                 ui.close();
             }
@@ -493,49 +494,54 @@ impl Workspace {
 
         let mut menus = |ui: &mut egui::Ui| {
             ui.menu_button(t("menu.file"), |ui| {
-                if item(ui, t("scene.new"), "", true) {
+                if item(ui, &format!("{}   {}", icon::SCENE, t("scene.new")), "", true) {
                     actions.push(Action::NewScene(root.join("scenes")));
                 }
-                if item(ui, t("menu.new_file"), "", true) {
+                if item(ui, &format!("{}   {}", icon::FILE_PLUS, t("menu.new_file")), "", true) {
                     actions.push(Action::NewFile(self.explorer.target_dir()));
                 }
-                if item(ui, t("menu.new_folder"), "", true) {
+                if item(ui, &format!("{}   {}", icon::FOLDER_PLUS, t("menu.new_folder")), "", true) {
                     actions.push(Action::NewFolder(self.explorer.target_dir()));
                 }
-                if item(ui, t("intake.menu"), "", self.game.write_blocker().is_none()) {
+                if item(ui, &format!("{}   {}", icon::IMPORT, t("intake.menu")), "", self.game.write_blocker().is_none()) {
                     actions.push(Action::ImportAssets { dir: self.explorer.target_dir(), files: Vec::new() });
                 }
                 ui.separator();
-                if item(ui, t("menu.save"), &sc_save, has_doc || self.scene.is_some()) {
+                if item(ui, &format!("{}   {}", icon::SAVE, t("menu.save")), &sc_save, has_doc || self.scene.is_some()) {
                     actions.push(Action::SaveActive);
                 }
-                if item(ui, t("scene.save"), "", self.scene_commands() && self.scene.as_ref().is_some_and(|doc| doc.is_dirty())) {
+                if item(
+                    ui,
+                    &format!("{}   {}", icon::SCENE, t("scene.save")),
+                    "",
+                    self.scene_commands() && self.scene.as_ref().is_some_and(|doc| doc.is_dirty()),
+                ) {
                     actions.push(Action::SaveScene);
                 }
-                if item(ui, t("menu.save_all"), &sc_save_all, self.has_unsaved()) {
+                if item(ui, &format!("{}   {}", icon::SAVE, t("menu.save_all")), &sc_save_all, self.has_unsaved()) {
                     actions.push(Action::SaveAll);
                 }
-                if item(ui, t("menu.close_tab"), &sc_close, has_doc) {
+                if item(ui, &format!("{}   {}", icon::CLOSE, t("menu.close_tab")), &sc_close, has_doc) {
                     actions.push(Action::CloseActive);
                 }
                 ui.separator();
-                if item(ui, t("export.menu"), "", self.game.write_blocker().is_none()) {
+                if item(ui, &format!("{}   {}", icon::BUILD, t("export.menu")), "", self.game.write_blocker().is_none()) {
                     actions.push(Action::PreviewExport);
                 }
-                if item(ui, t("menu.reveal_project"), "", true) {
+                if item(ui, &format!("{}   {}", icon::FOLDER_OPEN, t("menu.reveal_project")), "", true) {
                     actions.push(Action::Reveal(root.clone()));
                 }
-                if item(ui, t("project_options.title"), "", true) {
+                if item(ui, &format!("{}   {}", icon::SETTINGS, t("project_options.title")), "", true) {
                     actions.push(Action::ProjectSettings);
                 }
-                if item(ui, t("settings.title"), &sc_settings, true) {
+                if item(ui, &format!("{}   {}", icon::SETTINGS, t("settings.title")), &sc_settings, true) {
                     actions.push(Action::Settings);
                 }
                 ui.separator();
-                if item(ui, t("menu.close_project"), "", true) {
+                if item(ui, &format!("{}   {}", icon::HOME, t("menu.close_project")), "", true) {
                     actions.push(Action::CloseProject);
                 }
-                if item(ui, t("menu.exit"), "", true) {
+                if item(ui, &format!("{}   {}", icon::CLOSE, t("menu.exit")), "", true) {
                     actions.push(Action::Quit);
                 }
             });
@@ -589,7 +595,7 @@ impl Workspace {
                         ui.close();
                     }
                 });
-                if item(ui, t("inspector.add_component"), "", self.can_add_component()) {
+                if item(ui, &format!("{}   {}", icon::PLUS, t("inspector.add_component")), "", self.can_add_component()) {
                     actions.push(Action::AddComponent);
                 }
                 if let Some(target) = target {
@@ -628,13 +634,13 @@ impl Workspace {
                 if item(ui, pause, "F6", can_control) {
                     actions.push(Action::TogglePause);
                 }
-                if item(ui, t("game.first_frame"), &sc_first, state == GameState::Stopped) {
+                if item(ui, &format!("{}   {}", icon::FIRST_FRAME, t("game.first_frame")), &sc_first, state == GameState::Stopped) {
                     actions.push(Action::FirstFrame);
                 }
-                if item(ui, t("game.step"), "F7", can_control) {
+                if item(ui, &format!("{}   {}", icon::STEP, t("game.step")), "F7", can_control) {
                     actions.push(Action::Step);
                 }
-                if item(ui, t("game.reload"), &sc_reload, live) {
+                if item(ui, &format!("{}   {}", icon::RELOAD, t("game.reload")), &sc_reload, live) {
                     actions.push(Action::Reload);
                 }
                 ui.separator();
@@ -644,7 +650,7 @@ impl Workspace {
                 if item(ui, &format!("{} {}", icon::BUILD, t("game.build")), "", self.game.write_blocker().is_none()) {
                     actions.push(Action::Build);
                 }
-                if item(ui, t("menu.open_dist"), "", root.join("dist").is_dir()) {
+                if item(ui, &format!("{}   {}", icon::FOLDER, t("menu.open_dist")), "", root.join("dist").is_dir()) {
                     actions.push(Action::Reveal(root.join("dist")));
                 }
             });
@@ -667,7 +673,7 @@ impl Workspace {
                 {
                     actions.push(Action::ToggleDrawer);
                 }
-                if item(ui, t("tab.explorer"), "Ctrl+Shift+E", true) {
+                if item(ui, &format!("{}   {}", icon::FOLDER, t("tab.explorer")), "Ctrl+Shift+E", true) {
                     actions.push(Action::FocusProject);
                 }
                 for (tab, label, shortcut) in [
@@ -698,7 +704,7 @@ impl Workspace {
             });
             ui.menu_button(t("menu.help"), |ui| {
                 let docs = root.join("docs");
-                if item(ui, t("menu.api_docs"), "", docs.is_dir()) {
+                if item(ui, &format!("{}   {}", icon::FILE_TEXT, t("menu.api_docs")), "", docs.is_dir()) {
                     actions.push(Action::Reveal(docs.clone()));
                 }
                 let agents = root.join("AGENTS.md");
@@ -774,7 +780,7 @@ impl Workspace {
         style.tab.active_with_kb_focus = style.tab.active.clone();
         style.tab.focused_with_kb_focus = style.tab.focused.clone();
         style.tab.inactive_with_kb_focus = style.tab.inactive.clone();
-        style.tab.hline_below_active_tab_name = true;
+        style.tab.hline_below_active_tab_name = false;
         style.buttons.close_tab_color = theme::TEXT_FAINT;
         style.buttons.close_tab_active_color = theme::TEXT;
         style.buttons.close_tab_bg_fill = theme::RAISED;

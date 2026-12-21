@@ -172,13 +172,43 @@ impl WindowForm {
                 }
             });
         });
-        ui.separator();
-        ui.checkbox(&mut draft.fullscreen, t("project_options.fullscreen"));
-        ui.checkbox(&mut draft.vsync, t("project_options.vsync"));
-        ui.checkbox(&mut draft.splash, t("project_options.splash"));
-        let mut fps = draft.show_fps.unwrap_or(self.title.trim().is_empty());
-        if ui.checkbox(&mut fps, t("project_options.fps")).changed() {
-            draft.show_fps = Some(fps);
+        theme::subsection(ui, t("sections.frame_settings"));
+        let mut options = |ui: &mut egui::Ui| {
+            ui.checkbox(&mut draft.fullscreen, t("project_options.fullscreen"));
+            ui.checkbox(&mut draft.vsync, t("project_options.vsync"));
+            ui.checkbox(&mut draft.splash, t("project_options.splash"));
+            let mut fps = draft.show_fps.unwrap_or(self.title.trim().is_empty());
+            if ui.checkbox(&mut fps, t("project_options.fps")).changed() {
+                draft.show_fps = Some(fps);
+            }
+        };
+        if ui.available_width() >= 490. {
+            ui.horizontal_top(|ui| {
+                let available = ui.available_width();
+                ui.allocate_ui_with_layout(egui::vec2(available - 200., 104.), egui::Layout::top_down(egui::Align::Min), &mut options);
+                let (area, _) = ui.allocate_exact_size(egui::vec2(184., 116.), egui::Sense::hover());
+                let size = egui::vec2(draft.width.max(1) as f32, draft.height.max(1) as f32);
+                let scale = (158. / size.x).min(80. / size.y);
+                let screen = egui::Rect::from_center_size(area.center() - egui::vec2(0., 11.), (size * scale).max(egui::Vec2::splat(1.)));
+                let p = ui.painter_at(area);
+                p.rect_filled(area, 2., theme::INPUT_BG);
+                p.rect_filled(screen, 1., theme::SURFACE);
+                p.rect_stroke(screen, 1., (1., theme::TEXT_FAINT), egui::StrokeKind::Inside);
+                let (mut x, mut y) = (draft.width.max(1), draft.height.max(1));
+                while y != 0 {
+                    (x, y) = (y, x % y);
+                }
+                let info = format!("{} × {}   ·   {}:{}", draft.width, draft.height, draft.width / x, draft.height / x);
+                p.text(
+                    area.center_bottom() - egui::vec2(0., 12.),
+                    egui::Align2::CENTER_CENTER,
+                    info,
+                    egui::FontId::proportional(12.),
+                    theme::TEXT_DIM,
+                );
+            });
+        } else {
+            options(ui);
         }
         if self.revision.is_none() {
             ui.label(RichText::new(t("project_options.creates")).small().color(theme::INFO));
@@ -207,14 +237,18 @@ impl WindowForm {
             ui.colored_label(theme::WARN, warning);
         }
         if !m.exclude.is_empty() {
-            ui.label(t("project_options.exclude"));
+            theme::panel_header(ui, icon::FOLDER, t("project_options.exclude"), &m.exclude.len().to_string(), theme::TEXT_DIM);
             for path in &m.exclude {
-                ui.add(egui::Label::new(RichText::new(path).monospace()).truncate()).on_hover_text(path);
+                ui.horizontal(|ui| {
+                    let (glyph, tint) = super::explorer::path_icon(Path::new(path));
+                    theme::symbol_label(ui, glyph, 15., tint);
+                    ui.add(egui::Label::new(RichText::new(path).monospace()).truncate()).on_hover_text(path);
+                });
             }
         }
         if !self.choices.is_empty() {
             ui.separator();
-            ui.strong(t("project_options.optional_files"));
+            theme::subsection(ui, t("project_options.optional_files"));
             ui.label(RichText::new(t("project_options.keep_files")).small().color(theme::TEXT_DIM));
             for choice in &mut self.choices {
                 ui.checkbox(&mut choice.omit, RichText::new(choice.path).monospace());
@@ -389,7 +423,7 @@ impl ProjectOptions {
                 }
                 if imports {
                     ui.separator();
-                    ui.label(RichText::new(tf("project_options.profile", &[("version", &import_profile::FORMAT_VERSION)])).strong());
+                    theme::section_bar(ui, icon::IMPORT, &tf("project_options.profile", &[("version", &import_profile::FORMAT_VERSION)]));
                     ui.label(t("project_options.safe"));
                     ui.weak(t("studio.profile"));
                     match &self.profile {

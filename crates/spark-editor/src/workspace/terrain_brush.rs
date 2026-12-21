@@ -54,6 +54,7 @@ pub(super) struct Brush {
     mode: Mode,
     radius: usize,
     strength: u8,
+    show_grid: bool,
     relief: Option<egui::TextureHandle>,
     error: Option<String>,
     saved: Option<(String, Revision)>,
@@ -148,6 +149,7 @@ impl Brush {
             mode: Mode::Raise,
             radius: side.div_ceil(16),
             strength: 10,
+            show_grid: true,
             relief: None,
             error: None,
             saved: None,
@@ -365,6 +367,19 @@ impl Brush {
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
         if let Some(texture) = &self.relief {
             painter.image(texture.id(), rect, uv, Color32::WHITE);
+            if self.show_grid && edge > 150. {
+                // Lines pass through height samples; decimate dense maps at powers of two.
+                let mut step = 1;
+                while step as f32 * px < 16. {
+                    step *= 2;
+                }
+                for index in (0..self.side).step_by(step) {
+                    let offset = (index as f32 + 0.5) * px;
+                    let stroke = (1., Color32::from_white_alpha(if index % (step * 4) == 0 { 56 } else { 22 }));
+                    painter.vline(rect.left() + offset, rect.y_range(), stroke);
+                    painter.hline(rect.x_range(), rect.top() + offset, stroke);
+                }
+            }
             if edge > 135. {
                 let label = format!("X →    Z ↓   ·   0 – {:.1} m", self.metres() * 255.);
                 let galley = painter.layout_no_wrap(label, egui::FontId::monospace(11.5), Color32::WHITE);
@@ -423,7 +438,20 @@ impl Brush {
                 }
             }
         }
+        let lines: Vec<_> = if self.show_grid {
+            let at = |i: usize, j: usize| mesh.vertices[j * (cells + 1) + i].pos;
+            let mut lines = Vec::new();
+            for index in (0..=cells).step_by((cells / 6).max(1)) {
+                let stroke = (1., Color32::from_white_alpha(55));
+                lines.push(egui::Shape::line((0..=cells).map(|p| at(index, p)).collect(), stroke));
+                lines.push(egui::Shape::line((0..=cells).map(|p| at(p, index)).collect(), stroke));
+            }
+            lines
+        } else {
+            Vec::new()
+        };
         painter.add(egui::Shape::mesh(mesh));
+        painter.extend(lines);
     }
 
     fn tools(&mut self, ui: &mut egui::Ui) {
@@ -433,13 +461,21 @@ impl Brush {
             ui.selectable_value(&mut self.mode, Mode::Smooth, t("heightmap.smooth"));
         });
         ui.separator();
-        ui.spacing_mut().slider_width = (ui.available_width() - 82.).clamp(72., 200.);
-        ui.label(RichText::new(t("heightmap.radius")).color(theme::TEXT_DIM));
-        ui.add(egui::Slider::new(&mut self.radius, 1..=self.side.min(64)).suffix(" px"));
-        ui.label(RichText::new(t("heightmap.strength")).color(theme::TEXT_DIM));
-        ui.add(egui::Slider::new(&mut self.strength, 1..=100).suffix(" %"));
+        ui.spacing_mut().slider_width = (ui.available_width() - 148.).clamp(58., 155.);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized([68., 22.], egui::Label::new(RichText::new(t("heightmap.radius")).color(theme::TEXT_DIM)));
+            ui.add(egui::Slider::new(&mut self.radius, 1..=self.side.min(64)).suffix(" px"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized([68., 22.], egui::Label::new(RichText::new(t("heightmap.strength")).color(theme::TEXT_DIM)));
+            ui.add(egui::Slider::new(&mut self.strength, 1..=100).suffix(" %"));
+        });
         ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
+            if theme::icon_button(ui, theme::icon::GRID, self.show_grid, t("sceneview.grid")).clicked() {
+                self.show_grid = !self.show_grid;
+            }
+            theme::divider(ui);
             if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(t("scene.undo"))).on_hover_text("Ctrl+Z").clicked() {
                 self.history(false);
             }

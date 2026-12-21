@@ -2,9 +2,9 @@
 use super::{AXIS_COLORS, Align2, Camera, Color32, Fly, FontId, Pos2, Rect, SceneDocument, SceneView, Stroke, Vec3, egui, t};
 use std::f32::consts::{FRAC_PI_2, PI};
 
-const ARM: f32 = 41.;
+const ARM: f32 = 38.;
 const TARGET: f32 = 13.;
-const HALF: f32 = 56.;
+const HALF: f32 = 51.;
 const DIRECTIONS: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
 const NAMES: [&str; 6] = ["+X", "−X", "+Y", "−Y", "+Z", "−Z"];
 
@@ -97,7 +97,7 @@ impl SceneView {
         if rect.width() < 210. || rect.height() < 178. {
             return;
         }
-        let center = egui::pos2(rect.right() - HALF - 10., rect.top() + 52. + HALF);
+        let center = egui::pos2(rect.right() - HALF - 10., rect.top() + 10. + HALF);
         let pad = Rect::from_center_size(center, egui::Vec2::splat(HALF * 2.));
         let hit = ui.interact(pad, ui.id().with("viewport-orientation-gizmo"), egui::Sense::click_and_drag());
         let points = self.cam.endpoints(center);
@@ -106,9 +106,11 @@ impl SceneView {
         let middle = pointer.is_some_and(|p| p.distance(center) <= TARGET);
         let camera = self.camera(doc);
         let paint = ui.painter_at(rect);
-        paint.circle_filled(center, HALF, Color32::from_black_alpha(if hit.hovered() { 158 } else { 54 }));
+        paint.circle_filled(center, HALF, Color32::from_black_alpha(if hit.hovered() { 153 } else { 42 }));
+        paint.circle_stroke(center, HALF, Stroke::new(1., Color32::from_white_alpha(55)));
         for (i, end) in points.iter().enumerate() {
-            paint.line_segment([center, *end], Stroke::new(1.7, AXIS_COLORS[i / 2]));
+            paint.line_segment([center, *end], Stroke::new(3., Color32::from_black_alpha(100)));
+            paint.line_segment([center, *end], Stroke::new(1.6, AXIS_COLORS[i / 2]));
         }
         for (i, &end) in points.iter().enumerate() {
             let color = AXIS_COLORS[i / 2];

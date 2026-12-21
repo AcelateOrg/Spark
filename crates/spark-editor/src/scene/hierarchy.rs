@@ -973,10 +973,16 @@ fn create_items(ui: &mut egui::Ui, parent: Option<&NodeId>, actions: &mut Vec<Ac
 fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, filtering: bool, actions: &mut Vec<Action>) {
     use theme::icon;
     if let Some(id) = target {
+        let (glyph, tint) = kind_icon(doc, id);
+        ui.horizontal(|ui| {
+            theme::symbol_label(ui, glyph, 16., tint);
+            ui.add(egui::Label::new(egui::RichText::new(doc.display_name(id)).strong()).truncate()).on_hover_text(id.to_string());
+        });
+        ui.separator();
         if filtering && ui.button(format!("{}  {}", icon::LOCAL, t("hierarchy.reveal_match"))).clicked() {
             actions.push(Action::Reveal(id.clone()));
         }
-        if ui.button(format!("{}  {}", icon::CAMERA, t("hierarchy.frame"))).clicked() {
+        if theme::menu_action(ui, icon::FRAME, t("hierarchy.frame"), "F", true).clicked() {
             actions.push(Action::Focus(id.clone()));
         }
         if let Some(oid) = doc.object(id) {
@@ -998,15 +1004,13 @@ fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, fi
     ui.separator();
     let any = target.is_some() || !doc.selection().is_empty();
     let rename = target.or(doc.primary());
-    if ui.add_enabled(any, egui::Button::new(format!("{}  {}", icon::COPY, t("hierarchy.duplicate")))).clicked() {
+    if theme::menu_action(ui, icon::COPY, t("hierarchy.duplicate"), "Ctrl+D", any).clicked() {
         actions.push(Action::Duplicate);
     }
-    if let (true, Some(id)) =
-        (ui.add_enabled(rename.is_some(), egui::Button::new(format!("{}  {}", icon::TEXT_T, t("hierarchy.rename")))).clicked(), rename)
-    {
+    if let (true, Some(id)) = (theme::menu_action(ui, icon::TEXT_T, t("hierarchy.rename"), "F2", rename.is_some()).clicked(), rename) {
         actions.push(Action::StartRename(id.clone()));
     }
-    if ui.add_enabled(any, egui::Button::new(format!("{}  {}", icon::TRASH, t("hierarchy.delete")))).clicked() {
+    if theme::menu_action(ui, icon::TRASH, t("hierarchy.delete"), "Del", any).clicked() {
         actions.push(Action::Delete);
     }
     ui.separator();

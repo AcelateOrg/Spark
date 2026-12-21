@@ -438,16 +438,16 @@ fn file_caption(painter: &egui::Painter, rect: egui::Rect, name: &str, color: Co
 }
 
 fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
-    if ui.button(t("asset_browser.new_scene")).clicked() {
+    if theme::menu_action(ui, icon::SCENE, t("asset_browser.new_scene"), "", true).clicked() {
         actions.push(Action::NewScene(dir.to_path_buf()));
     }
-    if ui.button(t("explorer.new_file")).clicked() {
+    if theme::menu_action(ui, icon::FILE_PLUS, t("explorer.new_file"), "", true).clicked() {
         actions.push(Action::NewFile(dir.to_path_buf()));
     }
-    if ui.button(t("explorer.new_folder")).clicked() {
+    if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), "", true).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }
-    if ui.button(t("intake.menu")).clicked() {
+    if theme::menu_action(ui, icon::IMPORT, t("intake.menu"), "", true).clicked() {
         actions.push(Action::ImportAssets { dir: dir.to_path_buf(), files: Vec::new() });
     }
 }
@@ -455,26 +455,26 @@ fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
 fn dir_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action>) {
     create_menu(ui, dir, actions);
     ui.separator();
-    if ui.button(t("explorer.reveal")).clicked() {
+    if theme::menu_action(ui, icon::FOLDER_OPEN, t("explorer.reveal"), "", true).clicked() {
         actions.push(Action::Reveal(dir.to_path_buf()));
     }
     copy_paths(ui, root, dir);
     if dir != root {
         ui.separator();
-        if ui.button(t("explorer.rename")).clicked() {
+        if theme::menu_action(ui, icon::TEXT_T, t("explorer.rename"), "", true).clicked() {
             actions.push(Action::Rename(dir.to_path_buf()));
         }
-        if ui.button(t("explorer.delete")).clicked() {
+        if theme::menu_action(ui, icon::TRASH, t("explorer.delete"), "", true).clicked() {
             actions.push(Action::Delete(dir.to_path_buf()));
         }
     }
 }
 
 fn copy_paths(ui: &mut egui::Ui, root: &Path, path: &Path) {
-    if ui.button(t("explorer.copy_path")).clicked() {
+    if theme::menu_action(ui, icon::COPY, t("explorer.copy_path"), "", true).clicked() {
         ui.ctx().copy_text(project_path(root, path));
     }
-    if ui.button(t("explorer.copy_absolute_path")).clicked() {
+    if theme::menu_action(ui, icon::COPY, t("explorer.copy_absolute_path"), "", true).clicked() {
         ui.ctx().copy_text(path.display().to_string());
     }
 }
@@ -482,35 +482,37 @@ fn copy_paths(ui: &mut egui::Ui, root: &Path, path: &Path) {
 fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>, shortcuts: &mut Shortcuts) {
     let preview = super::assets::kind(path).is_some();
     let scene = crate::scene::document::is_scene_file(path);
-    if (is_text_file(path) || preview || scene) && ui.button(t("explorer.open")).clicked() {
+    if (is_text_file(path) || preview || scene) && theme::menu_action(ui, icon::FILE, t("explorer.open"), "", true).clicked() {
         shortcuts.remember(path);
         actions.push(Action::OpenFile(path.to_path_buf()));
     }
     if let Some(game) = crate::scene::hierarchy::prefab_game_path(root, path)
-        && ui.button(t("asset_browser.place")).clicked()
+        && theme::menu_action(ui, icon::PREFAB, t("asset_browser.place"), "", true).clicked()
     {
         actions.push(Action::ScenePrefab(game));
     }
     shortcuts.pin_button(ui, path);
-    if ui.button(t("asset_browser.locate")).clicked() {
+    if theme::menu_action(ui, icon::FRAME, t("asset_browser.locate"), "", true).clicked() {
         actions.push(Action::Locate(path.to_path_buf()));
     }
-    if (scene || super::tilemap::is_map(path) || (preview && is_text_file(path))) && ui.button(t("asset.open_text")).clicked() {
+    if (scene || super::tilemap::is_map(path) || (preview && is_text_file(path)))
+        && theme::menu_action(ui, icon::CODE, t("asset.open_text"), "", true).clicked()
+    {
         shortcuts.remember(path);
         actions.push(Action::OpenText(path.to_path_buf()));
     }
-    if ui.button(t("explorer.open_external")).clicked() {
+    if theme::menu_action(ui, icon::EXTERNAL, t("explorer.open_external"), "", true).clicked() {
         actions.push(Action::OpenExternal(path.to_path_buf()));
     }
-    if ui.button(t("explorer.reveal")).clicked() {
+    if theme::menu_action(ui, icon::FOLDER_OPEN, t("explorer.reveal"), "", true).clicked() {
         actions.push(Action::Reveal(path.to_path_buf()));
     }
     copy_paths(ui, root, path);
     ui.separator();
-    if ui.button(t("explorer.rename")).clicked() {
+    if theme::menu_action(ui, icon::TEXT_T, t("explorer.rename"), "", true).clicked() {
         actions.push(Action::Rename(path.to_path_buf()));
     }
-    if ui.button(t("explorer.delete")).clicked() {
+    if theme::menu_action(ui, icon::TRASH, t("explorer.delete"), "", true).clicked() {
         actions.push(Action::Delete(path.to_path_buf()));
     }
 }

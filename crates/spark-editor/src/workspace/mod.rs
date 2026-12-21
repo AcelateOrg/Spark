@@ -548,6 +548,13 @@ impl Workspace {
     /// Sets the window up for a screenshot (`SPARK_EDITOR_SHOT_STATE`).
     pub(crate) fn prepare_shot(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) {
         match step {
+            "start" => self.show_tab(Tab::Start),
+            "new_file" => {
+                self.handle(Action::NewFile(self.project.root.clone()), settings, toasts);
+            }
+            "new_folder" => {
+                self.handle(Action::NewFolder(self.project.root.clone()), settings, toasts);
+            }
             "palette" => self.palette.open(palette::Mode::Commands),
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),

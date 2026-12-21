@@ -135,6 +135,7 @@ pub(super) enum Outcome {
 
 pub(super) struct Picker {
     options: Vec<Entry>,
+    category: Option<&'static str>,
     query: String,
     scripts: Option<ProjectFiles>,
     path: String,
@@ -154,7 +155,7 @@ impl Picker {
         options.sort_by_key(|e| e.info.rank);
         let needle = query.to_lowercase();
         let query = if options.iter().any(|e| e.matches(&needle)) { query.to_owned() } else { String::new() };
-        Self { options, query, scripts: None, path: String::new(), selected: 0, focus: true, error: None }
+        Self { options, category: None, query, scripts: None, path: String::new(), selected: 0, focus: true, error: None }
     }
 
     pub(super) fn show(&mut self, ui: &egui::Ui, doc: &mut SceneDocument, selection: &[NodeId]) -> Outcome {
@@ -264,7 +265,31 @@ impl Picker {
             self.error = None;
         }
         let query = self.query.trim().to_lowercase();
-        let results: Vec<_> = self.options.iter().filter(|e| e.matches(&query)).collect();
+        let show_categories = ui.available_width() >= 410. && ui.ctx().content_rect().height() >= 485.;
+        if show_categories {
+            let old = self.category;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(3., 2.);
+                ui.selectable_value(&mut self.category, None, t("sections.all_groups"));
+                let mut groups = Vec::new();
+                for entry in &self.options {
+                    let group = entry.info.group;
+                    if !groups.contains(&group) {
+                        groups.push(group);
+                        ui.selectable_value(&mut self.category, Some(group), group);
+                    }
+                }
+            });
+            if old != self.category {
+                self.selected = 0;
+                self.error = None;
+                reveal = true;
+            }
+        } else {
+            self.category = None;
+        }
+        let results: Vec<_> =
+            self.options.iter().filter(|e| self.category.is_none_or(|group| group == e.info.group) && e.matches(&query)).collect();
         // The list can be taller than a short screen even with no visible
         // scrollbar. Show the *filtered* position after keyboard navigation.
         let position = |ui: &mut egui::Ui, index: usize| {
@@ -277,7 +302,7 @@ impl Picker {
                 ui.place(rect, egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).halign(Align::Max).selectable(false));
             }
         };
-        let height = dialog::body_height(ui, if query.is_empty() { 380. } else { (results.len() as f32 * 38. + 68.).clamp(124., 380.) });
+        let height = dialog::body_height(ui, if show_categories { 346. } else { 380. });
         if results.is_empty() {
             position(ui, 0);
             ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
@@ -314,7 +339,7 @@ impl Picker {
             ui.spacing_mut().item_spacing.y = 3.0;
             let mut last_group = None;
             for (index, entry) in results.iter().enumerate() {
-                if query.is_empty() && last_group != Some(entry.info.group) {
+                if self.category.is_none() && query.is_empty() && last_group != Some(entry.info.group) {
                     theme::section_bar(ui, icon::LIST, entry.info.group);
                     last_group = Some(entry.info.group);
                 }
