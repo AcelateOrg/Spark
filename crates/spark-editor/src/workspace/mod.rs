@@ -518,7 +518,7 @@ impl Workspace {
             return;
         }
         match template {
-            Template::Scene => {
+            Template::D3 => {
                 if let Some(doc) = &self.scene
                     && doc.path() == self.project.root.join("scenes/main.scene")
                     && let Some(id) = doc.roots().into_iter().find(|id| id.as_str() == "crate")
@@ -527,8 +527,7 @@ impl Workspace {
                     self.handle(Action::SceneSelect(id), settings, toasts);
                 }
             }
-            Template::D3 => self.open_startup_file(&self.project.root.join("src/level.luau"), toasts),
-            _ => {}
+            _ => self.open_startup_file(&self.project.root.join("main.luau"), toasts),
         }
     }
 
@@ -631,6 +630,7 @@ impl Workspace {
                 self.viewport.prepare_watch(step["watch:".len()..].trim());
                 self.show_tab(Tab::Debug);
             }
+            "debug" => self.show_tab(Tab::Debug),
             "problems" => self.show_tab(Tab::Problems),
             "console" => self.show_tab(Tab::Console),
             "check" if !self.has_unsaved() => {
@@ -673,6 +673,14 @@ impl Workspace {
                     self.particle_preview.prepare_shot(doc);
                 }
                 self.show_tab(Tab::ParticlePreview);
+            }
+            step if step.starts_with("rig:") => {
+                if let Some(doc) = &mut self.scene
+                    && let Ok(path) = engine::vfs::jail(doc.root(), &step[4..])
+                {
+                    self.animation_preview.preview_model(doc, &path);
+                    self.show_tab(Tab::AnimationPreview);
+                }
             }
             "animation" | "animation:reverse" => {
                 if let Some(doc) = &mut self.scene {

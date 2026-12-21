@@ -477,6 +477,16 @@ impl AnimationPreview {
         }
     }
 
+    pub(crate) fn preview_model(&mut self, doc: &mut SceneDocument, path: &std::path::Path) {
+        match rig::insert(doc, path, None) {
+            Ok(node) => {
+                doc.select(node);
+                self.prepare_shot(doc, false);
+            }
+            Err(error) => log::warn!("{error}"),
+        }
+    }
+
     /// Same model, authored events and pose sampler as the interactive tab. A camera
     /// turn is useful for source rigs authored facing -Z rather than +Z.
     pub(crate) fn prepare_shot(&mut self, doc: &SceneDocument, reverse: bool) {
@@ -547,12 +557,13 @@ impl AnimationPreview {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 theme::section_bar(ui, icon::ANIMATOR, t("anim_track.title"));
                 ui.vertical_centered(|ui| {
-                    ui.add_space(10.);
+                    ui.add_space((ui.available_height() * 0.13).clamp(10., 55.));
+                    theme::symbol_label(ui, icon::ANIMATOR, 28., theme::TEXT_FAINT);
                     ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
                     ui.add_space(4.);
                     Self::select_root(ui, doc);
                     if doc.edits_environment()
-                        && ui.button(t("studio.add_rig")).clicked()
+                        && ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("studio.add_rig")))).clicked()
                         && let Some(path) =
                             rfd::FileDialog::new().set_directory(doc.root()).add_filter("glTF", &["glb", "gltf"]).pick_file()
                     {

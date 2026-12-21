@@ -32,7 +32,7 @@ explains the compatibility boundary and contains the original comparison record.
 
 ## Offline check kit
 
-Building Spark, playing the [five public projects](../../examples/README.md) and using `spark test`
+Building Spark, playing the [four public projects](../../examples/README.md) and using `spark test`
 in your own game require no engine QA files. Rustdoc examples in the checkout document the API;
 `cargo test` there does **not** run the engine regression suite.
 

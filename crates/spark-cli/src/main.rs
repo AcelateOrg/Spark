@@ -73,8 +73,7 @@ const USAGE: &str = "Usage:
   spark editor [project-or-file]          open a project, a file in it or the welcome screen
   spark editor --version [--json]         query the installed editor without opening a window
   spark new path/to/game [--template NAME] create a new game with the recommended layout
-                                          3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
-                                          scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
+                                          3d (default): editable scene, 2d: square, app: Spark UI, empty: Luau callbacks
   spark new --list-templates              print the available names, one per line
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark bake-gi path/to/game --out assets/name.sparkgi [--room 1..4] [--frames N] [--json]

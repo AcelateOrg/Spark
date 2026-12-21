@@ -13,6 +13,8 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+- Spark Editor and `spark new` now offer exactly four starters. Use `3d` for the editable scene (formerly `scene`), `2d` for a square, `app` for native Spark UI controls and `empty` for Luau callbacks. The previous genre templates have been removed. Existing projects keep their files.
+
 - The [examples](examples/README.md) now start with two small projects: Tiny Kite (2D) and Alpine Post (3D).
   Three playable games show how to build a full loop: solve rooftop puzzles in Owl Shift, fly between
   streamed islands in Moonwake or time five taps in Orbit Lanterns. The Rust package is still named `hello`.

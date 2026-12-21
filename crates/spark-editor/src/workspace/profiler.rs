@@ -231,6 +231,7 @@ pub(crate) struct Row {
     pub mean_ms: String,
     pub last_ms: String,
     pub share: String,
+    pub fraction: f32,
 }
 
 /// The rows of a report, biggest mean first. A tie keeps the report's phase order (`sort_by` is stable), so the
@@ -245,6 +246,7 @@ pub(crate) fn rows(report: &FrameReport) -> Vec<Row> {
             calls: s.calls.to_string(),
             mean_ms: format!("{:.3}", s.mean_ms()),
             last_ms: format!("{:.3}", s.last_ms()),
+            fraction: s.share as f32,
             share: format!("{:.1}%", s.share * 100.0),
         })
         .collect()
@@ -451,7 +453,14 @@ impl ProfilerPanel {
                     ui.label(RichText::new(&row.calls).monospace());
                     ui.label(RichText::new(&row.mean_ms).monospace());
                     ui.label(RichText::new(&row.last_ms).monospace());
-                    ui.label(RichText::new(&row.share).monospace());
+                    ui.horizontal(|ui| {
+                        let (bar, _) = ui.allocate_exact_size(egui::vec2((width * 0.16).clamp(54., 160.), 7.), egui::Sense::hover());
+                        ui.painter().rect_filled(bar, 1., theme::INPUT_BG);
+                        let mut used = bar;
+                        used.max.x = bar.left() + bar.width() * row.fraction.clamp(0., 1.);
+                        ui.painter().rect_filled(used, 1., if row.fraction > 0.5 { theme::ACCENT } else { theme::INFO });
+                        ui.label(RichText::new(&row.share).monospace());
+                    });
                     ui.end_row();
                 }
             });

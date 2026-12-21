@@ -1,0 +1,6 @@
+title = "Spark UI"
+spark = "1.0"
+width = 1280
+height = 720
+splash = false
+exclude = ["README.md", "tests"]

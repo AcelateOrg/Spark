@@ -10,7 +10,7 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
-                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
+                              #   --template 3d (default, editable scene) | 2d (square) | app (Spark UI) | empty
 spark docs path/to/game       # replaces bundled docs and definitions; compare an existing game's definitions first
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text

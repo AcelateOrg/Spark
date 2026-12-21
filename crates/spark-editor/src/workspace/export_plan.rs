@@ -169,7 +169,7 @@ impl Preview {
             if self.stale {
                 ui.weak(t("export.disk"));
             } else if report.ok {
-                ui.strong(format!("{} {}", icon::CHECK, t("export.valid")));
+                crate::theme::section_bar(ui, icon::CHECK, t("export.valid"));
             } else {
                 ui.colored_label(ui.visuals().error_fg_color, tf("export.blocked", &[("count", &report.errors)]));
             }
@@ -231,7 +231,10 @@ impl Report {
             scroll.show_rows(ui, height, matches.len(), |ui, rows| {
                 for &path in &matches[rows] {
                     if section == Section::Files {
-                        let button = egui::Button::new(RichText::new(path).monospace().color(crate::theme::INFO)).frame(false).truncate();
+                        let button = egui::Button::new(RichText::new(path).monospace().color(crate::theme::TEXT))
+                            .right_text(icon::FOLDER_OPEN)
+                            .frame(false)
+                            .truncate();
                         if ui
                             .add_sized([ui.available_width(), height], button)
                             .on_hover_text(format!("{}: {path}", t("export.locate")))

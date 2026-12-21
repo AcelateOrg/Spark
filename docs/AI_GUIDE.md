@@ -3,14 +3,14 @@
 ## Start here
 
 Work from the game folder, where `main.luau` lives. For a new game, run
-`spark new mygame --template scene`. Choose `2d` for a 2D game or run `spark new --list-templates` for this build's template list. [Scene format](SCENE_FORMAT.md) covers authored levels.
+`spark new mygame --template 3d`. Choose `2d` for a 2D game or run `spark new --list-templates` for this build's template list. [Scene format](SCENE_FORMAT.md) covers authored levels.
 Keep gameplay in Luau modules under `src/`. Put art, sound and models under `assets/`.
 
 ## Pick your task
 
 | Goal | Start with | Run |
 |---|---|---|
-| Make a new game | `spark new NAME --template 3d` (or `2d`, `platformer`, `fps`, ...) | `spark check NAME --json` |
+| Make a new game | `spark new NAME --template 3d` (or `2d`, `app`, `empty`) | `spark check NAME --json` |
 | Find why an object is invisible, still or lost | [Diagnosis](api/tooling.md#diagnosis-spark-diagnose) | `spark diagnose . --why --object NAME --json` |
 | Add physics, joints or a character | [3D physics](api/physics-3d.md), [2D physics](api/physics-2d.md) | `spark check . --json`, then a `tests/` scenario |
 | Add a vehicle, cloth or ragdoll | [Vehicles](api/vehicles.md), [Cloth](api/cloth.md), [3D physics](api/physics-3d.md) | `spark check . --json` and a screenshot |

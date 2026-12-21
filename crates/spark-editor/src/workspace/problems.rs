@@ -263,7 +263,7 @@ impl Problems {
                 } else {
                     t("problems.none")
                 };
-                ui.vertical_centered(|ui| ui.label(RichText::new(label).color(theme::TEXT_DIM)));
+                theme::empty_state(ui, if self.last_check.is_some() && !unsaved { icon::CHECK } else { icon::INFO }, label);
             }
             return;
         }
@@ -280,7 +280,8 @@ impl Problems {
             }
             for (index, p) in self.items.iter().enumerate() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(icon::ERROR).color(theme::ERROR));
+                    theme::symbol_label(ui, icon::ERROR, 16., theme::ERROR);
+                    ui.label(RichText::new(format!("#{:02}", index + 1)).monospace().color(theme::TEXT_FAINT));
                     if let Some(file) = &p.file {
                         let place = p.line.map_or_else(|| file.clone(), |l| format!("{file}:{l}"));
                         if ui.link(RichText::new(&place).monospace().color(theme::INFO)).on_hover_text(&place).clicked() {

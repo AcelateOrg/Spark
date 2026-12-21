@@ -432,11 +432,13 @@ impl Brush {
             ui.selectable_value(&mut self.mode, Mode::Lower, t("heightmap.lower"));
             ui.selectable_value(&mut self.mode, Mode::Smooth, t("heightmap.smooth"));
         });
-        ui.spacing_mut().slider_width = (ui.available_width() - 115.0).clamp(72.0, 154.0);
-        let radius = format!("{}: {} px", t("heightmap.radius"), self.radius);
-        ui.add(egui::Slider::new(&mut self.radius, 1..=self.side.min(64)).show_value(false).text(radius));
-        let strength = format!("{}: {}%", t("heightmap.strength"), self.strength);
-        ui.add(egui::Slider::new(&mut self.strength, 1..=100).show_value(false).text(strength));
+        ui.separator();
+        ui.spacing_mut().slider_width = (ui.available_width() - 82.).clamp(72., 200.);
+        ui.label(RichText::new(t("heightmap.radius")).color(theme::TEXT_DIM));
+        ui.add(egui::Slider::new(&mut self.radius, 1..=self.side.min(64)).suffix(" px"));
+        ui.label(RichText::new(t("heightmap.strength")).color(theme::TEXT_DIM));
+        ui.add(egui::Slider::new(&mut self.strength, 1..=100).suffix(" %"));
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(t("scene.undo"))).on_hover_text("Ctrl+Z").clicked() {
                 self.history(false);

@@ -627,3 +627,33 @@ pub fn empty_state(ui: &mut Ui, glyph: &str, text: &str) {
         ui.add(egui::Label::new(RichText::new(text).color(TEXT_DIM)).wrap());
     });
 }
+
+/// Align form controls on one baseline. Narrow dialogs stack the caption.
+pub fn form_row(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui)) {
+    ui.push_id(label, |ui| {
+        let width = ui.available_width();
+        let cell = (width * 0.34).clamp(124., 188.);
+        let text = RichText::new(label).color(TEXT_DIM);
+        if width - cell < 238. {
+            ui.label(text);
+            ui.horizontal_wrapped(field);
+        } else {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(cell, CONTROL_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(cell);
+                    ui.add(egui::Label::new(text).wrap());
+                });
+                ui.horizontal_wrapped(field);
+            });
+        }
+    });
+}
+
+/// A value and its unit remain together when a toolbar wraps.
+pub fn readout(ui: &mut Ui, label: &str, value: String, ink: Color32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.;
+        ui.label(RichText::new(label).small().color(TEXT_DIM));
+        ui.label(RichText::new(value).monospace().color(ink));
+    });
+}

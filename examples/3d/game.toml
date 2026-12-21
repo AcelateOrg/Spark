@@ -1,7 +1,6 @@
-title = "Alpine Post"
-build_name = "AlpinePost"
+title = "3D"
 spark = "1.0"
-width = 960
-height = 540
+width = 1280
+height = 720
 splash = false
 exclude = ["README.md", "tests"]

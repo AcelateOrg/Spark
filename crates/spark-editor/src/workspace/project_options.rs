@@ -150,14 +150,15 @@ impl WindowForm {
 
     fn window(&mut self, ui: &mut egui::Ui, project: &Project) {
         let draft = &mut self.draft;
-        ui.label(t("project_options.game_title"));
-        ui.add(egui::TextEdit::singleline(&mut self.title).hint_text(&project.title).desired_width(f32::INFINITY));
+        theme::section_bar(ui, crate::theme::icon::VIEWPORT, t("project_options.window"));
+        theme::form_row(ui, t("project_options.game_title"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.title).hint_text(&project.title).desired_width(f32::INFINITY));
+        });
         if self.original.title.as_deref().unwrap_or_default() != self.title && draft.save_name.is_none() {
             ui.label(RichText::new(t("project_options.save_warning")).small().color(theme::WARN));
         }
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(t("project_options.resolution"));
+        theme::form_row(ui, t("project_options.resolution"), |ui| {
             ui.add(egui::DragValue::new(&mut draft.width).range(1..=manifest::MAX_SIZE).suffix(" px"));
             ui.label("×");
             ui.add(egui::DragValue::new(&mut draft.height).range(1..=manifest::MAX_SIZE).suffix(" px"));
@@ -171,6 +172,7 @@ impl WindowForm {
                 }
             });
         });
+        ui.separator();
         ui.checkbox(&mut draft.fullscreen, t("project_options.fullscreen"));
         ui.checkbox(&mut draft.vsync, t("project_options.vsync"));
         ui.checkbox(&mut draft.splash, t("project_options.splash"));
@@ -186,6 +188,7 @@ impl WindowForm {
     fn package(&mut self, ui: &mut egui::Ui, project: &Project) {
         let m = &self.original;
         let title = m.display_title(&project.root);
+        theme::section_bar(ui, crate::theme::icon::BUILD, t("project_options.package"));
         ui.label(RichText::new(t("project_options.on_disk")).color(theme::TEXT_DIM).small());
         for (label, value) in [
             (t("project_options.executable"), m.build_name.as_deref().unwrap_or(&title)),
@@ -193,9 +196,8 @@ impl WindowForm {
             (t("project_options.icon"), m.icon.as_deref().unwrap_or(t("project_options.default"))),
             (t("project_options.version"), m.spark.as_deref().unwrap_or(t("project_options.default"))),
         ] {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(label);
-                ui.label(RichText::new(value).strong());
+            theme::form_row(ui, label, |ui| {
+                ui.add(egui::Label::new(RichText::new(value).monospace()).truncate()).on_hover_text(value);
             });
         }
         if let Some(limit) = m.asset_memory_limit_kib {
@@ -341,7 +343,7 @@ impl ProjectOptions {
         );
         let mut close = false;
         let mut changed = self.form.as_ref().is_ok_and(WindowForm::changed);
-        let height = (dialog::body_height(ui, 436.0) - 28.0).max(38.0);
+        let height = (dialog::body_height(ui, if window && query.is_empty() { 340. } else { 436. }) - 28.0).max(38.0);
         egui::ScrollArea::vertical()
             .id_salt(("project-form", self.section as usize, &query))
             .max_height(height)

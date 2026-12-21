@@ -102,7 +102,6 @@ pub struct WelcomeScreen {
     rows: Vec<RecentRow>,
     show_unavailable: bool,
     notice: Option<String>,
-    genre: Genre,
     new_project: Option<NewProject>,
     preferences: Option<Box<Preferences>>,
 }
@@ -116,7 +115,6 @@ impl WelcomeScreen {
             rows: Vec::new(),
             show_unavailable: false,
             notice: None,
-            genre: Genre::All,
             new_project: None,
             preferences: None,
         };
@@ -144,7 +142,7 @@ impl WelcomeScreen {
     /// Prepare a preview for the screenshot driver, without submitting the form.
     pub(crate) fn prepare_shot(&mut self, step: &str, settings: &Settings) {
         match step {
-            "new_project" => self.start(settings, Template::Scene),
+            "new_project" => self.start(settings, Template::D3),
             "preferences" => self.preferences = Some(Box::new(Preferences::new(settings))),
             _ => {}
         }
@@ -278,19 +276,7 @@ impl WelcomeScreen {
                 }
                 Page::Projects if !empty => self.recent(ui, settings, &mut action),
                 _ => {
-                    ui.horizontal_wrapped(|ui| {
-                        if empty {
-                            ui.label(RichText::new(t("editor_ui.welcome_templates")).strong());
-                            ui.add_space(10.);
-                        }
-                        for (genre, title) in
-                            [(Genre::All, t("hub.all")), (Genre::D3, "3D"), (Genre::D2, "2D"), (Genre::Other, t("hub.other"))]
-                        {
-                            ui.selectable_value(&mut self.genre, genre, title);
-                        }
-                    });
-                    ui.add_space(10.);
-                    if let Some(template) = starters::gallery(ui, self.genre) {
+                    if let Some(template) = starters::gallery(ui) {
                         self.start(settings, template);
                     }
                 }
@@ -304,7 +290,7 @@ impl WelcomeScreen {
             }
         }
         if new {
-            self.start(settings, Template::Scene);
+            self.start(settings, Template::D3);
         } else if open
             && let Some(dir) =
                 rfd::FileDialog::new().set_title(t("welcome.open_title")).set_directory(settings.projects_dir()).pick_folder()
@@ -446,34 +432,32 @@ impl WelcomeScreen {
                 let wide = ui.available_width() >= 575. && height >= 360.;
                 ui.horizontal_top(|ui| {
                     if wide {
-                        ui.allocate_ui_with_layout(vec2(216., 392.), Layout::top_down(Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.;
-                            ui.set_width(216.);
+                        ui.allocate_ui_with_layout(vec2(194., 330.), Layout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 4.;
+                            ui.set_width(194.);
                             ui.label(RichText::new(t("hub.template")).small().color(theme::TEXT_DIM));
                             for template in TEMPLATES {
-                                let (_, glyph, title, hint) = template_info(template);
+                                let (glyph, title, hint) = template_info(template);
                                 let button = egui::Button::selectable(template == np.template, format!("{glyph}   {title}"))
                                     .right_text("")
                                     .truncate();
-                                if ui.add_sized([216., 29.], button).on_hover_text(hint).clicked() {
+                                if ui.add_sized([194., 36.], button).on_hover_text(hint).clicked() {
                                     np.template = template;
                                 }
                             }
                         });
-                        let top = ui.next_widget_position();
-                        ui.painter().vline(top.x, top.y..=top.y + 390., (1., theme::BORDER));
-                        ui.add_space(6.);
+                        ui.add_space(8.);
                     }
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width());
                         if !wide {
                             egui::ComboBox::from_id_salt("template")
                                 .width(ui.available_width())
-                                .selected_text(template_info(np.template).2)
+                                .selected_text(template_info(np.template).1)
                                 .height((ctx.content_rect().height() * 0.45).max(100.))
                                 .show_ui(ui, |ui| {
                                     for template in TEMPLATES {
-                                        let (_, glyph, title, hint) = template_info(template);
+                                        let (glyph, title, hint) = template_info(template);
                                         ui.selectable_value(&mut np.template, template, format!("{glyph}   {title}")).on_hover_text(hint);
                                     }
                                 });
@@ -481,7 +465,7 @@ impl WelcomeScreen {
                         let w = ui.available_width();
                         let (rect, _) = ui.allocate_exact_size(vec2(w, if wide { 196. } else { (w * 0.4).min(110.) }), Sense::hover());
                         starters::preview(ui, rect, np.template);
-                        ui.add(egui::Label::new(RichText::new(template_info(np.template).3).small().color(theme::TEXT_DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new(template_info(np.template).2).small().color(theme::TEXT_DIM)).wrap());
                         ui.separator();
                         let name_label = ui.label(t("welcome.name"));
                         let name = ui.add(egui::TextEdit::singleline(&mut np.name).desired_width(f32::INFINITY)).labelled_by(name_label.id);
@@ -568,43 +552,13 @@ fn relocate(settings: &mut Settings, from: &Path, to: &Path, title: &str) -> boo
     true
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Genre {
-    All,
-    D3,
-    D2,
-    Other,
-}
-
-const TEMPLATES: [Template; 12] = [
-    Template::Scene,
-    Template::Platformer,
-    Template::Racing,
-    Template::ThirdPerson,
-    Template::D3,
-    Template::Puzzle,
-    Template::Fps,
-    Template::TopDown,
-    Template::D2,
-    Template::Multiplayer,
-    Template::App,
-    Template::Empty,
-];
-
-fn template_info(template: Template) -> (Genre, &'static str, &'static str, &'static str) {
+const TEMPLATES: [Template; 4] = [Template::D3, Template::D2, Template::App, Template::Empty];
+fn template_info(template: Template) -> (&'static str, &'static str, &'static str) {
     match template {
-        Template::Scene => (Genre::D3, icon::SCENE, t("hub.scene"), t("hub.scene_detail")),
-        Template::D3 => (Genre::D3, icon::CUBE, t("hub.d3"), t("hub.d3_detail")),
-        Template::D2 => (Genre::D2, icon::SQUARES, t("hub.d2"), t("hub.d2_detail")),
-        Template::Empty => (Genre::Other, icon::SCRIPT, t("hub.empty"), t("hub.empty_detail")),
-        Template::Platformer => (Genre::D2, icon::GRID, t("hub.platformer"), t("hub.platformer_detail")),
-        Template::ThirdPerson => (Genre::D3, icon::CAMERA, t("hub.thirdperson"), t("hub.thirdperson_detail")),
-        Template::Racing => (Genre::D3, icon::VEHICLE, t("hub.race"), t("hub.race_detail")),
-        Template::Puzzle => (Genre::D2, icon::MOVE, t("hub.puzzle"), t("hub.puzzle_detail")),
-        Template::TopDown => (Genre::D2, icon::QUAD, t("hub.topdown"), t("hub.topdown_detail")),
-        Template::Fps => (Genre::D3, icon::VIEWPORT, t("hub.fps"), t("hub.fps_detail")),
-        Template::Multiplayer => (Genre::D3, icon::WORLD, t("hub.multiplayer"), t("hub.multiplayer_detail")),
-        Template::App => (Genre::Other, icon::LAYOUT, t("hub.app"), t("hub.app_detail")),
+        Template::D3 => (icon::SCENE, t("hub.scene"), t("hub.scene_detail")),
+        Template::D2 => (icon::SQUARES, t("hub.d2"), t("hub.d2_detail")),
+        Template::App => (icon::LAYOUT, t("hub.app"), t("hub.app_detail")),
+        Template::Empty => (icon::SCRIPT, t("hub.empty"), t("hub.empty_detail")),
     }
 }
 

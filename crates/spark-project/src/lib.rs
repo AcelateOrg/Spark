@@ -10,7 +10,6 @@
 
 pub mod assets;
 pub mod detect;
-mod genres;
 pub mod import_profile;
 pub mod luau;
 pub mod manifest;

@@ -72,12 +72,24 @@ impl Trace {
             return;
         }
         let paint = ui.painter_at(rect);
-        paint.rect_filled(rect, 4, theme::RAISED);
+        paint.rect_filled(rect, 0., theme::INPUT_BG);
         let mut plot = rect.shrink(5.0);
         if rect.width() > 180. {
             plot.min.x += 55.;
         }
         let axis = self.axis;
+        let ink = theme::AXES[axis];
+        if plot.height() > 64. {
+            plot.max.y -= 16.;
+        }
+        for i in 1..8 {
+            let x = plot.left() + plot.width() * i as f32 / 8.;
+            paint.vline(x, plot.y_range(), (1., theme::PANEL));
+        }
+        for i in [0.25, 0.75] {
+            paint.hline(plot.x_range(), plot.top() + i * plot.height(), (1., theme::PANEL));
+        }
+
         let mut low = data.iter().map(|p| p.position[axis]).fold(f32::INFINITY, f32::min);
         let mut high = data.iter().map(|p| p.position[axis]).fold(f32::NEG_INFINITY, f32::max);
         if self.armed || self.triggered.is_some() {
@@ -108,7 +120,7 @@ impl Trace {
         }
         let points: Vec<_> = data.iter().enumerate().map(|(i, p)| egui::pos2(x(i), y(p.position[axis]))).collect();
         if let Some(point) = points.last() {
-            paint.circle_filled(*point, 2.5, theme::INFO);
+            paint.circle_filled(*point, 3., ink);
         }
         if let Some(index) = self.triggered.and_then(|hit| data.iter().position(|sample| sample.frame == hit)) {
             paint.vline(x(index), plot.y_range(), egui::Stroke::new(1.0, theme::WARN));
@@ -117,20 +129,24 @@ impl Trace {
             let at = (((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) * (data.len() - 1) as f32).round() as usize;
             let sample = data[at];
             let [x, y, z] = sample.position.to_array();
+            paint.vline(points[at].x, plot.y_range(), (1., theme::TEXT_FAINT));
             paint.circle_filled(points[at], 3.0, theme::TEXT);
             response.on_hover_text(format!("#{}  ·  {:.3} s\nX {x:.3}   Y {y:.3}   Z {z:.3}", sample.frame, sample.time));
         }
         if points.len() > 1 {
-            paint.add(egui::Shape::line(points, egui::Stroke::new(1.6, theme::INFO)));
+            paint.add(egui::Shape::line(points, egui::Stroke::new(1.6, ink)));
         }
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         let Some(current) = self.history.back().copied() else { return };
         let axes = ["X", "Y", "Z"];
-        ui.weak(t("watch.world"));
+        let width = ui.clip_rect().width();
+        if width >= 920. {
+            ui.weak(t("watch.world"));
+        }
         for (i, key) in axes.iter().enumerate() {
-            if ui.selectable_value(&mut self.axis, i, *key).changed() {
+            if ui.selectable_value(&mut self.axis, i, RichText::new(*key).color(theme::AXES[i])).changed() {
                 self.threshold = current.position[i];
                 self.armed = false;
                 self.triggered = None;
@@ -141,11 +157,13 @@ impl Trace {
         if let Some(last) = self.history.iter().rev().nth(1) {
             let dt = current.time - last.time;
             let rate = (f64::from(current.position[self.axis]) - f64::from(last.position[self.axis])) / dt;
-            if dt > 0.0 && rate.is_finite() {
+            if width >= 720. && dt > 0.0 && rate.is_finite() {
                 ui.weak(format!("{rate:+.2} {}/s", axes[self.axis])).on_hover_text(t("watch.rate"));
             }
         }
-        ui.weak(format!("#{}  ·  {:.2} s", current.frame, current.time));
+        if width >= 920. {
+            ui.weak(format!("#{}  ·  {:.2} s", current.frame, current.time));
+        }
         ui.separator();
         if ui.checkbox(&mut self.armed, t("watch.on_cross")).on_hover_text(t("watch.edge")).changed() {
             self.triggered = None;
@@ -284,7 +302,31 @@ impl Watches {
         if let Some(trace) = self.tabs.iter().find(|trace| Some(trace.id) == self.current) {
             let used = ui.next_widget_position().y - ui.min_rect().top();
             let height = (ui.clip_rect().height() - used - 6.0).clamp(28.0, 144.0);
-            trace.graph(ui, height);
+            if ui.available_width() >= 540.
+                && height >= 60.
+                && let Some(sample) = trace.history.back()
+            {
+                ui.horizontal_top(|ui| {
+                    let w = ui.available_width() - 140.;
+                    ui.allocate_ui_with_layout(egui::vec2(w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(w);
+                        trace.graph(ui, height);
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        ui.spacing_mut().interact_size.y = 18.;
+                        for (i, axis) in ["X", "Y", "Z"].iter().enumerate() {
+                            let color = theme::AXES[i];
+                            let row = ui.label(RichText::new(format!("{axis} {:>10.3}", sample.position[i])).monospace().color(color));
+                            if trace.axis == i {
+                                ui.painter().hline(row.rect.x_range(), row.rect.bottom(), (1., color));
+                            }
+                        }
+                    });
+                });
+            } else {
+                trace.graph(ui, height);
+            }
         }
     }
 }

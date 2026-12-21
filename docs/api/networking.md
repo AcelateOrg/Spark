@@ -143,14 +143,6 @@ end
 `public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
 Call `quit()` to stop. A script error exits with code 1.
 
-Try the shipped game: `spark new Duel --template multiplayer`, then `spark serve Duel` in one terminal and
-`spark Duel` in another. In the client press J with a blank address. A dedicated host has no player cube.
-For two local players, open two windows instead: H hosts on this PC and J joins. For different PCs, copy
-the same game, choose **Host LAN** on one and enter its IPv4 address and optional port in the other.
-Move with WASD. Press L to leave, then join again: a new player number gets a free starting pad, not
-another player's cube. A short automatic reconnect keeps the original peer number. `spark test Duel duel`
-uses a simulated network; it does not prove that the two machines can reach each other.
-
 ## Discord Rich Presence
 
 Shows what the player is doing on their Discord profile. Talks to the local Discord client over IPC on a

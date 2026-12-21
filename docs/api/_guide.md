@@ -8,7 +8,7 @@ Repo-only: this file is not shipped into games. Do not edit the generated pages;
 
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
-                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
+                              #   --template 3d (default, editable scene) | 2d (square) | app (Spark UI) | empty
 spark docs path/to/game       # replaces bundled docs and definitions; compare an existing game's definitions first
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
@@ -2287,7 +2287,7 @@ end
 - To paint spawn points or pickups, set the Tiled boolean property `spark.markers = true` on a tile layer or
   group. Its cells are editable and `map:get` still reads them. They don't appear in an ordinary `draw.tilemap`
   or contribute to `map:solid`, `map:move` or an unfiltered `map:collide2d`. Selecting the layer explicitly still
-  lets you draw its icons or bake its solid cells as sensors. See the `platformer` starter for a playable example.
+  lets you draw its icons or bake its solid cells as sensors.
 - `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
   a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
   On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.
@@ -3371,14 +3371,6 @@ end
 `--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
 `public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
 Call `quit()` to stop. A script error exits with code 1.
-
-Try the shipped game: `spark new Duel --template multiplayer`, then `spark serve Duel` in one terminal and
-`spark Duel` in another. In the client press J with a blank address. A dedicated host has no player cube.
-For two local players, open two windows instead: H hosts on this PC and J joins. For different PCs, copy
-the same game, choose **Host LAN** on one and enter its IPv4 address and optional port in the other.
-Move with WASD. Press L to leave, then join again: a new player number gets a free starting pad, not
-another player's cube. A short automatic reconnect keeps the original peer number. `spark test Duel duel`
-uses a simulated network; it does not prove that the two machines can reach each other.
 
 ## Discord Rich Presence
 

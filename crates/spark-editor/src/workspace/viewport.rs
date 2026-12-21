@@ -1168,6 +1168,11 @@ impl Viewport {
             ui.spacing_mut().item_spacing.x = 4.0;
             if self.play_active() {
                 let paused = self.is_paused();
+                if ui.available_width() > 660. {
+                    let ink = if paused { theme::WARN } else { theme::OK };
+                    theme::symbol_label(ui, icon::DOT, 12., ink);
+                    ui.separator();
+                }
                 let (glyph, label) = if paused { (icon::RUN, t("game.resume")) } else { (icon::PAUSE, t("game.pause")) };
                 if theme::icon_button_sized(ui, glyph, paused, &format!("{label} · F6"), 24.).clicked() {
                     actions.push(Action::TogglePause);

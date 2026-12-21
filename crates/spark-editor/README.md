@@ -191,8 +191,7 @@ stale pinned caches should stop a build. See [the import rules](../../docs/api/a
 
 ## Paint a playable 2D level
 
-Run `spark new Cliffside --template platformer`, then `spark editor Cliffside`. Open
-`assets/terrain/valley.tmj` in **Project**. Pick a layer and a tile, then drag to paint.
+Open a Tiled JSON map (`.tmj`) in **Project**. Pick a layer and a tile, then drag to paint.
 Right-drag erases. Middle-click samples the tile and its flip flags. Layers locked in Tiled are visible but read-only. Choose **Fill** or Shift-click to
 replace a connected area with the same tile and transform (Shift-right-click erases it). **Current only**
 previews a layer without changing visibility in the file. The inspector shows the brush and last cell.
@@ -303,7 +302,7 @@ Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
   A busy free model is retried before the chat reports it.
 
 Open any `.scene` / `.prefab` from the Project panel (a project opens `scenes/main.scene` by itself; new games made
-in the editor start from `spark new --template scene`).
+in the editor start from `spark new --template 3d`).
 
 - **Hierarchy**: create (+ / right click), rename (F2), duplicate (Ctrl+D), delete (Del), drag to reparent or
   reorder, Ctrl / Shift multi-select, search. Drop a `.prefab` from the Project panel to place an instance.

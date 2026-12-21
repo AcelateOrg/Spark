@@ -1139,7 +1139,9 @@ impl Canvas {
             ui.weak(t("tile_objects.title"));
             for (index, layer) in objects.iter().enumerate().rev() {
                 let title = layer.title(index);
-                let button = egui::Button::selectable(selected == Target::Objects(index), &title).truncate();
+                let button = egui::Button::selectable(selected == Target::Objects(index), format!("{}  {title}", theme::icon::CUBE))
+                    .right_text("")
+                    .truncate();
                 let hint = format!("{title}\n{}", layer.read_only().unwrap_or(t("tile_objects.hint")));
                 if ui.add_sized([ui.available_width(), 22.0], button).on_hover_text(hint).clicked() {
                     selected = Target::Objects(index);
@@ -1152,7 +1154,9 @@ impl Canvas {
         }
         for (index, layer) in layers.iter().enumerate().rev() {
             let title = layer.title(index);
-            let button = egui::Button::selectable(selected == Target::Tiles(index), &title).truncate();
+            let button = egui::Button::selectable(selected == Target::Tiles(index), format!("{}  {title}", theme::icon::GRID))
+                .right_text("")
+                .truncate();
             let hint = match layer.read_only() {
                 Some(reason) => format!("{title}\n{reason}"),
                 None if layer.markers => format!("{title}\n{}", t("tiles.markers")),
@@ -1178,6 +1182,7 @@ impl Canvas {
             selection.inspector(ui, &board.object_layers[selection.layer]);
             return;
         }
+        theme::section_bar(ui, theme::icon::GRID, t("tiles.brush"));
         let atlas = &board.atlases.0[self.palette];
         let image = &self.sheets[self.palette].image;
         if let Some(reason) = board.layers[self.layer].read_only() {

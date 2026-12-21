@@ -155,7 +155,15 @@ impl AssistantPanel {
         } else {
             t("ai.empty_title")
         };
-        let heading = ui.strong(title);
+        if !compact {
+            ui.add_space(10.);
+        }
+        let heading = ui
+            .horizontal(|ui| {
+                theme::symbol_label(ui, icon::ASSISTANT, 20., theme::ASSISTANT);
+                ui.label(RichText::new(title).size(if compact { 14. } else { 18. }).strong());
+            })
+            .response;
         // An environment key skips Setup. The first Send still needs a visible scope.
         let access = match self.scope {
             Scope::Chat => t("ai.scope_chat_hint"),
@@ -175,26 +183,30 @@ impl AssistantPanel {
         } else {
             ui.add(egui::Label::new(RichText::new(hint).color(theme::TEXT_DIM)).wrap());
         }
+        ui.separator();
         if !ready {
-            return;
-        }
-        ui.add_space(2.0);
-        if self.scope == Scope::Chat {
-            if ui.button(t("ai.allow_read")).clicked() {
-                self.change_scope(Scope::Read);
+            if ui.button(format!("{}  {}", icon::SETTINGS, t("ai.connection"))).clicked() {
+                self.show_endpoint = true;
             }
             return;
         }
-        for key in ["ai.example_1", "ai.example_2", "ai.example_3"] {
-            if self.scope == Scope::Read && key != "ai.example_1" {
-                continue;
-            }
+        ui.add_space(2.);
+        let examples: &[&str] = match self.scope {
+            Scope::Chat => &["ai.chat_button", "ai.chat_move"],
+            Scope::Read => &["ai.example_1"],
+            _ => &["ai.example_1", "ai.example_2", "ai.example_3"],
+        };
+        for &key in examples {
             if key == "ai.example_2" && self.lens.scene.is_none() {
                 continue;
             }
-            if ui.add(egui::Button::new(t(key)).wrap()).clicked() {
+            let button = egui::Button::new(t(key)).right_text(icon::ARROW_RIGHT).wrap().min_size(egui::vec2(ui.available_width(), 32.));
+            if ui.add(button).clicked() {
                 self.suggest(t(key).to_owned());
             }
+        }
+        if self.scope == Scope::Chat && ui.button(t("ai.allow_read")).clicked() {
+            self.change_scope(Scope::Read);
         }
     }
 
@@ -438,8 +450,7 @@ impl AssistantPanel {
         egui::Frame::new()
             .fill(theme::INPUT_BG)
             .stroke(egui::Stroke::new(1.0, theme::BORDER))
-            .corner_radius(theme::RADIUS)
-            .inner_margin(egui::Margin::symmetric(6, 4))
+            .inner_margin(egui::Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let can_send = ready && !self.busy;
@@ -452,7 +463,7 @@ impl AssistantPanel {
                         let mut edit = egui::TextEdit::multiline(&mut self.input)
                             .id_salt("ai-input")
                             .hint_text(t(if self.scope == Scope::Chat { "ai.chat_input" } else { "ai.input_hint" }))
-                            .desired_rows(1)
+                            .desired_rows(if compact { 1 } else { 2 })
                             .frame(egui::Frame::NONE)
                             .desired_width(f32::INFINITY);
                         if can_send {
@@ -481,6 +492,14 @@ impl AssistantPanel {
                         egui::TextEdit::store_state(ui.ctx(), response.id, state);
                     }
                     self.focus_input = false;
+                }
+                if !compact {
+                    let y = ui.next_widget_position().y;
+                    ui.painter().hline(
+                        ui.available_rect_before_wrap().x_range(),
+                        y,
+                        (1., if response.has_focus() { theme::ASSISTANT } else { theme::BORDER }),
+                    );
                 }
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 26.0),
@@ -550,9 +569,9 @@ impl AssistantPanel {
             let reserve = if compact {
                 70.0
             } else if has_context {
-                78. + draft_height
+                84. + draft_height
             } else {
-                48. + draft_height
+                54. + draft_height
             };
             let height = (ui.available_height() - reserve).max(12.0);
             // Don't imply another provider knows this history. Returning to the original

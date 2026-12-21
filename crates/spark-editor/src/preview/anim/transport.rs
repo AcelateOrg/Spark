@@ -208,6 +208,18 @@ impl AnimationPreview {
                 self.speed(ui);
             }
             self.clock(ui, clip);
+            if width > 785. {
+                ui.label(
+                    RichText::new(format!(
+                        "#{:04} / {:04}",
+                        (self.time * self.grid.fps as f32).round() as u32,
+                        (clip.duration * self.grid.fps as f32).round() as u32
+                    ))
+                    .monospace()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.separator();
+            }
             if !tiny && theme::icon_button(ui, icon::SNAP, self.grid.snap, t("anim_track.snap")).clicked() {
                 self.grid.snap = !self.grid.snap;
             }
