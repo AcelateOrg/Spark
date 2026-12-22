@@ -55,6 +55,8 @@ const MAX_REORDER: usize = 4096;
 /// Bytes held for one peer in `early`, `reliable_parts` and `other_parts`. The message count above alone allowed about
 /// 260 MiB per peer (4096 partial messages of `MAX_PAYLOAD`); this is the real limit and the count is a second guard.
 const MAX_REASSEMBLY_BYTES: usize = 4 * 1024 * 1024;
+/// Datagrams read in one [`Udp::poll`]: far above what a full host receives in a frame.
+const MAX_DATAGRAMS_PER_POLL: usize = 4096;
 /// Reliable messages waiting for the window: at most this many (the documented "too slow" disconnect)...
 const MAX_QUEUE_MESSAGES: usize = 4096;
 /// ... and at most this many bytes, counted as they are kept on the wire (fragments with their headers).
@@ -152,6 +154,8 @@ struct Conn {
     queue_bytes: usize,
     in_flight: usize,
     window: usize,
+    /// No further cut of `window` before this: the losses of one round trip are one sign of congestion.
+    window_cut_until: Option<Instant>,
     /// Acknowledgements to send.
     acks: Vec<(u32, u16)>,
     /// Next reliable message to hand out, and those that came early.
@@ -183,6 +187,7 @@ impl Conn {
             queue_bytes: 0,
             in_flight: 0,
             window: START_WINDOW,
+            window_cut_until: None,
             acks: Vec::new(),
             next_deliver: 0,
             early: BTreeMap::new(),
@@ -511,7 +516,8 @@ impl Udp {
             self.raw_send(from, &d);
             return;
         }
-        if self.conns.len() >= max_peers {
+        // A restarted client takes over its own old place, so a full host still has room for it.
+        if self.conns.len() >= max_peers && self.peer_of(from).is_none() {
             let d = answer(REFUSE, b"full");
             self.raw_send(from, &d);
             return;
@@ -716,7 +722,10 @@ impl Udp {
                     }
                     if lost {
                         // Multiplicative decrease, once per round of resends.
-                        c.window = (c.window / 2).max(MIN_WINDOW);
+                        if c.window_cut_until.is_none_or(|until| now >= until) {
+                            c.window = (c.window / 2).max(MIN_WINDOW);
+                            c.window_cut_until = Some(now + rto);
+                        }
                         c.lost_packets += out.len() as u64;
                     }
                     c.stats.loss = if c.sent_packets == 0 { 0.0 } else { (c.lost_packets as f32 / c.sent_packets as f32).min(1.0) };
@@ -793,13 +802,15 @@ impl Transport for Udp {
     fn poll(&mut self, out: &mut Vec<TransportEvent>) {
         let now = Instant::now();
         let mut buf = [0u8; MTU + 64];
-        loop {
+        // Bounded: a flood of datagrams must not keep the frame here. The rest waits in the socket's buffer.
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
             match self.socket.recv_from(&mut buf) {
                 Ok((n, from)) => self.handle(from, &buf[..n], now),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                // Windows reports an ICMP "port unreachable" of an earlier send as an error here; it is not fatal.
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
-                Err(_) => break,
+                // An error belongs to one datagram, not to the socket. Windows reports an ICMP "port unreachable" of an
+                // earlier send and a datagram longer than the buffer this way: stopping there would let a stranger's
+                // packet hold back everybody else's.
+                Err(_) => continue,
             }
         }
         self.tick(now);
