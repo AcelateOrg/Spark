@@ -1284,7 +1284,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
             }
             let mesh: MeshId = assets.add_mesh(MeshData::new(g.vertices, g.indices));
             if !g.uv2.is_empty() {
-                assets.set_mesh_uv2(mesh, g.uv2.into_boxed_slice());
+                assets.set_mesh_uv2(mesh, g.uv2);
             }
             prims.push(Primitive { mesh, material, skin, morph_targets: Vec::new(), lod: Vec::new() });
         }

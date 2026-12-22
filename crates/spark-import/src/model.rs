@@ -991,7 +991,7 @@ impl ModelData {
                 }
                 let mesh_id = assets.add_mesh(MeshData::new(vertices, indices));
                 if let Some(uv2) = uv2 {
-                    assets.set_mesh_uv2(mesh_id, uv2.into_boxed_slice());
+                    assets.set_mesh_uv2(mesh_id, uv2);
                 }
                 if !sheen_uvs.is_empty()
                     && let Some(streams) = streams.as_deref_mut()

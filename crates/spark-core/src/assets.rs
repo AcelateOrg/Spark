@@ -235,8 +235,8 @@ impl spark_import::AssetSink for Assets {
         Assets::texture(self, id)
     }
 
-    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Box<[[f32; 2]]>) {
-        if let Err(e) = Assets::set_mesh_uv2(self, id, Some(uvs)) {
+    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Vec<[f32; 2]>) {
+        if let Err(e) = Assets::set_mesh_uv2(self, id, Some(uvs.into_boxed_slice())) {
             log::warn!("{e}");
         }
     }

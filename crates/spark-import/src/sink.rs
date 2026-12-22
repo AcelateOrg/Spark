@@ -14,7 +14,9 @@ pub trait AssetSink {
     fn add_texture(&mut self, image: ImageData) -> TextureId;
     fn texture(&self, id: TextureId) -> Option<&ImageData>;
     /// The second UV set of a mesh just added, one pair per vertex. Only maps that read it lose something without it.
-    fn set_mesh_uv2(&mut self, _id: MeshId, _uvs: Box<[[f32; 2]]>) {}
+    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Vec<[f32; 2]>) {
+        let _ = (id, uvs);
+    }
 }
 
 /// Mesh ids to their second UV set. Most meshes have none.
@@ -48,8 +50,8 @@ impl AssetSink for StagingAssets {
         self.textures.get(id.0 as usize)
     }
 
-    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Box<[[f32; 2]]>) {
-        self.uv2.insert(id, uvs);
+    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Vec<[f32; 2]>) {
+        self.uv2.insert(id, uvs.into_boxed_slice());
     }
 }
 

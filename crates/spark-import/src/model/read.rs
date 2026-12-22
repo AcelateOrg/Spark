@@ -72,8 +72,11 @@ where
     (out.len() == count).then_some(out)
 }
 
+/// Joints and weights, one of each per vertex.
+pub(crate) type Influences = (Vec<[u16; 4]>, Vec<[f32; 4]>);
+
 /// Four bones per vertex. A file with more (`JOINTS_1`, `JOINTS_2`, ...) keeps the four strongest of each vertex.
-pub(crate) fn influences<'a, 's, F>(reader: &gltf::mesh::Reader<'a, 's, F>, count: usize) -> Option<(Vec<[u16; 4]>, Vec<[f32; 4]>)>
+pub(crate) fn influences<'a, 's, F>(reader: &gltf::mesh::Reader<'a, 's, F>, count: usize) -> Option<Influences>
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 {
