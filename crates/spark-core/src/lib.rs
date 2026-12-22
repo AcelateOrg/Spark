@@ -88,6 +88,7 @@ pub mod ui_file;
 pub mod ui_surface;
 pub use spark_import::texture_import;
 pub use spark_ui::text;
+pub mod tilegrid;
 pub mod time;
 pub mod trail;
 pub use spark_ui::ui;
@@ -142,7 +143,7 @@ pub use physics::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit,
     Shape, Water, WaterEvent, Waves, layer_name,
 };
-pub use physics2d::{Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, Physics2d, PhysicsBackend2d, Shape2d};
+pub use physics2d::{Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, Outline2d, Physics2d, PhysicsBackend2d, Shape2d};
 pub use pick::PickHit;
 pub use profile::{FrameProfile, FrameReport, Phase, SystemTiming};
 pub use reflection_probe::ReflectionProbeComponent;

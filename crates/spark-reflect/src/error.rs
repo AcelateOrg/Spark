@@ -37,6 +37,11 @@ pub enum ReflectError {
         variants: Vec<&'static str>,
         got: &'static str,
     },
+    /// A value of the right type that means nothing for this field.
+    Invalid {
+        path: String,
+        reason: String,
+    },
 }
 
 impl ReflectError {
@@ -49,6 +54,7 @@ impl ReflectError {
             ReflectError::NotFinite { .. } => "not_finite",
             ReflectError::ReadOnly { .. } => "read_only",
             ReflectError::NotAnEnum { .. } => "wrong_type",
+            ReflectError::Invalid { .. } => "invalid_value",
         }
     }
 
@@ -60,7 +66,8 @@ impl ReflectError {
             | ReflectError::OutOfRange { path, .. }
             | ReflectError::NotFinite { path }
             | ReflectError::ReadOnly { path }
-            | ReflectError::NotAnEnum { path, .. } => path,
+            | ReflectError::NotAnEnum { path, .. }
+            | ReflectError::Invalid { path, .. } => path,
         }
     }
 
@@ -73,7 +80,8 @@ impl ReflectError {
             | ReflectError::OutOfRange { path, .. }
             | ReflectError::NotFinite { path }
             | ReflectError::ReadOnly { path }
-            | ReflectError::NotAnEnum { path, .. } => path,
+            | ReflectError::NotAnEnum { path, .. }
+            | ReflectError::Invalid { path, .. } => path,
         };
         *path = join_path(prefix, path);
         self
@@ -114,6 +122,7 @@ impl fmt::Display for ReflectError {
                 write!(f, "`{}`: value must be a finite number", shown(path))
             }
             ReflectError::ReadOnly { path } => write!(f, "`{}` is read-only", shown(path)),
+            ReflectError::Invalid { path, reason } => write!(f, "`{}`: {reason}", shown(path)),
             ReflectError::NotAnEnum { path, ty, variants, got } => {
                 let first = variants.first().copied().unwrap_or("Variant");
                 write!(

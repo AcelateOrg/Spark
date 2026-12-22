@@ -2264,11 +2264,11 @@ end
 
 - Set `body2d` at spawn with `"dynamic"`, `"static"`, `"kinematic"`, `true` (dynamic), or a spec table. Read
   `obj.body2d` for the type or `nil`; assign a new spec to replace it or `false`/`nil` to remove it. Methods:
-  `add_body2d(spec?)`, `remove_body2d()`. Specs accept `type`, `shape`, `size`, `radius`, `height`, `colliders`,
+  `add_body2d(spec?)`, `remove_body2d()`. Specs accept `type`, `shape`, `size`, `radius`, `height`, `points`, `colliders`,
   `mass`, `friction`, `bounciness`, `layer`, `sensor`, `lock_rotation`, `gravity_scale`, `damping`, `angular_damping`,
   `ccd`, `solver_iterations`, and initial `velocity` and `angular_velocity` for dynamic bodies.
-- Shapes: `box` (the default, full `size`), `circle` (`radius`), and `capsule` (`radius`, full `height` along Y,
-  including both caps). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
+- Shapes: `box` (the default, full `size`), `circle` (`radius`), `capsule` (`radius`, full `height` along Y,
+  including both caps), and `polygon` (`points`, 3 to 8 corners of a convex outline). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
   `position` and Z `rotation` in radians; mass, material and collision settings apply to the entire body.
 - Dynamic bodies accept `velocity2d` and `angular_velocity2d` writes, `impulse2d(vec)`, `force2d(vec)` (one fixed
   step), and `torque2d(number)` (angular impulse). Kinematic bodies use position/rotation or `move2d`. The latter needs
@@ -2636,7 +2636,7 @@ end
 - `draw.light2d({ x, y, color, energy=1, radius=256, falloff=1, shadows=false, soft=0, layer })` lights what is drawn
   **after** it, on its layer (the current `draw.layer` unless given). Lighting is per pixel on the GPU, so a big shape
   or sprite gets the full gradient without being split. Up to 64 lights per frame.
-- `shadows = true` blocks the light with the visible `body2d` colliders (box, circle, capsule) and, in `draw.tilemap`,
+- `shadows = true` blocks the light with the visible `body2d` colliders (box, circle, capsule, polygon) and, in `draw.tilemap`,
   with solid cells (merged into long rectangles, the same way `collide2d` merges them). `soft` is the width of the
   shadow edge in pixels. Up to 4096 occluder segments per frame.
 - `particles2d.emit({ x, y, rate, life, speed, direction, spread, radius, gravity, drag, size, color, max, duration,
@@ -2663,7 +2663,7 @@ A complete 2D game with drawing, input and `physics2d` is [the 2D platformer rec
 
 ### Tile maps
 
-Use `Tilemap.load("maps/level.tmj")` or pass its stable asset ID. Export an orthogonal Tiled JSON map with CSV layer
+Use `Tilemap.load("maps/level.tmj")` or pass its stable asset ID. Export a Tiled JSON map with CSV layer
 data (arrays in JSON, no Base64 or compression). Use one atlas image per tileset. A `.tmj` can embed tilesets or point
 to external `.tsj` files. Each image or tileset path is relative to the file that names it, within the game folder.
 The asset registry follows those links when you rename or move a map, a tileset or its image. Image and object
@@ -2693,11 +2693,48 @@ function render()
 end
 ```
 
+**Isometric, staggered and hexagonal maps** load the same way, with every setting of Tiled: stagger axis and index, side
+length, tiles taller than their cell, tile offsets, flips and the turns of hexagonal tiles, infinite maps, animated tiles.
+Tiles are drawn from the back to the front, so a tall wall covers what stands behind it. Everything that takes a cell
+works on each of them:
+
+```lua
+local map = Tilemap.load("maps/battle.tmj")
+local place = { origin = {40, 60}, scale = 2 }
+local unit = { column = 3, row = 4 }
+
+function render()
+    draw.tilemap(map, 40, 60, { scale = 2 })
+    for _, cell in map:reachable(unit.column, unit.row, 4, { cost = { [7] = 2 }, blocked = { 9 } }) do
+        draw.polygon(map:cell_corners(cell.column, cell.row, place), "#ffffff30")
+    end
+    local mx, my = screen.mouse()
+    local column, row = map:cell((mx - 40) / 2, (my - 60) / 2)
+    for _, cell in map:path(unit.column, unit.row, column, row) or {} do
+        local x, y = map:cell_center(cell.column, cell.row, place)
+        draw.circle(x, y, 5, "#ffd23f")
+    end
+end
+```
+
+- `map.orientation`, `map.stagger_axis`, `map.stagger_index`, `map.side_length`, `map.tile_width` and `map.tile_height`
+  describe the grid. `map:cell(x, y)` finds the cell at a point of the map; `map:cell_center` and `map:cell_corners` go
+  back, in map pixels or, with the same `{ origin, scale }` as object queries, on the screen.
+- `map:neighbors(column, row, { diagonal })`, `map:distance`, `map:line`, `map:range(column, row, steps)` and
+  `map:find(tile, layer?)` answer with lists of `{ column, row }`.
+- `map:path(column, row, to_column, to_row, opts?)` returns the cells of the cheapest way and its cost, or nil.
+  `map:reachable(column, row, cost, opts?)` returns all cells in reach with their `cost`. Options: `layer`, `blocked` (tile
+  IDs), `solid = false` to walk through walls, `cost` (by tile ID), `diagonal`, `max_cost`, `max_cells`.
+- `map:animate(tile, { 5, 6, 7 }, 0.2)` plays pictures in place of a tile; animations made in Tiled play by themselves.
+- `map:collide2d` bakes diamonds and hexagons as polygons, and `map:move` slides a box along their slanted sides.
+- In code: `Tilemap.new({ texture = "hex.png", orientation = "hexagonal", tile = {56, 64}, side_length = 32, art = {56, 80},
+  columns = 9, data = {...} })`. `art` is the size of one picture when it is not that of the cell.
 - `map.object_layers` lists full paths; `map.layers` still lists only tile layers. `map:objects("Port/Route")`
   returns fresh snapshots in source order, including hidden entries (`visible = false`). `map:object(layer, nameOrId)`
   also accepts a numeric Tiled ID. A missing object returns `nil`; an unknown layer or ambiguous match raises an error.
 - Coordinates are pixels, not one-based cells: `origin + (position + inherited offsets) * scale`. Default origin is
-  `{0, 0}`, default scale is 1. Rectangles start at the top left. Camera and parallax do not affect these queries.
+  `{0, 0}`, default scale is 1. Rectangles start at the top left; `points` holds their
+  corners, which form a diamond on an isometric map. Camera and parallax do not affect these queries.
   Rotated shapes, ellipses, paths, text, templates and tile objects are skipped. A map containing only object layers
   needs no tileset; a blank starter grid with no tileset is ignored.
 - `entry.type` uses the Tiled class or legacy type. `entry.properties` maps custom names to plain JSON values,
@@ -2716,15 +2753,16 @@ end
 - `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
   a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
   On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.
-- `map:autotile(column, row, connected, variants, layer?)` recomputes the cell and its eight neighbours in one operation.
+- `map:autotile(column, row, connected, variants, layer?)` recomputes the cell and those around it in one operation.
   `connected` lists IDs in the same family. `variants[mask]` selects the new ID. Bits from 0 to 7 stand for N, E, S, W,
-  NE, SE, SW, NW. If a needed rule is missing, none of the cells change.
+  NE, SE, SW, NW. North is the upper right side of an isometric or staggered cell; hexagons have 6 bits (0 to 63), clockwise
+  from the top. If a needed rule is missing, none of the cells change.
 - `map:solid(column, row)` tests the cell across layers. Mark a tile with the Tiled boolean property `solid = true` or use
   `map:set_solid(tile, true)`. `local x, y, hit = map:move(x, y, w, h, dx, dy)` moves an axis-aligned box from its top-left
   corner in map pixels (`hit.down` means it hit a floor). Movement uses layer offsets and full solid cells; the camera,
   parallax and a tileset's artwork offsets do not move the collision grid. A move of thousands of tiles is an error.
 - `map:collide2d(object, opts?)` bakes the solid cells into a static `body2d` on `object`, merging adjacent cells.
-  It returns the number of boxes; zero removes the old XY body. Use an empty object at the map's draw origin and
+  It returns the number of shapes; zero removes the old XY body. Use an empty object at the map's draw origin and
   the same positive `scale` as `draw.tilemap`. `layer` limits baking to one named tile layer (by default all non-marker
   layers, including hidden ones); `collision_layer`, `sensor`, and `friction` apply to the whole body. Bake again after
   edits to cells or solid flags. An object with a 3D body is rejected without changing it.
