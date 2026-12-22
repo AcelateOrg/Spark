@@ -13,6 +13,9 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+- Fixed `graphics.ssgi` drawing faint bands fixed to the screen, mostly in its lower part and along the borders, and
+  leaving a strip without bounce light at the edge of a moving camera's view. Bounce light is also no longer darkened
+  by rays that hit nothing, so it can look slightly brighter.
 - Spark Editor: preview the selected camera inside the scene view, look and steer through it, align cameras and views
   (Ctrl+Shift+F), and keep up to nine view bookmarks per scene on the digit keys.
 - Spark Editor: isolate, hide and lock objects without changing the scene file, set them down on the surface below

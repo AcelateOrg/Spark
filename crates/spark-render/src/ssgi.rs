@@ -10,7 +10,7 @@
 use bytemuck::{Pod, Zeroable};
 use spark_core::Mat4;
 
-/// Group 0 binding of the blurred GI (rgb = bounce light, a = share of bounce rays that hit).
+/// Group 0 binding of the blurred GI (rgb = bounce light times a, a = share of bounce rays that hit).
 pub(crate) const GI_BINDING: u32 = 15;
 /// The GI target: half precision keeps the HDR light of the bounce.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -200,6 +200,7 @@ impl Ssgi {
         history: (&wgpu::TextureView, &wgpu::TextureView, u64, (u32, u32)),
         view_proj: Mat4,
         camera_pos: spark_core::Vec3,
+        orthographic: bool,
         near_far: (f32, f32),
         distance: f32,
         frame: u64,
@@ -235,7 +236,7 @@ impl Ssgi {
         let base = Params {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
-            camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 0.0],
+            camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, if orthographic { 1.0 } else { 0.0 }],
             gi: [distance.max(0.1), (frame % 1024) as f32, near_far.0, near_far.1],
             blur: [0.0, 0.0, texel[0], texel[1]],
         };

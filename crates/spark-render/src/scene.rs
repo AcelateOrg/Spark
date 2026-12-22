@@ -986,6 +986,7 @@ impl Renderer {
                 history,
                 view_proj,
                 cam.position,
+                plain_proj.w_axis.w > 0.5,
                 (cam.near.max(0.0001), cam.far),
                 rs.ssgi_distance,
                 world.time.frame,
