@@ -1011,8 +1011,8 @@ impl SceneDocument {
     fn member_error(&self, id: &NodeId, what: &str) -> Option<String> {
         match self.prefab_role(id) {
             Some(PrefabRole::Member(root)) => Some(format!(
-                "'{}' is part of the prefab instance '{}': a scene file cannot {what} a prefab's node (prefab format v1). \
-                 Change its properties instead, or edit the prefab file",
+                "'{}' is part of the prefab instance '{}': a scene file cannot {what} a prefab's node this way. \
+                 Keep it inside the instance, or edit the prefab file",
                 self.display_name(id),
                 self.display_name(&root)
             )),
@@ -1043,9 +1043,6 @@ impl SceneDocument {
         let tops = self.top_level(ids);
         if tops.is_empty() {
             return Ok(0);
-        }
-        if let Some(e) = tops.iter().find_map(|id| self.member_error(id, "remove")) {
-            return Err(e);
         }
         let cmds: Vec<Command> = tops.iter().map(|n| Command::Delete { node: n.clone() }).collect();
         let first = self.display_name(&tops[0]);
@@ -1207,13 +1204,6 @@ impl SceneDocument {
 
     pub fn remove_component(&mut self, ids: &[NodeId], component: &str) -> Result<(), String> {
         let info = engine::registry::registry().component(component).ok_or_else(|| format!("unknown component '{component}'"))?;
-        if let Some(id) = self.inherited_owner(ids, component)? {
-            return Err(format!(
-                "'{}' has its '{component}' from a prefab: a scene file cannot remove a prefab's component. \
-                 Change its properties instead, or edit the prefab file",
-                self.display_name(&id)
-            ));
-        }
         let cmds: Vec<Command> = ids
             .iter()
             .filter(|id| self.object(id).is_some_and(|o| (info.get)(&self.world.scene[o]).is_some()))

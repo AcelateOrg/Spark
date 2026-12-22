@@ -758,8 +758,9 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 - `scene.save(path)` -> list of warnings. Writes every object and the environment; a prefab instance is written as
   `prefab = "..."` plus only what differs from a fresh instance (`[node.overrides]`), so a property set back to the prefab's
   value disappears from the file. Not available in a packed game (`spark build`); an object that cannot be saved (a mesh from
-  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a file cannot hold: a removed
-  or reparented prefab object, a removed component. If another Spark writer changes the destination during the call,
+  `Mesh.custom`, a texture handle) is an error that names it. A removed prefab object, one moved
+  inside its instance and a removed component are saved with the instance; the warnings list what a file cannot hold: a
+  prefab object moved out of its instance. If another Spark writer changes the destination during the call,
   the save raises an error without replacing its bytes. The comparison is with the file at the start of `scene.save`,
   not the file at an earlier `scene.load`.
 - Paths are relative to the game folder and cannot leave it. A missing or invalid file raises an error with the path (and the
@@ -3941,8 +3942,25 @@ end
 - **Same game only:** a client of another game (`title` in game.toml, else the folder name), another Spark network
   version or a wrong `password` is refused, with the reason on both sides.
 - **Limits:** a peer that sends more than 2048 messages (or 1 MiB) between two frames is disconnected (`"flood"`).
-- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). Not encrypted
-  yet: for a LAN or a forwarded port. No NAT traversal or relay; the web build will use WebSocket behind the same API.
+- **Failing handlers:** on a host, an error in `net.on` for a player's message is logged and the match goes on, so one
+  player's data cannot stop it for everybody. On a client and in `spark test` it is an error as usual.
+- **Encryption:** everything after the greeting is encrypted and signed, with new keys for every connection: others on the
+  way can neither read, change nor repeat it. A host also checks that a player really is at the address it writes from.
+- **Whose host is it?** By default a client trusts whoever answers at the address. To be sure, give the host a lasting
+  identity and the clients its public key:
+
+  ```lua
+  -- once, on the server: keep the secret private, publish net.host_key
+  local secret = save.get("host_secret") or net.new_secret()
+  save.set("host_secret", secret)
+  net.host({ port = 7777, public = true, secret = secret })
+  print(net.host_key)
+  -- the clients
+  net.join("play.example.com:7777", { key = "the printed key" })   -- another host there is refused
+  ```
+
+  In `spark test` players talk inside one process: `net.host_key` is nil and `key` is ignored.
+- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). No NAT traversal or relay; the web build will use WebSocket behind the same API.
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
 
@@ -3996,6 +4014,26 @@ The host stays authoritative and the owner is corrected without a visible snap:
   object this client does not own.
 `net.owner(obj)` is the owner (1 = the host). When the owner leaves, the host owns its objects.
 
+**Shots (lag compensation):** a player aims at what it sees, and that is the past: others are drawn `net.interpolation`
+late, and the message needs time to arrive. `net.rewind(peer, fn)` on the host puts the replicated objects where that
+player saw them, runs `fn` and puts them back, so a ray inside hits what was under the crosshair:
+
+```lua
+-- client
+net.send(1, "shot", { from = camera.position, dir = camera.forward, seen = net.view_tick })
+-- host
+net.on("shot", function(peer, shot)
+    local hit = net.rewind(peer, function()
+        return raycast(shot.from, shot.dir, 200, { ignore = players[peer] })
+    end, { tick = shot.seen })
+    if hit then hit.object:damage(10) end
+end)
+```
+
+`tick` is optional: without it the host estimates it from the round trip. A client cannot reach back further than
+`net.max_rewind` (0.5 s). The player's own objects stay where they are. Only what queries see moves: bodies keep their
+speed and contacts. Check `from` against where the host has the player, as with every value from a client.
+
 **RPCs:** `net.rpc(obj, "rpc_open", args...)` calls `rpc_open(self, peer, args...)` of the object's script on the other
 side: from a client on the host, from the host on every client. Only methods whose names start with `rpc_` can be
 called over the network, so a client cannot call anything else; `peer` says who called (check it, e.g.
@@ -4023,7 +4061,7 @@ end
 ```
 
 `--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
-`public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
+`public = true` listens on every IPv4 interface. The traffic is encrypted, but anyone who reaches the port can join: set a `password` for a private game.
 Call `quit()` to stop. A script error exits with code 1.
 
 ## Discord Rich Presence

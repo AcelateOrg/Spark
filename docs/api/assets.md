@@ -26,8 +26,9 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 - `scene.save(path)` -> list of warnings. Writes every object and the environment; a prefab instance is written as
   `prefab = "..."` plus only what differs from a fresh instance (`[node.overrides]`), so a property set back to the prefab's
   value disappears from the file. Not available in a packed game (`spark build`); an object that cannot be saved (a mesh from
-  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a file cannot hold: a removed
-  or reparented prefab object, a removed component. If another Spark writer changes the destination during the call,
+  `Mesh.custom`, a texture handle) is an error that names it. A removed prefab object, one moved
+  inside its instance and a removed component are saved with the instance; the warnings list what a file cannot hold: a
+  prefab object moved out of its instance. If another Spark writer changes the destination during the call,
   the save raises an error without replacing its bytes. The comparison is with the file at the start of `scene.save`,
   not the file at an earlier `scene.load`.
 - Paths are relative to the game folder and cannot leave it. A missing or invalid file raises an error with the path (and the

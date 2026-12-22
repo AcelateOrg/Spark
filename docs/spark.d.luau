@@ -4051,11 +4051,19 @@ declare net: {
     tick: number?,
     -- Port the host listens on (a client: the host's port)
     port: number?,
+    -- The public key of the host as text (a client: of its host): what `join` takes as `key`. nil in `spark test`.
+    host_key: string?,
+    -- The tick a client shows the objects of others at (`interpolation` behind `tick`); the host: its tick
+    view_tick: number?,
     -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are
     -- refused. max_players counts clients (default 8); the host is always player 1 and is not counted.
-    host: (options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number,
+    -- secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
+    host: (options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string? }?) -> number,
     -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
-    join: (address: string, options: { password: string? }?) -> (),
+    -- key: only the host with this `host_key` is accepted, whoever answers at the address
+    join: (address: string, options: { password: string?, key: string? }?) -> (),
+    -- A new secret for `host`
+    new_secret: () -> string,
     -- "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
     send: (to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?) -> (),
     -- One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
@@ -4088,6 +4096,12 @@ declare net: {
     prediction: (obj: Object) -> { sequence: number, pending: number, error: number, position: vector }?,
     -- Host: the owner jumps to where the host has the object
     correct: (obj: Object) -> (),
+    -- Host: runs `look` while the replicated objects stand where the player saw them when it sent the message being
+    -- handled, and returns what it returned. For shots: raycasts and overlaps inside hit what the player aimed at.
+    -- tick: the `view_tick` the player sent along, more exact than the estimate
+    rewind: <T...>(peer: number, look: () -> T..., options: { tick: number? }?) -> T...,
+    -- Host: the furthest `rewind` goes back, in seconds (0..2, default 0.5)
+    max_rewind: number,
     -- Calls the method named by `method` (an rpc_... name, e.g. "rpc_open") on the object's script on the other side:
     -- method(self, peer, ...) (client -> host, host -> every client)
     rpc: (obj: Object, method: string, ...any) -> (),

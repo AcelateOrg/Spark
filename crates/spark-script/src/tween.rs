@@ -113,9 +113,16 @@ function tween(target, goals, duration, opts)
             local e = ease(if forward then k else 1 - k)
             for key, goal in to do target[key] = lerp(from[key], goal, e) end
             if k >= 1 then
-                if opts.yoyo and forward then forward, t = false, 0
-                elseif opts.loop then forward, t = true, 0
-                else break end
+                -- The rest of the frame belongs to the next pass: a loop of 1 s takes 1 s at any frame rate.
+                local passes = if duration > 0 then t // duration else 1
+                if opts.loop then
+                    if opts.yoyo and passes % 2 == 1 then forward = not forward end
+                elseif opts.yoyo and forward then
+                    forward, passes = false, 1
+                else
+                    break
+                end
+                t = if duration > 0 then t - passes * duration else 0
             end
             wait_frames(1)
         end

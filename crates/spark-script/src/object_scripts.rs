@@ -346,6 +346,17 @@ pub(crate) fn lua_to_prop(v: &Value, what: &str, depth: usize) -> LuaResult<Prop
                 for (i, item) in t.clone().sequence_values::<Value>().enumerate() {
                     items.push(lua_to_prop(&item?, &format!("{what}[{}]", i + 1), depth + 1)?);
                 }
+                for pair in t.pairs::<Value, Value>() {
+                    let (k, _) = pair?;
+                    let at = if let Value::Integer(i) = k { Some(lua_integer(i) as f64) } else { k.as_f64() };
+                    let listed = at.is_some_and(|k| k.fract() == 0.0 && k >= 1.0 && k <= items.len() as f64);
+                    if !listed {
+                        let k = k.to_string()?;
+                        return Err(rt(format!(
+                            "{what}: a list with the key '{k}' as well; a prop is either a list without gaps or a table of named fields"
+                        )));
+                    }
+                }
                 Prop::List(items)
             } else {
                 let mut pairs = Vec::new();

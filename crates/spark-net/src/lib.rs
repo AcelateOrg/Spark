@@ -10,7 +10,10 @@
 #![forbid(unsafe_code)]
 
 mod lab;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod secure;
 pub mod transport;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
 
 pub use lab::NetLab;
@@ -87,6 +90,9 @@ pub struct HostConfig {
     /// Name of the game: a client of another game is refused.
     pub game: String,
     pub password: Option<String>,
+    /// Secret of the host's key as 64 hexadecimal digits ([`new_secret`]), so clients know the host again after a
+    /// restart. `None`: a new key every time.
+    pub secret: Option<String>,
 }
 
 /// To whom [`Net::send`] sends.
@@ -276,7 +282,19 @@ fn encode(v: &Value) -> Vec<u8> {
     serde_json::to_vec(v).unwrap_or_default()
 }
 
-/// A token a player shows to come back after a lost link.
+/// A new [`HostConfig::secret`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn new_secret() -> String {
+    secure::HostKey(secure::random()).to_string()
+}
+
+/// A token a player shows to come back after a lost link. Nobody else can guess it.
+#[cfg(not(target_arch = "wasm32"))]
+fn token() -> u64 {
+    u64::from_le_bytes(secure::random()) | 1
+}
+
+#[cfg(target_arch = "wasm32")]
 fn token() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -285,7 +303,18 @@ fn token() -> u64 {
 }
 
 impl Net {
+    #[cfg(target_arch = "wasm32")]
+    pub fn host(_: HostConfig) -> Result<Self, String> {
+        Err("a browser has no UDP".into())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn join(_: &str, _: &str, _: Option<&str>, _: Option<&str>) -> Result<Self, String> {
+        Err("a browser has no UDP".into())
+    }
+
     /// Starts hosting on UDP. The host is player [`HOST`]; clients get 2, 3, ...
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn host(cfg: HostConfig) -> Result<Self, String> {
         if cfg.max_players == 0 || cfg.max_players > MAX_PLAYERS {
             return Err(format!("max_players must be 1 to {MAX_PLAYERS}, got {}", cfg.max_players));
@@ -293,7 +322,12 @@ impl Net {
         let ip = if cfg.public { "0.0.0.0" } else { "127.0.0.1" };
         // The transport accepts more than the game: a full game can still answer "full", and players coming back
         // after a lost link need their slot.
-        let udp = udp::Udp::host(&format!("{ip}:{}", cfg.port), cfg.max_players as usize * 2 + 4).map_err(|e| e.to_string())?;
+        let secret = match &cfg.secret {
+            Some(text) => Some(secure::hex(text).ok_or("the secret of a host is 64 hexadecimal digits (net.new_secret() makes one)")?),
+            None => None,
+        };
+        let room = cfg.max_players as usize * 2 + 4;
+        let udp = udp::Udp::host_as(&format!("{ip}:{}", cfg.port), room, secret).map_err(|e| e.to_string())?;
         let port = udp.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
         Self::host_on(Box::new(udp), cfg, port)
     }
@@ -327,13 +361,19 @@ impl Net {
 
     /// Starts joining the host at `addr` (`"192.168.1.5:7777"`) over UDP. Returns at once; [`Net::poll`] reports
     /// `Join(HOST)` when the host welcomed this client, or `Leave(HOST, reason)` when it refused or did not answer
-    /// within 5 s. A link that times out later is dialed again for [`RECONNECT`].
-    pub fn join(addr: &str, game: &str, password: Option<&str>) -> Result<Self, String> {
-        let udp = udp::Udp::connect(addr).map_err(|e| e.to_string())?;
+    /// within 5 s. A link that times out later is dialed again for [`RECONNECT`]. With `key` only the host that has this
+    /// key ([`Net::host_key`]) is accepted.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn join(addr: &str, game: &str, password: Option<&str>, key: Option<&str>) -> Result<Self, String> {
+        let pin = udp::Pin::default();
+        if let Some(key) = key {
+            *pin.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.parse()?);
+        }
+        let udp = udp::Udp::connect_to(addr, pin.clone()).map_err(|e| e.to_string())?;
         let port = addr.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0);
         let again = addr.to_string();
         let dial: Dial = Box::new(move || {
-            let t: Box<dyn Transport> = Box::new(udp::Udp::connect(&again).map_err(|e| e.to_string())?);
+            let t: Box<dyn Transport> = Box::new(udp::Udp::connect_to(&again, pin.clone()).map_err(|e| e.to_string())?);
             Ok((t, udp::SERVER))
         });
         Ok(Self::join_on(Box::new(udp), udp::SERVER, game, password, port, Some(dial)))
@@ -392,6 +432,15 @@ impl Net {
     /// A client whose link was lost and that is dialing the host again (messages wait meanwhile).
     pub fn is_reconnecting(&self) -> bool {
         !self.closed && matches!(self.side, Side::Client { state: ClientState::Redial(_) | ClientState::Resuming { .. }, .. })
+    }
+
+    /// What tells this host from any other, as text: a client that got it from a lobby or a friend can ask for exactly
+    /// this host. A client: the key of its host. `None` in a [`NetLab`] and before the host answered.
+    pub fn host_key(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.transport.host_key().map(|k| k.to_string());
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     /// Port the host listens on (a client: the port of the host).

@@ -12,3 +12,7 @@ repository.workspace = true
 [dependencies]
 serde_json.workspace = true
 log.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Keys, signatures and encryption of the UDP transport; the same crate rustls uses for HTTPS.
+ring = "0.17"

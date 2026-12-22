@@ -8,6 +8,9 @@
 //! - `[node.overrides]` changes the nodes of the prefab, keys `"<node id in the prefab>/<component>.<field>"`
 //!   (`"leaf/material.color" = "#8a3b2f"`); `"<node>/<component>"` replaces or adds a whole component, `<component>` may be
 //!   `node` for the `name`, `visible` and `tags` of a prefab node;
+//! - the same table changes the shape of the instance: `"leaf/node.removed" = true` leaves the node (and all below it)
+//!   out, `"leaf/node.parent" = "frame"` puts it under another node of the prefab, `"leaf/node.without" = ["body"]`
+//!   takes components away;
 //! - children added in the scene use `parent = "<instance id>"`, or `"<instance id>/<node id>"` to attach inside it.
 //!
 //! Since format v2 a prefab may contain instances of other prefabs (nested prefabs), to any depth. A node inside a
@@ -23,7 +26,7 @@
 //!
 //! [`collapse`] diffs the live nodes against the (fully expanded) prefab. A field set back to the prefab's value
 //! disappears from the file unless it belongs to an explicit whole-component replacement. Changes that a file cannot
-//! hold (removing or reparenting a prefab node, removing an inherited component) are reported as warnings.
+//! hold (a prefab node moved out of its instance, a mesh made by code) are reported as warnings.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -64,6 +67,31 @@ pub(crate) enum Target {
     /// `camera`, `script`: kept as plain maps, overridden whole.
     Reserved,
     Unknown,
+}
+
+/// Fields of `node` that change the shape of an instance: [`Shape`].
+pub(crate) const SHAPE_FIELDS: [&str; 3] = ["removed", "parent", "without"];
+
+/// `"leaf/node.removed"`, `"leaf/node.parent"`: applied to the whole instance after every other override.
+enum Shape {
+    Removed(bool),
+    Parent(NodeId),
+}
+
+/// The value of a shape field, checked. `without` is a list of component names.
+pub(crate) fn check_shape(field: &str, v: &Value) -> Result<(), String> {
+    match (field, v) {
+        ("removed", Value::Bool(_)) => Ok(()),
+        ("removed", other) => Err(format!("`removed` must be true or false, found {}", other.type_name())),
+        ("parent", Value::Str(s)) => NodeId::path(s).map(|_| ()).map_err(|e| format!("`parent`: {e}")),
+        ("parent", other) => Err(format!("`parent` must be the id of a node of the prefab, found {}", other.type_name())),
+        (_, Value::List(items)) => items.iter().try_for_each(|c| match c {
+            Value::Str(c) if registry().component(c).is_some() || RESERVED_COMPONENTS.contains(&c.as_str()) => Ok(()),
+            Value::Str(c) => Err(format!("`without`: '{c}' is not a component")),
+            other => Err(format!("`without` is a list of component names, found {}", other.type_name())),
+        }),
+        (_, other) => Err(format!("`without` must be a list of component names, found {}", other.type_name())),
+    }
 }
 
 pub(crate) fn split_override_key(k: &str) -> Result<OverrideKey<'_>, String> {
@@ -575,6 +603,7 @@ impl<'a> Ctx<'a> {
                 m.set_component(name, v.clone());
             }
         }
+        let mut shape = Vec::new();
         for (k, v) in &n.overrides {
             let fail = |this: &Self, m: String| {
                 let mut e = this.error(format!("override `{k}`: {m}"));
@@ -587,11 +616,34 @@ impl<'a> Ctx<'a> {
                 e
             })?;
             let listing = node_list(&nodes);
+            if key.component == "node" && matches!(key.field, Some("removed" | "parent")) {
+                check_shape(key.field.unwrap_or_default(), v).map_err(|m| fail(self, m))?;
+                if key.node == root.as_str() {
+                    return Err(fail(self, "the root of the prefab is the instance itself: delete or move the instance".into()));
+                }
+                let known = nodes.iter().any(|g| g.id.as_str() == key.node);
+                match v {
+                    // The prefab lost the node too: nothing is left to leave out.
+                    Value::Bool(_) if !known => continue,
+                    Value::Bool(on) => shape.push((key.node, Shape::Removed(*on), k)),
+                    Value::Str(p) if known => match nodes.iter().find(|g| g.id.as_str() == p) {
+                        Some(p) => shape.push((key.node, Shape::Parent(p.id.clone()), k)),
+                        None => return Err(fail(self, format!("the prefab has no node '{p}' (its nodes: {listing})"))),
+                    },
+                    _ => return Err(fail(self, format!("the prefab has no node '{}' (its nodes: {listing})", key.node))),
+                }
+                continue;
+            }
             let Some(target) = nodes.iter_mut().find(|g| g.id.as_str() == key.node) else {
                 return Err(fail(self, format!("the prefab has no node '{}' (its nodes: {listing})", key.node)));
             };
             apply_override(target, &key, v).map_err(|m| fail(self, m))?;
         }
+        reshape(&mut nodes, &shape).map_err(|(k, m)| {
+            let mut e = self.error(format!("override `{k}`: {m}"));
+            e.key = Some(k);
+            e
+        })?;
         Ok(Group { prefab: path.to_string(), root, nodes })
     }
 
@@ -826,6 +878,57 @@ fn check_depth(nodes: &[FileNode], ctx: &Ctx<'_>) -> Result<(), PrefabError> {
     Ok(())
 }
 
+/// Moves nodes under their new parents, then leaves the removed ones out with everything below them.
+fn reshape(nodes: &mut Vec<FileNode>, shape: &[(&str, Shape, &String)]) -> Result<(), (String, String)> {
+    if shape.is_empty() {
+        return Ok(());
+    }
+    let index: HashMap<NodeId, usize> = nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
+    let at = |id: &str| nodes.iter().position(|n| n.id.as_str() == id);
+    let moves: Vec<_> = shape
+        .iter()
+        .filter_map(|(id, s, k)| if let Shape::Parent(p) = s { Some((at(id)?, p.clone(), (*k).clone())) } else { None })
+        .collect();
+    let mut gone: HashSet<usize> =
+        shape.iter().filter(|(_, s, _)| matches!(s, Shape::Removed(true))).filter_map(|(id, ..)| at(id)).collect();
+    for (i, p, _) in &moves {
+        nodes[*i].parent = Some(p.clone());
+    }
+    let up = |i: usize| nodes[i].parent.as_ref().and_then(|p| index.get(p).copied());
+    for (i, _, k) in &moves {
+        let (mut cur, mut steps) = (up(*i), 0);
+        while let Some(c) = cur {
+            if c == *i || steps > nodes.len() {
+                return Err((k.clone(), "the node would be its own ancestor".into()));
+            }
+            steps += 1;
+            cur = up(c);
+        }
+    }
+    if gone.is_empty() {
+        return Ok(());
+    }
+    for i in 0..nodes.len() {
+        let mut path = vec![i];
+        while let Some(&last) = path.last() {
+            if gone.contains(&last) {
+                gone.extend(path);
+                break;
+            }
+            match up(last) {
+                Some(p) => path.push(p),
+                None => break,
+            }
+        }
+    }
+    let mut i = 0;
+    nodes.retain(|_| {
+        i += 1;
+        !gone.contains(&(i - 1))
+    });
+    Ok(())
+}
+
 /// Applies one override to the expanded node it names.
 fn apply_override(node: &mut FileNode, k: &OverrideKey<'_>, v: &Value) -> Result<(), String> {
     match (override_target(k), k.field) {
@@ -851,7 +954,13 @@ fn apply_override(node: &mut FileNode, k: &OverrideKey<'_>, v: &Value) -> Result
             }
             other => Err(format!("`tags` must be a list of strings, found {}", other.type_name())),
         },
-        (Target::Node, _) => Err("`node` has the fields `name`, `visible` and `tags`".into()),
+        (Target::Node, Some("without")) => {
+            check_shape("without", v)?;
+            let Value::List(names) = v else { return Ok(()) };
+            node.components.retain(|(name, _)| !names.iter().any(|n| matches!(n, Value::Str(n) if n == name)));
+            Ok(())
+        }
+        (Target::Node, _) => Err("`node` has the fields `name`, `visible`, `tags`, `removed`, `parent` and `without`".into()),
         (Target::Reserved, None) => {
             node.set_component(k.component, v.clone());
             Ok(())
@@ -890,15 +999,8 @@ pub struct Collapsed {
     /// The document to write: instances are one node again, with the components and overrides that differ from the
     /// prefab; nodes added to an instance are normal nodes that name their parent.
     pub file: SceneFile,
-    /// Changes to prefab instances that a file cannot hold (a removed or reparented prefab node, a removed component,
-    /// a mesh made by code). The prefab's version stays; nothing is dropped without a line here.
+    /// Changes to prefab instances that a file cannot hold (a prefab node moved out of its instance, a mesh made by code). The prefab's version stays; nothing is dropped without a line here.
     pub warnings: Vec<String>,
-}
-
-/// A prefab with its instances expanded, by key.
-struct Flat {
-    nodes: Vec<FileNode>,
-    index: HashMap<NodeId, usize>,
 }
 
 /// The inverse of [`expand`] for a captured world ([`spark_core::doc::capture`]): the nodes of every live instance are
@@ -923,29 +1025,12 @@ pub fn collapse(captured: &SceneFile, source: &mut dyn PrefabSource) -> Result<C
         }
     }
     let mut ctx = Ctx::new(source);
-    let mut prefabs: HashMap<String, Flat> = HashMap::new();
+    let mut prefabs: HashMap<String, Vec<FileNode>> = HashMap::new();
     let mut out = captured.clone();
     out.nodes.clear();
     for n in &captured.nodes {
-        if let Some(m) = &n.member
-            && !is_root(n)
-        {
-            // A prefab node below the root: part of its instance node. Its parent must still be the prefab's.
-            let Some(flat) = by_id.get(&m.instance).and_then(|r| r.prefab.as_deref()).and_then(|p| prefabs.get(p)) else {
-                continue;
-            };
-            let expected = flat
-                .index
-                .get(&m.node)
-                .and_then(|&i| flat.nodes[i].parent.as_ref())
-                .and_then(|pp| by_prefab.get(&(&m.instance, pp)))
-                .map(|c| &c.id);
-            if n.parent.as_ref() != expected {
-                warnings.push(format!(
-                    "node '{}' ('{}' of instance '{}'): it was moved out of its place in the prefab; reparenting a prefab's nodes is not saved",
-                    n.id, m.node, m.instance
-                ));
-            }
+        if n.member.is_some() && !is_root(n) {
+            // A prefab node below the root: part of its instance node.
             continue;
         }
         let parent = collapsed_parent(n, &member_of);
@@ -970,29 +1055,55 @@ pub fn collapse(captured: &SceneFile, source: &mut dyn PrefabSource) -> Result<C
         inst.parent_in = c.parent_in;
         inst.prefab = Some(path.clone());
         let mut w = |msg: String| warnings.push(format!("instance '{}' of '{path}': {msg}", n.id));
-        for (i, pn) in flat.nodes.iter().enumerate() {
+        for (i, pn) in flat.iter().enumerate() {
             let Some(live) = by_prefab.get(&(&n.id, &pn.id)) else {
-                w(format!("the prefab's node '{}' was removed; removing prefab nodes is not saved, it comes back on load", pn.id));
+                // Below a removed node everything is gone with it.
+                if pn.parent.as_ref().is_none_or(|p| by_prefab.contains_key(&(&n.id, p))) {
+                    inst.overrides.push((format!("{}/node.removed", pn.id), Value::Bool(true)));
+                }
                 continue;
             };
             let at = format!("{}/", pn.id);
             diff_node(live, pn, i == 0, &at, &mut inst, &mut w);
+            if i == 0 {
+                continue;
+            }
+            let expected = pn.parent.as_ref().and_then(|p| by_prefab.get(&(&n.id, p))).map(|p| &p.id);
+            if live.parent.as_ref() == expected {
+                continue;
+            }
+            match live.parent.as_ref().and_then(|p| member_of.get(p)).filter(|m| m.instance == n.id) {
+                Some(m) => inst.overrides.push((format!("{at}node.parent"), Value::Str(m.node.to_string()))),
+                None => w(format!("node '{}' was moved out of the instance; that is not saved, it is back in its place on load", pn.id)),
+            }
         }
         out.nodes.push(inst);
     }
     Ok(Collapsed { file: out, warnings })
 }
 
+/// Nodes of the captured instances that live outside the captured subtrees (moved there by a script or an edit). A
+/// [`collapse`] of the subtrees alone would take them for removed.
+pub fn strays(world: &spark_core::World, captured: &SceneFile) -> Vec<String> {
+    let ids: HashSet<&NodeId> = captured.nodes.iter().map(|n| &n.id).collect();
+    let mut out = Vec::new();
+    for root in captured.nodes.iter().filter(|n| n.member.as_ref().is_some_and(|m| m.instance == n.id)) {
+        let Some(instance) = world.prefab_instance(&root.id) else { continue };
+        for (key, id) in instance.members.iter().filter(|(_, id)| !ids.contains(id) && world.find_node(id).is_some()) {
+            out.push(format!("instance '{}' of '{}': node '{key}' ('{id}') was moved out of the instance", root.id, instance.path));
+        }
+    }
+    out
+}
+
 /// The prefab `path` with every nested instance expanded, keyed like the members of a live instance.
-fn flat_prefab(ctx: &mut Ctx<'_>, path: &str, instance: &NodeId) -> Result<Flat, PrefabError> {
+fn flat_prefab(ctx: &mut Ctx<'_>, path: &str, instance: &NodeId) -> Result<Vec<FileNode>, PrefabError> {
     ctx.frames.push(ChainLink { file: String::new(), node: instance.clone(), prefab: path.to_string() });
     ctx.visiting.push(normalize_path(path));
     let r = ctx.fetch(path).and_then(|pf| ctx.flatten(&pf, path));
     ctx.visiting.pop();
     ctx.frames.pop();
-    let nodes = r?;
-    let index = nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
-    Ok(Flat { nodes, index })
+    r
 }
 
 /// `(parent, parent_in)` of a node that is not part of an instance: a node added under a prefab node attaches to the
@@ -1049,7 +1160,7 @@ fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mu
         if root && !live.visible {
             inst.visible = false;
         } else if root {
-            warn(describe("the prefab's root is hidden and the instance is shown; that cannot be saved (hide it in the prefab)".into()));
+            inst.overrides.push((format!("{at}node.visible"), Value::Bool(true)));
         } else {
             inst.overrides.push((format!("{at}node.visible"), Value::Bool(live.visible)));
         }
@@ -1057,8 +1168,6 @@ fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mu
     if live.tags != prefab.tags {
         if root && !live.tags.is_empty() {
             inst.tags = live.tags.clone();
-        } else if root {
-            warn(describe("the prefab's root has tags and the instance has none; that cannot be saved (remove them in the prefab)".into()));
         } else {
             inst.overrides.push((format!("{at}node.tags"), Value::List(live.tags.iter().map(|t| Value::Str(t.clone())).collect())));
         }
@@ -1097,9 +1206,9 @@ fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mu
             },
         }
     }
-    for (name, _) in &prefab.components {
-        if live.component(name).is_none() {
-            warn(describe(format!("the component '{name}' was removed; removing a prefab's components is not saved")));
-        }
+    let without: Vec<Value> =
+        prefab.components.iter().filter(|(name, _)| live.component(name).is_none()).map(|(name, _)| Value::Str(name.clone())).collect();
+    if !without.is_empty() {
+        inst.overrides.push((format!("{at}node.without"), Value::List(without)));
     }
 }

@@ -5,9 +5,14 @@
 //! 50 ms and longer).
 //!
 //! Datagram kinds (first byte), little-endian fields:
-//! - `CONNECT` magic "SPKUDP", protocol `u32`, nonce `u64` - sent every 100 ms until answered
-//! - `ACCEPT` nonce `u64`, the client's peer id `u32`
+//! - `CONNECT` magic "SPKUDP", protocol `u32`, nonce `u64`, the client's fresh key (32), cookie (16), zeros up to
+//!   [`GREETING`] bytes - sent every 100 ms until answered
+//! - `CHALLENGE` nonce `u64`, cookie (16): the client sends `CONNECT` again with it, which proves its address
+//! - `ACCEPT` nonce `u64`, the client's peer id `u32`, the host's fresh key (32), the host's own key (32), signature (64)
 //! - `REFUSE` nonce `u64`, reason (UTF-8)
+//! - `SEALED` number `u64`, one of the kinds below encrypted, tag (16) - see [`crate::secure`]
+//!
+//! Inside `SEALED`:
 //! - `DATA` channel `u8`, message `u32`, fragment `u16`, fragments `u16`, payload
 //! - `ACK` count `u16`, then (message `u32`, fragment `u16`) per entry
 //! - `PING` nothing (keeps the link alive)
@@ -15,18 +20,22 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::secure::{COOKIE, Exchange, Greeting, HostKey, Identity, OVERHEAD, PUBLIC, SIGNATURE, Seal, random, same};
 use crate::transport::{Channel, LinkConditioner, LinkStats, MAX_PAYLOAD, NetError, PeerId, Transport, TransportEvent};
 
 /// Largest datagram: fits every path MTU of the internet.
 pub const MTU: usize = 1200;
 const HEADER: usize = 1 + 1 + 4 + 2 + 2;
 /// Payload bytes of one fragment.
-const FRAGMENT: usize = MTU - HEADER;
+const FRAGMENT: usize = MTU - HEADER - OVERHEAD;
 const MAGIC: &[u8; 6] = b"SPKUDP";
 /// Version of the datagram format.
-pub const UDP_PROTOCOL: u32 = 1;
+pub const UDP_PROTOCOL: u32 = 2;
+/// Size of a `CONNECT`. No answer to it is longer, so a host cannot be used to flood a forged address.
+const GREETING: usize = 200;
 
 const CONNECT: u8 = 1;
 const ACCEPT: u8 = 2;
@@ -35,12 +44,16 @@ const DATA: u8 = 4;
 const ACK: u8 = 5;
 const PING: u8 = 6;
 const BYE: u8 = 7;
+const CHALLENGE: u8 = 8;
+const SEALED: u8 = 9;
 
 /// Peer id of the host on a client.
 pub const SERVER: PeerId = 1;
 const HEARTBEAT: Duration = Duration::from_millis(250);
 /// No datagram for this long: the peer is gone (`"timeout"`).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// A cookie is good for one to two of these.
+const COOKIE_SLOT: Duration = Duration::from_secs(10);
 const CONNECT_EVERY: Duration = Duration::from_millis(100);
 const MIN_RTO: Duration = Duration::from_millis(50);
 const MAX_RTO: Duration = Duration::from_secs(2);
@@ -142,6 +155,9 @@ impl Partial {
 struct Conn {
     addr: SocketAddr,
     nonce: u64,
+    seal: Seal,
+    /// Host: the answer to a repeated `CONNECT`.
+    accept: Vec<u8>,
     last_heard: Instant,
     last_sent: Instant,
     /// Next message number per channel.
@@ -175,10 +191,12 @@ struct Conn {
 }
 
 impl Conn {
-    fn new(addr: SocketAddr, nonce: u64, now: Instant) -> Self {
+    fn new(addr: SocketAddr, nonce: u64, seal: Seal, accept: Vec<u8>, now: Instant) -> Self {
         Self {
             addr,
             nonce,
+            seal,
+            accept,
             last_heard: now,
             last_sent: now,
             next_msg: [0; 3],
@@ -227,8 +245,23 @@ impl Conn {
 }
 
 enum Role {
-    Host { max_peers: usize, next_id: PeerId },
-    Client { server: SocketAddr, nonce: u64, accepted: bool, last_try: Instant, started: Instant },
+    Host {
+        max_peers: usize,
+        next_id: PeerId,
+        identity: Identity,
+        started: Instant,
+    },
+    Client {
+        server: SocketAddr,
+        nonce: u64,
+        accepted: bool,
+        last_try: Instant,
+        started: Instant,
+        /// Used up by the connection.
+        own: Option<Exchange>,
+        cookie: [u8; COOKIE],
+        pin: Pin,
+    },
 }
 
 /// A delayed outgoing datagram of the link conditioner.
@@ -237,6 +270,10 @@ struct Delayed {
     to: SocketAddr,
     bytes: Vec<u8>,
 }
+
+/// The key of the host a client accepts. Empty: the first one that answers, which then stays the only one, so a client
+/// that lost its link comes back to the same host.
+pub type Pin = Arc<Mutex<Option<HostKey>>>;
 
 /// The UDP transport, host or client.
 pub struct Udp {
@@ -254,21 +291,19 @@ pub struct Udp {
 /// How long a client tries to connect before it gives up.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn nonce() -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(Instant::now().elapsed().as_nanos() ^ u128::from(std::process::id()));
-    h.finish() | 1
-}
-
 impl Udp {
     /// Listens on `addr` (`"0.0.0.0:7777"`, `"127.0.0.1:0"`). Clients get peer ids 2, 3, ...
     pub fn host(addr: &str, max_peers: usize) -> Result<Self, NetError> {
+        Self::host_as(addr, max_peers, None)
+    }
+
+    /// [`Udp::host`] with the secret of the host's key, so clients know the host again after a restart.
+    pub fn host_as(addr: &str, max_peers: usize, secret: Option<[u8; 32]>) -> Result<Self, NetError> {
         let socket = UdpSocket::bind(addr).map_err(|e| NetError::Io(format!("cannot listen on {addr}: {e}")))?;
         socket.set_nonblocking(true).map_err(|e| NetError::Io(e.to_string()))?;
         Ok(Self {
             socket,
-            role: Role::Host { max_peers, next_id: SERVER + 1 },
+            role: Role::Host { max_peers, next_id: SERVER + 1, identity: Identity::new(secret), started: Instant::now() },
             conns: BTreeMap::new(),
             events: Vec::new(),
             conditioner: None,
@@ -280,6 +315,11 @@ impl Udp {
     /// Starts connecting to a host; `Connected(SERVER)` comes from `poll` when it answered, `Disconnected` when it
     /// refused or did not answer within [`CONNECT_TIMEOUT`].
     pub fn connect(addr: &str) -> Result<Self, NetError> {
+        Self::connect_to(addr, Pin::default())
+    }
+
+    /// [`Udp::connect`] to the host with the key in `pin` only.
+    pub fn connect_to(addr: &str, pin: Pin) -> Result<Self, NetError> {
         let server = addr
             .to_socket_addrs()
             .map_err(|e| NetError::Io(format!("'{addr}': {e} (expected host:port)")))?
@@ -297,7 +337,16 @@ impl Udp {
         let now = Instant::now();
         let mut udp = Self {
             socket,
-            role: Role::Client { server, nonce: nonce(), accepted: false, last_try: now - CONNECT_EVERY, started: now },
+            role: Role::Client {
+                server,
+                nonce: u64::from_le_bytes(random()),
+                accepted: false,
+                last_try: now.checked_sub(CONNECT_EVERY).unwrap_or(now),
+                started: now,
+                own: Some(Exchange::start()),
+                cookie: [0; COOKIE],
+                pin,
+            },
             conns: BTreeMap::new(),
             events: Vec::new(),
             conditioner: None,
@@ -318,6 +367,14 @@ impl Udp {
     /// The address the socket is bound to (the port of a host started on port 0).
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.socket.local_addr().ok()
+    }
+
+    /// The key of this host, or of the host this client is connected to.
+    pub fn host_key(&self) -> Option<HostKey> {
+        match &self.role {
+            Role::Host { identity, .. } => Some(identity.key()),
+            Role::Client { pin, .. } => *pin.lock().unwrap_or_else(|e| e.into_inner()),
+        }
     }
 
     /// Datagrams, messages and peers this transport threw away because of a limit: an ignored `CONNECT` flood, a
@@ -393,7 +450,7 @@ impl Udp {
     }
 
     fn try_connect(&mut self, now: Instant) {
-        let Role::Client { server, nonce, accepted: false, last_try, .. } = &mut self.role else { return };
+        let Role::Client { server, nonce, accepted: false, last_try, own: Some(own), cookie, .. } = &mut self.role else { return };
         if now.duration_since(*last_try) < CONNECT_EVERY {
             return;
         }
@@ -402,6 +459,9 @@ impl Udp {
         d.extend_from_slice(MAGIC);
         d.extend_from_slice(&UDP_PROTOCOL.to_le_bytes());
         d.extend_from_slice(&nonce.to_le_bytes());
+        d.extend_from_slice(&own.public);
+        d.extend_from_slice(cookie);
+        d.resize(GREETING, 0);
         let to = *server;
         self.raw_send(to, &d);
     }
@@ -412,10 +472,11 @@ impl Udp {
 
     fn send_datagram(&mut self, peer: PeerId, d: &[u8], now: Instant) {
         let Some(c) = self.conns.get_mut(&peer) else { return };
+        let d = c.seal.seal(SEALED, d);
         c.last_sent = now;
         c.stats.bytes_sent += d.len() as u64;
         let addr = c.addr;
-        self.raw_send(addr, d);
+        self.raw_send(addr, &d);
     }
 
     fn fragments(channel: Channel, msg: u32, bytes: &[u8]) -> Vec<Vec<u8>> {
@@ -463,13 +524,16 @@ impl Udp {
         let Some((&kind, rest)) = d.split_first() else { return };
         match kind {
             CONNECT => self.on_connect(from, rest, now),
+            CHALLENGE => self.on_challenge(from, rest, now),
             ACCEPT | REFUSE => self.on_answer(kind, from, rest, now),
-            _ => {
+            SEALED => {
                 let Some(peer) = self.peer_of(from) else { return };
-                if let Some(c) = self.conns.get_mut(&peer) {
-                    c.last_heard = now;
-                    c.stats.bytes_received += d.len() as u64;
-                }
+                let Some(c) = self.conns.get_mut(&peer) else { return };
+                // Only the peer itself can keep its connection alive, send in it or end it.
+                let Some(plain) = c.seal.open(d) else { return };
+                c.last_heard = now;
+                c.stats.bytes_received += d.len() as u64;
+                let Some((&kind, rest)) = plain.split_first() else { return };
                 match kind {
                     DATA => self.on_data(peer, rest, now),
                     ACK => self.on_ack(peer, rest, now),
@@ -481,12 +545,13 @@ impl Udp {
                     _ => {} // PING, unknown
                 }
             }
+            _ => {}
         }
     }
 
     fn on_connect(&mut self, from: SocketAddr, rest: &[u8], now: Instant) {
-        let Role::Host { max_peers, .. } = &self.role else { return };
-        let max_peers = *max_peers;
+        let Role::Host { max_peers, started, .. } = &self.role else { return };
+        let (max_peers, slot) = (*max_peers, now.duration_since(*started).as_secs() / COOKIE_SLOT.as_secs());
         if rest.len() < 6 + 4 + 8 || &rest[..6] != MAGIC {
             return;
         }
@@ -505,14 +570,27 @@ impl Udp {
             d.extend_from_slice(tail);
             d
         };
-        // A repeated CONNECT (the ACCEPT was lost) gets the same answer.
-        if let Some((id, _)) = self.conns.iter().find(|(_, c)| c.addr == from && c.nonce == nonce) {
-            let d = answer(ACCEPT, &id.to_le_bytes());
+        if proto != UDP_PROTOCOL {
+            let d = answer(REFUSE, format!("protocol {proto}, not {UDP_PROTOCOL}").as_bytes());
             self.raw_send(from, &d);
             return;
         }
-        if proto != UDP_PROTOCOL {
-            let d = answer(REFUSE, format!("datagram protocol {proto}, the host speaks {UDP_PROTOCOL}").as_bytes());
+        let key: Option<[u8; PUBLIC]> = rest.get(18..18 + PUBLIC).and_then(|b| b.try_into().ok());
+        let (Some(client), Some(cookie)) = (key, rest.get(18 + PUBLIC..18 + PUBLIC + COOKIE)) else { return };
+        if rest.len() + 1 < GREETING {
+            return;
+        }
+        // Nothing is kept about a client, and no key is made for it, before it showed that it reads what is sent to this
+        // address: a forged sender costs one cookie.
+        let Role::Host { identity, .. } = &self.role else { return };
+        let good = [Some(slot), slot.checked_sub(1)].into_iter().flatten();
+        if !good.into_iter().any(|slot| same(&identity.cookie(from, nonce, &client, slot), cookie)) {
+            let d = answer(CHALLENGE, &identity.cookie(from, nonce, &client, slot));
+            self.raw_send(from, &d);
+            return;
+        }
+        // A repeated CONNECT (the ACCEPT was lost) gets the same answer.
+        if let Some(d) = self.conns.values().find(|c| c.addr == from && c.nonce == nonce).map(|c| c.accept.clone()) {
             self.raw_send(from, &d);
             return;
         }
@@ -527,17 +605,35 @@ impl Udp {
             self.conns.remove(&old);
             self.events.push(TransportEvent::Disconnected(old, "reconnected".into()));
         }
-        let Role::Host { next_id, .. } = &mut self.role else { return };
+        let Role::Host { next_id, identity, .. } = &mut self.role else { return };
         let id = *next_id;
+        let greeting = Greeting { protocol: UDP_PROTOCOL, nonce, peer: id, client, host: identity.key() };
+        let Some((fresh, sign, seal)) = identity.accept(&greeting) else { return };
         *next_id += 1;
-        self.conns.insert(id, Conn::new(from, nonce, now));
+        let mut tail = id.to_le_bytes().to_vec();
+        tail.extend_from_slice(&fresh);
+        tail.extend_from_slice(&greeting.host.0);
+        tail.extend_from_slice(&sign);
+        let d = answer(ACCEPT, &tail);
+        self.conns.insert(id, Conn::new(from, nonce, seal, d.clone(), now));
         self.events.push(TransportEvent::Connected(id));
-        let d = answer(ACCEPT, &id.to_le_bytes());
         self.raw_send(from, &d);
     }
 
+    fn on_challenge(&mut self, from: SocketAddr, rest: &[u8], now: Instant) {
+        let Role::Client { server, nonce, accepted: false, last_try, cookie, .. } = &mut self.role else { return };
+        let Some(new) = rest.get(8..8 + COOKIE) else { return };
+        // The same cookie again answers an older CONNECT: the next one is on its way.
+        if from != *server || read_u64_le(rest, 0) != Some(*nonce) || new == cookie {
+            return;
+        }
+        cookie.copy_from_slice(new);
+        *last_try = now.checked_sub(CONNECT_EVERY).unwrap_or(now);
+        self.try_connect(now);
+    }
+
     fn on_answer(&mut self, kind: u8, from: SocketAddr, rest: &[u8], now: Instant) {
-        let Role::Client { server, nonce, accepted, .. } = &mut self.role else { return };
+        let Role::Client { server, nonce, accepted, own, pin, .. } = &mut self.role else { return };
         if from != *server || *accepted || read_u64_le(rest, 0) != Some(*nonce) {
             return;
         }
@@ -547,9 +643,26 @@ impl Udp {
             self.events.push(TransportEvent::Disconnected(SERVER, format!("refused: {reason}")));
             return;
         }
+        let part = |at: usize| -> Option<[u8; PUBLIC]> { rest.get(at..at + PUBLIC)?.try_into().ok() };
+        let (Some(peer), Some(fresh), Some(host)) = (read_u32_le(rest, 8), part(12), part(12 + PUBLIC)) else { return };
+        let Some(sign) = rest.get(12 + 2 * PUBLIC..12 + 2 * PUBLIC + SIGNATURE) else { return };
+        let Some(client) = own.as_ref().map(|own| own.public) else { return };
+        let greeting = Greeting { protocol: UDP_PROTOCOL, nonce: *nonce, peer, client, host: HostKey(host) };
+        if !greeting.verify(&fresh, sign) {
+            return;
+        }
+        {
+            let mut pin = pin.lock().unwrap_or_else(|e| e.into_inner());
+            if *pin.get_or_insert(greeting.host) != greeting.host {
+                *accepted = true; // no more tries
+                self.events.push(TransportEvent::Disconnected(SERVER, "another host answers at this address (its key differs)".into()));
+                return;
+            }
+        }
+        let Some(seal) = own.take().and_then(|own| greeting.finish(own, &fresh)) else { return };
         *accepted = true;
         let (addr, n) = (*server, *nonce);
-        self.conns.insert(SERVER, Conn::new(addr, n, now));
+        self.conns.insert(SERVER, Conn::new(addr, n, seal, Vec::new(), now));
         self.events.push(TransportEvent::Connected(SERVER));
     }
 
@@ -729,7 +842,7 @@ impl Udp {
                         c.lost_packets += out.len() as u64;
                     }
                     c.stats.loss = if c.sent_packets == 0 { 0.0 } else { (c.lost_packets as f32 / c.sent_packets as f32).min(1.0) };
-                    for chunk in std::mem::take(&mut c.acks).chunks((MTU - 3) / 6) {
+                    for chunk in std::mem::take(&mut c.acks).chunks((MTU - OVERHEAD - 3) / 6) {
                         let mut d = vec![ACK];
                         d.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
                         for (m, f) in chunk {
@@ -768,6 +881,10 @@ impl Udp {
 }
 
 impl Transport for Udp {
+    fn host_key(&self) -> Option<HostKey> {
+        Udp::host_key(self)
+    }
+
     fn send(&mut self, peer: PeerId, channel: Channel, bytes: &[u8]) -> Result<(), NetError> {
         if bytes.len() > MAX_PAYLOAD {
             return Err(NetError::TooBig { bytes: bytes.len(), max: MAX_PAYLOAD });

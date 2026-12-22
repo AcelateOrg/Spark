@@ -101,6 +101,12 @@ pub trait Transport: Send {
     fn poll(&mut self, out: &mut Vec<TransportEvent>);
     fn disconnect(&mut self, peer: PeerId, reason: &str);
     fn stats(&self, peer: PeerId) -> Option<LinkStats>;
+    /// The key that tells this host from others, on an encrypted transport ([`crate::udp::Udp`]). A client: of the host it
+    /// is connected to.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn host_key(&self) -> Option<crate::secure::HostKey> {
+        None
+    }
     /// The peers connected now.
     fn peers(&self) -> Vec<PeerId>;
 }

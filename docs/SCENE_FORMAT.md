@@ -386,9 +386,12 @@ name = "Knob"
   local edits and both undo/redo stacks, including deleted instances that can be restored. If a replacement cannot be
   applied, the previous instances and history stay in use. Snapshots, saves and new instances continue to use the last
   accepted prefab versions until the change can be applied.
-- **Limits**: Removing a prefab node, moving it to another parent, removing one of its components or showing an
-  instance whose prefab root is hidden cannot be written: when a game saves such a change the save reports it as a warning and the file keeps
-  the prefab's version. A prefab must have exactly one root.
+- **Shape of an instance**: three more fields of `node` change what the instance is made of. Saving a scene writes them by itself.
+  - `"leaf/node.removed" = true` leaves the node out, with everything below it. It stays valid when the prefab loses the node.
+  - `"knob/node.parent" = "frame"` puts the node under another node of the same prefab (`"root"`: under the root).
+  - `"frame/node.without" = ["body"]` takes components away. The root can lose components too.
+- **Limits**: a prefab node can move inside its instance only. When a game moves one out of it and saves, the save reports a
+  warning and the node is back in its place on load. A prefab must have exactly one root.
 
 ## What the writer does
 

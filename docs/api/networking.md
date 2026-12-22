@@ -58,8 +58,25 @@ end
 - **Same game only:** a client of another game (`title` in game.toml, else the folder name), another Spark network
   version or a wrong `password` is refused, with the reason on both sides.
 - **Limits:** a peer that sends more than 2048 messages (or 1 MiB) between two frames is disconnected (`"flood"`).
-- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). Not encrypted
-  yet: for a LAN or a forwarded port. No NAT traversal or relay; the web build will use WebSocket behind the same API.
+- **Failing handlers:** on a host, an error in `net.on` for a player's message is logged and the match goes on, so one
+  player's data cannot stop it for everybody. On a client and in `spark test` it is an error as usual.
+- **Encryption:** everything after the greeting is encrypted and signed, with new keys for every connection: others on the
+  way can neither read, change nor repeat it. A host also checks that a player really is at the address it writes from.
+- **Whose host is it?** By default a client trusts whoever answers at the address. To be sure, give the host a lasting
+  identity and the clients its public key:
+
+  ```lua
+  -- once, on the server: keep the secret private, publish net.host_key
+  local secret = save.get("host_secret") or net.new_secret()
+  save.set("host_secret", secret)
+  net.host({ port = 7777, public = true, secret = secret })
+  print(net.host_key)
+  -- the clients
+  net.join("play.example.com:7777", { key = "the printed key" })   -- another host there is refused
+  ```
+
+  In `spark test` players talk inside one process: `net.host_key` is nil and `key` is ignored.
+- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). No NAT traversal or relay; the web build will use WebSocket behind the same API.
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
 
@@ -113,6 +130,26 @@ The host stays authoritative and the owner is corrected without a visible snap:
   object this client does not own.
 `net.owner(obj)` is the owner (1 = the host). When the owner leaves, the host owns its objects.
 
+**Shots (lag compensation):** a player aims at what it sees, and that is the past: others are drawn `net.interpolation`
+late, and the message needs time to arrive. `net.rewind(peer, fn)` on the host puts the replicated objects where that
+player saw them, runs `fn` and puts them back, so a ray inside hits what was under the crosshair:
+
+```lua
+-- client
+net.send(1, "shot", { from = camera.position, dir = camera.forward, seen = net.view_tick })
+-- host
+net.on("shot", function(peer, shot)
+    local hit = net.rewind(peer, function()
+        return raycast(shot.from, shot.dir, 200, { ignore = players[peer] })
+    end, { tick = shot.seen })
+    if hit then hit.object:damage(10) end
+end)
+```
+
+`tick` is optional: without it the host estimates it from the round trip. A client cannot reach back further than
+`net.max_rewind` (0.5 s). The player's own objects stay where they are. Only what queries see moves: bodies keep their
+speed and contacts. Check `from` against where the host has the player, as with every value from a client.
+
 **RPCs:** `net.rpc(obj, "rpc_open", args...)` calls `rpc_open(self, peer, args...)` of the object's script on the other
 side: from a client on the host, from the host on every client. Only methods whose names start with `rpc_` can be
 called over the network, so a client cannot call anything else; `peer` says who called (check it, e.g.
@@ -140,7 +177,7 @@ end
 ```
 
 `--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
-`public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
+`public = true` listens on every IPv4 interface. The traffic is encrypted, but anyone who reaches the port can join: set a `password` for a private game.
 Call `quit()` to stop. A script error exits with code 1.
 
 ## Discord Rich Presence
@@ -188,8 +225,11 @@ net.joining: boolean
 net.reconnecting: boolean
 net.tick: number?
 net.port: number?
-net.host(options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number
-net.join(address: string, options: { password: string? }?)
+net.host_key: string?
+net.view_tick: number?
+net.host(options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string? }?) -> number
+net.join(address: string, options: { password: string?, key: string? }?)
+net.new_secret() -> string
 net.send(to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?)
 net.on(name: string, handler: ((peer: number, data: any) -> ())?)
 net.peers() -> { number }
@@ -205,6 +245,8 @@ net.replicate(obj: Object, options: { sync: { string }?, owner: number?, validat
 net.owner(obj: Object) -> number?
 net.prediction(obj: Object) -> { sequence: number, pending: number, error: number, position: vector }?
 net.correct(obj: Object)
+net.rewind<T...>(peer: number, look: () -> T..., options: { tick: number? }?) -> T...
+net.max_rewind: number
 net.rpc(obj: Object, method: string, ...any)
 net.replicated(obj: Object) -> boolean
 net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?
@@ -216,8 +258,11 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `reconnecting`: A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
 - `tick`: Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
 - `port`: Port the host listens on (a client: the host's port)
-- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted.
-- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
+- `host_key`: The public key of the host as text (a client: of its host): what `join` takes as `key`. nil in `spark test`.
+- `view_tick`: The tick a client shows the objects of others at (`interpolation` behind `tick`); the host: its tick
+- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted. secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
+- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s key: only the host with this `host_key` is accepted, whoever answers at the address
+- `new_secret`: A new secret for `host`
 - `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
 - `on`: One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
 - `peers`: The other side only: the host's clients, or { 1 } on a client; empty while joining or closed, never includes id.
@@ -231,6 +276,8 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `owner`: The player who moves a replicated object (1 = the host); nil when not replicated
 - `prediction`: The player's own body: the last move the host acknowledged, how many moves are unconfirmed and how far the last one disagreed (metres); nil when this client does not own the object or nothing was acknowledged yet
 - `correct`: Host: the owner jumps to where the host has the object
+- `rewind`: Host: runs `look` while the replicated objects stand where the player saw them when it sent the message being handled, and returns what it returned. For shots: raycasts and overlaps inside hit what the player aimed at. tick: the `view_tick` the player sent along, more exact than the estimate
+- `max_rewind`: Host: the furthest `rewind` goes back, in seconds (0..2, default 0.5)
 - `rpc`: Calls the method named by `method` (an rpc_... name, e.g. "rpc_open") on the object's script on the other side: method(self, peer, ...) (client -> host, host -> every client)
 - `replicated`: Whether the object is replicated (host: sent; client: received)
 - `stats`: Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer

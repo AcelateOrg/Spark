@@ -69,6 +69,7 @@ pub mod quality;
 pub mod reflection_probe;
 pub mod registry;
 pub mod render;
+pub mod rewind;
 pub mod rope;
 pub mod scene;
 mod scene_lookup;

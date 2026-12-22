@@ -4581,6 +4581,7 @@ name = "spark-net"
 version = "1.0.2"
 dependencies = [
  "log",
+ "ring",
  "serde_json",
 ]
 

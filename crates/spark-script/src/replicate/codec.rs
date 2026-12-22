@@ -23,6 +23,12 @@ pub(super) fn offset_of(lua: &Lua, oid: ObjectId) -> LuaResult<Vec3> {
     with(lua, |w| Ok(spark_core::origin::offset(w, oid)))
 }
 
+/// The opposite of [`quat16`].
+pub(super) fn unquat16(q: [i16; 4]) -> Quat {
+    let q = Quat::from_array(q.map(|v| f32::from(v) / 32767.0));
+    if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY }
+}
+
 /// Rotation as four 16-bit numbers, the sign chosen so that `w` is not negative.
 pub(super) fn quat16(q: Quat) -> [i16; 4] {
     let q = if q.w < 0.0 { -q } else { q };

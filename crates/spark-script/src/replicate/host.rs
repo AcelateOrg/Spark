@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use mlua::{Lua, ObjectLike, Value};
 use serde_json::json;
@@ -93,6 +93,7 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         rot: [0; 4],
         scale: Vec3::NAN,
         fields: initial_fields,
+        past: VecDeque::new(),
     };
     track_spawn(rep, sent);
     Ok(())
@@ -158,6 +159,10 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         return Ok(());
     }
     let elapsed = rep.last_send.map_or(interval, |t| now - t);
+    let tick = net.tick();
+    let rate = net.tick_rate();
+    // What the clients see is `interpolation` older than the trip of their message.
+    let (last_tick, oldest) = (tick - elapsed * rate, tick - (rep.max_rewind + 0.1) * rate);
     rep.last_send = Some(now);
     // Read every field before advancing any cached state. A serialization error
     // on one object must not silently consume changes to earlier objects.
@@ -191,13 +196,13 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         // The uninitialised cache (NaN scale) is a spawn, not motion.
         let moved = mask & POS != 0 && s.scale.is_finite();
         (s.pos, s.rot, s.scale, s.fields) = (pos, rot, scale, fields);
+        remember(&mut s.past, tick, last_tick, (s.pos, s.rot, s.scale), oldest);
         if mask != 0 {
             changes.push((s.index, mask, moved));
         }
     }
     let replenishment = rep.bandwidth * elapsed;
     let capacity = (rep.bandwidth / rep.send_rate.max(0.5)).max(STATE_BYTES as f64);
-    let tick = net.tick();
     let by_index: HashMap<u16, usize> = rep.sent.iter().enumerate().map(|(i, s)| (s.index, i)).collect();
     // Where each client is: its first owned object.
     let viewpoints: HashMap<u32, Vec3> = with(lua, |w| {
@@ -312,49 +317,81 @@ fn acknowledge_owned(net: &mut spark_net::Net, sent: &[Sent], peer: u32, tick: f
     net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))
 }
 
-/// Host: apply owner input only to the same body and move epoch.
-pub(crate) fn host_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net, from: u32, bytes: &[u8]) -> LuaResult<()> {
-    let Some(StateChunk { tag: OWNED_TAG, sequence, entries, .. }) = read_state(bytes) else { return Ok(()) };
-    let epoch = crate::net::session_epoch(lua)?;
+/// One move of an owner that passed the checks of [`prepare_owned`].
+pub(crate) struct Move {
+    pub oid: ObjectId,
+    pub pos: Vec3,
+    pub rot: spark_core::glam::Quat,
+    pub validate: Option<mlua::Function>,
+}
+
+/// Host: the moves of `from` for the same bodies and move epochs, newest only. The caller runs `validate` with nothing
+/// borrowed, so game code can use `net` there, and then calls [`take_move`] or [`correct`].
+pub(crate) fn prepare_owned(lua: &Lua, rep: &mut Replication, from: u32, bytes: &[u8]) -> LuaResult<Vec<Move>> {
+    let Some(StateChunk { tag: OWNED_TAG, sequence, entries, .. }) = read_state(bytes) else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
     for StateEntry { index, incarnation, pos, rot, .. } in entries {
         let (Some(pos), Some(rot)) = (pos, rot) else { continue };
         let Some(s) = rep.sent.iter_mut().find(|s| s.index == index && s.owner_epoch == incarnation && s.owner == from) else { continue };
         if !advance_sequence(&mut s.last_owned_sequence, sequence) {
             continue;
         }
-        let pos = near(pos, offset_of(lua, s.oid)?);
-        let ok = match &s.validate {
-            Some(key) => {
-                let f: mlua::Function = lua.registry_value(key)?;
-                // A broken validate refuses (and is reported), it never lets a move through.
-                // Like obj.rotation: Euler angles in radians.
-                match f.call::<Value>((from, vv(pos), vv(euler(rot)))) {
-                    Ok(v) => !matches!(v, Value::Boolean(false) | Value::Nil),
-                    Err(e) => {
-                        log::error!("net.replicate validate: {e}");
-                        false
-                    }
-                }
-            }
-            None => true,
-        };
-        if crate::net::session_epoch(lua)? != epoch {
-            return Ok(());
-        }
-        let oid = s.oid;
-        if ok {
-            with(lua, |w| {
-                if let Some(o) = w.scene.get_mut(oid) {
-                    o.transform.position = pos;
-                    o.transform.rotation = rot;
-                }
-                Ok(())
-            })?;
-        } else {
-            correct(lua, rep, net, oid)?;
-        }
+        let validate = s.validate.as_ref().map(|key| lua.registry_value(key)).transpose()?;
+        out.push(Move { oid: s.oid, pos: near(pos, offset_of(lua, s.oid)?), rot, validate });
     }
-    Ok(())
+    Ok(out)
+}
+
+/// Host: puts the object where its owner says.
+pub(crate) fn take_move(lua: &Lua, m: &Move) -> LuaResult<()> {
+    with(lua, |w| {
+        if let Some(o) = w.scene.get_mut(m.oid) {
+            o.transform.position = m.pos;
+            o.transform.rotation = m.rot;
+        }
+        Ok(())
+    })
+}
+
+/// Remembers the pose sent at `tick` and drops what is older than `oldest`.
+fn remember(past: &mut VecDeque<(f64, PastPose)>, tick: f64, last: f64, pose: PastPose, oldest: f64) {
+    match past.back() {
+        Some((_, old)) if *old == pose => {}
+        Some((_, old)) => {
+            // It stood still until the last send, not on the way here since long ago.
+            let old = *old;
+            if past.back().is_some_and(|(t, _)| *t < last) {
+                past.push_back((last, old));
+            }
+            past.push_back((tick, pose));
+        }
+        None => past.push_back((tick, pose)),
+    }
+    // The newest one that is too old still says where the object was at `oldest`.
+    while past.get(1).is_some_and(|(t, _)| *t <= oldest) {
+        past.pop_front();
+    }
+}
+
+/// Host: where `peer` saw every replicated object at `tick`, except its own ones, which it sees where it moves them.
+pub(crate) fn past_places(lua: &Lua, rep: &Replication, peer: u32, tick: f64) -> LuaResult<Vec<(ObjectId, spark_core::Transform)>> {
+    let mut out = Vec::new();
+    for s in rep.sent.iter().filter(|s| s.owner != peer) {
+        let Some((newest, _)) = s.past.back() else { continue };
+        // Newer than the last send: it is there still.
+        if tick >= *newest {
+            continue;
+        }
+        let offset = offset_of(lua, s.oid)?;
+        let of = |(p, r, scale): PastPose| Pose { pos: near(p, offset), rot: unquat16(r), scale };
+        let at = s.past.iter().position(|(t, _)| *t > tick).unwrap_or(0);
+        let pose = match (at.checked_sub(1).map(|i| s.past[i]), s.past[at]) {
+            (None, (_, first)) => of(first),
+            (Some((t0, a)), (t1, b)) => Pose::lerp(of(a), of(b), ((tick - t0) / (t1 - t0).max(1e-9)) as f32),
+        };
+        out.push((s.oid, spark_core::Transform { position: pose.pos, rotation: pose.rot, scale: pose.scale }));
+    }
+    Ok(out)
 }
 
 /// Host: tells the owner of `oid` where the host has it (the owner jumps there). Also `net.correct(obj)`.

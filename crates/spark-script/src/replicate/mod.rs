@@ -115,7 +115,12 @@ pub(super) struct Sent {
     pub(super) rot: [i16; 4],
     pub(super) scale: Vec3,
     pub(super) fields: Vec<u8>,
+    /// (tick, pose as sent), oldest first, for [`rewind`]. An object that stands still has one.
+    pub(super) past: VecDeque<(f64, PastPose)>,
 }
+
+/// Position, rotation and scale on the wire's precision, so it does not depend on the origin of the world.
+pub(super) type PastPose = ([i32; 3], [i16; 4], Vec3);
 
 /// A replicated object on a client.
 pub(super) struct Received {
@@ -262,6 +267,8 @@ pub(crate) struct Replication {
     pub correction_speed: f64,
     /// Client: a disagreement bigger than this (metres) is a snap, never smoothed.
     pub snap_distance: f64,
+    /// Host: the furthest [`rewind`] goes back, in seconds.
+    pub max_rewind: f64,
     /// Client: when its owned objects were last sent.
     pub(super) last_own_send: Option<f64>,
 }
@@ -322,6 +329,7 @@ impl Replication {
             relevance: self.relevance,
             correction_speed: self.correction_speed,
             snap_distance: self.snap_distance,
+            max_rewind: self.max_rewind,
             ..Self::new()
         }
     }
@@ -334,6 +342,7 @@ impl Replication {
         self.relevance = other.relevance;
         self.correction_speed = other.correction_speed;
         self.snap_distance = other.snap_distance;
+        self.max_rewind = other.max_rewind;
     }
 
     pub(crate) fn new() -> Self {
@@ -353,6 +362,7 @@ impl Replication {
             relevance: None,
             correction_speed: 20.0,
             snap_distance: 4.0,
+            max_rewind: 0.5,
             last_own_send: None,
         }
     }
@@ -372,7 +382,7 @@ mod codec;
 mod host;
 
 pub(crate) use client::{client_frame, client_message, client_send_owned, client_states, prediction};
-pub(crate) use host::{correct, host_frame, host_owned, replicate};
+pub(crate) use host::{correct, host_frame, past_places, prepare_owned, replicate, take_move};
 pub(crate) fn owner(rep: &Replication, oid: ObjectId) -> Option<u32> {
     if let Some(s) = rep.sent.iter().find(|s| s.oid == oid) {
         return Some(s.owner);

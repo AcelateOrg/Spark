@@ -3141,7 +3141,7 @@ fn prefab_changes(ui: &mut egui::Ui, doc: &mut SceneDocument, root: &NodeId, eve
                 let width = (ui.available_width() - action - 4.0).max(1.0);
                 ui.add_sized([width, top], egui::Label::new(RichText::new(member).small().color(theme::INFO)).truncate())
                     .on_hover_text(&target);
-                if row.property().is_some() {
+                if row.can_revert() {
                     let button = egui::Button::new(RichText::new(t("prefab_diff.revert")).small()).truncate();
                     if ui.add_sized([action, top], button).on_hover_text(t("prefab_diff.revert_hint")).clicked() {
                         revert = Some(row.clone());

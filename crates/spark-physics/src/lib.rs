@@ -380,6 +380,8 @@ pub struct RapierBackend {
     terrain_colliders: BTreeMap<ObjectId, ObjectId>,
     /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend::take_error`].
     error: Option<String>,
+    /// See [`RapierBackend::split_precision`].
+    split: bool,
 }
 
 /// The rapier handle of one joint: an articulation or a classic impulse joint.
@@ -425,6 +427,7 @@ impl RapierBackend {
             big_terrains: BTreeMap::new(),
             terrain_colliders: BTreeMap::new(),
             error: None,
+            split: false,
         }
     }
 
@@ -939,6 +942,49 @@ impl RapierBackend {
         Ok(())
     }
 
+    /// With one substep as the base: gives the other three back to every body that no joint holds, that is dry, and that
+    /// touches nothing of the kind (Rapier solves what touches each other with the same number of substeps).
+    fn split_precision(&mut self, split: bool) {
+        // A multibody makes Rapier solve the whole world as one group.
+        let split = split && self.world.multibody_joints.iter().next().is_none();
+        if !split && !self.split {
+            return;
+        }
+        self.split = split;
+        let mut calm = BTreeSet::new();
+        if split {
+            let mut open: Vec<ObjectId> = self.entries.iter().filter(|(_, e)| e.in_water > WATER_DRY_EPSILON).map(|(id, _)| *id).collect();
+            open.extend(self.joints.values().flat_map(|j| [j.made.a, j.made.b]));
+            while let Some(id) = open.pop() {
+                let Some(e) = self.entries.get(&id).filter(|e| e.kind == BodyKind::Dynamic) else { continue };
+                if !calm.insert(id) {
+                    continue;
+                }
+                for pair in self.world.narrow_phase.contact_pairs_with(e.collider).filter(|p| p.has_any_active_contact()) {
+                    open.extend([pair.collider1, pair.collider2].into_iter().filter_map(|c| self.object_of(c)));
+                }
+            }
+        }
+        for (id, e) in self.entries.iter().filter(|(_, e)| e.kind == BodyKind::Dynamic) {
+            let extra = if split && !calm.contains(id) { DEFAULT_SOLVER_ITERATIONS - 1 } else { 0 };
+            let want = e.config.solver_iterations.min(64) as usize + extra;
+            if let Some(rb) = self.world.bodies.get_mut(e.body)
+                && rb.additional_solver_iterations() != want
+            {
+                rb.set_additional_solver_iterations(want);
+            }
+        }
+    }
+
+    /// Queries find the collider as if its body was at `at`.
+    fn place_collider(&mut self, handle: ColliderHandle, at: rp::Pose) {
+        let Some(c) = self.world.colliders.get_mut(handle) else { return };
+        let offset = c.position_wrt_parent().copied().unwrap_or_default();
+        c.set_position(at * offset);
+        let aabb = c.compute_aabb();
+        self.world.broad_phase.set_aabb(&self.world.integration_parameters, handle, aabb);
+    }
+
     /// Copies simulated transforms and velocities back into the scene.
     fn write_back(&mut self, world: &mut World) {
         let mut parented = Vec::new();
@@ -1254,8 +1300,9 @@ impl PhysicsBackend for RapierBackend {
         // Rapier 0.36 counts `num_solver_iterations` as substeps per step (default four), and it freezes the external
         // forces at the start of the step before integrating positions per substep. For a stiff force field like
         // buoyancy that scheme adds energy every step: a floating body bobs harder instead of settling. Four substeps
-        // keep a rope together, so a world with a rope pays for them; a world with only joints or water runs one
-        // substep, which is plain symplectic Euler for the force fields and the inelastic joint assembly both want.
+        // keep a rope together, so a world with a rope pays for them. In a world with only joints or water, what they
+        // hold runs one substep, which is plain symplectic Euler for the force fields and the inelastic joint assembly
+        // both want; everything else keeps its four ([`RapierBackend::split_precision`]).
         let ropes = world.physics().ropes().next().is_some();
         let joints = world.physics().joints().next().is_some();
         let water = world.physics().waters().next().is_some();
@@ -1277,6 +1324,7 @@ impl PhysicsBackend for RapierBackend {
         self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
 
         self.apply_water(world, dt);
+        self.split_precision(!ropes && (joints || water));
         self.apply_zones(world, dt);
         self.prepare_motion(world, dt);
 
@@ -1313,6 +1361,30 @@ impl PhysicsBackend for RapierBackend {
         for e in self.entries.values() {
             if let Some(c) = self.world.colliders.get(e.collider) {
                 self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, c.compute_aabb());
+            }
+        }
+    }
+
+    fn show(&mut self, scene: &Scene, ids: &[ObjectId]) {
+        for &id in ids {
+            let (Some(e), Some(o)) = (self.entries.get(&id), scene.get(id)) else { continue };
+            let (rot, pos) = if e.key.basis.is_some() {
+                let (rot, pos, _) = compound_frame(scene, id, o.parent().is_none().then_some(o.transform));
+                (rot, pos)
+            } else {
+                let (_, rot, pos) = scene.world_parts(id);
+                (rot, pos)
+            };
+            if pos.is_finite() && rot.is_finite() {
+                self.place_collider(e.collider, pose(pos, rot));
+            }
+        }
+    }
+
+    fn hide(&mut self, ids: &[ObjectId]) {
+        for id in ids {
+            if let Some(e) = self.entries.get(id) {
+                self.place_collider(e.collider, *self.world.bodies[e.body].position());
             }
         }
     }

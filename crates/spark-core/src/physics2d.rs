@@ -312,6 +312,9 @@ pub trait PhysicsBackend2d: Send {
     fn take_error(&mut self) -> Option<String> {
         None
     }
+    /// Queries see these bodies where the scene has them now; the bodies themselves stay (see [`crate::rewind`]).
+    fn show(&mut self, _scene: &Scene, _ids: &[ObjectId]) {}
+    fn hide(&mut self, _ids: &[ObjectId]) {}
     fn clear(&mut self);
     fn raycast(&self, origin: Vec2, dir: Vec2, max: f32, opts: &QueryOptions) -> Option<Hit2d>;
     fn raycast_all(&self, origin: Vec2, dir: Vec2, max: f32, opts: &QueryOptions) -> Vec<Hit2d>;
@@ -334,6 +337,7 @@ pub struct Physics2d {
     backend: Option<Box<dyn PhysicsBackend2d>>,
     /// Scene revision already reflected in the planar backend's query data.
     synced_at: Option<u64>,
+    rewound: bool,
 }
 
 impl Default for Physics2d {
@@ -349,6 +353,7 @@ impl Default for Physics2d {
             next_joint: 0,
             backend: None,
             synced_at: None,
+            rewound: false,
         }
     }
 }
@@ -364,6 +369,21 @@ impl std::fmt::Debug for Physics2d {
 }
 
 impl Physics2d {
+    pub(crate) fn show(&mut self, scene: &Scene, ids: &[ObjectId]) {
+        self.rewound = true;
+        if let Some(backend) = &mut self.backend {
+            backend.show(scene, ids);
+        }
+    }
+
+    pub(crate) fn hide(&mut self, ids: &[ObjectId]) {
+        self.rewound = false;
+        self.synced_at = None;
+        if let Some(backend) = &mut self.backend {
+            backend.hide(ids);
+        }
+    }
+
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend2d>) {
         self.invalidate_sync();
         self.backend = Some(backend);
@@ -553,7 +573,7 @@ pub fn check_query_layers(world: &World, names: &[String]) -> Result<(), String>
 /// A failed sync cannot validate its partial state; the next query will retry it.
 pub fn sync(world: &mut World) -> Result<(), String> {
     let revision = world.scene.revision();
-    if world.physics2d.synced_at == Some(revision) {
+    if world.physics2d.rewound || world.physics2d.synced_at == Some(revision) {
         return Ok(());
     }
     let Some(mut backend) = world.physics2d.backend.take() else { return Ok(()) };

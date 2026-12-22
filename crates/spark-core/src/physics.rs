@@ -614,6 +614,10 @@ pub trait PhysicsBackend: Send + Sync {
     /// Adds `by` to the place of every body, because the whole world moved: nothing wakes up, starts or stops
     /// touching. A backend without it gets the new places at the next [`PhysicsBackend::sync`].
     fn shift(&mut self, _by: Vec3) {}
+    /// Queries see these bodies where the scene has them now; the bodies themselves stay (see [`crate::rewind`]).
+    fn show(&mut self, _scene: &crate::Scene, _ids: &[ObjectId]) {}
+    /// The end of [`PhysicsBackend::show`]: queries see them where they are.
+    fn hide(&mut self, _ids: &[ObjectId]) {}
     /// Collide-and-slide for the body of `id` placed at `position` / `rotation` (world space).
     /// `None` if the object has no simulated body yet.
     fn move_character(&self, _id: ObjectId, _position: Vec3, _rotation: Quat, _desired: Vec3, _dt: f32) -> Option<CharacterMove> {
@@ -1096,6 +1100,8 @@ pub struct Physics {
     /// The [`crate::scene::Scene::revision`] the backend was last synced at, while nothing in here changed since:
     /// [`sync`] skips the work when it still matches, so a script's hundred raycasts in one frame sync once.
     synced_at: Option<u64>,
+    /// Between [`Physics::show`] and [`Physics::hide`].
+    rewound: bool,
 }
 
 impl Default for Physics {
@@ -1122,6 +1128,7 @@ impl Default for Physics {
             surfaces: Default::default(),
             backend: None,
             synced_at: None,
+            rewound: false,
         }
     }
 }
@@ -1138,6 +1145,25 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    pub(crate) fn is_rewound(&self) -> bool {
+        self.rewound
+    }
+
+    pub(crate) fn show(&mut self, scene: &crate::Scene, ids: &[ObjectId]) {
+        self.rewound = true;
+        if let Some(backend) = &mut self.backend {
+            backend.show(scene, ids);
+        }
+    }
+
+    pub(crate) fn hide(&mut self, ids: &[ObjectId]) {
+        self.rewound = false;
+        self.synced_at = None;
+        if let Some(backend) = &mut self.backend {
+            backend.hide(ids);
+        }
+    }
+
     pub(crate) fn shift(&mut self, by: Vec3) {
         for water in self.waters.values_mut() {
             water.min += by;
@@ -1508,7 +1534,8 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 /// Lets queries see what was spawned, moved or destroyed since the last step.
 pub fn sync(world: &mut World) -> Result<(), String> {
     // Nothing moved, spawned, died or was reconfigured since the last sync: the backend already matches the scene.
-    if world.physics.synced_at == Some(world.scene.revision()) {
+    // In the past the scene is not where the bodies are, and must not move them.
+    if world.physics.rewound || world.physics.synced_at == Some(world.scene.revision()) {
         return Ok(());
     }
     let Some(mut backend) = world.physics.backend.take() else { return Ok(()) };

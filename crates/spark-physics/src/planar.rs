@@ -183,6 +183,16 @@ impl RapierBackend2d {
         Self::default()
     }
 
+    /// Queries find the collider of `id` as if its body was at `at`.
+    fn place_collider(&mut self, id: ObjectId, at: rp::Pose) {
+        let Some(e) = self.entries.get(&id) else { return };
+        let Some(c) = self.world.colliders.get_mut(e.collider) else { return };
+        let offset = c.position_wrt_parent().copied().unwrap_or_default();
+        c.set_position(at * offset);
+        let aabb = c.compute_aabb();
+        self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, aabb);
+    }
+
     fn sync_bodies(&mut self, world: &World, stepping: bool) -> Result<(), String> {
         let scene = &world.scene;
         let valid_pose = |id| {
@@ -450,6 +460,26 @@ impl PhysicsBackend2d for RapierBackend2d {
         for e in self.entries.values() {
             let c = &self.world.colliders[e.collider];
             self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, c.compute_aabb());
+        }
+    }
+
+    fn show(&mut self, scene: &spark_core::Scene, ids: &[ObjectId]) {
+        for &id in ids {
+            if self.entries.contains_key(&id) && scene.get(id).is_some() {
+                let (p, a) = physics2d::world_pose(scene, id);
+                if p.is_finite() {
+                    self.place_collider(id, pose(p, a));
+                }
+            }
+        }
+    }
+
+    fn hide(&mut self, ids: &[ObjectId]) {
+        for &id in ids {
+            if let Some(e) = self.entries.get(&id) {
+                let at = *self.world.bodies[e.body].position();
+                self.place_collider(id, at);
+            }
         }
     }
 
