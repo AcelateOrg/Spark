@@ -18,13 +18,18 @@ use crate::toasts::Toasts;
 
 pub(super) use fit::Fit;
 
-pub(super) fn menu(ui: &mut Ui, profiles: &toml::Table, actions: &mut Vec<Action>) {
+pub(super) fn menu(ui: &mut Ui, profiles: &toml::Table, current: Option<&toml::Value>, actions: &mut Vec<Action>) {
     let mut command = None;
     ui.set_max_width(288.0);
+    ui.add(egui::Label::new(RichText::new(t("layouts.scope")).small().color(theme::TEXT_DIM)).wrap());
     if !profiles.is_empty() {
+        if current.is_some_and(|snapshot| !profiles.values().any(|p| p == snapshot)) {
+            ui.small(t("studio.layout_custom"));
+        }
         egui::ScrollArea::vertical().id_salt("saved-layouts").max_height(190.0).auto_shrink([false, true]).show(ui, |ui| {
             for name in profiles.keys() {
-                if ui.add(egui::Button::new(name).truncate()).on_hover_text(name).clicked() {
+                let active = current.is_some() && current == profiles.get(name);
+                if ui.add(egui::Button::selectable(active, name).truncate()).on_hover_text(name).clicked() {
                     command = Some(Action::ApplyLayout(name.clone()));
                 }
             }
@@ -80,13 +85,13 @@ impl Form {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) -> bool {
+    pub(super) fn ui(&mut self, ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>, current: Option<&toml::Value>) -> bool {
         // A scrolled catalog and the following name field should not share scroll or keyboard state.
         let page = std::mem::discriminant(&*self);
-        ui.push_id(page, |ui| self.page(ui, &settings.layout_profiles, actions)).inner
+        ui.push_id(page, |ui| self.page(ui, &settings.layout_profiles, actions, current)).inner
     }
 
-    fn page(&mut self, ui: &mut Ui, profiles: &toml::Table, actions: &mut Vec<Action>) -> bool {
+    fn page(&mut self, ui: &mut Ui, profiles: &toml::Table, actions: &mut Vec<Action>, current: Option<&toml::Value>) -> bool {
         let choice = match self {
             Self::List => {
                 let mut next = None;
@@ -132,6 +137,9 @@ impl Form {
             Self::Name { old, value, focus } => {
                 let mut enabled = false;
                 let enter = dialog::body(ui, 190.0, |ui| {
+                    if let Some(snapshot) = old.as_ref().and_then(|key| profiles.get(key)).or(current) {
+                        dock::preview(ui, snapshot);
+                    }
                     let label = ui.label(t("layouts.name"));
                     let field = dialogs::name_field(ui, value, std::mem::take(focus), false).labelled_by(label.id);
                     let name = value.trim();
@@ -159,6 +167,9 @@ impl Form {
                     tf("layouts.replace_confirm", &[("name", &name)])
                 };
                 dialog::body(ui, 190.0, |ui| {
+                    if let Some(snapshot) = profiles.get(&name) {
+                        dock::preview(ui, snapshot);
+                    }
                     ui.add(egui::Label::new(message).wrap());
                 });
                 if deleting {

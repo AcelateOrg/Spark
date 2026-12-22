@@ -12,7 +12,7 @@ pub(super) fn space(available: f32, count: usize) -> f32 {
     } else if available < 202. {
         22.
     } else {
-        62.
+        133.
     }
 }
 

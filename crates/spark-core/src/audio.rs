@@ -524,6 +524,7 @@ pub struct Audio {
     next_id: u64,
     master_volume: f32,
     master_set: bool,
+    output_muted: bool,
     spatial: Vec<Spatial>,
     /// Indices in spatial by owner. Rebuilt only when finished sounds compact the array.
     /// Subtree removal can freeze the right voices without scanning every unrelated sound.
@@ -1317,8 +1318,28 @@ impl Audio {
         self.restore_mixer();
     }
 
+    /// Host monitor mute. Leave the game mixer, queued playback and transport alone,
+    /// even while the frame loop is paused. New mixer commands respect the monitor.
+    pub fn set_output_muted(&mut self, muted: bool) {
+        if muted == self.output_muted {
+            return;
+        }
+        self.output_muted = muted;
+        let volume = if muted { 0. } else { self.master_volume() };
+        if let Some(b) = self.backend.as_mut() {
+            b.apply(vec![AudioCommand::MasterVolume { volume }]);
+        }
+    }
+
     fn apply_prepared(&mut self) {
-        let commands = std::mem::take(&mut self.commands);
+        let mut commands = std::mem::take(&mut self.commands);
+        if self.output_muted {
+            for command in &mut commands {
+                if let AudioCommand::MasterVolume { volume } = command {
+                    *volume = 0.;
+                }
+            }
+        }
         if let Some(b) = self.backend.as_mut() {
             b.apply(commands);
         }
@@ -1373,8 +1394,8 @@ impl Audio {
                 _ => None,
             })
             .collect();
-        if self.master_set {
-            self.commands.push(AudioCommand::MasterVolume { volume: self.master_volume });
+        if self.master_set || self.output_muted {
+            self.commands.push(AudioCommand::MasterVolume { volume: self.master_volume() });
         }
         for index in 0..self.buses.len() {
             let bus = BusId(index as u32);

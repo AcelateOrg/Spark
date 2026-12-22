@@ -69,7 +69,7 @@ fn code_block(ui: &mut egui::Ui, answer: &str, language: &str, source: &str) {
         "toml" => Lang::Toml,
         _ => Lang::Plain,
     };
-    egui::Frame::new().fill(theme::INPUT_BG).corner_radius(theme::RADIUS).inner_margin(7).show(ui, |ui| {
+    egui::Frame::new().fill(theme::INPUT_BG).stroke(egui::Stroke::new(1., theme::BORDER)).inner_margin(6).show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.small_button(format!("{}  {}", icon::COPY, t("ai.copy_code"))).clicked() {
                 ui.ctx().copy_text(source.to_owned());
@@ -124,7 +124,7 @@ fn prose(ui: &mut egui::Ui, answer: &str, line: &str, route: &mut impl FnMut(Rou
                 mono.background = theme::INPUT_BG;
                 (value, value, value.len() + 2, mono)
             } else if let Some((value, _)) = head.strip_prefix("**").and_then(|s| s.split_once("**")) {
-                (value, value, value.len() + 4, TextFormat::simple(FontId::proportional(14.5), theme::ACCENT))
+                (value, value, value.len() + 4, TextFormat::simple(FontId::proportional(14.), theme::TEXT))
             } else if !plain.is_empty() && location(plain).is_some() {
                 (plain, plain, plain.len(), normal.clone())
             } else {

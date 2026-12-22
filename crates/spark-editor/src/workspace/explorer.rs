@@ -8,9 +8,11 @@ use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, vec2};
 
 use super::Action;
 use crate::i18n::{t, tf};
+use crate::keys::Cmd;
 use crate::theme::{self, icon};
 
 mod browser;
+mod files;
 mod navigation;
 mod selection;
 mod shortcuts;
@@ -63,6 +65,21 @@ struct Search {
     scroll_top: bool,
 }
 
+pub(crate) fn file_kind(path: &Path) -> &'static str {
+    match spark_project::assets::kind_of(path.file_name().and_then(|n| n.to_str()).unwrap_or_default()) {
+        Some("texture") => "image",
+        Some(kind) => kind,
+        None => match path_icon(path).0 {
+            icon::SCRIPT => "script",
+            icon::IMAGE => "image",
+            icon::SHADER => "shader",
+            icon::SETTINGS => "config",
+            icon::FILE_TEXT => "text",
+            _ => "other",
+        },
+    }
+}
+
 impl Search {
     /// Classify once in the scan worker. The project registry owns the asset formats;
     /// fall back to the browser's own file types for scripts and editor-only formats.
@@ -70,18 +87,7 @@ impl Search {
         if node.dir {
             return "folder";
         }
-        match spark_project::assets::kind_of(&node.name) {
-            Some("texture") => "image",
-            Some(kind) => kind,
-            None => match path_icon(&node.path).0 {
-                icon::SCRIPT => "script",
-                icon::IMAGE => "image",
-                icon::SHADER => "shader",
-                icon::SETTINGS => "config",
-                icon::FILE_TEXT => "text",
-                _ => "other",
-            },
-        }
+        file_kind(&node.path)
     }
 
     fn build(root: &Path, nodes: &[Node]) -> Self {
@@ -112,22 +118,6 @@ impl Search {
         index
     }
 
-    /// Only a leading type: token is special. The remainder is one literal name or path, including spaces.
-    fn parts(input: &str) -> (Option<&str>, &str) {
-        let input = input.trim();
-        let (first, rest) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
-        if let Some((prefix, kind)) = first.split_once(':')
-            && prefix.eq_ignore_ascii_case("type")
-            && !kind.is_empty()
-            && kind.bytes().all(|b| b.is_ascii_alphabetic())
-        {
-            let kind = if kind.eq_ignore_ascii_case("texture") { "image" } else { kind };
-            (Some(kind), rest.trim_start())
-        } else {
-            (None, input)
-        }
-    }
-
     /// The empty query uses the ordinary tree. Keep the last hits so clearing and retyping can reuse them.
     fn update(&mut self, input: &str) -> bool {
         let input = input.trim();
@@ -150,7 +140,7 @@ impl Search {
         self.query = needle;
         self.scroll_top = true;
         self.hits.clear();
-        let (kind, text) = Self::parts(&self.query);
+        let (kind, text) = crate::project_index::parts(&self.query);
         let kind = if let Some(name) = kind {
             // While typing a kind that isn't in the index, skip the file pass altogether.
             let Some(slot) = self.kinds.iter().position(|&k| k == name) else { return true };
@@ -170,6 +160,12 @@ impl Search {
             let key = if by_path { file.folded.as_ref() } else { file.folded.rsplit('/').next().unwrap_or_default() };
             key.contains(text).then_some(i)
         }));
+        if !text.is_empty() {
+            self.hits.sort_by_key(|&id| {
+                let path = self.files[id].folded.as_ref();
+                crate::project_index::priority(path, text)
+            });
+        }
         // A folder is scanned before loose files. Enter on a project filename must not
         // open a nested project's manifest instead. Preserve qualified paths and type filters.
         if let Some(slot) = ROOT_DOCUMENTS.iter().position(|&(name, _)| text.eq_ignore_ascii_case(name))
@@ -230,6 +226,11 @@ pub struct Explorer {
     pending_scan: Option<Receiver<Scan>>,
     index_version: u64,
     scan_issue: Option<String>,
+    focus_id: Option<egui::Id>,
+    held: files::Held,
+    /// Folders to go back and forward to.
+    behind: Vec<PathBuf>,
+    ahead: Vec<PathBuf>,
 }
 
 impl Explorer {
@@ -255,7 +256,7 @@ impl Explorer {
             card_size: CardSize::Regular,
             shortcuts: Shortcuts::default(),
             thumbnails: Thumbnails::default(),
-            sidebar: true,
+            sidebar: false,
             focus_search: false,
             focus_files: false,
             folder_anchor: None,
@@ -265,6 +266,10 @@ impl Explorer {
             pending_scan: None,
             index_version: 0,
             scan_issue: None,
+            focus_id: None,
+            held: Default::default(),
+            behind: Vec::new(),
+            ahead: Vec::new(),
         }
     }
 
@@ -337,6 +342,8 @@ impl Explorer {
                     self.nodes = scan.nodes;
                     self.search = scan.search;
                     self.scan_issue = scan.first_issue;
+                    let paths = self.palette_files().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+                    crate::project_index::Snapshot::publish(ctx, &self.root, paths, self.scan_issue.is_some());
                     // A scan started before a create/rename is already stale. Reconcile only
                     // against a complete, current snapshot; never stat selected files in the UI.
                     if !self.needs_scan && self.scan_issue.is_none() {
@@ -442,16 +449,19 @@ fn file_caption(painter: &egui::Painter, rect: egui::Rect, name: &str, color: Co
 }
 
 fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
-    if ui.button(t("asset_browser.new_scene")).clicked() {
+    if theme::menu_action(ui, icon::SCENE, t("asset_browser.new_scene"), "", true).clicked() {
         actions.push(Action::NewScene(dir.to_path_buf()));
     }
-    if ui.button(t("explorer.new_file")).clicked() {
+    if theme::menu_action(ui, icon::FILE_PLUS, t("explorer.new_file"), "", true).clicked() {
         actions.push(Action::NewFile(dir.to_path_buf()));
     }
-    if ui.button(t("explorer.new_folder")).clicked() {
+    if theme::menu_action(ui, icon::SCRIPT, t("explorer.new_script"), "", true).clicked() {
+        actions.push(Action::NewScript(dir.to_path_buf()));
+    }
+    if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), &Cmd::FilesFolder.keys(), true).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }
-    if ui.button(t("intake.menu")).clicked() {
+    if theme::menu_action(ui, icon::IMPORT, t("intake.menu"), "", true).clicked() {
         actions.push(Action::ImportAssets { dir: dir.to_path_buf(), files: Vec::new() });
     }
 }
@@ -459,26 +469,26 @@ fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
 fn dir_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action>) {
     create_menu(ui, dir, actions);
     ui.separator();
-    if ui.button(t("explorer.reveal")).clicked() {
+    if theme::menu_action(ui, icon::FOLDER_OPEN, t("explorer.reveal"), "", true).clicked() {
         actions.push(Action::Reveal(dir.to_path_buf()));
     }
     copy_paths(ui, root, dir);
     if dir != root {
         ui.separator();
-        if ui.button(t("explorer.rename")).clicked() {
+        if theme::menu_action(ui, icon::TEXT_T, t("explorer.rename"), "", true).clicked() {
             actions.push(Action::Rename(dir.to_path_buf()));
         }
-        if ui.button(t("explorer.delete")).clicked() {
+        if theme::menu_action(ui, icon::TRASH, t("explorer.delete"), "", true).clicked() {
             actions.push(Action::Delete(dir.to_path_buf()));
         }
     }
 }
 
 fn copy_paths(ui: &mut egui::Ui, root: &Path, path: &Path) {
-    if ui.button(t("explorer.copy_path")).clicked() {
+    if theme::menu_action(ui, icon::COPY, t("explorer.copy_path"), "", true).clicked() {
         ui.ctx().copy_text(project_path(root, path));
     }
-    if ui.button(t("explorer.copy_absolute_path")).clicked() {
+    if theme::menu_action(ui, icon::COPY, t("explorer.copy_absolute_path"), "", true).clicked() {
         ui.ctx().copy_text(path.display().to_string());
     }
 }
@@ -486,35 +496,40 @@ fn copy_paths(ui: &mut egui::Ui, root: &Path, path: &Path) {
 fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>, shortcuts: &mut Shortcuts) {
     let preview = super::assets::kind(path).is_some();
     let scene = crate::scene::document::is_scene_file(path);
-    if (is_text_file(path) || preview || scene) && ui.button(t("explorer.open")).clicked() {
+    if (is_text_file(path) || preview || scene) && theme::menu_action(ui, icon::FILE, t("explorer.open"), "", true).clicked() {
         shortcuts.remember(path);
         actions.push(Action::OpenFile(path.to_path_buf()));
     }
     if let Some(game) = crate::scene::hierarchy::prefab_game_path(root, path)
-        && ui.button(t("asset_browser.place")).clicked()
+        && theme::menu_action(ui, icon::PREFAB, t("asset_browser.place"), "", true).clicked()
     {
         actions.push(Action::ScenePrefab(game));
     }
     shortcuts.pin_button(ui, path);
-    if ui.button(t("asset_browser.locate")).clicked() {
+    if theme::menu_action(ui, icon::FRAME, t("asset_browser.locate"), "", true).clicked() {
         actions.push(Action::Locate(path.to_path_buf()));
     }
-    if (scene || super::tilemap::is_map(path) || (preview && is_text_file(path))) && ui.button(t("asset.open_text")).clicked() {
+    if (scene || super::tilemap::is_map(path) || (preview && is_text_file(path)))
+        && theme::menu_action(ui, icon::CODE, t("asset.open_text"), "", true).clicked()
+    {
         shortcuts.remember(path);
         actions.push(Action::OpenText(path.to_path_buf()));
     }
-    if ui.button(t("explorer.open_external")).clicked() {
+    if theme::menu_action(ui, icon::EXTERNAL, t("explorer.open_external"), "", true).clicked() {
         actions.push(Action::OpenExternal(path.to_path_buf()));
     }
-    if ui.button(t("explorer.reveal")).clicked() {
+    if theme::menu_action(ui, icon::FOLDER_OPEN, t("explorer.reveal"), "", true).clicked() {
         actions.push(Action::Reveal(path.to_path_buf()));
     }
     copy_paths(ui, root, path);
+    if theme::menu_action(ui, icon::HIERARCHY, t("explorer.show_users"), "", true).clicked() {
+        actions.push(Action::SelectUsers(path.to_path_buf()));
+    }
     ui.separator();
-    if ui.button(t("explorer.rename")).clicked() {
+    if theme::menu_action(ui, icon::TEXT_T, t("explorer.rename"), &Cmd::FilesRename.keys(), true).clicked() {
         actions.push(Action::Rename(path.to_path_buf()));
     }
-    if ui.button(t("explorer.delete")).clicked() {
+    if theme::menu_action(ui, icon::TRASH, t("explorer.delete"), &Cmd::FilesDelete.keys(), true).clicked() {
         actions.push(Action::Delete(path.to_path_buf()));
     }
 }

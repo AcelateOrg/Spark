@@ -39,18 +39,37 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - 2D: lights with shadows, particles, skeletons and Tiled object layers.
 - `Video.load` plays `.spv` clips.
 
-**Editor and tools**
+**Spark Editor**
 
-- Spark Editor: new layout, command palette, Claude assistant, tile map painting, material and animation previews,
-  asset thumbnails, terrain sculpting, a profiler and saved panel layouts.
+- A redesigned editor: new project library and creation wizard, inspector, hierarchy, project browser, diagnostics
+  panels and scene toolbar. Panel layouts can be saved.
+- Command palette, project-wide search, Claude assistant, tile map painting, terrain sculpting, material and animation
+  previews, asset thumbnails and a profiler.
+- Cameras: preview the selected camera in the scene view, look and steer through it, align cameras and views
+  (Ctrl+Shift+F), and keep up to nine view bookmarks per scene.
+- Isolate, hide and lock objects without changing the scene file, set them down on the surface below (End), group them
+  (Ctrl+G) and copy them between scenes.
+- A History panel that jumps to any undo step, favorite inspector properties, expressions such as `2*5` and `+=1` in
+  number fields, and copying whole components.
+- Drag files, folders and objects between panels. Moving files updates the references Spark tracks and first lists the
+  ones it cannot update.
+- Every shortcut can be changed in the settings.
+- Imports, builds, moves and deletions show what they will change before they start.
+
+**Tools**
+
 - New commands: `spark map`, `spark lint`, `spark replay`, `spark world split`, `spark bake-gi`, `spark search`,
   `spark add NAME@version`, `spark update NAME` and `spark api compat`.
 - Texture import to BC5 and BC7, and import rules per asset in `spark.import.toml`.
 - Experimental web export with `spark build --web` (WebGPU browsers only).
-- New examples: Tiny Kite, Alpine Post, Owl Shift, Moonwake and Orbit Lanterns.
 
 ### Changed
 
+- `spark new` and the editor offer four starters: `3d` (an editable scene, formerly `scene`), `2d`, `app` and `empty`.
+  The genre templates (`platformer`, `topdown`, `puzzle`, `fps`, `multiplayer`, `racing`, `thirdperson`) were removed.
+  Existing projects keep their files. The [examples](examples/README.md) are the same four projects.
+- Spark Editor default shortcuts: Ctrl+P opens a file (Play is F5), Ctrl+Shift+P opens the command palette (Pause is F6)
+  and Ctrl+Shift+S saves under a new name (Save all is Ctrl+Alt+S).
 - `obj.mass`, `obj.layer` and `obj.gravity_scale` can be nil in strict Luau. Check for nil before using them.
 - `vehicle.attach` on an object that already has a vehicle is an error. Use `vehicle.of` or `detach` it first.
 - The handbrake brakes all four wheels and ignores the throttle.
@@ -82,6 +101,7 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - Direct3D 12 no longer crashes the shader compiler, and TAA leaves fewer trails behind moving objects.
 - Lowering or raising terrain no longer drops the bodies resting on it out of the world.
 - Water no longer adds energy to floating bodies.
+- A prefab made from a textured object keeps its textures.
 - Packed games no longer pick up files that lie next to them.
 - Removing a body, joint or parent inside a callback no longer triggers callbacks for deleted objects.
 

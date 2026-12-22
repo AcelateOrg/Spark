@@ -28,8 +28,18 @@ pub(in crate::workspace) fn inspector_ui(
 }
 
 fn section(label: &str, count: usize, open: bool, search: bool) -> egui::CollapsingHeader {
-    let title = if count == 0 { label.to_owned() } else { format!("{label}  {count}") };
+    let glyph = if label == t("code_context.diagnostics") {
+        icon::WARN
+    } else if label == t("code_context.scene_links") {
+        icon::SCENE
+    } else if label == t("code_context.api") {
+        icon::CODE
+    } else {
+        icon::LIST
+    };
+    let title = if count == 0 { format!("{glyph}  {label}") } else { format!("{glyph}  {label}   ·   {count}") };
     egui::CollapsingHeader::new(RichText::new(title).strong().size(13.0))
+        .show_background(true)
         .id_salt((label, count != 0))
         .default_open(open)
         .open(search.then_some(true))
@@ -46,11 +56,11 @@ fn file_menu(ui: &mut egui::Ui, doc: &Document, root: &Path, problems: &Problems
     let relative = doc.path.strip_prefix(root).unwrap_or(&doc.path).display().to_string();
     ui.set_max_width((ui.ctx().content_rect().width() - 60.0).clamp(150.0, 360.0));
     ui.add(egui::Label::new(RichText::new(&relative).strong()).truncate()).on_hover_text(doc.path.display().to_string());
-    if ui.button(t("code_tools.reveal")).clicked() {
+    if theme::menu_action(ui, icon::FRAME, t("code_tools.reveal"), "", true).clicked() {
         actions.push(Action::Locate(doc.path.clone()));
         ui.close();
     }
-    if ui.button(t("code_tools.copy_path")).clicked() {
+    if theme::menu_action(ui, icon::COPY, t("code_tools.copy_path"), "", true).clicked() {
         ui.ctx().copy_text(relative);
         ui.close();
     }
@@ -198,7 +208,9 @@ fn reference(
         }
         for name in hits {
             let Some(entry) = catalog.get(name) else { continue };
-            let header = egui::CollapsingHeader::new(RichText::new(name).monospace().size(13.0).color(theme::INFO)).id_salt(("api", name));
+            let header = egui::CollapsingHeader::new(RichText::new(name).monospace().size(13.0).color(theme::INFO))
+                .show_background(false)
+                .id_salt(("api", name));
             header
                 .show_unindented(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(&entry.signature).monospace().size(13.0)).wrap().selectable(true));
@@ -226,6 +238,38 @@ fn reference(
 pub(super) fn panel(ui: &mut egui::Ui, doc: &mut Document, root: &Path, problems: &Problems, actions: &mut Vec<Action>, popup: bool) {
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.spacing_mut().indent = 10.0;
+    ui.visuals_mut().collapsing_header_frame = true;
+    if !popup && ui.available_height() > 270. && ui.available_width() > 188. {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            let w = (ui.available_width() - if doc.lang == Lang::Luau { 98. } else { 34. }).max(48.);
+            let file = doc.path.file_name().unwrap_or_default().to_string_lossy();
+            if ui
+                .add_sized([w, 25.], egui::Button::new(egui::RichText::new(file.as_ref()).color(theme::TEXT)).truncate())
+                .on_hover_text(t("code_tools.reveal"))
+                .clicked()
+            {
+                actions.push(Action::Locate(doc.path.clone()));
+            }
+            if theme::icon_button(ui, icon::COPY, false, t("code_tools.copy_path")).clicked() {
+                ui.ctx().copy_text(doc.path.strip_prefix(root).unwrap_or(&doc.path).display().to_string());
+            }
+            if doc.lang == Lang::Luau {
+                if ui
+                    .add_enabled_ui(!problems.checking && !doc.conflict && !doc.has_recovery(), |ui| {
+                        theme::icon_button(ui, icon::CHECK, false, &format!("{} (Ctrl+Enter)", t("code_context.check_disk")))
+                    })
+                    .inner
+                    .clicked()
+                {
+                    actions.push(Action::CheckDocument(doc.path.clone()));
+                }
+                if theme::icon_button(ui, icon::ASSISTANT, false, &tf("code_context.ask_line", &[("n", &doc.cursor.0)])).clicked() {
+                    crate::ai::panel::ask_script(ui, root, &doc.path, doc.cursor.0);
+                }
+            }
+        });
+    }
     let changed = ui
         .horizontal(|ui| {
             let width = (ui.available_width() - 42.0).max(28.0);

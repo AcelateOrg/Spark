@@ -54,6 +54,7 @@ pub(super) struct Brush {
     mode: Mode,
     radius: usize,
     strength: u8,
+    show_grid: bool,
     relief: Option<egui::TextureHandle>,
     error: Option<String>,
     saved: Option<(String, Revision)>,
@@ -148,6 +149,7 @@ impl Brush {
             mode: Mode::Raise,
             radius: side.div_ceil(16),
             strength: 10,
+            show_grid: true,
             relief: None,
             error: None,
             saved: None,
@@ -365,6 +367,26 @@ impl Brush {
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
         if let Some(texture) = &self.relief {
             painter.image(texture.id(), rect, uv, Color32::WHITE);
+            if self.show_grid && edge > 150. {
+                // Lines pass through height samples; decimate dense maps at powers of two.
+                let mut step = 1;
+                while step as f32 * px < 16. {
+                    step *= 2;
+                }
+                for index in (0..self.side).step_by(step) {
+                    let offset = (index as f32 + 0.5) * px;
+                    let stroke = (1., Color32::from_white_alpha(if index % (step * 4) == 0 { 56 } else { 22 }));
+                    painter.vline(rect.left() + offset, rect.y_range(), stroke);
+                    painter.hline(rect.x_range(), rect.top() + offset, stroke);
+                }
+            }
+            if edge > 135. {
+                let label = format!("X →    Z ↓   ·   0 – {:.1} m", self.metres() * 255.);
+                let galley = painter.layout_no_wrap(label, egui::FontId::monospace(11.5), Color32::WHITE);
+                let at = rect.left_bottom() + vec2(9., -galley.size().y - 9.);
+                painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(4.), 3., Color32::from_black_alpha(180));
+                painter.galley(at, galley, Color32::WHITE);
+            }
         }
         if let Some(at) = sample {
             let center = rect.min + (at + Vec2::splat(0.5)) * px;
@@ -382,18 +404,78 @@ impl Brush {
         }
     }
 
+    /// Orthographic view of the draft, sampled from the same grid as the brush.
+    /// Draw back to front and bound tessellation independently of source resolution.
+    fn relief_view(&self, ui: &mut egui::Ui) {
+        let w = ui.available_width().min(280.);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, w * 0.55), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) || self.side < 2 {
+            return;
+        }
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4., theme::BG);
+        let cells = (self.side - 1).min(42);
+        let (dx, dz) = self.target.as_ref().map_or(((self.side - 1) as f32, (self.side - 1) as f32), |t| (t.spec.width, t.spec.depth));
+        let span = dx + dz;
+        let scale = (rect.width() * 0.92 / span).min(rect.height() * 0.94 / (span * 0.28 + 255. * self.metres()));
+        let mut mesh = egui::Mesh::default();
+        for j in 0..=cells {
+            for i in 0..=cells {
+                let x = i * (self.side - 1) / cells;
+                let z = j * (self.side - 1) / cells;
+                let h = self.grid[z * self.side + x] as f32;
+                let u = (x as f32 / (self.side - 1) as f32 - 0.5) * dx;
+                let v = (z as f32 / (self.side - 1) as f32 - 0.5) * dz;
+                let pos = rect.center() + egui::vec2(u - v, (u + v) * 0.28 - (h - 127.5) * self.metres()) * scale;
+                let light = 0.44 + 0.72 * self.normal(x, z).dot(Vec3::new(-0.65, 0.8, -0.5).normalize()).max(0.);
+                let color = Vec3::new(56., 134., 125.).lerp(Vec3::new(248., 211., 141.), h / 255.) * light;
+                mesh.colored_vertex(pos, Color32::from_rgb(color.x as u8, color.y as u8, color.z as u8));
+                if i > 0 && j > 0 {
+                    let b = (j * (cells + 1) + i) as u32;
+                    let a = b - cells as u32 - 1;
+                    mesh.add_triangle(a - 1, a, b);
+                    mesh.add_triangle(a - 1, b, b - 1);
+                }
+            }
+        }
+        let lines: Vec<_> = if self.show_grid {
+            let at = |i: usize, j: usize| mesh.vertices[j * (cells + 1) + i].pos;
+            let mut lines = Vec::new();
+            for index in (0..=cells).step_by((cells / 6).max(1)) {
+                let stroke = (1., Color32::from_white_alpha(55));
+                lines.push(egui::Shape::line((0..=cells).map(|p| at(index, p)).collect(), stroke));
+                lines.push(egui::Shape::line((0..=cells).map(|p| at(p, index)).collect(), stroke));
+            }
+            lines
+        } else {
+            Vec::new()
+        };
+        painter.add(egui::Shape::mesh(mesh));
+        painter.extend(lines);
+    }
+
     fn tools(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.mode, Mode::Raise, t("heightmap.raise"));
             ui.selectable_value(&mut self.mode, Mode::Lower, t("heightmap.lower"));
             ui.selectable_value(&mut self.mode, Mode::Smooth, t("heightmap.smooth"));
         });
-        ui.spacing_mut().slider_width = (ui.available_width() - 115.0).clamp(72.0, 154.0);
-        let radius = format!("{}: {} px", t("heightmap.radius"), self.radius);
-        ui.add(egui::Slider::new(&mut self.radius, 1..=self.side.min(64)).show_value(false).text(radius));
-        let strength = format!("{}: {}%", t("heightmap.strength"), self.strength);
-        ui.add(egui::Slider::new(&mut self.strength, 1..=100).show_value(false).text(strength));
+        ui.separator();
+        ui.spacing_mut().slider_width = (ui.available_width() - 148.).clamp(58., 155.);
         ui.horizontal_wrapped(|ui| {
+            ui.add_sized([68., 22.], egui::Label::new(RichText::new(t("heightmap.radius")).color(theme::TEXT_DIM)));
+            ui.add(egui::Slider::new(&mut self.radius, 1..=self.side.min(64)).suffix(" px"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized([68., 22.], egui::Label::new(RichText::new(t("heightmap.strength")).color(theme::TEXT_DIM)));
+            ui.add(egui::Slider::new(&mut self.strength, 1..=100).suffix(" %"));
+        });
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            if theme::icon_button(ui, theme::icon::GRID, self.show_grid, t("sceneview.grid")).clicked() {
+                self.show_grid = !self.show_grid;
+            }
+            theme::divider(ui);
             if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(t("scene.undo"))).on_hover_text("Ctrl+Z").clicked() {
                 self.history(false);
             }
@@ -426,6 +508,10 @@ impl Brush {
             ui.small(tf("terrain_slot.extent", &[("x", &spec.width), ("z", &spec.depth), ("y", &spec.height_scale)]));
         } else {
             ui.small(t("heightmap.scale"));
+        }
+        self.relief_view(ui);
+        if let Some(target) = &self.target {
+            ui.small(format!("{} · {}", t("studio.target"), target.name));
         }
         ui.weak(t("heightmap.help"));
     }

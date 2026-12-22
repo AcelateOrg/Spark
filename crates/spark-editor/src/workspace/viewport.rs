@@ -464,10 +464,17 @@ impl Viewport {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.session.is_none() {
-                if document.is_some() {
-                    ui.strong(t("viewport.document"));
-                    ui.label(t("viewport.document_help"));
-                    if ui.button(t("tab.scene_view")).clicked() {
+                if let Some(doc) = document {
+                    theme::panel_header(ui, icon::CAMERA, t("viewport.document"), "", theme::INFO);
+                    ui.add_space(3.);
+                    ui.add(
+                        egui::Label::new(RichText::new(doc.path().file_name().unwrap_or_default().to_string_lossy()).monospace())
+                            .truncate(),
+                    )
+                    .on_hover_text(doc.path().display().to_string());
+                    ui.add(egui::Label::new(RichText::new(t("viewport.document_help")).color(theme::TEXT_DIM)).wrap());
+                    ui.add_space(4.);
+                    if theme::command_button(ui, icon::SCENE, t("tab.scene_view"), false, t("tab.scene_view")).clicked() {
                         actions.push(Action::ShowTab(Tab::SceneView));
                     }
                 } else {
@@ -475,13 +482,14 @@ impl Viewport {
                 }
                 Self::capture_button(ui, actions);
             } else {
-                ui.strong(t("shell.frozen"));
+                theme::panel_header(ui, icon::FIRST_FRAME, t("shell.frozen"), "", theme::WARN);
                 if let Some(target) = &self.target {
                     ui.label(format!("{} × {}", target.size.0, target.size.1));
                 }
                 ui.label(t("shell.frozen_help"));
             }
-            ui.separator();
+            ui.add_space(8.);
+            theme::section_bar(ui, icon::FOLDER, t("sections.shortcuts"));
             if theme::command_button(ui, icon::CODE, t("shell.entry"), false, t("shell.entry")).clicked() {
                 actions.push(Action::OpenFile(self.entry.clone()));
             }
@@ -748,6 +756,7 @@ impl Viewport {
                 // The panel may have been opened or closed while the game was building.
                 if let Some(session) = &mut self.session {
                     apply_profiling(&mut session.world.profile, play && self.profiling);
+                    session.world.audio.set_output_muted(self.mute);
                 }
                 if play {
                     self.render_history = Default::default();
@@ -1094,7 +1103,7 @@ impl Viewport {
     }
 
     fn capture_button(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        if ui.button(t("viewport.capture")).on_hover_text(t("viewport.capture_hint")).clicked() {
+        if theme::command_button(ui, icon::FIRST_FRAME, t("viewport.capture"), false, t("viewport.capture_hint")).clicked() {
             actions.push(Action::ReloadViewport);
         }
     }
@@ -1166,8 +1175,18 @@ impl Viewport {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if self.play_active() {
-                if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.).clicked() {
-                    actions.push(Action::ReloadViewport);
+                let paused = self.is_paused();
+                if ui.available_width() > 660. {
+                    let ink = if paused { theme::WARN } else { theme::OK };
+                    theme::symbol_label(ui, icon::DOT, 12., ink);
+                    ui.separator();
+                }
+                let (glyph, label) = if paused { (icon::RUN, t("game.resume")) } else { (icon::PAUSE, t("game.pause")) };
+                if theme::icon_button_sized(ui, glyph, paused, &format!("{label} · F6"), 24.).clicked() {
+                    actions.push(Action::TogglePause);
+                }
+                if theme::icon_button_sized(ui, icon::STEP, false, &format!("{} · F7", t("game.step")), 24.).clicked() {
+                    actions.push(Action::Step);
                 }
             } else if self.pending.is_none() {
                 if ui.available_width() >= 500. {
@@ -1183,6 +1202,9 @@ impl Viewport {
                     self.discard_session();
                 }
             }
+            if ui.available_width() > 355. {
+                theme::divider(ui);
+            }
             if self.mode != Mode::Play
                 && self.pending.is_none()
                 && self.last_error.is_none()
@@ -1190,7 +1212,7 @@ impl Viewport {
             {
                 let label = if self.inspecting { t("viewport.camera_reset") } else { t("viewport.inspect") };
                 let response = if ui.available_width() > 320. {
-                    ui.selectable_label(self.inspecting, label).on_hover_text(t("viewport.inspect_hint"))
+                    theme::command_button(ui, icon::CAMERA_RESET, label, self.inspecting, t("viewport.inspect_hint"))
                 } else {
                     theme::icon_button_sized(ui, icon::CAMERA_RESET, self.inspecting, label, 22.)
                 };
@@ -1203,17 +1225,23 @@ impl Viewport {
             let sound = if self.mute { icon::MUTE } else { icon::VOLUME };
             if theme::icon_button_sized(ui, sound, self.mute, t("viewport.sound_hint"), 22.0).clicked() {
                 self.mute = !self.mute;
-                if self.play_active() {
-                    actions.push(Action::ReloadViewport);
+                if let Some(session) = &mut self.session {
+                    session.world.audio.set_output_muted(self.mute);
                 }
             }
             let scale = if self.maximized { t("shell.restore") } else { t("shell.expand") };
-            if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &format!("{scale} (F11)"), 22.0).clicked() {
+            if theme::icon_button_sized(ui, icon::FRAME, self.maximized, &crate::keys::with_keys(scale, crate::keys::Cmd::Maximize), 22.0)
+                .clicked()
+            {
                 self.maximized = !self.maximized;
+            }
+            if ui.available_width() > 165. {
+                theme::divider(ui);
             }
             if ui.available_width() >= 125.0 {
                 egui::ComboBox::from_id_salt("game-output")
                     .width(112.0)
+                    .truncate()
                     .selected_text(self.output.label())
                     .show_ui(ui, |ui| {
                         for f in GameFrame::CHOICES {
@@ -1221,7 +1249,7 @@ impl Viewport {
                         }
                     })
                     .response
-                    .on_hover_text(t("shell.resolution"));
+                    .on_hover_text(t("studio.frame"));
             } else {
                 let frame = theme::icon_button_sized(ui, icon::VIEWPORT, false, t("shell.resolution"), 22.0);
                 egui::Popup::menu(&frame).show(|ui| {
@@ -1238,11 +1266,12 @@ impl Viewport {
                 } else if self.mode == Mode::Play {
                     if ui.available_width() >= 30.0 {
                         let hint = if self.focused { t("shell.release_input") } else { t("viewport.click_to_play") };
-                        let text = RichText::new(format!("{}  {hint}", icon::VIEWPORT)).size(12.0).color(if self.focused {
-                            theme::INFO
-                        } else {
-                            theme::TEXT_DIM
-                        });
+                        let caption = match (self.focused, ui.available_width() >= 190.) {
+                            (true, true) => hint.to_owned(),
+                            (true, false) => "Shift+Esc".to_owned(),
+                            (false, _) => format!("{}  {hint}", icon::VIEWPORT),
+                        };
+                        let text = RichText::new(caption).size(12.0).color(if self.focused { theme::INFO } else { theme::TEXT_DIM });
                         if ui
                             .add_sized([ui.available_width(), 22.0], egui::Button::new(text).frame(false).truncate())
                             .on_hover_text(hint)
@@ -1321,6 +1350,28 @@ impl Viewport {
                 egui::StrokeKind::Inside,
             );
             painter.galley(banner.min + egui::vec2(8.0, 4.0), galley, theme::ERROR);
+        }
+        if rect.width() > 185. && rect.height() > 84. && self.gpu_error.is_none() && self.last_error.is_none() {
+            let (w, h) = self.target.as_ref().map_or((0, 0), |t| t.size);
+            let scaled = rect.width() * ui.ctx().pixels_per_point() * 100. / w.max(1) as f32;
+            let source = match self.mode {
+                Mode::Play if self.focused => "Shift+Esc".to_string(),
+                Mode::Play => t("studio.playing").to_string(),
+                Mode::Pause => tf("viewport.paused_frame", &[("frame", &self.session.as_ref().map_or(0, |s| s.world.time.frame))]),
+                Mode::Edit => String::new(),
+            };
+            let dimensions = format!("{w}×{h} · {scaled:.0}%");
+            let label = if source.is_empty() {
+                dimensions
+            } else if rect.width() < 310. {
+                source
+            } else {
+                format!("{source}   {dimensions}")
+            };
+            let caption = painter.layout_no_wrap(label, egui::FontId::proportional(12.), theme::TEXT);
+            let bg = Rect::from_min_size(rect.right_bottom() - caption.size() - egui::vec2(20., 15.), caption.size() + egui::vec2(12., 7.));
+            painter.rect_filled(bg, 4., egui::Color32::from_black_alpha(198));
+            painter.galley(bg.min + egui::vec2(6., 3.), caption, theme::TEXT);
         }
         if self.mode == Mode::Play || self.gpu_error.is_some() || self.last_error.is_some() {
             return;
@@ -1548,8 +1599,9 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
     if profile {
         apply_profiling(&mut world.profile, true);
     }
-    if !mute && let Some(audio) = engine::audio::KiraBackend::new() {
+    if play && let Some(audio) = engine::audio::KiraBackend::new() {
         world.audio.set_backend(Box::new(audio));
+        world.audio.set_output_muted(mute);
     }
     if let Some(size) = size {
         world.canvas.set_output_size(size.0, size.1);

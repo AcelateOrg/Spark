@@ -13,8 +13,6 @@ committing it. Only include material that the project can redistribute.
 | `crates/spark-editor/assets/app-icon.png`, `crates/spark-editor/assets/spark-logo.png`, `crates/spark-editor/assets/spark-mark.png` | Acelate’s editor icon, logo and mark | MPL-2.0; see [branding](#branding-and-fonts) |
 | `docs/assets/spark-logo-dark.png`, `docs/assets/spark-logo-white.png` | Acelate’s logos for light and dark backgrounds | MPL-2.0; see [branding](#branding-and-fonts) |
 | `docs/assets/scene-editor.png` | Screenshot of Spark’s scene editor for the editor guide | MPL-2.0 |
-| `examples/games/owl-shift/assets/glint.wav` | Owl Shift’s star pickup: original 880 and 1776 Hz damped sine waves, 22,050 Hz mono PCM | MPL-2.0 |
-| `examples/games/moonwake/bell.wav` | Moonwake’s original synthesized wind bell, played at three pitches | MPL-2.0 |
 
 The engine does not bundle ready-made gameplay models, textures or sounds. The game media above belongs
 only to the example projects. Files a project template generates from code are not bundled media.

@@ -175,10 +175,41 @@ impl Console {
             ui.spacing_mut().item_spacing.x = 4.0;
             let width = ui.available_width();
             let compact = width < 740.0;
-            let reserve = if compact { if width < 210.0 { 30.0 } else { 90.0 } } else { 530.0 };
-            theme::search_field(ui, &mut self.search, t("console.filter"), (width - reserve).clamp(20.0, 240.0));
+            let quick = compact && width >= 365.;
+            let reserve = if quick {
+                240.
+            } else if compact {
+                if width < 210.0 { 34.0 } else { 96.0 }
+            } else {
+                530.0
+            };
+            let searching = !self.search.is_empty();
+            let show_count = searching && (width > 850. || (quick && width > 500.));
+            theme::search_field(
+                ui,
+                &mut self.search,
+                t("console.filter"),
+                (width - reserve - if show_count { 72. } else { 0. }).clamp(20.0, 240.0),
+            );
+            if show_count {
+                self.update_filter();
+                let count = self.matches.len();
+                ui.label(RichText::new(count.to_string()).monospace().color(if count == 0 { theme::WARN } else { theme::TEXT_DIM }))
+                    .on_hover_text(tf("console.records", &[("count", &count)]));
+            }
             if compact {
-                let menu = theme::icon_button(ui, icon::MENU, false, t("console.options"));
+                if quick {
+                    theme::divider(ui);
+                    for (flag, glyph, count, color, label) in [
+                        (&mut self.show_warn, icon::WARN, self.warnings, theme::WARN, t("console.warnings")),
+                        (&mut self.show_error, icon::ERROR, self.errors, theme::ERROR, t("console.errors")),
+                    ] {
+                        let text = RichText::new(format!("{glyph} {count}")).color(if *flag { color } else { theme::TEXT_FAINT });
+                        ui.toggle_value(flag, text).on_hover_text(label);
+                    }
+                }
+                let filtered = !(self.show_debug && self.show_info && self.show_warn && self.show_error);
+                let menu = theme::icon_button(ui, icon::MENU, filtered, t("console.options"));
                 egui::Popup::menu(&menu).show(|ui| {
                     ui.set_min_width(148.0);
                     self.level_filters(ui, true);
@@ -219,7 +250,8 @@ impl Console {
         });
         if let Some(run) = self.run {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{} #{run}", t("console.run")));
+                theme::symbol_label(ui, icon::RUN, 14., theme::OK);
+                ui.label(RichText::new(format!("{} #{run}", t("console.run"))).monospace());
                 if ui.small_button(t("console.show_all")).clicked() {
                     self.focus_run(None);
                 }
@@ -236,7 +268,7 @@ impl Console {
             if self.run.is_some() && self.search.is_empty() && self.show_warn && self.show_error {
                 ui.weak(t("console.run_gone"));
             } else if self.lines.is_empty() {
-                ui.vertical_centered(|ui| ui.label(RichText::new(t("console.empty")).color(theme::TEXT_DIM)));
+                theme::empty_state(ui, theme::icon::CONSOLE, t("console.empty"));
             } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak(t("console.no_matches"));
@@ -250,9 +282,10 @@ impl Console {
         if self.dropped > 0 {
             ui.label(RichText::new(tf("console.dropped", &[("count", &self.dropped)])).small().color(theme::TEXT_DIM));
         }
-        let font = FontId::monospace(12.5);
-        let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
+        let font = FontId::monospace(13.);
+        let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 6.0;
         let narrow = ui.available_width() < 420.0;
+        let mut isolate = None;
         egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(
             ui,
             row_height,
@@ -260,11 +293,56 @@ impl Console {
             |ui, rows| {
                 for span in self.matches.range(rows) {
                     let line = &self.lines[span.start - self.dropped];
+                    let origin = ui.next_widget_position();
+                    let paint = ui.painter();
+                    if span.start % 2 == 0 {
+                        paint.rect_filled(
+                            egui::Rect::from_min_size(origin, egui::vec2(ui.clip_rect().width(), row_height)),
+                            0.,
+                            theme::INPUT_BG,
+                        );
+                    }
+                    paint.vline(origin.x, origin.y + 2. ..=origin.y + row_height - 2., (2., level_color(line.level, line.stream)));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        let more = theme::icon_button_sized(ui, icon::MENU, false, t("studio.read_line"), row_height);
+                        egui::Popup::menu(&more).id(ui.id().with(("log-detail", span.start))).show(|ui| {
+                            let available = ui.ctx().content_rect().size();
+                            ui.set_width((available.x - 56.).clamp(128., 520.));
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(run) = line.run
+                                    && ui.button(format!("{} #{run}", t("studio.focus_run"))).clicked()
+                                {
+                                    isolate = Some(run);
+                                    ui.close();
+                                }
+                                if theme::icon_button(ui, icon::COPY, false, t("console.copy_hint")).clicked() {
+                                    ui.ctx().copy_text(line.text.clone());
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
+                            egui::ScrollArea::vertical().max_height((available.y * 0.5).min(320.)).show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&line.text).font(font.clone())).wrap().selectable(true));
+                            });
+                        });
                         if !narrow {
-                            ui.label(RichText::new(format!("{:>8.2}", line.time)).font(font.clone()).color(theme::TEXT_FAINT));
-                            ui.label(RichText::new(job_tag(line.job)).font(font.clone()).color(theme::TEXT_DIM));
+                            ui.label(RichText::new(format!("{:>6.2}", line.time)).monospace().size(11.5).color(theme::TEXT_FAINT));
+                            let tag = match line.job {
+                                JobKind::Run => theme::OK,
+                                JobKind::Check => theme::INFO,
+                                JobKind::Build | JobKind::ExportPlan => theme::WARN,
+                                JobKind::Import => theme::ASSISTANT,
+                            };
+                            let (area, _) = ui.allocate_exact_size(egui::vec2(54., 18.), egui::Sense::hover());
+                            ui.painter().rect_filled(area, 3., tag.gamma_multiply(0.13));
+                            ui.painter().text(
+                                area.center(),
+                                egui::Align2::CENTER_CENTER,
+                                job_tag(line.job).trim(),
+                                FontId::monospace(11.5),
+                                tag,
+                            );
                         }
                         if span.len() > 1 {
                             ui.label(RichText::new(format!("×{}", span.len())).font(font.clone()).color(theme::TEXT_DIM));
@@ -286,13 +364,19 @@ impl Console {
                                     .on_hover_text(tf("console.open_at", &[("file", &loc.file), ("line", &loc.line)]));
                             }
                             None => {
-                                ui.label(RichText::new(&line.text).font(font.clone()).color(color));
+                                ui.label(RichText::new(&line.text).font(font.clone()).color(color)).on_hover_ui(|ui| {
+                                    ui.set_max_width(500.);
+                                    ui.add(egui::Label::new(&line.text).wrap().selectable(true));
+                                });
                             }
                         }
                     });
                 }
             },
         );
+        if let Some(id) = isolate {
+            self.focus_run(Some(id));
+        }
     }
 }
 

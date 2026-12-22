@@ -77,12 +77,11 @@ spark screenshot . --frames 90 --out shot.png    # the picture itself (needs a G
 
 ## The template already did the work
 
-**What goes wrong** `spark new` ships a working game and a scenario test for it, so a fresh project is green before the
-agent writes a line, and benchmark tasks can be satisfied by code that already exists: `--template 2d` writes a coin
-collector that draws `Coins: N` and asserts that HUD in `tests/template_smoke.luau`.
+**What goes wrong** The `3d` and `app` starters ship a scenario test, `tests/template_smoke.luau`, so a fresh project is
+green before the agent writes a line: the `3d` test only checks the starter's own scene.
 
 ```sh
-spark new probe --template 2d     # a working game plus a passing scenario, before any edit
+spark new probe --template 3d     # a working scene plus a passing scenario, before any edit
 ```
 
 **Why it looks right** The output says PASS, the game runs, and the HUD is on screen; nothing in the transcript
@@ -95,7 +94,7 @@ spark new mygame --template empty   # a skeleton: no scenario test and no src/ m
 ```
 
 ```lua
--- after replacing main.luau: rewrite or delete tests/template_smoke.luau (it asserts the old HUD),
+-- after replacing main.luau: rewrite or delete tests/template_smoke.luau (it asserts the old scene),
 -- then one scenario per mechanic you added
 test.step("level 2 opens the gate")
 test.wait_text("Level 2")
@@ -104,7 +103,7 @@ test.wait_text("Level 2")
 **How to see it**
 
 ```sh
-spark new probe --template 2d
+spark new probe --template 3d
 spark test probe --json     # PASS with no edit: the template's own test
 spark test probe2 --json    # after --template empty: no tests to inherit
 ```
@@ -258,7 +257,7 @@ Advance the game with `test.frames(1)` after setting an axis, then return it to 
 ## The loop that avoids all of this
 
 ```sh
-spark new mygame --template empty     # or the genre template the task names, knowing what it already does
+spark new mygame --template empty     # or 3d, 2d or app, knowing what the starter already does
 # edit main.luau and src/*.luau
 spark check . --json                  # compiles every file, runs 60 frames, no player input
 spark check . --frames 0 --json       # optional: startup only, to separate start() errors from gameplay ones

@@ -72,7 +72,7 @@ impl SceneDocument {
         self.plan_move(ids, parent, None).err()
     }
 
-    fn plan_move(&self, ids: &[NodeId], parent: Option<&NodeId>, index: Option<usize>) -> Result<Vec<Command>, String> {
+    pub(super) fn plan_move(&self, ids: &[NodeId], parent: Option<&NodeId>, index: Option<usize>) -> Result<Vec<Command>, String> {
         if ids.iter().any(|id| self.object(id).is_none()) {
             return Err(t("hierarchy.selection_changed").into());
         }

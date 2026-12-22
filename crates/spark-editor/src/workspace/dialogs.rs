@@ -13,6 +13,62 @@ use crate::theme::{self, icon};
 
 use super::{Action, Dialog, Tab, Workspace, dismissable};
 
+/// A read-only disk snapshot for the confirmation sheet. Actual file renames still
+/// use the asset transaction and its own conflict checks immediately before writing.
+type ReferenceRows = Result<Vec<(String, u32, String)>, String>;
+pub(super) struct Impact {
+    worker: Option<std::thread::JoinHandle<ReferenceRows>>,
+    rows: ReferenceRows,
+    folder: bool,
+}
+impl Impact {
+    pub(super) fn start(root: &Path, path: &Path) -> Self {
+        let folder = path.is_dir();
+        let relative = path.strip_prefix(root).unwrap_or(path).to_owned();
+        let root = root.to_owned();
+        let worker = std::thread::Builder::new()
+            .name("spark-reference-preview".into())
+            .spawn(move || spark_project::assets::validate::incoming_references(&root, &relative))
+            .ok();
+        Self { worker, rows: Err(t("studio.unreadable").into()), folder }
+    }
+    fn show(&mut self, ui: &mut egui::Ui, deleting: bool, actions: &mut Vec<Action>) -> bool {
+        if self.worker.as_ref().is_some_and(|job| !job.is_finished()) {
+            ui.weak(t("studio.scan"));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            return false;
+        }
+        if let Some(job) = self.worker.take() {
+            self.rows = job.join().unwrap_or_else(|_| Err(t("studio.unreadable").into()));
+        }
+        let height = (ui.available_height() * 0.33).clamp(36., 155.);
+        egui::ScrollArea::vertical().id_salt("asset-references").max_height(height).min_scrolled_height(20.).show(ui, |ui| {
+            if !deleting && self.folder {
+                ui.colored_label(theme::WARN, t("studio.folder_warning"));
+            }
+            match &self.rows {
+                Err(message) => {
+                    ui.colored_label(theme::WARN, message);
+                }
+                Ok(rows) => {
+                    ui.strong(format!("{} · {}", t("studio.asset_refs"), rows.len()));
+                    if deleting && !rows.is_empty() {
+                        ui.colored_label(theme::WARN, t("studio.ref_warning"));
+                    }
+                    for (file, line, target) in rows {
+                        if ui.link(format!("{file}:{line}")).clicked() {
+                            actions.push(Action::OpenAt(file.into(), *line));
+                        }
+                        ui.add(egui::Label::new(format!("{}  {target}", icon::ARROW_RIGHT)).wrap().selectable(true));
+                    }
+                }
+            }
+            ui.weak(t("studio.incomplete"));
+        });
+        true
+    }
+}
+
 fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
     let relative = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
     let folder = |dir: &Path| tf("dialog.in_folder", &[("path", &format!("/{}", relative(dir)))]);
@@ -22,6 +78,10 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
         Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
             .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
+        Dialog::Transfer(job) => Sheet::new(icon::FOLDER_OPEN, job.title(), 560.0).context(project),
+        Dialog::NewScript { dir, .. } => Sheet::new(icon::SCRIPT, t("dialog.new_script"), 448.0).context(folder(dir)),
+        Dialog::ReplaceScript { .. } => Sheet::new(icon::SCRIPT, t("dialog.replace_script"), 480.0).warning().context(scene),
+        Dialog::DeleteMany { .. } => Sheet::new(icon::TRASH, t("dialog.delete"), 480.0).warning().context(project),
         Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),
         Dialog::NewFile { dir, .. } => Sheet::new(icon::FILE_PLUS, t("dialog.new_file"), 448.0).context(folder(dir)),
         Dialog::NewFolder { dir, .. } => Sheet::new(icon::FOLDER_PLUS, t("dialog.new_folder"), 448.0).context(folder(dir)),
@@ -81,9 +141,13 @@ impl Workspace {
     pub(super) fn dialogs(&mut self, ctx: &egui::Context, settings: &mut Settings, actions: &mut Vec<Action>) -> Option<AppAction> {
         let is_file = matches!(self.dialog, Some(Dialog::NewFile { .. }));
         let scene_name = self.scene.as_ref().map(SceneDocument::file_name).unwrap_or_default();
+        let closing = matches!(self.dialog, Some(Dialog::CloseProject))
+            .then(|| format!("{}\n\n{}", t("dialog.close_project_body"), self.pending_summary().join("\n")));
+        let layout = if matches!(self.dialog, Some(Dialog::Layouts(_))) { self.layout_snapshot() } else { None };
         let dialog = self.dialog.as_mut()?;
         let mut close = false;
         let mut result = None;
+        let mut relocated: Vec<(PathBuf, PathBuf)> = Vec::new();
         let focus = std::mem::take(&mut self.focus_dialog);
         let id = egui::Id::new(("workspace-dialog", std::mem::discriminant(&*dialog)));
         let modal = sheet(dialog, &self.project.title, &self.project.root, &scene_name).show(ctx, id, |ui| {
@@ -103,10 +167,64 @@ impl Workspace {
                 Dialog::ImportAssets(batch) => {
                     let running = batch.running();
                     close = batch.ui(ui, &self.docs, self.game.write_blocker(), actions);
-                    if running && close {
+                    if running && !batch.running() {
                         self.explorer.invalidate();
                         self.explorer.focus_files();
                     }
+                }
+                Dialog::Transfer(job) => {
+                    let scene = self.scene.as_ref().map(|doc| (doc.path(), doc.is_dirty() || doc.conflict));
+                    close = job.ui(ui, &self.docs, scene, self.game.write_blocker(), actions);
+                    relocated = job.take_moved();
+                    if close {
+                        self.explorer.invalidate();
+                    }
+                }
+                Dialog::NewScript { dir, name, error } => {
+                    let choice = name_form(ui, name, error.as_deref(), focus, true, t("dialog.create"));
+                    if choice == Choice::Primary {
+                        match super::transfer::create_script(dir, name) {
+                            Ok(path) => {
+                                self.explorer.invalidate();
+                                self.explorer.locate(&path);
+                                actions.push(Action::OpenFile(path));
+                                close = true;
+                            }
+                            Err(e) => *error = Some(e),
+                        }
+                    }
+                    close |= choice == Choice::Cancel;
+                }
+                Dialog::ReplaceScript { nodes, path } => {
+                    let current = self
+                        .scene
+                        .as_ref()
+                        .and_then(|doc| nodes.iter().find_map(|id| doc.world.scene[doc.object(id)?].script().map(|s| s.path.clone())));
+                    let current = current.unwrap_or_default();
+                    dialog::body(ui, 200.0, |ui| {
+                        let text = tf("dialog.replace_script_body", &[("old", &current), ("new", path), ("n", &nodes.len())]);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                    let choice = Actions::new(t("dialog.replace")).show(ui);
+                    if choice == Choice::Primary {
+                        actions.push(Action::ReplaceScript(nodes.clone(), path.clone()));
+                    }
+                    close = choice != Choice::None;
+                }
+                Dialog::DeleteMany { files } => {
+                    dialog::body(ui, 300.0, |ui| {
+                        ui.add(egui::Label::new(tf("dialog.delete_many", &[("n", &files.len())])).wrap());
+                        for path in files.iter() {
+                            let name = path.strip_prefix(&self.project.root).unwrap_or(path).display().to_string();
+                            ui.add(egui::Label::new(name).truncate());
+                        }
+                        ui.colored_label(theme::WARN, t("dialog.delete_many_refs"));
+                    });
+                    let choice = Actions::new(t("dialog.delete_ok")).destructive().show(ui);
+                    if choice == Choice::Primary {
+                        actions.extend(files.iter().cloned().map(Action::MoveToTrash));
+                    }
+                    close = choice != Choice::None;
                 }
                 Dialog::NewFile { dir, name, error } | Dialog::NewFolder { dir, name, error } => {
                     let choice = name_form(ui, name, error.as_deref(), focus, is_file, t("dialog.create"));
@@ -129,9 +247,17 @@ impl Workspace {
                     }
                     close |= choice == Choice::Cancel;
                 }
-                Dialog::Rename { path, name, error } => {
+                Dialog::Rename { path, name, error, impact } => {
+                    let before = actions.len();
+                    let ready = impact.show(ui, false, actions);
+                    close |= actions.len() != before;
+                    if valid_file_name(name.trim()) {
+                        let target = path.with_file_name(name.trim());
+                        let rel = target.strip_prefix(&self.project.root).unwrap_or(&target);
+                        ui.add(egui::Label::new(format!("{}  {}", icon::ARROW_RIGHT, rel.display())).wrap().selectable(true));
+                    }
                     let choice = name_form(ui, name, error.as_deref(), focus, focus && path.is_file(), t("dialog.rename_ok"));
-                    if choice == Choice::Primary {
+                    if ready && !close && choice == Choice::Primary {
                         let target = path.with_file_name(name.trim());
                         if !valid_file_name(name.trim()) {
                             *error = Some(t("dialog.bad_name").into());
@@ -146,6 +272,29 @@ impl Workspace {
                         } else {
                             let root = &self.project.root;
                             let rename = (|| {
+                                // The disk scan cannot account for drafts inside a moved folder
+                                // or unsaved edits to a file referencing one of its contents.
+                                if let Some(doc) = self.docs.iter().find(|doc| doc.requires_review() && doc.path.starts_with(&*path)) {
+                                    return Err(tf("intake.dirty", &[("name", &doc.path.display())]));
+                                }
+                                if let Some(scene) = self.scene.as_ref()
+                                    && scene.path().starts_with(&*path)
+                                    && (scene.is_dirty() || scene.conflict || self.inspector.editing() || self.hierarchy.editing())
+                                {
+                                    return Err(tf("intake.dirty", &[("name", &scene.path().display())]));
+                                }
+                                if impact.folder
+                                    && let Ok(rows) = &impact.rows
+                                {
+                                    for (file, _, _) in rows {
+                                        let full = root.join(file);
+                                        if self.docs.get(&full).is_some_and(|doc| doc.requires_review())
+                                            || self.scene.as_ref().is_some_and(|doc| doc.path() == full && (doc.is_dirty() || doc.conflict))
+                                        {
+                                            return Err(tf("intake.dirty", &[("name", file)]));
+                                        }
+                                    }
+                                }
                                 let old = path.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
                                 if let Some(old) = old.filter(|old| path.is_file() && spark_project::assets::kind_of(old).is_some()) {
                                     let new = target.strip_prefix(root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
@@ -169,23 +318,7 @@ impl Workspace {
                             })();
                             match rename {
                                 Ok(()) => {
-                                    self.docs.rename(path, &target);
-                                    self.assets.rename(path, &target);
-                                    if let Some(doc) = &mut self.scene {
-                                        let new = moved(doc.path(), path, &target);
-                                        doc.set_path(&new);
-                                    }
-                                    for (_, tab) in self.dock.iter_all_tabs_mut() {
-                                        if let Tab::Doc(p) | Tab::Asset(p) = tab {
-                                            *p = moved(p, path, &target);
-                                        }
-                                    }
-                                    if let Some(a) = &mut self.active_doc {
-                                        *a = moved(a, path, &target);
-                                    }
-                                    if let Some(Tab::Doc(p) | Tab::Asset(p)) = &mut self.before_play {
-                                        *p = moved(p, path, &target);
-                                    }
+                                    relocated.push((path.clone(), target.clone()));
                                     self.explorer.invalidate();
                                     self.explorer.locate(&target);
                                     self.explorer.focus_files();
@@ -197,16 +330,19 @@ impl Workspace {
                     }
                     close |= choice == Choice::Cancel;
                 }
-                Dialog::Delete { path } => {
+                Dialog::Delete { path, impact } => {
+                    let before = actions.len();
+                    let ready = impact.show(ui, true, actions);
+                    let navigating = actions.len() != before;
                     let rel = path.strip_prefix(&self.project.root).unwrap_or(path);
                     dialog::body(ui, 240.0, |ui| {
                         ui.add(egui::Label::new(tf("dialog.delete_body", &[("name", &rel.display())])).wrap().selectable(true));
                     });
-                    let choice = Actions::new(t("dialog.delete_ok")).destructive().show(ui);
+                    let choice = Actions::new(t("dialog.delete_ok")).enabled(ready && !navigating).destructive().show(ui);
                     if choice == Choice::Primary {
                         actions.push(Action::MoveToTrash(path.clone()));
                     }
-                    close = choice != Choice::None;
+                    close = navigating || choice != Choice::None;
                 }
                 Dialog::CloseUnsaved { path } => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -222,7 +358,7 @@ impl Workspace {
                 Dialog::CloseProject => {
                     close = decide(
                         ui,
-                        t("dialog.close_project_body"),
+                        closing.as_deref().unwrap_or_default(),
                         Actions::new(t("dialog.save_all")).discard(t("dialog.discard")),
                         actions,
                         || Action::SaveAllAndCloseProject,
@@ -311,7 +447,7 @@ impl Workspace {
                         || Action::SceneReload,
                     );
                 }
-                Dialog::Layouts(form) => close = form.ui(ui, settings, actions),
+                Dialog::Layouts(form) => close = form.ui(ui, settings, actions, layout.as_ref()),
                 Dialog::Settings(form) => {
                     let decision = form.ui(ui, settings);
                     if decision == crate::welcome::Decision::Applied {
@@ -324,10 +460,44 @@ impl Workspace {
                 }
             }
         });
+        for (from, to) in relocated {
+            self.relocated(&from, &to);
+        }
         if (modal.is_none() && self.dialog.as_ref().is_none_or(dismissable)) || close {
             self.dialog = None;
         }
         result
+    }
+
+    /// Open tabs, the scene and what is remembered about files follow a file or folder that moved.
+    pub(super) fn relocated(&mut self, from: &Path, to: &Path) {
+        self.docs.rename(from, to);
+        self.assets.rename(from, to);
+        if let Some(doc) = &mut self.scene {
+            let new = moved(doc.path(), from, to);
+            doc.set_path(&new);
+        }
+        for (_, tab) in self.dock.iter_all_tabs_mut() {
+            if let Tab::Doc(p) | Tab::Asset(p) = tab {
+                *p = moved(p, from, to);
+            }
+        }
+        if let Some(a) = &mut self.active_doc {
+            *a = moved(a, from, to);
+        }
+        for tab in self.before_play.iter_mut().chain(&mut self.recent_work).chain(&mut self.visited).chain(&mut self.closed_tabs) {
+            if let Tab::Doc(p) | Tab::Asset(p) = tab {
+                *p = moved(p, from, to);
+            }
+        }
+        let root = &self.project.root;
+        let key = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let scenes = std::mem::take(&mut self.local.state.scenes);
+        self.local.state.scenes = scenes.into_iter().map(|(name, marks)| (key(&moved(&root.join(name), from, to)), marks)).collect();
+        for pin in &mut self.local.state.pinned_tabs {
+            *pin = key(&moved(&root.join(&*pin), from, to));
+        }
+        self.explorer.invalidate();
     }
 
     pub(super) fn open_dialog(&mut self, dialog: Dialog) {

@@ -194,7 +194,7 @@ impl Default for ParticlePreview {
             elapsed: 0.0,
             remainder: 0.0,
             burst_count: 32,
-            backdrop: Backdrop::Scene,
+            backdrop: Backdrop::Dark,
             files: Files::default(),
             offline: None,
             orbit: Orbit::framed(Vec3::ZERO, 1.0),
@@ -312,6 +312,15 @@ impl ParticlePreview {
         }
     }
 
+    fn background_options(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 3.;
+        ui.small(t("vfx_slice.background"));
+        for (value, label) in
+            [(Backdrop::Scene, t("vfx_slice.scene")), (Backdrop::Dark, t("vfx_slice.dark")), (Backdrop::Light, t("vfx_slice.light"))]
+        {
+            ui.selectable_value(&mut self.backdrop, value, label).on_hover_text(t("vfx_slice.background_hint"));
+        }
+    }
     fn transport(&mut self, ui: &mut egui::Ui, spec: ParticleSpec) {
         let limit = (spec.max as usize).clamp(1, particles::MAX_PARTICLES);
         ui.horizontal_wrapped(|ui| {
@@ -331,6 +340,10 @@ impl ParticlePreview {
                 self.orbit = Orbit::framed(Vec3::ZERO, reach(&spec));
                 self.update(0.0);
             }
+            ui.separator();
+            if ui.available_width() > 332. {
+                ui.small(t("sections.burst_size"));
+            }
             ui.add(egui::DragValue::new(&mut self.burst_count).range(1..=limit)).on_hover_text(t("vfx_slice.count"));
             ui.add_enabled_ui(self.alive() < limit, |ui| {
                 if theme::command_button(ui, icon::PARTICLES, t("vfx_slice.burst"), false, t("vfx_slice.burst_hint")).clicked() {
@@ -338,10 +351,26 @@ impl ParticlePreview {
                 }
             });
         });
+    }
+
+    fn counters(&self, ui: &mut egui::Ui, spec: ParticleSpec) {
+        let limit = (spec.max as usize).clamp(1, particles::MAX_PARTICLES);
+        let alive = self.alive();
         ui.horizontal_wrapped(|ui| {
-            ui.small(format!("{} {} / {limit}", t("preview.alive"), self.alive()));
-            ui.small(format!("{:.2} {}", self.elapsed, t("anim_track.seconds"))).on_hover_text(t("preview.elapsed"));
-            ui.small(format!("{:.1} /{}", spec.rate, t("anim_track.seconds"))).on_hover_text(t("preview.emit_rate"));
+            theme::readout(ui, t("preview.alive"), format!("{alive} / {limit}"), theme::TEXT);
+            if ui.available_width() > 385. {
+                let w = (ui.available_width() - 315.).clamp(60., 220.);
+                let (bar, response) = ui.allocate_exact_size(egui::vec2(w, 6.), egui::Sense::hover());
+                response.on_hover_text(format!("{:.1} %", 100. * alive as f32 / limit as f32));
+                ui.painter().rect_filled(bar, 1., theme::RAISED);
+                let mut fill = bar;
+                fill.max.x = bar.left() + bar.width() * (alive as f32 / limit as f32).min(1.);
+                ui.painter().rect_filled(fill, 1., if alive >= limit { theme::WARN } else { theme::OK });
+            }
+            ui.separator();
+            theme::readout(ui, t("preview.elapsed"), format!("{:.2} {}", self.elapsed, t("anim_track.seconds")), theme::TEXT);
+            ui.separator();
+            theme::readout(ui, t("preview.emit_rate"), format!("{:.1} /{}", spec.rate, t("anim_track.seconds")), theme::TEXT);
         });
     }
 
@@ -377,7 +406,7 @@ impl ParticlePreview {
         let mut browsing = false;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.menu_button(t("vfx_slice.sprite"), |ui| {
+            ui.menu_button(format!("{}  {}", icon::IMAGE, t("vfx_slice.sprite")), |ui| {
                 browsing = true;
                 pick = self.files.choose(ui, doc, "particles.texture", engine::ImageData::SOURCE_EXTENSIONS);
             })
@@ -392,8 +421,11 @@ impl ParticlePreview {
             let name = doc.world.emitter_asset(&spec, "texture");
             let hint = if spec.texture.is_some() { t("vfx_slice.generated") } else { t("vfx_slice.drop") };
             let full = name.as_deref().unwrap_or(hint);
-            let short = name.as_deref().and_then(|path| path.rsplit('/').next()).unwrap_or(hint);
-            ui.add(egui::Label::new(RichText::new(short).small()).truncate()).on_hover_text(full);
+            let short = name
+                .as_deref()
+                .and_then(|path| path.rsplit('/').next())
+                .unwrap_or_else(|| if spec.texture.is_none() { t("sections.drop") } else { hint });
+            ui.add(egui::Label::new(RichText::new(short).color(theme::TEXT_DIM).size(12.)).truncate()).on_hover_text(full);
         });
         if !browsing {
             self.files = Files::default();
@@ -425,28 +457,65 @@ impl ParticlePreview {
             Ok(spec) => spec,
             Err(blocked) => {
                 self.clear();
-                ui.label(blocked.text());
+                theme::section_bar(ui, icon::PARTICLES, t("tab.particle_preview"));
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.18).clamp(10., 88.));
+                    theme::symbol_label(ui, icon::PARTICLES, 34., theme::ACCENT);
+                    ui.add_space(5.);
+                    if matches!(blocked, Blocked::NoSelection) {
+                        ui.label(egui::RichText::new(t("sections.particle_pick")).size(16.).strong());
+                    } else {
+                        ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
+                    }
+                    ui.add_space(4.);
+                    if let [id] = doc.selection()
+                        && matches!(blocked, Blocked::NoParticles)
+                    {
+                        let label = format!("{} · {}", t("studio.emitter"), doc.display_name(id));
+                        let target = id.clone();
+                        if ui.button(label).clicked()
+                            && let Err(error) = doc.add_component(&[target], "particles", None)
+                        {
+                            events.push(SceneEvent::Error(error));
+                        }
+                    } else if ui.button(t("tab.hierarchy")).clicked() {
+                        events.push(SceneEvent::ShowHierarchy);
+                    }
+                });
                 return;
             }
         };
         let target = (doc.world.assets.generation(), doc.primary().cloned());
-        ui.push_id(target, |ui| self.sprite_row(ui, doc, spec, events));
-        let Ok(spec) = resolve(doc) else { return };
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            ui.small(t("vfx_slice.background"));
-            for (value, label) in
-                [(Backdrop::Scene, t("vfx_slice.scene")), (Backdrop::Dark, t("vfx_slice.dark")), (Backdrop::Light, t("vfx_slice.light"))]
-            {
-                ui.selectable_value(&mut self.backdrop, value, label).on_hover_text(t("vfx_slice.background_hint"));
+        ui.push_id(target, |ui| {
+            if ui.available_width() > 580. {
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() - 265.;
+                    ui.allocate_ui_with_layout(egui::vec2(w, 24.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(w);
+                        self.sprite_row(ui, doc, spec, events);
+                    });
+                    ui.separator();
+                    self.background_options(ui);
+                });
+            } else {
+                self.sprite_row(ui, doc, spec, events);
+                ui.horizontal_wrapped(|ui| self.background_options(ui));
             }
         });
+        let Ok(spec) = resolve(doc) else { return };
         if let Err(error) = self.follow(spec, doc) {
             self.clear();
             ui.colored_label(theme::ERROR, error);
             return;
         }
-        self.transport(ui, spec);
+        egui::Frame::new().fill(theme::INPUT_BG).inner_margin(egui::Margin::symmetric(5, 2)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.transport(ui, spec);
+        });
+        egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.counters(ui, spec);
+        });
         if spec.rate <= 0.0 && self.alive() == 0 {
             ui.weak(t("vfx_slice.still"));
         }

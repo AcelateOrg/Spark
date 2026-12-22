@@ -16,6 +16,7 @@ enum Target {
     External,
     Reload,
     Check,
+    Build,
 }
 
 impl Target {
@@ -28,6 +29,7 @@ impl Target {
             Action::Run | Action::Restart => Self::External,
             Action::Reload => Self::Reload,
             Action::Check => Self::Check,
+            Action::Build => Self::Build,
             _ => return None,
         })
     }
@@ -40,6 +42,7 @@ impl Target {
             Self::External => Action::Run,
             Self::Reload => Action::Reload,
             Self::Check => Action::Check,
+            Self::Build => Action::Build,
         }
     }
 }
@@ -61,6 +64,7 @@ impl LaunchReview {
             Target::External => "game.run_devtools",
             Target::Reload => "game.reload",
             Target::Check => "game.check",
+            Target::Build => "game.build",
         })
     }
 
@@ -69,7 +73,12 @@ impl LaunchReview {
             if self.target == Target::Snapshot {
                 ui.label(t("viewport.capture_hint"));
             }
-            ui.checkbox(&mut self.save, t("launch.save_once"));
+            if self.target == Target::Build {
+                self.save = true;
+            } else {
+                ui.radio_value(&mut self.save, true, t("studio.save_run"));
+                ui.radio_value(&mut self.save, false, t("studio.disk"));
+            }
             ui.strong(t(if self.save { "launch.will_save" } else { "launch.from_disk" }));
             if !self.save {
                 ui.label(t("launch.excluded"));
@@ -78,7 +87,8 @@ impl LaunchReview {
                 ui.add(egui::Label::new(path.strip_prefix(root).unwrap_or(path).display().to_string()).wrap());
             }
         });
-        match Actions::new(self.title()).show(ui) {
+        let confirm = if self.target == Target::Build { t("studio.save_build") } else { self.title() };
+        match Actions::new(confirm).show(ui) {
             Choice::Primary => actions.push(Action::ConfirmLaunch(self.clone())),
             Choice::Cancel => {}
             Choice::Secondary | Choice::None => return false,
@@ -103,22 +113,17 @@ impl Workspace {
         if target == Target::Check && self.game.is_checking() {
             return Some((action, default_save));
         }
-        let mut files: Vec<_> = self.docs.iter().filter(|d| d.is_dirty()).map(|d| d.path.clone()).collect();
-        if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty() || self.material_preview.pending()) {
-            files.push(scene.path().to_owned());
-        }
+        let files = self.pending_files();
         if files.is_empty() {
             return Some((action, default_save));
         }
-        files.sort();
-        files.dedup();
         if let Some(previous) = prior
             && files == previous.files
         {
             return Some((action, previous.save));
         }
         // A newly dirty tab was never offered for saving. Ask again for the new set.
-        self.open_dialog(Dialog::Launch(LaunchReview { target, files, save: default_save }));
+        self.open_dialog(Dialog::Launch(LaunchReview { target, files, save: target == Target::Build || default_save }));
         None
     }
 

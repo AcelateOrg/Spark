@@ -35,6 +35,7 @@ pub(crate) enum Route {
 
 /// The exact validated batch under review, never a document supplied by the provider.
 pub struct PendingScene {
+    pub deleted: Vec<String>,
     pub path: String,
     pub batch: Value,
     pub reply: Sender<ToolOutput>,

@@ -221,7 +221,15 @@ impl Layout {
 
     pub fn paint(self, ui: &egui::Ui, name: &str, duration: f32, grid: Grid, range: Option<Span>, motion: Option<&Motion>) {
         let p = ui.painter_at(self.outer);
-        p.rect_filled(self.outer, theme::RADIUS, theme::BG);
+        p.rect_filled(self.outer, 0., theme::INPUT_BG);
+        let ruler = Rect::from_min_max(self.outer.min, pos2(self.outer.right(), self.plot.top() + 19.));
+        p.rect_filled(ruler, 0., theme::SURFACE);
+        p.rect_filled(self.events, 0., theme::PANEL);
+        p.vline(self.plot.left() - 5., self.outer.y_range(), (1., theme::BORDER));
+        for row in [self.clip, self.events] {
+            p.hline(self.outer.x_range(), row.bottom(), (1., theme::BORDER));
+        }
+
         p.rect_filled(Rect::from_min_max(self.outer.min, pos2(self.plot.left() - 8.0, self.plot.bottom())), theme::RADIUS, theme::PANEL);
         self.caption(&p, &format!("{} FPS", grid.fps), self.plot.top() + 11.0, false);
         self.caption(&p, name, self.clip.center().y, true);
@@ -230,7 +238,12 @@ impl Layout {
             self.caption(&p, t("anim_track.root"), row.center().y, false);
             motion.trace(&p, row.shrink2(vec2(0.0, 2.0)), duration, self.span);
         }
-        p.rect_filled(self.clip, 3, theme::INFO.gamma_multiply(0.29));
+        p.rect_filled(self.clip, 1., theme::INFO.gamma_multiply(0.25));
+        if self.clip.width() > 175. {
+            let seconds = format!("{duration:.3} {}", t("anim_track.seconds"));
+            p.text(self.clip.right_center() - vec2(7., 0.), Align2::RIGHT_CENTER, seconds, FontId::monospace(11.), theme::TEXT);
+        }
+
         p.rect_filled(Rect::from_min_max(self.clip.left_top(), self.clip.right_top() + vec2(0.0, 2.0)), 1, theme::INFO);
         let num = (self.plot.width() / 72.0).floor().clamp(2.0, 18.0) as usize;
         let step = self.span.size() / num as f32;
@@ -257,6 +270,26 @@ impl Layout {
         let first = (self.span.start / tick).floor();
         for n in 0..=num + 1 {
             let t = (first + n as f32) * tick;
+            if grid.snap {
+                let px = self.plot.width() / (self.span.size() * grid.fps as f32);
+                if px >= 4. {
+                    let first_frame = (t * grid.fps as f32).ceil();
+                    for i in 0..(tick * grid.fps as f32).ceil().min(128.) as usize {
+                        let frame = (first_frame + i as f32) / grid.fps as f32;
+                        if frame < t + tick && self.span.contains(frame) {
+                            let x = self.x(frame);
+                            p.vline(x, self.plot.top() + 15. ..=self.plot.top() + 19., (1., theme::TEXT_FAINT));
+                        }
+                    }
+                }
+            } else {
+                for i in 1..5 {
+                    let minor = t + tick * i as f32 / 5.;
+                    if self.span.contains(minor) {
+                        p.vline(self.x(minor), self.plot.top() + 15. ..=self.plot.top() + 19., (1., theme::TEXT_FAINT));
+                    }
+                }
+            }
             let x = self.x(t);
             if x > self.plot.left() + 58.0 && x < self.plot.right() - 58.0 {
                 draw(t, Align2::CENTER_CENTER);

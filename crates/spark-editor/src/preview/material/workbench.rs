@@ -256,7 +256,10 @@ impl Workbench {
         let applied = self.recent(doc);
         let mut source = None;
         ui.horizontal(|ui| {
-            theme::symbol_label(ui, icon::MATERIAL, 16., theme::TEXT_DIM);
+            let [r, g, b, _] = study.edit.color.to_rgba8();
+            let (chip, _) = ui.allocate_exact_size(egui::vec2(23., 23.), egui::Sense::hover());
+            ui.painter().circle_filled(chip.center(), 11., egui::Color32::from_rgb(r, g, b));
+            ui.painter().circle_stroke(chip.center(), 11., (1., theme::TEXT_FAINT));
             let name = egui::Label::new(egui::RichText::new(&study.name).size(13.).strong()).halign(egui::Align::Min).truncate();
             ui.add_sized([(ui.available_width() - 34.).max(32.), 26.], name).on_hover_text(&study.name);
             let menu = theme::icon_button(ui, icon::MENU, false, t("mat_studio.sources"));
@@ -304,6 +307,8 @@ impl Workbench {
         let mut slots = Slots { files: &mut self.files, opened: false, action: None };
         ui.push_id(("material-form", study.generation, study.target.clone()), |ui| {
             ui.spacing_mut().interact_size = egui::vec2(36., 26.);
+            ui.visuals_mut().collapsing_header_frame = true;
+            theme::panel_header(ui, icon::MATERIAL, t("sections.surface"), "", theme::ACCENT);
             let mut mode = Shading::of(&study.edit);
             property(ui, t("inspector.env_lighting"), |ui, label| {
                 let options = [
@@ -489,12 +494,20 @@ impl Workbench {
 fn property(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui, egui::Id)) {
     ui.push_id(title, |ui| {
         let width = ui.available_width();
-        let measured = ui.painter().layout_no_wrap(title.to_owned(), egui::FontId::proportional(13.), theme::TEXT).size().x;
-        let cell = (width * 0.41).clamp(104., 132.);
-        let label = egui::Label::new(egui::RichText::new(title).size(13.).color(theme::TEXT)).halign(egui::Align::Min);
-        if width - cell >= 120. && measured <= cell {
+        let cell = (width * 0.35).clamp(78., 200.);
+        let label = egui::Label::new(egui::RichText::new(title).size(13.).color(theme::TEXT_DIM)).wrap();
+        if width - cell >= 106. {
             ui.horizontal(|ui| {
-                let caption = ui.add_sized([cell, 26.], label);
+                let caption = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(cell, theme::CONTROL_HEIGHT),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(cell);
+                            ui.add(label)
+                        },
+                    )
+                    .inner;
                 control(ui, caption.id);
             });
         } else {
@@ -505,7 +518,12 @@ fn property(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui, 
 }
 
 fn group(ui: &mut egui::Ui, name: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::CollapsingHeader::new(egui::RichText::new(name).size(13.).color(theme::TEXT)).show_unindented(ui, body);
+    ui.add_space(2.);
+    egui::CollapsingHeader::new(egui::RichText::new(name).size(13.).color(theme::TEXT)).show_background(true).show_unindented(ui, |ui| {
+        ui.add_space(3.);
+        body(ui);
+        ui.add_space(4.);
+    });
 }
 
 fn level(ui: &mut egui::Ui, key: &str, v: &mut f32) {
@@ -523,8 +541,8 @@ fn color_field(ui: &mut egui::Ui, key: &str, c: &mut Color) {
                 let [r, g, b, a] = inspector::color_from_u8(srgb);
                 *c = Color::rgba(r, g, b, a);
             }
-            let [r, g, b, _] = srgb;
-            ui.label(egui::RichText::new(format!("#{r:02X}{g:02X}{b:02X}")).size(12.).monospace().color(theme::TEXT_DIM));
+            let [r, g, b, a] = srgb;
+            ui.label(egui::RichText::new(format!("#{r:02X}{g:02X}{b:02X}{a:02X}")).size(12.).monospace().color(theme::TEXT_DIM));
         });
     });
 }

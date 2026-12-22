@@ -44,6 +44,7 @@ pub struct EditorApp {
     window_title: String,
     /// The window close button was pressed with unsaved files: ask first.
     confirm_quit: bool,
+    quit_origin: Option<(egui::Id, egui::LayerId)>,
     quit_confirmed: bool,
     smoke: Option<Rc<Cell<bool>>>,
     screenshot_requested: bool,
@@ -66,6 +67,13 @@ impl EditorApp {
         let saved_settings = if smoke.is_some() || screenshot.is_some() { None } else { Settings::load() };
         let mut settings = saved_settings.clone().unwrap_or_default();
         if screenshot.is_some() {
+            if let Some(paths) = std::env::var_os("SPARK_EDITOR_SHOT_RECENT") {
+                for path in std::env::split_paths(&paths) {
+                    if let Some(title) = path.file_name() {
+                        settings.touch_recent(&path, &title.to_string_lossy());
+                    }
+                }
+            }
             settings.language =
                 std::env::var("SPARK_EDITOR_SHOT_LANG").ok().and_then(|code| i18n::Lang::ALL.into_iter().find(|lang| lang.code() == code));
             if let Some(scale) = std::env::var("SPARK_EDITOR_SHOT_SCALE").ok().and_then(|scale| scale.parse::<f32>().ok())
@@ -75,6 +83,7 @@ impl EditorApp {
             }
         }
         i18n::set_lang(settings.language());
+        crate::keys::install(&settings.keymap, settings.play_key);
         theme::apply(&cc.egui_ctx, settings.ui_scale);
         let mut app = Self {
             screen: Screen::Welcome(WelcomeScreen::new(&settings)),
@@ -84,6 +93,7 @@ impl EditorApp {
             toasts: Toasts::default(),
             window_title: String::new(),
             confirm_quit: false,
+            quit_origin: None,
             quit_confirmed: false,
             smoke,
             screenshot_requested: false,
@@ -243,6 +253,7 @@ impl EditorApp {
 
     fn apply_settings(&mut self, ctx: &egui::Context) {
         i18n::set_lang(self.settings.language());
+        crate::keys::install(&self.settings.keymap, self.settings.play_key);
         if self.settings.ui_scale != self.applied_scale {
             ctx.set_zoom_factor(self.settings.ui_scale);
             self.applied_scale = self.settings.ui_scale;
@@ -262,7 +273,7 @@ impl EditorApp {
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) || self.quit_confirmed {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.quit_confirmed || self.shot.is_some() {
             return;
         }
         if let Screen::Workspace(ws) = &self.screen
@@ -282,6 +293,11 @@ impl EditorApp {
             Sheet::new(theme::icon::WARN, t("app.unsaved_title"), 512.0).warning().show(ctx, egui::Id::new("confirm-quit"), |ui| {
                 dialog::body(ui, 200.0, |ui| {
                     ui.add(egui::Label::new(t("app.unsaved_body")).wrap());
+                    if let Screen::Workspace(ws) = &self.screen {
+                        for path in ws.pending_summary() {
+                            ui.add(egui::Label::new(path).wrap().selectable(true));
+                        }
+                    }
                 });
                 Actions::new(t("app.save_and_quit")).discard(t("app.quit_without_saving")).show(ui)
             });
@@ -298,7 +314,10 @@ impl EditorApp {
             && save
             && !ws.save_all(&mut self.toasts)
         {
-            return; // not written: the dialog stays, nothing is lost
+            // Let the user correct a rejected field or resolve the file conflict.
+            self.confirm_quit = false;
+            ctx.request_repaint();
+            return;
         }
         if let Screen::Workspace(ws) = &self.screen
             && !save
@@ -331,6 +350,15 @@ impl eframe::App for EditorApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Num0)) {
+            self.settings.ui_scale = 1.;
+            self.apply_settings(&ctx);
+        }
+        // The workspace commits the active field on a native close request,
+        // before the confirmation sheet gets a chance to remember its focus.
+        if !self.confirm_quit && ctx.input(|i| i.viewport().close_requested()) {
+            self.quit_origin = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| (r.id, r.layer_id));
+        }
         let action = match &mut self.screen {
             Screen::Welcome(w) => w.ui(ui, &mut self.settings),
             Screen::Workspace(ws) => ws.ui(ui, frame.wgpu_render_state(), &mut self.settings, &mut self.toasts),
@@ -343,9 +371,24 @@ impl eframe::App for EditorApp {
             Some(AppAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             None => {}
         }
+        let zoom = ctx.data_mut(|d| d.remove_temp::<f32>(egui::Id::new("scale-preview"))).unwrap_or(self.settings.ui_scale);
+        if !ctx.input(|i| i.pointer.any_down()) && self.applied_scale != zoom {
+            self.applied_scale = zoom;
+            ctx.set_zoom_factor(zoom);
+        }
         self.handle_close_request(&ctx);
         self.quit_dialog(&ctx);
         theme::dialog::finish_frame(&ctx);
+        if !self.confirm_quit
+            && !self.quit_confirmed
+            && let Some((id, layer)) = self.quit_origin.take()
+            && let Some(r) = ctx.read_response(id)
+            && r.layer_id == layer
+            && r.enabled()
+        {
+            r.request_focus();
+            ctx.request_repaint();
+        }
         self.update_title(&ctx);
         self.toasts.show(&ctx);
         self.smoke_frame(&ctx);

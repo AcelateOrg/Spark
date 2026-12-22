@@ -24,6 +24,10 @@ pub enum Mode {
     Commands,
     /// Objects and prefabs to add to the open scene.
     Insert,
+    /// Project files only.
+    Files,
+    /// Lines of text in the project's files.
+    Text,
 }
 
 /// The group an entry is listed under.
@@ -36,6 +40,8 @@ pub enum Group {
     Light,
     Other,
     Prefab,
+    /// A line found by the text search: already filtered, in file order.
+    Text,
 }
 
 impl Group {
@@ -48,6 +54,7 @@ impl Group {
             Group::Light => t("insert.lights"),
             Group::Other => t("insert.other"),
             Group::Prefab => t("insert.prefabs"),
+            Group::Text => t("search.title"),
         }
     }
 }
@@ -106,14 +113,54 @@ pub fn fuzzy_score(needle: &str, hay: &str) -> Option<i32> {
 
 /// The entries that match the query, best first; an empty query keeps the given order.
 pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
-    if query.trim().is_empty() {
+    if query.trim().is_empty() || entries.first().is_some_and(|e| e.group == Group::Text) {
         return (0..entries.len()).collect();
     }
+    let normalized = query.trim().replace('\\', "/").to_lowercase();
+    let (kind, term) = crate::project_index::parts(&normalized);
+    let term = term.trim_start_matches("./");
     let mut scored: Vec<(i32, usize)> = entries
         .iter()
         .enumerate()
         .filter_map(|(i, e)| {
-            let label = fuzzy_score(query, &e.label);
+            if let Some(kind) = kind
+                && (e.group != Group::File || super::file_kind(Path::new(&e.label)) != kind)
+            {
+                return None;
+            }
+            if e.group == Group::File {
+                let full = if e.detail.is_empty() { e.label.to_lowercase() } else { format!("{}/{}", e.detail, e.label).to_lowercase() };
+                let priority = crate::project_index::priority(&full, term);
+                if priority < 2 {
+                    return Some((i32::MAX - i32::from(priority), i));
+                }
+                if kind.is_some() || term.contains('/') {
+                    return fuzzy_score(term, &full).map(|score| (score, i));
+                }
+            }
+            // Only match a complete binding: F5 must not also offer Shift+F5 or Ctrl+F5.
+            if e.group == Group::Command && !e.detail.is_empty() && e.detail.eq_ignore_ascii_case(query.trim()) {
+                return Some((i32::MAX, i));
+            }
+            let aliases = match &e.action {
+                Action::Cmd(cmd) => {
+                    let other = crate::i18n::Lang::ALL.iter().map(|lang| crate::i18n::t_in(*lang, cmd.spec().label));
+                    return other.filter_map(|name| fuzzy_score(query, name)).max().map(|score| (score, i));
+                }
+                Action::ShowTab(super::Tab::Inspector) => "inspector properties инспектор свойства",
+                Action::ShowTab(super::Tab::Hierarchy) => "hierarchy scene tree иерархия дерево узлы",
+                Action::ShowTab(super::Tab::Explorer) => "project assets explorer ресурсы проект",
+                Action::ShowTab(super::Tab::Problems) => "problems diagnostics ошибки проблемы",
+                Action::ShowTab(super::Tab::Console) => "console logs консоль журнал",
+                Action::ShowTab(super::Tab::SceneView) => "scene viewport сцена",
+                Action::ShowTab(super::Tab::Viewport) => "game игра",
+                Action::ShowTab(super::Tab::Profiler) => "profiler профайлер",
+                Action::ShowTab(super::Tab::Debug) => "debug отладка",
+                Action::Build => "build export сборка",
+                Action::AddComponent => "add component добавить компонент",
+                _ => "",
+            };
+            let label = fuzzy_score(query, &e.label).max(fuzzy_score(query, aliases));
             // Files also match by their folder; the label match counts more.
             let detail = match e.group {
                 Group::File if query.contains(['/', '\\']) => {
@@ -190,6 +237,10 @@ impl Palette {
         *self = Self::default();
     }
 
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn mode(&self) -> Option<Mode> {
         self.mode
     }
@@ -207,6 +258,7 @@ impl Palette {
     fn scopes(&mut self, ui: &mut egui::Ui, mode: Mode) -> bool {
         let groups: &[Group] = match mode {
             Mode::Commands => &[Group::Command, Group::Node, Group::File],
+            Mode::Files | Mode::Text => return false,
             Mode::Insert => &[Group::Shape, Group::Light, Group::Other, Group::Prefab],
         };
         let mut clicked = false;
@@ -227,9 +279,11 @@ impl Palette {
         let mode = self.mode?;
         let (glyph, title, hint) = match mode {
             Mode::Commands => (icon::COMMAND, t("palette.title"), t("palette.hint")),
+            Mode::Files => (icon::SEARCH, t("cmd.quick_open"), t("palette.files_hint")),
+            Mode::Text => (icon::SEARCH, t("cmd.project_search"), t("search.hint")),
             Mode::Insert => (icon::PLUS, t("insert.title"), t("insert.hint")),
         };
-        let id = egui::Id::new(("palette", mode == Mode::Insert));
+        let id = egui::Id::new(("palette", mode as u8));
         let result = Sheet::new(glyph, title, 580.0).show(ctx, id, |ui| {
             let before = self.query.clone();
             let focused = ctx.memory(|m| m.focused());
@@ -340,7 +394,7 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool, height: f32) -> egui:
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(6), theme::SELECT);
+            painter.rect_filled(rect, CornerRadius::same(3), theme::SELECT);
             painter.rect_filled(
                 egui::Rect::from_min_size(rect.min + vec2(0.0, 7.0), vec2(3.0, rect.height() - 14.0)),
                 CornerRadius::same(2),
@@ -368,6 +422,11 @@ fn entry_row(ui: &mut egui::Ui, e: &Entry, selected: bool, height: f32) -> egui:
             egui::pos2(rect.right() - detail_width - 10.0, rect.top()),
             egui::pos2(rect.right() - 10.0, rect.bottom()),
         );
+        if e.group == Group::Command && !e.detail.is_empty() && detail_width == detail_galley.size().x {
+            let chip = egui::Rect::from_center_size(detail_rect.center(), vec2(detail_width + 10., 20.));
+            painter.rect_filled(chip, 3., if selected { theme::PANEL } else { theme::INPUT_BG });
+            painter.rect_stroke(chip, 3., (1., theme::BORDER), egui::StrokeKind::Inside);
+        }
         painter.with_clip_rect(detail_rect).galley(
             egui::pos2(detail_rect.left(), y - detail_galley.size().y * 0.5),
             detail_galley,

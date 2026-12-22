@@ -4,8 +4,6 @@
 //! Every gizmo drag is one command per frame through `SceneDocument::apply_continuous` (one undo step per drag), so
 //! the inspector, the hierarchy, undo and the live game all see the same edits.
 
-use std::path::Path;
-
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Stroke};
 use eframe::egui_wgpu::{self, wgpu};
 use engine::physics::ColliderDebug;
@@ -16,12 +14,18 @@ use super::document::{SceneDocument, euler_degrees};
 use super::gizmo::{Delta, Drag, Gizmo, Handle, NodeStart, Space, Tool, apply_delta};
 use super::{AssetDrag, SceneEvent};
 use crate::i18n::t;
+use crate::keys::{Cmd, with_keys};
 use crate::theme;
 
+mod camera;
 mod compass;
+mod drops;
 mod interaction;
 mod shape;
+mod tools;
+pub(crate) use camera::has_camera;
 use compass::Projection;
+pub(crate) use drops::{AssetKind, assign, attach_script, game_file, refusal};
 
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const AXIS_COLORS: [Color32; 3] = [theme::AXES[0], theme::AXES[1], theme::AXES[2]];
@@ -42,6 +46,8 @@ struct Fly {
     pos: Vec3,
     yaw: f32,
     pitch: f32,
+    /// Tilt of the horizon: only while looking through a game camera that has one.
+    roll: f32,
     speed: f32,
     /// Orbit pivot is `pos + forward * distance`, so panning carries it along.
     distance: f32,
@@ -49,13 +55,13 @@ struct Fly {
 
 impl Default for Fly {
     fn default() -> Self {
-        Self { pos: Vec3::new(6.0, 5.0, 10.0), yaw: 0.54, pitch: -0.33, speed: 8.0, distance: 12.5 }
+        Self { pos: Vec3::new(6.0, 5.0, 10.0), yaw: 0.54, pitch: -0.33, roll: 0.0, speed: 8.0, distance: 12.5 }
     }
 }
 
 impl Fly {
     fn rotation(&self) -> Quat {
-        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch)
+        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch) * Quat::from_rotation_z(self.roll)
     }
     fn forward(&self) -> Vec3 {
         self.rotation() * Vec3::NEG_Z
@@ -75,6 +81,8 @@ struct Dragging {
     drag: Drag,
     target: DragTarget,
     last: Option<Delta>,
+    /// The nodes are copies made when this drag began: Escape removes them too.
+    copies: bool,
     /// An edit of this drag reached the document: Escape undoes it. A drag whose every edit failed made no undo step,
     /// and an undo would revert an earlier, unrelated edit.
     applied: bool,
@@ -101,6 +109,9 @@ impl Dragging {
     fn cancel(self, doc: &mut SceneDocument) {
         doc.end_interaction();
         if self.applied {
+            let _ = doc.undo();
+        }
+        if self.copies {
             let _ = doc.undo();
         }
     }
@@ -185,6 +196,26 @@ pub struct SceneView {
     secondary: Option<Pos2>,
     keyboard: Option<egui::Id>,
     looking: bool,
+    through: Option<camera::Through>,
+    flight: Option<camera::Flight>,
+    preview: camera::Preview,
+    /// The view moves with this node.
+    follow: Option<(NodeId, Vec3)>,
+    marks: crate::project_state::ViewState,
+    bookmarks: Vec<crate::project_state::Bookmark>,
+    bookmarks_open: bool,
+    /// Own field of view of the editor camera (`None` = the scene's).
+    fov: Option<f32>,
+    /// Width / height of the game's window, for previews and camera frames.
+    pub(crate) aspect: f32,
+    view_aspect: f32,
+    icons: bool,
+    handles: bool,
+    clean: bool,
+    /// The handles sit in the middle of the selection instead of on the pivot.
+    centered: bool,
+    marquee: Option<Pos2>,
+    ghost: Option<drops::Ghost>,
     error: Option<String>,
     /// The GPU refused this device (`SPK-1501`): no renderer is ever built, so the view shows the reason.
     gpu_error: Option<String>,
@@ -208,12 +239,12 @@ impl SceneView {
             target: None,
             cam: Fly::default(),
             projection: Projection::Scene,
-            gizmo_pixels: super::gizmo::GIZMO_PIXELS,
+            gizmo_pixels: 88.,
             gizmo_stroke: 2.5,
             tool: Tool::Move,
             space: Space::World,
             snap: false,
-            surface_drop: false,
+            surface_drop: true,
             grid: true,
             colliders: ColliderOverlay::default(),
             shape: None,
@@ -225,6 +256,22 @@ impl SceneView {
             secondary: None,
             keyboard: None,
             looking: false,
+            through: None,
+            flight: None,
+            preview: Default::default(),
+            follow: None,
+            marks: Default::default(),
+            bookmarks: Vec::new(),
+            bookmarks_open: false,
+            fov: None,
+            aspect: 16. / 9.,
+            view_aspect: 16. / 9.,
+            icons: true,
+            handles: true,
+            clean: false,
+            centered: false,
+            marquee: None,
+            ghost: None,
             error: None,
             gpu_error: None,
         }
@@ -247,7 +294,17 @@ impl SceneView {
 
     /// The camera the view draws with (pose of the fly camera, lens of the scene camera).
     fn camera(&self, doc: &SceneDocument) -> Camera {
+        if let Some(mut c) = self.through.as_ref().and_then(|t| camera::lens(doc, &t.id)) {
+            // A view narrower than the game still shows the whole frame.
+            let fit = (self.aspect / self.view_aspect).max(1.);
+            c.fov = (2. * ((c.fov.to_radians() * 0.5).tan() * fit).atan()).to_degrees().min(170.);
+            c.ortho = c.ortho.map(|height| height * fit);
+            return c;
+        }
         let mut c = doc.world.scene.camera;
+        if let Some(fov) = self.fov {
+            c.fov = fov;
+        }
         c.position = self.cam.pos;
         c.rotation = self.cam.rotation();
         c.ortho = match self.projection {
@@ -265,15 +322,27 @@ impl SceneView {
 
     /// Moves the camera so the node fills the view.
     pub fn focus(&mut self, doc: &SceneDocument, id: &NodeId) {
-        let Some(oid) = doc.object(id) else { return };
-        let (center, radius) = node_sphere(doc, oid);
-        let fov = doc.world.scene.camera.fov.clamp(10.0, 120.0).to_radians();
-        let distance = (radius / (fov * 0.5).tan() * 1.4).max(1.5);
-        self.cam.distance = distance;
-        self.cam.pos = center - self.cam.forward() * distance;
-        if self.camera(doc).ortho.is_some() {
-            self.projection = Projection::Ortho(2.8 * radius);
+        // The whole selection, when the node belongs to one.
+        let ids = if doc.is_selected(id) { doc.selection() } else { std::slice::from_ref(id) };
+        let mut bounds = engine::Aabb::EMPTY;
+        for oid in ids.iter().filter_map(|id| doc.object(id)) {
+            let (center, radius) = node_sphere(doc, oid);
+            let own = engine::Aabb { min: center - Vec3::splat(radius * 0.58), max: center + Vec3::splat(radius * 0.58) };
+            bounds = bounds.union(&own);
         }
+        if bounds.is_empty() {
+            return;
+        }
+        let center = (bounds.min + bounds.max) * 0.5;
+        let radius = ((bounds.max - bounds.min).length() * 0.5).max(0.25);
+        let fov = self.fov.unwrap_or(doc.world.scene.camera.fov).clamp(10.0, 120.0).to_radians();
+        let mut to = self.cam;
+        to.roll = 0.0;
+        to.distance = (radius / (fov * 0.5).tan() * 1.4).max(1.5);
+        to.pos = center - to.forward() * to.distance;
+        let projection =
+            if self.through.is_none() && self.camera(doc).ortho.is_some() { Projection::Ortho(2.8 * radius) } else { self.projection };
+        self.go_to(to, projection);
     }
 
     fn ensure_gpu(&mut self, size: (u32, u32)) -> bool {
@@ -293,26 +362,7 @@ impl SceneView {
             return true;
         }
         renderer.resize(size.0, size.1);
-        let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("spark scene view"),
-            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[VIEW_FORMAT],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(VIEW_FORMAT), ..Default::default() });
-        let egui_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut egui_renderer = rs.renderer.write();
-        let id = match &self.target {
-            Some(old) => {
-                egui_renderer.update_egui_texture_from_wgpu_texture(&rs.device, &egui_view, wgpu::FilterMode::Linear, old.id);
-                old.id
-            }
-            None => egui_renderer.register_native_texture(&rs.device, &egui_view, wgpu::FilterMode::Linear),
-        };
+        let (texture, view, id) = make_target(rs, "spark scene view", size, self.target.as_ref().map(|old| old.id));
         self.target = Some(Target { _texture: texture, view, id, size });
         true
     }
@@ -323,9 +373,25 @@ impl SceneView {
         let saved = doc.world.scene.camera;
         doc.world.scene.camera = cam;
         doc.world.canvas.set_output_size(target.size.0, target.size.1);
+        let mut masked = Vec::new();
+        for (oid, branch) in doc.mask() {
+            let node = &mut doc.world.scene[oid];
+            if branch {
+                masked.push((oid, std::mem::replace(&mut node.visible, false), None));
+            } else {
+                masked.push((oid, node.visible, node.mesh.take()));
+            }
+        }
         let world = &doc.world;
         let result = crate::workspace::run_guarded(|| r.render_to_view(world, &target.view, VIEW_FORMAT));
         doc.world.scene.camera = saved;
+        // In reverse: a node can be both hidden and outside the isolated set.
+        for (oid, visible, mesh) in masked.into_iter().rev() {
+            doc.world.scene[oid].visible = visible;
+            if mesh.is_some() {
+                doc.world.scene[oid].mesh = mesh;
+            }
+        }
         self.error = match result {
             Ok(Ok(_)) => None,
             Ok(Err(e)) | Err(e) => Some(e),
@@ -356,59 +422,79 @@ impl SceneView {
             }
             return;
         }
+        self.view_aspect = rect.width() / rect.height();
+        self.advance(ui.ctx(), doc);
+        let before = (self.cam, self.projection);
         self.interact(ui, &response, doc, hierarchy, events);
-        let drop_hint = response.dnd_hover_payload::<AssetDrag>().and_then(|path| self.drop_asset(&path.0, &response, doc, events));
+        self.commit_navigation(ui.ctx(), doc, before, events);
+        self.drop_assets(&response, doc, events);
         self.render(doc);
         if let Some(target) = &self.target {
             ui.painter().image(target.id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.overlay(ui, rect, doc);
-        if let Some((pos, label, valid)) = drop_hint {
-            let paint = ui.painter_at(rect);
-            let color = if valid { theme::OK } else { theme::WARN };
-            paint.circle_stroke(pos, 7.0, Stroke::new(2.0, color));
-            if !valid {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
-            }
-            if rect.width() > 160.0 && rect.height() > 95.0 {
-                let text = paint.layout(label.to_owned(), FontId::proportional(12.0), color, rect.width() - 24.0);
-                let center = rect.center_bottom() - egui::vec2(0.0, text.size().y * 0.5 + 13.0);
-                let area = Rect::from_center_size(center, text.size());
-                paint.rect_filled(area.expand(5.0), theme::RADIUS, theme::PANEL);
-                paint.galley(area.min, text, color);
-            }
-        }
+        self.paint_ghost(ui, rect, doc);
         if response.has_focus() {
             theme::focus_ring(ui, rect.shrink(1.));
         }
-        self.orientation_gizmo(ui, rect, doc);
+        self.camera_frame(ui, rect, doc, events);
+        if self.clean {
+            let mut leave = false;
+            self.pill(ui, rect, 1, &format!("{}  {}", theme::icon::EYE, crate::keys::Cmd::CleanView.hint()), theme::TEXT_DIM, |ui| {
+                leave = theme::icon_button_sized(ui, theme::icon::CLOSE, false, t("sceneview.leave_clean"), 22.).clicked();
+            });
+            self.clean = !leave;
+            return;
+        }
         self.toolbars(ui, rect, doc, events);
+        let before = (self.cam, self.projection);
+        self.orientation_gizmo(ui, rect, doc);
+        self.commit_navigation(ui.ctx(), doc, before, events);
         self.shape_controls(ui, rect, doc);
+        self.isolation_pill(ui, rect, doc);
+        self.camera_preview(ui, rect, doc, events);
     }
 
     /// The floating toolbars over the view: the tools on the left (Q / W / E / R), the view options on the right.
     fn toolbars(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         use theme::icon;
-        let strip = Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(40.0, rect.height() - 20.0));
-        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::top_down(egui::Align::Min)));
+        let short = rect.height() < 148.;
+        let tiny = rect.height() < 96.;
+        let strip = if short {
+            Rect::from_min_size(rect.left_bottom() + egui::vec2(6., -40.), egui::vec2(rect.width() - 12., 36.))
+        } else {
+            Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(40.0, rect.height() - 20.0))
+        };
+        let mut left = ui.new_child(egui::UiBuilder::new().id_salt("transform-tools").max_rect(strip).layout(if short {
+            egui::Layout::left_to_right(egui::Align::Center)
+        } else {
+            egui::Layout::top_down(egui::Align::Min)
+        }));
         theme::overlay_frame().show(&mut left, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(2.);
+            let side = if short {
+                ((strip.width() - if tiny { 74. } else { 24. }) / 5.).clamp(16., 28.)
+            } else {
+                ((rect.height() - 48.) / 5.).min(28.)
+            };
             for (tool, glyph, label, key) in [
-                (Tool::Select, icon::SELECT, "sceneview.select", "Q"),
-                (Tool::Move, icon::MOVE, "sceneview.move", "W"),
-                (Tool::Rotate, icon::ROTATE, "sceneview.rotate", "E"),
-                (Tool::Scale, icon::SCALE, "sceneview.scale", "R"),
+                (Tool::Select, icon::SELECT, "sceneview.select", Cmd::ToolSelect),
+                (Tool::Move, icon::MOVE, "sceneview.move", Cmd::ToolMove),
+                (Tool::Rotate, icon::ROTATE, "sceneview.rotate", Cmd::ToolRotate),
+                (Tool::Scale, icon::SCALE, "sceneview.scale", Cmd::ToolScale),
             ] {
                 let label = if self.shape.is_some() && tool == Tool::Scale { "view_tools.size" } else { label };
-                if theme::icon_button_sized(ui, glyph, self.tool == tool, &format!("{} ({key})", t(label)), 28.0).clicked() {
+                if theme::icon_button_sized(ui, glyph, self.tool == tool, &with_keys(t(label), key), side).clicked() {
                     self.set_tool(tool);
                 }
             }
             ui.add_space(2.0);
-            let (line, _) = ui.allocate_exact_size(egui::vec2(28.0, 1.0), egui::Sense::hover());
-            ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
+            if !short {
+                let (line, _) = ui.allocate_exact_size(egui::vec2(side, 1.0), egui::Sense::hover());
+                ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
+            }
             ui.add_space(2.0);
-            if theme::icon_button_sized(ui, icon::FRAME, false, &format!("{} (F)", t("sceneview.frame")), 28.0).clicked() {
+            if theme::icon_button_sized(ui, icon::FRAME, false, &with_keys(t("sceneview.frame"), Cmd::Frame), side).clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
                 } else {
@@ -417,17 +503,22 @@ impl SceneView {
             }
         });
 
-        let bar = rect.shrink(10.0);
-        if bar.width() < 90.0 || bar.height() < 34.0 {
+        let mut controls = rect.shrink(10.);
+        if !short {
+            controls.min.x += 46.;
+        }
+        if controls.width() < 40. || controls.height() < 34. {
             return;
         }
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)));
+        let mut right = ui.new_child(
+            egui::UiBuilder::new().id_salt("scene-options").max_rect(controls).layout(egui::Layout::right_to_left(egui::Align::Min)),
+        );
         theme::overlay_frame().show(&mut right, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                // Always keep both sets of controls available. On a narrow dock they share a single flyout.
-                let compact = bar.width() < 460.0;
-                let view = if bar.width() >= 160.0 {
+                ui.spacing_mut().item_spacing.x = 2.;
+                let compact = controls.width() < 206. || tiny;
+                let labels = controls.width() >= 425.;
+                let view = if !tiny && (compact || labels) && controls.width() >= 100.0 {
                     theme::tool_button(
                         ui,
                         icon::EYE,
@@ -445,20 +536,27 @@ impl SceneView {
                         ui.set_width(260.0);
                         ui.spacing_mut().item_spacing.y = 6.0;
                         if compact {
+                            theme::section_bar(ui, icon::SNAP, t("sections.axes_help"));
                             self.axes_controls(ui);
                             ui.separator();
                             self.snap_controls(ui);
                             ui.separator();
                         }
+                        theme::section_bar(ui, icon::CAMERA, t("sections.projection"));
                         let camera = self.camera(doc);
                         let mut ortho = camera.ortho.is_some();
                         if ui.checkbox(&mut ortho, t("view_tools.ortho")).changed() {
                             self.toggle_projection(&camera);
                         }
-                        ui.checkbox(&mut self.grid, t("sceneview.grid"));
+                        ui.label(t("sections.fly_speed")).on_hover_text(t("studio.nav"));
+                        ui.spacing_mut().slider_width = 154.;
+                        ui.add(egui::Slider::new(&mut self.cam.speed, 0.2..=500.).logarithmic(true).suffix(" m/s").max_decimals(1));
+                        self.view_controls(ui, doc);
+                        theme::section_bar(ui, icon::EYE, t("sections.display"));
+                        self.display_controls(ui);
                         ui.collapsing(t("view_tools.handles"), |ui| {
                             ui.horizontal(|ui| {
-                                for pixels in [96., 120., 144.] {
+                                for pixels in [64., 88., 120., 144.] {
                                     ui.selectable_value(&mut self.gizmo_pixels, pixels, format!("{pixels}"));
                                 }
                             });
@@ -469,6 +567,12 @@ impl SceneView {
                             ui.add(egui::Label::new(t("sceneview.help")).wrap());
                         });
                     });
+                if !tiny && controls.width() >= 145. && theme::icon_button(ui, icon::GRID, self.grid, &Cmd::ToggleGrid.hint()).clicked() {
+                    self.grid = !self.grid;
+                }
+                if !compact {
+                    self.camera_menu(ui, events);
+                }
                 if !compact {
                     theme::divider(ui);
                     let effective = self.snap != ui.input(|i| i.modifiers.command);
@@ -476,7 +580,7 @@ impl SceneView {
                     let snap = theme::tool_button(
                         ui,
                         icon::SNAP,
-                        &format!("{}: {step} {}", t("view_tools.snap"), icon::CARET_DOWN),
+                        &if labels { format!("{step} {}", icon::CARET_DOWN) } else { String::new() },
                         if effective { theme::ACCENT } else { theme::TEXT_DIM },
                         t("sceneview.snap_hint"),
                     );
@@ -495,7 +599,7 @@ impl SceneView {
                     let axes = theme::tool_button(
                         ui,
                         glyph,
-                        &format!("{}: {name} {}", t("view_tools.axes"), icon::CARET_DOWN),
+                        &if labels { format!("{name} {}", icon::CARET_DOWN) } else { String::new() },
                         theme::TEXT_DIM,
                         if self.tool == Tool::Scale { t("view_tools.own") } else { t("sceneview.space_hint") },
                     );
@@ -525,6 +629,10 @@ impl SceneView {
             ui.radio_value(&mut self.space, Space::World, t("view_tools.world"));
             ui.radio_value(&mut self.space, Space::Local, t("view_tools.local"));
         }
+        ui.separator();
+        ui.strong(crate::keys::with_keys(t("sceneview.pivot"), Cmd::TogglePivot));
+        ui.radio_value(&mut self.centered, false, t("sceneview.pivot_own"));
+        ui.radio_value(&mut self.centered, true, t("sceneview.pivot_center"));
     }
 
     fn step_label(&self, effective: bool) -> String {
@@ -575,10 +683,12 @@ impl SceneView {
         ui.add(egui::Label::new(RichText::new(t("view_tools.ctrl")).small().color(theme::TEXT_DIM)).wrap());
     }
 
-    fn keys(&mut self, ui: &egui::Ui, response: &egui::Response, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        if self.dragging.is_some() || self.candidate.is_some() {
+    /// Escape belongs to the view itself. Every other key is a command of the workspace.
+    fn keys(&mut self, ui: &egui::Ui, response: &egui::Response, doc: &mut SceneDocument) {
+        if self.dragging.is_some() || self.candidate.is_some() || self.marquee.is_some() {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.candidate = None;
+                self.marquee = None;
                 self.cancel_drag(doc);
             }
             return;
@@ -591,54 +701,35 @@ impl SceneView {
         {
             return;
         }
-        let pressed = |k| ui.input(|i| i.key_pressed(k) && !i.modifiers.command);
-        if pressed(egui::Key::Escape) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.finish_shape();
-        }
-        if pressed(egui::Key::Q) {
-            self.set_tool(Tool::Select);
-        }
-        if pressed(egui::Key::W) {
-            self.tool = Tool::Move;
-        }
-        if pressed(egui::Key::E) {
-            self.tool = Tool::Rotate;
-        }
-        if pressed(egui::Key::R) {
-            self.tool = Tool::Scale;
-        }
-        if pressed(egui::Key::F)
-            && let Some(id) = doc.primary().cloned()
-        {
-            self.focus(doc, &id);
-        }
-        if pressed(egui::Key::Delete)
-            && let Err(e) = doc.delete_selected()
-        {
-            events.push(SceneEvent::Error(e));
-        }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D))
-            && let Err(e) = doc.duplicate_selected()
-        {
-            events.push(SceneEvent::Error(e));
         }
     }
 
     fn gizmo(&self, doc: &SceneDocument, cam: &Camera, screen: Vec2) -> Option<Gizmo> {
-        if self.tool == Tool::Select {
+        if self.tool == Tool::Select || !self.handles || self.clean {
             return None;
         }
         if self.shape.is_some() {
             return self.shape_gizmo(doc, cam, screen);
         }
+        if doc.masked(doc.primary()?) || doc.selection().iter().all(|id| doc.is_locked(id)) {
+            return None;
+        }
         let oid = doc.object(doc.primary()?)?;
         let world = doc.world.scene.world_matrix(oid);
-        let origin = world.w_axis.truncate();
+        let origin = if self.centered { self.selection_center(doc) } else { world.w_axis.truncate() };
         // Keep the hit target finite at zero scale, so a failed world
         // drag can explain which parent needs repair in the inspector.
         let rotation = if world.determinant().is_normal() { world.to_scale_rotation_translation().1 } else { Quat::IDENTITY };
         let mut gizmo = Gizmo::new(origin, rotation, self.effective_space(), cam, screen.y);
-        gizmo.size *= self.gizmo_pixels / super::gizmo::GIZMO_PIXELS;
+        // Painting and picking share this size. Reserve the floating toolbar and the arrow tip.
+        let (p, _) = cam.world_to_screen(origin, screen)?;
+        let room = (p.x - 12.).min(screen.x - p.x - 12.).min(p.y - 56.).min(screen.y - p.y - 12.);
+        if room < 18. {
+            return None;
+        }
+        gizmo.size *= self.gizmo_pixels.min(room) / super::gizmo::GIZMO_PIXELS;
         Some(gizmo)
     }
 
@@ -662,6 +753,7 @@ impl SceneView {
                 let nodes: Vec<_> = doc
                     .selected_roots()
                     .into_iter()
+                    .filter(|id| !doc.is_locked(id))
                     .filter_map(|id| {
                         let oid = doc.object(&id)?;
                         let o = &doc.world.scene[oid];
@@ -674,11 +766,21 @@ impl SceneView {
                     events.push(SceneEvent::Error(reason));
                     return;
                 }
-                self.candidate = Some(Dragging { drag, target: DragTarget::Nodes(nodes), last: None, applied: false });
+                self.candidate = Some(Dragging { drag, target: DragTarget::Nodes(nodes), last: None, copies: false, applied: false });
             }
         }
         if response.drag_started_by(primary) {
             self.dragging = self.candidate.take();
+            if ui.input(|i| i.modifiers.alt)
+                && let Some(drag) = &mut self.dragging
+                && let Err(e) = drag.copy(doc)
+            {
+                self.dragging = None;
+                events.push(SceneEvent::Error(e));
+            }
+            if self.dragging.is_none() && self.shape.is_none() && !response.dnd_hover_payload::<AssetDrag>().is_some() {
+                self.marquee = ui.input(|i| i.pointer.press_origin());
+            }
         } else if self.candidate.is_some() && !ui.input(|i| i.pointer.primary_down()) {
             self.candidate = None;
             return;
@@ -708,6 +810,10 @@ impl SceneView {
             ui.ctx().request_repaint();
             return;
         }
+        if self.marquee.is_some() {
+            self.select_marquee(ui, rect, doc);
+            return;
+        }
         if response.clicked() {
             let Some(p) = response.interact_pointer_pos() else { return };
             match self.pick(doc, &cam, screen, local(p)) {
@@ -732,63 +838,12 @@ impl SceneView {
 
     /// The node under the mouse: lights, cameras and empties by their icon, else the meshes.
     fn pick(&self, doc: &SceneDocument, cam: &Camera, screen: Vec2, mouse: Vec2) -> Option<NodeId> {
-        if let Some(marker) = self.markers(doc, cam, screen).into_iter().find(|m| m.hit(mouse)) {
+        if let Some(marker) = self.markers(doc, cam, screen).into_iter().find(|m| m.hit(mouse) && !doc.is_locked(m.id)) {
             return Some(marker.id.clone());
         }
         let (origin, dir) = cam.screen_to_ray(mouse, screen);
-        let hit = doc.world.pick_from_view(cam.position, origin, dir, cam.far.max(1000.0), None)?;
+        let hit = pick_visible(doc, origin, dir, cam.far.max(1000.))?;
         doc.id_of(hit.object)
-    }
-
-    fn drop_asset(
-        &self,
-        path: &Path,
-        response: &egui::Response,
-        doc: &mut SceneDocument,
-        events: &mut Vec<SceneEvent>,
-    ) -> Option<(Pos2, &'static str, bool)> {
-        let released = response.dnd_release_payload::<AssetDrag>().is_some();
-        let Some(game) = super::hierarchy::prefab_game_path(doc.root(), path) else {
-            if released {
-                events.push(SceneEvent::Info(t("sceneview.drop_prefab_only").into()));
-            }
-            return None;
-        };
-        // A drag started in Project never hovers Scene in egui's sense. The DnD
-        // response already checked contains_pointer; map the pointer to this dock.
-        let (pointer, shift) = response.ctx.input(|i| (i.pointer.latest_pos(), i.modifiers.shift));
-        let mut p = pointer?;
-        if let Some(transform) = response.ctx.layer_transform_from_global(response.layer_id) {
-            p = transform * p;
-        }
-        let rect = response.rect;
-        let cam = self.camera(doc);
-        let (o, d) = cam.screen_to_ray(Vec2::new(p.x - rect.min.x, p.y - rect.min.y), Vec2::new(rect.width(), rect.height()));
-        let surface = self.surface_drop != shift;
-        let at = if surface {
-            surface_point(doc, cam.position, o, d, cam.far)
-        } else {
-            Some(super::gizmo::plane_hit(Vec3::ZERO, Vec3::Y, o, d).unwrap_or_else(|| self.spawn_point()))
-        };
-        if released {
-            match at {
-                Some(at) => {
-                    if let Err(e) = place_prefab(doc, &game, at) {
-                        events.push(SceneEvent::Error(e));
-                    }
-                }
-                None => events.push(SceneEvent::Info(t("view_tools.no_surface").to_owned())),
-            }
-            return None;
-        }
-        let hint = if at.is_none() {
-            t("view_tools.no_surface")
-        } else if surface {
-            t("view_tools.surface_target")
-        } else {
-            t("view_tools.ground_target")
-        };
-        Some((p, hint, at.is_some()))
     }
 
     // ------------------------------------------------------------------ overlay
@@ -806,7 +861,7 @@ impl SceneView {
                 painter.line_segment([pa, pb], stroke);
             }
         };
-        if self.grid {
+        if self.grid && !self.clean {
             for i in -GRID..=GRID {
                 let f = i as f32;
                 let (color, width) = match i {
@@ -819,6 +874,7 @@ impl SceneView {
                 segment(Vec3::new(-g, 0.0, f), Vec3::new(g, 0.0, f), Stroke::new(width, color.unwrap_or(AXIS_COLORS[0])));
             }
         }
+        self.camera_bounds(doc, &mut |a, b, stroke| segment(a, b, stroke));
         for marker in self.markers(doc, &cam, screen) {
             let p = to_pos(marker.pos);
             if marker.compact {
@@ -843,7 +899,7 @@ impl SceneView {
             theme::symbol(&painter, p, glyph, 15.0, color);
         }
         // The extra visual bounds would obscure the editable collision volume.
-        for id in doc.selection().iter().filter(|_| self.shape.is_none()) {
+        for id in doc.selection().iter().filter(|id| self.shape.is_none() && !self.clean && !doc.masked(id)) {
             let Some(oid) = doc.object(id) else { continue };
             let c = if let Some(bounds) = terrain_bounds(doc, oid) {
                 bounds.corners()
@@ -856,10 +912,10 @@ impl SceneView {
                 box_corners(b.min, b.max).map(|p| m.transform_point3(p))
             };
             for (a, z) in BOX_EDGES {
-                segment(c[a], c[z], Stroke::new(1.5, theme::ACCENT));
+                segment(c[a], c[z], Stroke::new(1.5, if doc.is_locked(id) { theme::WARN } else { theme::ACCENT }));
             }
         }
-        for outline in self.colliders.outlines(doc) {
+        for outline in if self.clean { &[] } else { self.colliders.outlines(doc) } {
             let tint = if outline.sensor { Color32::from_rgb(228, 143, 255) } else { Color32::from_rgb(100, 235, 155) };
             let stroke = if outline.selected { Stroke::new(2., tint) } else { Stroke::new(1., tint.gamma_multiply(0.58)) };
             for &[a, b] in &outline.lines {
@@ -982,25 +1038,56 @@ impl SceneView {
             painter.rect_filled(area, theme::RADIUS, Color32::from_black_alpha(212));
             painter.galley(area.min + egui::vec2(6., 4.), text, Color32::WHITE);
         }
-        let projection = if cam.ortho.is_some() { t("view_tools.ortho") } else { t("view_tools.perspective") };
-        let info = format!("{}  ·  {projection}  ·  {:.1} m/s", doc.game_path(), self.cam.speed);
-        let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), Color32::from_gray(210));
-        let at = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
-        painter.rect_filled(
-            Rect::from_min_size(at - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0)),
-            6.0,
-            Color32::from_black_alpha(120),
-        );
-        painter.galley(at, galley, Color32::from_gray(210));
+        if rect.height() < 197. {
+            return;
+        }
+        if self.wants_keyboard() {
+            let label = format!("{}   {:.1} m/s", theme::icon::CAMERA, self.cam.speed);
+            let text = painter.layout_no_wrap(label, FontId::monospace(12.), theme::TEXT);
+            let at = rect.right_bottom() - text.size() - egui::vec2(15., 14.);
+            painter.rect_filled(Rect::from_min_size(at, text.size()).expand2(egui::vec2(7., 4.)), 3., Color32::from_black_alpha(185));
+            painter.galley(at, text, theme::TEXT);
+        }
     }
 }
 
 impl Drop for SceneView {
     fn drop(&mut self) {
+        self.free_preview();
         if let (Some(rs), Some(target)) = (&self.gpu, &self.target) {
             rs.renderer.write().free_texture(&target.id);
         }
     }
+}
+
+/// A texture the engine renders into and egui draws. `old` is the egui id to reuse.
+fn make_target(
+    rs: &egui_wgpu::RenderState,
+    label: &str,
+    size: (u32, u32),
+    old: Option<egui::TextureId>,
+) -> (wgpu::Texture, wgpu::TextureView, egui::TextureId) {
+    let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[VIEW_FORMAT],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(VIEW_FORMAT), ..Default::default() });
+    let egui_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut egui_renderer = rs.renderer.write();
+    let id = match old {
+        Some(id) => {
+            egui_renderer.update_egui_texture_from_wgpu_texture(&rs.device, &egui_view, wgpu::FilterMode::Linear, id);
+            id
+        }
+        None => egui_renderer.register_native_texture(&rs.device, &egui_view, wgpu::FilterMode::Linear),
+    };
+    (texture, view, id)
 }
 
 /// The command for the current state of a drag: the changed transform properties of every moved node, in one batch.
@@ -1022,9 +1109,16 @@ fn drag_command(tool: Tool, delta: Delta, pivot: Vec3, nodes: &[(NodeId, NodeSta
     Command::Batch(cmds)
 }
 
+/// Clicks go through what the view hides and through locked objects.
+fn pick_visible(doc: &SceneDocument, origin: Vec3, ray: Vec3, far: f32) -> Option<engine::PickHit> {
+    doc.cast(origin, ray, far, SceneDocument::untouchable)
+}
+
 /// Match object picking: snap to actual triangles of the frontmost visible mesh, not a collider or its AABB.
-fn surface_point(doc: &SceneDocument, eye: Vec3, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
-    doc.world.pick_from_view(eye, origin, ray, far, None).map(|h| h.point).filter(|p| p.is_finite())
+/// A locked floor is still a floor.
+fn surface_point(doc: &SceneDocument, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
+    let hidden = |doc: &SceneDocument, oid: ObjectId| doc.id_of(oid).is_some_and(|id| doc.masked(&id));
+    doc.cast(origin, ray, far, hidden).map(|h| h.point).filter(|p| p.is_finite())
 }
 
 /// SceneDocument takes positions in the parent's space. A nested instance must hit the
@@ -1103,6 +1197,9 @@ impl SceneView {
     /// Both drawing and picking use this order; suppressed pivots must not intercept a mesh click.
     fn markers<'a>(&self, doc: &'a SceneDocument, cam: &Camera, screen: Vec2) -> Vec<Marker<'a>> {
         use std::collections::{HashMap, HashSet};
+        if !self.icons || self.clean {
+            return Vec::new();
+        }
         const GAP: f32 = 26.0; // 22 pt icon, outline and breathing space
         const GROUP_GAP: f32 = 48.0; // also the search cell size
         let scene = &doc.world.scene;
@@ -1115,6 +1212,9 @@ impl SceneView {
                 continue;
             }
             let Some(id) = doc.world.node_id_of(oid) else { continue };
+            if doc.masked(id) || self.through.as_ref().is_some_and(|t| t.id == *id) {
+                continue;
+            }
             let Some((pos, depth)) = cam.world_to_screen(scene.world_position(oid), screen) else { continue };
             if !(0.0..=1.0).contains(&depth) || !(0.0..screen.x).contains(&pos.x) || !(0.0..screen.y).contains(&pos.y) {
                 continue;
@@ -1208,8 +1308,8 @@ fn terrain_bounds(doc: &SceneDocument, owner: ObjectId) -> Option<engine::Aabb> 
 
 /// Center and radius of what a node shows (its mesh bounds, or 1 m around it).
 fn node_sphere(doc: &SceneDocument, oid: ObjectId) -> (Vec3, f32) {
-    let b = terrain_bounds(doc, oid).unwrap_or_else(|| doc.world.scene.world_bounds(oid));
-    if b.is_empty() {
+    let b = terrain_bounds(doc, oid).unwrap_or_else(|| doc.branch_bounds(oid));
+    if b.is_empty() || b.min == b.max {
         return (doc.world.scene.world_position(oid), 1.0);
     }
     ((b.min + b.max) * 0.5, ((b.max - b.min).length() * 0.5).max(0.25))

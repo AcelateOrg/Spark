@@ -24,14 +24,18 @@
 mod ai;
 mod app;
 mod brand;
+mod dnd;
 mod drafts;
 mod i18n;
+mod keys;
 mod logcap;
 #[allow(unsafe_code)] // Win32 cursor calls, see the SAFETY comments
 mod os;
 mod process;
 
 mod preview;
+mod project_index;
+mod project_state;
 mod scene;
 mod settings;
 mod syntax;

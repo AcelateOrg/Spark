@@ -19,17 +19,20 @@ impl AssistantPanel {
         egui::ScrollArea::vertical().id_salt("ai-setup").auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width((ui.available_width() - 8.0).max(1.0));
             ui.spacing_mut().item_spacing.y = 6.0;
-            theme::caption(ui, t("ai.provider"));
+            theme::section_bar(ui, icon::SETTINGS, t("ai.provider"));
             let names = ["Claude", t("ai.openai")];
-            egui::ComboBox::from_id_salt("ai-provider")
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(names[self.provider.min(1)])
-                .show_ui(ui, |ui| {
-                    for (i, n) in names.iter().enumerate() {
-                        ui.selectable_value(&mut self.provider, i, *n);
+            ui.horizontal_wrapped(|ui| {
+                let w = ((ui.available_width() - 6.) * 0.5).max(90.);
+                for (index, name) in names.into_iter().enumerate() {
+                    if ui
+                        .add_sized([w, 30.], egui::Button::selectable(index == self.provider, name).truncate())
+                        .on_hover_text(name)
+                        .clicked()
+                    {
+                        self.provider = index;
                     }
-                });
+                }
+            });
             if self.provider == 0 {
                 theme::caption(ui, t("ai.model"));
                 let custom = t("ai.custom_model");

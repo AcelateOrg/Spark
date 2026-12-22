@@ -1,10 +1,11 @@
 //! Project menu, play controls, status and command palette.
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
+use eframe::egui::{self, RichText};
 
 use super::palette::{self, Entry, Group};
 use super::{Action, Tab, Workspace, explorer, game, insert_presets, tab_visible};
 use crate::i18n::{t, tf};
+use crate::keys::{Cmd, with_keys};
 use crate::theme::{self, icon};
 use game::GameState;
 
@@ -41,7 +42,7 @@ impl BarPlan {
         let font = egui::TextStyle::Button.resolve(ui.style());
         let measure = |name: &str| ui.painter().layout_no_wrap(name.into(), font.clone(), theme::TEXT).size().x;
         // MenuBar replaces normal spacing. Account for each button's margins, not just its text.
-        let menu_w: f32 = MENU_KEYS.into_iter().map(|name| measure(t(name)) + 2.0 * ui.spacing().button_padding.x + 7.0).sum();
+        let menu_w: f32 = MENU_KEYS.into_iter().map(|name| measure(t(name)) + 2.0 * ui.spacing().button_padding.x.min(4.) + GAP).sum();
         let global_x = bar.right() - GLOBALS;
         let latest_play = global_x - GROUP_GAP - TRANSPORT;
         let left_limit = (latest_play - GROUP_GAP - bar.left()).max(0.0);
@@ -51,7 +52,7 @@ impl BarPlan {
         let desired = BRAND + (measure(project) + 30.0).clamp(84.0, 198.0);
         let project_w = desired.min(available);
         let end = bar.left() + project_w + menu_w;
-        let play_x = (bar.center().x - BUTTON - GAP * 0.5).max(end + GROUP_GAP).min(latest_play);
+        let play_x = (bar.center().x - TRANSPORT * 0.5).max(end + GROUP_GAP).min(latest_play);
         let rect = |x, w| egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(w, bar.height()));
         Self {
             project: rect(bar.left(), project_w),
@@ -76,15 +77,15 @@ struct Transport;
 impl Transport {
     fn show(ui: &mut egui::Ui, state: GameState, embedded: bool, actions: &mut Vec<Action>) {
         if state == GameState::Stopped {
-            let toggle = theme::icon_button_sized(ui, icon::RUN, false, &format!("{} (F5)", t("game.run")), BUTTON);
+            let toggle = theme::icon_button_sized(ui, icon::RUN, false, &with_keys(t("game.run"), Cmd::Play), BUTTON);
             if toggle.clicked() {
                 actions.push(Action::TogglePlay);
             }
             let arrow = theme::icon_button_sized(ui, icon::CARET_DOWN, false, t("shell.launch"), BUTTON);
             egui::Popup::menu(&arrow).show(|ui| {
-                let first = ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F7));
+                let (first, play_key) = (Cmd::FirstFrame.keys(), Cmd::Play.keys());
                 for (glyph, label, key, action) in [
-                    (icon::RUN, t("game.run"), "F5", Action::TogglePlay),
+                    (icon::RUN, t("game.run"), play_key.as_str(), Action::TogglePlay),
                     (icon::FIRST_FRAME, t("game.first_frame"), first.as_str(), Action::FirstFrame),
                     (icon::VIEWPORT, t("game.run_devtools"), "", Action::Run),
                     (icon::SETTINGS, t("project_options.title"), "", Action::ProjectSettings),
@@ -103,10 +104,10 @@ impl Transport {
         let stop = if embedded { t("game.stop_embedded_hint") } else { t("game.stop_external_hint") };
         let pause = if paused { t("game.resume") } else { t("game.pause") };
         let commands = [
-            (icon::STOP, format!("{stop} (Shift+F5)"), state != GameState::Stopping, Action::Stop),
-            (if paused { icon::RUN } else { icon::PAUSE }, format!("{pause} (F6)"), ready, Action::TogglePause),
-            (icon::STEP, format!("{} (F7)", t("game.step")), ready, Action::Step),
-            (icon::RESTART, format!("{} (Ctrl+F5)", t("game.restart")), state != GameState::Stopping, Action::Restart),
+            (icon::STOP, with_keys(stop, Cmd::Stop), state != GameState::Stopping, Action::Stop),
+            (if paused { icon::RUN } else { icon::PAUSE }, with_keys(pause, Cmd::Pause), ready, Action::TogglePause),
+            (icon::STEP, with_keys(t("game.step"), Cmd::Step), ready, Action::Step),
+            (icon::RESTART, with_keys(t("game.restart"), Cmd::Restart), state != GameState::Stopping, Action::Restart),
         ];
         for (glyph, mut hint, enabled, action) in commands {
             if !enabled {
@@ -143,7 +144,8 @@ impl Workspace {
         let recent = self.recent_work.as_ref().filter(|tab| tab_visible(&self.dock, tab));
         let current = self.focused_work();
         if self.scene_focus && self.editing_scene_visible() {
-            let scene_tab = |tab: &&Tab| matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview);
+            let scene_tab =
+                |tab: &&Tab| matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview);
             if let Some(tab) = current.filter(scene_tab).or_else(|| recent.filter(scene_tab)) {
                 return Some(tab);
             }
@@ -164,6 +166,7 @@ impl Workspace {
                     | Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::ParticlePreview
                     | Tab::Start
                     | Tab::Doc(_)
                     | Tab::Asset(_) => {
@@ -186,7 +189,7 @@ impl Workspace {
     pub(super) fn work_area(&self) -> WorkArea {
         match self.work_tab() {
             Some(Tab::Viewport) => WorkArea::Game,
-            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview) => WorkArea::Scene,
+            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview) => WorkArea::Scene,
             Some(Tab::Asset(_)) => WorkArea::Asset,
             _ => WorkArea::Script,
         }
@@ -197,10 +200,22 @@ impl Workspace {
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
         let plan = BarPlan::fit(ui, bar, &self.project.title);
         let mut project = BarPlan::row(ui, "project-switch", plan.project);
-        if plan.project.width() >= BRAND + 40.0 {
+        if plan.compact && plan.project.width() >= BRAND + 40. {
+            if theme::icon_button_sized(&mut project, icon::HIERARCHY, tab_visible(&self.dock, &Tab::Hierarchy), t("tab.hierarchy"), BRAND)
+                .clicked()
+            {
+                actions.push(Action::ShowTab(Tab::Hierarchy));
+            }
+        } else if plan.project.width() >= BRAND + 40.0 {
             crate::brand::mark(&mut project, 18.0, theme::ACCENT);
         }
-        let name = if self.has_unsaved() { format!("{}  •", self.project.title) } else { self.project.title.clone() };
+        let name = if plan.compact {
+            if project.available_width() < 94. { t("studio.menu").to_owned() } else { format!("{}  {}", icon::LIST, t("studio.menu")) }
+        } else if self.has_unsaved() {
+            format!("{}  •", self.project.title)
+        } else {
+            self.project.title.clone()
+        };
         let width = project.available_width().max(0.0);
         let (rect, project_button) = project.allocate_exact_size(egui::vec2(width, BUTTON), egui::Sense::click());
         let project_button =
@@ -241,7 +256,23 @@ impl Workspace {
             let mut menus = BarPlan::row(ui, "main-menu", plan.menus);
             self.menu_bar(&mut menus, actions, false, profiles);
         }
-        let mut play = BarPlan::row(ui, "play-controls", plan.play);
+        let mut transport = plan.play;
+        let idle = self.transport_state() == GameState::Stopped;
+        if idle {
+            let half = BUTTON + GAP * 0.5;
+            let x = bar.center().x.max(plan.menus.right() + GROUP_GAP + half).min(plan.globals.left() - GROUP_GAP - half);
+            transport = egui::Rect::from_center_size(egui::pos2(x, transport.center().y), egui::vec2(half * 2., transport.height()));
+        }
+        let bg = transport.shrink2(egui::vec2(0., 1.));
+        ui.painter().rect_filled(bg, theme::RADIUS, theme::INPUT_BG);
+        if idle {
+            ui.painter().vline(bg.center().x, bg.shrink(6.).y_range(), (1., theme::BORDER));
+        }
+        if !plan.compact {
+            ui.painter().vline(plan.project.right(), bar.shrink(7.).y_range(), (1., theme::BORDER));
+            ui.painter().vline(plan.globals.left() - 3., bar.shrink(7.).y_range(), (1., theme::BORDER));
+        }
+        let mut play = BarPlan::row(ui, "play-controls", transport);
         Transport::show(&mut play, self.transport_state(), self.viewport.play_active(), actions);
 
         let mut tools = BarPlan::row(ui, "global-tools", plan.globals);
@@ -251,11 +282,16 @@ impl Workspace {
         let pending = self.assistant.has_pending();
         let hint = if pending { t("ai.review") } else { t("tab.assistant") };
         let commands = [
-            (icon::SEARCH, format!("{} (Ctrl+K)", t("palette.title")), true, Action::OpenPalette(palette::Mode::Commands)),
-            (icon::CHECK, format!("{} (F8)", if checking { t("game.checking") } else { t("game.check_hint") }), !checking, Action::Check),
+            (icon::SEARCH, with_keys(t("palette.title"), Cmd::Palette), true, Action::OpenPalette(palette::Mode::Commands)),
+            (
+                icon::CHECK,
+                with_keys(if checking { t("game.checking") } else { t("game.check_hint") }, Cmd::Check),
+                !checking,
+                Action::Check,
+            ),
             (icon::BUILD, write.unwrap_or_else(|| t("game.build_hint")).to_string(), write.is_none(), Action::Build),
-            (icon::ASSISTANT, format!("{hint} (Ctrl+L)"), true, Action::ShowTab(Tab::Assistant)),
-            (icon::SETTINGS, format!("{} (Ctrl+,)", t("menu.settings")), true, Action::Settings),
+            (icon::ASSISTANT, with_keys(hint, Cmd::Assistant), true, Action::ShowTab(Tab::Assistant)),
+            (icon::SETTINGS, with_keys(t("menu.settings"), Cmd::Settings), true, Action::Settings),
         ];
         for (glyph, hint, enabled, action) in commands {
             let selected = glyph == icon::ASSISTANT && tab_visible(&self.dock, &Tab::Assistant);
@@ -285,10 +321,35 @@ impl Workspace {
                     if folded { (icon::CARET_RIGHT, t("workbench.unfold")) } else { (icon::CARET_DOWN, t("workbench.fold")) };
                 let color = if folded { theme::ACCENT_HOVER } else { theme::TEXT };
                 if clickable(ui, small(format!("{glyph}  {}", t("workbench.panels")), color))
-                    .on_hover_text(format!("{hint} (Ctrl+J)\n{}", t("workbench.tab_toggle")))
+                    .on_hover_text(format!("{}\n{}", with_keys(hint, Cmd::Drawer), t("workbench.tab_toggle")))
                     .clicked()
                 {
                     actions.push(Action::ToggleDrawer);
+                }
+                if self.can_resize_drawer() {
+                    let height = self.layout_preferences().drawer_height;
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    let button = theme::icon_button_sized(ui, icon::INSPECTOR, false, t("sections.drawer_size"), 18.);
+                    egui::Popup::menu(&button).show(|ui| {
+                        ui.set_min_width(194.);
+                        theme::subsection(ui, t("sections.drawer_size"));
+                        for (h, label) in [
+                            (0, "sections.auto_size"),
+                            (112, "sections.short_size"),
+                            (200, "sections.normal_size"),
+                            (300, "sections.tall_size"),
+                        ] {
+                            let detail = if h == 0 { String::new() } else { format!("{h} px") };
+                            if ui
+                                .add_sized([ui.available_width(), 27.], egui::Button::selectable(h == height, t(label)).right_text(detail))
+                                .clicked()
+                            {
+                                actions.push(Action::DrawerHeight(h));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.spacing_mut().item_spacing.x = 8.;
                 }
                 theme::divider(ui);
             }
@@ -323,7 +384,7 @@ impl Workspace {
                 }
             }
             // Report the edit target of Ctrl+S. A clean scene does not mean an open script is saved.
-            let current = if work_area == WorkArea::Script {
+            let current = if work_area == WorkArea::Script && !self.scene_shortcuts() {
                 self.active_doc
                     .as_deref()
                     .and_then(|p| self.docs.get(p))
@@ -333,7 +394,7 @@ impl Workspace {
                         let icon = if doc.is_tilemap() { icon::BODY_2D } else { icon::SCRIPT };
                         (path.clone(), doc.is_dirty(), icon, path, Tab::Doc(doc.path.clone()))
                     })
-            } else if work_area == WorkArea::Scene {
+            } else if self.scene_shortcuts() {
                 self.scene.as_ref().map(|doc| {
                     let path = doc.game_path();
                     let nodes = tf("status.nodes", &[("count", &doc.node_count())]);
@@ -345,12 +406,26 @@ impl Workspace {
             };
             if let Some((path, dirty, icon, hint, tab)) = current {
                 let name = path.rsplit('/').next().unwrap_or(&path);
-                let state = if dirty { t("status.unsaved") } else { t("status.saved_to_disk") };
-                let text = format!("{icon} {name} · {state}");
+                let state = if self.editing_scene() && self.scene_shortcuts() {
+                    t("studio.editing")
+                } else if dirty {
+                    t("status.unsaved")
+                } else {
+                    t("status.saved_to_disk")
+                };
+                let text = if ui.available_width() < 455. {
+                    format!("{icon}  {name}{}", if dirty { " *" } else { "" })
+                } else {
+                    format!("{icon}  {name}  ·  {state}")
+                };
+                let hint = format!("{hint}\n{}", Cmd::Save.keys());
                 let max_width = (ui.available_width() - 230.0).clamp(54.0, 240.0);
                 let label = small(text, if dirty { theme::WARN } else { theme::TEXT_DIM });
                 if ui
-                    .add_sized([max_width, 18.0], egui::Label::new(label).truncate().sense(egui::Sense::click()))
+                    .allocate_ui_with_layout(egui::vec2(max_width, 18.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(label).truncate().sense(egui::Sense::click()))
+                    })
+                    .inner
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(hint)
                     .clicked()
@@ -365,7 +440,7 @@ impl Workspace {
                 actions.push(Action::ShowTab(Tab::Problems));
             }
             // The console is historical. Only unresolved problems get a red badge.
-            let log = tf("console.records", &[("count", &(warnings + errors))]);
+            let log = if warnings + errors == 0 { "0".to_owned() } else { tf("console.records", &[("count", &(warnings + errors))]) };
             let summary = tf("status.log", &[("warnings", &warnings), ("errors", &errors)]);
             if clickable(ui, small(format!("{} {log}", icon::CONSOLE), theme::TEXT_DIM)).on_hover_text(summary).clicked() {
                 actions.push(Action::ShowTab(Tab::Console));
@@ -398,7 +473,7 @@ impl Workspace {
     }
 
     /// The lines of the command palette in its current mode.
-    pub(super) fn palette_entries(&mut self, ctx: &egui::Context) -> Vec<Entry> {
+    pub(super) fn palette_entries(&mut self) -> Vec<Entry> {
         let Some(mode) = self.palette.mode() else { return Vec::new() };
         let root = self.project.root.clone();
         let mut out = Vec::new();
@@ -414,71 +489,32 @@ impl Workspace {
             }
             return out;
         }
+        if mode == palette::Mode::Text {
+            return self.search.entries();
+        }
+        if mode == palette::Mode::Files {
+            self.file_entries(&mut out);
+            return out;
+        }
 
-        let fmt = |m: Modifiers, k: Key| ctx.format_shortcut(&KeyboardShortcut::new(m, k));
-        let ctrl = Modifiers::COMMAND;
-        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let state = self.transport_state();
-        let playing = state != GameState::Stopped;
         let command = |glyph: &'static str, label: &str, keys: String, action: Action| {
             Entry::new(glyph, theme::command_tint(glyph), label, Group::Command, action).detail(keys)
         };
-        if playing {
-            out.push(command(icon::STOP, t("game.stop"), "Shift+F5".into(), Action::Stop));
-            if matches!(state, GameState::Running | GameState::Paused) {
-                let pause = if state == GameState::Paused { t("game.resume") } else { t("game.pause") };
-                let glyph = if state == GameState::Paused { icon::RUN } else { icon::PAUSE };
-                out.push(command(glyph, pause, "F6".into(), Action::TogglePause));
-                out.push(command(icon::STEP, t("game.step"), "F7".into(), Action::Step));
-                if !self.viewport.play_active() {
-                    out.push(command(icon::RELOAD, t("game.reload"), fmt(ctrl, Key::R), Action::Reload));
-                }
+        // Everything that can run now, in the order of the registry. What cannot is one menu away, with the reason.
+        for spec in crate::keys::COMMANDS {
+            if self.can_run(spec.cmd).is_ok() && spec.cmd != Cmd::Palette {
+                let glyph = super::menus::glyph(spec.cmd);
+                out.push(command(glyph, spec.cmd.label(), spec.cmd.keys(), Action::Cmd(spec.cmd)));
             }
-            if state != GameState::Stopping {
-                out.push(command(icon::RESTART, t("game.restart"), fmt(ctrl, Key::F5), Action::Restart));
-            }
-        } else {
-            out.push(command(icon::RUN, t("game.run"), "F5".into(), Action::TogglePlay));
-            out.push(command(icon::FIRST_FRAME, t("game.first_frame"), fmt(ctrl, Key::F7), Action::FirstFrame));
+        }
+        if self.transport_state() == GameState::Stopped {
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }
-        out.push(command(icon::CHECK, t("game.check"), "F8".into(), Action::Check));
         out.push(command(icon::LIST, t("export.menu"), String::new(), Action::PreviewExport));
         out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build));
-        if let Some(scene) = self.scene.as_ref().filter(|_| self.scene_commands()) {
-            out.push(command(icon::PLUS, t("insert.title"), fmt(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)));
-            if scene.can_undo() {
-                out.push(command(icon::UNDO, t("scene.undo"), fmt(ctrl, Key::Z), Action::SceneUndo));
-            }
-            if scene.can_redo() {
-                out.push(command(icon::REDO, t("scene.redo"), fmt(ctrl, Key::Y), Action::SceneRedo));
-            }
-            if self.can_add_component() {
-                out.push(command(icon::COMPONENT, t("inspector.add_component"), String::new(), Action::AddComponent));
-            }
-            if let Some(target) = self.scene_selection() {
-                out.push(command(
-                    icon::COPY,
-                    &target.label(t("hierarchy.duplicate")),
-                    fmt(ctrl, Key::D),
-                    Action::SceneDuplicate(target.clone()),
-                ));
-                out.push(command(icon::TRASH, &target.label(t("hierarchy.delete")), "Del".into(), Action::SceneDelete(target)));
-            }
-            out.push(command(icon::SAVE, t("scene.save"), fmt(ctrl, Key::S), Action::SaveScene));
+        if self.can_add_component() {
+            out.push(command(icon::COMPONENT, t("inspector.add_component"), String::new(), Action::AddComponent));
         }
-        out.push(command(icon::SAVE, t("menu.save_all"), fmt(ctrl_shift, Key::S), Action::SaveAll));
-        out.push(command(icon::CODE, t("workbench.code"), fmt(Modifiers::ALT, Key::Num3), Action::ShowScript));
-        out.push(command(icon::SEARCH, t("workbench.files"), fmt(ctrl_shift, Key::E), Action::FocusProject));
-        if let Some((_, folded)) = self.drawer_state() {
-            out.push(command(
-                icon::LAYOUT,
-                if folded { t("workbench.unfold") } else { t("workbench.fold") },
-                fmt(ctrl, Key::J),
-                Action::ToggleDrawer,
-            ));
-        }
-        out.push(command(icon::SCENE, t("scene.new"), String::new(), Action::NewScene(root.join("scenes"))));
         out.push(command(icon::FILE_PLUS, t("menu.new_file"), String::new(), Action::NewFile(self.explorer.target_dir())));
         out.push(command(icon::FOLDER_PLUS, t("menu.new_folder"), String::new(), Action::NewFolder(self.explorer.target_dir())));
         out.push(command(
@@ -488,8 +524,6 @@ impl Workspace {
             Action::ImportAssets { dir: self.explorer.target_dir(), files: Vec::new() },
         ));
         for (glyph, tab, key) in [
-            (icon::SCENE, Tab::SceneView, "tab.scene_view"),
-            (icon::VIEWPORT, Tab::Viewport, "tab.viewport"),
             (icon::HIERARCHY, Tab::Hierarchy, "tab.hierarchy"),
             (icon::INSPECTOR, Tab::Inspector, "tab.inspector"),
             (icon::FOLDER, Tab::Explorer, "tab.explorer"),
@@ -501,21 +535,13 @@ impl Workspace {
             (icon::MATERIAL, Tab::MaterialPreview, "tab.material_preview"),
             (icon::ANIMATOR, Tab::AnimationPreview, "tab.animation_preview"),
             (icon::PARTICLES, Tab::ParticlePreview, "tab.particle_preview"),
-            (icon::ASSISTANT, Tab::Assistant, "tab.assistant"),
         ] {
-            let shortcut = match tab {
-                Tab::SceneView => fmt(Modifiers::ALT, Key::Num1),
-                Tab::Viewport => fmt(Modifiers::ALT, Key::Num2),
-                Tab::Assistant => fmt(ctrl, Key::L),
-                _ => String::new(),
-            };
-            out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), shortcut, Action::ShowTab(tab)));
+            out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), String::new(), Action::ShowTab(tab)));
         }
         out.push(command(icon::SAVE, t("layouts.save_as"), String::new(), Action::SaveLayoutAs));
         out.push(command(icon::LAYOUT, t("layouts.manage"), String::new(), Action::ManageLayouts));
         out.push(command(icon::LAYOUT, t("menu.reset_layout"), String::new(), Action::ResetLayout));
         out.push(command(icon::SETTINGS, t("project_options.title"), String::new(), Action::ProjectSettings));
-        out.push(command(icon::SETTINGS, t("settings.title"), fmt(ctrl, Key::Comma), Action::Settings));
         out.push(command(icon::EXTERNAL, t("menu.reveal_project"), String::new(), Action::Reveal(root.clone())));
         out.push(command(icon::HOME, t("menu.close_project"), String::new(), Action::CloseProject));
 
@@ -527,12 +553,17 @@ impl Workspace {
                 out.push(Entry::new(glyph, color, label, Group::Node, Action::SceneSelect(row.id.clone())).detail(row.id.to_string()));
             }
         }
+        self.file_entries(&mut out);
+        out
+    }
+
+    fn file_entries(&self, out: &mut Vec<Entry>) {
+        let root = &self.project.root;
         for file in self.explorer.palette_files() {
             let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let dir = file.parent().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
             let (glyph, color) = explorer::path_icon(file);
             out.push(Entry::new(glyph, color, name, Group::File, Action::OpenFile(root.join(file))).detail(dir));
         }
-        out
     }
 }

@@ -3,10 +3,7 @@ use eframe::egui::{self, RichText};
 use engine::{Command, Material, NodeId};
 use spark_reflect::{FieldFlags, TypeInfo, Value};
 
-use super::super::AssetDrag;
-use super::{
-    Cx, InspectorPanel, SceneDocument, SceneEvent, checked_file, field_row, inspected_object, project_files, t, text_field, theme,
-};
+use super::{Cx, InspectorPanel, ProjectFiles, SceneDocument, SceneEvent, checked_file, field_row, inspected_object, t, text_field, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shading {
@@ -183,11 +180,14 @@ pub(super) fn fields(
     });
     if mode != Some(Shading::Pbr) {
         let reason = if mode == Some(Shading::Unlit) { t("inspect_ui.inactive_pbr") } else { t("inspect_ui.enable_pbr") };
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(t("inspect_ui.activate_pbr")).clicked() {
+        super::row(ui, "PBR", reason, |ui| {
+            if ui
+                .add_sized([ui.available_width(), theme::CONTROL_HEIGHT], egui::Button::new(t("inspect_ui.activate_pbr")).truncate())
+                .on_hover_text(reason)
+                .clicked()
+            {
                 chosen = Some(Shading::Pbr);
             }
-            ui.label(RichText::new(reason).small().color(theme::TEXT_DIM));
         });
     }
     let groups =
@@ -199,13 +199,15 @@ pub(super) fn fields(
                 && !matches!(f.name, "pbr" | "unlit")
                 && !f.flags.contains(FieldFlags::HIDDEN)
                 && !f.flags.contains(FieldFlags::TRANSIENT)
+                && (by_name || lighting.available(f.name))
                 && (!by_name || matches(f.name, needle))
         };
         let mut visible = info.fields.iter().filter(show).peekable();
         if visible.peek().is_none() {
             continue;
         }
-        egui::CollapsingHeader::new(RichText::new(title).color(theme::TEXT))
+        ui.add_space(2.);
+        egui::CollapsingHeader::new(RichText::new(title).size(12.).color(theme::TEXT_DIM))
             .id_salt(("material-group", index))
             .default_open(index == 0)
             .open(by_name.then_some(true))
@@ -227,7 +229,7 @@ pub(super) fn fields(
 #[derive(Default)]
 pub(crate) struct Files {
     field: &'static str,
-    paths: Vec<String>,
+    index: ProjectFiles,
     search: String,
 }
 
@@ -235,33 +237,24 @@ impl Files {
     pub(crate) fn choose(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, field: &'static str, exts: &[&str]) -> Option<String> {
         if self.field != field {
             self.field = field;
-            self.paths = project_files(doc.root(), exts);
+            self.index = ProjectFiles::start(doc.root(), exts);
             self.search.clear();
         }
         let size = ui.ctx().content_rect().size();
         ui.set_width((size.x - 56.0).clamp(110.0, 320.0));
-        theme::search_field(ui, &mut self.search, t("inspect_ui.browse"), ui.available_width());
-        let needle = self.search.trim().to_lowercase();
-        let mut picked = None;
-        egui::ScrollArea::vertical().max_height((size.y * 0.45).min(270.0)).show(ui, |ui| {
-            let mut matching = self.paths.iter().filter(|p| p.to_lowercase().contains(&needle)).peekable();
-            if matching.peek().is_none() {
-                ui.weak(if self.paths.is_empty() { t("inspect_ui.no_files") } else { t("hierarchy.no_results") });
-            }
-            for path in matching.by_ref().take(200) {
-                let button = egui::Button::selectable(false, path.as_str())
-                    .right_text("")
-                    .truncate()
-                    .min_size(egui::vec2(ui.available_width(), 24.0));
-                if ui.add(button).on_hover_text(path).clicked() {
-                    picked = Some(path.clone());
-                    ui.close();
-                }
-            }
-            if matching.next().is_some() {
-                ui.weak(t("inspect_ui.too_many"));
-            }
-        });
+        let search = theme::search_field(ui, &mut self.search, t("inspect_ui.browse"), ui.available_width());
+        if ui.is_sizing_pass() {
+            search.request_focus();
+        }
+        let symbol = match field {
+            "script.path" => theme::icon::SCRIPT,
+            "shader" => theme::icon::CODE,
+            _ => theme::icon::IMAGE,
+        };
+        let picked = self.index.choose(ui, &self.search, (size.y * 0.45).min(270.), symbol, search.has_focus() || search.lost_focus());
+        if picked.is_some() {
+            ui.close();
+        }
         picked
     }
 }
@@ -285,18 +278,6 @@ impl InspectorPanel {
         if filtered && !engine::MATERIAL_ASSETS.iter().any(|f| matches(f, needle)) {
             self.files = Files::default();
             return;
-        }
-        // The studio follows the live scene selection, not a pinned Inspector.
-        if !filtered
-            && selection.len() == 1
-            && doc.world.scene[oid].mesh.is_some()
-            && self.matches_selection(doc)
-            && ui
-                .add(egui::Button::new(t("tab.material_preview")).min_size(egui::vec2(ui.available_width(), 26.)).truncate())
-                .on_hover_text(t("surface_study.open"))
-                .clicked()
-        {
-            events.push(SceneEvent::MaterialWorkbench);
         }
         let populated = engine::MATERIAL_ASSETS.iter().filter(|f| doc.world.material_asset(&material, f).is_some()).count();
         let title = format!("{}  ·  {populated}/{}", t("inspect_ui.maps"), engine::MATERIAL_ASSETS.len());
@@ -334,8 +315,11 @@ impl InspectorPanel {
                             } else if let Some(file) = current.as_deref() {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let symbol = if field == "shader" { theme::icon::CODE } else { theme::icon::IMAGE };
-                                    let tip = format!("{}: {file}", t("inspect_ui.edit_asset"));
-                                    if theme::icon_button_sized(ui, symbol, false, &tip, 20.0).clicked() {
+                                    let tip = format!("{}: {file}\n{}", t("inspect_ui.edit_asset"), t("references.locate"));
+                                    let clicked = theme::icon_button_sized(ui, symbol, false, &tip, 20.0).clicked();
+                                    if clicked && ui.input(|i| i.modifiers.command) {
+                                        events.push(SceneEvent::Locate(doc.root().join(file)));
+                                    } else if clicked {
                                         let checked = checked_file(doc.root(), file, extensions).map(|p| doc.root().join(p));
                                         if let Some(path) = checked
                                             && (field == "shader" || crate::preview::asset::kind(&path).is_some())
@@ -367,11 +351,8 @@ impl InspectorPanel {
                             }
                         });
                     });
-                    if let Some(dragged) = row.response.dnd_release_payload::<AssetDrag>() {
-                        match dragged.0.strip_prefix(doc.root()) {
-                            Ok(rel) => selected = Some(rel.to_string_lossy().replace('\\', "/")),
-                            Err(_) => events.push(SceneEvent::Error(t("inspect_ui.bad_asset").to_owned())),
-                        }
+                    if let Some(file) = super::favorites::file_slot(ui, &row.response, doc, title, extensions) {
+                        selected = Some(file);
                     }
                     if let Some(file) = selected {
                         let result = if file.trim().is_empty() {
@@ -382,6 +363,7 @@ impl InspectorPanel {
                                 .ok_or_else(|| t("inspect_ui.bad_asset").to_owned())
                         };
                         if let Err(error) = result.and_then(|v| doc.set_property(selection, &path, v, false)) {
+                            super::input::reject(ui, &mut self.text, &path, file, &error);
                             events.push(SceneEvent::Error(error));
                         }
                     }

@@ -181,14 +181,20 @@ pub(super) fn transcript(ui: &mut egui::Ui, items: &[Item], route: &mut impl FnM
                 steps(ui, &items[index..next], route);
             }
             Item::User(text) => {
-                egui::Frame::new().fill(theme::SELECT).corner_radius(theme::RADIUS).inner_margin(egui::Margin::symmetric(8, 6)).show(
-                    ui,
-                    |ui| {
-                        ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).wrap());
-                    },
-                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    theme::symbol_label(ui, icon::SEND, 14., theme::TEXT_DIM);
+                    ui.label(RichText::new(t("ai.you")).small().color(theme::TEXT_DIM));
+                });
+                ui.add(egui::Label::new(RichText::new(text).size(14.).color(theme::TEXT)).wrap().selectable(true));
             }
             Item::Text(text) => {
+                if index == 0 || !matches!(items[index - 1], Item::Text(_)) {
+                    ui.horizontal(|ui| {
+                        theme::symbol_label(ui, icon::ASSISTANT, 16., theme::ASSISTANT);
+                        ui.label(RichText::new("Spark Lens").strong().color(theme::TEXT));
+                    });
+                }
                 if raw(text) && serde_json::from_str::<Value>(text).is_ok() {
                     ui.collapsing(t("ai.details"), |ui| machine_text(ui, text));
                 } else {

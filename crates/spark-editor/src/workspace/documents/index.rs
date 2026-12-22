@@ -115,6 +115,9 @@ impl Index {
     pub fn build(text: &str, lang: Lang, spans: &[Span]) -> Self {
         let mut index = Self::default();
         let mut line = 1;
+        // Only the first call site is shown. Avoid repeating canonicalization and
+        // catalogue lookups on consecutive calls to the same API in generated scripts.
+        let mut previous_call = None;
         if lang == Lang::Plain {
             return index;
         }
@@ -158,6 +161,10 @@ impl Index {
                     if index.symbols.last().is_some_and(|s| s.line == line && s.name == word) {
                         continue;
                     }
+                    if previous_call == Some(word) {
+                        continue;
+                    }
+                    previous_call = Some(word);
                     if let Some((name, _)) = api::catalog().get_key_value(&api::canonical(word)) {
                         index.calls.entry(name.as_str()).or_insert(line);
                     }

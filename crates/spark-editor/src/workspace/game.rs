@@ -311,7 +311,7 @@ impl GameSession {
             return Err(reason.into());
         }
         let args = ["assets", ".", "--export-plan", "--json"].map(String::from);
-        Job::spawn(JobKind::ExportPlan, spark, &args, &self.root)
+        Job::spawn_with_env(JobKind::ExportPlan, spark, &args, &self.root, &[("SPARK_EDITOR_EXPORT_PATHS", "1")])
     }
 
     pub fn build(&mut self, spark: &Path, clock: &Instant) -> Result<LogLine, String> {
@@ -507,18 +507,10 @@ impl GameSession {
 
     pub fn debug_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let state = self.state();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (color, text) = state_badge(state);
             ui.label(RichText::new(format!("{} {text}", icon::DOT)).color(color).strong());
-            if let Some(h) = &self.hello {
-                ui.label(RichText::new(format!("pid {} · {}", h.pid, h.engine)).small().color(theme::TEXT_DIM));
-            }
-        });
-        if let Some(h) = &self.hello {
-            ui.label(RichText::new(format!("GPU: {}", h.gpu)).small().color(theme::TEXT_DIM));
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
+            ui.separator();
             let running = state != GameState::Stopped;
             if running {
                 if ui.add_enabled(state != GameState::Stopping, egui::Button::new(format!("{} {}", icon::STOP, t("game.stop")))).clicked() {
@@ -526,6 +518,9 @@ impl GameSession {
                 }
             } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run_devtools")))).clicked() {
                 actions.push(Action::Run);
+            }
+            if !running {
+                return;
             }
             let live = matches!(state, GameState::Running | GameState::Paused);
             let pause_label =
@@ -553,6 +548,16 @@ impl GameSession {
             }
         });
 
+        if let Some(h) = &self.hello {
+            ui.horizontal_wrapped(|ui| {
+                theme::readout(ui, "PID", h.pid.to_string(), theme::TEXT);
+                ui.separator();
+                ui.monospace(&h.engine);
+                ui.separator();
+                theme::readout(ui, "GPU", h.gpu.to_string(), theme::TEXT);
+            });
+        }
+        ui.separator();
         if let Some(err) = &self.script_error {
             ui.add_space(6.0);
             egui::Frame::new().fill(Color32::from_rgb(0x45, 0x1e, 0x22)).corner_radius(4).inner_margin(8).show(ui, |ui| {
@@ -569,32 +574,38 @@ impl GameSession {
 
         ui.add_space(8.0);
         let Some(s) = self.stats.as_ref().filter(|_| state != GameState::Stopped) else {
-            ui.add_space(12.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(if state == GameState::Starting { t("game.waiting") } else { t("game.not_running") })
-                        .color(theme::TEXT_DIM),
-                );
-            });
+            theme::empty_state(ui, icon::LIVE, if state == GameState::Starting { t("game.waiting") } else { t("game.not_running") });
             return;
         };
-        egui::Grid::new("game-stats").num_columns(2).spacing([16.0, 4.0]).striped(true).show(ui, |ui| {
-            let row = |ui: &mut egui::Ui, k: &str, v: String| {
-                ui.label(RichText::new(k).color(theme::TEXT_DIM));
-                ui.label(RichText::new(v).monospace());
-                ui.end_row();
-            };
-            row(ui, t("stats.fps"), fps_label(s.fps));
-            row(ui, t("stats.frame"), format!("{:.2} ms  ({:.2} – {:.2})", s.frame_ms, s.min_frame_ms, s.max_frame_ms));
-            row(ui, t("stats.engine_objects"), s.objects.to_string());
-            row(ui, t("stats.draw_calls"), format!("{}  ({} {})", s.draw_calls, s.culled, t("stats.culled")));
-            row(ui, t("stats.triangles"), group_digits(s.triangles));
-            row(ui, t("stats.resolution"), format!("{} × {}", s.internal_size.0, s.internal_size.1));
-            row(ui, t("stats.time"), format!("{:.1} s · #{}", s.time, s.frame));
-        });
-        ui.add_space(8.0);
-        ui.label(RichText::new(t("stats.graph")).small().color(theme::TEXT_DIM));
-        frame_graph(ui, &self.frame_ms);
+        let metrics = |ui: &mut egui::Ui| {
+            egui::Grid::new("game-stats").num_columns(2).spacing([16.0, 4.0]).striped(true).show(ui, |ui| {
+                let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                    ui.label(RichText::new(k).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(v).monospace());
+                    ui.end_row();
+                };
+                row(ui, t("stats.fps"), fps_label(s.fps));
+                row(ui, t("stats.frame"), format!("{:.2} ms  ({:.2} – {:.2})", s.frame_ms, s.min_frame_ms, s.max_frame_ms));
+                row(ui, t("stats.engine_objects"), s.objects.to_string());
+                row(ui, t("stats.draw_calls"), format!("{}  ({} {})", s.draw_calls, s.culled, t("stats.culled")));
+                row(ui, t("stats.triangles"), group_digits(s.triangles));
+                row(ui, t("stats.resolution"), format!("{} × {}", s.internal_size.0, s.internal_size.1));
+                row(ui, t("stats.time"), format!("{:.1} s · #{}", s.time, s.frame));
+            });
+        };
+        let graph = |ui: &mut egui::Ui| {
+            ui.label(RichText::new(t("stats.graph")).small().color(theme::TEXT_DIM));
+            frame_graph(ui, &self.frame_ms);
+        };
+        if ui.available_width() >= 740. {
+            ui.columns(2, |cols| {
+                metrics(&mut cols[0]);
+                graph(&mut cols[1]);
+            });
+        } else {
+            metrics(ui);
+            graph(ui);
+        }
     }
 
     // ---------------------------------------------------------------- Scene panel
@@ -650,7 +661,7 @@ impl GameSession {
         let Self { scene, scene_filter, selected: selection, link, scene_epoch, hello, .. } = self;
         let Some(scene) = scene.as_mut() else {
             ui.add_space(12.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(t("scene.empty")).color(theme::TEXT_DIM)));
+            theme::empty_state(ui, theme::icon::VIEWPORT, t("scene.empty"));
             return None;
         };
         // A script-only project can still edit its live game. With an open document, unmatched objects are read-only.
@@ -754,8 +765,13 @@ fn scene_count(scene: &SceneSnapshot) -> (String, bool) {
 }
 
 pub(super) fn runtime_filter(ui: &mut egui::Ui, id: egui::Id, filter: &mut String, count: String, truncated: bool) -> bool {
+    let stacked = ui.available_width() < 332. && ui.available_height() > 105.;
+    let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
+    if stacked {
+        theme::panel_header(ui, icon::LIVE, &count, "", if truncated { theme::WARN } else { theme::OK });
+    }
     ui.horizontal(|ui| {
-        let width = (ui.available_width() * 0.53).clamp(54.0, 210.0);
+        let width = if stacked { (ui.available_width() - 12.).max(32.) } else { (ui.available_width() * 0.53).clamp(54.0, 210.0) };
         let changed = ui
             .add(
                 egui::TextEdit::singleline(filter)
@@ -764,9 +780,10 @@ pub(super) fn runtime_filter(ui: &mut egui::Ui, id: egui::Id, filter: &mut Strin
                     .desired_width(width),
             )
             .changed();
-        let color = if truncated { theme::WARN } else { theme::TEXT_DIM };
-        ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
-            .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
+        if !stacked {
+            ui.add(egui::Label::new(RichText::new(&count).small().color(color)).truncate())
+                .on_hover_text(format!("{count}\n{}", t("stats.object_hint")));
+        }
         changed
     })
     .inner
@@ -779,8 +796,7 @@ fn runtime_properties(ui: &mut egui::Ui, title: String, rows: &[(&str, String)])
         .min_scrolled_height(ui.spacing().interact_size.y)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            let heading = format!("{}  {title}", icon::LIVE);
-            ui.add(egui::Label::new(RichText::new(heading).strong().color(theme::OK)).truncate()).on_hover_text(title);
+            theme::panel_header(ui, icon::LIVE, &title, "", theme::OK);
             for (name, value) in rows {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() * 0.37).min(128.0);
@@ -965,7 +981,7 @@ fn group_digits(n: u64) -> String {
 fn frame_graph(ui: &mut egui::Ui, samples: &VecDeque<f32>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(120.0), 90.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::SURFACE);
+    painter.rect_filled(rect, 0., theme::INPUT_BG);
     let max_ms = samples.iter().copied().fold(40.0_f32, f32::max).min(250.0);
     let y = |ms: f32| rect.bottom() - (ms / max_ms).clamp(0.0, 1.0) * rect.height();
     for (ms, label) in [(1000.0 / 60.0, "60"), (1000.0 / 30.0, "30")] {
@@ -976,7 +992,7 @@ fn frame_graph(ui: &mut egui::Ui, samples: &VecDeque<f32>) {
             egui::Align2::LEFT_BOTTOM,
             label,
             egui::FontId::proportional(10.0),
-            Color32::from_gray(110),
+            theme::TEXT_FAINT,
         );
     }
     if samples.is_empty() {

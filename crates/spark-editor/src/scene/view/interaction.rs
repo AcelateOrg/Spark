@@ -30,6 +30,7 @@ impl SceneView {
             self.looking = false;
             self.secondary = None;
             self.candidate = None;
+            self.marquee = None;
             self.cancel_drag(doc);
             return;
         }
@@ -44,7 +45,7 @@ impl SceneView {
             && !ui.ctx().text_edit_focused()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
         let click = self.fly(ui, response, doc);
-        self.keys(ui, response, doc, events);
+        self.keys(ui, response, doc);
         if !self.looking && self.secondary.is_none() && !popup {
             self.mouse(ui, response, response.rect, doc, events);
         }
@@ -65,7 +66,7 @@ impl SceneView {
                 doc.clear_selection();
             }
             let (origin, ray) = camera.screen_to_ray(local, screen);
-            let hit = surface_point(doc, camera.position, origin, ray, camera.far.max(1000.)).unwrap_or_else(|| spawn_point(origin, ray));
+            let hit = surface_point(doc, origin, ray, camera.far.max(1000.)).unwrap_or_else(|| spawn_point(origin, ray));
             let target =
                 Target { at, hit, node, selection: doc.selection().to_vec(), revision: doc.revision(), scene: doc.path().to_owned() };
             ui.data_mut(|d| d.insert_temp(id, target));
@@ -89,6 +90,11 @@ impl SceneView {
             self.secondary = None;
             self.looking = false;
             return None;
+        }
+        if ui.input(|i| i.pointer.secondary_pressed() || i.pointer.middle_down())
+            || (response.hovered() && ui.input(|i| i.smooth_scroll_delta.y != 0.))
+        {
+            self.flight = None;
         }
         let (pressed, down, released, pointer, delta, wheel, keys, shift, dt) = ui.input(|i| {
             let k = |key| if i.key_down(key) { 1. } else { 0. };

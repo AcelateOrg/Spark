@@ -1,8 +1,8 @@
-//! Short notifications in the bottom-right corner.
+//! Short notifications in the bottom center.
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, RichText};
+use eframe::egui::{self, Align2, RichText};
 
 use crate::theme;
 
@@ -65,7 +65,7 @@ impl Toasts {
         }
         let mut close = None;
         egui::Area::new(egui::Id::new("spark-toasts"))
-            .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -36.0))
+            .anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -36.0))
             .order(egui::Order::Tooltip)
             .interactable(true)
             .show(ctx, |ui| {
@@ -79,14 +79,17 @@ impl Toasts {
                     };
                     let r = egui::Frame::popup(ui.style())
                         .fill(theme::SURFACE)
-                        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.6)))
+                        .inner_margin(egui::Margin::symmetric(12, 9))
+                        .stroke(egui::Stroke::new(1.0, theme::BORDER))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(icon).color(color));
-                                ui.add(egui::Label::new(RichText::new(&t.text).color(Color32::WHITE)).wrap());
+                                ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
                             });
                         })
                         .response;
+                    let remaining = (1. - t.created.elapsed().as_secs_f32() / t.ttl.as_secs_f32()).max(0.);
+                    ui.painter().hline(r.rect.left()..=r.rect.left() + remaining * r.rect.width(), r.rect.bottom() - 1., (2., color));
                     if r.interact(egui::Sense::click()).clicked() {
                         close = Some(i);
                     }

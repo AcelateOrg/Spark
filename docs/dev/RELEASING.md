@@ -32,7 +32,7 @@ explains the compatibility boundary and contains the original comparison record.
 
 ## Offline check kit
 
-Building Spark, playing the [five public projects](../../examples/README.md) and using `spark test`
+Building Spark, playing the [four public projects](../../examples/README.md) and using `spark test`
 in your own game require no engine QA files. Rustdoc examples in the checkout document the API;
 `cargo test` there does **not** run the engine regression suite.
 
@@ -403,6 +403,9 @@ python tools/bench/bench.py baseline --task 1 --task 2 --out target/bench/baseli
 python tools/bench/bench.py score --task 1 --workspace <agent-folder> --out target/bench/playtest.jsonl
 python tools/bench/bench.py summary --out target/bench/summary.md
 ```
+
+The `platformer`, `topdown`, `puzzle` and `fps` starters were removed in 1.0.1. For tasks 3 to 7 the evaluator has to
+supply its own starting project.
 
 | # | Task | Template | Acceptance (one exact command, and what it asserts) |
 |---|---|---|---|

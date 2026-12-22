@@ -99,6 +99,7 @@ impl Problem {
 
 #[derive(Default)]
 pub struct Problems {
+    search: String,
     next_run: u64,
     check_run: Option<Run>,
     building: Option<Build>,
@@ -225,6 +226,15 @@ impl Problems {
             if ui.add_enabled(!self.checking, egui::Button::new(format!("{} {}", icon::CHECK, check))).clicked() {
                 actions.push(Action::Check);
             }
+            if !self.items.is_empty() {
+                let w = (ui.available_width() - 12.).clamp(115., 260.);
+                theme::search_field(ui, &mut self.search, t("sections.find_problem"), w);
+            } else {
+                self.search.clear();
+                if ui.available_width() > 80. {
+                    theme::key_chip(ui, "F8");
+                }
+            }
             if self.checking {
                 ui.spinner();
                 ui.label(RichText::new(t("problems.checking")).color(theme::TEXT_DIM));
@@ -263,68 +273,92 @@ impl Problems {
                 } else {
                     t("problems.none")
                 };
-                ui.vertical_centered(|ui| ui.label(RichText::new(label).color(theme::TEXT_DIM)));
+                theme::empty_state(ui, if self.last_check.is_some() && !unsaved { icon::CHECK } else { icon::INFO }, label);
             }
+            return;
+        }
+        let query = self.search.trim().to_lowercase();
+        let visible = |p: &Problem| {
+            query.is_empty()
+                || [Some(p.message.as_str()), p.file.as_deref(), p.code.as_deref(), p.hint.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.to_lowercase().contains(&query))
+        };
+        if !self.items.iter().any(visible) {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(t("console.no_matches"));
+                if ui.button(t("console.show_all")).clicked() {
+                    self.search.clear();
+                }
+            });
             return;
         }
         egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            for p in &self.items {
-                // Luau prefixes some exceptions with a frame ("in start()"). Keep that
-                // context by the location so a two-line drawer also shows the actual failure.
-                let mut detail = p.message.as_str();
-                ui.horizontal_wrapped(|ui| {
-                    if theme::icon_button(ui, icon::ASSISTANT, false, t("ai.ask_problem")).clicked() {
-                        crate::ai::panel::ask_problem(ui, root, p.file.as_deref(), p.line);
+            let open_first = ui.rect_contains_pointer(ui.clip_rect())
+                && !ui.ctx().egui_wants_keyboard_input()
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if open_first
+                && let Some(p) = self.items.iter().find(|p| visible(p) && p.file.is_some())
+                && let Some(file) = &p.file
+            {
+                actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
+            }
+            for (index, p) in self.items.iter().enumerate().filter(|(_, p)| visible(p)) {
+                egui::Frame::new().fill(theme::INPUT_BG).inner_margin(egui::Margin::symmetric(7, 4)).corner_radius(3.).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        theme::symbol_label(ui, icon::ERROR, 16., theme::ERROR);
+                        ui.label(RichText::new(format!("#{:02}", index + 1)).monospace().color(theme::TEXT_FAINT));
+                        if let Some(code) = &p.code {
+                            ui.colored_label(theme::ERROR, code);
+                        }
+                        if theme::icon_button_sized(ui, icon::ASSISTANT, false, t("ai.ask_problem"), 24.).clicked() {
+                            crate::ai::panel::ask_problem(ui, root, p.file.as_deref(), p.line);
+                        }
+                        if let Some(file) = &p.file {
+                            let place = p.line.map_or_else(|| file.clone(), |l| format!("{file}:{l}"));
+                            if ui.link(RichText::new(&place).monospace().color(theme::INFO)).on_hover_text(&place).clicked() {
+                                actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
+                            }
+                        }
+                        if theme::icon_button_sized(ui, icon::COPY, false, t("problems.copy"), 24.).clicked() {
+                            ui.ctx().copy_text(p.message.clone());
+                        }
+                    });
+                    let (frame, detail) = match p.message.split_once('\n') {
+                        Some((frame, msg)) if frame.starts_with("in ") && frame.trim_end().ends_with("()") && !msg.trim().is_empty() => {
+                            (Some(frame), msg)
+                        }
+                        _ => (None, p.message.as_str()),
+                    };
+                    ui.add(egui::Label::new(RichText::new(detail).color(theme::TEXT)).wrap().selectable(true));
+                    if let Some(hint) = p.hint.as_deref().filter(|h| !h.trim().is_empty() && !p.message.contains(h)) {
+                        ui.add(egui::Label::new(RichText::new(hint).color(theme::INFO)).wrap().selectable(true));
                     }
-                    ui.label(RichText::new(icon::ERROR).color(theme::ERROR));
                     let tag = match p.source {
                         Source::Check => t("problems.source_check"),
                         Source::Build => t("game.build"),
                         Source::Runtime => t("problems.source_runtime"),
                     };
-                    ui.label(RichText::new(tag).small().color(theme::TEXT_DIM));
-                    if let Some(run) = p.run {
-                        let stamp = tf("problems.run_stamp", &[("run", &run.id), ("time", &format!("{:.2}", run.start))]);
-                        let records = tf("console.records", &[("count", &run.records)]);
-                        if ui.small_button(format!("{stamp} · {records}")).on_hover_text(t("problems.open_run")).clicked() {
-                            actions.push(Action::ShowRun(run.id));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak(tag);
+                        if let Some(run) = p.run {
+                            let stamp = tf("problems.run_stamp", &[("run", &run.id), ("time", &format!("{:.2}", run.start))]);
+                            let records = tf("console.records", &[("count", &run.records)]);
+                            if theme::command_button(ui, icon::CONSOLE, &format!("{stamp} · {records}"), false, t("problems.open_run"))
+                                .clicked()
+                            {
+                                actions.push(Action::ShowRun(run.id));
+                            }
                         }
-                    }
-                    if theme::icon_button(ui, icon::COPY, false, t("problems.copy")).clicked() {
-                        ui.ctx().copy_text(p.message.clone());
-                    }
-                    if let Some(code) = &p.code {
-                        ui.label(RichText::new(code).monospace().color(theme::ERROR));
-                    }
-                    if let Some(file) = &p.file {
-                        let place = match p.line {
-                            Some(l) => format!("{file}:{l}"),
-                            None => file.clone(),
-                        };
-                        if ui
-                            .add(egui::Button::new(RichText::new(&place).monospace().color(theme::INFO)).frame(false).truncate())
-                            .on_hover_text(place)
-                            .clicked()
-                        {
-                            actions.push(Action::OpenAt(PathBuf::from(file), p.line.unwrap_or(1)));
+                        if let Some(frame) = frame {
+                            ui.separator();
+                            ui.add(egui::Label::new(egui::RichText::new(frame).monospace()).wrap().selectable(true));
                         }
-                    }
-                    if let Some((frame, message)) = p.message.split_once('\n')
-                        && frame.starts_with("in ")
-                        && frame.trim_end().ends_with("()")
-                        && !message.trim().is_empty()
-                    {
-                        ui.add(egui::Label::new(RichText::new(frame.trim_end()).small().color(theme::TEXT_DIM)).truncate())
-                            .on_hover_text(frame);
-                        detail = message;
-                    }
+                    });
                 });
-                ui.add(egui::Label::new(RichText::new(detail).color(theme::TEXT)).wrap().selectable(true));
-                if let Some(hint) = p.hint.as_deref().filter(|h| !h.trim().is_empty() && !p.message.contains(h)) {
-                    ui.add(egui::Label::new(RichText::new(hint).color(theme::INFO)).wrap().selectable(true));
-                }
-                ui.separator();
             }
         });
     }

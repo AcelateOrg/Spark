@@ -2,6 +2,7 @@
 //! by show_rows. Only file paths outlive a worker snapshot.
 use super::navigation::Files;
 use super::{Action, Explorer, HashSet, Node, Path, PathBuf, dir_menu, egui, file_menu, project_path, t, tf};
+use crate::keys::Cmd;
 use egui::{Id, Modifiers, Pos2, Rect, Response};
 
 #[derive(Clone)]
@@ -184,8 +185,14 @@ impl Explorer {
             ui.add(egui::Label::new(egui::RichText::new(&name).small()).truncate()).on_hover_text(name);
             ui.separator();
             match item {
-                None => dir_menu(ui, &self.root, &self.current_dir, actions),
+                None => {
+                    self.selection_menu(ui, actions);
+                    ui.separator();
+                    dir_menu(ui, &self.root, &self.current_dir, actions);
+                }
                 Some(_) if self.selection.len() > 1 => {
+                    self.selection_menu(ui, actions);
+                    ui.separator();
                     self.shortcuts.pin_selection(ui, &self.selection);
                     for (absolute, label) in [(false, "explorer.copy_path"), (true, "explorer.copy_absolute_path")] {
                         if ui.button(t(label)).clicked() {
@@ -193,8 +200,9 @@ impl Explorer {
                         }
                     }
                     ui.separator();
-                    for label in ["explorer.rename", "explorer.delete"] {
-                        ui.add_enabled(false, egui::Button::new(t(label))).on_disabled_hover_text(t("asset_cards.one_only"));
+                    ui.add_enabled(false, egui::Button::new(t("explorer.rename"))).on_disabled_hover_text(t("asset_cards.one_only"));
+                    if crate::theme::menu_action(ui, super::icon::TRASH, t("explorer.delete"), &Cmd::FilesDelete.keys(), true).clicked() {
+                        actions.push(Action::Cmd(Cmd::FilesDelete));
                     }
                 }
                 Some(node) if node.dir => {
@@ -202,9 +210,15 @@ impl Explorer {
                         self.navigate(node.path.clone());
                     }
                     self.shortcuts.pin_button(ui, &node.path);
+                    self.selection_menu(ui, actions);
+                    ui.separator();
                     dir_menu(ui, &self.root, &node.path, actions);
                 }
-                Some(node) => file_menu(ui, &self.root, &node.path, actions, &mut self.shortcuts),
+                Some(node) => {
+                    self.selection_menu(ui, actions);
+                    ui.separator();
+                    file_menu(ui, &self.root, &node.path, actions, &mut self.shortcuts);
+                }
             }
         });
     }
