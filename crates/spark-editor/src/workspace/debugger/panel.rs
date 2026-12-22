@@ -276,7 +276,7 @@ impl ScriptDebugger {
             part(&mut job, &format!("  {}:{}", f.file, f.line), theme::TEXT_DIM);
             let row = ui.add_sized(
                 [ui.available_width(), 20.],
-                egui::Button::selectable(current == Some(f.id), job).truncate().sense(egui::Sense::click()),
+                egui::Button::selectable(current == Some(f.id), job).right_text("").truncate().sense(egui::Sense::click()),
             );
             if row.on_hover_text(format!("{}\n{}:{}", f.name, f.file, f.line)).clicked() {
                 self.select_frame(f.id);

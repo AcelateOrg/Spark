@@ -357,7 +357,10 @@ impl Workspace {
                 }
                 theme::divider(ui);
             }
-            let external = self.game.state();
+            let mut external = self.game.state();
+            if external == GameState::Running && !self.viewport.play_active() && self.debugger.paused() {
+                external = GameState::Paused;
+            }
             if external != GameState::Stopped {
                 let (color, state) = game::state_label(external);
                 let other_scene = self.scene.as_ref().is_some_and(|doc| !self.game.plays(&doc.game_path()));

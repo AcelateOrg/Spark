@@ -879,9 +879,9 @@ impl Workspace {
                 && self.viewport.play_active()
                 && !self.viewport.is_paused()
                 && (!self.viewport.has_fps_sample() || (tab_visible(&self.dock, &Tab::Profiler) && self.profiler.warming_up())))
-            || (self.game.is_running() && self.game.fps().is_none())
+            || (self.game.is_running() && self.game.fps().is_none() && !self.debugger.paused())
             || self.game.is_checking()
-            || (warm_up && self.debugger.shot_waiting())
+            || self.debugger.shot_waiting()
             || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())
             || self.active_doc.as_deref().is_some_and(|path| {
                 tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)

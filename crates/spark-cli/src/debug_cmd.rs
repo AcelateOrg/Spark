@@ -65,8 +65,20 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let port = listener.local_addr().map_or(port, |a| a.port());
     // Read by scripts that wait for the server.
     eprintln!("spark debug: listening on 127.0.0.1:{port}");
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+    if let Err(e) = listener.set_nonblocking(true) {
+        eprintln!("spark debug: {e}");
+        return util::EXIT_FAILED;
+    }
+    loop {
+        let Ok((stream, _)) = listener.accept() else {
+            // A game that a client has left runs on: its messages and output still need somebody.
+            adapter.poll_game();
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        if stream.set_nonblocking(false).is_err() {
+            continue;
+        }
         let _ = stream.set_nodelay(true);
         let Ok(reader) = stream.try_clone() else { continue };
         let closer = stream.try_clone();
@@ -76,8 +88,6 @@ pub fn run(mut args: Vec<String>) -> i32 {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
     }
-    adapter.end_game();
-    util::EXIT_OK
 }
 
 /// One message with its `Content-Length` header.
@@ -506,15 +516,21 @@ impl Adapter {
 
     // ------------------------------------------------------------ from the game
 
+    /// A line that the game printed.
+    fn line(&mut self, line: &str, errors: bool) {
+        if self.in_session {
+            self.output(if errors { "stderr" } else { "stdout" }, line);
+        } else {
+            eprintln!("{line}");
+        }
+    }
+
     fn poll_game(&mut self) {
         while let Ok(In::Output(line, errors)) = self.inbox.1.try_recv() {
-            if self.in_session {
-                self.output(if errors { "stderr" } else { "stdout" }, &line);
-            } else {
-                eprintln!("{line}");
-            }
+            self.line(&line, errors);
         }
         let Some(game) = &mut self.game else { return };
+        let mut connected = false;
         if game.link.is_none() {
             for event in game.server.poll_game() {
                 match event {
@@ -524,6 +540,7 @@ impl Adapter {
                             eprintln!("spark debug: this game is too old to be debugged (protocol {})", hello.protocol);
                         }
                         game.link = Some(link);
+                        connected = true;
                     }
                     ServerEvent::Rejected(why) => eprintln!("spark debug: {why}"),
                 }
@@ -533,6 +550,9 @@ impl Adapter {
             game.attached = true;
             let attach = self.attach_command();
             self.send(attach);
+        } else if connected && !self.in_session {
+            // The client left while the game was starting: it must not wait for a debugger.
+            self.send(DebugCommand::Detach);
         }
         let Some(game) = &mut self.game else { return };
         let messages: Vec<GameMessage> = game.link.as_ref().map(|l| l.drain().collect()).unwrap_or_default();
@@ -551,7 +571,7 @@ impl Adapter {
             // Its last lines are still on the way through the pipes.
             std::thread::sleep(Duration::from_millis(50));
             while let Ok(In::Output(line, errors)) = self.inbox.1.try_recv() {
-                self.output(if errors { "stderr" } else { "stdout" }, &line);
+                self.line(&line, errors);
             }
             self.game = None;
             self.stopped = false;

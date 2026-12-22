@@ -323,14 +323,16 @@ impl Debugger {
 
     /// Before the first load: until the client has sent its breakpoints.
     pub(crate) fn wait_for_client(&self) {
-        if !self.wait.replace(false) {
+        if !self.wait.get() {
             return;
         }
         log::info!("waiting for the debugger");
-        while !self.attached.get() && self.host.alive() {
+        // A client that leaves again before the scripts are loaded clears `wait`.
+        while self.wait.get() && !self.attached.get() && self.host.alive() {
             self.receive(None);
             self.host.idle();
         }
+        self.wait.set(false);
     }
 
     /// The VM goes away: nothing of it may stay.
@@ -778,6 +780,7 @@ impl Debugger {
                 Ok(DebugReply::Done)
             }
             DebugCommand::Detach => {
+                self.wait.set(false);
                 self.detach(lua);
                 go = Some(None);
                 Ok(DebugReply::Done)
@@ -855,7 +858,8 @@ impl Debugger {
             DebugCommand::Stack { thread } => {
                 let frames = if thread == MAIN_THREAD {
                     // The frames of the pause are the first ones, and stay the same.
-                    self.frames.borrow().first().map(|f| f.thread.clone()).map(|t| self.stack(lua, &t))
+                    let thread = self.frames.borrow().first().map(|f| f.thread.clone());
+                    thread.map(|t| self.stack(lua, &t))
                 } else {
                     let tasks = crate::runtime::waiting_tasks(lua);
                     tasks.into_iter().find(|(id, _)| id + FIRST_TASK == thread).map(|(_, t)| self.stack_of(lua, &[t]))
@@ -1025,7 +1029,18 @@ impl Debugger {
         self.deadline.set(deadline);
         crate::LOAD_TIME.with(|c| c.set(load_time + started.elapsed()));
         self.scope.replace(before);
-        result.map_err(|e| short_error(&e.to_string()))
+        result.map_err(|e| {
+            let text = short_error(&e.to_string());
+            if started.elapsed() >= EVALUATE_LIMIT && text.contains("without returning") {
+                return format!("stopped: it ran for more than {} s", EVALUATE_LIMIT.as_secs());
+            }
+            match text.strip_prefix("unknown global '").and_then(|r| r.split_once('\'')) {
+                Some((name, _)) if at.is_some() => {
+                    format!("'{name}' is not known here: a function only sees the outer locals that it uses itself")
+                }
+                _ => text,
+            }
+        })
     }
 
     fn quietly<R>(&self, f: impl FnOnce() -> R) -> R {
@@ -1401,9 +1416,13 @@ fn text_of(value: &Value) -> String {
 /// Without the name of the chunk that only the debugger knows.
 fn short_error(text: &str) -> String {
     let text = crate::clean_error(text);
+    // The traceback names the frames of the debugger itself.
+    let text = text.split("\nstack traceback:").next().unwrap_or_default();
+    let text = text.strip_prefix("runtime error: ").or_else(|| text.strip_prefix("syntax error: ")).unwrap_or(text);
     text.strip_prefix("expression:")
         .and_then(|r| r.split_once(": ").filter(|(line, _)| line.parse::<u32>().is_ok()))
-        .map_or(text.clone(), |(_, rest)| rest.to_string())
+        .map_or(text, |(_, rest)| rest)
+        .to_string()
 }
 
 fn shorten(text: &str, most: usize) -> String {
