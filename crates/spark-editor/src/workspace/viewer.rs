@@ -71,6 +71,7 @@ pub(super) struct Viewer<'a> {
     pub(super) problems: &'a mut Problems,
     pub(super) profiler: &'a mut ProfilerPanel,
     pub(super) game: &'a mut GameSession,
+    pub(super) debugger: &'a mut super::debugger::ScriptDebugger,
     pub(super) viewport: &'a mut Viewport,
     pub(super) assets: &'a mut AssetPreviews,
     pub(super) scene: &'a mut Option<SceneDocument>,
@@ -303,6 +304,10 @@ impl TabViewer for Viewer<'_> {
                 }
             }
             Tab::Debug => plain(icon::BUG, t("tab.debug")),
+            Tab::Debugger if self.debugger.paused() => {
+                RichText::new(format!("{}  {}", icon::PAUSE, t("debugger.title"))).color(theme::WARN).into()
+            }
+            Tab::Debugger => plain(icon::BREAKPOINT, t("debugger.title")),
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
             Tab::Timeline => plain(icon::FIRST_FRAME, t("tab.timeline")),
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
@@ -396,7 +401,9 @@ impl TabViewer for Viewer<'_> {
                 });
                 match self.docs.get_mut(path) {
                     Some(doc) => {
-                        if let EditorEvent::Save = documents::editor_ui(ui, doc, self.root, self.drafts, self.settings.editor_font_size) {
+                        if let EditorEvent::Save =
+                            documents::editor_ui(ui, doc, self.root, self.drafts, self.debugger, self.settings.editor_font_size)
+                        {
                             self.actions.push(Action::Save(path.clone()));
                         }
                     }
@@ -440,6 +447,7 @@ impl TabViewer for Viewer<'_> {
                     }
                 });
             }
+            Tab::Debugger => self.debugger.ui(ui, self.actions),
             Tab::Profiler => {
                 let run = if self.viewport.is_edit() {
                     GameRun::Stopped
@@ -591,10 +599,19 @@ impl TabViewer for Viewer<'_> {
             }
         };
         match active {
-            Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Timeline | Tab::Scene => {
+            Tab::Explorer
+            | Tab::History
+            | Tab::Console
+            | Tab::Problems
+            | Tab::Debug
+            | Tab::Debugger
+            | Tab::Profiler
+            | Tab::Timeline
+            | Tab::Scene => {
                 for (glyph, label, tab) in [
                     (icon::UNDO, t("tab.history"), Tab::History),
                     (icon::BUG, t("tab.debug"), Tab::Debug),
+                    (icon::BREAKPOINT, t("debugger.title"), Tab::Debugger),
                     (icon::PROFILER, t("tab.profiler"), Tab::Profiler),
                     (icon::FIRST_FRAME, t("tab.timeline"), Tab::Timeline),
                     (icon::LIVE, t("tab.scene"), Tab::Scene),

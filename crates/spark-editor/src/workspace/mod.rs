@@ -10,6 +10,8 @@ mod assistant;
 mod chrome;
 mod commands;
 mod console;
+mod debugger;
+mod debugging;
 mod dialogs;
 mod documents;
 mod drawer;
@@ -252,6 +254,8 @@ pub enum Tab {
     Console,
     Problems,
     Debug,
+    /// The script debugger: call stack, values, watches and breakpoints.
+    Debugger,
     /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
     Profiler,
     /// The `sequence` of an object: keys, clips, sounds, events and cameras over time.
@@ -375,6 +379,9 @@ pub struct Workspace {
     console: Console,
     problems: Problems,
     profiler: ProfilerPanel,
+    debugger: debugger::ScriptDebugger,
+    /// Continuing goes back to the Game tab that was visible before the pause.
+    debug_return: bool,
     game: GameSession,
     viewport: Viewport,
     assets: AssetPreviews,
@@ -478,6 +485,7 @@ fn first_scene(root: &Path) -> Option<PathBuf> {
 
 impl Workspace {
     pub fn open(project: Project, settings: &Settings, toasts: &mut Toasts) -> Self {
+        let local = crate::project_state::Store::load(&project.root);
         let mut ws = Self {
             explorer: Explorer::new(&project.root, &project.title),
             game: GameSession::new(&project.root),
@@ -522,7 +530,9 @@ impl Workspace {
             history: Default::default(),
             sequencer: Default::default(),
             state_graph: Default::default(),
-            local: crate::project_state::Store::load(&project.root),
+            debugger: debugger::ScriptDebugger::new(&local.state.debugger),
+            debug_return: false,
+            local,
             marks_due: false,
             clipboard: None,
             clipboard_text: None,
@@ -732,6 +742,9 @@ impl Workspace {
                 self.show_tab(Tab::Debug);
             }
             "debug" => self.show_tab(Tab::Debug),
+            "debugger" => self.show_tab(Tab::Debugger),
+            // `debug:break:<file>:<line>` and others, see `ScriptDebugger::prepare_shot`.
+            step if step.starts_with("debug:") => self.debugger.prepare_shot(&step["debug:".len()..]),
             "problems" => self.show_tab(Tab::Problems),
             "console" => self.show_tab(Tab::Console),
             "check" if !self.has_unsaved() => {
@@ -868,6 +881,7 @@ impl Workspace {
                 && (!self.viewport.has_fps_sample() || (tab_visible(&self.dock, &Tab::Profiler) && self.profiler.warming_up())))
             || (self.game.is_running() && self.game.fps().is_none())
             || self.game.is_checking()
+            || (warm_up && self.debugger.shot_waiting())
             || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())
             || self.active_doc.as_deref().is_some_and(|path| {
                 tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)

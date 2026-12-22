@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use spark_devtools::debug::DebugCommand;
 use spark_project::import_profile;
 
 use crate::app::AppAction;
@@ -333,6 +334,8 @@ impl Workspace {
                     self.return_from_play();
                 }
             }
+            // A script that is held by the debugger has to go on before anything else can happen.
+            Action::TogglePause if self.debugger.paused() => self.debugger.go(DebugCommand::Continue),
             Action::TogglePause => {
                 if !self.viewport.play_active() {
                     self.game.toggle_pause();
@@ -341,6 +344,7 @@ impl Workspace {
                 }
             }
             Action::Step => {
+                self.debugger.go(DebugCommand::Continue);
                 if !self.viewport.play_active() {
                     self.game.step();
                 } else {
@@ -348,6 +352,7 @@ impl Workspace {
                 }
             }
             Action::Reload => {
+                self.debugger.go(DebugCommand::Continue);
                 if !self.prepare_play(save_before_run, toasts) {
                     return None;
                 }
@@ -962,10 +967,19 @@ impl Workspace {
                 }
             }
             None => match &tab {
-                Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Timeline | Tab::Scene => {
-                    let near = [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Timeline, Tab::Scene]
-                        .iter()
-                        .find_map(|t| self.dock.find_tab(t));
+                Tab::Explorer
+                | Tab::History
+                | Tab::Console
+                | Tab::Problems
+                | Tab::Debug
+                | Tab::Debugger
+                | Tab::Profiler
+                | Tab::Timeline
+                | Tab::Scene => {
+                    let near =
+                        [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Debugger, Tab::Profiler, Tab::Timeline, Tab::Scene]
+                            .iter()
+                            .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Inspector => {

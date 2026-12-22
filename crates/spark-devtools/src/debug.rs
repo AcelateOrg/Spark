@@ -211,12 +211,25 @@ pub enum DebugMessage {
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum DebugReply {
     Done,
-    Error { text: String },
-    Threads { threads: Vec<DebugThread> },
-    Stack { frames: Vec<StackFrame> },
-    Scopes { scopes: Vec<DebugScope> },
+    Error {
+        text: String,
+    },
+    Threads {
+        threads: Vec<DebugThread>,
+    },
+    Stack {
+        frames: Vec<StackFrame>,
+    },
+    Scopes {
+        scopes: Vec<DebugScope>,
+    },
     /// `total`: how many children there are.
-    Variables { variables: Vec<DebugVariable>, total: usize },
+    Variables {
+        variables: Vec<DebugVariable>,
+        total: usize,
+    },
     /// Of `Evaluate` and `SetVariable`; the name is empty.
-    Value { value: DebugVariable },
+    Value {
+        value: DebugVariable,
+    },
 }

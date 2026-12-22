@@ -19,8 +19,39 @@ pub struct ProjectState {
     /// Code and asset tabs that "close others" keeps, relative to the project.
     pub pinned_tabs: Vec<String>,
     pub view: ViewState,
+    pub debugger: DebuggerState,
     /// By the scene's path inside the project.
     pub scenes: BTreeMap<String, SceneState>,
+}
+
+/// The script debugger of a project.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DebuggerState {
+    /// `uncaught`, `all`, or empty.
+    pub pause_on_error: String,
+    pub watches: Vec<String>,
+    pub breakpoints: Vec<SavedBreakpoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedBreakpoint {
+    pub file: String,
+    pub line: u32,
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub condition: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hits: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub log: String,
+}
+
+impl Default for SavedBreakpoint {
+    fn default() -> Self {
+        Self { file: String::new(), line: 1, enabled: true, condition: String::new(), hits: String::new(), log: String::new() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

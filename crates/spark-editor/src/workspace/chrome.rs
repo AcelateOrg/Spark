@@ -127,7 +127,9 @@ impl Workspace {
     /// Play can be starting while the old preview is still visible. All transport controls must
     /// target that same session, including while a previous external process is stopping.
     pub(super) fn transport_state(&self) -> GameState {
-        if self.viewport.is_starting_play() {
+        if self.debugger.paused() {
+            GameState::Paused
+        } else if self.viewport.is_starting_play() {
             GameState::Starting
         } else if self.viewport.is_paused() {
             GameState::Paused
@@ -543,6 +545,7 @@ impl Workspace {
             (icon::CONSOLE, Tab::Console, "tab.console"),
             (icon::WARN, Tab::Problems, "tab.problems"),
             (icon::BUG, Tab::Debug, "tab.debug"),
+            (icon::BREAKPOINT, Tab::Debugger, "debugger.title"),
             (icon::PROFILER, Tab::Profiler, "tab.profiler"),
             (icon::FIRST_FRAME, Tab::Timeline, "tab.timeline"),
             (icon::LIVE, Tab::Scene, "tab.scene"),

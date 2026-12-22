@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Stroke, pos2, vec2};
+use spark_devtools::debug::{DebugCommand, DebugMessage};
 use spark_devtools::{EditorCommand, GameMessage, Link, ObjectInfo, SceneSnapshot, Server, ServerEvent, Stats};
 
 use super::Action;
 use super::assets::ImportSource;
+use super::debugger::Run;
 use crate::i18n::{t, tf};
 use crate::process::{CheckReport, Job, JobKind, JobState, Level, LogLine, editor_line, find_location};
 use crate::scene::document::SceneDocument;
@@ -95,6 +97,11 @@ pub struct GameSession {
     level: Option<Vec<String>>,
     /// Number of the next `EditorCommand::Command` (answers carry it back).
     next_request: u64,
+    /// The next game waits for the breakpoints before its first line.
+    pub(super) debug_wait: bool,
+    /// This game for the script debugger. Odd: the games inside the editor have the even numbers.
+    script_run: Run,
+    script_messages: Vec<DebugMessage>,
 }
 
 impl GameSession {
@@ -121,6 +128,9 @@ impl GameSession {
             scene_epoch: 0,
             level: None,
             next_request: 0,
+            debug_wait: false,
+            script_run: Run { id: 1, waits: false },
+            script_messages: Vec::new(),
         }
     }
 
@@ -199,7 +209,11 @@ impl GameSession {
         // A restart that was asked for earlier is this start.
         self.restart = None;
         let server = Server::bind_local_authenticated().map_err(|e| format!("devtools: {e}"))?;
-        let args = vec![self.root.display().to_string(), spark_devtools::FLAG.to_string(), server.addr().to_string()];
+        let mut args = vec![self.root.display().to_string(), spark_devtools::FLAG.to_string(), server.addr().to_string()];
+        if self.debug_wait {
+            args.push(spark_devtools::DEBUG_FLAG.to_string());
+        }
+        self.script_run = Run { id: self.script_run.id + 2, waits: self.debug_wait };
         // The token goes through the environment (argv is visible to every process).
         let token = server.token().unwrap_or_default().to_string();
         let job = Job::spawn_with_env(JobKind::Run, spark, &args, &self.root, &[(spark_devtools::TOKEN_ENV, token.as_str())])?;
@@ -220,6 +234,7 @@ impl GameSession {
     /// Dropping the stream must not cancel the quit timeout of a still-running process.
     fn disconnect(&mut self) {
         self.link = None;
+        self.script_messages.clear();
         self.hello = None;
         self.protocol = 0;
         self.stats = None;
@@ -260,6 +275,21 @@ impl GameSession {
             Some(link) if link.send(EditorCommand::Quit) => self.quit_sent = Some(Instant::now()),
             _ => job.kill(),
         }
+    }
+
+    /// The connected game, if it knows the script debugger.
+    pub(super) fn debug_run(&self) -> Option<Run> {
+        (self.link.is_some() && self.protocol >= 6).then_some(self.script_run)
+    }
+
+    pub(super) fn debug_send(&self, request: u64, command: DebugCommand) {
+        if let Some(link) = &self.link {
+            link.send_reliable(EditorCommand::Debug { request, command });
+        }
+    }
+
+    pub(super) fn debug_messages(&mut self) -> Vec<DebugMessage> {
+        std::mem::take(&mut self.script_messages)
     }
 
     fn send(&self, cmd: EditorCommand) {
@@ -414,6 +444,7 @@ impl GameSession {
                         self.level = Some(scenes);
                         events.push(SessionEvent::LevelLoaded);
                     }
+                    GameMessage::Debug { message } => self.script_messages.push(message),
                     GameMessage::Bye => {}
                     // Messages of newer protocols this editor does not use.
                     #[allow(unreachable_patterns)]

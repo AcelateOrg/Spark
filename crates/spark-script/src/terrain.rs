@@ -134,7 +134,10 @@ fn parse_height(lua: &Lua, value: &Value, wanted: Option<usize>, size: Vec2, max
                 let wz = -size.y * 0.5 + z as f32 / (resolution - 1) as f32 * size.y;
                 for x in 0..resolution {
                     let wx = -size.x * 0.5 + x as f32 / (resolution - 1) as f32 * size.x;
-                    heights.push(crate::debugger::call::<f32>(lua, f, (wx, wz)).map_err(|e| rt(format!("terrain.create.height({wx}, {wz}): {e}")))?);
+                    heights.push(
+                        crate::debugger::call::<f32>(lua, f, (wx, wz))
+                            .map_err(|e| rt(format!("terrain.create.height({wx}, {wz}): {e}")))?,
+                    );
                 }
             }
             Ok((resolution, heights))

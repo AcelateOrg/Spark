@@ -22,6 +22,7 @@ const PANELS: &[(&str, Tab)] = &[
     ("history", Tab::History),
     ("problems", Tab::Problems),
     ("debug", Tab::Debug),
+    ("debugger", Tab::Debugger),
     ("profiler", Tab::Profiler),
     ("timeline", Tab::Timeline),
     ("live", Tab::Scene),

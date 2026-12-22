@@ -465,8 +465,8 @@ pub(crate) fn emit_while(lua: &Lua, name: &str, args: MultiValue, valid: impl Fn
                         crate::convert::try_mut(&rtc, "runtime")?.bus.off(id);
                         continue;
                     }
-                    let v =
-                        crate::debugger::call::<Value>(lua, &f, args.clone()).map_err(|e| e.context(format!("in handler of event '{}'", display_name(name))))?;
+                    let v = crate::debugger::call::<Value>(lua, &f, args.clone())
+                        .map_err(|e| e.context(format!("in handler of event '{}'", display_name(name))))?;
                     if v == Value::Boolean(true) {
                         return Ok(true);
                     }

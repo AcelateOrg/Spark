@@ -801,7 +801,11 @@ impl Debugger {
                 }
                 Ok(DebugReply::Done)
             }
-            DebugCommand::Continue | DebugCommand::StepOver | DebugCommand::StepInto | DebugCommand::StepOut | DebugCommand::RunTo { .. }
+            DebugCommand::Continue
+            | DebugCommand::StepOver
+            | DebugCommand::StepInto
+            | DebugCommand::StepOut
+            | DebugCommand::RunTo { .. }
                 if !paused =>
             {
                 Err("the game is not paused".to_string())
@@ -1090,7 +1094,11 @@ impl Debugger {
             }
             (NodeKind::Varargs, Some(f)) => {
                 let values = vm::varargs(lua, &f.thread, f.index)?;
-                out.extend(values.into_iter().enumerate().map(|(i, value)| Child { name: format!("[{}]", i + 1), value, slot: Slot::Fixed }));
+                out.extend(values.into_iter().enumerate().map(|(i, value)| Child {
+                    name: format!("[{}]", i + 1),
+                    value,
+                    slot: Slot::Fixed,
+                }));
             }
             (NodeKind::Upvalues, Some(f)) => {
                 let list = vm::upvalues(lua, &f.thread, f.index)?;
@@ -1362,7 +1370,8 @@ fn is_path(text: &str) -> bool {
             }
             rest = &r[end..];
         } else if let Some((inner, r)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
-            let quoted = inner.len() >= 2 && inner.starts_with('"') && inner.ends_with('"') && !inner[1..inner.len() - 1].contains(['"', '\\']);
+            let quoted =
+                inner.len() >= 2 && inner.starts_with('"') && inner.ends_with('"') && !inner[1..inner.len() - 1].contains(['"', '\\']);
             if !(quoted || is_name(inner) || inner.parse::<f64>().is_ok()) {
                 return false;
             }
