@@ -391,7 +391,7 @@ For visual regression review set `SPARK_EDITOR_SCREENSHOT` to an output PNG and 
 layout. This sets the editor UI scale, not the operating system DPI. Use `SPARK_EDITOR_SHOT_STATE=select`
 for a selected scene node, `select,components` for the picker, `drawer_short` or `drawer_tree` for Project,
 `preferences` or `project_settings` for an unapplied settings form, `assistant_demo` for an offline
-sample conversation, `tilemap:assets/terrain/valley.tmj` in the platformer, `asset:path/to/image.png` for a project preview,
+sample conversation, `tilemap:path/to/map.tmj` for a tile map, `asset:path/to/image.png` for a project preview,
 `play` for the embedded session,
 `play,profiler` for live CPU measurements, `game,play,profiler_gpu` for optional GPU timing,
 `export_plan` to preview the shipping inputs, or `external` to start the separate player.
