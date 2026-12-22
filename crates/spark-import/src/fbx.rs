@@ -3,7 +3,7 @@
 //! animation playback work unchanged.
 //!
 //! Supported: binary FBX 7100..7700 and ASCII FBX 7.x, `Lcl` transforms with pre / post rotation (pivots are ignored), unit scale and
-//! up axis (converted to meters, Y up), polygon meshes (triangulated as fans), normals / UV0 / material layers
+//! up axis (converted to meters, Y up), polygon meshes (triangulated as fans), normals / UV sets / material layers
 //! (by polygon vertex, vertex, polygon, all-same), skin clusters (4 influences per vertex), animation curves of
 //! translation / rotation / scale per animation stack. Blend shapes, cameras and lights are ignored.
 
@@ -12,6 +12,7 @@ use std::path::Path;
 
 use glam::{DMat4, Mat4, Quat, Vec3, Vec4};
 
+use crate::model::uvs::{Slot, Slots};
 use crate::model::{Channel, Clip, Interpolation, ModelData, ModelNode, Primitive, Property, Skin, SkinWeights};
 use crate::sink::AssetSink;
 use spark_types::Color;
@@ -78,6 +79,10 @@ impl Node {
             Some(Prop::Floats(v)) => v.iter().map(|&x| x as i64).collect(),
             _ => Vec::new(),
         }
+    }
+    /// Text of a `Properties70` entry.
+    fn property_text(&self, name: &str) -> Option<&str> {
+        self.child("Properties70")?.all("P").find(|p| p.text(0) == Some(name))?.text(4).filter(|s| !s.is_empty())
     }
     /// `Properties70` entry: values after the 4 header strings.
     fn property(&self, name: &str) -> Option<Vec<f64>> {
@@ -886,12 +891,15 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
         })
     };
 
-    let mut material_cache: HashMap<i64, Material> = HashMap::new();
-    let mut build_material = |mat_id: Option<i64>, assets: &mut dyn AssetSink| -> Material {
-        let Some(id) = mat_id else { return Material { pbr: true, roughness: 0.7, ..Default::default() } };
+    // The UV sets that the color texture and the normal map ask for by name; every mesh numbers its sets itself.
+    type UvSets = [Option<String>; 2];
+    let mut material_cache: HashMap<i64, (Material, UvSets)> = HashMap::new();
+    let mut build_material = |mat_id: Option<i64>, assets: &mut dyn AssetSink| -> (Material, UvSets) {
+        let Some(id) = mat_id else { return (Material { pbr: true, roughness: 0.7, ..Default::default() }, UvSets::default()) };
         if let Some(m) = material_cache.get(&id) {
-            return *m;
+            return m.clone();
         }
+        let mut uv_sets = UvSets::default();
         let mut m = Material { roughness: 0.7, metallic: 0.0, pbr: true, ..Default::default() };
         if let Some(node) = objects.get(&id) {
             let col = node.property("DiffuseColor").or_else(|| node.property("Diffuse")).or_else(|| node.property("base_color"));
@@ -923,12 +931,14 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
                 continue;
             };
             let lp = prop.to_lowercase();
+            let uv_set = objects.get(&c.src).and_then(|o| o.property_text("UVSet")).map(str::to_owned);
             if std::env::var_os("SPARK_FBX_DEBUG").is_some() {
                 log::warn!("{name}: material {id} texture prop \"{prop}\" -> {file}");
             }
             if lp.contains("normal") || lp.contains("bump") {
                 if m.normal_map.is_none() {
                     m.normal_map = load_plain_texture(&path_found, assets, &mut tex_cache);
+                    uv_sets[1] = uv_set;
                 }
             } else if (lp.contains("diffuse") || lp.contains("base") || lp == "color") && m.texture.is_none() {
                 let set =
@@ -939,7 +949,9 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
                 }
                 if m.normal_map.is_none() {
                     m.normal_map = set.normal;
+                    uv_sets[1].clone_from(&uv_set);
                 }
+                uv_sets[0] = uv_set;
                 if set.orm.is_some() {
                     m.orm_map = set.orm;
                     m.roughness = 1.0;
@@ -979,8 +991,8 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
                 }
             }
         }
-        material_cache.insert(id, m);
-        m
+        material_cache.insert(id, (m, uv_sets.clone()));
+        (m, uv_sets)
     };
     // Skins: skin deformer id -> clusters.
     struct ClusterInfo {
@@ -1037,7 +1049,10 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
             return Err(err(format!("mesh has too many polygon vertices ({})", pvi.len())));
         }
         let normals = geo.child("LayerElementNormal").and_then(|n| Layer::read(n, "Normals", "NormalsIndex"));
-        let uvs = geo.child("LayerElementUV").and_then(|n| Layer::read(n, "UV", "UVIndex"));
+        let uv_layers: Vec<(Option<&str>, Layer)> = geo
+            .all("LayerElementUV")
+            .filter_map(|n| Some((n.child("Name").and_then(|n| n.text(0)), Layer::read(n, "UV", "UVIndex")?)))
+            .collect();
         let matl = geo.child("LayerElementMaterial").and_then(|n| Layer::read(n, "Materials", "Materials_none"));
 
         // Skin data per control point (top 4 influences).
@@ -1126,9 +1141,13 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
 
         struct Group {
             vertices: Vec<Vertex>,
+            uv2: Vec<[f32; 2]>,
             cps: Vec<usize>,
             indices: Vec<u32>,
-            lookup: HashMap<(usize, usize, usize), u32>,
+            lookup: HashMap<(usize, usize, usize, usize), u32>,
+            material: Material,
+            /// The UV sets of the vertices: their own and, where a map reads another one, the second.
+            sets: [Option<usize>; 2],
         }
         let mut groups: HashMap<usize, Group> = HashMap::new();
         let mut poly: Vec<(usize, usize)> = Vec::new(); // (control point, polygon vertex index)
@@ -1156,26 +1175,49 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
                 } else {
                     mi
                 };
-                let g = groups.entry(mi).or_insert_with(|| Group {
-                    vertices: Vec::new(),
-                    cps: Vec::new(),
-                    indices: Vec::new(),
-                    lookup: HashMap::new(),
+                let g = groups.entry(mi).or_insert_with(|| {
+                    let (mut material, names) = build_material(mats.get(mi).copied(), assets);
+                    let [color, normal] = names.map(|name| {
+                        let set = name.and_then(|name| uv_layers.iter().position(|(n, _)| *n == Some(name.as_str())));
+                        Slot { set: set.unwrap_or(0) as u32, ..Slot::PLAIN }
+                    });
+                    let slots = Slots {
+                        base: material.texture.map(|_| color),
+                        normal: material.normal_map.map(|_| normal),
+                        metallic_roughness: material.orm_map.map(|_| color),
+                        occlusion: material.orm_map.map(|_| color),
+                        ..Default::default()
+                    };
+                    let layout = slots.layout(|set| (set as usize) < uv_layers.len());
+                    material.map_uvs = layout.maps;
+                    Group {
+                        vertices: Vec::new(),
+                        uv2: Vec::new(),
+                        cps: Vec::new(),
+                        indices: Vec::new(),
+                        lookup: HashMap::new(),
+                        material,
+                        sets: [Some(layout.first.set as usize), layout.second.map(|set| set as usize)],
+                    }
                 });
+                let layers = g.sets.map(|set| set.and_then(|set| uv_layers.get(set)).map(|(_, layer)| layer));
                 let mut ids = Vec::with_capacity(poly.len());
                 for &(cp, pvi_) in &poly {
                     let ni_ = normals.as_ref().map(|l| l.slot(pvi_, cp, poly_index)).unwrap_or(usize::MAX);
-                    let ui_ = uvs.as_ref().map(|l| l.slot(pvi_, cp, poly_index)).unwrap_or(usize::MAX);
-                    let key = (cp, ni_, ui_);
+                    let ui_ = layers.map(|l| l.map(|l| l.slot(pvi_, cp, poly_index)).unwrap_or(usize::MAX));
+                    let key = (cp, ni_, ui_[0], ui_[1]);
                     let id = *g.lookup.entry(key).or_insert_with(|| {
                         // `cp < ncp` was checked above, so the three coordinates exist
                         let p = Vec3::new(verts[cp * 3] as f32, verts[cp * 3 + 1] as f32, verts[cp * 3 + 2] as f32);
                         // an index past the layer's data gives a zero normal / uv (smooth normals fill in later)
                         let nrm = normals.as_ref().and_then(|l| l.vec3_at(ni_)).unwrap_or(Vec3::ZERO);
-                        let uv = uvs.as_ref().and_then(|l| l.vec2_at(ui_)).map(|[u, v]| [u, 1.0 - v]).unwrap_or([0.0, 0.0]);
+                        let uv_at = |i: usize| layers[i].and_then(|l| l.vec2_at(ui_[i])).map(|[u, v]| [u, 1.0 - v]).unwrap_or([0.0, 0.0]);
                         let (p, nrm) =
                             if skin_index.is_some() { (bake.transform_point3(p), normal_bake.transform_vector3(nrm)) } else { (p, nrm) };
-                        g.vertices.push(Vertex::new(p, nrm.normalize_or_zero(), uv));
+                        g.vertices.push(Vertex::new(p, nrm.normalize_or_zero(), uv_at(0)));
+                        if layers[1].is_some() {
+                            g.uv2.push(uv_at(1));
+                        }
                         g.cps.push(cp);
                         (g.vertices.len() - 1) as u32
                     });
@@ -1228,7 +1270,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
             } else {
                 None
             };
-            let material = build_material(mats.get(mi).copied(), assets);
+            let material = g.material;
             if std::env::var_os("SPARK_FBX_DEBUG").is_some() {
                 log::warn!(
                     "{name}: mesh {} verts={} tex={} normal={} orm={} color={:?}",
@@ -1241,6 +1283,9 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
                 );
             }
             let mesh: MeshId = assets.add_mesh(MeshData::new(g.vertices, g.indices));
+            if !g.uv2.is_empty() {
+                assets.set_mesh_uv2(mesh, g.uv2.into_boxed_slice());
+            }
             prims.push(Primitive { mesh, material, skin, morph_targets: Vec::new(), lod: Vec::new() });
         }
         if prims.is_empty() {

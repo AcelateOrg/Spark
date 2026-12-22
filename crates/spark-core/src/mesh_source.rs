@@ -104,7 +104,7 @@ pub enum MeshSource {
         /// The corner points.
         points: Vec<Vec3>,
     },
-    /// A mesh of a loaded model (glTF / FBX): the primitive `primitive` of the node called `node`.
+    /// A mesh of a loaded model (glTF / FBX / Blender): the primitive `primitive` of the node called `node`.
     #[reflect(name = "asset")]
     Asset {
         /// Project-relative path with forward slashes.

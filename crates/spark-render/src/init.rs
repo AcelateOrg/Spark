@@ -267,6 +267,7 @@ impl Renderer {
                 texture_entry(5, fs),
                 texture_entry(6, fs),
                 texture_entry(7, fs),
+                uniform_entry(8, false, 0, fs),
             ],
         );
         let shader_layout = bind_group_layout(
@@ -601,7 +602,12 @@ impl Renderer {
                 &[255, 255, 255, 255],
             )
             .create_view(&Default::default());
-        let flat_normal = crate::resources::FlatMaps { normal: flat_normal, white: flat_orm.clone(), orm: flat_orm };
+        let flat_normal = crate::resources::FlatMaps {
+            normal: flat_normal,
+            white: flat_orm.clone(),
+            orm: flat_orm,
+            uv_maps: crate::assets::uv_maps_buffer(&device, spark_core::material::MapUvs::NONE),
+        };
         let white = upload_texture(
             &device,
             &queue,
@@ -868,6 +874,7 @@ impl Renderer {
             textures: Vec::new(),
             white,
             flat_normal,
+            uv_map_buffers: HashMap::new(),
             normal_mapped_groups: HashMap::new(),
             sheen_groups: HashMap::new(),
             data_textures: HashMap::new(),

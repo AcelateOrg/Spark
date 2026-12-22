@@ -35,6 +35,7 @@ pub mod events;
 pub mod impostor;
 pub mod instances;
 pub mod label;
+pub use spark_import::blend;
 pub use spark_import::fbx;
 pub mod file_tx;
 pub mod game;

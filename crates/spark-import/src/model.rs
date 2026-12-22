@@ -9,8 +9,10 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use crate::sink::{AssetSink, SheenStreams};
 use spark_types::Color;
 use spark_types::material::{Material, TextureTransform};
+pub(crate) mod read;
 pub(crate) mod sheen;
-use sheen::{SHEEN, Sheen, SheenTexture, TEXTURE_TRANSFORM, check_transform_scope};
+pub(crate) mod uvs;
+use sheen::{SHEEN, Sheen, SheenTexture, TEXTURE_TRANSFORM};
 use spark_types::mesh::{Aabb, MeshData, Vertex};
 use spark_types::{ImageData, MeshId, TextureId};
 
@@ -559,14 +561,14 @@ impl ModelData {
         m
     }
 
-    /// Loads a `.glb` / `.gltf` file, adding its meshes and textures to `assets`.
+    /// Loads a `.glb` / `.gltf` / `.fbx` / `.blend` file, adding its meshes and textures to `assets`.
     pub fn load(path: &Path, assets: &mut dyn AssetSink) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         let bytes = spark_types::vfs::read(path).map_err(err)?;
         Self::load_bytes(path, &bytes, assets)
     }
 
-    /// Like [`ModelData::load`] for file contents already in memory. `path` selects the format (`.fbx`, otherwise glTF),
+    /// Like [`ModelData::load`] for file contents already in memory. `path` selects the format (`.fbx`, `.blend`, otherwise glTF),
     /// names the model and is the folder external files (textures, `.bin`) are looked up in. Malformed data gives
     /// `Err`, never a panic.
     pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Self, String> {
@@ -587,6 +589,7 @@ impl ModelData {
         if path.extension().map(|e| e.eq_ignore_ascii_case("fbx")).unwrap_or(false) {
             return crate::fbx::load(path, bytes, assets);
         }
+        let bytes = &*crate::blend::source(path, bytes, cancelled)?;
         // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
         // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
         // `caught` also tells the app's panic hook that this panic is not fatal (no error box, no crash log).
@@ -609,10 +612,8 @@ impl ModelData {
         let mut json = gltf.document.into_json();
         let sheen_required = json.extensions_required.iter().any(|e| e == SHEEN);
         let transform_required = json.extensions_required.iter().any(|e| e == TEXTURE_TRANSFORM);
-        if transform_required {
-            check_transform_scope(&json.materials).map_err(err)?;
-        }
-        json.extensions_required.retain(|e| e != SHEEN && e != TEXTURE_TRANSFORM);
+        let quantized = json.extensions_used.iter().any(|e| e == read::QUANTIZATION);
+        prepare_document(&mut json).map_err(err)?;
         gltf.document = gltf::Document::from_json(json).map_err(|e| err(e.to_string()))?;
         let mut dependencies = BTreeMap::new();
         let mut buffers: Vec<Vec<u8>> = Vec::new();
@@ -655,29 +656,60 @@ impl ModelData {
         // Packed occlusion / roughness / metallic maps, by the images they are made of.
         let mut orm_cache: std::collections::HashMap<OrmKey, TextureId> = Default::default();
         let mut warned: Vec<String> = Vec::new();
+        let mut mappings: std::collections::HashMap<usize, uvs::Slots> = Default::default();
         for mesh in gltf.meshes() {
             let mut prims = Vec::new();
             for p in mesh.primitives() {
                 checkpoint()?;
-                if p.mode() != gltf::mesh::Mode::Triangles {
-                    log::warn!("{}: skipping non-triangle primitive", model.name);
+                if !read::has_triangles(p.mode()) {
+                    let what = format!("{:?}", p.mode()).to_lowercase();
+                    log::warn!(
+                        "{}: mesh '{}' has a part made of {what}: Spark draws triangles only, so it was left out",
+                        model.name,
+                        mesh.name().unwrap_or("?")
+                    );
                     continue;
                 }
                 let r = p.reader(get);
-                let Some(positions) = r.read_positions() else { continue };
-                let positions: Vec<[f32; 3]> = positions.collect();
-                let uvs: Vec<[f32; 2]> = r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_default();
-                let mut indices: Vec<u32> =
-                    r.read_indices().map(|i| i.into_u32().collect()).unwrap_or_else(|| (0..positions.len() as u32).collect());
-                indices.truncate(indices.len() / 3 * 3);
+                let Some(accessor) = p.get(&gltf::Semantic::Positions).filter(|a| a.view().is_some() || a.sparse().is_some()) else {
+                    continue;
+                };
+                let count = accessor.count();
+                let positions: Vec<[f32; 3]> =
+                    read::floats(accessor, count, get).ok_or_else(|| err("cannot read the vertex positions of a mesh".into()))?;
+                let slots = match p.material().index() {
+                    Some(index) => match mappings.entry(index) {
+                        std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            let material = gltf.as_json().materials.get(index).ok_or_else(|| err("invalid material index".into()))?;
+                            *e.insert(uvs::Slots::read(material).map_err(err)?)
+                        }
+                    },
+                    None => uvs::Slots::default(),
+                };
+                let coordinates = |set: u32| -> Option<Vec<[f32; 2]>> {
+                    let uvs = read::floats(p.get(&gltf::Semantic::TexCoords(set))?, count, get)?;
+                    uvs.iter().flatten().all(|v: &f32| v.is_finite()).then_some(uvs)
+                };
+                // Read the second set before anything is decided: a broken one counts as missing.
+                let mut others: BTreeMap<u32, Vec<[f32; 2]>> = BTreeMap::new();
+                let layout = slots.layout(|set| others.contains_key(&set) || coordinates(set).map(|uvs| others.insert(set, uvs)).is_some());
+                let first = if layout.first.set == 0 { coordinates(0) } else { others.get(&layout.first.set).cloned() }.unwrap_or_default();
+                let has_uv0 = layout.first.is_plain() && !first.is_empty();
+                let uvs = uvs::transformed(first, layout.first.uv);
+                let uv2 = layout.second.and_then(|set| if set == 0 { coordinates(0) } else { others.remove(&set) });
+                let indices: Vec<u32> = r.read_indices().map(|i| i.into_u32().collect()).unwrap_or_else(|| (0..count as u32).collect());
                 if let Some(bad) = indices.iter().find(|&&i| i as usize >= positions.len()) {
                     return Err(err(format!("mesh index {bad} is out of range ({} vertices)", positions.len())));
                 }
-                let normals: Vec<[f32; 3]> = match r.read_normals() {
-                    Some(n) => n.collect(),
+                let indices = read::triangle_list(p.mode(), indices);
+                let attribute = |semantic: gltf::Semantic| p.get(&semantic);
+                let normals: Vec<[f32; 3]> = match attribute(gltf::Semantic::Normals).and_then(|a| read::floats(a, count, get)) {
+                    Some(normals) => normals,
                     None => smooth_normals(&positions, &indices),
                 };
-                let tangents: Vec<[f32; 4]> = r.read_tangents().map(|values| values.collect()).unwrap_or_default();
+                let tangents: Vec<[f32; 4]> =
+                    attribute(gltf::Semantic::Tangents).and_then(|a| read::floats(a, count, get)).unwrap_or_default();
                 let mut vertices: Vec<Vertex> = (0..positions.len())
                     .map(|i| Vertex {
                         position: positions[i],
@@ -709,20 +741,7 @@ impl ModelData {
                         v.color = color;
                     }
                 }
-                let skin = match (r.read_joints(0), r.read_weights(0)) {
-                    (Some(j), Some(w)) => {
-                        let joints: Vec<[u16; 4]> = j.into_u16().collect();
-                        let weights: Vec<[f32; 4]> = w
-                            .into_f32()
-                            .map(|w| {
-                                let s = w[0] + w[1] + w[2] + w[3];
-                                if s > 0.0 { w.map(|x| x / s) } else { [1.0, 0.0, 0.0, 0.0] }
-                            })
-                            .collect();
-                        (joints.len() == positions.len() && weights.len() == positions.len()).then(|| SkinWeights::new(joints, weights))
-                    }
-                    _ => None,
-                };
+                let skin = read::influences(&r, count).map(|(joints, weights)| SkinWeights::new(joints, weights));
                 let m = p.material();
                 let pbr = m.pbr_metallic_roughness();
                 let f = pbr.base_color_factor();
@@ -738,9 +757,11 @@ impl ModelData {
                     metallic: pbr.metallic_factor().clamp(0.0, 1.0),
                     roughness: pbr.roughness_factor().clamp(0.0, 1.0),
                     emissive: {
-                        let e = m.emissive_factor();
-                        Color::rgb(to_srgb(e[0]), to_srgb(e[1]), to_srgb(e[2]))
+                        let strength = emissive_strength(m.extensions().and_then(|e| e.get(EMISSIVE_STRENGTH)));
+                        let e = m.emissive_factor().map(|c| to_srgb_bright(c * strength));
+                        Color::rgb(e[0], e[1], e[2])
                     },
+                    map_uvs: layout.maps,
                     alpha_cutoff: match m.alpha_mode() {
                         gltf::material::AlphaMode::Mask => m.alpha_cutoff().unwrap_or(0.5).clamp(0.0, 1.0),
                         // Opaque means opaque: the alpha of the texture is ignored.
@@ -754,19 +775,26 @@ impl ModelData {
                         log::warn!("{}: {what} is not supported and was ignored", model.name);
                     }
                 };
-                unsupported(
-                    "a second UV set (TEXCOORD_1)",
-                    [
-                        pbr.base_color_texture().map(|t| t.tex_coord()),
-                        pbr.metallic_roughness_texture().map(|t| t.tex_coord()),
-                        m.normal_texture().map(|t| t.tex_coord()),
-                        m.occlusion_texture().map(|t| t.tex_coord()),
-                        m.emissive_texture().map(|t| t.tex_coord()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|set| set != 0),
-                );
+                for notice in &layout.notices {
+                    unsupported(notice, true);
+                }
+                for (texture, slot) in [
+                    (pbr.base_color_texture().map(|t| t.texture()), slots.base),
+                    (pbr.metallic_roughness_texture().map(|t| t.texture()), slots.metallic_roughness),
+                    (m.normal_texture().map(|t| t.texture()), slots.normal),
+                    (m.occlusion_texture().map(|t| t.texture()), slots.occlusion),
+                    (m.emissive_texture().map(|t| t.texture()), slots.emissive),
+                ] {
+                    let (Some(sampler), Some(slot)) = (texture.map(|t| t.sampler()), slot) else { continue };
+                    let repeats = [sampler.wrap_s(), sampler.wrap_t()].map(|w| w == gltf::texture::WrappingMode::Repeat);
+                    if repeats == [true; 2] {
+                        continue;
+                    }
+                    // Only a surface that leaves the image can show the difference.
+                    let source = if slot == layout.first { &uvs } else { uv2.as_ref().unwrap_or(&uvs) };
+                    let leaves = source.iter().any(|uv| (0..2).any(|i| !repeats[i] && !(-0.001..=1.001).contains(&uv[i])));
+                    unsupported("a clamped or mirrored texture outside 0..1 (it repeats)", slot == layout.first && leaves);
+                }
                 if let Some(info) = m.emissive_texture() {
                     match image(info.texture().source().index(), assets) {
                         Ok(id) => material.emissive_map = Some(id),
@@ -821,13 +849,13 @@ impl ModelData {
                     material = material.with_sheen_color(sheen.color(), sheen.sheen_roughness_factor);
                     let mut map = |info: Option<SheenTexture>, slot| -> Result<(Option<TextureId>, TextureTransform), String> {
                         let Some(info) = info else { return Ok((None, TextureTransform::IDENTITY)) };
-                        let (uv, notice) = info.mapping(sheen_required, transform_required, uvs.len() == positions.len(), |set| {
+                        let (uv, notice) = info.mapping(sheen_required, transform_required, has_uv0, |set| {
                             if streams.is_none() {
                                 return Ok(false);
                             }
                             // The normal loader has already resolved and fingerprinted every buffer.
                             let Some(accessor) = sheen::alternate_accessor(&p, set, skin.is_some()) else { return Ok(false) };
-                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, &p, &accessor, get)
+                            sheen::alternate_uv(&mut sheen_uvs, &vertices, slot, set, &accessor, quantized, get)
                         })?;
                         if let Some(notice) = notice {
                             unsupported(&notice, true);
@@ -859,6 +887,12 @@ impl ModelData {
                         "a clear coat texture (KHR_materials_clearcoat)",
                         ["clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture"].iter().any(|k| coat.get(*k).is_some()),
                     );
+                }
+                // KHR_materials_anisotropy: brushed metal, hair. The factors carry the look, like the coat's.
+                if let Some(ext) = m.extensions().and_then(|e| e.get(ANISOTROPY)) {
+                    (material.anisotropy, material.anisotropy_rotation) = anisotropy_factors(ext);
+                    material.pbr |= material.anisotropy > 0.0;
+                    unsupported("an anisotropy texture (KHR_materials_anisotropy)", ext.get("anisotropyTexture").is_some());
                 }
                 // KHR_materials_transmission / KHR_materials_ior / KHR_materials_volume (glTF 2.0): glass, water and
                 // ice. The transmission factor is how much of the opaque scene shows through, the IOR bends it, and
@@ -938,26 +972,27 @@ impl ModelData {
                     }
                 }
                 let mut morph_targets = Vec::new();
-                for (source, (positions_delta, normals_delta, tangents_delta)) in p.morph_targets().zip(r.read_morph_targets()) {
-                    if (source.positions().is_some() && positions_delta.is_none())
-                        || (source.normals().is_some() && normals_delta.is_none())
-                        || (source.tangents().is_some() && tangents_delta.is_none())
-                    {
-                        return Err(err("morph target displacement could not be read".into()));
-                    }
-                    let target = MorphTarget {
-                        positions: positions_delta.map(Iterator::collect).unwrap_or_default(),
-                        normals: normals_delta.map(Iterator::collect).unwrap_or_default(),
-                        tangents: tangents_delta.map(Iterator::collect).unwrap_or_default(),
-                    };
-                    for data in [&target.positions, &target.normals, &target.tangents] {
-                        if (!data.is_empty() && data.len() != positions.len()) || data.iter().flatten().any(|v| !v.is_finite()) {
+                for source in p.morph_targets() {
+                    let deltas = |accessor: Option<gltf::Accessor>| -> Result<Vec<[f32; 3]>, String> {
+                        let Some(accessor) = accessor else { return Ok(Vec::new()) };
+                        let deltas: Vec<[f32; 3]> =
+                            read::floats(accessor, count, get).ok_or_else(|| err("morph target displacement could not be read".into()))?;
+                        if deltas.iter().flatten().any(|v| !v.is_finite()) {
                             return Err(err("morph target has invalid displacement data".into()));
                         }
-                    }
+                        Ok(deltas)
+                    };
+                    let target = MorphTarget {
+                        positions: deltas(source.positions())?,
+                        normals: deltas(source.normals())?,
+                        tangents: deltas(source.tangents())?,
+                    };
                     morph_targets.push(target);
                 }
                 let mesh_id = assets.add_mesh(MeshData::new(vertices, indices));
+                if let Some(uv2) = uv2 {
+                    assets.set_mesh_uv2(mesh_id, uv2.into_boxed_slice());
+                }
                 if !sheen_uvs.is_empty()
                     && let Some(streams) = streams.as_deref_mut()
                 {
@@ -1073,8 +1108,24 @@ impl ModelData {
             model.clips.push(clip);
         }
 
+        if gltf.scenes().len() > 1 {
+            let names: Vec<_> = gltf.scenes().map(|s| s.name().map_or_else(|| format!("scene {}", s.index()), str::to_owned)).collect();
+            log::info!("{}: the file has {} scenes ({}); its default one is used", model.name, names.len(), names.join(", "));
+        }
+        if gltf.as_json().extensions_used.iter().any(|e| e == "KHR_lights_punctual") {
+            log::warn!("{}: lights inside a model are not imported; add them to the scene", model.name);
+        }
+
         // Bind-pose bounds (skinned meshes use their own vertex positions, like most viewers).
-        for (i, n) in model.nodes.iter().enumerate() {
+        let mut shown = vec![false; model.nodes.len()];
+        let mut stack = model.roots.clone();
+        while let Some(i) = stack.pop() {
+            if let Some(seen) = shown.get_mut(i).filter(|seen| !**seen) {
+                *seen = true;
+                stack.extend(&model.nodes[i].children);
+            }
+        }
+        for (i, n) in model.nodes.iter().enumerate().filter(|(i, _)| shown[*i]) {
             if let Some(m) = n.mesh {
                 let matrix = if n.skin.is_some() { Mat4::IDENTITY } else { model.node_matrix(i) };
                 for p in &model.meshes[m] {
@@ -1085,6 +1136,63 @@ impl ModelData {
         model.dependencies = dependencies;
         Ok(model)
     }
+}
+
+/// Required extensions Spark reads itself; the glTF reader would refuse the file for them.
+const READ_HERE: &[&str] = &[SHEEN, TEXTURE_TRANSFORM, read::QUANTIZATION, EMISSIVE_STRENGTH, ANISOTROPY, WEBP];
+pub(crate) const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+pub(crate) const ANISOTROPY: &str = "KHR_materials_anisotropy";
+const WEBP: &str = "EXT_texture_webp";
+const BASISU: &str = "KHR_texture_basisu";
+
+/// Whether a model that requires extension `name` can be read.
+pub(crate) fn understands(name: &str) -> bool {
+    READ_HERE.contains(&name) || gltf::json::extensions::ENABLED_EXTENSIONS.contains(&name)
+}
+
+/// Takes out what the glTF reader does not know but Spark does, and points every texture at an image Spark can decode.
+pub(crate) fn prepare_document(json: &mut gltf::json::Root) -> Result<(), String> {
+    prepare_textures(&mut json.textures)?;
+    json.extensions_required.retain(|e| !READ_HERE.contains(&e.as_str()));
+    if let Some(name) = json.extensions_required.iter().find(|e| !understands(e)) {
+        let hint = match name.as_str() {
+            BASISU => ": export the textures as PNG, JPEG or WebP",
+            "KHR_draco_mesh_compression" | "EXT_meshopt_compression" => ": export without mesh compression",
+            _ => "",
+        };
+        return Err(format!("the file requires the glTF extension {name}, which Spark does not read{hint}"));
+    }
+    Ok(())
+}
+
+/// A texture may name its image only inside an extension.
+pub(crate) fn prepare_textures(textures: &mut [gltf::json::Texture]) -> Result<(), String> {
+    for (index, texture) in textures.iter_mut().enumerate() {
+        if texture.source.value() != u32::MAX as usize {
+            continue;
+        }
+        let others = texture.extensions.as_ref().map(|e| &e.others);
+        let webp =
+            others.and_then(|e| e.get(WEBP)).and_then(|e| e.get("source")).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
+        match webp {
+            Some(image) => texture.source = gltf::json::Index::new(image),
+            None if others.is_some_and(|e| e.contains_key(BASISU)) => {
+                return Err(format!("texture {index} exists only as {BASISU}, which Spark does not read: export PNG, JPEG or WebP"));
+            }
+            None => return Err(format!("texture {index} has no image")),
+        }
+    }
+    Ok(())
+}
+
+fn emissive_strength(extension: Option<&gltf::json::Value>) -> f32 {
+    let strength = extension.and_then(|e| e.get("emissiveStrength")).and_then(|v| v.as_f64());
+    strength.map_or(1.0, |v| v as f32).clamp(0.0, 1e4)
+}
+
+fn anisotropy_factors(ext: &gltf::json::Value) -> (f32, f32) {
+    let factor = |key: &str| ext.get(key).and_then(|v| v.as_f64()).map_or(0.0, |v| v as f32);
+    (factor("anisotropyStrength").clamp(0.0, 1.0), factor("anisotropyRotation") % std::f32::consts::TAU)
 }
 
 /// Shared by the source loader and cache validator. Both factors default to zero in glTF.
@@ -1125,6 +1233,11 @@ fn pack_orm(assets: &mut dyn AssetSink, mr: Option<TextureId>, ao: Option<(Textu
 fn to_srgb(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
     if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// Like [`to_srgb`] for light brighter than white.
+fn to_srgb_bright(c: f32) -> f32 {
+    if c <= 1.0 { to_srgb(c) } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
 fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {

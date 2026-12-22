@@ -28,7 +28,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark-web` | Experimental browser host, not a desktop release target |
 | `spark-nav` | Navigation grids, polygon navmeshes, A*/funnel pathfinding, carving, area painting, and local avoidance |
 | `spark-ui` | 2D canvas batching, HarfRust text shaping, fontdue glyph rasterization and immediate-mode UI layout/widgets |
-| `spark-import` | 3D model importers (glTF/GLB/FBX), prepared model staging/caching, and texture import/mip caching |
+| `spark-import` | 3D model importers (glTF/GLB/FBX, `.blend` through an installed Blender), prepared model staging/caching, and texture import/mip caching |
 | `spark-anim` | Skeletal animation state machines, blend trees, 2-bone/look-at IK, motion matching, and 2D skeletons |
 | `spark-core` | `World`, scene graph, assets store, time, events, scheduler, commands/history, documents, snapshots, and `World`-level orchestration over `spark-types`/`spark-nav`/`spark-ui`/`spark-import`/`spark-anim` |
 | `spark` | application runner and the single windowed/headless frame path |

@@ -121,12 +121,25 @@ struct MeshSlot {
     mesh: MeshData,
     bounds: Aabb,
     sheen_uvs: Option<Box<[[f32; 4]]>>,
+    uv2: Option<Box<[[f32; 2]]>>,
 }
 
 impl MeshSlot {
-    fn bytes(&self) -> u64 {
-        mesh_bytes(&self.mesh) + self.sheen_uvs.as_deref().map_or(0, std::mem::size_of_val) as u64
+    fn new(mesh: MeshData) -> Self {
+        Self { bounds: mesh.bounds(), mesh, sheen_uvs: None, uv2: None }
     }
+
+    fn bytes(&self) -> u64 {
+        let streams = self.sheen_uvs.as_deref().map_or(0, std::mem::size_of_val) + self.uv2.as_deref().map_or(0, std::mem::size_of_val);
+        mesh_bytes(&self.mesh) + streams as u64
+    }
+}
+
+fn validate_uv2(mesh: &MeshData, uvs: &[[f32; 2]]) -> Result<(), String> {
+    if uvs.is_empty() || uvs.len() != mesh.vertices.len() || !uvs.iter().flatten().all(|v| v.is_finite()) {
+        return Err("a second UV set must contain one finite pair per vertex".into());
+    }
+    Ok(())
 }
 
 fn validate_sheen_uvs(mesh: &MeshData, uvs: &[[f32; 4]]) -> Result<(), String> {
@@ -221,6 +234,12 @@ impl spark_import::AssetSink for Assets {
     fn texture(&self, id: TextureId) -> Option<&ImageData> {
         Assets::texture(self, id)
     }
+
+    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Box<[[f32; 2]]>) {
+        if let Err(e) = Assets::set_mesh_uv2(self, id, Some(uvs)) {
+            log::warn!("{e}");
+        }
+    }
 }
 
 impl Assets {
@@ -260,8 +279,7 @@ impl Assets {
 
     /// Adds a mesh and remembers how it was made (the caller guarantees the recipe rebuilds the same vertices).
     pub fn add_mesh_with_source(&mut self, mesh: MeshData, source: MeshSource) -> MeshId {
-        let bounds = mesh.bounds();
-        self.add_prepared_mesh(MeshSlot { mesh, bounds, sheen_uvs: None }, source)
+        self.add_prepared_mesh(MeshSlot::new(mesh), source)
     }
 
     /// Private animation copies keep the original mesh recipe and alternate
@@ -277,9 +295,14 @@ impl Assets {
             // Changing the vertex count invalidates the corresponding sidecar.
             // If that happened, restore it from the source along with the pose.
             let uvs = if self.mesh_sheen_uvs(id).is_none() { slot.sheen_uvs.clone() } else { None };
+            let uv2 = if self.mesh_uv2(id).is_none() { slot.uv2.clone() } else { None };
             self.update_mesh_vertices(id, slot.mesh.vertices.clone());
+            let spare = &mut self.meshes[id.0 as usize];
             if let Some(uvs) = uvs {
-                self.meshes[id.0 as usize].sheen_uvs = Some(uvs);
+                spare.sheen_uvs = Some(uvs);
+            }
+            if let Some(uv2) = uv2 {
+                spare.uv2 = Some(uv2);
             }
             return id;
         }
@@ -290,8 +313,32 @@ impl Assets {
     /// for the built-in sheen maps. Indices and all other textures keep their original UVs.
     pub fn add_mesh_with_sheen_uvs(&mut self, mesh: MeshData, uvs: Vec<[f32; 4]>) -> Result<MeshId, String> {
         validate_sheen_uvs(&mesh, &uvs)?;
-        let slot = MeshSlot { bounds: mesh.bounds(), mesh, sheen_uvs: Some(uvs.into_boxed_slice()) };
+        let slot = MeshSlot { sheen_uvs: Some(uvs.into_boxed_slice()), ..MeshSlot::new(mesh) };
         Ok(self.add_prepared_mesh(slot, MeshSource::RuntimeOnly))
+    }
+
+    /// Gives a mesh a second UV set, one pair per vertex, or takes it away. Maps of a material read it where their
+    /// mapping says so ([`crate::material::MapUvs`]), and shaders as `f.uv2`.
+    pub fn set_mesh_uv2(&mut self, id: MeshId, uvs: Option<Box<[[f32; 2]]>>) -> Result<(), String> {
+        let i = id.0 as usize;
+        let slot = self.meshes.get_mut(i).ok_or("the mesh was freed")?;
+        if let Some(uvs) = &uvs {
+            validate_uv2(&slot.mesh, uvs)?;
+        }
+        slot.uv2 = uvs;
+        self.renew_mesh(i);
+        Ok(())
+    }
+
+    /// Marks a mesh as other data in the same slot: the renderer takes over everything, not only the vertices.
+    fn renew_mesh(&mut self, i: usize) {
+        let uid = self.uid();
+        let old = std::mem::replace(&mut self.mesh_uids[i], uid);
+        if let Some(card) = self.impostors.remove(&old) {
+            self.impostors.insert(uid, card);
+        }
+        self.mesh_versions[i] += 1;
+        self.mesh_edits += 1;
     }
 
     fn add_prepared_mesh(&mut self, mesh: MeshSlot, source: MeshSource) -> MeshId {
@@ -390,6 +437,11 @@ impl Assets {
         self.meshes.get(id.0 as usize)?.sheen_uvs.as_deref()
     }
 
+    /// The second UV set of a mesh. Most have none.
+    pub fn mesh_uv2(&self, id: MeshId) -> Option<&[[f32; 2]]> {
+        self.meshes.get(id.0 as usize)?.uv2.as_deref()
+    }
+
     pub fn mesh_bounds(&self, id: MeshId) -> Aabb {
         self.meshes.get(id.0 as usize).map_or(Aabb::EMPTY, |slot| slot.bounds)
     }
@@ -401,6 +453,7 @@ impl Assets {
         if let Some(slot) = self.meshes.get_mut(i) {
             if slot.mesh.vertices.len() != vertices.len() {
                 slot.sheen_uvs = None;
+                slot.uv2 = None;
             }
             slot.mesh.vertices = vertices;
             slot.bounds = slot.mesh.bounds();
@@ -777,7 +830,7 @@ impl Assets {
         });
     }
 
-    /// Loads a glTF model (`.glb` / `.gltf`) once; later calls with the same path return the same id.
+    /// Loads a model (`.glb`, `.gltf`, `.fbx`, `.blend`) once; later calls with the same path return the same id.
     /// A `guid:<hex>` reference is resolved through the import cache first (see [`Assets::load_texture`]).
     pub fn load_model(&mut self, path: &str) -> Result<ModelId, String> {
         if is_guid_reference(path) {
@@ -818,7 +871,7 @@ impl Assets {
         if let Some(&id) = self.model_paths.get(&full) {
             return Ok(id);
         }
-        let PreparedModel { path: source, stamp, mut model, meshes, textures } = prepared;
+        let PreparedModel { path: source, stamp, mut model, meshes, textures, mut uv2 } = prepared;
         if source != full || crate::vfs::modified(&full) != stamp {
             return Err(format!("model '{path}' changed during loading; start the load again"));
         }
@@ -827,6 +880,11 @@ impl Assets {
         for (&id, uvs) in &streams {
             let (mesh, _) = meshes.get(id.0 as usize).ok_or("fabric coordinates reference a missing mesh")?;
             validate_sheen_uvs(mesh, uvs)?;
+            bytes = bytes.saturating_add(std::mem::size_of_val(uvs.as_ref()) as u64);
+        }
+        for (&id, uvs) in &uv2 {
+            let (mesh, _) = meshes.get(id.0 as usize).ok_or("a second UV set references a missing mesh")?;
+            validate_uv2(mesh, uvs)?;
             bytes = bytes.saturating_add(std::mem::size_of_val(uvs.as_ref()) as u64);
         }
         self.check_budget(&full, bytes)?;
@@ -839,8 +897,9 @@ impl Assets {
             .into_iter()
             .enumerate()
             .map(|(i, (mesh, bounds))| {
-                let sheen_uvs = streams.remove(&MeshId(i as u32));
-                self.add_prepared_mesh(MeshSlot { mesh, bounds, sheen_uvs }, MeshSource::RuntimeOnly)
+                let id = MeshId(i as u32);
+                let slot = MeshSlot { mesh, bounds, sheen_uvs: streams.remove(&id), uv2: uv2.remove(&id) };
+                self.add_prepared_mesh(slot, MeshSource::RuntimeOnly)
             })
             .collect();
         let texture_ids: Vec<_> = textures.into_iter().map(|image| self.add_texture(image)).collect();
@@ -931,7 +990,7 @@ impl Assets {
         self.meshes.len()
     }
 
-    /// Bytes in CPU vertex, index and fabric UV arrays (including meshes created at runtime).
+    /// Bytes in CPU vertex, index and additional UV arrays (including meshes created at runtime).
     pub fn mesh_bytes(&self) -> u64 {
         self.meshes.iter().map(MeshSlot::bytes).sum()
     }
@@ -1301,7 +1360,7 @@ impl Assets {
         });
         let keep_cube: Vec<(PathBuf, CubemapId)> = sorted(&self.cubemap_paths, |p| self.unchanged(p));
         let keep_model: Vec<(PathBuf, ModelId)> = sorted(&self.model_paths, |p| {
-            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("blend"))
                 && self.unchanged(p)
                 && self.model(self.model_paths[p]).is_some_and(|model| model.dependencies.is_empty())
                 && !crate::model_import::runtime_cache_path(&self.root, p).is_some_and(|cache| crate::vfs::is_file(&cache))

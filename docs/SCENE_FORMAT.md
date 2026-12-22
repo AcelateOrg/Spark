@@ -434,6 +434,11 @@ the mesh's fabric coordinates (UV0 by default), rotates around the top left and 
 Identity mappings are omitted. Rigid and skinned glTF/GLB meshes may supply a separate dense or sparse UV set for each
 fabric map. The original model and its mesh reference carry these sets, not the material table.
 
+`map_uvs` holds the coordinates of the other maps of an imported material whose maps do not all share the mesh's UVs:
+`normal`, `metallic_roughness`, `occlusion` and `emissive`, each `{ second = true, u = [1, 0, 0], v = [0, 1, 0] }` (read the
+mesh's second UV set or not; `u` and `v` are the rows of a matrix applied to `(x, y, 1)`), and `normal_scale`. The importer
+writes it; it is omitted when every map uses the mesh's own coordinates.
+
 ### Asset ids and renames
 
 An asset reference is a project path or a GUID reference: `"guid:"` and the asset's id, 32 lowercase hex digits

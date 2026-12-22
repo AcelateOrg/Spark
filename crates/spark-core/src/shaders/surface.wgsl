@@ -25,6 +25,19 @@
 @group(2) @binding(5) var height_texture: texture_2d<f32>;
 @group(2) @binding(6) var detail_texture: texture_2d<f32>;
 @group(2) @binding(7) var detail_normal_texture: texture_2d<f32>;
+// Coordinates of the maps of an imported material (MapTable in spark-types). `rows`: two per map in the order of the
+// SPARK_MAP_ constants, the matrix in xyz and in w of the first whether it reads the second UV set.
+struct SparkUvMaps {
+    rows: array<vec4<f32>, 8>,
+    info: vec4<f32>,   // strength of the normal map, occlusion has coordinates of its own
+};
+@group(2) @binding(8) var<uniform> spark_uv_maps: SparkUvMaps;
+// Off in the pipelines of all other materials: they do not pay for any of it.
+override SPARK_UV_MAPS: bool = false;
+const SPARK_MAP_NORMAL: u32 = 0u;
+const SPARK_MAP_METALLIC_ROUGHNESS: u32 = 1u;
+const SPARK_MAP_OCCLUSION: u32 = 2u;
+const SPARK_MAP_EMISSIVE: u32 = 3u;
 @group(3) @binding(0) var<uniform> params: Params;
 @group(3) @binding(1) var texture1: texture_2d<f32>;
 @group(3) @binding(2) var texture2: texture_2d<f32>;
@@ -49,14 +62,50 @@ struct Fragment {
     @location(4) @interpolate(flat) spark_instance: u32,  // engine-managed, leave as is
     @location(5) tangent: vec4<f32>,
     @location(6) vertex_color: vec4<f32>, // interpolated COLOR_0
+    @location(7) uv2: vec2<f32>,          // second UV set with the same tiling; `uv` where the mesh has none
 };
+
+// Where a map of the material is read at this pixel (SPARK_MAP_NORMAL, ...). Everything but an imported model that says
+// otherwise reads all its maps at `f.uv`.
+fn spark_map_uv(f: Fragment, map: u32) -> vec2<f32> {
+    if (!SPARK_UV_MAPS) {
+        return f.uv;
+    }
+    let u = spark_uv_maps.rows[map * 2u];
+    let v = spark_uv_maps.rows[map * 2u + 1u];
+    let at = vec3<f32>(select(f.uv, f.uv2, u.w > 0.5), 1.0);
+    return vec2<f32>(dot(u.xyz, at), dot(v.xyz, at));
+}
+
+// Coordinates of a map and how they change from pixel to pixel.
+struct SparkMapped {
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+};
+
+// `grad`, `grad2`: derivatives of f.uv and f.uv2 (x in xy, y in zw).
+fn spark_mapped(f: Fragment, map: u32, grad: vec4<f32>, grad2: vec4<f32>) -> SparkMapped {
+    if (!SPARK_UV_MAPS) {
+        return SparkMapped(f.uv, grad.xy, grad.zw);
+    }
+    let u = spark_uv_maps.rows[map * 2u];
+    let v = spark_uv_maps.rows[map * 2u + 1u].xy;
+    let g = select(grad, grad2, u.w > 0.5);
+    return SparkMapped(
+        spark_map_uv(f, map),
+        vec2<f32>(dot(u.xy, g.xy), dot(v, g.xy)),
+        vec2<f32>(dot(u.xy, g.zw), dot(v, g.zw)),
+    );
+}
 
 // KHR_texture_transform: scale, rotate about (0,0), then translate; the image origin is top left.
 // Apply this affine mapping before interpolation, so each map gets its own gradients and mip selection.
 fn spark_sheen_uv(uv: vec2<f32>, mapping: vec4<f32>, angle: f32) -> vec2<f32> {
     let dir = vec2<f32>(cos(angle), sin(angle));
     let scaled = uv * mapping.zw;
-    return mapping.xy + dir * scaled.x + vec2<f32>(-dir.y, dir.x) * scaled.y;
+    // Counterclockwise as seen on the image, whose v points down.
+    return mapping.xy + vec2<f32>(dir.x, -dir.y) * scaled.x + dir.yx * scaled.y;
 }
 
 // The texture offset of the material: two numbers of 12 bits, 1/4096 of a repeat each, in one float.
@@ -1267,6 +1316,11 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
     // Taken before the relief moves the coordinates: it must not change which mip is read.
     let uv_dx = dpdx(f.uv);
     let uv_dy = dpdy(f.uv);
+    let grad = vec4<f32>(uv_dx, uv_dy);
+    var grad2 = grad;
+    if (SPARK_UV_MAPS) {
+        grad2 = vec4<f32>(dpdx(f.uv2), dpdy(f.uv2));
+    }
     let pos_dx = dpdx(f.world_pos);
     let pos_dy = dpdy(f.world_pos);
     if (object.relief.x > 0.0) {
@@ -1290,18 +1344,22 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
         }
         let geometric = normalize(f.normal);
         n = geometric;
+        let bump = spark_mapped(f, SPARK_MAP_NORMAL, grad, grad2);
         if (object.pbr.z >= 0.5 || object.relief.y != 0.0) {
             // The mesh's own tangents where it has them, else the ones the texture coordinates give.
-            var axes = spark_uv_frame(geometric, pos_dx, pos_dy, uv_dx, uv_dy);
+            var axes = spark_uv_frame(geometric, pos_dx, pos_dy, bump.dx, bump.dy);
             let axis = f.tangent.xyz - geometric * dot(f.tangent.xyz, geometric);
             if (abs(f.tangent.w) > 0.5 && dot(axis, axis) > 1e-20) {
                 axes.u = normalize(axis);
                 axes.v = cross(geometric, axes.u) * sign(f.tangent.w);
             }
             if (object.pbr.z >= 0.5 && dot(axes.u, axes.u) + dot(axes.v, axes.v) > 0.5) {
-                var map = textureSampleGrad(normal_texture, base_sampler, f.uv, uv_dx, uv_dy).xyz * 2.0 - 1.0;
+                var map = textureSampleGrad(normal_texture, base_sampler, bump.uv, bump.dx, bump.dy).xyz * 2.0 - 1.0;
                 if ((u32(object.pbr.w + 0.5) & 4u) != 0u) {
                     map.z = sqrt(max(1.0 - dot(map.xy, map.xy), 0.0));
+                }
+                if (SPARK_UV_MAPS) {
+                    map = vec3<f32>(map.xy * spark_uv_maps.info.x, map.z);
                 }
                 if (object.detail.z > 0.0) {
                     map = spark_detail_normal(map, f.uv, uv_dx, uv_dy);
@@ -1314,7 +1372,8 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
             }
         }
     }
-    let glow = object.emissive.rgb * textureSampleGrad(emissive_texture, base_sampler, f.uv, uv_dx, uv_dy).rgb;
+    let lit = spark_mapped(f, SPARK_MAP_EMISSIVE, grad, grad2);
+    let glow = object.emissive.rgb * textureSampleGrad(emissive_texture, base_sampler, lit.uv, lit.dx, lit.dy).rgb;
     let sheen_maps = spark_sheen_maps(f);
     var base = base_in;
     if (frame.light_count.y > 0u && base.a >= 0.999) {
@@ -1326,7 +1385,12 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
     }
     // A terrain chunk reuses the ORM slot for its splat weights, so it must not read them as occlusion / roughness /
     // metal.
-    let orm_sample = textureSampleGrad(orm_texture, base_sampler, f.uv, uv_dx, uv_dy).rgb;
+    let metal_at = spark_mapped(f, SPARK_MAP_METALLIC_ROUGHNESS, grad, grad2);
+    var orm_sample = textureSampleGrad(orm_texture, base_sampler, metal_at.uv, metal_at.dx, metal_at.dy).rgb;
+    if (SPARK_UV_MAPS && spark_uv_maps.info.y > 0.5) {
+        let shade_at = spark_mapped(f, SPARK_MAP_OCCLUSION, grad, grad2);
+        orm_sample.r = textureSampleGrad(orm_texture, base_sampler, shade_at.uv, shade_at.dx, shade_at.dy).r;
+    }
     let has_orm = object.terrain.x < 0.5 && (u32(object.pbr.w + 0.5) & 1u) == 1u;
     var metal = select(object.pbr.x, object.pbr.x * orm_sample.b, has_orm);
     var rough = select(object.pbr.y, object.pbr.y * orm_sample.g, has_orm);
@@ -1391,11 +1455,24 @@ fn spark_begin(f: Fragment) {
 
 @vertex
 fn spark_vs(v: VertexInput, @builtin(instance_index) spark_ii: u32) -> Fragment {
+    return spark_vs_body(v, spark_ii);
+}
+
+fn spark_vs_body(v: VertexInput, spark_ii: u32) -> Fragment {
     let word = spark_load_object(spark_ii, frame.camera_pos.xyz, true);
     var f = SPARK_VERTEX(spark_turned(v));
     // Also cover older vertex shaders that build a Fragment without calling default_vertex.
     f.vertex_color = vec4<f32>(v.color.rgb * spark_tint, v.color.a);
+    f.uv2 = f.uv;
     f.spark_instance = word;
+    return f;
+}
+
+// Meshes with a second UV set, where something reads it.
+@vertex
+fn spark_uv2_vs(v: VertexInput, @location(6) spark_uv2: vec2<f32>, @builtin(instance_index) spark_ii: u32) -> Fragment {
+    var f = spark_vs_body(v, spark_ii);
+    f.uv2 = spark_uv2 * object.info.xy + spark_texture_offset();
     return f;
 }
 

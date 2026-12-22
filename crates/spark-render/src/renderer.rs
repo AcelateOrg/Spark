@@ -13,7 +13,8 @@ use crate::resources::*;
 use crate::stats::*;
 /// Draws a [`World`] to a window or to an image.
 /// Texture bind group key of materials with maps: (base texture, normal map, orm map, emissive map, fine maps, nearest).
-pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, Option<usize>, FineMaps, bool);
+pub(crate) type MaterialMapsKey =
+    (Option<usize>, Option<usize>, Option<usize>, Option<usize>, FineMaps, spark_core::material::MapUvs, bool);
 
 pub struct Renderer {
     pub(crate) instance: wgpu::Instance,
@@ -191,6 +192,8 @@ pub struct Renderer {
     /// Flat tangent-space normal (bound as `normal_texture` when a material has no normal map).
     pub(crate) flat_normal: crate::resources::FlatMaps,
     /// Texture bind groups of normal-mapped materials: (base texture, normal map, nearest).
+    /// Coordinates of the maps: one buffer for every different mapping drawn so far.
+    pub(crate) uv_map_buffers: HashMap<spark_core::material::MapUvs, wgpu::Buffer>,
     pub(crate) normal_mapped_groups: HashMap<MaterialMapsKey, wgpu::BindGroup>,
     /// Optional group 3 for the built-in surface, only when either sheen texture is present.
     pub(crate) sheen_groups: HashMap<SheenMaps, wgpu::BindGroup>,

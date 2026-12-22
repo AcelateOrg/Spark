@@ -90,6 +90,7 @@ struct Fragment {
     spark_instance: u32,   // engine-managed (instanced drawing): leave it alone
     tangent: vec4<f32>,
     vertex_color: vec4<f32>, // engine-managed: interpolated VertexInput.color
+    uv2: vec2<f32>,        // engine-managed: second UV set of the mesh, tiled like uv (= uv if the mesh has none)
 }
 object.model, object.normal_matrix, object.color (linear), object.data, object.info (tiling x, tiling y, unlit 0/1, pbr 0/1)
 object.pbr (metallic, roughness, has normal map 0/1, flags 1 = orm | 2 = emissive | 4 = BC5 normal | 8 = independent sheen), object.emissive (linear rgb, a = alpha cutoff)
@@ -112,6 +113,8 @@ default_vertex(v) -> Fragment
 surface_color(uv) -> vec4<f32>             // object.color * base texture (without vertex color)
 lighting(world_pos, normal) -> vec3<f32>   // ambient + sun (with shadows) + lights (with theirs)
 surface_normal(world_pos, normal, uv) -> vec3<f32>  // normal with the material normal map applied (normalized)
+spark_map_uv(f, map) -> vec2<f32>          // where an imported material reads a map: SPARK_MAP_NORMAL, SPARK_MAP_METALLIC_ROUGHNESS,
+                                           // SPARK_MAP_OCCLUSION or SPARK_MAP_EMISSIVE; f.uv unless the model says otherwise
 pbr_lighting(world_pos, normal, base_rgb, metallic, roughness) -> vec3<f32>  // PBR version of base * lighting()
 sun_shadow(world_pos, normal) -> f32       // 1 = lit, 0 = in the sun's shadow (PCF); 1 when shadows are off
 light_shadow(i, world_pos, normal) -> f32  // the same for lights[i]; 1 when that light has no shadow cube
