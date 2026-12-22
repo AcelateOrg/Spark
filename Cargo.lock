@@ -4566,6 +4566,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-luau-debug"
+version = "1.0.2"
+dependencies = [
+ "mlua",
+]
+
+[[package]]
 name = "spark-nav"
 version = "1.0.2"
 dependencies = [

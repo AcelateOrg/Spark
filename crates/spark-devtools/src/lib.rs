@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod command_json;
+pub mod debug;
 mod link;
 mod protocol;
 
@@ -34,7 +35,10 @@ pub use protocol::*;
 ///
 /// - 5: identity. [`GameMessage::Level`] says which scene files are loaded, [`EditorCommand::Command`] may name the scene its
 ///   node ids belong to, [`EditorCommand::Screenshot`] answers with a frame of the running game.
-pub const PROTOCOL_VERSION: u32 = 5;
+///
+/// - 6: the script debugger. [`EditorCommand::Debug`] and [`GameMessage::Debug`] carry the messages of [`debug`]. An older
+///   game does not know them: the client must look at the version of its `Hello` before it waits for an answer.
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Oldest game protocol the editor still talks to (messages only grew since: 3 changed the handshake, 4 added messages).
 pub const MIN_PROTOCOL_VERSION: u32 = 2;
@@ -74,3 +78,7 @@ pub const TOKEN_ENV: &str = "SPARK_DEVTOOLS_TOKEN";
 
 /// The runner flag that enables devtools: `spark game --devtools 127.0.0.1:50123`.
 pub const FLAG: &str = "--devtools";
+
+/// With [`FLAG`]: the game waits for [`debug::DebugCommand::Attach`] before it loads its scripts, so breakpoints in
+/// `start()` and in the main chunk are hit.
+pub const DEBUG_FLAG: &str = "--debug";

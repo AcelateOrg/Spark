@@ -29,6 +29,7 @@ spark-audio = { path = "crates/spark-audio" }
 spark-video = { path = "crates/spark-video" }
 spark-physics = { path = "crates/spark-physics" }
 spark-script = { path = "crates/spark-script" }
+spark-luau-debug = { path = "crates/spark-luau-debug" }
 spark-discord = { path = "crates/spark-discord" }
 spark-devtools = { path = "crates/spark-devtools" }
 spark-project = { path = "crates/spark-project" }
