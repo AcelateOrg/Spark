@@ -1487,6 +1487,7 @@ fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
         } else if kind.is_file()
             && SOURCE_EXTS.iter().any(|x| name.to_ascii_lowercase().ends_with(&format!(".{x}")))
             && !name.ends_with(".d.luau")
+            && !name.to_ascii_lowercase().ends_with(crate::EDITOR_SCRIPT)
             && let Ok(rel) = path.strip_prefix(root)
         {
             out.push(rel.to_string_lossy().replace('\\', "/"));

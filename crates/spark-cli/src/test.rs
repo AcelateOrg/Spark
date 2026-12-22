@@ -179,7 +179,7 @@ fn test_files(dir: &Path) -> Vec<PathBuf> {
     crate::util::walk_files(
         &dir.join("tests"),
         &|name| !name.starts_with('.') && !name.starts_with('_') && name != SNAP_DIR,
-        &|_, name| !name.starts_with('.') && !name.starts_with('_') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
+        &|_, name| !name.starts_with('.') && !name.starts_with('_') && spark_project::is_game_script(name),
         &mut out,
     );
     out

@@ -67,6 +67,7 @@ mod terrain;
 pub mod testing;
 mod tilemap;
 mod timeline;
+pub mod tool;
 mod trail;
 mod tween;
 mod types;

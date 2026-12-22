@@ -72,6 +72,10 @@ impl Workspace {
         let own_back = files || module;
         found.extend(ui.input_mut(|i| keys::take(i, Scope::Global, typing, |cmd| !(own_back && matches!(cmd, Cmd::Back | Cmd::Forward)))));
         actions.extend(found.into_iter().map(Action::Cmd));
+        // After the keys of the editor, so an extension cannot take one of them away.
+        if !typing && let Some(key) = self.extensions.pressed(&ctx) {
+            actions.push(Action::ExtensionCommand(key));
+        }
         // The extra mouse buttons go back and forward, like in a browser. The Project panel takes them over its own list.
         for (button, cmd) in [(egui::PointerButton::Extra1, Cmd::Back), (egui::PointerButton::Extra2, Cmd::Forward)] {
             if ui.input(|i| i.pointer.button_pressed(button)) && self.hovered_tab != Some(Tab::Explorer) {

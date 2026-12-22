@@ -218,6 +218,8 @@ pub struct SceneView {
     clean: bool,
     /// The handles sit in the middle of the selection instead of on the pivot.
     centered: bool,
+    /// Marks and handles of extensions.
+    pub(crate) tools: crate::extensions::Tools,
     marquee: Option<Pos2>,
     ghost: Option<drops::Ghost>,
     error: Option<String>,
@@ -276,6 +278,7 @@ impl SceneView {
             handles: true,
             clean: false,
             centered: false,
+            tools: Default::default(),
             marquee: None,
             ghost: None,
             error: None,
@@ -776,6 +779,10 @@ impl SceneView {
 
     fn mouse(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         let cam = self.camera(doc);
+        if self.dragging.is_none() && !self.clean && self.tools.mouse(ui, response, &cam, rect) {
+            self.candidate = None;
+            return;
+        }
         let screen = Vec2::new(rect.width(), rect.height());
         let local = |p: Pos2| Vec2::new(p.x - rect.min.x, p.y - rect.min.y);
         let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -975,6 +982,9 @@ impl SceneView {
                     }
                 }
             }
+        }
+        if !self.clean {
+            self.tools.paint(&painter, &cam, rect);
         }
         self.paint_shape(ui, rect, doc, &cam, screen);
         // The gizmo.

@@ -35,7 +35,7 @@ const GROUP_GAP: f32 = 10.0;
 const BRAND: f32 = 24.0;
 const TRANSPORT: f32 = 4.0 * BUTTON + 3.0 * GAP;
 const GLOBALS: f32 = 5.0 * BUTTON + 4.0 * GAP;
-pub(super) const MENU_KEYS: [&str; 5] = ["menu.file", "shell.edit", "menu.game", "menu.view", "menu.help"];
+pub(super) const MENU_KEYS: [&str; 6] = ["menu.file", "shell.edit", "menu.game", "menu.view", "menu.extensions", "menu.help"];
 
 impl BarPlan {
     fn fit(ui: &egui::Ui, bar: egui::Rect, project: &str) -> Self {
@@ -520,6 +520,13 @@ impl Workspace {
                 out.push(command(glyph, spec.cmd.label(), spec.cmd.keys(), Action::Cmd(spec.cmd)));
             }
         }
+        for entry in self.extensions.commands() {
+            out.push(command(entry.icon, &entry.key.1.clone(), entry.keys, Action::ExtensionCommand(entry.key)));
+        }
+        for (key, glyph, title) in self.extensions.panels() {
+            out.push(command(glyph, &tf("palette.show", &[("panel", &title)]), String::new(), Action::ShowTab(Tab::Extension(key))));
+        }
+        out.push(command(icon::COMPONENT, t("extensions.new"), String::new(), Action::NewExtension));
         if self.transport_state() == GameState::Stopped {
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }

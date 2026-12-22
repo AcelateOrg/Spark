@@ -1000,7 +1000,7 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
     }
     if !is_dir {
         let ext = rel.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if SKIP_EXT.contains(&ext.as_str()) || name == "error.log" {
+        if SKIP_EXT.contains(&ext.as_str()) || name == "error.log" || name.to_ascii_lowercase().ends_with(spark_project::EDITOR_SCRIPT) {
             return true;
         }
     }

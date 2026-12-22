@@ -609,6 +609,12 @@ impl Workspace {
                 }
             }
             Action::ConfirmLayout => return self.confirm_layout(settings, toasts),
+            Action::ExtensionCommand(key) => {
+                self.extensions.run(&key, self.scene.as_mut());
+            }
+            Action::TrustExtensions(yes) => self.trust_extensions(yes),
+            Action::ReloadExtensions => self.reload_extensions(toasts),
+            Action::NewExtension => self.new_extension(),
             Action::ResetLayout => {
                 self.layout_fit = None;
                 let focused = if tab_visible(&self.dock, &Tab::Viewport) { Some(Tab::Viewport) } else { self.editing_tab() };
@@ -988,7 +994,7 @@ impl Workspace {
                         self.assistant_mounted(beside_code);
                     }
                 }
-                Tab::Hierarchy => {
+                Tab::Hierarchy | Tab::Extension(_) => {
                     let near = self.dock.find_tab(&Tab::Inspector);
                     self.push_near(near, tab);
                 }
@@ -1030,6 +1036,7 @@ impl Workspace {
                     let parsed = spark_project::Manifest::parse(&doc.text);
                     self.manifest_saved(parsed, toasts);
                 }
+                self.extensions.saved(path, self.scene.as_mut());
                 if script && settings.check_on_save && !self.game.is_running() {
                     self.check(settings, toasts, None);
                 }

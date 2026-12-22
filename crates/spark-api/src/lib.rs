@@ -29,6 +29,14 @@ use serde::Serialize;
 /// The API description shipped with this engine version (the file that games get as `docs/spark.d.luau`).
 pub const D_LUAU: &str = include_str!("../../../docs/spark.d.luau");
 
+/// The API of editor extensions (`*.editor.luau`), in the same form.
+pub const EDITOR_D_LUAU: &str = include_str!("../../../docs/editor.d.luau");
+
+/// The registry of [`EDITOR_D_LUAU`].
+pub fn editor_api() -> Api {
+    parse(EDITOR_D_LUAU).expect("docs/editor.d.luau must parse")
+}
+
 /// The registry of the shipped API.
 pub fn api() -> Api {
     parse(D_LUAU).expect("docs/spark.d.luau must parse (tests check this)")

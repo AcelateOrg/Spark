@@ -4531,6 +4531,7 @@ dependencies = [
  "image",
  "kira",
  "log",
+ "mlua",
  "notify",
  "rfd",
  "rustls",

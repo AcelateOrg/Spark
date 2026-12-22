@@ -485,6 +485,10 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `test` (table) - Exists only in files under tests/ run by `spark test`.
 - `TestWidget` (type)
 
+## Editor extensions
+
+[Editor extensions](api/editor-extensions.md) - Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
+
 ## Lint (spark lint)
 
 [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.

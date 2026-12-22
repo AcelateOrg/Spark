@@ -1827,7 +1827,14 @@ impl InspectorPanel {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+    /// `more` adds the sections of extensions below the components.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        events: &mut Vec<SceneEvent>,
+        more: &mut dyn FnMut(&mut egui::Ui, &mut SceneDocument),
+    ) {
         self.prepare_scene(doc);
         self.publish_favorites(ui.ctx());
         let panel = ui.max_rect();
@@ -1995,7 +2002,12 @@ impl InspectorPanel {
             ui.spacing_mut().item_spacing.y = if compact { 2. } else { 7. };
             // Keep focus, popups and pending drags private to the set of actual write targets.
             ui.push_id(("inspected", &selection), |ui| match target {
-                Some(_) => self.node(ui, doc, &selection, events, compact, expand),
+                Some(_) => {
+                    self.node(ui, doc, &selection, events, compact, expand);
+                    if self.filter.is_empty() && doc.selection() == selection {
+                        more(ui, doc);
+                    }
+                }
                 None => self.environment(ui, doc, events, compact),
             });
         });

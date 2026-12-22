@@ -77,6 +77,7 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
         Dialog::Launch(review) => Sheet::new(icon::RUN, review.title(), 480.).context(project),
         Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
             .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
+        Dialog::Extensions(_) => Sheet::new(icon::COMPONENT, t("extensions.ask"), 520.).context(project),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
         Dialog::Transfer(job) => Sheet::new(icon::FOLDER_OPEN, job.title(), 560.0).context(project),
         Dialog::NewScript { dir, .. } => Sheet::new(icon::SCRIPT, t("dialog.new_script"), 448.0).context(folder(dir)),
@@ -160,6 +161,12 @@ impl Workspace {
                     if !saved && brush.saved() {
                         self.explorer.invalidate();
                     }
+                }
+                Dialog::Extensions(files) => {
+                    let text = format!("{}\n\n{}", t("extensions.ask_body"), files.join("\n"));
+                    let buttons = Actions::new(t("extensions.enable")).discard(t("extensions.not_now"));
+                    let no = || Action::TrustExtensions(false);
+                    close = decide(ui, &text, buttons, actions, || Action::TrustExtensions(true), no);
                 }
                 Dialog::ExportPlan(preview) => {
                     close = preview.ui(ui, &self.clock, &self.project.root, actions);

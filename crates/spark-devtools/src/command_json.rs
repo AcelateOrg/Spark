@@ -139,7 +139,7 @@ fn member_type(ty: FieldType, name: &str) -> Option<FieldType> {
     info().field(name).map(|field| field.ty)
 }
 
-fn property_type(path: &str) -> Option<FieldType> {
+pub fn property_type(path: &str) -> Option<FieldType> {
     let mut parts = path.split('.');
     let component = registry().component(parts.next()?)?;
     parts.try_fold(FieldType::Struct(component.type_info), member_type)

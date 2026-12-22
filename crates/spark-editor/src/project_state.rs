@@ -19,6 +19,10 @@ pub struct ProjectState {
     /// Code and asset tabs that "close others" keeps, relative to the project.
     pub pinned_tabs: Vec<String>,
     pub view: ViewState,
+    /// Whether the extensions of the project may run here (`None` = not asked yet).
+    pub extensions: Option<bool>,
+    /// `editor.settings` of every extension as JSON, by its path inside the project.
+    pub extension_settings: BTreeMap<String, String>,
     /// By the scene's path inside the project.
     pub scenes: BTreeMap<String, SceneState>,
 }

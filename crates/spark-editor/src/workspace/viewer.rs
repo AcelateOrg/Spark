@@ -83,6 +83,7 @@ pub(super) struct Viewer<'a> {
     pub(super) assistant: &'a mut crate::ai::panel::AssistantPanel,
     pub(super) ai_ready: Result<(), String>,
     pub(super) assistant_action: Option<crate::ai::panel::PanelAction>,
+    pub(super) extensions: &'a mut crate::extensions::Extensions,
     pub(super) failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     pub(super) scene_events: Vec<SceneEvent>,
     pub(super) history: &'a mut super::history::HistoryPanel,
@@ -302,6 +303,10 @@ impl TabViewer for Viewer<'_> {
                     plain(icon::WARN, t("tab.problems"))
                 }
             }
+            Tab::Extension(key) => {
+                let (glyph, title) = self.extensions.panel_title(key);
+                plain(glyph, &title)
+            }
             Tab::Debug => plain(icon::BUG, t("tab.debug")),
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
             Tab::Timeline => plain(icon::FIRST_FRAME, t("tab.timeline")),
@@ -503,7 +508,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Hierarchy if self.code().is_some() => self.open_documents(ui),
             Tab::Inspector if self.pinned && self.scene.is_some() => {
                 if let Some(doc) = self.scene.as_mut() {
-                    self.inspector.ui(ui, doc, &mut self.scene_events);
+                    self.inspector.ui(ui, doc, &mut self.scene_events, &mut |ui, doc| self.extensions.inspector(ui, doc));
                 }
             }
             Tab::Inspector if self.code().is_some() => {
@@ -528,14 +533,17 @@ impl TabViewer for Viewer<'_> {
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::Inspector => match self.scene.as_mut() {
-                Some(doc) => self.inspector.ui(ui, doc, &mut self.scene_events),
+                Some(doc) => self.inspector.ui(ui, doc, &mut self.scene_events, &mut |ui, doc| self.extensions.inspector(ui, doc)),
                 None if !self.viewport.play_active() && self.game.is_connected() => self.game.live_inspector_ui(ui),
                 None => {
                     ui.weak(t("inspector.no_selection"));
                 }
             },
             Tab::SceneView => match self.scene.as_mut() {
-                Some(doc) => self.scene_view.ui(ui, doc, self.hierarchy, &mut self.scene_events),
+                Some(doc) => {
+                    self.extensions.marks(&mut self.scene_view.tools, doc);
+                    self.scene_view.ui(ui, doc, self.hierarchy, &mut self.scene_events);
+                }
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview
@@ -560,6 +568,7 @@ impl TabViewer for Viewer<'_> {
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::Extension(key) => self.extensions.panel(ui, key, self.scene),
             Tab::Assistant => {
                 let ready = self.ai_ready.as_ref().map(|_| ()).map_err(String::as_str);
                 use crate::ai::panel::Route;
@@ -604,7 +613,10 @@ impl TabViewer for Viewer<'_> {
                 ui.separator();
                 open(ui, icon::FOLDER, t("workbench.files"), Action::FocusProject);
             }
-            Tab::Inspector | Tab::Hierarchy | Tab::Assistant | Tab::ParticlePreview => {
+            Tab::Inspector | Tab::Hierarchy | Tab::Assistant | Tab::ParticlePreview | Tab::Extension(_) => {
+                for (key, glyph, title) in self.extensions.panels() {
+                    open(ui, glyph, &title, Action::ShowTab(Tab::Extension(key)));
+                }
                 for (glyph, label, tab) in [
                     (icon::INSPECTOR, t("tab.inspector"), Tab::Inspector),
                     (icon::HIERARCHY, t("tab.hierarchy"), Tab::Hierarchy),

@@ -26,6 +26,15 @@ use std::path::{Path, PathBuf};
 /// Entry script of every game.
 pub const ENTRY: &str = "main.luau";
 
+/// The end of the name of an editor extension: a script of the editor, not of the game. Checks of the game's code skip
+/// it and a build leaves it out.
+pub const EDITOR_SCRIPT: &str = ".editor.luau";
+
+/// Whether the file with this name is Luau code of the game: not a declaration file and not an editor extension.
+pub fn is_game_script(name: &str) -> bool {
+    name.ends_with(".luau") && !name.ends_with(".d.luau") && !name.to_ascii_lowercase().ends_with(EDITOR_SCRIPT)
+}
+
 /// Creates a new game in `dir` (must not exist yet or be empty) from the standard template.
 pub fn create(dir: &Path, title: &str) -> Result<PathBuf, String> {
     create_from(dir, title, template::Template::default())

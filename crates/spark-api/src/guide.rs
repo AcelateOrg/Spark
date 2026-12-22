@@ -693,6 +693,16 @@ pub const PAGES: &[Page] = &[
         items: &["table:test", "type:TestWidget"],
     },
     Page {
+        id: "editor-extensions",
+        title: "Editor extensions",
+        summary: "Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.",
+        sections: &[section(
+            "Editor extensions",
+            "`*.editor.luau` files with the global `editor`: change the open scene in one undo step, add windows and tools.",
+        )],
+        items: &[],
+    },
+    Page {
         id: "lint",
         title: "Lint (spark lint)",
         summary: "Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.",

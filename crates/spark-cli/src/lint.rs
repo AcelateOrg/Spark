@@ -174,7 +174,7 @@ fn luau_sources(dir: &Path) -> Vec<(String, String)> {
     crate::util::walk_files(
         dir,
         &|name| !name.starts_with('.') && !SKIP_DIRS.contains(&name),
-        &|_, name| !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
+        &|_, name| !name.starts_with('.') && spark_project::is_game_script(name),
         &mut found,
     );
     found

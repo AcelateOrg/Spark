@@ -26,6 +26,7 @@ mod app;
 mod brand;
 mod dnd;
 mod drafts;
+mod extensions;
 mod i18n;
 mod keys;
 mod logcap;

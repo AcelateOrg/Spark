@@ -89,7 +89,7 @@ fn exported(text: &str, member: &str) -> Option<u32> {
     if table.is_empty() || table.len() > 256 || !table.chars().all(name) {
         return None;
     }
-    let index = Index::build(text, Lang::Luau, &syntax::highlight(Lang::Luau, text));
+    let index = Index::build(text, Lang::Luau, &syntax::highlight(Lang::Luau, text), false);
     if !index.in_code(text.len() - line.len()) {
         return None;
     }

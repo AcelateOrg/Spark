@@ -42,7 +42,8 @@ impl Action {
                     | crate::keys::Cmd::FirstFrame
                     | crate::keys::Cmd::Reload
                     | crate::keys::Cmd::Check
-            ) | Self::SaveActive
+            ) | Self::ExtensionCommand(_)
+                | Self::SaveActive
                 | Self::SaveScene
                 | Self::SaveAll
                 | Self::SaveAllAndCloseProject
@@ -96,6 +97,7 @@ impl Workspace {
         }
         self.play_key = settings.play_key;
         self.poll(toasts);
+        let mut actions = self.run_extensions(&ctx, toasts);
         if !self.viewport.play_active() && self.before_play.is_some() {
             self.return_from_play();
         }
@@ -107,7 +109,6 @@ impl Workspace {
             self.assistant_send(text, settings, true);
         }
 
-        let mut actions = Vec::new();
         if !tab_visible(&self.dock, &Tab::Viewport) {
             self.viewport.release_focus(ui.ctx());
         }
@@ -322,6 +323,7 @@ impl Workspace {
                 doc.files_changed(&changes);
             }
             self.scene_files_changed(&changes, toasts);
+            self.extensions.files_changed(&changes, &self.local.state.extension_settings);
         }
     }
 
@@ -653,6 +655,7 @@ impl Workspace {
                     }
                 });
             });
+            ui.menu_button(t("menu.extensions"), |ui| self.extensions_menu(ui, actions));
             ui.menu_button(t("menu.help"), |ui| {
                 let docs = root.join("docs");
                 if item(ui, &format!("{}   {}", icon::FILE_TEXT, t("menu.api_docs")), "", docs.is_dir()) {
@@ -757,6 +760,7 @@ impl Workspace {
                 _ => None,
             })
             .collect();
+        let play_panels = tilemap.is_none() && self.play_panels();
         let mut viewer = Viewer {
             open_paths,
             dock_groups,
@@ -766,9 +770,10 @@ impl Workspace {
             clicked_work: None,
             drawer,
             root: &self.project.root,
+            extensions: &mut self.extensions,
             tilemap: tilemap.as_deref(),
             asset: asset.as_deref(),
-            play_panels: tilemap.is_none() && self.play_panels(),
+            play_panels,
             live_behind: self.live_behind,
             docs: &mut self.docs,
             drafts: &self.drafts,

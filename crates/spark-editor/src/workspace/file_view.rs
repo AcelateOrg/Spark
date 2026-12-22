@@ -41,6 +41,8 @@ pub(super) fn empty(path: &Path) -> String {
         interface::empty()
     } else if data_table::is_data(path) {
         data_table::empty()
+    } else if crate::extensions::is_extension(path) {
+        crate::extensions::TEMPLATE.to_owned()
     } else {
         String::new()
     }

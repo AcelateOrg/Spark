@@ -675,6 +675,9 @@ pub fn path_icon(path: &Path) -> (&'static str, Color32) {
     if super::data_table::is_data(path) {
         return (icon::TABLE, theme::ACCENT);
     }
+    if crate::extensions::is_extension(path) {
+        return (icon::COMPONENT, theme::ACCENT);
+    }
     match ext.as_str() {
         "luau" | "lua" => (icon::SCRIPT, Color32::from_rgb(0x5a, 0xa6, 0xf5)),
         "scene" => (icon::SCENE, theme::ACCENT),

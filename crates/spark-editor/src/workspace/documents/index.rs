@@ -26,6 +26,8 @@ pub(super) struct Link {
 
 #[derive(Default)]
 pub(super) struct Index {
+    /// Of an editor extension, which has another API than a game.
+    editor: bool,
     pub symbols: Vec<Symbol>,
     pub links: Vec<Link>,
     pub calls: BTreeMap<&'static str, u32>,
@@ -112,8 +114,13 @@ fn link(text: &str, span: &Range<usize>, line: u32) -> Option<Link> {
 }
 
 impl Index {
-    pub fn build(text: &str, lang: Lang, spans: &[Span]) -> Self {
-        let mut index = Self::default();
+    pub(super) fn api(&self) -> &'static api::Api {
+        api::of(self.editor)
+    }
+
+    /// `editor`: the text is an extension of the editor.
+    pub fn build(text: &str, lang: Lang, spans: &[Span], editor: bool) -> Self {
+        let mut index = Self { editor, ..Self::default() };
         let mut line = 1;
         // Only the first call site is shown. Avoid repeating canonicalization and
         // catalogue lookups on consecutive calls to the same API in generated scripts.
@@ -165,8 +172,8 @@ impl Index {
                         continue;
                     }
                     previous_call = Some(word);
-                    if let Some((name, _)) = api::catalog().get_key_value(&api::canonical(word)) {
-                        index.calls.entry(name.as_str()).or_insert(line);
+                    if let Some((name, _)) = api::of(editor).get(word) {
+                        index.calls.entry(name).or_insert(line);
                     }
                 }
                 _ => {}

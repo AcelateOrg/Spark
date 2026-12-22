@@ -14,6 +14,7 @@ mod dialogs;
 mod documents;
 mod drawer;
 mod explorer;
+mod extension_host;
 pub(crate) use explorer::file_kind;
 mod export_plan;
 mod game;
@@ -215,6 +216,12 @@ pub enum Action {
     /// Continue with the unsaved edits of the last session, or drop them.
     RestoreSceneDraft(SceneDraft),
     DiscardSceneDraft(SceneDraft),
+    /// Run a command of an extension.
+    ExtensionCommand(crate::extensions::CommandKey),
+    /// Let the extensions of this project run, or stop them.
+    TrustExtensions(bool),
+    ReloadExtensions,
+    NewExtension,
     ManageLayouts,
     SaveLayoutAs,
     ApplyLayout(String),
@@ -275,6 +282,8 @@ pub enum Tab {
     StateGraph,
     /// The selected node's emitter, simulated off the game loop.
     ParticlePreview,
+    /// A panel of an extension: `tools/scatter.editor.luau#Scatter`.
+    Extension(String),
     /// The AI assistant: a chat that uses the engine's MCP tools and edits the open scene with undo.
     Assistant,
 }
@@ -296,6 +305,8 @@ enum Dialog {
         files: Vec<PathBuf>,
     },
     TerrainBrush(Box<terrain_brush::Brush>),
+    /// The project has extensions that never ran on this machine.
+    Extensions(Vec<String>),
     ExportPlan(Box<export_plan::Preview>),
     NewFile {
         dir: PathBuf,
@@ -411,6 +422,9 @@ pub struct Workspace {
     state_graph: state_graph::StateGraphPanel,
     /// What the editor remembers about this project outside of it.
     local: crate::project_state::Store,
+    extensions: crate::extensions::Extensions,
+    /// The question about them was shown in this session.
+    extensions_asked: bool,
     marks_due: bool,
     clipboard: Option<crate::scene::document::Clipboard>,
     /// Names of the copied nodes, for the system clipboard.
@@ -478,6 +492,9 @@ fn first_scene(root: &Path) -> Option<PathBuf> {
 
 impl Workspace {
     pub fn open(project: Project, settings: &Settings, toasts: &mut Toasts) -> Self {
+        let local = crate::project_state::Store::load(&project.root);
+        let state = &local.state;
+        let extensions = crate::extensions::Extensions::open(&project.root, state.extensions, &state.extension_settings);
         let mut ws = Self {
             explorer: Explorer::new(&project.root, &project.title),
             game: GameSession::new(&project.root),
@@ -522,7 +539,9 @@ impl Workspace {
             history: Default::default(),
             sequencer: Default::default(),
             state_graph: Default::default(),
-            local: crate::project_state::Store::load(&project.root),
+            local,
+            extensions,
+            extensions_asked: false,
             marks_due: false,
             clipboard: None,
             clipboard_text: None,
@@ -732,6 +751,9 @@ impl Workspace {
                 self.show_tab(Tab::Debug);
             }
             "debug" => self.show_tab(Tab::Debug),
+            step if step.starts_with("extensions") || step.starts_with("panel:") || step.starts_with("command:") => {
+                self.extension_step(step);
+            }
             "problems" => self.show_tab(Tab::Problems),
             "console" => self.show_tab(Tab::Console),
             "check" if !self.has_unsaved() => {
@@ -954,6 +976,8 @@ impl Workspace {
                     toasts.warning(w);
                 }
                 self.drafts.remove_scene(doc.path(), SceneDraftKind::Visual);
+                let path = doc.path().to_owned();
+                self.extensions.saved(&path, Some(doc));
                 true
             }
             Err(e) => {

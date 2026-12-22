@@ -50,6 +50,7 @@
 - [Streamed worlds](docs/api/world-streaming.md): A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events, stats and a moving origin for huge maps.
 - [Saving, window and platform](docs/api/save-misc.md): Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes, the scene map and headless scenario tests.
+- [Editor extensions](docs/api/editor-extensions.md): Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
 - [Lint (spark lint)](docs/api/lint.md): Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](docs/api/bench-report.md): Frame times, resources and what the 3D pass and the 2D canvas drew.
 

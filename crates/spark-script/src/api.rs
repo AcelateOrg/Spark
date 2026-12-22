@@ -731,7 +731,16 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     g.set("Material", material)?;
+    install_color(lua, g)
+}
 
+/// The values of the API that need no game (see [`crate::tool`]).
+pub(crate) fn install_values(lua: &Lua, g: &Table) -> LuaResult<()> {
+    install_math(lua, g)?;
+    install_color(lua, g)
+}
+
+fn install_color(lua: &Lua, g: &Table) -> LuaResult<()> {
     let color = lua.create_table()?;
     color.set("rgb", lua.create_function(|_, (Num(r), Num(g), Num(b)): (Num, Num, Num)| Ok(LuaColor(Color::rgb(r, g, b))))?)?;
     color.set(

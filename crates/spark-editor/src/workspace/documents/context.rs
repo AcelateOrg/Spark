@@ -191,7 +191,7 @@ fn reference(
     root: &Path,
     actions: &mut Vec<Action>,
 ) -> bool {
-    let catalog = api::catalog();
+    let catalog = &index.api().catalog;
     let q = query.replace("self.object:", "object:").replace("self.object.", "object.");
     let mut hits = index.calls.keys().copied().filter(|name| name.to_lowercase().contains(&q)).collect::<Vec<_>>();
     if !query.is_empty() {

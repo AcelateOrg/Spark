@@ -12,6 +12,7 @@ and types, and the [recipes](GAME_RECIPES.md) for complete examples.
 - [Scene and prefab format](SCENE_FORMAT.md) for authoring or migrating scene files.
 - [Shaders](SPARK_SHADERS.md) for custom WGSL surface and post shaders.
 - [Luau definitions](spark.d.luau) for editor and static analysis tooling.
+- [Definitions for editor extensions](editor.d.luau) and [how to write one](api/editor-extensions.md).
 - [JSON API registry](api.json) for programs that consume the API.
 
 [llms.txt](../llms.txt) is the complete index: one line per shipped file, including the 38 topic pages under `api/`.

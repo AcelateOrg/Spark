@@ -62,6 +62,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/SPARK_API.md", include_str!("../../../docs/SPARK_API.md")),
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),
+    ("docs/editor.d.luau", include_str!("../../../docs/editor.d.luau")),
     ("docs/API_REFERENCE.md", include_str!("../../../docs/API_REFERENCE.md")),
     ("docs/MCP.md", include_str!("../../../docs/MCP.md")),
     ("docs/PITFALLS.md", include_str!("../../../docs/PITFALLS.md")),
@@ -102,6 +103,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/api/assets.md", include_str!("../../../docs/api/assets.md")),
     ("docs/api/save-misc.md", include_str!("../../../docs/api/save-misc.md")),
     ("docs/api/tooling.md", include_str!("../../../docs/api/tooling.md")),
+    ("docs/api/editor-extensions.md", include_str!("../../../docs/api/editor-extensions.md")),
     ("docs/api/lint.md", include_str!("../../../docs/api/lint.md")),
     ("docs/api.json", include_str!("../../../docs/api.json")),
     ("llms.txt", include_str!("../../../llms.txt")),
@@ -127,7 +129,8 @@ const LUAURC: &str = r#"{
 const VSCODE: &str = r#"{
     "luau-lsp.platform.type": "standard",
     "luau-lsp.types.definitionFiles": {
-        "@spark": "docs/spark.d.luau"
+        "@spark": "docs/spark.d.luau",
+        "@editor": "docs/editor.d.luau"
     },
     "luau-lsp.sourcemap.enabled": false,
     "luau-lsp.require.mode": "relativeToFile",

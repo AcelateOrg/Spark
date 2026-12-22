@@ -503,6 +503,20 @@ fn check_recording(
             report.errors.push(p);
         }
     }
+    // Extensions of the editor are not code of the game, but a mistake in one is found here too.
+    let mut extensions = Vec::new();
+    crate::util::walk_files(&dir, &script_dir, &|_, name| name.ends_with(spark_project::EDITOR_SCRIPT), &mut extensions);
+    for path in extensions {
+        let name = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let compiled = engine::vfs::read_string(&path)
+            .map_err(|e| format!("cannot read: {e}"))
+            .and_then(|source| lua.load(source).set_name(format!("@{name}")).into_function().map_err(|e| e.to_string()));
+        if let Err(e) = compiled {
+            let mut p = parse_error(&e, &name);
+            p.code = "SPK-1100";
+            report.errors.push(p);
+        }
+    }
     // 1a. Names of the API in every script, whether the run reaches them or not.
     report.errors.extend(crate::names_check::check(&spark_api::api(), &sources));
     report.notes.extend(crate::names_check::notes(&sources));
@@ -811,12 +825,31 @@ pub(crate) fn check_types(path: &Path, report: &mut Report) {
     }
     let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     let mut found = parse_lsp_output(&text);
+    found.append(&mut extension_types(dir));
     if found.is_empty() && !output.status.success() {
         let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).take(3).collect();
         let message = format!("luau-lsp failed ({}) without a diagnostic: {}", output.status, tail.join(" | "));
         report.errors.push(problem("luau-lsp", None, &message));
     }
     report.errors.append(&mut found);
+}
+
+/// The same for the extensions of the editor, which have other names than the game.
+fn extension_types(dir: &Path) -> Vec<Problem> {
+    let mut files = Vec::new();
+    crate::util::walk_files(dir, &script_dir, &|_, name| name.ends_with(spark_project::EDITOR_SCRIPT), &mut files);
+    if files.is_empty() || !dir.join("docs/editor.d.luau").is_file() {
+        return Vec::new();
+    }
+    let files = files.iter().map(|f| f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/"));
+    let output = std::process::Command::new("luau-lsp")
+        .current_dir(dir)
+        .args(["analyze", "--platform=standard", "--definitions=@spark=docs/spark.d.luau"])
+        .args(["--definitions=@editor=docs/editor.d.luau", "--formatter=gnu"])
+        .args(files)
+        .output();
+    let Ok(o) = output else { return Vec::new() };
+    parse_lsp_output(&format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 
 /// The analyzer's own version, so a report says which tool produced it.
@@ -928,7 +961,7 @@ fn script_dir(name: &str) -> bool {
 }
 
 fn script_name(name: &str) -> bool {
-    !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau")
+    !name.starts_with('.') && spark_project::is_game_script(name)
 }
 
 /// `.luau` files below `dir` (relative to `root`), sorted, without hidden / build folders.

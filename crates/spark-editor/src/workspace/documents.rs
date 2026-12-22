@@ -596,7 +596,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         ui.ctx().pixels_per_point().to_bits().hash(&mut h);
                         let key = h.finish();
                         let spans = layout.tokenize(lang, previous.map(|galley| galley.text()), src);
-                        navigation.index = index::Index::build(src, lang, spans);
+                        navigation.index = index::Index::build(src, lang, spans, crate::extensions::is_extension(path));
                         let galley = layout.shape(ui, src, &font);
                         ui.ctx().request_repaint();
                         *highlight = Some((key, galley.clone()));
@@ -652,7 +652,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         let pos = output.galley.layout_from_cursor(at);
                         if output.galley.rows.get(pos.row).is_some_and(|r| r.rect().contains(point.to_pos2()))
                             && let Some(word) = navigation.index.word_at(text, pos.row, pos.column.0)
-                            && let Some(entry) = api::catalog().get(&api::canonical(word))
+                            && let Some((_, entry)) = navigation.index.api().get(word)
                         {
                             output.response.response.clone().on_hover_ui(|ui| {
                                 ui.set_max_width((ui.ctx().content_rect().width() - 44.0).clamp(120.0, 430.0));

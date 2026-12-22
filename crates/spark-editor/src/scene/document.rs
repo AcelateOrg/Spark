@@ -242,6 +242,15 @@ pub struct SceneDocument {
     /// The commands applied to the world since the last [`SceneDocument::take_applied`], in order (an undo is its
     /// inverse command): what a running game needs to follow the editor.
     applied: Vec<Command>,
+    /// The call of an extension that is running: see [`SceneDocument::begin_script`].
+    script: Option<Script>,
+}
+
+/// The label of the undo step a script makes, the state it started from and whether it has changed anything.
+struct Script {
+    label: String,
+    state: u64,
+    open: bool,
 }
 
 fn game_path(root: &Path, path: &Path) -> String {
@@ -285,6 +294,7 @@ impl SceneDocument {
             revision: 0,
             warnings: Vec::new(),
             applied: Vec::new(),
+            script: None,
         }
     }
 
@@ -608,7 +618,7 @@ impl SceneDocument {
 
     /// Applies one edit as its own undo step. Returns the nodes that changed (created ones first for a spawn).
     pub fn apply(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
-        self.end_group();
+        self.next_step();
         self.apply_discrete(cmd)
     }
 
@@ -622,8 +632,43 @@ impl SceneDocument {
     /// Applies one step of a continuous edit (a gizmo drag, a value being dragged or typed): steps that set the same
     /// properties of the same nodes are one undo step until [`SceneDocument::end_interaction`].
     pub fn apply_continuous(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
-        self.end_group();
+        self.next_step();
         self.run(cmd)
+    }
+
+    /// A new edit is a step of its own, except inside a script, whose edits fold into one.
+    fn next_step(&mut self) {
+        match &mut self.script {
+            Some(script) if script.open => {}
+            Some(script) => {
+                script.open = true;
+                self.history.begin_group(script.label.clone());
+            }
+            None => self.end_group(),
+        }
+    }
+
+    /// Until [`SceneDocument::end_script`] every edit belongs to one undo step called `label`. Inside another script
+    /// the outer one goes on, and `false` tells the caller not to end it; its step takes the label if it is still
+    /// empty.
+    pub fn begin_script(&mut self, label: &str) -> bool {
+        if let Some(outer) = &mut self.script {
+            if !outer.open {
+                outer.label = label.to_owned();
+            }
+            return false;
+        }
+        self.script = Some(Script { label: label.to_owned(), state: self.history.state_id(), open: false });
+        true
+    }
+
+    /// Ends the step; `true` = the script changed the scene.
+    pub fn end_script(&mut self) -> bool {
+        let Some(script) = self.script.take() else { return false };
+        if script.open {
+            self.end_group();
+        }
+        self.history.state_id() != script.state
     }
 
     /// Group consecutive assistant commands, never a user's edit between tool calls. After an interruption,
