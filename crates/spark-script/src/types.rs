@@ -334,6 +334,14 @@ impl UserData for Obj {
                 })
             });
         }
+        f.add_field_method_get("quat", |lua, this| read(lua, this.0, |_, o| crate::values::LuaQuat(o.transform.rotation)));
+        f.add_field_method_set("quat", |lua, this, v: Value| {
+            let q = crate::values::to_quat(&v, "quat")?;
+            with(lua, |w| {
+                w.scene.transform_mut(this.0).ok_or_else(dead)?.rotation = q;
+                Ok(())
+            })
+        });
         f.add_field_method_get("material", |lua, this| read(lua, this.0, |_, o| LuaMaterial(o.material)));
         // The world-space bones of the attached 2D skeleton (empty when the object has none).
         f.add_field_method_get("bones", |lua, this| crate::skeleton2d::bones_of(lua, this.0));
@@ -808,6 +816,15 @@ impl UserData for Cam {
         f.add_field_method_get("rotation", |lua, _| with(lua, |w| Ok(vv(euler(w.scene.camera.rotation)))));
         f.add_field_method_set("rotation", |lua, _, v: Value| {
             let r = from_euler(to_vec3(&v, "camera.rotation")?);
+            with(lua, |w| {
+                w.scene.camera.rotation = r;
+                w.scene.sync_camera_to_node();
+                Ok(())
+            })
+        });
+        f.add_field_method_get("quat", |lua, _| with(lua, |w| Ok(crate::values::LuaQuat(w.scene.camera.rotation))));
+        f.add_field_method_set("quat", |lua, _, v: Value| {
+            let r = crate::values::to_quat(&v, "camera.quat")?;
             with(lua, |w| {
                 w.scene.camera.rotation = r;
                 w.scene.sync_camera_to_node();

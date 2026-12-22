@@ -393,8 +393,8 @@ impl Workspace {
                     .filter(|doc| tab_visible(&self.dock, &Tab::Doc(doc.path.clone())))
                     .map(|doc| {
                         let path = doc.path.strip_prefix(&self.project.root).unwrap_or(&doc.path).to_string_lossy().replace('\\', "/");
-                        let icon = if doc.is_interface() {
-                            icon::LAYOUT
+                        let icon = if let Some((icon, _)) = doc.view_badge() {
+                            icon
                         } else if doc.is_visual() {
                             icon::BODY_2D
                         } else {
@@ -468,8 +468,8 @@ impl Workspace {
                     && work_area == WorkArea::Script
                     && ui.available_width() > 230.0
                 {
-                    if doc.is_interface() {
-                        ui.label(small(format!("{}  {}", icon::LAYOUT, t("interface.status")), theme::TEXT_DIM));
+                    if let Some((icon, name)) = doc.view_badge() {
+                        ui.label(small(format!("{icon}  {name}"), theme::TEXT_DIM));
                     } else if doc.is_visual() {
                         ui.label(small(format!("{}  {}", icon::BODY_2D, t("tiles.status")), theme::TEXT_DIM));
                     } else {

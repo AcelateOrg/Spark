@@ -22,7 +22,7 @@ use engine::file_tx::{self, Revision};
 use spark_project::import_profile::{self, ImportProfile};
 
 use super::ImportPin;
-use super::interface::{InterfaceEditor, is_interface};
+use super::file_view::{FileView, view_of};
 use super::tilemap::{TileEditor, is_map};
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{t, tf};
@@ -62,7 +62,7 @@ pub struct Document {
     highlight: Option<(u64, Arc<egui::Galley>)>,
     layout: text_layout::Cache,
     tiles: Option<Box<TileEditor>>,
-    interface: Option<Box<InterfaceEditor>>,
+    view: Option<Box<dyn FileView>>,
     json_history: JsonHistory,
 }
 
@@ -164,7 +164,7 @@ impl Document {
             highlight: None,
             layout: Default::default(),
             tiles: is_map(path).then(Box::default),
-            interface: is_interface(path).then(Box::default),
+            view: view_of(path),
             json_history: JsonHistory::Fresh,
         }
     }
@@ -238,11 +238,11 @@ impl Document {
             }
             tiles.as_text = as_text;
         }
-        if let Some(interface) = &mut self.interface {
+        if let Some(view) = &mut self.view {
             if !as_text {
                 self.json_history.leave_text(&self.text);
             }
-            interface.as_text = as_text;
+            view.set_as_text(as_text);
         }
     }
 
@@ -250,18 +250,19 @@ impl Document {
         self.tiles.as_deref().is_some_and(TileEditor::loading)
     }
 
-    /// Shown as a picture to edit and not as text: a tile map or an interface.
+    /// Shown as a picture to edit and not as text: a tile map, an interface or a data table.
     pub(super) fn is_visual(&self) -> bool {
-        self.tiles.as_deref().is_some_and(|tiles| !tiles.as_text) || self.is_interface()
+        self.tiles.as_deref().is_some_and(|tiles| !tiles.as_text) || self.view_badge().is_some()
     }
 
-    pub(super) fn is_interface(&self) -> bool {
-        self.interface.as_deref().is_some_and(|interface| !interface.as_text)
+    /// Icon and name of what the file is shown as.
+    pub(super) fn view_badge(&self) -> Option<(&'static str, &'static str)> {
+        self.view.as_deref().filter(|view| !view.as_text()).map(FileView::badge)
     }
 
     pub(super) fn select_element(&mut self, id: &str) {
-        if let Some(interface) = &mut self.interface {
-            interface.select(id, &self.text);
+        if let Some(view) = &mut self.view {
+            view.select(id, &self.text);
         }
     }
 
@@ -269,8 +270,8 @@ impl Document {
         if let Some(tiles) = &mut self.tiles {
             tiles.files_changed(changes);
         }
-        if let Some(interface) = &mut self.interface {
-            interface.files_changed();
+        if let Some(view) = &mut self.view {
+            view.files_changed();
         }
     }
 
@@ -278,8 +279,8 @@ impl Document {
         if let Some(tiles) = &mut self.tiles {
             tiles.panel(ui, inspector);
         }
-        if let Some(interface) = &mut self.interface {
-            interface.panel(ui, inspector, &mut self.text);
+        if let Some(view) = &mut self.view {
+            view.panel(ui, inspector, &mut self.text);
         }
     }
 
@@ -287,8 +288,8 @@ impl Document {
         if let Some(tiles) = self.tiles.as_mut().filter(|v| !v.as_text) {
             tiles.history(redo, &mut self.text);
         }
-        if let Some(interface) = self.interface.as_mut().filter(|v| !v.as_text) {
-            interface.history(redo, &mut self.text);
+        if let Some(view) = self.view.as_mut().filter(|v| !v.as_text()) {
+            view.history(redo, &mut self.text);
         }
     }
 
@@ -318,7 +319,7 @@ impl Document {
             (self.text, self.crlf) = editable_text(draft.text);
         }
         self.tiles = is_map(&self.path).then(Box::default);
-        self.interface = is_interface(&self.path).then(Box::default);
+        self.view = view_of(&self.path);
         self.json_history = JsonHistory::Fresh;
     }
 
@@ -397,12 +398,10 @@ impl Document {
         // A watcher reload isn't a decision about the recovery banner.
         fresh.draft = self.draft.take();
         fresh.draft_slot = self.draft_slot;
-        fresh.set_text_view(
-            self.tiles.as_deref().is_some_and(|tiles| tiles.as_text)
-                || self.interface.as_deref().is_some_and(|interface| interface.as_text),
-        );
+        fresh
+            .set_text_view(self.tiles.as_deref().is_some_and(|tiles| tiles.as_text) || self.view.as_deref().is_some_and(FileView::as_text));
         // What is selected, and the steps to undo, outlive a save by another program.
-        fresh.interface = self.interface.take();
+        fresh.view = self.view.take();
         fresh.goto = self.goto;
         fresh.cursor = self.cursor;
         *self = fresh;
@@ -473,7 +472,7 @@ impl Documents {
                 doc.path = new.clone();
                 doc.lang = Lang::from_path(&new);
                 doc.tiles = is_map(&new).then(Box::default);
-                doc.interface = is_interface(&new).then(Box::default);
+                doc.view = view_of(&new);
                 doc.json_history = JsonHistory::Fresh;
                 doc.highlight = None;
                 doc.navigation = navigation::Navigation::default();
@@ -534,8 +533,8 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
         doc.json_history.leave_text(&doc.text);
         return EditorEvent::None;
     }
-    if let Some(interface) = &mut doc.interface
-        && ui.push_id(&doc.path, |ui| interface.ui(ui, root, &mut doc.text)).inner
+    if let Some(view) = &mut doc.view
+        && ui.push_id(&doc.path, |ui| view.ui(ui, root, &mut doc.text)).inner
     {
         doc.json_history.leave_text(&doc.text);
         return EditorEvent::None;

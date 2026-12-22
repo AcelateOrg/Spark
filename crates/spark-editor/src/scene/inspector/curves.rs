@@ -32,7 +32,7 @@ pub(super) fn curve(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, val
     let curve = Curve::from_val(value).unwrap_or_default();
     let editable = !meta.read_only && !cx.multiple;
     let mut points: Vec<[f32; 2]> = curve.keys().iter().map(|k| [k.time, k.value]).collect();
-    let (mut changed, mut dragged) = (false, false);
+    let mut changed = false;
     header(ui, title, t("curve.hint"), |ui| {
         ui.add_enabled_ui(editable, |ui| {
             ui.menu_button(t("curve.shapes"), |ui| {
@@ -50,65 +50,10 @@ pub(super) fn curve(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, val
         ui.weak(t("studio.one"));
         return;
     }
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 110.), if editable { Sense::click() } else { Sense::hover() });
-    let id = response.id;
-    let top = points.iter().fold(1f32, |top, p| top.max(p[1])) * 1.15;
-    // The scale stays while a point is dragged.
-    let top = if ui.input(|i| i.pointer.any_down()) { ui.data(|d| d.get_temp(id)).unwrap_or(top) } else { top };
-    ui.data_mut(|d| d.insert_temp(id, top));
-    let area = rect.shrink2(vec2(8., 8.));
-    let to = |p: [f32; 2]| pos2(area.left() + p[0] * area.width(), area.bottom() - p[1] / top * area.height());
-    let from = |p: egui::Pos2| {
-        [((p.x - area.left()) / area.width()).clamp(0., 1.), ((area.bottom() - p.y) / area.height() * top).clamp(0., 1000.)]
-    };
-    let paint = ui.painter_at(rect);
-    paint.rect_filled(rect, theme::RADIUS, theme::INPUT_BG);
-    for i in 0..=4 {
-        paint.vline(area.left() + area.width() * i as f32 / 4., area.y_range(), (1., theme::BORDER));
-    }
-    paint.hline(area.x_range(), to([0., 1.]).y, (1., theme::CHECKBOX_BORDER));
-    let shown = Curve::from_points(&points, Ease::Smooth);
-    let value = |x: f32| if points.is_empty() { 1. } else { shown.at(x) };
-    let line = (0..=96).map(|i| i as f32 / 96.).map(|x| to([x, value(x)])).collect();
-    paint.add(Shape::line(line, (1.75, if points.is_empty() { theme::TEXT_FAINT } else { theme::ACCENT })));
-    let mut gone = None;
-    let mut on_point = false;
-    for i in 0..points.len() {
-        let dot = ui.interact(
-            Rect::from_center_size(to(points[i]), vec2(14., 14.)),
-            id.with(i),
-            if editable { Sense::click_and_drag() } else { Sense::hover() },
-        );
-        on_point |= dot.contains_pointer();
-        if let Some(p) = dot.interact_pointer_pos().filter(|_| dot.dragged()) {
-            // A point stays between its neighbours, so its number never changes on the way.
-            let [x, y] = from(p);
-            let low = i.checked_sub(1).map_or(0., |n| points[n][0] + 0.001);
-            let high = points.get(i + 1).map_or(1., |n| n[0] - 0.001);
-            points[i] = [x.clamp(low, high.max(low)), y];
-            (changed, dragged) = (true, true);
-        }
-        if dot.secondary_clicked() || dot.double_clicked() {
-            gone = Some(i);
-        }
-        cx.end |= dot.drag_stopped();
-        paint.circle(to(points[i]), 4.5, if dot.hovered() || dot.dragged() { theme::ACCENT_HOVER } else { theme::ACCENT }, (1., theme::BG));
-        dot.on_hover_text(format!("{:.2}  ·  × {:.2}", points[i][0], points[i][1]));
-    }
-    if let Some(i) = gone {
-        points.remove(i);
-        changed = true;
-    } else if response.double_clicked()
-        && !on_point
-        && let Some(p) = response.interact_pointer_pos()
-    {
-        let point = from(p);
-        let at = points.partition_point(|q| q[0] <= point[0]);
-        points.insert(at, point);
-        changed = true;
-    }
-    if changed {
-        cx.push(path, points.to_val(), dragged);
+    let touch = curve_view(ui, &mut points, Range::Unit, Ease::Smooth, editable);
+    cx.end |= touch.end;
+    if changed || touch.changed {
+        cx.push(path, points.to_val(), touch.dragged);
     }
 }
 
@@ -120,7 +65,7 @@ fn ink(c: Color) -> Color32 {
 pub(super) fn colors(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, value: &Value, meta: &Meta) {
     let mut stops = Vec::<ColorStop>::from_val(value).unwrap_or_default();
     let editable = !meta.read_only && !cx.multiple;
-    let (mut changed, mut dragged) = (false, false);
+    let mut changed = false;
     header(ui, title, t("curve.color_hint"), |ui| {
         ui.add_enabled_ui(editable, |ui| {
             if stops.is_empty() {
@@ -145,6 +90,113 @@ pub(super) fn colors(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, va
         }
         return;
     }
+    let touch = gradient_view(ui, &mut stops, editable);
+    cx.end |= touch.end;
+    if changed || touch.changed {
+        cx.push(path, stops.to_val(), touch.dragged);
+    }
+}
+
+/// What a hand did to a picture this frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Touch {
+    pub changed: bool,
+    /// The change goes on: its steps are one undo.
+    pub dragged: bool,
+    pub end: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Range {
+    /// Time from 0 to 1, values from 0.
+    Unit,
+    /// Whatever the points span.
+    Free,
+}
+
+/// A curve to drag: a double click adds a point, a right click removes it.
+pub(crate) fn curve_view(ui: &mut egui::Ui, points: &mut Vec<[f32; 2]>, range: Range, ease: Ease, editable: bool) -> Touch {
+    let (mut changed, mut dragged, mut end) = (false, false, false);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 110.), if editable { Sense::click() } else { Sense::hover() });
+    let id = response.id;
+    let view = match range {
+        Range::Unit => [0., 1., 0., points.iter().fold(1f32, |top, p| top.max(p[1])) * 1.15],
+        Range::Free => {
+            let side = |i: usize, mut low: f32, mut high: f32| {
+                points.iter().for_each(|p| (low, high) = (low.min(p[i]), high.max(p[i])));
+                let room = if high > low { (high - low) * 0.1 } else { 1. };
+                [low - room, high + room]
+            };
+            let ([left, right], [bottom, top]) = (side(0, f32::INFINITY, f32::NEG_INFINITY), side(1, 0., 0.));
+            [left, right, bottom, top]
+        }
+    };
+    // The scale stays while a point is dragged.
+    let view = if ui.input(|i| i.pointer.any_down()) { ui.data(|d| d.get_temp(id)).unwrap_or(view) } else { view };
+    ui.data_mut(|d| d.insert_temp(id, view));
+    let [left, right, bottom, top] = view;
+    let area = rect.shrink2(vec2(8., 8.));
+    let to = |p: [f32; 2]| {
+        pos2(area.left() + (p[0] - left) / (right - left) * area.width(), area.bottom() - (p[1] - bottom) / (top - bottom) * area.height())
+    };
+    let from = |p: egui::Pos2| {
+        let x = left + (p.x - area.left()) / area.width() * (right - left);
+        let y = bottom + (area.bottom() - p.y) / area.height() * (top - bottom);
+        if range == Range::Unit { [x.clamp(0., 1.), y.clamp(0., 1000.)] } else { [x, y] }
+    };
+    let paint = ui.painter_at(rect);
+    paint.rect_filled(rect, theme::RADIUS, theme::INPUT_BG);
+    for i in 0..=4 {
+        paint.vline(area.left() + area.width() * i as f32 / 4., area.y_range(), (1., theme::BORDER));
+    }
+    paint.hline(area.x_range(), to([left, if range == Range::Unit { 1. } else { 0. }]).y, (1., theme::CHECKBOX_BORDER));
+    let shown = Curve::from_points(points, ease);
+    let value = |x: f32| if points.is_empty() { 1. } else { shown.at(x) };
+    let line = (0..=96).map(|i| left + i as f32 / 96. * (right - left)).map(|x| to([x, value(x)])).collect();
+    paint.add(Shape::line(line, (1.75, if points.is_empty() { theme::TEXT_FAINT } else { theme::ACCENT })));
+    let step = (right - left) * 0.001;
+    let mut gone = None;
+    let mut on_point = false;
+    for i in 0..points.len() {
+        let dot = ui.interact(
+            Rect::from_center_size(to(points[i]), vec2(14., 14.)),
+            id.with(i),
+            if editable { Sense::click_and_drag() } else { Sense::hover() },
+        );
+        on_point |= dot.contains_pointer();
+        if let Some(p) = dot.interact_pointer_pos().filter(|_| dot.dragged()) {
+            // A point stays between its neighbours, so its number never changes on the way.
+            let [x, y] = from(p);
+            let low = i.checked_sub(1).map_or(from(area.left_top())[0], |n| points[n][0] + step);
+            let high = points.get(i + 1).map_or(from(area.right_top())[0], |n| n[0] - step);
+            points[i] = [x.clamp(low, high.max(low)), y];
+            (changed, dragged) = (true, true);
+        }
+        if dot.secondary_clicked() || dot.double_clicked() {
+            gone = Some(i);
+        }
+        end |= dot.drag_stopped();
+        paint.circle(to(points[i]), 4.5, if dot.hovered() || dot.dragged() { theme::ACCENT_HOVER } else { theme::ACCENT }, (1., theme::BG));
+        dot.on_hover_text(format!("{:.2}  ·  {:.2}", points[i][0], points[i][1]));
+    }
+    if let Some(i) = gone {
+        points.remove(i);
+        changed = true;
+    } else if response.double_clicked()
+        && !on_point
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        let point = from(p);
+        let at = points.partition_point(|q| q[0] <= point[0]);
+        points.insert(at, point);
+        changed = true;
+    }
+    Touch { changed, dragged, end }
+}
+
+/// A strip of colors to edit; `stops` is not empty.
+pub(crate) fn gradient_view(ui: &mut egui::Ui, stops: &mut Vec<ColorStop>, editable: bool) -> Touch {
+    let (mut changed, mut dragged, mut end) = (false, false, false);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), if editable { Sense::click() } else { Sense::hover() });
     let bar = Rect::from_min_max(rect.min + vec2(8., 2.), rect.max - vec2(8., 16.));
     let paint = ui.painter_at(rect);
@@ -159,7 +211,7 @@ pub(super) fn colors(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, va
     let mut mesh = Mesh::default();
     for i in 0..=64u32 {
         let k = i as f32 / 64.;
-        let color = ink(gradient(&stops, k).unwrap_or(Color::WHITE));
+        let color = ink(gradient(stops, k).unwrap_or(Color::WHITE));
         let x = bar.left() + bar.width() * k;
         mesh.colored_vertex(pos2(x, bar.top()), color);
         mesh.colored_vertex(pos2(x, bar.bottom()), color);
@@ -192,7 +244,7 @@ pub(super) fn colors(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, va
         if handle.secondary_clicked() && editable {
             gone = Some(i);
         }
-        cx.end |= handle.drag_stopped();
+        end |= handle.drag_stopped();
         let edge = Stroke::new(if chosen == i { 2. } else { 1. }, if chosen == i { theme::ACCENT } else { theme::TEXT_DIM });
         let c = ink(stops[i].color);
         paint.rect(mark.shrink(2.), 2., Color32::from_rgb(c.r(), c.g(), c.b()), edge, egui::StrokeKind::Inside);
@@ -207,7 +259,7 @@ pub(super) fn colors(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, va
         && let Some(p) = response.interact_pointer_pos()
     {
         let at = place(p.x);
-        let color = gradient(&stops, at).unwrap_or(Color::WHITE);
+        let color = gradient(stops, at).unwrap_or(Color::WHITE);
         chosen = stops.partition_point(|s| s.at <= at);
         stops.insert(chosen, ColorStop { at, color });
         changed = true;
@@ -226,11 +278,11 @@ pub(super) fn colors(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, va
             let field = ui.add(egui::DragValue::new(&mut stop.at).range(0. ..=1.).speed(0.005).max_decimals(3).update_while_editing(false));
             changed |= field.changed();
             dragged |= field.dragged();
-            cx.end |= field.drag_stopped();
+            end |= field.drag_stopped();
         });
     });
     if changed {
         stops.sort_by(|a, b| a.at.total_cmp(&b.at));
-        cx.push(path, stops.to_val(), dragged);
     }
+    Touch { changed, dragged, end }
 }

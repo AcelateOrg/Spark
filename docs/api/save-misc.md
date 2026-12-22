@@ -104,6 +104,69 @@ desktop-only.
 - For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
 - `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
 
+## Data files
+
+The weapons, items and enemies of a game go in `*.data.toml` files: a table with typed columns. Spark Editor shows one as a table
+to fill in; a mistake in it is an error with the row and the column.
+
+```toml
+# weapons.data.toml
+[[columns]]
+name = "damage"
+kind = "number"
+min = 0
+default = 10
+
+[[columns]]
+name = "tint"
+kind = "color"
+
+[[columns]]
+name = "upgrade"
+kind = "row"          # a row of this file; `of = "armor.data.toml"` for another one
+
+[[rows]]
+id = "sword"
+damage = 12
+tint = "#c0c8d0"
+upgrade = "long_sword"
+
+[[rows]]
+id = "long_sword"
+damage = 21
+```
+
+```text
+local weapons = data.load("weapons.data.toml")
+weapons.sword.damage            -- 12
+weapons.sword.upgrade.damage    -- 21: a row that is named is the row itself
+for _, w in data.list("weapons.data.toml") do print(w.id, w.damage) end
+```
+
+Kinds: `text`, `number`, `integer`, `switch`, `choice` (with `options`), `color`, `vector`, `curve`, `gradient`, `file`, `row`; `list = true`
+holds several in a cell. An empty cell has the `default` of its column. Rows are read-only. A file saved while the game runs changes
+the rows a script already holds, and the event `data_changed` names it.
+
+## Console
+
+Press the key left of 1 for the console: it shows what the game prints and takes commands. `help` lists them, Tab completes, up and
+down walk the history. While the game is made, a line that starts with `=` runs as Luau: `=player.position`.
+
+```lua
+console.command("give", function(item, count)
+    print("gave", item, tonumber(count) or 1)
+end, { help = "Puts an item in the bag", usage = "<item> [count]", cheat = true, complete = function() return { "sword", "apple" } end })
+
+console.setting("bots", 4, { min = 0, max = 16, help = "Computer players", changed = function(n) print("bots", n) end })
+
+function update()
+    if console.get("bots") > 0 then --[[ ... ]] end
+end
+```
+
+`console.run("bots 8; give sword")` runs a line from a script. A finished build has the console off: `console.enabled = true` lets
+players open it, `console.cheats = true` allows cheats.
+
 ## Debug overlay
 
 F1 shows an overlay with FPS, frame time (min / max / average over 120 frames), GPU name, object count,
@@ -156,6 +219,67 @@ save.migrate(version: number, steps: { [number]: (data: { [string]: any }) -> { 
 - `path`: The file backing this slot, or nil for an in-memory headless run.
 - `version`: the data version stored with the save (0 for a save that never ran save.migrate)
 - `migrate`: upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the missing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten
+
+### `data` (table)
+
+Tables of weapons, items and levels: `*.data.toml` files, which Spark Editor shows as a table. The rows are read-only.
+
+```luau
+data.load(path: string) -> { [string]: any }
+data.list(path: string) -> { any }
+```
+
+- `load`: the rows by id: data.load("weapons.data.toml").sword.damage. An unknown id is an error; rawget(rows, id) gives nil.
+- `list`: the rows in the order of the file
+
+### `console` (table)
+
+The console over the running game: ` opens it. `help` lists what it knows, Tab completes, `=` before a line runs it as Luau while the
+game is made. While it is open the game gets no input.
+
+```luau
+console.command(name: string, action: (...string) -> any, opts: ConsoleCommandOptions?)
+console.setting(name: string, value: boolean | number | string, opts: ConsoleSettingOptions?)
+console.get(name: string) -> any
+console.set(name: string, value: boolean | number | string)
+console.run(line: string) -> boolean
+console.print(...any)
+console.clear()
+console.names() -> { string }
+console.enabled: boolean
+console.open: boolean
+console.key: Key
+console.cheats: boolean
+```
+
+- `command`: the words after the name arrive as strings; what the function returns is printed
+- `setting`: a value to read and change by name; the first value decides whether it is a switch, a number or a text
+- `run`: as if it was typed; `;` separates commands. False when one failed.
+- `enabled`: whether the key opens it: true while the game is made, false in a build until the game says otherwise
+
+### `ConsoleCommandOptions` (type)
+
+```luau
+type ConsoleCommandOptions = { help: string?, usage: string?, cheat: boolean?, complete: ((word: string) -> { string })?, }
+```
+
+- `help`: `string?`
+- `usage`: `string?` - the words after the name, like "<item> [count]"
+- `cheat`: `boolean?` - works only while console.cheats is true
+- `complete`: `((word: string) -> { string })?` - what Tab offers for the word being typed
+
+### `ConsoleSettingOptions` (type)
+
+```luau
+type ConsoleSettingOptions = { help: string?, min: number?, max: number?, options: { string }?, cheat: boolean?, changed: ((value: any) -> ())?, }
+```
+
+- `help`: `string?`
+- `min`: `number?`
+- `max`: `number?`
+- `options`: `{ string }?` - the only texts it may be
+- `cheat`: `boolean?`
+- `changed`: `((value: any) -> ())?` - called after the value changed
 
 ### `window` (table)
 

@@ -124,6 +124,8 @@ pub struct World {
     /// Language and texts.
     pub locale: crate::locale::Locale,
     pub subtitles: crate::subtitles::Subtitles,
+    /// Commands and messages over the running game.
+    pub console: crate::console::Console,
     pub time: Time,
     /// Per-system CPU frame timing (disabled by default; enable it with
     /// [`crate::profile::FrameProfile::set_enabled`]).

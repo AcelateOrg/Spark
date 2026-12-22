@@ -415,8 +415,10 @@ fn map_game(path: &Path, frames: u32, summary_only: bool) -> Result<MapReport, S
         return Err(format!("SPK-1403: no main.luau in '{}' (create a game with: spark new {})", plain_path(&dir), path.display()));
     }
 
-    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
-    let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(0));
+    let manifest = crate::command_manifest(&dir)?;
+    let asset_memory_limit = manifest.asset_memory_limit_bytes();
+    let mut game =
+        ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).offline_services(manifest.http_hosts).seed(Some(0));
     let mut world = World::new();
     engine::physics::install(&mut world);
     engine::audio::install(&mut world);

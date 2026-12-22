@@ -131,10 +131,10 @@ impl std::error::Error for ReflectError {}
 
 /// Up to three names from `candidates` that are close to `name` (Levenshtein distance, case-insensitive),
 /// best first. Empty when nothing is close enough.
-pub fn did_you_mean(name: &str, candidates: impl IntoIterator<Item = &'static str>) -> Vec<&'static str> {
+pub fn did_you_mean<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let lname = name.to_lowercase();
     let limit = (lname.chars().count() / 3).clamp(1, 3);
-    let mut scored: Vec<(usize, &'static str)> = candidates
+    let mut scored: Vec<(usize, &'a str)> = candidates
         .into_iter()
         .filter_map(|c| {
             let d = levenshtein(&lname, &c.to_lowercase());

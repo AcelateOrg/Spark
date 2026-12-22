@@ -30,6 +30,8 @@ mod project_options;
 mod search;
 mod sequencer;
 pub(crate) use sequencer::Moment;
+mod data_table;
+mod file_view;
 mod interface;
 mod state_graph;
 mod terrain_brush;
@@ -152,6 +154,7 @@ pub enum Action {
     ForceClose(PathBuf),
     NewFile(PathBuf),
     NewInterface(PathBuf),
+    NewData(PathBuf),
     NewFolder(PathBuf),
     /// An empty list opens the picker. A drop skips the picker, never the confirmation.
     ImportAssets {
@@ -683,9 +686,13 @@ impl Workspace {
                 self.sequencer.show(step.strip_prefix("timeline:").and_then(|s| s.parse().ok()).unwrap_or(0.));
                 self.show_tab(Tab::Timeline);
             }
-            step if step.starts_with("tilemap:") || step.starts_with("asset:") || step.starts_with("interface:") => {
+            step if step.starts_with("tilemap:")
+                || step.starts_with("asset:")
+                || step.starts_with("interface:")
+                || step.starts_with("data:") =>
+            {
                 let Some((kind, relative)) = step.split_once(':') else { return };
-                // `interface:file#id` also selects an element.
+                // `interface:file#id` also selects an element, `data:file#row.column` a cell.
                 let (relative, element) = relative.split_once('#').unwrap_or((relative, ""));
                 let path = self.project.root.join(relative);
                 if let Ok(file) = path.canonicalize()
@@ -693,6 +700,7 @@ impl Workspace {
                     && match kind {
                         "tilemap" => tilemap::is_map(&file),
                         "interface" => interface::is_interface(&file),
+                        "data" => data_table::is_data(&file),
                         "asset" => assets::kind(&file).is_some(),
                         _ => false,
                     }

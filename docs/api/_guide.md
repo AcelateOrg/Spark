@@ -437,10 +437,47 @@ end)
 |---|---|
 | `vec3(x, y, z)` / `vec3(s)` / `vec3()` | vector (missing components = 0, one argument = all three) |
 | `length(v)`, `normalize(v)` (zero-safe), `dot(a, b)`, `cross(a, b)`, `distance(a, b)` | |
-| `lerp(a, b, t)` | numbers or vectors |
+| `lerp(a, b, t)` | numbers, vectors, colors, Quats |
+| `vec2(x, y)` | a point of the plane: a vector whose z is 0 |
 | Luau built-ins | `math.sin`, `math.clamp`, `math.random`, `math.rad`, `math.pi`, ... |
 
 Random numbers are reproducible with `--seed N` (restarts reseed too). Headless runs, `spark check` and `spark test` use seed 0 unless you pass `--seed`; windowed runs stay random.
+
+### Turns
+
+`object.rotation` holds Euler angles, which jump and block each other near straight up. `object.quat` is the same turn as a `Quat`:
+
+```lua
+function update(dt)
+    local to = Quat.look(target.position - turret.position)
+    turret.quat = turret.quat:towards(to, 2 * dt)            -- at most 2 radians per second
+    muzzle = turret.position + turret.quat * vec3(0, 0, -1)  -- a point in front of it
+end
+```
+
+`Quat.euler(pitch, yaw, roll)`, `Quat.axis_angle(axis, radians)`, `Quat.between(from, to)`; `a * b` turns by b, then by a.
+
+### Curves and gradients
+
+```lua
+local falloff = Curve.new({ { 0, 1 }, { 20, 0.8 }, { 60, 0.1 } })     -- damage over distance
+local heat = Gradient.new({ { 0, "#202020" }, { 0.6, "#ff4000" }, { 1, "#ffffa0" } })
+local damage = 40 * falloff(distance(a.position, b.position))
+barrel.color = heat(temperature)
+```
+
+A curve is `"smooth"`, `"linear"` or `"step"` and keeps its ends. Both go wherever a component wants a list of points or colors.
+
+### Noise
+
+```lua
+local hills = Noise.new({ seed = 7, frequency = 0.004, octaves = 5, fractal = "ridged", warp = 30 })
+local height = hills(x, z) * 80
+local map = hills:grid(0, 0, 256, 256, 4)          -- 65536 values at once, 4 m apart
+local rust = Noise.new({ frequency = 0.05, octaves = 4 }):texture(256, 256, { seamless = true, gradient = heat })
+```
+
+Kinds: `"simplex"`, `"perlin"`, `"value"`, `"cellular"`. Values go from -1 to 1 and are the same on every machine.
 
 ## Meshes, textures, materials, colors
 
@@ -3498,6 +3535,12 @@ end
   `...` and returns plain data (up to 16 MiB each way). It shares no game globals. It may run for 0.25 s and use 16 MiB of
   memory; `{ time_limit = 5, memory_limit = 128 }` raises that, up to 60 s and 512 MiB. Start several jobs to use several
   cores: there is one worker per core, less the one that draws the game.
+- `http.get(url)`, `http.post(url, body)` and `http.request({ url, method, headers, body, timeout })` talk to the hosts in `http_hosts`
+  of `game.toml`; the answer is `{ status, ok, headers, text, json }`. A table as the body goes out as JSON. The rules of
+  `jobs.fetch` hold, with up to 16 MiB each way and 120 seconds. While a game is made, `"localhost:8080"` in the list allows a
+  server on this computer without TLS.
+- `http.socket("wss://...")` opens a WebSocket: `socket:send(text_or_table_or_buffer)`, `for message in socket:messages() do ... end`,
+  `socket.state`, `socket.error`, `socket:close()`.
 - `jobs.fetch(url)` gets UTF-8 from an HTTPS host declared in `http_hosts` in `game.toml`, returning `{ status, text }`.
   It uses port 443, public DNS addresses, TLS verification, a 1 MiB body limit and a ten-second request budget.
 - `storage.read_text(name)`, `storage.write_text(name, text)`, `storage.list()` and `storage.remove(name)` use the game's
@@ -3650,6 +3693,49 @@ the profile itself stays in the project. This controls import settings, not the 
 Model material images (including external URIs) and cubemap strips do not use the 2D import cache. Streamed
 cells use the same validated `.spmdl` as a direct model load. A missing or stale cache falls back to the source;
 if a saved scene requires a specific simplified mesh, reimport before loading that scene.
+
+## Data files
+
+The weapons, items and enemies of a game go in `*.data.toml` files: a table with typed columns. Spark Editor shows one as a table
+to fill in; a mistake in it is an error with the row and the column.
+
+```toml
+# weapons.data.toml
+[[columns]]
+name = "damage"
+kind = "number"
+min = 0
+default = 10
+
+[[columns]]
+name = "tint"
+kind = "color"
+
+[[columns]]
+name = "upgrade"
+kind = "row"          # a row of this file; `of = "armor.data.toml"` for another one
+
+[[rows]]
+id = "sword"
+damage = 12
+tint = "#c0c8d0"
+upgrade = "long_sword"
+
+[[rows]]
+id = "long_sword"
+damage = 21
+```
+
+```text
+local weapons = data.load("weapons.data.toml")
+weapons.sword.damage            -- 12
+weapons.sword.upgrade.damage    -- 21: a row that is named is the row itself
+for _, w in data.list("weapons.data.toml") do print(w.id, w.damage) end
+```
+
+Kinds: `text`, `number`, `integer`, `switch`, `choice` (with `options`), `color`, `vector`, `curve`, `gradient`, `file`, `row`; `list = true`
+holds several in a cell. An empty cell has the `default` of its column. Rows are read-only. A file saved while the game runs changes
+the rows a script already holds, and the event `data_changed` names it.
 
 ## Saving
 
@@ -3938,6 +4024,26 @@ desktop-only.
   and `window:min_size()` clears it. The window manager applies these requests.
 - For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
 - `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
+
+## Console
+
+Press the key left of 1 for the console: it shows what the game prints and takes commands. `help` lists them, Tab completes, up and
+down walk the history. While the game is made, a line that starts with `=` runs as Luau: `=player.position`.
+
+```lua
+console.command("give", function(item, count)
+    print("gave", item, tonumber(count) or 1)
+end, { help = "Puts an item in the bag", usage = "<item> [count]", cheat = true, complete = function() return { "sword", "apple" } end })
+
+console.setting("bots", 4, { min = 0, max = 16, help = "Computer players", changed = function(n) print("bots", n) end })
+
+function update()
+    if console.get("bots") > 0 then --[[ ... ]] end
+end
+```
+
+`console.run("bots 8; give sword")` runs a line from a script. A finished build has the console off: `console.enabled = true` lets
+players open it, `console.cheats = true` allows cheats.
 
 ## Debug overlay
 

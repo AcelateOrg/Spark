@@ -126,6 +126,7 @@ object.id: number
 object.x: number
 object.y: number
 object.z: number
+object.quat: Quat
 object.material: Material?
 object.parent: Object?
 object.light: LightRef?
@@ -269,6 +270,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 ```
 
 - `x`: shortcuts for position.x / .y / .z
+- `quat`: The same turn as a Quat, without the jumps of Euler angles; Euler angles are taken too.
 - `parent`: The current parent, or nil for a root. Not a liveness test: use `exists()`.
 - `text`: text of a label made by `label(...)`; nil for other objects
 - `script`: path of the attached object script (nil = none); assigning a path attaches it, nil detaches it

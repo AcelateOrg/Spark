@@ -323,6 +323,8 @@ pub struct Input {
     pub ime_committed: bool,
     /// Keys that went down or auto-repeated (key held) this frame.
     repeated: HashSet<Key>,
+    /// What the devices really say while [`Input::hide`] keeps it from the game.
+    behind: Option<Box<Input>>,
 }
 
 /// Pressed / released state of one frame (or of one fixed step).
@@ -378,6 +380,45 @@ impl Input {
             self.release_all();
         }
         self.suspended = suspended;
+    }
+
+    /// From here on nothing is pressed, typed or moved, until [`Input::show`]: something over the game listens instead.
+    pub fn hide(&mut self) {
+        if self.behind.is_some() {
+            return;
+        }
+        let mut blank = Self {
+            suspended: self.suspended,
+            dead_zone: self.dead_zone,
+            has_mouse_position: self.has_mouse_position,
+            mouse_position: self.mouse_position,
+            pads: self.pads.iter().map(|p| Gamepad { id: p.id, name: p.name.clone(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        blank.trade(self);
+        blank.behind = Some(Box::new(std::mem::take(self)));
+        *self = blank;
+    }
+
+    /// The devices are back, and what the game set meanwhile stays.
+    pub fn show(&mut self) {
+        if let Some(mut real) = self.behind.take() {
+            real.trade(self);
+            *self = *real;
+        }
+    }
+
+    /// What the devices say, hidden or not.
+    pub fn devices(&self) -> &Self {
+        self.behind.as_deref().unwrap_or(self)
+    }
+
+    /// Swaps what belongs to the game and not to the devices.
+    fn trade(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.actions, &mut other.actions);
+        std::mem::swap(&mut self.motors, &mut other.motors);
+        std::mem::swap(&mut self.lock_mouse, &mut other.lock_mouse);
+        std::mem::swap(&mut self.dead_zone, &mut other.dead_zone);
     }
 
     /// Held down right now.

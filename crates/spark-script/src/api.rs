@@ -431,6 +431,7 @@ fn install_actions(lua: &Lua, input: &Table) -> LuaResult<()> {
 fn lerp_values(lua: &Lua, a: &Value, b: &Value, t: f32) -> LuaResult<Value> {
     let is_color = |v: &Value| matches!(v, Value::UserData(u) if u.is::<LuaColor>());
     match (a, b) {
+        _ if let Some(q) = crate::values::lerp_quats(a, b, t) => Ok(Value::UserData(lua.create_userdata(q?)?)),
         _ if is_color(a) || is_color(b) => {
             let (a, b) = (to_color(a, "lerp")?, to_color(b, "lerp")?);
             Ok(Value::UserData(lua.create_userdata(LuaColor(a.lerp(b, t)))?))
@@ -504,7 +505,7 @@ fn install_math(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("cross", lua.create_function(|_, (a, b): (Value, Value)| Ok(vv(to_vec3(&a, "cross")?.cross(to_vec3(&b, "cross")?))))?)?;
     g.set("distance", lua.create_function(|_, (a, b): (Value, Value)| Ok(to_vec3(&a, "distance")?.distance(to_vec3(&b, "distance")?)))?)?;
     g.set("lerp", lua.create_function(|lua, (a, b, Num(t)): (Value, Value, Num)| lerp_values(lua, &a, &b, t))?)?;
-    Ok(())
+    crate::values::install(lua, g)
 }
 
 fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
@@ -989,9 +990,15 @@ fn install_input(lua: &Lua, g: &Table) -> LuaResult<()> {
 
     g.set(
         "print",
-        lua.create_function(|_, args: Variadic<Value>| {
+        lua.create_function(|lua, args: Variadic<Value>| {
             let parts = args.iter().map(|v| v.to_string()).collect::<LuaResult<Vec<_>>>()?;
-            log::info!("[script] {}", parts.join("\t"));
+            let line = parts.join("\t");
+            log::info!("[script] {line}");
+            // Not from inside a call that holds the world, like a comparison given to table.sort by one.
+            let _ = with(lua, |w| {
+                w.console.print(&line, None);
+                Ok(())
+            });
             Ok(())
         })?,
     )?;
@@ -1148,6 +1155,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::timeline::install(lua)?;
     crate::debug_api::install(lua)?;
     crate::ui_api::install(lua)?;
+    crate::console::install(lua, &lua.globals())?;
     g.set("window", lua.create_userdata(LuaWindow)?)?;
     Ok(())
 }

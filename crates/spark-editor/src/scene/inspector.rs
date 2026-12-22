@@ -27,7 +27,7 @@ use crate::i18n::{t, tf};
 use crate::theme;
 
 mod captions;
-mod curves;
+pub(crate) mod curves;
 mod explain;
 mod favorites;
 mod lists;

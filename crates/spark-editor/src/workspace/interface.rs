@@ -8,6 +8,7 @@ use engine::script::ui_preview::UiPreview;
 use engine::ui_file::{self, CONTROLS, FIELDS, Field, FieldKind, Fields, KINDS, STYLE_FIELDS, UiFile, UiNode, get, set};
 use spark_reflect::Value;
 
+use super::file_view::FileView;
 use crate::i18n::{t, tf};
 use crate::preview::gpu::Surface;
 use crate::theme::{self, icon};
@@ -72,7 +73,7 @@ enum Edit {
 
 #[derive(Default)]
 pub(super) struct InterfaceEditor {
-    pub as_text: bool,
+    as_text: bool,
     file: UiFile,
     /// Text the file was read from or written to.
     seen: Option<String>,
@@ -102,8 +103,20 @@ pub(super) fn empty() -> String {
     UiFile::default().write()
 }
 
-impl InterfaceEditor {
-    pub fn select(&mut self, id: &str, text: &str) {
+impl FileView for InterfaceEditor {
+    fn as_text(&self) -> bool {
+        self.as_text
+    }
+
+    fn set_as_text(&mut self, on: bool) {
+        self.as_text = on;
+    }
+
+    fn badge(&self) -> (&'static str, &'static str) {
+        (icon::LAYOUT, t("interface.status"))
+    }
+
+    fn select(&mut self, id: &str, text: &str) {
         self.sync(text);
         let mut found = None;
         self.file.root.walk(&mut Vec::new(), &mut |path, node| {
@@ -116,6 +129,62 @@ impl InterfaceEditor {
         }
     }
 
+    fn history(&mut self, redo: bool, text: &mut String) {
+        self.sync(text);
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some(file) = from.pop() else { return };
+        to.push(std::mem::replace(&mut self.file, file));
+        self.gesture = None;
+        self.write(text);
+    }
+
+    fn files_changed(&mut self) {
+        // A picture may be another one now: the preview starts over.
+        self.preview = None;
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, root: &Path, text: &mut String) -> bool {
+        self.sync(text);
+        if self.root != root {
+            self.root = root.to_owned();
+        }
+        if self.as_text || self.error.is_some() {
+            ui.horizontal_wrapped(|ui| match &self.error {
+                Some(e) => {
+                    ui.colored_label(theme::ERROR, e);
+                }
+                None if ui.button(format!("{}  {}", icon::LAYOUT, t("interface.show"))).clicked() => self.as_text = false,
+                None => {}
+            });
+            return !(self.as_text || self.error.is_some());
+        }
+        let mut edits = Vec::new();
+        self.toolbar(ui, text, &mut edits);
+        self.screen(ui, root, &mut edits);
+        self.keys(ui, &mut edits);
+        self.finish(ui, edits, text);
+        !self.as_text
+    }
+
+    fn panel(&mut self, ui: &mut egui::Ui, inspector: bool, text: &mut String) {
+        self.sync(text);
+        if let Some(e) = &self.error {
+            ui.colored_label(theme::ERROR, e);
+            return;
+        }
+        let mut edits = Vec::new();
+        egui::ScrollArea::vertical().id_salt(("interface-panel", inspector)).auto_shrink([false, false]).show(ui, |ui| {
+            if inspector {
+                self.inspector(ui, &mut edits);
+            } else {
+                self.tree(ui, &mut edits);
+            }
+        });
+        self.finish(ui, edits, text);
+    }
+}
+
+impl InterfaceEditor {
     /// Reads the text again when something else changed it.
     fn sync(&mut self, text: &str) {
         if self.seen.as_deref() == Some(text) {
@@ -152,20 +221,6 @@ impl InterfaceEditor {
             self.redo.clear();
         }
         self.gesture = gesture;
-    }
-
-    pub fn history(&mut self, redo: bool, text: &mut String) {
-        self.sync(text);
-        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
-        let Some(file) = from.pop() else { return };
-        to.push(std::mem::replace(&mut self.file, file));
-        self.gesture = None;
-        self.write(text);
-    }
-
-    pub fn files_changed(&mut self) {
-        // A picture may be another one now: the preview starts over.
-        self.preview = None;
     }
 
     fn apply(&mut self, edit: Edit, text: &mut String) {
@@ -278,30 +333,6 @@ impl InterfaceEditor {
         walk(node, &mut taken);
     }
 
-    /// False means the ordinary code editor should draw this frame.
-    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, text: &mut String) -> bool {
-        self.sync(text);
-        if self.root != root {
-            self.root = root.to_owned();
-        }
-        if self.as_text || self.error.is_some() {
-            ui.horizontal_wrapped(|ui| match &self.error {
-                Some(e) => {
-                    ui.colored_label(theme::ERROR, e);
-                }
-                None if ui.button(format!("{}  {}", icon::LAYOUT, t("interface.show"))).clicked() => self.as_text = false,
-                None => {}
-            });
-            return !(self.as_text || self.error.is_some());
-        }
-        let mut edits = Vec::new();
-        self.toolbar(ui, text, &mut edits);
-        self.screen(ui, root, &mut edits);
-        self.keys(ui, &mut edits);
-        self.finish(ui, edits, text);
-        !self.as_text
-    }
-
     fn finish(&mut self, ui: &egui::Ui, edits: Vec<Edit>, text: &mut String) {
         for edit in edits {
             self.apply(edit, text);
@@ -310,23 +341,6 @@ impl InterfaceEditor {
         if ui.input(|i| i.pointer.any_released()) {
             self.gesture = None;
         }
-    }
-
-    pub fn panel(&mut self, ui: &mut egui::Ui, inspector: bool, text: &mut String) {
-        self.sync(text);
-        if let Some(e) = &self.error {
-            ui.colored_label(theme::ERROR, e);
-            return;
-        }
-        let mut edits = Vec::new();
-        egui::ScrollArea::vertical().id_salt(("interface-panel", inspector)).auto_shrink([false, false]).show(ui, |ui| {
-            if inspector {
-                self.inspector(ui, &mut edits);
-            } else {
-                self.tree(ui, &mut edits);
-            }
-        });
-        self.finish(ui, edits, text);
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, text: &str, edits: &mut Vec<Edit>) {
@@ -993,7 +1007,7 @@ fn control(ui: &mut egui::Ui, f: &Field, now: Option<&Value>, kind: &str, cx: &C
 }
 
 /// A line of text; the new text when it was changed.
-fn text(ui: &mut egui::Ui, now: &str) -> Option<String> {
+pub(super) fn text(ui: &mut egui::Ui, now: &str) -> Option<String> {
     // A size is no size while it is typed, so the field keeps what is typed until it is left.
     let id = ui.id().with("text");
     let mut draft = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| now.to_owned());
@@ -1006,7 +1020,7 @@ fn text(ui: &mut egui::Ui, now: &str) -> Option<String> {
     (field.changed() && draft != now).then_some(draft)
 }
 
-fn choice<'a>(ui: &mut egui::Ui, id: &str, now: &str, names: impl Iterator<Item = &'a str>) -> Option<Value> {
+pub(super) fn choice<'a>(ui: &mut egui::Ui, id: &str, now: &str, names: impl Iterator<Item = &'a str>) -> Option<Value> {
     let mut out = None;
     egui::ComboBox::from_id_salt(id).selected_text(now).show_ui(ui, |ui| {
         for name in names {
@@ -1018,7 +1032,7 @@ fn choice<'a>(ui: &mut egui::Ui, id: &str, now: &str, names: impl Iterator<Item 
     out
 }
 
-fn number(v: &Value) -> Option<f32> {
+pub(super) fn number(v: &Value) -> Option<f32> {
     match v {
         Value::Float(f) => Some(*f as f32),
         Value::Int(i) => Some(*i as f32),
@@ -1026,7 +1040,7 @@ fn number(v: &Value) -> Option<f32> {
     }
 }
 
-fn float(v: f32) -> Value {
+pub(super) fn float(v: f32) -> Value {
     if v.fract() == 0.0 { Value::Int(v as i64) } else { Value::Float(f64::from(v)) }
 }
 
@@ -1047,7 +1061,7 @@ fn size_value(text: &str) -> Option<Value> {
     text.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(float)
 }
 
-fn color(v: &Value) -> Option<[u8; 4]> {
+pub(super) fn color(v: &Value) -> Option<[u8; 4]> {
     let Value::Str(text) = v else { return None };
     engine::Color::parse(text).map(engine::Color::to_rgba8)
 }

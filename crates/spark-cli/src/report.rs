@@ -187,7 +187,8 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
         Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {p}: {e}"))?)?,
         None => Vec::new(),
     };
-    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
+    let manifest = crate::command_manifest(&dir)?;
+    let asset_memory_limit = manifest.asset_memory_limit_bytes();
     // The same order as `run_headless`: the renderer owns the GPU device for the whole run.
     let mut renderer = Renderer::new_headless(w, h).map_err(|e| format!("no GPU adapter: {e}"))?;
     let mut world = World::new();
@@ -206,7 +207,11 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     world.canvas.set_output_size(w, h);
     world.profile.set_enabled(true);
     world.profile.calibrate(CALIBRATION_PASSES);
-    let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(opts.seed));
+    let mut game = ScriptGame::new(main)
+        .hot_reload(false)
+        .asset_memory_limit(asset_memory_limit)
+        .offline_services(manifest.http_hosts)
+        .seed(Some(opts.seed));
     game.start(&mut world);
     let mut bench = Bench::default();
     let mut next_event = 0usize;

@@ -79,6 +79,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let steps = world.time.fixed_steps();
     world.phases.begin_frame(steps);
     let mut t = world.profile.mark();
+    crate::console::begin(world);
     world.input.advance(world.time.unscaled_dt);
     // As it was when the frame began: the key that ends the pause belongs to the pause.
     let paused = world.time.is_paused();
@@ -140,7 +141,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Ui);
     t = world.profile.mark();
     world.ui.dt = world.time.unscaled_dt;
-    world.ui.begin(&world.canvas, &world.input);
+    world.ui.begin(&world.canvas, world.input.devices());
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::ObjectScripts);
     t = world.profile.mark();
@@ -193,6 +194,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.ui.end();
     world.canvas.finish();
     world.phases.enter(FramePhase::Cleanup);
+    world.input.show();
     world.input.end_frame();
     if paused {
         world.input.drop_carried();

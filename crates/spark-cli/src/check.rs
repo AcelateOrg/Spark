@@ -457,12 +457,14 @@ fn check_recording(
     };
     let main = dir.join(main.file_name().unwrap_or_default());
     let mut asset_memory_limit = None;
+    let mut http_hosts = Vec::new();
     let manifest = Manifest::load(&dir);
     let manifest_loaded = manifest.is_ok();
     match manifest {
         Err(e) => report.errors.push(manifest_problem(&e)),
         Ok(m) => {
             asset_memory_limit = m.asset_memory_limit_bytes();
+            http_hosts.clone_from(&m.http_hosts);
             // Agents read the report, not the runner's stderr: surface API-compatibility hints here.
             if let Some(w) = m.version_warning(engine::VERSION) {
                 report.notes.push(format!("game.toml: {w}"));
@@ -522,7 +524,11 @@ fn check_recording(
     // 2. Run headless.
     let error_log = dir.join("error.log");
     let had_error_log = error_log.exists();
-    let mut game = ScriptGame::new(main.clone()).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(seed));
+    let mut game = ScriptGame::new(main.clone())
+        .hot_reload(false)
+        .asset_memory_limit(asset_memory_limit)
+        .offline_services(http_hosts)
+        .seed(Some(seed));
     let mut world = World::new();
     engine::physics::install(&mut world);
     engine::audio::install(&mut world);

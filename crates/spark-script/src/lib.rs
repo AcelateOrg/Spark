@@ -23,7 +23,9 @@ mod camera_rig;
 mod cameras;
 mod character;
 mod cloth;
+mod console;
 mod convert;
+mod data;
 mod debug_api;
 mod decal;
 mod destruction;
@@ -32,6 +34,8 @@ mod draw;
 pub mod error_screen;
 mod flow;
 mod foliage;
+#[cfg(not(target_arch = "wasm32"))]
+mod http;
 mod label;
 mod light;
 mod loading;
@@ -68,6 +72,7 @@ mod tween;
 mod types;
 mod ui_api;
 pub mod ui_preview;
+mod values;
 mod vehicle;
 mod video;
 mod world_stream;
@@ -310,6 +315,16 @@ impl ScriptGame {
         self.test.as_ref().and_then(|t| t.shared.try_borrow_mut().ok().map(|mut s| std::mem::take(&mut s.input))).unwrap_or_default()
     }
 
+    /// Whether something outside the frames is under way: a file, a request, an open socket. A runner that steps frames as
+    /// fast as it can has to give it real time.
+    pub fn waits_outside(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let socket = self.lua.as_ref().is_some_and(http::busy);
+        #[cfg(target_arch = "wasm32")]
+        let socket = false;
+        socket || self.lua.as_ref().is_some_and(loading::busy)
+    }
+
     /// Object script failures the test announced (`test.expect_script_error`).
     pub fn test_expected_failures(&self) -> Vec<String> {
         self.test.as_ref().map(|t| t.shared.borrow().expected_failures.clone()).unwrap_or_default()
@@ -382,7 +397,13 @@ impl ScriptGame {
 
     /// Capabilities of the hosting desktop application. Standalone interpreters keep these disabled.
     pub fn application_services(mut self, native_dialogs: bool, http_hosts: Vec<String>) -> Self {
-        self.application = application::Settings { native_dialogs, http_hosts };
+        self.application = application::Settings { native_dialogs, http_hosts, offline: false };
+        self
+    }
+
+    /// For checks and tests: requests to `http_hosts` are accepted and then fail, except to this computer.
+    pub fn offline_services(mut self, http_hosts: Vec<String>) -> Self {
+        self.application = application::Settings { native_dialogs: false, http_hosts, offline: true };
         self
     }
 
@@ -726,6 +747,7 @@ impl ScriptGame {
         }
         // Prefab files (a nested prefab is one): the live instances that use a changed one are rebuilt in place.
         self.run(world, scene_api::reload_prefabs);
+        self.run(world, data::reload);
         let files: Vec<(PathBuf, spark_core::ShaderId)> = world.assets.shader_files().map(|(p, id)| (p.to_path_buf(), id)).collect();
         for (path, id) in files {
             // The newest of the shader and the files it includes.
@@ -1036,6 +1058,7 @@ impl Game for ScriptGame {
             if let Some(f) = lua.globals().raw_get::<Option<Function>>("render")? {
                 f.call::<()>(()).map_err(|e| e.context("in render()"))?;
             }
+            console::draw(lua)?;
             save::flush_frame(lua);
             Ok(())
         });

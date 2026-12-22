@@ -867,6 +867,76 @@ declare extern type Color with
     function with_alpha(self, a: number): Color
 end
 
+-- A turn in space without the limits of Euler angles. `a * b` turns by b first and then by a, `q * v` turns a vector.
+declare extern type Quat with
+    x: number
+    y: number
+    z: number
+    w: number
+    -- where -Z, X and Y point after the turn
+    function forward(self): vector
+    function right(self): vector
+    function up(self): vector
+    -- the same turn as Euler angles, like `object.rotation`
+    function euler(self): vector
+    function inverse(self): Quat
+    -- the shortest way to another turn
+    function slerp(self, to: Quat | vector, t: number): Quat
+    -- the same way, but at most `radians` of it
+    function towards(self, to: Quat | vector, radians: number): Quat
+    -- how far apart the two are, in radians
+    function angle_to(self, to: Quat | vector): number
+    function axis_angle(self): (vector, number)
+    function __mul(self, other: any): any
+end
+
+-- A number that depends on another one: damage on distance, speed on time. `curve(x)` is the same as `curve:at(x)`.
+declare extern type Curve with
+    -- the value there; before the first point and after the last one it keeps theirs
+    function at(self, x: number): number
+    -- { x, value } pairs in order
+    points: { { number } }
+    ease: "smooth" | "linear" | "step"
+    -- x of the first and the last point
+    first: number
+    last: number
+    function __call(self, x: number): number
+end
+
+-- Colors along a way from 0 to 1. `gradient(t)` is the same as `gradient:at(t)`.
+declare extern type Gradient with
+    function at(self, t: number): Color
+    -- a strip of the colors, from left to right (default 256 x 1 pixels)
+    function texture(self, width: number?, height: number?): Texture
+    stops: { { any } }
+    function __call(self, t: number): Color
+end
+
+-- Noise made by a rule, the same on every machine. `noise(x, y)` is the same as `noise:at(x, y)`.
+declare extern type Noise with
+    -- -1..1 at a place: two numbers, three numbers or a vector (which is three)
+    function at(self, x: number | vector, y: number?, z: number?): number
+    -- `width` x `height` values from (x, y) on, `step` metres apart (default 1), row by row; much faster than one by one
+    function grid(self, x: number, y: number, width: number, height: number, step: number?): { number }
+    -- a picture of it, gray or in the colors of a gradient; `seamless` makes the sides meet
+    function texture(self, width: number, height: number?, opts: { gradient: (Gradient | { any })?, seamless: boolean?, step: number? }?): Texture
+    function __call(self, x: number | vector, y: number?, z: number?): number
+end
+
+-- A WebSocket from http.socket. What is sent before it is open waits.
+declare extern type Socket with
+    state: "connecting" | "open" | "closed"
+    -- why it closed, when that was not on purpose
+    error: string?
+    -- a string goes out as text, a table as JSON, a buffer as bytes; false when the socket is closed
+    function send(self, message: string | buffer | { [any]: any }): boolean
+    -- the next message that came in, or nil; a text is a string, bytes are a buffer
+    function receive(self): (string | buffer)?
+    -- for message in socket:messages() do ... end: everything that came in since
+    function messages(self): () -> (string | buffer)?
+    function close(self): ()
+end
+
 declare extern type Mesh with
     -- drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
     function free(self): ()
@@ -1676,6 +1746,8 @@ declare extern type Object with
     x: number
     y: number
     z: number
+    -- The same turn as a Quat, without the jumps of Euler angles; Euler angles are taken too.
+    quat: Quat
     material: Material?
     -- The current parent, or nil for a root. Not a liveness test: use `exists()`.
     parent: Object?
@@ -1984,6 +2056,8 @@ declare extern type Camera with
     y: number
     z: number
     rotation: vector
+    -- The same turn as a Quat, without the jumps of Euler angles; Euler angles are taken too.
+    quat: Quat
     fov: number
     near: number
     far: number
@@ -2579,12 +2653,83 @@ declare path: {
 -- ===================================================================== math
 
 declare function vec3(x: number?, y: number?, z: number?): vector
+-- A point of the plane: a vector whose z is 0. One number fills both.
+declare function vec2(x: number?, y: number?): vector
 declare function length(v: vector): number
 declare function normalize(v: vector): vector
 declare function dot(a: vector, b: vector): number
 declare function cross(a: vector, b: vector): vector
 declare function distance(a: vector, b: vector): number
+-- numbers, vectors, colors and Quats
 declare function lerp<T>(a: T, b: T, t: number): T
+
+-- The plane: angles in radians, 0 to the right, growing towards +Y.
+declare Vec2: {
+    from_angle: (radians: number, length: number?) -> vector,
+    angle: (v: vector) -> number,
+    -- how far to turn from a to b, -pi..pi
+    angle_between: (a: vector, b: vector) -> number,
+    rotate: (v: vector, radians: number) -> vector,
+    -- turned by a quarter
+    perpendicular: (v: vector) -> vector,
+    -- above 0 when b is a turn from a towards +Y
+    cross: (a: vector, b: vector) -> number,
+}
+
+declare Quat: {
+    identity: Quat,
+    new: (x: number, y: number, z: number, w: number) -> Quat,
+    -- pitch, yaw and roll in radians, as in `object.rotation`
+    euler: ((pitch: number, yaw: number?, roll: number?) -> Quat) & ((angles: vector) -> Quat),
+    axis_angle: (axis: vector, radians: number) -> Quat,
+    -- turns -Z towards a direction
+    look: (direction: vector, up: vector?) -> Quat,
+    -- the shortest turn from one direction to another
+    between: (from: vector, to: vector) -> Quat,
+}
+
+declare Curve: {
+    -- points are { x, value } or { x, value, slope_in, slope_out }
+    new: (points: { { number } }, ease: ("smooth" | "linear" | "step")?) -> Curve,
+}
+
+declare Gradient: {
+    -- { 0, "red" } pairs with the place from 0 to 1, or colors alone, spread evenly
+    new: (stops: { any }) -> Gradient,
+}
+
+export type NoiseOptions = {
+    -- "simplex" (default): soft hills; "perlin"; "value": blurred squares; "cellular": stones and plates
+    kind: ("simplex" | "perlin" | "value" | "cellular")?,
+    seed: number?,
+    -- features per metre (default 0.01: hills about 100 m apart)
+    frequency: number?,
+    -- how octaves add up: "fbm" (default), "ridged" (crests) or "billow" (humps)
+    fractal: ("fbm" | "ridged" | "billow")?,
+    -- 1..12 (default 1); every one is `lacunarity` (2) times finer and `gain` (0.5) times weaker
+    octaves: number?,
+    lacunarity: number?,
+    gain: number?,
+    -- metres by which places are pushed around first, for bent and flowing shapes
+    warp: number?,
+    warp_frequency: number?,
+    -- what "cellular" gives: "distance" to the middle (default), to the "edge", or one value per "cell"
+    cell: ("distance" | "edge" | "cell")?,
+    -- how far the middles of cells stray from a grid, 0..1 (default 1)
+    jitter: number?,
+}
+
+declare Noise: {
+    new: (opts: NoiseOptions?) -> Noise,
+}
+
+-- Tables of weapons, items and levels: `*.data.toml` files, which Spark Editor shows as a table. The rows are read-only.
+declare data: {
+    -- the rows by id: data.load("weapons.data.toml").sword.damage. An unknown id is an error; rawget(rows, id) gives nil.
+    load: (path: string) -> { [string]: any },
+    -- the rows in the order of the file
+    list: (path: string) -> { any },
+}
 
 -- ===================================================================== resources
 
@@ -3979,6 +4124,71 @@ declare jobs: {
     compute: (source: string, input: any?, options: { time_limit: number?, memory_limit: number? }?) -> Loading,
     -- UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
     fetch: (url: string) -> Loading,
+}
+
+export type HttpOptions = {
+    headers: { [string]: string }?,
+    -- in seconds, 0.1..120 (default 10)
+    timeout: number?,
+}
+export type HttpRequest = {
+    url: string,
+    method: ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")?,
+    headers: { [string]: string }?,
+    -- a string goes out as it is, a table as JSON, a buffer as bytes
+    body: (string | buffer | { [any]: any })?,
+    timeout: number?,
+}
+
+-- Requests to the hosts in `http_hosts` of game.toml, on worker threads. get() of the handle returns
+-- { status, ok, headers, text, json }: `ok` is true for 200..299, `json` the parsed body of a JSON answer.
+declare http: {
+    get: (url: string, opts: HttpOptions?) -> Loading,
+    post: (url: string, body: (string | buffer | { [any]: any })?, opts: HttpOptions?) -> Loading,
+    request: (request: HttpRequest) -> Loading,
+    -- a WebSocket (wss://); at most 16 are open at a time
+    socket: (url: string, opts: { headers: { [string]: string }? }?) -> Socket,
+}
+
+export type ConsoleCommandOptions = {
+    help: string?,
+    -- the words after the name, like "<item> [count]"
+    usage: string?,
+    -- works only while console.cheats is true
+    cheat: boolean?,
+    -- what Tab offers for the word being typed
+    complete: ((word: string) -> { string })?,
+}
+export type ConsoleSettingOptions = {
+    help: string?,
+    min: number?,
+    max: number?,
+    -- the only texts it may be
+    options: { string }?,
+    cheat: boolean?,
+    -- called after the value changed
+    changed: ((value: any) -> ())?,
+}
+
+-- The console over the running game: ` opens it. `help` lists what it knows, Tab completes, `=` before a line runs it as Luau while the
+-- game is made. While it is open the game gets no input.
+declare console: {
+    -- the words after the name arrive as strings; what the function returns is printed
+    command: (name: string, action: (...string) -> any, opts: ConsoleCommandOptions?) -> (),
+    -- a value to read and change by name; the first value decides whether it is a switch, a number or a text
+    setting: (name: string, value: boolean | number | string, opts: ConsoleSettingOptions?) -> (),
+    get: (name: string) -> any,
+    set: (name: string, value: boolean | number | string) -> (),
+    -- as if it was typed; `;` separates commands. False when one failed.
+    run: (line: string) -> boolean,
+    print: (...any) -> (),
+    clear: () -> (),
+    names: () -> { string },
+    -- whether the key opens it: true while the game is made, false in a build until the game says otherwise
+    enabled: boolean,
+    open: boolean,
+    key: Key,
+    cheats: boolean,
 }
 
 declare storage: {

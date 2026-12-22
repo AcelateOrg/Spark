@@ -76,6 +76,7 @@ camera.x: number
 camera.y: number
 camera.z: number
 camera.rotation: vector
+camera.quat: Quat
 camera.fov: number
 camera.near: number
 camera.far: number
@@ -92,6 +93,7 @@ camera:rig(opts: CameraRigSpec) -> CameraRig
 
 - `rect`: part of the screen the main camera draws to, `{ x, y, width, height }` as shares of it; nil = all of it (split screen)
 - `layers`: render layers this camera shows: numbers 1 to 32, "all" or "none"
+- `quat`: The same turn as a Quat, without the jumps of Euler angles; Euler angles are taken too.
 - `rig`: Makes a camera rig the one that drives the camera and returns its handle. A new call replaces the old rig.
 
 ### `camera` (value)

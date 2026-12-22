@@ -116,6 +116,7 @@ pub mod icon {
     pub const CLOSE: &str = p::X;
     pub const CARET_RIGHT: &str = p::CARET_RIGHT;
     pub const CARET_DOWN: &str = p::CARET_DOWN;
+    pub const CARET_UP: &str = p::CARET_UP;
     pub const EYE: &str = p::EYE;
     pub const EYE_SLASH: &str = p::EYE_SLASH;
     pub const FILE_PLUS: &str = p::FILE_PLUS;
@@ -149,6 +150,7 @@ pub mod icon {
     pub const PICK: &str = p::EYEDROPPER;
     pub const ERASER: &str = p::ERASER;
     pub const GRID: &str = p::GRID_FOUR;
+    pub const TABLE: &str = p::TABLE;
     pub const MARKER: &str = p::MAP_PIN;
     pub const FRAME: &str = p::CORNERS_OUT;
     pub const CAMERA_RESET: &str = p::CAMERA_ROTATE;

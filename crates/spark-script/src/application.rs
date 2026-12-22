@@ -2,7 +2,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,10 +9,6 @@ use std::time::{Duration, Instant};
 
 use mlua::{Lua, Value, VmState};
 use serde_json::{Value as Json, json};
-use ureq::config::Config;
-use ureq::http::Uri;
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::convert::{rt, with};
 use crate::{loading, save};
@@ -57,6 +52,8 @@ impl ComputeLimits {
 pub(crate) struct Settings {
     pub native_dialogs: bool,
     pub http_hosts: Vec<String>,
+    /// Only this computer is reached: checks and tests give the same result without a network.
+    pub offline: bool,
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -76,13 +73,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             loading::service(lua, "compute", move |cancel| compute(&source, &input, limits, cancel).map_err(|error| error.to_string()))
         })?,
     )?;
-    jobs.set(
-        "fetch",
-        lua.create_function(|lua, url: String| {
-            let uri = allowed_uri(lua, &url)?;
-            loading::service(lua, "https", move |_| fetch(uri))
-        })?,
-    )?;
+    jobs.set("fetch", lua.create_function(crate::http::fetch)?)?;
+
+    crate::http::install(lua, &globals)?;
 
     let storage = lua.create_table()?;
     storage.set(
@@ -214,81 +207,6 @@ fn compute(source: &str, input: &Json, limits: ComputeLimits, cancel: Arc<Atomic
         return Err(rt("jobs.compute: output is larger than 16 MiB"));
     }
     Ok(result)
-}
-
-fn allowed_uri(lua: &Lua, url: &str) -> mlua::Result<Uri> {
-    if url.len() > 4096 {
-        return Err(rt("jobs.fetch: URL is longer than 4096 bytes"));
-    }
-    let uri: Uri = url.parse().map_err(|_| rt("jobs.fetch: invalid HTTPS URL"))?;
-    let host = uri.host().ok_or_else(|| rt("jobs.fetch: missing hostname"))?;
-    let authority = uri.authority().map(|a| a.as_str()).unwrap_or_default();
-    if uri.scheme_str() != Some("https") || !(authority == host || authority == format!("{host}:443")) {
-        return Err(rt("jobs.fetch: use HTTPS on port 443 without URL credentials"));
-    }
-    if !lua.app_data_ref::<Settings>().is_some_and(|settings| settings.http_hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host)))
-    {
-        return Err(rt(format!("jobs.fetch: '{host}' is not in game.toml http_hosts")));
-    }
-    Ok(uri)
-}
-
-#[derive(Debug)]
-struct PublicResolver;
-
-impl Resolver for PublicResolver {
-    fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
-        if addresses.iter().any(|address| !public_ip(address.ip())) {
-            return Err(ureq::Error::HostNotFound);
-        }
-        Ok(addresses)
-    }
-}
-
-fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !matches!(
-                (a, b, c),
-                (0 | 10 | 127 | 224..=255, ..)
-                    | (100, 64..=127, _)
-                    | (169, 254, _)
-                    | (172, 16..=31, _)
-                    | (192, 0, 0 | 2)
-                    | (192, 88, 99)
-                    | (192, 168, _)
-                    | (198, 18 | 19, _)
-                    | (198, 51, 100)
-                    | (203, 0, 113)
-            )
-        }
-        IpAddr::V6(ip) => {
-            let [a, b, ..] = ip.segments();
-            (0x2000..=0x3fff).contains(&a) && !matches!((a, b), (0x2001, 0..=0x1ff | 0xdb8) | (0x2002 | 0x3fff, _))
-        }
-    }
-}
-
-#[allow(deprecated)] // ring's TLS provider avoids an additional CMake toolchain for desktop exports.
-fn fetch(uri: Uri) -> Result<Json, String> {
-    let tls =
-        ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider())).build();
-    let config = Config::builder()
-        .tls_config(tls)
-        .https_only(true)
-        .timeout_global(Some(Duration::from_secs(10)))
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .build();
-    let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), PublicResolver);
-    let response = agent.get(uri).call().map_err(|error| format!("HTTPS request failed: {error}"))?;
-    let status = response.status().as_u16();
-    let data = response.into_body().with_config().limit(FILE_LIMIT as u64).read_to_vec().map_err(|error| error.to_string())?;
-    let text = String::from_utf8(data).map_err(|_| "response body is not UTF-8".to_string())?;
-    Ok(json!({"status": status, "text": text}))
 }
 
 fn storage_root(lua: &Lua) -> mlua::Result<PathBuf> {

@@ -351,7 +351,7 @@ fn write_node(node: &UiNode, path: &str, out: &mut String) {
     }
 }
 
-fn number(v: &Value) -> Option<f32> {
+pub(crate) fn number(v: &Value) -> Option<f32> {
     match v {
         Value::Float(f) => Some(*f as f32),
         Value::Int(i) => Some(*i as f32),
@@ -359,12 +359,12 @@ fn number(v: &Value) -> Option<f32> {
     }
 }
 
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     let bare = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if bare { name.to_string() } else { quoted(name) }
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -379,11 +379,12 @@ fn quoted(text: &str) -> String {
     out + "\""
 }
 
-fn inline(value: &Value) -> String {
+pub(crate) fn inline(value: &Value) -> String {
     let list = |items: &mut dyn Iterator<Item = String>| format!("[{}]", items.collect::<Vec<_>>().join(", "));
     let float = |f: f64| {
         // As short as an f32 can be told: 0.1 and not 0.10000000149.
-        let text = format!("{}", f as f32);
+        let short = f as f32;
+        let text = if f64::from(short) == f { short.to_string() } else { f.to_string() };
         if text.contains(['.', 'n', 'i']) { text } else { text + ".0" }
     };
     match value {

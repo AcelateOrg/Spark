@@ -461,6 +461,9 @@ fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
     if theme::menu_action(ui, icon::LAYOUT, t("interface.new_file"), "", true).clicked() {
         actions.push(Action::NewInterface(dir.to_path_buf()));
     }
+    if theme::menu_action(ui, icon::TABLE, t("data.new_file"), "", true).clicked() {
+        actions.push(Action::NewData(dir.to_path_buf()));
+    }
     if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), &Cmd::FilesFolder.keys(), true).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }
@@ -512,7 +515,7 @@ fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Acti
     if theme::menu_action(ui, icon::FRAME, t("asset_browser.locate"), "", true).clicked() {
         actions.push(Action::Locate(path.to_path_buf()));
     }
-    if (scene || super::tilemap::is_map(path) || super::interface::is_interface(path) || (preview && is_text_file(path)))
+    if (scene || super::tilemap::is_map(path) || super::file_view::has_view(path) || (preview && is_text_file(path)))
         && theme::menu_action(ui, icon::CODE, t("asset.open_text"), "", true).clicked()
     {
         shortcuts.remember(path);
@@ -668,6 +671,9 @@ pub fn path_icon(path: &Path) -> (&'static str, Color32) {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     if super::interface::is_interface(path) {
         return (icon::LAYOUT, theme::ACCENT);
+    }
+    if super::data_table::is_data(path) {
+        return (icon::TABLE, theme::ACCENT);
     }
     match ext.as_str() {
         "luau" | "lua" => (icon::SCRIPT, Color32::from_rgb(0x5a, 0xa6, 0xf5)),

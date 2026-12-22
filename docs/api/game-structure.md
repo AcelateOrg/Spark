@@ -237,10 +237,47 @@ end)
 |---|---|
 | `vec3(x, y, z)` / `vec3(s)` / `vec3()` | vector (missing components = 0, one argument = all three) |
 | `length(v)`, `normalize(v)` (zero-safe), `dot(a, b)`, `cross(a, b)`, `distance(a, b)` | |
-| `lerp(a, b, t)` | numbers or vectors |
+| `lerp(a, b, t)` | numbers, vectors, colors, Quats |
+| `vec2(x, y)` | a point of the plane: a vector whose z is 0 |
 | Luau built-ins | `math.sin`, `math.clamp`, `math.random`, `math.rad`, `math.pi`, ... |
 
 Random numbers are reproducible with `--seed N` (restarts reseed too). Headless runs, `spark check` and `spark test` use seed 0 unless you pass `--seed`; windowed runs stay random.
+
+### Turns
+
+`object.rotation` holds Euler angles, which jump and block each other near straight up. `object.quat` is the same turn as a `Quat`:
+
+```lua
+function update(dt)
+    local to = Quat.look(target.position - turret.position)
+    turret.quat = turret.quat:towards(to, 2 * dt)            -- at most 2 radians per second
+    muzzle = turret.position + turret.quat * vec3(0, 0, -1)  -- a point in front of it
+end
+```
+
+`Quat.euler(pitch, yaw, roll)`, `Quat.axis_angle(axis, radians)`, `Quat.between(from, to)`; `a * b` turns by b, then by a.
+
+### Curves and gradients
+
+```lua
+local falloff = Curve.new({ { 0, 1 }, { 20, 0.8 }, { 60, 0.1 } })     -- damage over distance
+local heat = Gradient.new({ { 0, "#202020" }, { 0.6, "#ff4000" }, { 1, "#ffffa0" } })
+local damage = 40 * falloff(distance(a.position, b.position))
+barrel.color = heat(temperature)
+```
+
+A curve is `"smooth"`, `"linear"` or `"step"` and keeps its ends. Both go wherever a component wants a list of points or colors.
+
+### Noise
+
+```lua
+local hills = Noise.new({ seed = 7, frequency = 0.004, octaves = 5, fractal = "ridged", warp = 30 })
+local height = hills(x, z) * 80
+local map = hills:grid(0, 0, 256, 256, 4)          -- 65536 values at once, 4 m apart
+local rust = Noise.new({ frequency = 0.05, octaves = 4 }):texture(256, 256, { seamless = true, gradient = heat })
+```
+
+Kinds: `"simplex"`, `"perlin"`, `"value"`, `"cellular"`. Values go from -1 to 1 and are the same on every machine.
 
 ## API reference
 
@@ -288,6 +325,160 @@ distance(a: vector, b: vector) -> number
 ```luau
 lerp<T>(a: T, b: T, t: number) -> T
 ```
+
+numbers, vectors, colors and Quats
+
+### `vec2` (function)
+
+```luau
+vec2(x: number?, y: number?) -> vector
+```
+
+A point of the plane: a vector whose z is 0. One number fills both.
+
+### `Vec2` (table)
+
+The plane: angles in radians, 0 to the right, growing towards +Y.
+
+```luau
+Vec2.from_angle(radians: number, length: number?) -> vector
+Vec2.angle(v: vector) -> number
+Vec2.angle_between(a: vector, b: vector) -> number
+Vec2.rotate(v: vector, radians: number) -> vector
+Vec2.perpendicular(v: vector) -> vector
+Vec2.cross(a: vector, b: vector) -> number
+```
+
+- `angle_between`: how far to turn from a to b, -pi..pi
+- `perpendicular`: turned by a quarter
+- `cross`: above 0 when b is a turn from a towards +Y
+
+### `Quat` (table)
+
+```luau
+Quat.identity: Quat
+Quat.new(x: number, y: number, z: number, w: number) -> Quat
+Quat.euler: ((pitch: number, yaw: number?, roll: number?) -> Quat) & ((angles: vector) -> Quat)
+Quat.axis_angle(axis: vector, radians: number) -> Quat
+Quat.look(direction: vector, up: vector?) -> Quat
+Quat.between(from: vector, to: vector) -> Quat
+```
+
+- `euler`: pitch, yaw and roll in radians, as in `object.rotation`
+- `look`: turns -Z towards a direction
+- `between`: the shortest turn from one direction to another
+
+### `Quat` (class)
+
+A turn in space without the limits of Euler angles. `a * b` turns by b first and then by a, `q * v` turns a vector.
+
+```luau
+quat.x: number
+quat.y: number
+quat.z: number
+quat.w: number
+quat:forward() -> vector
+quat:right() -> vector
+quat:up() -> vector
+quat:euler() -> vector
+quat:inverse() -> Quat
+quat:slerp(to: Quat | vector, t: number) -> Quat
+quat:towards(to: Quat | vector, radians: number) -> Quat
+quat:angle_to(to: Quat | vector) -> number
+quat:axis_angle() -> (vector, number)
+quat:__mul(other: any) -> any
+```
+
+- `forward`: where -Z, X and Y point after the turn
+- `euler`: the same turn as Euler angles, like `object.rotation`
+- `slerp`: the shortest way to another turn
+- `towards`: the same way, but at most `radians` of it
+- `angle_to`: how far apart the two are, in radians
+
+### `Curve` (table)
+
+```luau
+Curve.new(points: { { number } }, ease: ("smooth" | "linear" | "step")?) -> Curve
+```
+
+- `new`: points are { x, value } or { x, value, slope_in, slope_out }
+
+### `Curve` (class)
+
+A number that depends on another one: damage on distance, speed on time. `curve(x)` is the same as `curve:at(x)`.
+
+```luau
+curve.points: { { number } }
+curve.ease: "smooth" | "linear" | "step"
+curve.first: number
+curve.last: number
+curve:at(x: number) -> number
+curve:__call(x: number) -> number
+```
+
+- `points`: { x, value } pairs in order
+- `first`: x of the first and the last point
+- `at`: the value there; before the first point and after the last one it keeps theirs
+
+### `Gradient` (table)
+
+```luau
+Gradient.new(stops: { any }) -> Gradient
+```
+
+- `new`: { 0, "red" } pairs with the place from 0 to 1, or colors alone, spread evenly
+
+### `Gradient` (class)
+
+Colors along a way from 0 to 1. `gradient(t)` is the same as `gradient:at(t)`.
+
+```luau
+gradient.stops: { { any } }
+gradient:at(t: number) -> Color
+gradient:texture(width: number?, height: number?) -> Texture
+gradient:__call(t: number) -> Color
+```
+
+- `texture`: a strip of the colors, from left to right (default 256 x 1 pixels)
+
+### `Noise` (table)
+
+```luau
+Noise.new(opts: NoiseOptions?) -> Noise
+```
+
+### `Noise` (class)
+
+Noise made by a rule, the same on every machine. `noise(x, y)` is the same as `noise:at(x, y)`.
+
+```luau
+noise:at(x: number | vector, y: number?, z: number?) -> number
+noise:grid(x: number, y: number, width: number, height: number, step: number?) -> { number }
+noise:texture(width: number, height: number?, opts: { gradient: (Gradient | { any })?, seamless: boolean?, step: number? }?) -> Texture
+noise:__call(x: number | vector, y: number?, z: number?) -> number
+```
+
+- `at`: -1..1 at a place: two numbers, three numbers or a vector (which is three)
+- `grid`: `width` x `height` values from (x, y) on, `step` metres apart (default 1), row by row; much faster than one by one
+- `texture`: a picture of it, gray or in the colors of a gradient; `seamless` makes the sides meet
+
+### `NoiseOptions` (type)
+
+```luau
+type NoiseOptions = { kind: ("simplex" | "perlin" | "value" | "cellular")?, seed: number?, frequency: number?, fractal: ("fbm" | "ridged" | "billow")?, octaves: number?, lacunarity: number?, gain: number?, warp: number?, warp_frequency: number?, cell: ("distance" | "edge" | "cell")?, jitter: number?, }
+```
+
+- `kind`: `("simplex" | "perlin" | "value" | "cellular")?` - "simplex" (default): soft hills; "perlin"; "value": blurred squares; "cellular": stones and plates
+- `seed`: `number?`
+- `frequency`: `number?` - features per metre (default 0.01: hills about 100 m apart)
+- `fractal`: `("fbm" | "ridged" | "billow")?` - how octaves add up: "fbm" (default), "ridged" (crests) or "billow" (humps)
+- `octaves`: `number?` - 1..12 (default 1); every one is `lacunarity` (2) times finer and `gain` (0.5) times weaker
+- `lacunarity`: `number?`
+- `gain`: `number?`
+- `warp`: `number?` - metres by which places are pushed around first, for bent and flowing shapes
+- `warp_frequency`: `number?`
+- `cell`: `("distance" | "edge" | "cell")?` - what "cellular" gives: "distance" to the middle (default), to the "edge", or one value per "cell"
+- `jitter`: `number?` - how far the middles of cells stray from a grid, 0..1 (default 1)
 
 ### `after` (function)
 

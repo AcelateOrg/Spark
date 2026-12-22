@@ -147,10 +147,16 @@ impl Manifest {
                     m.exclude = list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
                 }
                 "http_hosts" => {
-                    let bad = || "http_hosts must be a list of exact DNS names like [\"api.example.com\"]".to_string();
+                    let bad =
+                        || "http_hosts must be a list of exact DNS names like [\"api.example.com\"], or localhost with a port".to_string();
                     let hosts = val.as_array().ok_or_else(bad)?;
                     for host in hosts {
                         let host = host.as_str().ok_or_else(bad)?;
+                        // A server on this computer, while the game is made.
+                        if host.strip_prefix("localhost:").is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0)) {
+                            m.http_hosts.push(host.to_string());
+                            continue;
+                        }
                         if host.len() > 253
                             || !host.contains('.')
                             || host.split('.').any(|label| {

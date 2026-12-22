@@ -1593,6 +1593,7 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
         .network(play)
         .asset_memory_limit(manifest.asset_memory_limit_bytes())
         .timeout(Some(SCRIPT_TIMEOUT));
+    game = if play { game.application_services(false, manifest.http_hosts) } else { game.offline_services(manifest.http_hosts) };
     let mut world = World::new();
     engine::physics::install(&mut world);
     engine::audio::install(&mut world);

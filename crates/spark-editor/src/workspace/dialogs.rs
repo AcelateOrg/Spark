@@ -580,7 +580,7 @@ pub(super) fn create_entry(root: &Path, target: &Path, name: &str, file: bool) -
             // New File and New Scene must produce the same reopenable scene or rooted prefab.
             SceneDocument::new_scene(root, target).save()
         } else {
-            let start = if super::interface::is_interface(target) { super::interface::empty() } else { String::new() };
+            let start = super::file_view::empty(target);
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

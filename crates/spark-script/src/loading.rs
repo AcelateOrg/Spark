@@ -340,6 +340,11 @@ fn spawn_worker(job: &mut Job) -> bool {
 
 /// Once per frame on the frame thread: starts queued workers, takes what they finished, uploads textures and builds at
 /// most one model.
+/// Whether a job (a file, a request, a calculation) is not finished.
+pub(crate) fn busy(lua: &Lua) -> bool {
+    lua.app_data_ref::<SharedLoader>().is_some_and(|l| l.try_borrow().is_ok_and(|l| !l.jobs.is_empty()))
+}
+
 pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     let Some(loader) = lua.app_data_ref::<SharedLoader>() else { return Ok(()) };
     let mut loader = crate::convert::try_mut(&loader, "loader")?;

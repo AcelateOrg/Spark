@@ -1446,7 +1446,7 @@ impl<G: Game> Runner<G> {
 
     /// Hides + captures the cursor while the game asks for it (`input.lock_mouse`) and the window has focus.
     fn apply_cursor_lock(&mut self) {
-        let want = self.world.input.lock_mouse && !self.world.input.suspended();
+        let want = self.world.input.lock_mouse && !self.world.input.suspended() && !self.world.console.open;
         if want == self.cursor_locked {
             return;
         }

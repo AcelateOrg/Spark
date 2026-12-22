@@ -12,6 +12,8 @@ use crate::convert::rt;
 pub(crate) struct Settings {
     pub native_dialogs: bool,
     pub http_hosts: Vec<String>,
+    /// Only this computer is reached: checks and tests give the same result without a network.
+    pub offline: bool,
 }
 
 const UNAVAILABLE: &str = "is not available in the browser build (experimental web target)";
@@ -26,6 +28,17 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     jobs.set("fetch", lua.create_function(|_, _url: String| -> mlua::Result<Value> { Err(rt(format!("jobs.fetch {UNAVAILABLE}"))) })?)?;
+
+    let http = lua.create_table()?;
+    for name in ["request", "get", "post", "socket"] {
+        http.set(
+            name,
+            lua.create_function(move |_, _: mlua::Variadic<Value>| -> mlua::Result<Value> {
+                Err(rt(format!("http.{name} {UNAVAILABLE}")))
+            })?,
+        )?;
+    }
+    globals.set("http", http)?;
 
     let storage = lua.create_table()?;
     for name in ["read_text", "write_text", "remove", "list"] {

@@ -337,6 +337,7 @@ pub(crate) fn lua_to_prop(v: &Value, what: &str, depth: usize) -> LuaResult<Prop
         Value::Vector(x) => Prop::Vec3(to_vec3(&Value::Vector(*x), what)?.to_array()),
         Value::UserData(ud) => match ud.borrow::<LuaColor>() {
             Ok(c) => Prop::Color([c.0.r, c.0.g, c.0.b, c.0.a]),
+            Err(_) if let Some(list) = crate::values::plain_list(ud) => list,
             Err(_) => return Err(rt(format!("{what}: only numbers, strings, booleans, vectors, colors and tables can be props"))),
         },
         Value::Table(t) => {

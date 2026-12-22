@@ -3750,6 +3750,68 @@
       ]
     },
     {
+      "name": "NoiseOptions",
+      "def": "{ kind: (\"simplex\" | \"perlin\" | \"value\" | \"cellular\")?, seed: number?, frequency: number?, fractal: (\"fbm\" | \"ridged\" | \"billow\")?, octaves: number?, lacunarity: number?, gain: number?, warp: number?, warp_frequency: number?, cell: (\"distance\" | \"edge\" | \"cell\")?, jitter: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "kind",
+          "ty": "(\"simplex\" | \"perlin\" | \"value\" | \"cellular\")?",
+          "doc": "\"simplex\" (default): soft hills; \"perlin\"; \"value\": blurred squares; \"cellular\": stones and plates"
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "frequency",
+          "ty": "number?",
+          "doc": "features per metre (default 0.01: hills about 100 m apart)"
+        },
+        {
+          "name": "fractal",
+          "ty": "(\"fbm\" | \"ridged\" | \"billow\")?",
+          "doc": "how octaves add up: \"fbm\" (default), \"ridged\" (crests) or \"billow\" (humps)"
+        },
+        {
+          "name": "octaves",
+          "ty": "number?",
+          "doc": "1..12 (default 1); every one is `lacunarity` (2) times finer and `gain` (0.5) times weaker"
+        },
+        {
+          "name": "lacunarity",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "gain",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "warp",
+          "ty": "number?",
+          "doc": "metres by which places are pushed around first, for bent and flowing shapes"
+        },
+        {
+          "name": "warp_frequency",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "cell",
+          "ty": "(\"distance\" | \"edge\" | \"cell\")?",
+          "doc": "what \"cellular\" gives: \"distance\" to the middle (default), to the \"edge\", or one value per \"cell\""
+        },
+        {
+          "name": "jitter",
+          "ty": "number?",
+          "doc": "how far the middles of cells stray from a grid, 0..1 (default 1)"
+        }
+      ]
+    },
+    {
       "name": "LabelOptions",
       "def": "SpawnProps & { size: number?, font: Font?, width: number?, align: (\"left\" | \"center\" | \"right\")?, line_height: number?, outline: number?, outline_color: ColorLike?, pixels: number?, }",
       "doc": "Text standing in the scene: a name above a head, a sign, damage numbers. The result is an ordinary object that turns to\nthe camera (`billboard = \"none\"` keeps it still); it can also take every key of SpawnProps."
@@ -5350,6 +5412,119 @@
           "doc": "subtitles.play only: goes along with this sound"
         }
       ]
+    },
+    {
+      "name": "HttpOptions",
+      "def": "{ headers: { [string]: string }?, timeout: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "headers",
+          "ty": "{ [string]: string }?",
+          "doc": ""
+        },
+        {
+          "name": "timeout",
+          "ty": "number?",
+          "doc": "in seconds, 0.1..120 (default 10)"
+        }
+      ]
+    },
+    {
+      "name": "HttpRequest",
+      "def": "{ url: string, method: (\"GET\" | \"HEAD\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\")?, headers: { [string]: string }?, body: (string | buffer | { [any]: any })?, timeout: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "url",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "method",
+          "ty": "(\"GET\" | \"HEAD\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\")?",
+          "doc": ""
+        },
+        {
+          "name": "headers",
+          "ty": "{ [string]: string }?",
+          "doc": ""
+        },
+        {
+          "name": "body",
+          "ty": "(string | buffer | { [any]: any })?",
+          "doc": "a string goes out as it is, a table as JSON, a buffer as bytes"
+        },
+        {
+          "name": "timeout",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "ConsoleCommandOptions",
+      "def": "{ help: string?, usage: string?, cheat: boolean?, complete: ((word: string) -> { string })?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "help",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "usage",
+          "ty": "string?",
+          "doc": "the words after the name, like \"<item> [count]\""
+        },
+        {
+          "name": "cheat",
+          "ty": "boolean?",
+          "doc": "works only while console.cheats is true"
+        },
+        {
+          "name": "complete",
+          "ty": "((word: string) -> { string })?",
+          "doc": "what Tab offers for the word being typed"
+        }
+      ]
+    },
+    {
+      "name": "ConsoleSettingOptions",
+      "def": "{ help: string?, min: number?, max: number?, options: { string }?, cheat: boolean?, changed: ((value: any) -> ())?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "help",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "min",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "max",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "options",
+          "ty": "{ string }?",
+          "doc": "the only texts it may be"
+        },
+        {
+          "name": "cheat",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "changed",
+          "ty": "((value: any) -> ())?",
+          "doc": "called after the value changed"
+        }
+      ]
     }
   ],
   "classes": [
@@ -5411,6 +5586,410 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "Quat",
+      "fields": [
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "y",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "z",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "w",
+          "ty": "number",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "forward",
+          "generics": "",
+          "params": [],
+          "ret": "vector",
+          "doc": "where -Z, X and Y point after the turn"
+        },
+        {
+          "name": "right",
+          "generics": "",
+          "params": [],
+          "ret": "vector",
+          "doc": ""
+        },
+        {
+          "name": "up",
+          "generics": "",
+          "params": [],
+          "ret": "vector",
+          "doc": ""
+        },
+        {
+          "name": "euler",
+          "generics": "",
+          "params": [],
+          "ret": "vector",
+          "doc": "the same turn as Euler angles, like `object.rotation`"
+        },
+        {
+          "name": "inverse",
+          "generics": "",
+          "params": [],
+          "ret": "Quat",
+          "doc": ""
+        },
+        {
+          "name": "slerp",
+          "generics": "",
+          "params": [
+            {
+              "name": "to",
+              "ty": "Quat | vector",
+              "optional": false
+            },
+            {
+              "name": "t",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "Quat",
+          "doc": "the shortest way to another turn"
+        },
+        {
+          "name": "towards",
+          "generics": "",
+          "params": [
+            {
+              "name": "to",
+              "ty": "Quat | vector",
+              "optional": false
+            },
+            {
+              "name": "radians",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "Quat",
+          "doc": "the same way, but at most `radians` of it"
+        },
+        {
+          "name": "angle_to",
+          "generics": "",
+          "params": [
+            {
+              "name": "to",
+              "ty": "Quat | vector",
+              "optional": false
+            }
+          ],
+          "ret": "number",
+          "doc": "how far apart the two are, in radians"
+        },
+        {
+          "name": "axis_angle",
+          "generics": "",
+          "params": [],
+          "ret": "(vector, number)",
+          "doc": ""
+        },
+        {
+          "name": "__mul",
+          "generics": "",
+          "params": [
+            {
+              "name": "other",
+              "ty": "any",
+              "optional": false
+            }
+          ],
+          "ret": "any",
+          "doc": ""
+        }
+      ],
+      "doc": "A turn in space without the limits of Euler angles. `a * b` turns by b first and then by a, `q * v` turns a vector."
+    },
+    {
+      "name": "Curve",
+      "fields": [
+        {
+          "name": "points",
+          "ty": "{ { number } }",
+          "doc": "{ x, value } pairs in order"
+        },
+        {
+          "name": "ease",
+          "ty": "\"smooth\" | \"linear\" | \"step\"",
+          "doc": ""
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "doc": "x of the first and the last point"
+        },
+        {
+          "name": "last",
+          "ty": "number",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "at",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "number",
+          "doc": "the value there; before the first point and after the last one it keeps theirs"
+        },
+        {
+          "name": "__call",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "number",
+          "doc": ""
+        }
+      ],
+      "doc": "A number that depends on another one: damage on distance, speed on time. `curve(x)` is the same as `curve:at(x)`."
+    },
+    {
+      "name": "Gradient",
+      "fields": [
+        {
+          "name": "stops",
+          "ty": "{ { any } }",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "at",
+          "generics": "",
+          "params": [
+            {
+              "name": "t",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "Color",
+          "doc": ""
+        },
+        {
+          "name": "texture",
+          "generics": "",
+          "params": [
+            {
+              "name": "width",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "height",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Texture",
+          "doc": "a strip of the colors, from left to right (default 256 x 1 pixels)"
+        },
+        {
+          "name": "__call",
+          "generics": "",
+          "params": [
+            {
+              "name": "t",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "Color",
+          "doc": ""
+        }
+      ],
+      "doc": "Colors along a way from 0 to 1. `gradient(t)` is the same as `gradient:at(t)`."
+    },
+    {
+      "name": "Noise",
+      "fields": [],
+      "methods": [
+        {
+          "name": "at",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number | vector",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "z",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "number",
+          "doc": "-1..1 at a place: two numbers, three numbers or a vector (which is three)"
+        },
+        {
+          "name": "grid",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "width",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "height",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "step",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "{ number }",
+          "doc": "`width` x `height` values from (x, y) on, `step` metres apart (default 1), row by row; much faster than one by one"
+        },
+        {
+          "name": "texture",
+          "generics": "",
+          "params": [
+            {
+              "name": "width",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "height",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "opts",
+              "ty": "{ gradient: (Gradient | { any })?, seamless: boolean?, step: number? }?",
+              "optional": true
+            }
+          ],
+          "ret": "Texture",
+          "doc": "a picture of it, gray or in the colors of a gradient; `seamless` makes the sides meet"
+        },
+        {
+          "name": "__call",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number | vector",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "z",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "number",
+          "doc": ""
+        }
+      ],
+      "doc": "Noise made by a rule, the same on every machine. `noise(x, y)` is the same as `noise:at(x, y)`."
+    },
+    {
+      "name": "Socket",
+      "fields": [
+        {
+          "name": "state",
+          "ty": "\"connecting\" | \"open\" | \"closed\"",
+          "doc": ""
+        },
+        {
+          "name": "error",
+          "ty": "string?",
+          "doc": "why it closed, when that was not on purpose"
+        }
+      ],
+      "methods": [
+        {
+          "name": "send",
+          "generics": "",
+          "params": [
+            {
+              "name": "message",
+              "ty": "string | buffer | { [any]: any }",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": "a string goes out as text, a table as JSON, a buffer as bytes; false when the socket is closed"
+        },
+        {
+          "name": "receive",
+          "generics": "",
+          "params": [],
+          "ret": "(string | buffer)?",
+          "doc": "the next message that came in, or nil; a text is a string, bytes are a buffer"
+        },
+        {
+          "name": "messages",
+          "generics": "",
+          "params": [],
+          "ret": "() -> (string | buffer)?",
+          "doc": "for message in socket:messages() do ... end: everything that came in since"
+        },
+        {
+          "name": "close",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "A WebSocket from http.socket. What is sent before it is open waits."
     },
     {
       "name": "Mesh",
@@ -8210,6 +8789,11 @@
           "doc": ""
         },
         {
+          "name": "quat",
+          "ty": "Quat",
+          "doc": "The same turn as a Quat, without the jumps of Euler angles; Euler angles are taken too."
+        },
+        {
           "name": "material",
           "ty": "Material?",
           "doc": ""
@@ -9615,6 +10199,11 @@
           "name": "rotation",
           "ty": "vector",
           "doc": ""
+        },
+        {
+          "name": "quat",
+          "ty": "Quat",
+          "doc": "The same turn as a Quat, without the jumps of Euler angles; Euler angles are taken too."
         },
         {
           "name": "fov",
@@ -11224,6 +11813,336 @@
         }
       ],
       "doc": "Paths: move objects along a spline at a constant speed in the fixed simulation step."
+    },
+    {
+      "name": "Vec2",
+      "members": [
+        {
+          "Function": {
+            "name": "from_angle",
+            "generics": "",
+            "params": [
+              {
+                "name": "radians",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "length",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "vector",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "angle",
+            "generics": "",
+            "params": [
+              {
+                "name": "v",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "angle_between",
+            "generics": "",
+            "params": [
+              {
+                "name": "a",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "b",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "how far to turn from a to b, -pi..pi"
+          }
+        },
+        {
+          "Function": {
+            "name": "rotate",
+            "generics": "",
+            "params": [
+              {
+                "name": "v",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "radians",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "vector",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "perpendicular",
+            "generics": "",
+            "params": [
+              {
+                "name": "v",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "vector",
+            "doc": "turned by a quarter"
+          }
+        },
+        {
+          "Function": {
+            "name": "cross",
+            "generics": "",
+            "params": [
+              {
+                "name": "a",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "b",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "above 0 when b is a turn from a towards +Y"
+          }
+        }
+      ],
+      "doc": "The plane: angles in radians, 0 to the right, growing towards +Y."
+    },
+    {
+      "name": "Quat",
+      "members": [
+        {
+          "Field": {
+            "name": "identity",
+            "ty": "Quat",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "new",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "z",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "Quat",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "euler",
+            "ty": "((pitch: number, yaw: number?, roll: number?) -> Quat) & ((angles: vector) -> Quat)",
+            "doc": "pitch, yaw and roll in radians, as in `object.rotation`"
+          }
+        },
+        {
+          "Function": {
+            "name": "axis_angle",
+            "generics": "",
+            "params": [
+              {
+                "name": "axis",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "radians",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "Quat",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "look",
+            "generics": "",
+            "params": [
+              {
+                "name": "direction",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "up",
+                "ty": "vector?",
+                "optional": true
+              }
+            ],
+            "ret": "Quat",
+            "doc": "turns -Z towards a direction"
+          }
+        },
+        {
+          "Function": {
+            "name": "between",
+            "generics": "",
+            "params": [
+              {
+                "name": "from",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "to",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "Quat",
+            "doc": "the shortest turn from one direction to another"
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "Curve",
+      "members": [
+        {
+          "Function": {
+            "name": "new",
+            "generics": "",
+            "params": [
+              {
+                "name": "points",
+                "ty": "{ { number } }",
+                "optional": false
+              },
+              {
+                "name": "ease",
+                "ty": "(\"smooth\" | \"linear\" | \"step\")?",
+                "optional": true
+              }
+            ],
+            "ret": "Curve",
+            "doc": "points are { x, value } or { x, value, slope_in, slope_out }"
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "Gradient",
+      "members": [
+        {
+          "Function": {
+            "name": "new",
+            "generics": "",
+            "params": [
+              {
+                "name": "stops",
+                "ty": "{ any }",
+                "optional": false
+              }
+            ],
+            "ret": "Gradient",
+            "doc": "{ 0, \"red\" } pairs with the place from 0 to 1, or colors alone, spread evenly"
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "Noise",
+      "members": [
+        {
+          "Function": {
+            "name": "new",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "NoiseOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Noise",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "data",
+      "members": [
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "{ [string]: any }",
+            "doc": "the rows by id: data.load(\"weapons.data.toml\").sword.damage. An unknown id is an error; rawget(rows, id) gives nil."
+          }
+        },
+        {
+          "Function": {
+            "name": "list",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "{ any }",
+            "doc": "the rows in the order of the file"
+          }
+        }
+      ],
+      "doc": "Tables of weapons, items and levels: `*.data.toml` files, which Spark Editor shows as a table. The rows are read-only."
     },
     {
       "name": "Mesh",
@@ -18402,6 +19321,259 @@
       "doc": "Background jobs: the work runs on a worker thread, the frame only collects the result (one worker per CPU core less one, at least 4)."
     },
     {
+      "name": "http",
+      "members": [
+        {
+          "Function": {
+            "name": "get",
+            "generics": "",
+            "params": [
+              {
+                "name": "url",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "HttpOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "post",
+            "generics": "",
+            "params": [
+              {
+                "name": "url",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "body",
+                "ty": "(string | buffer | { [any]: any })?",
+                "optional": true
+              },
+              {
+                "name": "opts",
+                "ty": "HttpOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "request",
+            "generics": "",
+            "params": [
+              {
+                "name": "request",
+                "ty": "HttpRequest",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "socket",
+            "generics": "",
+            "params": [
+              {
+                "name": "url",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ headers: { [string]: string }? }?",
+                "optional": true
+              }
+            ],
+            "ret": "Socket",
+            "doc": "a WebSocket (wss://); at most 16 are open at a time"
+          }
+        }
+      ],
+      "doc": "Requests to the hosts in `http_hosts` of game.toml, on worker threads. get() of the handle returns\n{ status, ok, headers, text, json }: `ok` is true for 200..299, `json` the parsed body of a JSON answer."
+    },
+    {
+      "name": "console",
+      "members": [
+        {
+          "Function": {
+            "name": "command",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "action",
+                "ty": "(...string) -> any",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "ConsoleCommandOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "the words after the name arrive as strings; what the function returns is printed"
+          }
+        },
+        {
+          "Function": {
+            "name": "setting",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "value",
+                "ty": "boolean | number | string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "ConsoleSettingOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "a value to read and change by name; the first value decides whether it is a switch, a number or a text"
+          }
+        },
+        {
+          "Function": {
+            "name": "get",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "any",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "set",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "value",
+                "ty": "boolean | number | string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "run",
+            "generics": "",
+            "params": [
+              {
+                "name": "line",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "as if it was typed; `;` separates commands. False when one failed."
+          }
+        },
+        {
+          "Function": {
+            "name": "print",
+            "generics": "",
+            "params": [
+              {
+                "name": "",
+                "ty": "...any",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "names",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "enabled",
+            "ty": "boolean",
+            "doc": "whether the key opens it: true while the game is made, false in a build until the game says otherwise"
+          }
+        },
+        {
+          "Field": {
+            "name": "open",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "key",
+            "ty": "Key",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "cheats",
+            "ty": "boolean",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "The console over the running game: ` opens it. `help` lists what it knows, Tab completes, `=` before a line runs it as Luau while the\ngame is made. While it is open the game gets no input."
+    },
+    {
       "name": "storage",
       "members": [
         {
@@ -18847,6 +20019,24 @@
       "doc": ""
     },
     {
+      "name": "vec2",
+      "generics": "",
+      "params": [
+        {
+          "name": "x",
+          "ty": "number?",
+          "optional": true
+        },
+        {
+          "name": "y",
+          "ty": "number?",
+          "optional": true
+        }
+      ],
+      "ret": "vector",
+      "doc": "A point of the plane: a vector whose z is 0. One number fills both."
+    },
+    {
       "name": "length",
       "generics": "",
       "params": [
@@ -18947,7 +20137,7 @@
         }
       ],
       "ret": "T",
-      "doc": ""
+      "doc": "numbers, vectors, colors and Quats"
     },
     {
       "name": "spawn",

@@ -16,7 +16,18 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `dot(a: vector, b: vector) -> number` - global function
 - `cross(a: vector, b: vector) -> vector` - global function
 - `distance(a: vector, b: vector) -> number` - global function
-- `lerp<T>(a: T, b: T, t: number) -> T` - global function
+- `lerp<T>(a: T, b: T, t: number) -> T` - global function - numbers, vectors, colors and Quats
+- `vec2(x: number?, y: number?) -> vector` - global function - A point of the plane: a vector whose z is 0. One number fills both.
+- `Vec2` (table) - The plane: angles in radians, 0 to the right, growing towards +Y.
+- `Quat` (table)
+- `Quat` (class) - A turn in space without the limits of Euler angles. `a * b` turns by b first and then by a, `q * v` turns a vector.
+- `Curve` (table)
+- `Curve` (class) - A number that depends on another one: damage on distance, speed on time. `curve(x)` is the same as `curve:at(x)`.
+- `Gradient` (table)
+- `Gradient` (class) - Colors along a way from 0 to 1. `gradient(t)` is the same as `gradient:at(t)`.
+- `Noise` (table)
+- `Noise` (class) - Noise made by a rule, the same on every machine. `noise(x, y)` is the same as `noise:at(x, y)`.
+- `NoiseOptions` (type)
 - `after(seconds: number, fn: () -> (), owner: Object?) -> Timer` - global function
 - `every(seconds: number, fn: (n: number) -> (), opts: (number | { times: number?, owner: Object? })?) -> Timer` - global function
 - `next_frame(fn: () -> (), owner: Object?) -> Timer` - global function
@@ -362,6 +373,10 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 
 - `ui` (table)
 - `jobs` (table) - Background jobs: the work runs on a worker thread, the frame only collects the result (one worker per CPU core less one, at least 4).
+- `http` (table) - Requests to the hosts in `http_hosts` of game.toml, on worker threads. get() of the handle returns
+- `HttpOptions` (type)
+- `HttpRequest` (type)
+- `Socket` (class) - A WebSocket from http.socket. What is sent before it is open waits.
 - `dialogs` (table)
 - `clipboard` (table) - The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
 - `Align` (type)
@@ -453,6 +468,10 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 [Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 
 - `save` (table)
+- `data` (table) - Tables of weapons, items and levels: `*.data.toml` files, which Spark Editor shows as a table. The rows are read-only.
+- `console` (table) - The console over the running game: ` opens it. `help` lists what it knows, Tab completes, `=` before a line runs it as Luau while the
+- `ConsoleCommandOptions` (type)
+- `ConsoleSettingOptions` (type)
 - `window` (table)
 - `storage` (table)
 - `debug` (table) - Spark's debug overlay merged with the standard Luau debug library.

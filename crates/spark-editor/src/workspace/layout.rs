@@ -375,7 +375,7 @@ impl Workspace {
         // A map can stay visible in a second split while Game or a studio owns
         // the sidebars. The last open document is not the active work surface.
         let Tab::Doc(path) = self.work_tab()? else { return None };
-        (super::tilemap::is_map(path) || super::interface::is_interface(path)).then(|| path.clone())
+        (super::tilemap::is_map(path) || super::file_view::has_view(path)).then(|| path.clone())
     }
 
     /// These commands act on the editable scene only. In particular,

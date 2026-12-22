@@ -406,6 +406,12 @@ Tabs, dropdowns, modals, lists, tables, trees, text fields and background jobs.
 
 [Read Assets, scenes and localization](api/assets.md#assets-and-their-ids).
 
+## Data files
+
+Weapons, items and levels as tables with typed columns: `data.load`.
+
+[Read Saving, window and platform](api/save-misc.md#data-files).
+
 ## Saving
 
 Persistent key/value storage: isolated slots, migration, backups and flushing.
@@ -447,6 +453,12 @@ Run a game in a browser with WebGPU: what works, what does not, and how to build
 Fullscreen, title, size, resize and minimum size.
 
 [Read Saving, window and platform](api/save-misc.md#window).
+
+## Console
+
+Commands and settings to type into the running game.
+
+[Read Saving, window and platform](api/save-misc.md#console).
 
 ## Debug overlay
 

@@ -207,6 +207,12 @@ end
   `...` and returns plain data (up to 16 MiB each way). It shares no game globals. It may run for 0.25 s and use 16 MiB of
   memory; `{ time_limit = 5, memory_limit = 128 }` raises that, up to 60 s and 512 MiB. Start several jobs to use several
   cores: there is one worker per core, less the one that draws the game.
+- `http.get(url)`, `http.post(url, body)` and `http.request({ url, method, headers, body, timeout })` talk to the hosts in `http_hosts`
+  of `game.toml`; the answer is `{ status, ok, headers, text, json }`. A table as the body goes out as JSON. The rules of
+  `jobs.fetch` hold, with up to 16 MiB each way and 120 seconds. While a game is made, `"localhost:8080"` in the list allows a
+  server on this computer without TLS.
+- `http.socket("wss://...")` opens a WebSocket: `socket:send(text_or_table_or_buffer)`, `for message in socket:messages() do ... end`,
+  `socket.state`, `socket.error`, `socket:close()`.
 - `jobs.fetch(url)` gets UTF-8 from an HTTPS host declared in `http_hosts` in `game.toml`, returning `{ status, text }`.
   It uses port 443, public DNS addresses, TLS verification, a 1 MiB body limit and a ten-second request budget.
 - `storage.read_text(name)`, `storage.write_text(name, text)`, `storage.list()` and `storage.remove(name)` use the game's
@@ -331,6 +337,59 @@ jobs.fetch(url: string) -> Loading
 - `read_text`: a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
 - `compute`: runs a Luau chunk in a fresh bounded VM on another core; the chunk receives input as ... and returns plain data. time_limit in seconds (default 0.25, up to 60), memory_limit in MiB (default 16, up to 512)
 - `fetch`: UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
+
+### `http` (table)
+
+Requests to the hosts in `http_hosts` of game.toml, on worker threads. get() of the handle returns
+{ status, ok, headers, text, json }: `ok` is true for 200..299, `json` the parsed body of a JSON answer.
+
+```luau
+http.get(url: string, opts: HttpOptions?) -> Loading
+http.post(url: string, body: (string | buffer | { [any]: any })?, opts: HttpOptions?) -> Loading
+http.request(request: HttpRequest) -> Loading
+http.socket(url: string, opts: { headers: { [string]: string }? }?) -> Socket
+```
+
+- `socket`: a WebSocket (wss://); at most 16 are open at a time
+
+### `HttpOptions` (type)
+
+```luau
+type HttpOptions = { headers: { [string]: string }?, timeout: number?, }
+```
+
+- `headers`: `{ [string]: string }?`
+- `timeout`: `number?` - in seconds, 0.1..120 (default 10)
+
+### `HttpRequest` (type)
+
+```luau
+type HttpRequest = { url: string, method: ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")?, headers: { [string]: string }?, body: (string | buffer | { [any]: any })?, timeout: number?, }
+```
+
+- `url`: `string`
+- `method`: `("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")?`
+- `headers`: `{ [string]: string }?`
+- `body`: `(string | buffer | { [any]: any })?` - a string goes out as it is, a table as JSON, a buffer as bytes
+- `timeout`: `number?`
+
+### `Socket` (class)
+
+A WebSocket from http.socket. What is sent before it is open waits.
+
+```luau
+socket.state: "connecting" | "open" | "closed"
+socket.error: string?
+socket:send(message: string | buffer | { [any]: any }) -> boolean
+socket:receive() -> (string | buffer)?
+socket:messages() -> () -> (string | buffer)?
+socket:close()
+```
+
+- `error`: why it closed, when that was not on purpose
+- `send`: a string goes out as text, a table as JSON, a buffer as bytes; false when the socket is closed
+- `receive`: the next message that came in, or nil; a text is a string, bytes are a buffer
+- `messages`: for message in socket:messages() do ... end: everything that came in since
 
 ### `dialogs` (table)
 
