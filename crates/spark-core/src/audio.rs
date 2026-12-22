@@ -1050,6 +1050,11 @@ impl Audio {
         self.spatial = spatial;
     }
 
+    /// Position and length of a sound in seconds of its file. `None`: not known (yet), or no audio output.
+    pub fn progress(&self, id: SoundId) -> Option<(f64, f64)> {
+        self.backend.as_ref().and_then(|b| b.progress(id))
+    }
+
     /// Adds a reverb zone: a box in world metres and the reverb it gives the listener inside it.
     ///
     /// `min` and `max` are opposite corners (any order). A zone fades in over [`REVERB_EDGE_FADE`] metres beyond

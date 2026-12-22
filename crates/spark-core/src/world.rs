@@ -15,7 +15,7 @@ use crate::scene::{Object, ObjectId, Scene};
 use crate::time::Time;
 
 /// Window state a game can change at runtime. The app applies changes every frame.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WindowSettings {
     /// Borderless fullscreen on the current monitor (F11 / Alt+Enter toggle it too).
     pub fullscreen: bool,
@@ -25,6 +25,57 @@ pub struct WindowSettings {
     pub min_size: Option<(u32, u32)>,
     /// One pending request for a content size in logical pixels.
     pub requested_size: Option<(u32, u32)>,
+    /// Shows whole frames at the pace of the monitor. The project file sets how a game starts.
+    pub vsync: bool,
+    /// Most frames per second; `None` = no limit.
+    pub max_fps: Option<f32>,
+    pub cursor: Cursor,
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self { fullscreen: false, title: None, min_size: None, requested_size: None, vsync: true, max_fps: None, cursor: Cursor::Arrow }
+    }
+}
+
+/// The mouse cursor over the game.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    /// A cursor of the system by its CSS name, one of [`Cursor::SHAPES`].
+    Shape(String),
+    /// A picture, `size` logical pixels high; `hot` is the point that clicks, 0..1 of the picture.
+    Image { texture: crate::TextureId, size: f32, hot: [f32; 2] },
+    /// Not shown (a game that draws its own).
+    Hidden,
+}
+
+impl Cursor {
+    pub const SHAPES: [&'static str; 19] = [
+        "default",
+        "pointer",
+        "text",
+        "move",
+        "grab",
+        "grabbing",
+        "crosshair",
+        "wait",
+        "progress",
+        "help",
+        "not-allowed",
+        "all-scroll",
+        "ew-resize",
+        "ns-resize",
+        "nwse-resize",
+        "nesw-resize",
+        "zoom-in",
+        "zoom-out",
+        "copy",
+    ];
+
+    /// Largest picture, logical pixels.
+    pub const MAX_SIZE: f32 = 128.0;
 }
 
 /// An object script that failed (ADR 0005, section 4). The game keeps running; the script host reports it here so
@@ -70,6 +121,9 @@ pub struct World {
     pub origin: crate::origin::Origin,
     pub assets: Assets,
     pub input: Input,
+    /// Language and texts.
+    pub locale: crate::locale::Locale,
+    pub subtitles: crate::subtitles::Subtitles,
     pub time: Time,
     /// Per-system CPU frame timing (disabled by default; enable it with
     /// [`crate::profile::FrameProfile::set_enabled`]).
@@ -608,6 +662,9 @@ impl World {
         self.canvas.reset();
         self.debug = crate::debug::DebugOverlay::default();
         self.ui = crate::ui::Ui::default();
+        self.locale = Default::default();
+        self.subtitles = Default::default();
+        self.window.cursor = Cursor::Arrow;
         self.stream = crate::stream::StreamStats::default();
     }
 }

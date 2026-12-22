@@ -12,6 +12,7 @@ pub mod material;
 pub mod mesh;
 pub mod panics;
 pub mod reflect;
+pub mod rumble;
 pub mod vfs;
 
 pub use glam::{self, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, vec4};

@@ -148,6 +148,11 @@ pub struct Renderer {
     /// Occluder segments as `vec4` (ax, ay, bx, by), read by the canvas shadow compute shader.
     pub(crate) canvas_occluders: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,
+    pub(crate) canvas_layout: wgpu::BindGroupLayout,
+    pub(crate) canvas_shadow_view: wgpu::TextureView,
+    /// Looks of the shaped boxes of the frame (`spark_core::shape::ShapeRecord`).
+    pub(crate) canvas_shapes: wgpu::Buffer,
+    pub(crate) backdrop: crate::backdrop::Backdrop,
     pub(crate) canvas_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) canvas_shader: wgpu::ShaderModule,
     pub(crate) canvas_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
@@ -303,7 +308,8 @@ impl Renderer {
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
         let view_format = format.add_srgb_suffix();
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Read back for panels that blur what is behind them.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: if view_format != format { vec![view_format] } else { vec![] },
@@ -343,7 +349,8 @@ impl Renderer {
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
         let view_format = format.add_srgb_suffix();
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Read back for panels that blur what is behind them.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: if view_format != format { vec![view_format] } else { vec![] },
@@ -455,6 +462,17 @@ impl Renderer {
         if let Some(s) = &mut self.surface {
             s.config.width = width;
             s.config.height = height;
+            s.surface.configure(&self.device, &s.config);
+        }
+    }
+
+    /// Shows frames at the pace of the monitor, or as soon as they are ready. Nothing without a window.
+    pub fn set_vsync(&mut self, on: bool) {
+        let mode = if on { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        if let Some(s) = &mut self.surface
+            && s.config.present_mode != mode
+        {
+            s.config.present_mode = mode;
             s.surface.configure(&self.device, &s.config);
         }
     }

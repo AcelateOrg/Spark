@@ -414,7 +414,7 @@ Persistent key/value storage: isolated slots, migration, backups and flushing.
 
 ## Localization
 
-`locale.load` from CSV or JSON, language lookup and plural forms.
+`locale.load` from CSV or JSON, language lookup, plural forms, voice-over and subtitles.
 
 [Read Assets, scenes and localization](api/assets.md#localization).
 

@@ -393,7 +393,13 @@ impl Workspace {
                     .filter(|doc| tab_visible(&self.dock, &Tab::Doc(doc.path.clone())))
                     .map(|doc| {
                         let path = doc.path.strip_prefix(&self.project.root).unwrap_or(&doc.path).to_string_lossy().replace('\\', "/");
-                        let icon = if doc.is_tilemap() { icon::BODY_2D } else { icon::SCRIPT };
+                        let icon = if doc.is_interface() {
+                            icon::LAYOUT
+                        } else if doc.is_visual() {
+                            icon::BODY_2D
+                        } else {
+                            icon::SCRIPT
+                        };
                         (path.clone(), doc.is_dirty(), icon, path, Tab::Doc(doc.path.clone()))
                     })
             } else if self.scene_shortcuts() {
@@ -462,7 +468,9 @@ impl Workspace {
                     && work_area == WorkArea::Script
                     && ui.available_width() > 230.0
                 {
-                    if doc.is_tilemap() {
+                    if doc.is_interface() {
+                        ui.label(small(format!("{}  {}", icon::LAYOUT, t("interface.status")), theme::TEXT_DIM));
+                    } else if doc.is_visual() {
                         ui.label(small(format!("{}  {}", icon::BODY_2D, t("tiles.status")), theme::TEXT_DIM));
                     } else {
                         ui.label(small(doc.lang.name().to_string(), theme::TEXT_DIM));

@@ -168,7 +168,7 @@ impl Viewer<'_> {
             return None;
         }
         match &self.current {
-            Some(Tab::Doc(path)) if self.docs.get(path).is_some_and(|doc| !doc.is_tilemap()) => Some(path),
+            Some(Tab::Doc(path)) if self.docs.get(path).is_some_and(|doc| !doc.is_visual()) => Some(path),
             _ => None,
         }
     }
@@ -308,6 +308,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
             Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
             Tab::Hierarchy if self.play_panels => plain(icon::RUN, t("studio.runtime")),
+            Tab::Hierarchy if self.tilemap.is_some_and(super::interface::is_interface) => plain(icon::HIERARCHY, t("interface.elements")),
             Tab::Hierarchy if self.tilemap.is_some() => plain(icon::BODY_2D, t("studio.map_layers")),
             Tab::Inspector if self.play_panels => plain(icon::INFO, t("studio.runtime")),
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),

@@ -13,5 +13,7 @@ impl Gamepads {
 
     pub fn init(&mut self, _input: &mut Input) {}
 
-    pub fn poll(&mut self, _input: &mut Input) {}
+    pub fn poll(&mut self, input: &mut Input) {
+        input.take_rumbles();
+    }
 }

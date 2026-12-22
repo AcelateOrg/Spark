@@ -1,6 +1,7 @@
 //! `Shader` (custom WGSL) and `graphics` (resolution, sampling, shaders, post passes) globals.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value, Vector};
+use spark_core::quality::Quality;
 use spark_core::{ParamType, PassSize, PostPass, ShaderId, ShaderKind, TextureId, World};
 
 use crate::convert::*;
@@ -249,6 +250,7 @@ const RENDER_KEYS: &[&str] = &[
     "fog_height",
     "wind",
     "lod_fade",
+    "quality",
     "texture_budget",
     "animation_lod",
     "ssr_distance",
@@ -517,6 +519,15 @@ impl UserData for LuaRender {
             with(lua, |w| {
                 let v = spark_core::Vec2::new(v.x, v.z);
                 w.render.wind = if v.is_finite() { v.clamp_length_max(2.0) } else { spark_core::Vec2::ZERO };
+                Ok(())
+            })
+        });
+        f.add_field_method_get("quality", |lua, _| with(lua, |w| Ok(w.render.quality().name())));
+        f.add_field_method_set("quality", |lua, _, name: String| {
+            let level = Quality::from_name(&name)
+                .ok_or_else(|| rt(format!("graphics.quality: unknown level '{name}' ({})", Quality::NAMES.join(", "))))?;
+            with(lua, |w| {
+                w.render.set_quality(level);
                 Ok(())
             })
         });

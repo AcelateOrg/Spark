@@ -195,6 +195,22 @@ if a saved scene requires a specific simplified mesh, reimport before loading th
   (logged once and reported as a `spark check` note if the key is reached during the check)
 - `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
 - `locale.languages()`, `locale.has(key)`
+- Files per language: `locale.asset("voice/hi.ogg")` finds `voice/ru/hi.ogg` or `voice/hi.ru.ogg`; `sound.play("voice/hi.ogg", { voice = true })`
+  does it by itself and shows the `hi.srt` next to the recording
+
+### Subtitles
+
+```lua
+function start()
+    subtitles.show("Who goes there?", { speaker = "Guard", seconds = 2 })
+    subtitles.show("[footsteps]", { caption = true, from = vec3(-8, 0, 0) })   -- an arrow shows the side
+    subtitles.size, subtitles.background = 32, 0.8                             -- the settings of the player
+end
+```
+
+`subtitles.play("cutscenes/intro.srt")` shows the lines of an `.srt` or `.vtt` file, with `{ sound = handle }` along with that sound. A sound
+with a `caption` (in `sound.define`, `sounds.toml` or the options of `sound.play`) shows it whenever it is heard. `subtitles.enabled` and
+`subtitles.captions` turn speech and sounds off.
 
 ## API reference
 
@@ -241,10 +257,56 @@ locale.fallback: string
 locale.load(path: string, language: string?)
 locale.languages() -> { string }
 locale.has(key: string) -> boolean
+locale.asset(path: string) -> string
 ```
 
 - `language`: "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
 - `load`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+- `asset`: the file of an asset in the current language: for "voice/hi.ogg" in Russian "voice/ru/hi.ogg" or "voice/hi.ru.ogg", then the same in the fallback language, then the path itself
+
+### `subtitles` (table)
+
+Lines at the bottom of the screen, over everything. Texts may be keys of `locale`. The fields are the settings of the player.
+
+```luau
+subtitles.show(text: string, opts: SubtitleOptions?) -> number
+subtitles.play(path: string, opts: SubtitleOptions?) -> number
+subtitles.stop(id: number) -> boolean
+subtitles.playing(id: number) -> boolean
+subtitles.clear()
+subtitles.lines() -> { { id: number, text: string, speaker: string, left: number, caption: boolean } }
+subtitles.reset()
+subtitles.enabled: boolean
+subtitles.captions: boolean
+subtitles.speakers: boolean
+subtitles.size: number
+subtitles.background: number
+subtitles.width: number
+subtitles.bottom: number
+subtitles.rows: number
+subtitles.color: ColorLike
+```
+
+- `play`: the lines of an `.srt` or `.vtt` file, in the current language (see locale.asset)
+- `lines`: what is shown now, oldest first
+- `reset`: the settings a game starts with
+- `enabled`: false: nothing is drawn; `lines` still works for a game that draws its own
+- `background`: how dark the box behind a line is, 0..1
+- `width`: widest line and distance from the bottom, as parts of the screen
+- `rows`: most lines at once
+
+### `SubtitleOptions` (type)
+
+```luau
+type SubtitleOptions = { seconds: number?, speaker: string?, color: ColorLike?, from: (vector | Object)?, caption: boolean?, sound: Sound?, }
+```
+
+- `seconds`: `number?` - how long it stays (default: as long as it takes to read)
+- `speaker`: `string?`
+- `color`: `ColorLike?`
+- `from`: `(vector | Object)?` - where it comes from: an arrow shows the side while that is out of view
+- `caption`: `boolean?` - a sound and not speech: hidden while `subtitles.captions` is off
+- `sound`: `Sound?` - subtitles.play only: goes along with this sound
 
 ### `Loading` (class)
 

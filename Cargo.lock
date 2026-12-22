@@ -4387,6 +4387,7 @@ dependencies = [
  "naga",
  "rayon",
  "serde",
+ "serde_json",
  "spark-anim",
  "spark-codecs",
  "spark-import",

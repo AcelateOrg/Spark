@@ -1,11 +1,15 @@
 //! Gamepads through gilrs (XInput / DirectInput on Windows, evdev on Linux, IOKit on macOS).
 
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, Gilrs};
 use spark_core::{Input, PadAxis, PadButton};
+use std::time::{Duration, Instant};
 
 /// Polls connected gamepads into [`Input`]. Without a usable backend it does nothing.
 pub struct Gamepads {
     gilrs: Option<Gilrs>,
+    /// Vibrations that still play, with their gamepad: dropping one stops it.
+    effects: Vec<(usize, Instant, Effect)>,
 }
 
 impl Gamepads {
@@ -18,7 +22,7 @@ impl Gamepads {
                 None
             }
         };
-        Self { gilrs }
+        Self { gilrs, effects: Vec::new() }
     }
 
     /// Registers pads that were connected before the game started.
@@ -63,6 +67,36 @@ impl Gamepads {
                     input.pad_axis_event(id, axis, v);
                 }
                 _ => {}
+            }
+        }
+        self.play(input);
+    }
+
+    /// Starts and stops the vibrations the game asked for.
+    fn play(&mut self, input: &mut Input) {
+        let Some(g) = &mut self.gilrs else { return };
+        let (stop, start) = input.take_rumbles();
+        let now = Instant::now();
+        self.effects.retain(|(pad, end, _)| *end > now && !stop.contains(pad));
+        for r in start {
+            let Some(id) = g.gamepads().find(|(id, pad)| usize::from(*id) == r.pad && pad.is_ff_supported()).map(|(id, _)| id) else {
+                continue;
+            };
+            let motor = |kind| BaseEffect {
+                kind,
+                scheduling: Replay { play_for: Ticks::from_ms((r.seconds * 1000.0) as u32), ..Default::default() },
+                envelope: Default::default(),
+            };
+            let level = |v: f32| (v * f32::from(u16::MAX)) as u16;
+            let effect = EffectBuilder::new()
+                .add_effect(motor(BaseEffectType::Strong { magnitude: level(r.low) }))
+                .add_effect(motor(BaseEffectType::Weak { magnitude: level(r.high) }))
+                .repeat(gilrs::ff::Repeat::For(Ticks::from_ms((r.seconds * 1000.0) as u32)))
+                .gamepads(&[id])
+                .finish(g);
+            match effect.and_then(|e| e.play().map(|()| e)) {
+                Ok(e) => self.effects.push((r.pad, now + Duration::from_secs_f32(r.seconds), e)),
+                Err(e) => log::debug!("gamepad vibration: {e}"),
             }
         }
     }

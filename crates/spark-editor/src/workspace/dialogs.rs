@@ -580,7 +580,13 @@ pub(super) fn create_entry(root: &Path, target: &Path, name: &str, file: bool) -
             // New File and New Scene must produce the same reopenable scene or rooted prefab.
             SceneDocument::new_scene(root, target).save()
         } else {
-            std::fs::OpenOptions::new().write(true).create_new(true).open(target).map(|_| ()).map_err(|e| e.to_string())
+            let start = if super::interface::is_interface(target) { super::interface::empty() } else { String::new() };
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, start.as_bytes()))
+                .map_err(|e| e.to_string())
         }
     } else {
         std::fs::create_dir_all(target).map_err(|e| e.to_string())

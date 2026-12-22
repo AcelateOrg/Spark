@@ -1,12 +1,13 @@
 -- Retained declarative widget trees that draw through the immediate widgets.
-local ui = ...
+local ui, files = ...
 local views = {}
 local kinds = {
     row = true, column = true, grid = true, overlay = true, scroll = true,
     panel = true, label = true, rich_text = true, button = true, checkbox = true, slider = true, text_field = true, text_area = true,
+    image = true, progress = true, dropdown = true,
 }
-local control = { button = true, checkbox = true, slider = true, text_field = true, text_area = true, scroll = true }
-local defaults = { label = "", checkbox = false, slider = 0, text_field = "", text_area = "" }
+local control = { button = true, checkbox = true, slider = true, text_field = true, text_area = true, scroll = true, dropdown = true }
+local defaults = { label = "", checkbox = false, slider = 0, text_field = "", text_area = "", progress = 0, dropdown = 1 }
 
 local function key(id)
     assert(type(id) == "string" or type(id) == "number", "ui view id must be a string or integer")
@@ -27,6 +28,11 @@ local function scope_spec(fields)
     local spec = {
         background = fields.background, border = fields.border, text = text,
         text_size = fields.text_size, pad = fields.pad, gap = fields.gap,
+        hover = fields.hover, pressed = fields.pressed, radius = fields.radius, border_width = fields.border_width,
+        gradient = fields.gradient, shadow = fields.shadow, blur = fields.blur, image = fields.image,
+        image_border = fields.image_border, image_scale = fields.image_scale, image_tile = fields.image_tile,
+        outline = fields.outline, outline_color = fields.outline_color, glow = fields.glow, glow_color = fields.glow_color,
+        transition = fields.transition,
     }
     for _, value in spec do
         if value ~= nil then return spec end
@@ -34,8 +40,41 @@ local function scope_spec(fields)
     return nil
 end
 
+local place = { left = 0, center = 0.5, right = 1, top = 0, middle = 0.5, bottom = 1 }
+
+-- Defines several named styles; one may extend another of them.
+function ui.define_styles(styles)
+    -- A style may extend one that comes later in the file: the ones that can be made are made first.
+    local left = styles
+    while next(left) do
+        local rest, count = {}, 0
+        for name, fields in left do
+            if fields.extends and left[fields.extends] and fields.extends ~= name then
+                rest[name] = fields
+            else
+                ui.define_style(name, fields)
+                count += 1
+            end
+        end
+        assert(count > 0, "ui.define_styles: styles extend each other in a circle")
+        left = rest
+    end
+end
+
+-- Reads an interface from a `*.ui.toml` file: defines its styles and returns its tree, ready for ui.mount.
+function ui.load(path)
+    local root, styles = files.read(path)
+    ui.define_styles(styles)
+    return root
+end
+
 -- Transactional mount: validation and copying happen before the old tree is replaced.
 function ui.mount(id, root)
+    local path = nil
+    if type(root) == "string" then
+        path = root
+        root = ui.load(path)
+    end
     local nodes, count = {}, 0
     local function copy(spec, depth)
         assert(type(spec) == "table" and kinds[spec.kind], "ui.mount: unknown node kind")
@@ -70,6 +109,7 @@ function ui.mount(id, root)
             node.spans = {}
             for i, span in spec.spans do node.spans[i] = table.clone(span) end
         end
+        if spec.options then node.options = table.clone(spec.options) end
         if control[node.kind] then
             assert(type(node.id) == "string" and node.id ~= "", "ui.mount: controls require a string id")
         end
@@ -92,7 +132,31 @@ function ui.mount(id, root)
         return node
     end
     local tree = copy(root, 1)
-    views[key(id)] = { root = tree, nodes = nodes }
+    views[key(id)] = { root = tree, nodes = nodes, path = path, seen = path and files.modified(path), checked = time.unscaled_elapsed }
+end
+
+-- While a game is made, a file that was saved again is mounted again; what the player set stays.
+local function refresh(id, tree)
+    if not tree.path or time.unscaled_elapsed - tree.checked < 0.5 then return tree end
+    tree.checked = time.unscaled_elapsed
+    local now = files.modified(tree.path)
+    if now == nil or now == tree.seen then return tree end
+    tree.seen = now
+    local ok, err = pcall(ui.mount, id, tree.path)
+    if not ok then
+        warn(tostring(err))
+        return tree
+    end
+    local fresh = views[key(id)]
+    for name, node in fresh.nodes do
+        local old = tree.nodes[name]
+        if old and old.kind == node.kind then
+            if defaults[node.kind] ~= nil then node.value = old.value end
+            for field, value in old.changed or {} do node[field] = value end
+            node.changed = old.changed
+        end
+    end
+    return fresh
 end
 
 function ui.unmount(id)
@@ -108,6 +172,37 @@ function ui.view_value(id, node_id, value)
         node.value = value
     end
     return node.value
+end
+
+local settable = { text = "string", text_key = "string", visible = "boolean", texture = "any", tint = "any", spans = "table", options = "table", tooltip = "string" }
+
+-- Changes a mounted node: its text, picture, options, whether it is there.
+function ui.view_set(id, node_id, fields)
+    local tree = views[key(id)]
+    local node = tree and tree.nodes[node_id]
+    assert(node, `ui.view_set: unknown node '{node_id}'`)
+    for field, value in fields do
+        if field == "value" then
+            ui.view_value(id, node_id, value)
+            continue
+        end
+        local wanted = settable[field]
+        assert(wanted, `ui.view_set: unknown field '{field}' (allowed: options, spans, text, text_key, texture, tint, tooltip, value, visible)`)
+        assert(wanted == "any" or type(value) == wanted, `ui.view_set: {field} is a {wanted}`)
+        node[field] = value
+        if field == "text" then node.text_key = nil end
+        node.changed = node.changed or {}
+        node.changed[field] = value
+    end
+end
+
+-- Where a node was drawn last, or nil when it was not.
+function ui.view_rect(id, node_id)
+    local tree = views[key(id)]
+    local node = tree and tree.nodes[node_id]
+    assert(node, `ui.view_rect: unknown node '{node_id}'`)
+    local r = node.rect
+    return r and { x = r.x, y = r.y, w = r.w, h = r.h }
 end
 
 -- A child size is pixels (a number) or a share of the line ("*", "2*"): (basis pixels, grow weight).
@@ -170,6 +265,8 @@ function ui.view(id, x, y, width, height)
     local prefix = key(id)
     local tree = views[prefix]
     assert(tree, "ui.view: mount the view first")
+    tree = refresh(id, tree)
+    for _, node in tree.nodes do node.rect = nil end
     local events = {}
     -- A style sheet cannot change while one tree is drawn, so a name resolves once per frame. Only the fields the
     -- chain sets come from ui.style_fields: a node hands down what its style really says, not the theme default.
@@ -180,7 +277,8 @@ function ui.view(id, x, y, width, height)
             local resolved, fields = ui.style(name), ui.style_fields(name)
             style = {
                 pad = resolved.pad, gap = resolved.gap, text_size = fields.text_size,
-                background = fields.background, border = fields.border,
+                background = fields.background, border = fields.border, paints = fields.gradient or fields.image or fields.blur or fields.shadow,
+                transition = fields.transition,
             }
             named_cache[name] = style
         end
@@ -207,14 +305,54 @@ function ui.view(id, x, y, width, height)
         local border = fields.border
         if border == nil and named then border = named.border end
         -- A panel always paints; anything else paints only when it or its named style has a background.
-        if background ~= nil or kind == "panel" then
+        local paints = background ~= nil or fields.gradient or fields.image or fields.blur or fields.shadow or (named and named.paints)
+        local transition = fields.transition or (named and named.transition)
+        if transition and background ~= nil and name ~= "" then
+            background = ui.animate(name .. ":background", background, transition)
+        end
+        -- Controls paint their own box.
+        if kind == "panel" or (paints and not (control[kind] and kind ~= "scroll")) then
             ui.panel(rect.x, rect.y, rect.w, rect.h, background, border)
         end
         if kind == "label" then
             -- nil size and colour: the widget resolves the active style, so both inherit from the parent node.
-            ui.label(x, y, node.value or caption(node))
+            local text = if node.value ~= nil then node.value else caption(node)
+            local across, down = place[node.text_align or "left"], place[node.text_valign or "top"]
+            if across ~= 0 or down ~= 0 then
+                local tw, th = ui.measure(text, text_size)
+                x += (w - tw) * across
+                y += (h - th) * down
+            end
+            ui.label(x, y, text)
         elseif kind == "rich_text" then
+            local across, down = place[node.text_align or "left"], place[node.text_valign or "top"]
+            if across ~= 0 or down ~= 0 then
+                local width, height = 0, 0
+                for _, span in node.spans or {} do
+                    local tw, th = ui.measure(caption(span), text_size or 16)
+                    width += tw
+                    height = math.max(height, th)
+                end
+                x += (w - width) * across
+                y += (h - height) * down
+            end
             ui.rich_text(x, y, node.spans or {}, text_size)
+        elseif kind == "image" then
+            -- A picture that is not chosen yet shows where it will be.
+            if node.texture and node.texture ~= "" then
+                ui.image(x, y, w, h, node.texture, node.tint)
+            else
+                ui.panel(x, y, w, h, node.tint or "#ffffff40")
+            end
+        elseif kind == "progress" then
+            ui.progress(x, y, w, h, node.value, node.tint)
+        elseif kind == "dropdown" then
+            local options = node.options or {}
+            local chosen = ui.dropdown(name, x, y, w, h, options, if options[node.value] then node.value else nil, caption(node))
+            if chosen and chosen ~= node.value then
+                node.value = chosen
+                table.insert(events, { id = node.id, kind = "change", value = chosen })
+            end
         elseif kind == "button" then
             if ui.button(name, x, y, w, h, caption(node)) then
                 table.insert(events, { id = node.id, kind = "click", value = true })
@@ -282,12 +420,14 @@ function ui.view(id, x, y, width, height)
             end
         end
         if node.label and name ~= "" then ui.describe(name, node.label) end
+        if node.tooltip then ui.tooltip(rect.x, rect.y, rect.w, rect.h, node.tooltip) end
     end
 
     -- The node's style scope brackets the node and its whole subtree: text colour and text size inherit through it,
     -- pad and gap do not. pop runs even when the draw raises, so an error can never unbalance the scope stack.
     render = function(node, rect, inherited_size)
-        if rect.w <= 0 or rect.h <= 0 then return end
+        if node.visible == false or rect.w <= 0 or rect.h <= 0 then return end
+        node.rect = rect
         if not node.scope then return draw(node, rect, inherited_size) end
         ui.push_style(node.style_name, node.style_spec)
         local ok, err = pcall(draw, node, rect, inherited_size)

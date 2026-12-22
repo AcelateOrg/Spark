@@ -185,7 +185,10 @@ fn tween_at(seconds: f32, start_time: StartTime) -> Tween {
 /// Where a loop of a sound turns back.
 fn loop_of(p: &PlayParams, duration: f64) -> Option<kira::sound::Region> {
     let end = p.loop_end.filter(|end| *end > 0.0 && *end < duration);
-    p.looped.then(|| kira::sound::Region { start: 0.0.into(), end: end.map_or(kira::sound::EndPosition::EndOfAudio, |e| kira::sound::EndPosition::Custom(e.into())) })
+    p.looped.then(|| kira::sound::Region {
+        start: 0.0.into(),
+        end: end.map_or(kira::sound::EndPosition::EndOfAudio, |e| kira::sound::EndPosition::Custom(e.into())),
+    })
 }
 
 /// A bus: its track and the handles of its effects.

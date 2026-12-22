@@ -650,6 +650,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         );
         let canvas_buffer = uniform_buffer(&device, "spark canvas", CANVAS_UNIFORM_SIZE);
@@ -670,14 +680,8 @@ impl Renderer {
             view_formats: &[],
         });
         let canvas_shadow_view = canvas_shadow.create_view(&Default::default());
-        let canvas_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spark canvas"),
-            layout: &canvas_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: canvas_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&canvas_shadow_view) },
-            ],
-        });
+        let canvas_shapes = shape_buffer(&device, 16 * 1024);
+        let canvas_bind_group = canvas_group(&device, &canvas_layout, &canvas_buffer, &canvas_shadow_view, &canvas_shapes);
         let canvas_shadow_layout = bind_group_layout(
             &device,
             "spark canvas shadows",
@@ -741,6 +745,7 @@ impl Renderer {
             canvas_pipelines.entry(f).or_insert_with(|| canvas_pipeline(&device, &canvas_pipeline_layout, &canvas_shader, f));
         }
         let canvas_vertices = vertex_buffer(&device, 64 * 1024);
+        let backdrop = crate::backdrop::Backdrop::new(&device);
         let pass_clock = crate::pass_graph::PassClock::new(&device, &queue);
 
         Ok(Self {
@@ -834,6 +839,10 @@ impl Renderer {
             canvas_buffer,
             canvas_occluders,
             canvas_bind_group,
+            canvas_layout,
+            canvas_shadow_view,
+            canvas_shapes,
+            backdrop,
             canvas_pipeline_layout,
             canvas_shader,
             canvas_pipelines,

@@ -38,6 +38,7 @@ mod loading;
 mod locale;
 mod model;
 mod modules;
+mod music;
 mod names;
 mod nav;
 mod net;
@@ -53,11 +54,11 @@ mod rope;
 mod runtime;
 mod save;
 mod scene_api;
-mod music;
 mod sequence;
 mod shader;
 mod skeleton2d;
 mod spline;
+mod subtitles;
 mod terrain;
 pub mod testing;
 mod tilemap;
@@ -66,6 +67,7 @@ mod trail;
 mod tween;
 mod types;
 mod ui_api;
+pub mod ui_preview;
 mod vehicle;
 mod video;
 mod world_stream;
@@ -150,6 +152,8 @@ pub(crate) fn pinned_model(w: &mut World, path: &str) -> Result<spark_core::Mode
 /// collision events -> `update(dt)` -> timers & tasks -> `emit_later` events -> `late_update(dt)` -> `render()` (2D drawing)
 /// -> render. `start()` runs once as a task (may `wait`).
 pub struct ScriptGame {
+    /// Runs instead of the text of the file at `path`.
+    source: Option<String>,
     path: PathBuf,
     shared: Rc<RefCell<World>>,
     lua: Option<Lua>,
@@ -227,6 +231,7 @@ struct TestRun {
 impl ScriptGame {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
+            source: None,
             path: path.into(),
             shared: Rc::new(RefCell::new(World::new())),
             lua: None,
@@ -495,7 +500,7 @@ impl ScriptGame {
         world.assets.root = root.clone();
         world.assets.confine = true;
         world.assets.asset_memory_limit = self.asset_memory_limit;
-        let source = match spark_core::vfs::read_string(&self.path) {
+        let source = match self.source.clone().map_or_else(|| spark_core::vfs::read_string(&self.path), Ok) {
             Ok(s) => s,
             Err(e) => return self.fail(e),
         };

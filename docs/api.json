@@ -1460,7 +1460,7 @@
     },
     {
       "name": "TextOptions",
-      "def": "{ size: number?, color: ColorLike?, align: Align?, font: Font?, width: number?, line_height: number?, shadow: (boolean | ColorLike)?, }",
+      "def": "{ size: number?, color: ColorLike?, align: Align?, font: Font?, width: number?, line_height: number?, shadow: (boolean | ColorLike)?, outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?, smooth: boolean?, }",
       "doc": "",
       "fields": [
         {
@@ -1497,12 +1497,151 @@
           "name": "shadow",
           "ty": "(boolean | ColorLike)?",
           "doc": ""
+        },
+        {
+          "name": "outline",
+          "ty": "number?",
+          "doc": "width of a line around the letters, and its color (default black)"
+        },
+        {
+          "name": "outline_color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "glow",
+          "ty": "number?",
+          "doc": "how far the letters glow, and in what color (default: that of the text)"
+        },
+        {
+          "name": "glow_color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "smooth",
+          "ty": "boolean?",
+          "doc": "drawn from a shape that stays sharp at any size and rotation: for text that is scaled every frame"
+        }
+      ]
+    },
+    {
+      "name": "Gradient2d",
+      "def": "ColorLike | { to: ColorLike, angle: number?, radial: boolean? }",
+      "doc": "A second color, or a table: `angle` in radians (0 = to the right, default a quarter turn = down), `radial` = from the middle."
+    },
+    {
+      "name": "BoxShadow",
+      "def": "boolean | ColorLike | { x: number?, y: number?, blur: number?, spread: number?, color: ColorLike? }",
+      "doc": "`true`, a color, or a table; `spread` makes it larger than the box."
+    },
+    {
+      "name": "RectOptions",
+      "def": "{ align: Align?, line: number?, radius: (number | { number })?, gradient: Gradient2d?, border: number?, border_color: ColorLike?, shadow: BoxShadow?, blur: number?, texture: (Texture | string)?, region: { number }?, filter: (\"nearest\" | \"linear\")?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "align",
+          "ty": "Align?",
+          "doc": ""
+        },
+        {
+          "name": "line",
+          "ty": "number?",
+          "doc": "only an outline, this wide"
+        },
+        {
+          "name": "radius",
+          "ty": "(number | { number })?",
+          "doc": "corner radius: one, or top left, top right, bottom right, bottom left"
+        },
+        {
+          "name": "gradient",
+          "ty": "Gradient2d?",
+          "doc": ""
+        },
+        {
+          "name": "border",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "border_color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "shadow",
+          "ty": "BoxShadow?",
+          "doc": ""
+        },
+        {
+          "name": "blur",
+          "ty": "number?",
+          "doc": "blurs what was drawn behind the box, 0..64 (on the ui layer)"
+        },
+        {
+          "name": "texture",
+          "ty": "(Texture | string)?",
+          "doc": ""
+        },
+        {
+          "name": "region",
+          "ty": "{ number }?",
+          "doc": "the part of the texture, in pixels: x, y, width, height"
+        },
+        {
+          "name": "filter",
+          "ty": "(\"nearest\" | \"linear\")?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "NineOptions",
+      "def": "{ border: (number | { number })?, scale: number?, color: ColorLike?, tile: boolean?, fill: boolean?, region: { number }?, filter: (\"nearest\" | \"linear\")?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "border",
+          "ty": "(number | { number })?",
+          "doc": "width of the frame in texture pixels: one, or left, top, right, bottom"
+        },
+        {
+          "name": "scale",
+          "ty": "number?",
+          "doc": "size of the frame on the screen against its size in the texture (default 1)"
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "tile",
+          "ty": "boolean?",
+          "doc": "repeat the edges and the middle instead of stretching them"
+        },
+        {
+          "name": "fill",
+          "ty": "boolean?",
+          "doc": "false leaves the middle out"
+        },
+        {
+          "name": "region",
+          "ty": "{ number }?",
+          "doc": ""
+        },
+        {
+          "name": "filter",
+          "ty": "(\"nearest\" | \"linear\")?",
+          "doc": ""
         }
       ]
     },
     {
       "name": "SoundOptions",
-      "def": "{ occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, }",
+      "def": "{ occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, caption: string?, speaker: string?, voice: boolean?, }",
       "doc": "",
       "fields": [
         {
@@ -1574,6 +1713,21 @@
           "name": "priority",
           "ty": "number?",
           "doc": "who is heard when there are more sounds than voices, 0..1 (default 0.5)"
+        },
+        {
+          "name": "caption",
+          "ty": "string?",
+          "doc": "what a player who cannot hear it reads (a text or the key of one), and who says it"
+        },
+        {
+          "name": "speaker",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "voice",
+          "ty": "boolean?",
+          "doc": "spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles"
         }
       ]
     },
@@ -1611,7 +1765,7 @@
     },
     {
       "name": "SoundSpec",
-      "def": "{ files: string | { string | SoundFile }, pick: (\"shuffle\" | \"random\" | \"order\")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, }",
+      "def": "{ files: string | { string | SoundFile }, pick: (\"shuffle\" | \"random\" | \"order\")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, caption: string?, speaker: string?, voice: boolean?, }",
       "doc": "A sound with a name (`sound.define`, `sounds.toml`).",
       "fields": [
         {
@@ -1698,6 +1852,21 @@
           "name": "cooldown",
           "ty": "number?",
           "doc": "seconds before it can be played again"
+        },
+        {
+          "name": "caption",
+          "ty": "string?",
+          "doc": "what a player who cannot hear it reads (a text or the key of one), and who says it"
+        },
+        {
+          "name": "speaker",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "voice",
+          "ty": "boolean?",
+          "doc": "spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles"
         }
       ]
     },
@@ -4279,8 +4448,130 @@
       ]
     },
     {
+      "name": "UiStyleFields",
+      "def": "{ extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number?, hover: ColorLike?, pressed: ColorLike?, radius: (number | { number })?, border_width: number?, gradient: Gradient2d?, shadow: BoxShadow?, blur: number?, image: (Texture | string)?, image_border: (number | { number })?, image_scale: number?, image_tile: boolean?, outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?, transition: number?, }",
+      "doc": "What a style can say; see ui.define_style. Colors, border and corners of a style with `transition` change over that many seconds.",
+      "fields": [
+        {
+          "name": "extends",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "background",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "border",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "text",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "text_size",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "pad",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "gap",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "hover",
+          "ty": "ColorLike?",
+          "doc": "background under the mouse and while pressed"
+        },
+        {
+          "name": "pressed",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "radius",
+          "ty": "(number | { number })?",
+          "doc": ""
+        },
+        {
+          "name": "border_width",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "gradient",
+          "ty": "Gradient2d?",
+          "doc": ""
+        },
+        {
+          "name": "shadow",
+          "ty": "BoxShadow?",
+          "doc": ""
+        },
+        {
+          "name": "blur",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "image",
+          "ty": "(Texture | string)?",
+          "doc": "a frame picture instead of the plain box, tinted by the background (see draw.nine)"
+        },
+        {
+          "name": "image_border",
+          "ty": "(number | { number })?",
+          "doc": ""
+        },
+        {
+          "name": "image_scale",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "image_tile",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "outline",
+          "ty": "number?",
+          "doc": "outline and glow of the text"
+        },
+        {
+          "name": "outline_color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "glow",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "glow_color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "transition",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "UiViewStyle",
-      "def": "{ name: string?, pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?, align: (\"start\" | \"center\" | \"end\" | \"stretch\")?, justify: (\"start\" | \"center\" | \"end\")?, wrap: boolean?, }",
+      "def": "{ name: string?, pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?, align: (\"start\" | \"center\" | \"end\" | \"stretch\")?, justify: (\"start\" | \"center\" | \"end\")?, wrap: boolean?, hover: ColorLike?, pressed: ColorLike?, radius: (number | { number })?, border_width: number?, gradient: Gradient2d?, shadow: BoxShadow?, blur: number?, image: (Texture | string)?, image_border: (number | { number })?, image_scale: number?, image_tile: boolean?, outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?, transition: number?, }",
       "doc": "Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).",
       "fields": [
         {
@@ -4337,6 +4628,86 @@
           "name": "wrap",
           "ty": "boolean?",
           "doc": "Wrap a row/column's children onto new lines (default false); with no explicit cross, lines share the cross axis evenly."
+        },
+        {
+          "name": "hover",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "pressed",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "radius",
+          "ty": "(number | { number })?",
+          "doc": ""
+        },
+        {
+          "name": "border_width",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "gradient",
+          "ty": "Gradient2d?",
+          "doc": ""
+        },
+        {
+          "name": "shadow",
+          "ty": "BoxShadow?",
+          "doc": ""
+        },
+        {
+          "name": "blur",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "image",
+          "ty": "(Texture | string)?",
+          "doc": ""
+        },
+        {
+          "name": "image_border",
+          "ty": "(number | { number })?",
+          "doc": ""
+        },
+        {
+          "name": "image_scale",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "image_tile",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "outline",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "outline_color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "glow",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "glow_color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "transition",
+          "ty": "number?",
+          "doc": ""
         }
       ]
     },
@@ -4347,12 +4718,12 @@
     },
     {
       "name": "UiViewNode",
-      "def": "{ kind: \"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\", id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }",
+      "def": "{ kind: \"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\" | \"image\" | \"progress\" | \"dropdown\", id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, text_align: (\"left\" | \"center\" | \"right\")?, text_valign: (\"top\" | \"middle\" | \"bottom\")?, texture: (Texture | string)?, tint: ColorLike?, options: { string }?, visible: boolean?, tooltip: string?, }",
       "doc": "One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.",
       "fields": [
         {
           "name": "kind",
-          "ty": "\"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\"",
+          "ty": "\"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\" | \"image\" | \"progress\" | \"dropdown\"",
           "doc": ""
         },
         {
@@ -4454,6 +4825,125 @@
           "name": "max",
           "ty": "number?",
           "doc": ""
+        },
+        {
+          "name": "text_align",
+          "ty": "(\"left\" | \"center\" | \"right\")?",
+          "doc": "where the text of a label sits in its cell"
+        },
+        {
+          "name": "text_valign",
+          "ty": "(\"top\" | \"middle\" | \"bottom\")?",
+          "doc": ""
+        },
+        {
+          "name": "texture",
+          "ty": "(Texture | string)?",
+          "doc": "of an `image`; `tint` also colors a `progress`"
+        },
+        {
+          "name": "tint",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "options",
+          "ty": "{ string }?",
+          "doc": "of a `dropdown`, whose value is the number of the chosen one"
+        },
+        {
+          "name": "visible",
+          "ty": "boolean?",
+          "doc": "false leaves the node out; it keeps its place"
+        },
+        {
+          "name": "tooltip",
+          "ty": "string?",
+          "doc": "shown next to the mouse that rests on the node"
+        }
+      ]
+    },
+    {
+      "name": "UiViewChange",
+      "def": "{ text: string?, text_key: string?, value: UiViewValue?, visible: boolean?, texture: (Texture | string)?, tint: ColorLike?, spans: { UiSpan }?, options: { string }?, tooltip: string?, }",
+      "doc": "What ui.view_set changes.",
+      "fields": [
+        {
+          "name": "text",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "text_key",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "value",
+          "ty": "UiViewValue?",
+          "doc": ""
+        },
+        {
+          "name": "visible",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "texture",
+          "ty": "(Texture | string)?",
+          "doc": ""
+        },
+        {
+          "name": "tint",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "spans",
+          "ty": "{ UiSpan }?",
+          "doc": ""
+        },
+        {
+          "name": "options",
+          "ty": "{ string }?",
+          "doc": ""
+        },
+        {
+          "name": "tooltip",
+          "ty": "string?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "UiSurfaceOptions",
+      "def": "{ width: number?, height: number?, background: ColorLike?, object: Object?, reach: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "size of the screen the function draws on, in its own pixels; default that of the texture"
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "background",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "object",
+          "ty": "Object?",
+          "doc": "the object that shows the texture: the player points at it with the mouse, or with the middle of the view while the mouse is locked"
+        },
+        {
+          "name": "reach",
+          "ty": "number?",
+          "doc": "from how far, in metres (default 3)"
         }
       ]
     },
@@ -4481,7 +4971,7 @@
     },
     {
       "name": "UiTheme",
-      "def": "{ panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }",
+      "def": "{ panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, radius: number?, transition: number?, }",
       "doc": "",
       "fields": [
         {
@@ -4541,6 +5031,16 @@
         },
         {
           "name": "button_text_size",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "corner radius of the widgets, and seconds their colors take to change"
+        },
+        {
+          "name": "transition",
           "ty": "number?",
           "doc": ""
         }
@@ -4811,6 +5311,43 @@
           "name": "resolution",
           "ty": "number?",
           "doc": "capture side in pixels, 16 to 128 (rounded down to a power of two); default 128"
+        }
+      ]
+    },
+    {
+      "name": "SubtitleOptions",
+      "def": "{ seconds: number?, speaker: string?, color: ColorLike?, from: (vector | Object)?, caption: boolean?, sound: Sound?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "seconds",
+          "ty": "number?",
+          "doc": "how long it stays (default: as long as it takes to read)"
+        },
+        {
+          "name": "speaker",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "from",
+          "ty": "(vector | Object)?",
+          "doc": "where it comes from: an arrow shows the side while that is out of view"
+        },
+        {
+          "name": "caption",
+          "ty": "boolean?",
+          "doc": "a sound and not speech: hidden while `subtitles.captions` is off"
+        },
+        {
+          "name": "sound",
+          "ty": "Sound?",
+          "doc": "subtitles.play only: goes along with this sound"
         }
       ]
     }
@@ -11797,6 +12334,13 @@
         },
         {
           "Field": {
+            "name": "quality",
+            "ty": "\"low\" | \"medium\" | \"high\" | \"ultra\"",
+            "doc": "what the player's machine can take: \"low\", \"medium\", \"high\" (default, as the game was made) or \"ultra\". It scales the settings\nof the game and adds no effect the game does not use."
+          }
+        },
+        {
+          "Field": {
             "name": "texture_budget",
             "ty": "number",
             "doc": "video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything\nis uploaded in full"
@@ -12993,12 +13537,67 @@
               },
               {
                 "name": "opts",
-                "ty": "{ align: Align?, line: number? }?",
+                "ty": "RectOptions?",
                 "optional": true
               }
             ],
             "ret": "()",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "nine",
+            "generics": "",
+            "params": [
+              {
+                "name": "texture",
+                "ty": "Texture | string",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "NineOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "a frame picture: its corners keep their size, its edges and its middle stretch"
+          }
+        },
+        {
+          "Function": {
+            "name": "on_top",
+            "generics": "",
+            "params": [
+              {
+                "name": "body",
+                "ty": "() -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "draws what the function draws over everything else of the layer"
           }
         },
         {
@@ -13476,7 +14075,7 @@
               },
               {
                 "name": "fields",
-                "ty": "{ extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }",
+                "ty": "UiStyleFields",
                 "optional": false
               }
             ],
@@ -13501,6 +14100,21 @@
         },
         {
           "Function": {
+            "name": "define_styles",
+            "generics": "",
+            "params": [
+              {
+                "name": "styles",
+                "ty": "{ [string]: UiStyleFields }",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "defines several styles by name; one may extend another of them"
+          }
+        },
+        {
+          "Function": {
             "name": "style_fields",
             "generics": "",
             "params": [
@@ -13510,7 +14124,7 @@
                 "optional": false
               }
             ],
-            "ret": "{ extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }",
+            "ret": "UiStyleFields",
             "doc": "only the fields the style and the styles it extends actually set"
           }
         },
@@ -13535,7 +14149,7 @@
               },
               {
                 "name": "fields",
-                "ty": "{ extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }?",
+                "ty": "UiStyleFields?",
                 "optional": true
               }
             ],
@@ -13584,12 +14198,27 @@
               },
               {
                 "name": "root",
-                "ty": "UiViewNode",
+                "ty": "UiViewNode | string",
                 "optional": false
               }
             ],
             "ret": "()",
-            "doc": "mounts a copy of the widget tree and owns its control values across frames"
+            "doc": "mounts a copy of the widget tree and owns its control values across frames\na path of a `*.ui.toml` file mounts that file; while the game is made, a saved change shows at once"
+          }
+        },
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "UiViewNode",
+            "doc": "defines the styles of a `*.ui.toml` file and returns its tree"
           }
         },
         {
@@ -13665,6 +14294,226 @@
             ],
             "ret": "UiViewValue?",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "view_set",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "node",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "fields",
+                "ty": "UiViewChange",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "changes a mounted node: its text, picture, options, whether it is there"
+          }
+        },
+        {
+          "Function": {
+            "name": "view_rect",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "node",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "UiRect?",
+            "doc": "where a node was drawn last; nil when it was not"
+          }
+        },
+        {
+          "Field": {
+            "name": "animate",
+            "ty": "((id: WidgetId, target: number, seconds: number?) -> number) & ((id: WidgetId, target: ColorLike, seconds: number?) -> Color)",
+            "doc": "a number or a color on its way to `target`, which it reaches in `seconds` (default 0.15); call it every frame"
+          }
+        },
+        {
+          "Function": {
+            "name": "surface",
+            "generics": "",
+            "params": [
+              {
+                "name": "texture",
+                "ty": "Texture",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "UiSurfaceOptions?",
+                "optional": true
+              },
+              {
+                "name": "body",
+                "ty": "() -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "draws an interface into a Texture.target; true while the player points at it"
+          }
+        },
+        {
+          "Function": {
+            "name": "drag",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "payload",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "preview",
+                "ty": "((x: number, y: number, payload: any) -> ())?",
+                "optional": true
+              }
+            ],
+            "ret": "(\"click\" | \"start\" | \"drag\" | \"drop\")?",
+            "doc": "something to pick up and carry; preview(x, y, payload) draws the copy under the mouse. \"drop\" on the frame it is let go"
+          }
+        },
+        {
+          "Function": {
+            "name": "drop",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "accepts",
+                "ty": "((payload: any) -> boolean)?",
+                "optional": true
+              }
+            ],
+            "ret": "(any, any)",
+            "doc": "a place to drop things on: what was dropped here this frame, and what hangs over it now"
+          }
+        },
+        {
+          "Function": {
+            "name": "dragging",
+            "generics": "",
+            "params": [],
+            "ret": "any",
+            "doc": "what is being carried"
+          }
+        },
+        {
+          "Function": {
+            "name": "cancel_drag",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "tooltip",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "delay",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "a hint next to the mouse that rests on the rectangle for `delay` seconds (default 0.4); true while it is shown"
           }
         },
         {
@@ -14021,6 +14870,11 @@
                 "name": "texture",
                 "ty": "Texture | string",
                 "optional": false
+              },
+              {
+                "name": "tint",
+                "ty": "ColorLike?",
+                "optional": true
               }
             ],
             "ret": "()",
@@ -15169,6 +16023,129 @@
             "params": [],
             "ret": "boolean",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "rumble",
+            "generics": "",
+            "params": [
+              {
+                "name": "low",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "high",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "seconds",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "pad",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "vibrates a gamepad, or all: the heavy and the light motor 0..1 (default: the same), seconds (default 0.2, at most 10).\nVibrations add up; 0 stops them. False when there is no gamepad."
+          }
+        },
+        {
+          "Function": {
+            "name": "rumbling",
+            "generics": "",
+            "params": [
+              {
+                "name": "pad",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "(number, number)",
+            "doc": "how strongly the two motors turn now"
+          }
+        },
+        {
+          "Function": {
+            "name": "action_set",
+            "generics": "",
+            "params": [
+              {
+                "name": "set",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "actions",
+                "ty": "{ [string]: string | { string } }",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "actions that work only while their set is on: \"menu\", \"driving\""
+          }
+        },
+        {
+          "Function": {
+            "name": "use_sets",
+            "generics": "",
+            "params": [
+              {
+                "name": "",
+                "ty": "...string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "turns these sets on and every other one off; actions outside sets always work"
+          }
+        },
+        {
+          "Function": {
+            "name": "sets",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "held",
+            "ty": "((action: string) -> number) & ((action: string, seconds: number) -> boolean)",
+            "doc": "seconds the action has been held (0 = up); with `seconds`, true in the one frame it gets that long"
+          }
+        },
+        {
+          "Function": {
+            "name": "tapped",
+            "generics": "",
+            "params": [
+              {
+                "name": "action",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "seconds",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "let go this frame after a press of at most `seconds` (default 0.25)"
+          }
+        },
+        {
+          "Field": {
+            "name": "combo",
+            "ty": "((name: string, steps: { string }, window: number?) -> ()) & ((name: string) -> boolean)",
+            "doc": "names a series of actions, at most `window` seconds apart (default 0.35); without `steps`: was it finished this frame"
           }
         },
         {
@@ -16773,9 +17750,190 @@
             "ret": "boolean",
             "doc": ""
           }
+        },
+        {
+          "Function": {
+            "name": "asset",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "string",
+            "doc": "the file of an asset in the current language: for \"voice/hi.ogg\" in Russian \"voice/ru/hi.ogg\" or \"voice/hi.ru.ogg\",\nthen the same in the fallback language, then the path itself"
+          }
         }
       ],
       "doc": "Texts of the game in several languages."
+    },
+    {
+      "name": "subtitles",
+      "members": [
+        {
+          "Function": {
+            "name": "show",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "SubtitleOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "play",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "SubtitleOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "the lines of an `.srt` or `.vtt` file, in the current language (see locale.asset)"
+          }
+        },
+        {
+          "Function": {
+            "name": "stop",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "playing",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "lines",
+            "generics": "",
+            "params": [],
+            "ret": "{ { id: number, text: string, speaker: string, left: number, caption: boolean } }",
+            "doc": "what is shown now, oldest first"
+          }
+        },
+        {
+          "Function": {
+            "name": "reset",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": "the settings a game starts with"
+          }
+        },
+        {
+          "Field": {
+            "name": "enabled",
+            "ty": "boolean",
+            "doc": "false: nothing is drawn; `lines` still works for a game that draws its own"
+          }
+        },
+        {
+          "Field": {
+            "name": "captions",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "speakers",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "size",
+            "ty": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "background",
+            "ty": "number",
+            "doc": "how dark the box behind a line is, 0..1"
+          }
+        },
+        {
+          "Field": {
+            "name": "width",
+            "ty": "number",
+            "doc": "widest line and distance from the bottom, as parts of the screen"
+          }
+        },
+        {
+          "Field": {
+            "name": "bottom",
+            "ty": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "rows",
+            "ty": "number",
+            "doc": "most lines at once"
+          }
+        },
+        {
+          "Field": {
+            "name": "color",
+            "ty": "ColorLike",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Lines at the bottom of the screen, over everything. Texts may be keys of `locale`. The fields are the settings of the player."
     },
     {
       "name": "net",
@@ -17458,6 +18616,62 @@
             ],
             "ret": "()",
             "doc": "platform minimum in logical pixels; omit both dimensions to clear"
+          }
+        },
+        {
+          "Field": {
+            "name": "vsync",
+            "ty": "boolean",
+            "doc": "wait for the monitor (the start value is `vsync` of game.toml); `--no-vsync` wins"
+          }
+        },
+        {
+          "Field": {
+            "name": "max_fps",
+            "ty": "number?",
+            "doc": "most frames per second, nil = no limit; `--max-fps` wins"
+          }
+        },
+        {
+          "Field": {
+            "name": "cursor",
+            "ty": "string",
+            "doc": "the mouse cursor: \"default\", \"none\" (hidden), \"pointer\", \"text\", \"move\", \"grab\", \"grabbing\", \"crosshair\", \"wait\", \"progress\",\n\"help\", \"not-allowed\", \"all-scroll\", \"ew-resize\", \"ns-resize\", \"nwse-resize\", \"nesw-resize\", \"zoom-in\", \"zoom-out\", \"copy\""
+          }
+        },
+        {
+          "Function": {
+            "name": "cursor_image",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "image",
+                "ty": "Texture | string",
+                "optional": false
+              },
+              {
+                "name": "size",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "x",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "y",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "a picture as the cursor, `size` logical pixels high (default 32, at most 128); x and y are the point that clicks, 0..1"
           }
         }
       ],

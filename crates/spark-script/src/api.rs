@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use mlua::{Lua, Table, UserDataRef, Value, Variadic, Vector};
+use spark_core::Cursor;
 use spark_core::actions::Binding;
 use spark_core::input::MAX_DEAD_ZONE;
 use spark_core::{
@@ -147,6 +148,34 @@ fn axis_value(w: &World, a: PadAxis, n: Option<usize>) -> f32 {
 }
 
 fn install_gamepad(lua: &Lua, input: &Table) -> LuaResult<()> {
+    fn pad_index(pad: Option<usize>, what: &str) -> LuaResult<Option<usize>> {
+        match pad {
+            Some(0) => Err(rt(format!("{what}: gamepads are numbered from 1"))),
+            pad => Ok(pad.map(|p| p - 1)),
+        }
+    }
+    input.set(
+        "rumble",
+        lua.create_function(|lua, (Num(low), ONum(high), ONum(seconds), pad): (Num, ONum, ONum, Option<usize>)| {
+            let pad = pad_index(pad, "input.rumble")?;
+            let (low, high) = (non_negative(low, "input.rumble low")?, non_negative(high.unwrap_or(low), "input.rumble high")?);
+            let seconds = non_negative(seconds.unwrap_or(0.2), "input.rumble seconds")?;
+            with(lua, |w| {
+                if low == 0.0 && high == 0.0 {
+                    w.input.stop_rumble(pad);
+                    return Ok(false);
+                }
+                Ok(w.input.rumble(pad, low, high, seconds) > 0)
+            })
+        })?,
+    )?;
+    input.set(
+        "rumbling",
+        lua.create_function(|lua, pad: Option<usize>| {
+            let pad = pad_index(pad, "input.rumbling")?;
+            with(lua, |w| Ok(w.input.rumbling(pad)))
+        })?,
+    )?;
     type State = fn(&Gamepad, PadButton) -> bool;
     let states: [(&str, State); 3] = [("pad_down", Gamepad::down), ("pad_pressed", Gamepad::pressed), ("pad_released", Gamepad::released)];
     for (name, f) in states {
@@ -310,11 +339,88 @@ fn install_actions(lua: &Lua, input: &Table) -> LuaResult<()> {
                 list.push((name, parsed));
             }
             with(lua, |w| {
-                w.input.actions.clear();
+                let names: Vec<&str> = list.iter().map(|(name, _)| name.as_str()).collect();
+                w.input.actions.keep(&names);
                 for (name, bindings) in list {
                     w.input.actions.bind(&name, bindings);
                 }
                 Ok(())
+            })
+        })?,
+    )?;
+    input.set(
+        "action_set",
+        lua.create_function(|lua, (set, actions): (String, Table)| {
+            let mut list = Vec::new();
+            for pair in actions.pairs::<String, Value>() {
+                let (name, v) = pair?;
+                let parsed = parse(&name, &v, "input.action_set")?;
+                list.push((name, parsed));
+            }
+            with(lua, |w| {
+                for (name, b) in list {
+                    w.input.actions.bind(&name, b);
+                    w.input.actions.put_in_set(&name, &set);
+                }
+                Ok(())
+            })
+        })?,
+    )?;
+    input.set(
+        "use_sets",
+        lua.create_function(|lua, sets: Variadic<String>| {
+            with(lua, |w| {
+                let all = w.input.actions.all_sets();
+                if let Some(bad) = sets.iter().find(|s| !all.contains(s.as_str())) {
+                    let hint =
+                        crate::names::suggest(bad, all.iter().copied()).map(|s| format!(" (did you mean '{s}'?)")).unwrap_or_default();
+                    let all: Vec<&str> = all.into_iter().collect();
+                    let all = if all.is_empty() { "none; make one with input.action_set".to_string() } else { all.join(", ") };
+                    return Err(rt(format!("input.use_sets: unknown set '{bad}'{hint}. Sets: {all}")));
+                }
+                w.input.actions.use_sets(sets.iter().cloned());
+                Ok(())
+            })
+        })?,
+    )?;
+    input.set(
+        "sets",
+        lua.create_function(|lua, ()| with(lua, |w| Ok(w.input.actions.active_sets().map(String::from).collect::<Vec<_>>())))?,
+    )?;
+    input.set(
+        "held",
+        lua.create_function(|lua, (action, ONum(seconds)): (String, ONum)| {
+            with(lua, |w| match seconds {
+                Some(s) => known(w, "held", &action, w.input.action_held_for(&action, s)).map(Value::Boolean),
+                None => known(w, "held", &action, w.input.action_held(&action)).map(|s| Value::Number(f64::from(s))),
+            })
+        })?,
+    )?;
+    input.set(
+        "tapped",
+        lua.create_function(|lua, (action, ONum(seconds)): (String, ONum)| {
+            with(lua, |w| known(w, "tapped", &action, w.input.action_tapped(&action, seconds.unwrap_or(0.25))))
+        })?,
+    )?;
+    input.set(
+        "combo",
+        lua.create_function(|lua, (name, steps, ONum(window)): (String, Option<Vec<String>>, ONum)| {
+            with(lua, |w| {
+                let Some(steps) = steps else {
+                    return w.input.combo_fired(&name).map(Some).ok_or_else(|| {
+                        let names: Vec<&str> = w.input.actions.combo_names().collect();
+                        rt(format!("input.combo: unknown combo '{name}'. Combos: {}", names.join(", ")))
+                    });
+                };
+                if steps.len() < 2 || steps.len() > 32 {
+                    return Err(rt("input.combo: a combo has 2 to 32 steps"));
+                }
+                for step in &steps {
+                    known(w, "combo", step, w.input.actions.bindings(step))?;
+                }
+                let window = positive(window.unwrap_or(0.35), "input.combo window")?;
+                w.input.actions.define_combo(&name, steps, window);
+                Ok(None)
             })
         })?,
     )?;
@@ -904,6 +1010,46 @@ impl mlua::UserData for LuaWindow {
                 Ok(())
             })
         });
+        f.add_field_method_get("vsync", |lua, _| with(lua, |w| Ok(w.window.vsync)));
+        f.add_field_method_set("vsync", |lua, _, on: bool| {
+            with(lua, |w| {
+                w.window.vsync = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("max_fps", |lua, _| with(lua, |w| Ok(w.window.max_fps)));
+        f.add_field_method_set("max_fps", |lua, _, ONum(fps): ONum| {
+            let fps = fps.map(|f| positive(f, "window.max_fps")).transpose()?;
+            with(lua, |w| {
+                w.window.max_fps = fps.map(|f| f.clamp(10.0, 1000.0));
+                Ok(())
+            })
+        });
+        f.add_field_method_get("cursor", |lua, _| {
+            with(lua, |w| {
+                Ok(match &w.window.cursor {
+                    Cursor::Arrow => "default".to_string(),
+                    Cursor::Shape(name) => name.clone(),
+                    Cursor::Image { .. } => "image".to_string(),
+                    Cursor::Hidden => "none".to_string(),
+                })
+            })
+        });
+        f.add_field_method_set("cursor", |lua, _, name: String| {
+            let cursor = match name.as_str() {
+                "default" => Cursor::Arrow,
+                "none" => Cursor::Hidden,
+                n if Cursor::SHAPES.contains(&n) => Cursor::Shape(name),
+                n => {
+                    let hint = crate::names::suggest(n, Cursor::SHAPES).map(|s| format!(" (did you mean '{s}'?)")).unwrap_or_default();
+                    return Err(rt(format!("window.cursor: unknown cursor '{n}'{hint}: none, {}", Cursor::SHAPES.join(", "))));
+                }
+            };
+            with(lua, |w| {
+                w.window.cursor = cursor;
+                Ok(())
+            })
+        });
         f.add_field_method_get("title", |lua, _| with(lua, |w| Ok(w.window.title.clone())));
         f.add_field_method_set("title", |lua, _, t: Option<String>| {
             with(lua, |w| {
@@ -924,6 +1070,19 @@ impl mlua::UserData for LuaWindow {
             };
             with(lua, |w| {
                 w.window.min_size = size;
+                Ok(())
+            })
+        });
+        methods.add_method("cursor_image", |lua, _, (image, ONum(size), ONum(x), ONum(y)): (Value, ONum, ONum, ONum)| {
+            let what = "window:cursor_image";
+            let size = positive(size.unwrap_or(32.0), what)?.min(Cursor::MAX_SIZE);
+            let hot = [x.unwrap_or(0.0), y.unwrap_or(0.0)].map(|v| v.clamp(0.0, 1.0));
+            with(lua, |w| {
+                let texture = crate::draw::texture_of(w, &image, what)?;
+                if w.assets.is_render_target(texture) {
+                    return Err(rt(format!("{what}: a Texture.target has no pixels to make a cursor of")));
+                }
+                w.window.cursor = Cursor::Image { texture, size, hot };
                 Ok(())
             })
         });
@@ -967,6 +1126,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::model::install(lua, &g)?;
     crate::save::install(lua, &g)?;
     crate::locale::install(lua, &g)?;
+    crate::subtitles::install(lua, &g)?;
     crate::net::install(lua, &g)?;
     crate::nav::install(lua, &g)?;
     crate::world_stream::install(lua, &g)?;

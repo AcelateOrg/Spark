@@ -32,7 +32,7 @@ struct Light {
 struct Canvas {
     scale_offset: vec4<f32>,  // virtual px -> clip space: pos * xy + zw
     ambient: vec4<f32>,       // linear RGB every draw starts from
-    counts: vec4<u32>,        // lights, occluders, scene vertices, shadow lights
+    counts: vec4<u32>,        // lights, occluders, scene vertices, first vertex of the pictures in textures
     lights: array<Light, 64>,
 };
 
@@ -43,6 +43,29 @@ struct Canvas {
 @group(0) @binding(1) var<storage, read> occluders: array<vec4<f32>>;
 @group(0) @binding(2) var shadows: texture_storage_2d<r32float, write>;
 
+// One shaped box or outlined text of the frame (spark_core::shape::ShapeRecord). Record 0 is never read.
+struct Shape {
+    half: vec2<f32>,
+    soft: f32,
+    kind: u32,
+    radius: vec4<f32>,
+    fill2: vec4<f32>,
+    border: vec4<f32>,
+    gradient: f32,
+    dir_x: f32,
+    dir_y: f32,
+    border_width: f32,
+    area: vec4<f32>,
+    extra: vec4<f32>,
+};
+
+const SHAPE_BOX: u32 = 1u;
+const SHAPE_SHADOW: u32 = 2u;
+const SHAPE_BACKDROP: u32 = 3u;
+const SHAPE_TEXT: u32 = 4u;
+
+@group(0) @binding(2) var<storage, read> shapes: array<Shape>;
+
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
 
@@ -50,6 +73,7 @@ struct VsIn {
     @location(0) pos: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) shape: u32,
 };
 
 struct VsOut {
@@ -58,6 +82,7 @@ struct VsOut {
     @location(1) color: vec4<f32>,
     @location(2) pixel: vec2<f32>,
     @location(3) @interpolate(flat) index: u32,
+    @location(4) @interpolate(flat) shape: u32,
 };
 
 @vertex
@@ -69,6 +94,7 @@ fn vs_main(v: VsIn, @builtin(vertex_index) index: u32) -> VsOut {
     out.pixel = v.pos;
     // The draw range's `firstVertex` is included, so this is the vertex index in the whole canvas buffer.
     out.index = index;
+    out.shape = v.shape;
     return out;
 }
 
@@ -98,9 +124,98 @@ fn shadow_visibility(light_index: u32, delta: vec2<f32>, distance: f32, soft: f3
     return clear / f32(TAPS);
 }
 
+/// Distance to the edge of a rounded box around the origin, negative inside. `r` = top left, top right, bottom right,
+/// bottom left.
+fn box_distance(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>) -> f32 {
+    let side = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let radius = select(side.x, side.y, p.y > 0.0);
+    let q = abs(p) - half + radius;
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+}
+
+/// `top` over `below`, straight alpha.
+fn over(top: vec4<f32>, below: vec4<f32>) -> vec4<f32> {
+    let a = top.a + below.a * (1.0 - top.a);
+    let rgb = top.rgb * top.a + below.rgb * below.a * (1.0 - top.a);
+    return vec4<f32>(rgb / max(a, 1e-5), a);
+}
+
+/// The color of a fragment of a shape before the lights. `sampled` is its texture, `width` the size of a pixel in the
+/// units of the shape.
+fn shape_color(s: Shape, local: vec2<f32>, tint: vec4<f32>, sampled: vec4<f32>, width: f32) -> vec4<f32> {
+    if (s.kind == SHAPE_TEXT) {
+        // The atlas holds distances: 0.5 at the edge, 0 and 1 at the reach of the field.
+        let d = (sampled.a - 0.5) * 2.0 * s.half.x;
+        if (s.border_width <= 0.0 && s.soft <= 0.0) {
+            return vec4<f32>(tint.rgb, tint.a * clamp(d / width + 0.5, 0.0, 1.0));
+        }
+        // The pass under the letters: the outline, and the glow around it.
+        // Neither goes farther than the field knows, or the edge of its picture would show.
+        let reach = s.half.x * 0.96;
+        let border = min(s.border_width, reach);
+        let outline = vec4<f32>(s.border.rgb, s.border.a * clamp((d + border) / width + 0.5, 0.0, 1.0));
+        if (s.soft <= 0.0) {
+            return outline;
+        }
+        let glow = max(min(s.soft, reach - border), 1e-3);
+        let fade = clamp((d + border + glow) / glow, 0.0, 1.0);
+        return over(outline, vec4<f32>(s.extra.rgb, s.extra.a * fade * fade));
+    }
+    let d = box_distance(local, s.half, s.radius);
+    if (s.kind == SHAPE_SHADOW) {
+        let covered = clamp(0.5 - box_distance(local + s.area.xy, s.area.zw, s.extra) / width, 0.0, 1.0);
+        return vec4<f32>(tint.rgb, tint.a * (1.0 - smoothstep(-s.soft, s.soft, d)) * (1.0 - covered));
+    }
+    let cover = clamp(0.5 - d / width, 0.0, 1.0);
+    if (s.kind == SHAPE_BACKDROP) {
+        return vec4<f32>(sampled.rgb, cover);
+    }
+    var fill = tint;
+    if (s.gradient > 0.0) {
+        let p = local / max(s.half, vec2<f32>(1e-4));
+        let direction = vec2<f32>(s.dir_x, s.dir_y);
+        let along = dot(p, direction) / max(abs(direction.x) + abs(direction.y), 1e-4) * 0.5 + 0.5;
+        let t = clamp(select(along, length(p), s.gradient > 1.5), 0.0, 1.0);
+        // Mixed close to how the eye sees brightness, like CSS: a linear mix looks washed out in the middle.
+        let mixed = mix(sqrt(tint.rgb), sqrt(s.fill2.rgb), t);
+        fill = vec4<f32>(mixed * mixed, mix(tint.a, s.fill2.a, t));
+    }
+    fill *= sampled;
+    if (s.border_width > 0.0) {
+        let edge = clamp(0.5 + (d + s.border_width) / width, 0.0, 1.0);
+        fill = over(vec4<f32>(s.border.rgb, s.border.a * edge), fill);
+    }
+    return vec4<f32>(fill.rgb, fill.a * cover);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    var color = textureSample(tex, tex_sampler, in.uv) * in.color;
+    let shape = shapes[in.shape];
+    var uv = in.uv;
+    if (in.shape != 0u) {
+        if (shape.kind == SHAPE_BOX) {
+            uv = shape.area.xy + clamp(in.uv / (shape.half * 2.0) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)) * shape.area.zw;
+        } else if (shape.kind == SHAPE_BACKDROP) {
+            uv = in.pixel * canvas.scale_offset.xy * vec2<f32>(0.5, -0.5);
+        }
+    }
+    let sampled = textureSample(tex, tex_sampler, uv);
+    // How far one pixel goes in the units of the shape: the size of a box, or the field of the glyph.
+    let step = fwidth(in.uv);
+    let field_step = fwidth(sampled.a) * 2.0 * shape.half.x;
+    var color = sampled * in.color;
+    if (in.shape != 0u) {
+        let width = select(max(step.x, step.y), field_step, shape.kind == SHAPE_TEXT);
+        color = shape_color(shape, in.uv, in.color, sampled, max(width, 1e-4));
+        if (shape.kind == SHAPE_BACKDROP) {
+            // Already lit where it was drawn.
+            return color;
+        }
+    }
+    if (in.index >= canvas.counts.w) {
+        // A picture in a texture: the world lights it.
+        return color;
+    }
     let layer = select(1u, 0u, in.index < canvas.counts.z);
     var light_sum = canvas.ambient.rgb;
     let count = min(canvas.counts.x, MAX_LIGHTS);

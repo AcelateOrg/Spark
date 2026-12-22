@@ -39,6 +39,7 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
   - `input.pad_axis(axis, pad?)` -> number; axes `left_x left_y right_x right_y` (-1..1, up = +1, dead zone applied),
     `lt rt` (0..1). `input.pad_stick("left"|"right", pad?)` -> x, y
   - `input.pads()` -> number connected, `input.pad_name(pad=1)` -> string or nil
+  - `input.rumble(low, high, seconds, pad?)`: vibration, 0..1 for the heavy and the light motor; `input.rumble(0)` stops it
 - `input.any_pressed()` -> any key, mouse button or pad button this frame ("press any key")
 - `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
 - `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60). Presses made during a
@@ -77,7 +78,13 @@ function update(dt: number)
 end
 ```
 
-- Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on)
+- Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on), and several
+  at once: `ctrl+s`, `pad:lb+pad:a`
+- `input.held(a)` -> seconds it has been held; `input.held(a, 0.6)` -> true in the frame the press gets that long; `input.tapped(a)` -> let go
+  after a short press
+- Action sets: `input.action_set("menu", { confirm = "enter" })`, `input.use_sets("menu")`. An action of a set that is off is up; the key that
+  turned a set on counts there only after it was let go.
+- Combos: `input.combo("hadouken", { "down", "right", "punch" }, 0.3)`, then `if input.combo("hadouken") then ... end`
 - `input.bind(action, binding_or_list)` / `input.bind({ action = bindings, ... })` replace the bindings; `input.bindings(action?)` reads them
 - `input.action(a)`, `input.action_pressed(a)`, `input.action_released(a)` (also correct in `fixed_update`), `input.strength(a)` 0..1,
   `input.axis(minus, plus)` -1..1, `input.vector(left, right, down, up)` -> vector with `x`, `y` and length at most 1.
@@ -247,6 +254,14 @@ input.dead_zone(value: number)
 input.pads() -> number
 input.pad_name(pad: number?) -> string?
 input.any_pressed() -> boolean
+input.rumble(low: number, high: number?, seconds: number?, pad: number?) -> boolean
+input.rumbling(pad: number?) -> (number, number)
+input.action_set(set: string, actions: { [string]: string | { string } })
+input.use_sets(...string)
+input.sets() -> { string }
+input.held: ((action: string) -> number) & ((action: string, seconds: number) -> boolean)
+input.tapped(action: string, seconds: number?) -> boolean
+input.combo: ((name: string, steps: { string }, window: number?) -> ()) & ((name: string) -> boolean)
 input.bind: ((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ())
 input.bindings: ((action: string) -> { string }) & (() -> { [string]: { string } })
 input.save_bindings() -> { [string]: { string } }
@@ -263,6 +278,13 @@ input.captured() -> string?
 - `repeated`: went down or auto-repeated this frame (key held): menus, text fields
 - `text`: text typed this frame (keyboard layout and IME aware, no control characters); "" if none
 - `dead_zone`: radial dead zone of the sticks, 0..0.95 (default 0.15): inside it an axis is 0, the rest is rescaled to 0..1
+- `rumble`: vibrates a gamepad, or all: the heavy and the light motor 0..1 (default: the same), seconds (default 0.2, at most 10). Vibrations add up; 0 stops them. False when there is no gamepad.
+- `rumbling`: how strongly the two motors turn now
+- `action_set`: actions that work only while their set is on: "menu", "driving"
+- `use_sets`: turns these sets on and every other one off; actions outside sets always work
+- `held`: seconds the action has been held (0 = up); with `seconds`, true in the one frame it gets that long
+- `tapped`: let go this frame after a press of at most `seconds` (default 0.25)
+- `combo`: names a series of actions, at most `window` seconds apart (default 0.35); without `steps`: was it finished this frame
 - `bind`: Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
 - `save_bindings`: the bindings as plain data for save.set: { action = { "space", "pad:a" } }
 - `load_bindings`: replaces all bindings from save_bindings; an unknown binding text is an error naming the action and the text
@@ -439,7 +461,7 @@ type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
 ### `SoundOptions` (type)
 
 ```luau
-type SoundOptions = { occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, }
+type SoundOptions = { occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, caption: string?, speaker: string?, voice: boolean?, }
 ```
 
 - `occlusion`: `boolean?` - quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
@@ -456,6 +478,9 @@ type SoundOptions = { occlusion: boolean?, doppler: boolean?, hrtf: boolean?, vo
 - `near`: `number?` - full volume up to here, in metres (default 0)
 - `falloff`: `(SoundFalloff | { { number } })?` - how it gets quieter in between: a name, or points { share of the way 0..1, volume } (default "smooth")
 - `priority`: `number?` - who is heard when there are more sounds than voices, 0..1 (default 0.5)
+- `caption`: `string?` - what a player who cannot hear it reads (a text or the key of one), and who says it
+- `speaker`: `string?`
+- `voice`: `boolean?` - spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
 
 ### `SoundFalloff` (type)
 
@@ -480,7 +505,7 @@ type SoundFile = { path: string, volume: number?, pitch: number?, weight: number
 ### `SoundSpec` (type)
 
 ```luau
-type SoundSpec = { files: string | { string | SoundFile }, pick: ("shuffle" | "random" | "order")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, }
+type SoundSpec = { files: string | { string | SoundFile }, pick: ("shuffle" | "random" | "order")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, caption: string?, speaker: string?, voice: boolean?, }
 ```
 
 A sound with a name (`sound.define`, `sounds.toml`).
@@ -502,6 +527,9 @@ A sound with a name (`sound.define`, `sounds.toml`).
 - `limit`: `number?` - most of them at once (0 = any number); the oldest makes room, or with `steal = false` the new one is not played
 - `steal`: `boolean?`
 - `cooldown`: `number?` - seconds before it can be played again
+- `caption`: `string?` - what a player who cannot hear it reads (a text or the key of one), and who says it
+- `speaker`: `string?`
+- `voice`: `boolean?` - spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
 
 ### `SoundEmitterSpec` (type)
 

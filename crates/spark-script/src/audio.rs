@@ -328,7 +328,8 @@ fn pan(v: f32, what: &str) -> LuaResult<f32> {
     if (-1.0..=1.0).contains(&v) { Ok(v) } else { Err(rt(format!("{what}: pan is -1 (left) .. 1 (right), got {v}"))) }
 }
 
-const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, doppler, bus, hrtf, near, falloff, priority";
+const PLAY_KEYS: &str =
+    "volume, pitch, pan, loop, fade_in, at, range, occlusion, doppler, bus, hrtf, near, falloff, priority, caption, speaker, voice";
 
 fn voices(v: &Value, what: &str) -> LuaResult<usize> {
     let n = to_num(v, what)?;
@@ -346,11 +347,13 @@ fn falloff(v: &Value, what: &str) -> LuaResult<Falloff> {
         _ => None,
     };
     shape.ok_or_else(|| {
-        rt(format!("{what}: expected \"smooth\", \"linear\", \"inverse\", \"flat\" or 2 to 64 points {{ {{ share of the way, volume }}, ... }}"))
+        rt(format!(
+            "{what}: expected \"smooth\", \"linear\", \"inverse\", \"flat\" or 2 to 64 points {{ {{ share of the way, volume }}, ... }}"
+        ))
     })
 }
 
-fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
+pub(crate) fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
     match v {
         Value::UserData(ud) if ud.is::<crate::types::Obj>() => Ok(SoundSource::Object(ud.borrow::<crate::types::Obj>()?.0)),
         _ => Ok(SoundSource::Point(to_vec3(v, what).map_err(|_| rt(format!("{what}: expected a position vec3(...) or an Object")))?)),
@@ -380,6 +383,9 @@ fn params(lua: &Lua, opts: Option<Table>, shot: &mut event::Shot) -> LuaResult<O
             "hrtf" => p.hrtf = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
             "priority" => p.priority = non_negative(to_num(&v, &what)?, &what)?,
+            "caption" => shot.caption = to_str(&v, &what)?,
+            "speaker" => shot.speaker = to_str(&v, &what)?,
+            "voice" => shot.voice = to_bool(&v, &what)?,
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
         }
     }
@@ -452,7 +458,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             with(lua, |w| w.audio_mut().events.define(&name, event).map_err(|e| rt(format!("sound.define: {e}"))))
         })?,
     )?;
-    sound.set("names", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio().events.names().map(String::from).collect::<Vec<_>>())))?)?;
+    sound
+        .set("names", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio().events.names().map(String::from).collect::<Vec<_>>())))?)?;
     sound.set("voices", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio().voice_count())))?)?;
     sound.set(
         "reverb_zone",

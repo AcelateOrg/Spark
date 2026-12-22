@@ -34,6 +34,7 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, spl
 
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
+use crate::audio::SoundEmitter;
 use crate::camera::CameraNode;
 use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
@@ -52,7 +53,6 @@ use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
 use crate::scenery::{FoliageComponent, WaterComponent};
 use crate::sequence::Sequence;
-use crate::audio::SoundEmitter;
 use crate::terrain::TerrainComponent;
 use crate::vehicle::Vehicle;
 use crate::world::World;

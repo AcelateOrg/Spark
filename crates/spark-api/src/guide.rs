@@ -495,6 +495,10 @@ pub const PAGES: &[Page] = &[
         ],
         items: &[
             "table:draw",
+            "type:RectOptions",
+            "type:NineOptions",
+            "type:Gradient2d",
+            "type:BoxShadow",
             "table:Tilemap",
             "table:screen",
             "table:particles2d",
@@ -531,6 +535,9 @@ pub const PAGES: &[Page] = &[
             "type:UiViewValue",
             "type:UiViewEvent",
             "type:UiTheme",
+            "type:UiStyleFields",
+            "type:UiViewChange",
+            "type:UiSurfaceOptions",
         ],
     },
     Page {
@@ -602,9 +609,18 @@ pub const PAGES: &[Page] = &[
         sections: &[
             section("Scenes and prefabs", "`.scene` and `.prefab` files: loading, saving, instantiating and spawning a node."),
             section("Assets and their ids", "`spark.assets.toml`, stable ids, renaming, missing-asset errors and `asset()`."),
-            section("Localization", "`locale.load` from CSV or JSON, language lookup and plural forms."),
+            section("Localization", "`locale.load` from CSV or JSON, language lookup, plural forms, voice-over and subtitles."),
         ],
-        items: &["fn:asset", "fn:tr", "table:scene", "table:locale", "class:Loading", "type:SceneLoadOptions"],
+        items: &[
+            "fn:asset",
+            "fn:tr",
+            "table:scene",
+            "table:locale",
+            "table:subtitles",
+            "type:SubtitleOptions",
+            "class:Loading",
+            "type:SceneLoadOptions",
+        ],
     },
     Page {
         id: "world-streaming",

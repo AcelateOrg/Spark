@@ -249,6 +249,7 @@ impl Workspace {
                 }
             }
             Action::NewFile(dir) => self.open_dialog(Dialog::NewFile { dir, name: "new.luau".into(), error: None }),
+            Action::NewInterface(dir) => self.open_dialog(Dialog::NewFile { dir, name: "menu.ui.toml".into(), error: None }),
             Action::NewFolder(dir) => self.open_dialog(Dialog::NewFolder { dir, name: String::new(), error: None }),
             Action::PreviewExport => {
                 if self.dialog.is_none() {
@@ -978,7 +979,8 @@ impl Workspace {
                     let mounting_chat = tab == Tab::Assistant;
                     // Preserve the source while discussing code, and preserve
                     // the inspector while working on an object.
-                    let beside_code = mounting_chat && matches!(self.work_tab(),Some(Tab::Doc(path)) if !super::tilemap::is_map(path));
+                    let beside_code = mounting_chat
+                        && matches!(self.work_tab(),Some(Tab::Doc(path)) if !super::tilemap::is_map(path) && !super::interface::is_interface(path));
                     let near = self.dock.find_tab(if beside_code { &Tab::Inspector } else { &Tab::SceneView });
                     self.push_near(near, tab);
                     if mounting_chat {

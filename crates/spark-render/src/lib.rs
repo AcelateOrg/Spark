@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 mod assets;
+mod backdrop;
 mod canvas;
 mod capture;
 mod clusters;

@@ -2549,13 +2549,18 @@ Y down, the screen is `screen.height` = 720 units tall (settable), width follows
 (`screen.width`). Everything scales with the window. Later calls draw on top.
 Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
 
-- `draw.rect(x, y, w, h, color?, { align="top_left", line=width })` (`line` = outline only)
+- `draw.rect(x, y, w, h, color?, { align="top_left", line=width })` (`line` = outline only). More options: `radius` (one, or four
+  corners), `gradient` (a color, or `{ to, angle, radial }`), `border` + `border_color`, `shadow` (`true`, or `{ x, y, blur, spread, color }`),
+  `blur` (of what is behind the box: frosted glass), `texture` + `region` (a rounded picture)
+- `draw.nine(texture, x, y, w, h, { border=12, scale=1, color, tile, fill })`: a frame picture; its corners keep their size
+- `draw.on_top(function() ... end)`: over everything else of the layer
 - `draw.circle(x, y, r, color?, { line })`, `draw.line(x1, y1, x2, y2, color?, width=2)`
 - `draw.polygon({x1, y1, x2, y2, ...}, color?, { line })` (convex fill; any shape with `line`)
 - `draw.sprite(tex_or_path, x, y, { w, h, scale, rotation, color, align="center", flip_x, flip_y,
   region={x, y, w, h} (pixels), grid={cols, rows}, frame=1 (1-based, wraps), fps=12 + frames={1, 2, 3} (plays them in a loop;
   all of the grid without `frames`), filter="nearest"|"linear" })`
-- `draw.text(text, x, y, { size=24, color, align="top_left", font, width (wrap), line_height, shadow=true|Color })` -> w, h
+- `draw.text(text, x, y, { size=24, color, align="top_left", font, width (wrap), line_height, shadow=true|Color })` -> w, h.
+  `outline=2, outline_color`, `glow=8, glow_color`; `smooth=true` for text that grows or turns every frame
 - `draw.measure(text, { size, font, width })` -> w, h
 - align: `top_left top top_right left center right bottom_left bottom bottom_right`
 - transform stack: `draw.push()`, `draw.pop()`, `draw.translate(x, y)`, `draw.rotate(radians)`, `draw.scale(sx, sy?)`
@@ -2727,6 +2732,87 @@ end
 - `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
 - Widgets never change `draw.layer` or the draw transform. Only the left mouse button interacts.
 
+### Moving, dragging, hints
+
+```lua
+local slots = { "sword", "apple", nil, nil }
+function render()
+    for i = 1, 4 do
+        local x = 20 + (i - 1) * 70
+        local lit = ui.animate(`slot {i}`, if ui.dragging() then 1 else 0, 0.2)   -- goes there smoothly
+        draw.rect(x, 20, 64, 64, Color.rgb(0.1, 0.1 + lit * 0.1, 0.2), { radius = 8 })
+        local dropped = ui.drop(`to {i}`, x, 20, 64, 64)
+        if dropped then slots[dropped], slots[i] = slots[i], slots[dropped] end
+        local item = slots[i]
+        if item then
+            ui.label(x + 8, 40, item)
+            ui.drag(`from {i}`, x, 20, 64, 64, i, function(px, py) ui.label(px + 8, py + 20, item) end)
+            ui.tooltip(x, 20, 64, 64, `A {item}`)
+        end
+    end
+end
+```
+
+- `ui.drag(id, x, y, w, h, payload, preview?)` -> `"click"`, `"start"`, `"drag"`, `"drop"` or nil. With `ui.navigation(true)` the accept
+  button picks up and puts down. Escape and `ui.cancel_drag()` let go.
+- `ui.drop(id, x, y, w, h, accepts?)` -> what was dropped, what hangs over it. `ui.dragging()` -> the payload in the air.
+
+### Interfaces in files
+
+A `*.ui.toml` file holds the tree of `ui.mount` and its styles. Spark Editor opens it as a picture: elements are added, moved and styled
+with the mouse, drawn by the game's own code.
+
+```toml
+# hud.ui.toml
+size = [1280, 720]
+
+[styles.card]
+background = "#141824d0"
+radius = 12
+blur = 12
+
+[root]
+kind = "overlay"
+
+[[root.children]]
+kind = "label"
+id = "score"
+text = "0"
+text_align = "center"
+text_valign = "middle"
+style = { name = "card", text_size = 28 }
+anchor = { x0 = 0.5, y0 = 0, x1 = 0.5, y1 = 0, left = -80, right = -80, top = 16, bottom = -64 }
+```
+
+```text
+ui.mount("hud", "hud.ui.toml")
+ui.view_set("hud", "score", { text = tostring(score), visible = playing })
+for _, e in ui.view("hud", 0, 0, screen.width, screen.height) do print(e.id, e.kind, e.value) end
+```
+
+`anchor` holds an element to parts of its parent: `x0 y0 x1 y1` are fractions of it, `left top right bottom` pixels inwards from there. A
+file that is saved while the game runs shows at once; what the player entered stays.
+
+### An interface in the world
+
+```lua
+local target = Texture.target(512, 320)
+local monitor, on = nil, false
+function start()
+    monitor = spawn(Mesh.quad(1.6, 1), Material.texture(target):with_unlit(), { position = vec3(0, 1.5, 0) })
+    camera.position = vec3(0, 1.5, 2)
+    camera:look_at(monitor.position)
+end
+function render()
+    ui.surface(target, { object = monitor, reach = 4 }, function()
+        if ui.button("lamp", 156, 130, 200, 60, if on then "Off" else "On") then on = not on end
+    end)
+end
+```
+
+The widgets work through the mouse, or through the middle of the view while the mouse is locked. Something in the way or a menu over
+the world stops it. `screen.width`, `screen.height` and `screen.mouse()` inside are those of the surface.
+
 ### Named styles
 
 A node's `style` is a style name or a table of fields, and `ui.define_style` names a set of fields once so a node or a
@@ -2747,6 +2833,10 @@ fields or the scope `ui.push_style` / `ui.with_style` opened. `pad` and `gap` ar
 inherited. `ui.style(name)` returns the resolved fields (colours as `"#rrggbbaa"`), `ui.style_fields(name)` only the ones
 the chain sets, `ui.styles()` the sorted names. An unknown name is the coded error `ui.style.unknown_style` naming the
 styles that do exist; `ui.mount` raises it while the tree is mounted, so a typo never draws.
+
+Looks of a style: `hover`, `pressed`, `radius`, `border_width`, `gradient`, `shadow`, `blur`, `image` with `image_border` (a frame picture),
+`outline`, `glow` of the text, and `transition`: the seconds a change of color takes. `ui.theme({ radius = 6, transition = 0.12 })` does it for
+every widget.
 
 ### Focus order
 
@@ -2848,6 +2938,7 @@ ui.mount("menu", {
   - `input.pad_axis(axis, pad?)` -> number; axes `left_x left_y right_x right_y` (-1..1, up = +1, dead zone applied),
     `lt rt` (0..1). `input.pad_stick("left"|"right", pad?)` -> x, y
   - `input.pads()` -> number connected, `input.pad_name(pad=1)` -> string or nil
+  - `input.rumble(low, high, seconds, pad?)`: vibration, 0..1 for the heavy and the light motor; `input.rumble(0)` stops it
 - `input.any_pressed()` -> any key, mouse button or pad button this frame ("press any key")
 - `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
 - `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60). Presses made during a
@@ -2886,7 +2977,13 @@ function update(dt: number)
 end
 ```
 
-- Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on)
+- Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on), and several
+  at once: `ctrl+s`, `pad:lb+pad:a`
+- `input.held(a)` -> seconds it has been held; `input.held(a, 0.6)` -> true in the frame the press gets that long; `input.tapped(a)` -> let go
+  after a short press
+- Action sets: `input.action_set("menu", { confirm = "enter" })`, `input.use_sets("menu")`. An action of a set that is off is up; the key that
+  turned a set on counts there only after it was let go.
+- Combos: `input.combo("hadouken", { "down", "right", "punch" }, 0.3)`, then `if input.combo("hadouken") then ... end`
 - `input.bind(action, binding_or_list)` / `input.bind({ action = bindings, ... })` replace the bindings; `input.bindings(action?)` reads them
 - `input.action(a)`, `input.action_pressed(a)`, `input.action_released(a)` (also correct in `fixed_update`), `input.strength(a)` 0..1,
   `input.axis(minus, plus)` -1..1, `input.vector(left, right, down, up)` -> vector with `x`, `y` and length at most 1.
@@ -3619,6 +3716,22 @@ reconnect event handlers after a restore or a replacing load.
   (logged once and reported as a `spark check` note if the key is reached during the check)
 - `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
 - `locale.languages()`, `locale.has(key)`
+- Files per language: `locale.asset("voice/hi.ogg")` finds `voice/ru/hi.ogg` or `voice/hi.ru.ogg`; `sound.play("voice/hi.ogg", { voice = true })`
+  does it by itself and shows the `hi.srt` next to the recording
+
+### Subtitles
+
+```lua
+function start()
+    subtitles.show("Who goes there?", { speaker = "Guard", seconds = 2 })
+    subtitles.show("[footsteps]", { caption = true, from = vec3(-8, 0, 0) })   -- an arrow shows the side
+    subtitles.size, subtitles.background = 32, 0.8                             -- the settings of the player
+end
+```
+
+`subtitles.play("cutscenes/intro.srt")` shows the lines of an `.srt` or `.vtt` file, with `{ sound = handle }` along with that sound. A sound
+with a `caption` (in `sound.define`, `sounds.toml` or the options of `sound.play`) shows it whenever it is heard. `subtitles.enabled` and
+`subtitles.captions` turn speech and sounds off.
 
 ## Networking (net)
 
@@ -3823,6 +3936,8 @@ desktop-only.
 - `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)
 - `window:resize(width, height)` requests a content size in logical pixels. `window:min_size(width, height)` sets the minimum
   and `window:min_size()` clears it. The window manager applies these requests.
+- For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
+- `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
 
 ## Debug overlay
 

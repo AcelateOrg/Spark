@@ -78,6 +78,7 @@ impl Workspace {
             settings.ai_endpoint = Some(self.assistant.endpoint.clone());
         }
         self.viewport.set_gpu(gpu);
+        crate::preview::gpu::share(&ctx, gpu);
         self.scene_view.set_gpu(gpu);
         self.assets.set_gpu(gpu);
         self.material_preview.set_gpu(gpu);
@@ -318,9 +319,7 @@ impl Workspace {
                 if changes.contains(&doc.path) && !doc.on_disk_change() {
                     log::info!("{} was removed on disk", doc.path.display());
                 }
-                if let Some(tiles) = doc.tiles_mut() {
-                    tiles.files_changed(&changes);
-                }
+                doc.files_changed(&changes);
             }
             self.scene_files_changed(&changes, toasts);
         }
@@ -376,7 +375,7 @@ impl Workspace {
         // A map can stay visible in a second split while Game or a studio owns
         // the sidebars. The last open document is not the active work surface.
         let Tab::Doc(path) = self.work_tab()? else { return None };
-        super::tilemap::is_map(path).then(|| path.clone())
+        (super::tilemap::is_map(path) || super::interface::is_interface(path)).then(|| path.clone())
     }
 
     /// These commands act on the editable scene only. In particular,
@@ -488,7 +487,7 @@ impl Workspace {
             });
             ui.menu_button(t("shell.edit"), |ui| {
                 if let Some(path) = self.context_doc() {
-                    if self.docs.get(&path).is_some_and(|doc| doc.is_tilemap()) {
+                    if self.docs.get(&path).is_some_and(|doc| doc.is_visual()) {
                         for (label, key, redo) in [(t("scene.undo"), Cmd::Undo, false), (t("scene.redo"), Cmd::Redo, true)] {
                             if item(ui, label, &key.keys(), true)
                                 && let Some(doc) = self.docs.get_mut(&path)
@@ -743,7 +742,7 @@ impl Workspace {
         let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_ready() } else { Ok(()) };
         // The last script remains the save target while other tabs have focus.
         // Only a *visible* tile map takes over the scene sidebars.
-        let tilemap = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_tilemap()));
+        let tilemap = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_visual()));
         let asset = self.visible_asset().map(std::path::Path::to_path_buf);
         let drawer = self.drawer_state().map(|(tab, folded)| (tab.clone(), folded));
         let current = self.work_tab().cloned();

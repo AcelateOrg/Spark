@@ -47,7 +47,7 @@ pub(crate) struct CanvasUniform {
     pub scale_offset: [f32; 4],
     /// Linear RGB the whole canvas starts from.
     pub ambient: [f32; 4],
-    /// Light count, occluder count, scene vertex count, shadow light count.
+    /// Light count, occluder count, scene vertex count, first vertex of the pictures in textures.
     pub counts: [u32; 4],
     pub lights: [CanvasLight; MAX_LIGHTS_2D],
 }
@@ -66,9 +66,11 @@ impl Renderer {
     pub(crate) fn prepare_canvas(&mut self, canvas: &Canvas, encoder: &mut wgpu::CommandEncoder) -> CanvasDrawStats {
         let scene = canvas.layer_data(Layer::Scene);
         let ui = canvas.layer_data(Layer::Ui);
+        let surfaces = canvas.surfaces();
         let stats = CanvasDrawStats {
-            draw_calls: (scene.batches.len() + ui.batches.len()) as u32,
-            quads: ((scene.vertices.len() + ui.vertices.len()) / CANVAS_VERTICES_PER_QUAD) as u32,
+            draw_calls: (scene.batches.len() + ui.batches.len() + surfaces.iter().map(|s| s.data.batches.len()).sum::<usize>()) as u32,
+            quads: ((scene.vertices.len() + ui.vertices.len() + surfaces.iter().map(|s| s.data.vertices.len()).sum::<usize>())
+                / CANVAS_VERTICES_PER_QUAD) as u32,
         };
         let scene_vertices = scene.vertices.len() as u32;
         self.canvas_ui_base = scene_vertices;
@@ -82,15 +84,16 @@ impl Renderer {
         let mut uniform = CanvasUniform {
             scale_offset: [2.0 / size.x, -2.0 / size.y, -1.0, 1.0],
             ambient: canvas.ambient().to_linear(),
-            counts: [lights.len() as u32, occluders.len() as u32, scene_vertices, 0],
+            counts: [lights.len() as u32, occluders.len() as u32, scene_vertices, scene_vertices + ui.vertices.len() as u32],
             lights: [CanvasLight::default(); MAX_LIGHTS_2D],
         };
+        let mut shadow_lights = 0;
         for (i, light) in lights.iter().enumerate() {
             // Lights set `at` in their layer's own vertex space; the shader compares a global vertex index.
             let at = if light.layer == Layer::Scene { light.at } else { light.at.saturating_add(scene_vertices) };
             let shadows = light.shadows && light.energy > 0.0 && light.radius > 0.0;
             if shadows {
-                uniform.counts[3] += 1;
+                shadow_lights += 1;
             }
             uniform.lights[i] = CanvasLight {
                 pos_radius: [light.position.x, light.position.y, light.radius, light.falloff.max(CANVAS_MIN_FALLOFF)],
@@ -110,7 +113,8 @@ impl Renderer {
 
         let stride = size_of::<Vertex2D>() as u64;
         let scene_bytes = scene.vertices.len() as u64 * stride;
-        let total = scene_bytes + ui.vertices.len() as u64 * stride;
+        let ui_end = scene_bytes + ui.vertices.len() as u64 * stride;
+        let total = ui_end + surfaces.iter().map(|s| s.data.vertices.len() as u64 * stride).sum::<u64>();
         if total > self.canvas_vertices.size() {
             self.canvas_vertices = vertex_buffer(&self.device, total.next_power_of_two());
         }
@@ -120,6 +124,24 @@ impl Renderer {
         if !ui.vertices.is_empty() {
             self.queue.write_buffer(&self.canvas_vertices, scene_bytes, bytemuck::cast_slice(&ui.vertices));
         }
+
+        // One transform serves every target: the vertices of a picture in a texture are put in the space of the screen.
+        let mut at = ui_end;
+        for surface in surfaces.iter().filter(|s| !s.data.is_empty()) {
+            let k = size / surface.size;
+            let moved: Vec<Vertex2D> =
+                surface.data.vertices.iter().map(|v| Vertex2D { pos: [v.pos[0] * k.x, v.pos[1] * k.y], ..*v }).collect();
+            self.queue.write_buffer(&self.canvas_vertices, at, bytemuck::cast_slice(&moved));
+            at += moved.len() as u64 * stride;
+        }
+
+        let shapes: &[u8] = bytemuck::cast_slice(canvas.shapes());
+        if shapes.len() as u64 > self.canvas_shapes.size() {
+            self.canvas_shapes = shape_buffer(&self.device, (shapes.len() as u64).next_power_of_two());
+            self.canvas_bind_group =
+                canvas_group(&self.device, &self.canvas_layout, &self.canvas_buffer, &self.canvas_shadow_view, &self.canvas_shapes);
+        }
+        self.queue.write_buffer(&self.canvas_shapes, 0, shapes);
 
         let fonts = &canvas.fonts;
         if fonts.version() != self.glyph_version {
@@ -153,7 +175,8 @@ impl Renderer {
             }
             self.glyph_version = fonts.version();
         }
-        self.encode_canvas_shadows(encoder, lights.len() as u32, uniform.counts[3], uniform.counts[1]);
+        self.draw_canvas_surfaces(encoder, canvas, ui_end / stride);
+        self.encode_canvas_shadows(encoder, lights.len() as u32, shadow_lights, uniform.counts[1]);
         stats
     }
 
@@ -184,6 +207,10 @@ impl Renderer {
                 CanvasTexture::White => &self.white,
                 CanvasTexture::Texture(id) => self.textures.get(id.0 as usize).unwrap_or(&self.white),
                 CanvasTexture::Glyphs => self.glyphs.as_ref().unwrap_or(&self.white),
+                CanvasTexture::Backdrop(_) => match self.backdrop.result() {
+                    Some(blurred) => blurred,
+                    None => continue,
+                },
             };
             pass.set_bind_group(1, if b.nearest { &tex.nearest_clamp } else { &tex.linear_clamp }, &[]);
             pass.draw(base + b.start..base + b.start + b.count, 0..1);
@@ -192,30 +219,78 @@ impl Renderer {
 
     /// The 2D "ui" layer over a finished picture, in a pass of its own.
     pub(crate) fn draw_ui_layer(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         format: wgpu::TextureFormat,
         world: &World,
     ) {
         let batches = &world.canvas.layer_data(Layer::Ui).batches;
-        if batches.is_empty() {
-            return;
+        // A blurred panel needs the picture so far: the pass ends before it and goes on over the same image.
+        let mut rest = batches.as_slice();
+        let mut grabs = 0;
+        let mut last = None;
+        while !rest.is_empty() {
+            let blurred = |b: &Batch| matches!(b.texture, CanvasTexture::Backdrop(_));
+            if let CanvasTexture::Backdrop(radius) = rest[0].texture
+                && (grabs < crate::backdrop::MAX_GRABS || last.is_none())
+            {
+                grabs += 1;
+                if !self.blur_backdrop(encoder, view, format, radius) {
+                    rest = &rest[1..];
+                    continue;
+                }
+                last = Some(radius);
+            }
+            // The panel itself and everything up to the next one.
+            let end = 1 + rest[1..].iter().position(blurred).unwrap_or(rest.len() - 1);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("spark canvas ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.draw_canvas_batches(&mut pass, format, &rest[..end], self.canvas_ui_base);
+            rest = &rest[end..];
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("spark canvas ui"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        self.draw_canvas_batches(&mut pass, format, batches, self.canvas_ui_base);
+    }
+
+    /// Pictures a game drew into textures this frame (screens in the world).
+    fn draw_canvas_surfaces(&mut self, encoder: &mut wgpu::CommandEncoder, canvas: &Canvas, first: u64) {
+        let mut base = first as u32;
+        for surface in canvas.surfaces() {
+            let start = base;
+            base += surface.data.vertices.len() as u32;
+            let Some(target) = self.textures.get(surface.texture.0 as usize).map(|t| t.texture.clone()) else { continue };
+            if !target.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT) || target.format() != COLOR_FORMAT {
+                continue;
+            }
+            let view = target.create_view(&wgpu::TextureViewDescriptor { mip_level_count: Some(1), ..Default::default() });
+            let [r, g, b, a] = surface.background.to_linear().map(f64::from);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("spark canvas surface"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.draw_canvas_batches(&mut pass, COLOR_FORMAT, &surface.data.batches, start);
+            drop(pass);
+            self.mip_gen.generate_in(&self.device, encoder, &target, crate::mips::MipMode::Color);
+        }
     }
 
     pub(crate) fn ensure_canvas_pipeline(&mut self, format: wgpu::TextureFormat) {
@@ -258,6 +333,34 @@ impl Renderer {
             self.draw_canvas_batches(&mut pass, self.scene_format, &scene_layer.batches, 0);
         }
     }
+}
+
+/// Storage for the looks of shaped boxes.
+pub(crate) fn shape_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark canvas shapes"),
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+pub(crate) fn canvas_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    shadows: &wgpu::TextureView,
+    shapes: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("spark canvas"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shadows) },
+            wgpu::BindGroupEntry { binding: 2, resource: shapes.as_entire_binding() },
+        ],
+    })
 }
 
 pub(crate) fn canvas_pipeline(

@@ -22,7 +22,7 @@ pub(in crate::workspace) fn inspector_ui(
     problems: &Problems,
     actions: &mut Vec<Action>,
 ) {
-    if let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) {
+    if let Some(doc) = docs.get_mut(path).filter(|d| !d.is_visual()) {
         ui.push_id(("code-context", path), |ui| panel(ui, doc, root, problems, actions, false));
     }
 }

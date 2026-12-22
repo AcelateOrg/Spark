@@ -240,6 +240,40 @@ impl Fonts {
             return *g;
         }
         let (m, bitmap) = self.font(font).rasterize_indexed(index, px as f32);
+        self.store(key, m, &bitmap)
+    }
+
+    /// The same glyph as a distance field, measured at [`crate::distance::FIELD_PX`] pixels.
+    pub(crate) fn field_glyph(&mut self, font: FontId, index: u16) -> Glyph {
+        use crate::distance::{FIELD_PX, SPREAD, field};
+        // No font is drawn this large: the key cannot meet one of a plain glyph.
+        let key = (font.0, index, u16::MAX);
+        if let Some(g) = self.cache.get(&key) {
+            return *g;
+        }
+        let (mut m, bitmap) = self.font(font).rasterize_indexed(index, f32::from(FIELD_PX));
+        if m.width == 0 || m.height == 0 {
+            return self.store(key, m, &bitmap);
+        }
+        let (bitmap, width, height) = field(&bitmap, m.width, m.height);
+        (m.width, m.height) = (width, height);
+        m.xmin -= SPREAD as i32;
+        m.ymin -= SPREAD as i32;
+        self.store(key, m, &bitmap)
+    }
+
+    pub(crate) fn field_shaped(&mut self, glyph: ShapedGlyph) -> Glyph {
+        self.field_glyph(glyph.font, glyph.index)
+    }
+
+    /// The font and glyph number that draw `ch`.
+    pub(crate) fn find_glyph(&self, font: FontId, ch: char) -> (FontId, u16) {
+        let font = if self.contains(font) { font } else { FontId::DEFAULT };
+        let found = self.font_with(font, ch);
+        (found, self.font(found).lookup_glyph_index(ch))
+    }
+
+    fn store(&mut self, key: (u32, u16, u16), m: fontdue::Metrics, bitmap: &[u8]) -> Glyph {
         let mut glyph = Glyph {
             offset: Vec2::new(m.xmin as f32, -(m.ymin as f32 + m.height as f32)),
             size: Vec2::new(m.width as f32, m.height as f32),

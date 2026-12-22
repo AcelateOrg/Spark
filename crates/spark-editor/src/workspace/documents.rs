@@ -22,6 +22,7 @@ use engine::file_tx::{self, Revision};
 use spark_project::import_profile::{self, ImportProfile};
 
 use super::ImportPin;
+use super::interface::{InterfaceEditor, is_interface};
 use super::tilemap::{TileEditor, is_map};
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{t, tf};
@@ -61,6 +62,7 @@ pub struct Document {
     highlight: Option<(u64, Arc<egui::Galley>)>,
     layout: text_layout::Cache,
     tiles: Option<Box<TileEditor>>,
+    interface: Option<Box<InterfaceEditor>>,
     json_history: JsonHistory,
 }
 
@@ -162,6 +164,7 @@ impl Document {
             highlight: None,
             layout: Default::default(),
             tiles: is_map(path).then(Box::default),
+            interface: is_interface(path).then(Box::default),
             json_history: JsonHistory::Fresh,
         }
     }
@@ -235,29 +238,57 @@ impl Document {
             }
             tiles.as_text = as_text;
         }
+        if let Some(interface) = &mut self.interface {
+            if !as_text {
+                self.json_history.leave_text(&self.text);
+            }
+            interface.as_text = as_text;
+        }
     }
 
     pub(super) fn tiles_loading(&self) -> bool {
         self.tiles.as_deref().is_some_and(TileEditor::loading)
     }
 
-    pub(super) fn is_tilemap(&self) -> bool {
-        self.tiles.as_deref().is_some_and(|tiles| !tiles.as_text)
+    /// Shown as a picture to edit and not as text: a tile map or an interface.
+    pub(super) fn is_visual(&self) -> bool {
+        self.tiles.as_deref().is_some_and(|tiles| !tiles.as_text) || self.is_interface()
     }
 
-    pub(super) fn tiles_mut(&mut self) -> Option<&mut TileEditor> {
-        self.tiles.as_deref_mut()
+    pub(super) fn is_interface(&self) -> bool {
+        self.interface.as_deref().is_some_and(|interface| !interface.as_text)
+    }
+
+    pub(super) fn select_element(&mut self, id: &str) {
+        if let Some(interface) = &mut self.interface {
+            interface.select(id, &self.text);
+        }
+    }
+
+    pub(super) fn files_changed(&mut self, changes: &std::collections::HashSet<PathBuf>) {
+        if let Some(tiles) = &mut self.tiles {
+            tiles.files_changed(changes);
+        }
+        if let Some(interface) = &mut self.interface {
+            interface.files_changed();
+        }
     }
 
     pub(super) fn tile_panels(&mut self, ui: &mut egui::Ui, inspector: bool) {
         if let Some(tiles) = &mut self.tiles {
             tiles.panel(ui, inspector);
         }
+        if let Some(interface) = &mut self.interface {
+            interface.panel(ui, inspector, &mut self.text);
+        }
     }
 
     pub(super) fn tile_history(&mut self, redo: bool) {
         if let Some(tiles) = self.tiles.as_mut().filter(|v| !v.as_text) {
             tiles.history(redo, &mut self.text);
+        }
+        if let Some(interface) = self.interface.as_mut().filter(|v| !v.as_text) {
+            interface.history(redo, &mut self.text);
         }
     }
 
@@ -287,6 +318,7 @@ impl Document {
             (self.text, self.crlf) = editable_text(draft.text);
         }
         self.tiles = is_map(&self.path).then(Box::default);
+        self.interface = is_interface(&self.path).then(Box::default);
         self.json_history = JsonHistory::Fresh;
     }
 
@@ -365,7 +397,12 @@ impl Document {
         // A watcher reload isn't a decision about the recovery banner.
         fresh.draft = self.draft.take();
         fresh.draft_slot = self.draft_slot;
-        fresh.set_text_view(self.tiles.as_deref().is_some_and(|tiles| tiles.as_text));
+        fresh.set_text_view(
+            self.tiles.as_deref().is_some_and(|tiles| tiles.as_text)
+                || self.interface.as_deref().is_some_and(|interface| interface.as_text),
+        );
+        // What is selected, and the steps to undo, outlive a save by another program.
+        fresh.interface = self.interface.take();
         fresh.goto = self.goto;
         fresh.cursor = self.cursor;
         *self = fresh;
@@ -436,6 +473,7 @@ impl Documents {
                 doc.path = new.clone();
                 doc.lang = Lang::from_path(&new);
                 doc.tiles = is_map(&new).then(Box::default);
+                doc.interface = is_interface(&new).then(Box::default);
                 doc.json_history = JsonHistory::Fresh;
                 doc.highlight = None;
                 doc.navigation = navigation::Navigation::default();
@@ -492,6 +530,12 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
     let id = egui::Id::new(("code-editor", &doc.path));
     if let Some(tiles) = &mut doc.tiles
         && ui.push_id(&doc.path, |ui| tiles.ui(ui, root, &doc.path, &mut doc.text)).inner
+    {
+        doc.json_history.leave_text(&doc.text);
+        return EditorEvent::None;
+    }
+    if let Some(interface) = &mut doc.interface
+        && ui.push_id(&doc.path, |ui| interface.ui(ui, root, &mut doc.text)).inner
     {
         doc.json_history.leave_text(&doc.text);
         return EditorEvent::None;

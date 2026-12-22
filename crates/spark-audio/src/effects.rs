@@ -49,8 +49,7 @@ impl<T, const N: usize> Build<T, N> {
 impl<T: Sound<N>, const N: usize> EffectBuilder for Build<T, N> {
     type Handle = EffectHandle<N>;
     fn build(self) -> (Box<dyn Effect>, Self::Handle) {
-        let values =
-            Arc::new(Values { to: self.0.map(|v| AtomicU32::new(v.to_bits())), fade: AtomicU32::new(0.005f32.to_bits()) });
+        let values = Arc::new(Values { to: self.0.map(|v| AtomicU32::new(v.to_bits())), fade: AtomicU32::new(0.005f32.to_bits()) });
         (Box::new(Running { values: values.clone(), now: self.0, idle: true, sound: T::default() }), EffectHandle(values))
     }
 }

@@ -13,13 +13,18 @@ Y down, the screen is `screen.height` = 720 units tall (settable), width follows
 (`screen.width`). Everything scales with the window. Later calls draw on top.
 Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
 
-- `draw.rect(x, y, w, h, color?, { align="top_left", line=width })` (`line` = outline only)
+- `draw.rect(x, y, w, h, color?, { align="top_left", line=width })` (`line` = outline only). More options: `radius` (one, or four
+  corners), `gradient` (a color, or `{ to, angle, radial }`), `border` + `border_color`, `shadow` (`true`, or `{ x, y, blur, spread, color }`),
+  `blur` (of what is behind the box: frosted glass), `texture` + `region` (a rounded picture)
+- `draw.nine(texture, x, y, w, h, { border=12, scale=1, color, tile, fill })`: a frame picture; its corners keep their size
+- `draw.on_top(function() ... end)`: over everything else of the layer
 - `draw.circle(x, y, r, color?, { line })`, `draw.line(x1, y1, x2, y2, color?, width=2)`
 - `draw.polygon({x1, y1, x2, y2, ...}, color?, { line })` (convex fill; any shape with `line`)
 - `draw.sprite(tex_or_path, x, y, { w, h, scale, rotation, color, align="center", flip_x, flip_y,
   region={x, y, w, h} (pixels), grid={cols, rows}, frame=1 (1-based, wraps), fps=12 + frames={1, 2, 3} (plays them in a loop;
   all of the grid without `frames`), filter="nearest"|"linear" })`
-- `draw.text(text, x, y, { size=24, color, align="top_left", font, width (wrap), line_height, shadow=true|Color })` -> w, h
+- `draw.text(text, x, y, { size=24, color, align="top_left", font, width (wrap), line_height, shadow=true|Color })` -> w, h.
+  `outline=2, outline_color`, `glow=8, glow_color`; `smooth=true` for text that grows or turns every frame
 - `draw.measure(text, { size, font, width })` -> w, h
 - align: `top_left top top_right left center right bottom_left bottom bottom_right`
 - transform stack: `draw.push()`, `draw.pop()`, `draw.translate(x, y)`, `draw.rotate(radians)`, `draw.scale(sx, sy?)`
@@ -181,7 +186,9 @@ Signatures, field names, defaults and units for the items on this page. The full
 ### `draw` (table)
 
 ```luau
-draw.rect(x: number, y: number, w: number, h: number, color: ColorLike?, opts: { align: Align?, line: number? }?)
+draw.rect(x: number, y: number, w: number, h: number, color: ColorLike?, opts: RectOptions?)
+draw.nine(texture: Texture | string, x: number, y: number, w: number, h: number, opts: NineOptions?)
+draw.on_top(body: () -> ())
 draw.circle(x: number, y: number, r: number, color: ColorLike?, opts: { line: number? }?)
 draw.line(x1: number, y1: number, x2: number, y2: number, color: ColorLike?, width: number?)
 draw.polygon(points: { number }, color: ColorLike?, opts: { line: number? }?)
@@ -205,11 +212,61 @@ draw.pixel_camera(x: number, y: number, zoom: number?)
 draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean)
 ```
 
+- `nine`: a frame picture: its corners keep their size, its edges and its middle stretch
+- `on_top`: draws what the function draws over everything else of the layer
 - `light2d`: Light what is drawn after it on its layer: a point of light with a radius, applied per pixel on the GPU. `shadows` makes 2D bodies and solid tile cells (merged into long walls) between it and a shape cast a shadow; `soft` is the width of the shadow edge in pixels. `layer` defaults to the current draw layer.
 - `bones`: Draws the bones of an object's attached 2D skeleton as lines and joints.
 - `text`: Draw on the active canvas layer at x,y in virtual pixels; return the text block's width and height.
 - `camera`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
 - `pixel_camera`: Snap the camera to the active layer's pixel grid and use nearest-neighbour filtering.
+
+### `RectOptions` (type)
+
+```luau
+type RectOptions = { align: Align?, line: number?, radius: (number | { number })?, gradient: Gradient2d?, border: number?, border_color: ColorLike?, shadow: BoxShadow?, blur: number?, texture: (Texture | string)?, region: { number }?, filter: ("nearest" | "linear")?, }
+```
+
+- `align`: `Align?`
+- `line`: `number?` - only an outline, this wide
+- `radius`: `(number | { number })?` - corner radius: one, or top left, top right, bottom right, bottom left
+- `gradient`: `Gradient2d?`
+- `border`: `number?`
+- `border_color`: `ColorLike?`
+- `shadow`: `BoxShadow?`
+- `blur`: `number?` - blurs what was drawn behind the box, 0..64 (on the ui layer)
+- `texture`: `(Texture | string)?`
+- `region`: `{ number }?` - the part of the texture, in pixels: x, y, width, height
+- `filter`: `("nearest" | "linear")?`
+
+### `NineOptions` (type)
+
+```luau
+type NineOptions = { border: (number | { number })?, scale: number?, color: ColorLike?, tile: boolean?, fill: boolean?, region: { number }?, filter: ("nearest" | "linear")?, }
+```
+
+- `border`: `(number | { number })?` - width of the frame in texture pixels: one, or left, top, right, bottom
+- `scale`: `number?` - size of the frame on the screen against its size in the texture (default 1)
+- `color`: `ColorLike?`
+- `tile`: `boolean?` - repeat the edges and the middle instead of stretching them
+- `fill`: `boolean?` - false leaves the middle out
+- `region`: `{ number }?`
+- `filter`: `("nearest" | "linear")?`
+
+### `Gradient2d` (type)
+
+```luau
+type Gradient2d = ColorLike | { to: ColorLike, angle: number?, radial: boolean? }
+```
+
+A second color, or a table: `angle` in radians (0 = to the right, default a quarter turn = down), `radial` = from the middle.
+
+### `BoxShadow` (type)
+
+```luau
+type BoxShadow = boolean | ColorLike | { x: number?, y: number?, blur: number?, spread: number?, color: ColorLike? }
+```
+
+`true`, a color, or a table; `spread` makes it larger than the box.
 
 ### `Tilemap` (table)
 
@@ -346,7 +403,7 @@ skeleton2d:tostring() -> string
 ### `TextOptions` (type)
 
 ```luau
-type TextOptions = { size: number?, color: ColorLike?, align: Align?, font: Font?, width: number?, line_height: number?, shadow: (boolean | ColorLike)?, }
+type TextOptions = { size: number?, color: ColorLike?, align: Align?, font: Font?, width: number?, line_height: number?, shadow: (boolean | ColorLike)?, outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?, smooth: boolean?, }
 ```
 
 - `size`: `number?`
@@ -356,4 +413,9 @@ type TextOptions = { size: number?, color: ColorLike?, align: Align?, font: Font
 - `width`: `number?`
 - `line_height`: `number?`
 - `shadow`: `(boolean | ColorLike)?`
+- `outline`: `number?` - width of a line around the letters, and its color (default black)
+- `outline_color`: `ColorLike?`
+- `glow`: `number?` - how far the letters glow, and in what color (default: that of the text)
+- `glow_color`: `ColorLike?`
+- `smooth`: `boolean?` - drawn from a shape that stays sharp at any size and rotation: for text that is scaled every frame
 

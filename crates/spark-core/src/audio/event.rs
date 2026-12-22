@@ -76,6 +76,13 @@ pub struct SoundEvent {
     /// Seconds before it can be played again.
     #[reflect(range = 0.0..=3600.0, clamp, unit = "s")]
     pub cooldown: f32,
+    /// What a player who cannot hear it reads: a text or the key of one. Empty = nothing.
+    pub caption: String,
+    /// Who says the caption.
+    pub speaker: String,
+    /// Spoken: played in the language of the game (see [`crate::locale::Locale::asset`]), with the subtitles of the
+    /// `.srt` or `.vtt` file next to it.
+    pub voice: bool,
 }
 
 impl Default for SoundEvent {
@@ -98,6 +105,9 @@ impl Default for SoundEvent {
             limit: 0,
             steal: true,
             cooldown: 0.0,
+            caption: String::new(),
+            speaker: String::new(),
+            voice: false,
         }
     }
 }
@@ -120,13 +130,16 @@ pub struct SoundEvents {
 }
 
 /// A sound about to be played.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Shot {
     pub path: String,
     pub params: PlayParams,
     pub reach: Reach,
     /// The event it came from.
     pub event: Option<String>,
+    pub caption: String,
+    pub speaker: String,
+    pub voice: bool,
 }
 
 impl SoundEvent {
@@ -241,7 +254,7 @@ impl SoundEvents {
 /// What a name or a path sounds like now. `None`: it is not its turn (a cooldown, a limit).
 pub fn shot(world: &mut World, name: &str) -> Option<Shot> {
     if !world.audio.events.list.contains_key(name) {
-        return Some(Shot { path: name.into(), params: PlayParams::default(), reach: Reach::default(), event: None });
+        return Some(Shot { path: name.into(), ..Default::default() });
     }
     let now = world.time.elapsed;
     let audio = &mut world.audio;
@@ -281,15 +294,22 @@ pub fn shot(world: &mut World, name: &str) -> Option<Shot> {
         },
         reach: Reach { range: e.range, near: e.near, falloff: e.falloff.into() },
         event: Some(name.into()),
+        caption: e.caption.clone(),
+        speaker: e.speaker.clone(),
+        voice: e.voice,
     })
 }
 
 /// Plays a shot, somewhere or everywhere.
 pub fn play(world: &mut World, mut shot: Shot, at: Option<SoundSource>) -> Result<SoundId, String> {
+    if shot.voice {
+        shot.path = world.locale.asset(&world.assets, &shot.path);
+    }
     let path = world.assets.resolve(&shot.path)?;
     if !crate::vfs::is_file(&path) {
         return Err(format!("file not found: '{}' (looked at {})", shot.path, path.display()));
     }
+    let range = shot.reach.range;
     let id = match at {
         Some(source) => {
             let place = match source {
@@ -297,7 +317,7 @@ pub fn play(world: &mut World, mut shot: Shot, at: Option<SoundSource>) -> Resul
                 SoundSource::Object(o) => world.scene.world_position(o),
                 SoundSource::Point(p) => p,
             };
-            let id = world.audio.play_at(path, shot.params, source, shot.reach.range);
+            let id = world.audio.play_at(path, shot.params, source, range);
             world.audio.set_reach(id, shot.reach);
             world.audio.note_position(id, place);
             id
@@ -310,6 +330,11 @@ pub fn play(world: &mut World, mut shot: Shot, at: Option<SoundSource>) -> Resul
     };
     if let Some(e) = shot.event.and_then(|name| world.audio.events.list.get_mut(&name)) {
         e.live.push(id);
+    }
+    if !shot.caption.is_empty() {
+        crate::subtitles::caption(world, shot.caption, shot.speaker, id, at.map(|source| (source, range)));
+    } else if shot.voice {
+        crate::subtitles::beside(world, &shot.path, shot.speaker, id, at);
     }
     Ok(id)
 }

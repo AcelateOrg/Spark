@@ -79,6 +79,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let steps = world.time.fixed_steps();
     world.phases.begin_frame(steps);
     let mut t = world.profile.mark();
+    world.input.advance(world.time.unscaled_dt);
     // As it was when the frame began: the key that ends the pause belongs to the pause.
     let paused = world.time.is_paused();
     world.phases.enter(FramePhase::RenderPreparation);
@@ -138,6 +139,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let dt = world.time.dt;
     world.phases.enter(FramePhase::Ui);
     t = world.profile.mark();
+    world.ui.dt = world.time.unscaled_dt;
     world.ui.begin(&world.canvas, &world.input);
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::ObjectScripts);
@@ -155,6 +157,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     crate::sequence::update(world, dt);
     crate::audio::emitter::update(world);
+    crate::subtitles::update(world, dt);
     crate::animation::update(world, dt);
     // Skinning and IK have written the final bone transforms, including frames with no fixed step.
     crate::cloth::sync_pins(world);
@@ -186,7 +189,9 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.profile.record(Phase::Scripts, t);
     world.phases.enter(FramePhase::Ui);
     t = world.profile.mark();
+    crate::subtitles::draw(world);
     world.ui.end();
+    world.canvas.finish();
     world.phases.enter(FramePhase::Cleanup);
     world.input.end_frame();
     if paused {

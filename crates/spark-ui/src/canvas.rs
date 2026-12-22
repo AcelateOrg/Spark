@@ -12,6 +12,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine2, Vec2};
 
+use crate::distance::{FIELD_PX, SPREAD};
+use crate::shape::{BoxLook, MAX_BLUR, MAX_SHAPES, ShapeKind, ShapeRecord, TextLook, fit_radius};
 use crate::text::{FontId, Fonts, MAX_GLYPH_PX, wrap_lines};
 use spark_types::Color;
 use spark_types::TextureId;
@@ -31,6 +33,8 @@ pub struct Vertex2D {
     pub pos: [f32; 2],
     pub uv: [f32; 2],
     pub color: [f32; 4],
+    /// Index in [`Canvas::shapes`]; 0 = plain color and texture.
+    pub shape: u32,
 }
 
 /// What a batch samples.
@@ -41,6 +45,8 @@ pub enum CanvasTexture {
     Texture(TextureId),
     /// The glyph atlas of [`Fonts`].
     Glyphs,
+    /// The picture already on the screen, blurred by this many real pixels.
+    Backdrop(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,6 +142,7 @@ struct RawVertex2D {
     pos: Vec2,
     uv: Vec2,
     base: [f32; 4],
+    shape: u32,
 }
 
 /// Which point of a shape / sprite / text block sits at the given position.
@@ -219,11 +226,66 @@ pub struct TextParams {
     pub width: Option<f32>,
     /// Line spacing multiplier.
     pub line_height: f32,
+    pub look: TextLook,
 }
 
 impl Default for TextParams {
     fn default() -> Self {
-        Self { size: 24.0, color: Color::WHITE, align: Align::TOP_LEFT, font: FontId::DEFAULT, width: None, line_height: 1.0 }
+        Self {
+            size: 24.0,
+            color: Color::WHITE,
+            align: Align::TOP_LEFT,
+            font: FontId::DEFAULT,
+            width: None,
+            line_height: 1.0,
+            look: TextLook::default(),
+        }
+    }
+}
+
+/// A picture drawn into a texture this frame (a screen in the 3D world, a minimap).
+#[derive(Clone, Debug)]
+pub struct Surface {
+    /// A render target of the asset store.
+    pub texture: TextureId,
+    /// Its size in virtual pixels: the space of its vertices.
+    pub size: Vec2,
+    pub background: Color,
+    pub data: LayerData,
+}
+
+/// What the screen was drawing when a surface began.
+#[derive(Debug)]
+struct SurfaceScope {
+    pixels: (u32, u32),
+    size: Vec2,
+    stack: Vec<Affine2>,
+    transform: Affine2,
+    clip: Option<[f32; 4]>,
+    layer: Layer,
+    on_top: bool,
+}
+
+/// Options for [`Canvas::nine_slice`].
+#[derive(Clone, Copy, Debug)]
+pub struct NineSlice {
+    /// Width of the frame in texture pixels: left, top, right, bottom.
+    pub border: [f32; 4],
+    /// Drawn size of one texture pixel.
+    pub scale: f32,
+    pub color: Color,
+    /// Repeats the edges and the middle instead of stretching them.
+    pub tile: bool,
+    /// Draws the middle.
+    pub fill: bool,
+    /// Part of the texture in pixels: x, y, w, h. Default: whole texture.
+    pub region: Option<[f32; 4]>,
+    pub nearest: Option<bool>,
+}
+
+impl Default for NineSlice {
+    fn default() -> Self {
+        Self { border: [0.0; 4], scale: 1.0, color: Color::WHITE, tile: false, fill: true, region: None, nearest: None }
     }
 }
 
@@ -241,6 +303,14 @@ pub struct Canvas {
     transform: Affine2,
     stack: Vec<Affine2>,
     layers: [LayerData; 2],
+    /// Drawn over the rest of the "ui" layer (tooltips, a dragged icon): joined to it at the end of the frame.
+    top: LayerData,
+    on_top: bool,
+    /// Pictures drawn into textures this frame, and the one being drawn.
+    surfaces: Vec<Surface>,
+    surface: Option<SurfaceScope>,
+    /// Looks of the boxes and text of this frame; the first is the plain one.
+    shapes: Vec<ShapeRecord>,
     /// 2D lights added this frame, in draw order (see [`Canvas::add_light`]).
     lights: Vec<Light2d>,
     /// Occluder line segments of this frame in screen space (see [`Canvas::add_occluders`]).
@@ -266,6 +336,11 @@ impl Default for Canvas {
             transform: Affine2::IDENTITY,
             stack: Vec::new(),
             layers: Default::default(),
+            top: LayerData::default(),
+            on_top: false,
+            surfaces: Vec::new(),
+            surface: None,
+            shapes: vec![ShapeRecord::default()],
             lights: Vec::new(),
             occluders: Vec::new(),
             ambient: Color::WHITE,
@@ -298,6 +373,12 @@ impl Canvas {
             l.batches.clear();
         }
         self.transform = Affine2::IDENTITY;
+        self.top.vertices.clear();
+        self.top.batches.clear();
+        self.on_top = false;
+        self.surfaces.clear();
+        self.surface = None;
+        self.shapes.truncate(1);
         self.stack.clear();
         self.clip = None;
         self.layer = Layer::Ui;
@@ -329,26 +410,29 @@ impl Canvas {
     }
 
     fn height(&self) -> f32 {
+        if let Some(s) = &self.surface {
+            return s.size.y;
+        }
         if self.virtual_height > 0.0 { self.virtual_height } else { self.output.1 as f32 }
     }
 
     /// Screen size in virtual pixels.
     pub fn size(&self) -> Vec2 {
+        if let Some(s) = &self.surface {
+            return s.size;
+        }
         let h = self.height();
         Vec2::new(h * self.output.0 as f32 / self.output.1 as f32, h)
     }
 
     /// Real pixels per virtual pixel.
     pub fn scale(&self) -> f32 {
-        self.output.1 as f32 / self.height()
+        self.target().1 as f32 / self.height()
     }
 
     /// Physical pixels per virtual pixel on the currently selected drawing layer.
     pub fn layer_pixel_scale(&self) -> Vec2 {
-        let (width, height) = match self.layer {
-            Layer::Ui => self.output,
-            Layer::Scene => self.internal,
-        };
+        let (width, height) = self.target();
         Vec2::new(width as f32, height as f32) / self.size()
     }
 
@@ -370,7 +454,71 @@ impl Canvas {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.iter().all(LayerData::is_empty)
+        self.layers.iter().all(LayerData::is_empty) && self.surfaces.iter().all(|s| s.data.is_empty())
+    }
+
+    /// Looks of this frame's boxes, by [`Vertex2D::shape`].
+    pub fn shapes(&self) -> &[ShapeRecord] {
+        &self.shapes
+    }
+
+    /// Pictures drawn into textures this frame.
+    pub fn surfaces(&self) -> &[Surface] {
+        &self.surfaces
+    }
+
+    /// Size in real pixels of the picture being drawn into.
+    fn target(&self) -> (u32, u32) {
+        match (&self.surface, self.layer) {
+            (Some(s), _) => s.pixels,
+            (None, Layer::Ui) => self.output,
+            (None, Layer::Scene) => self.internal,
+        }
+    }
+
+    /// Inside [`Canvas::begin_surface`].
+    pub fn in_surface(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    /// Draws into a texture until [`Canvas::end_surface`]: `size` is its size in virtual pixels, `pixels` in texels.
+    /// Text drawn into it is as sharp as the texture allows. False inside another surface.
+    pub fn begin_surface(&mut self, texture: TextureId, pixels: (u32, u32), size: Vec2, background: Color) -> bool {
+        if self.surface.is_some() {
+            return false;
+        }
+        self.surfaces.push(Surface { texture, size, background, data: LayerData::default() });
+        let stack = std::mem::take(&mut self.stack);
+        let transform = std::mem::replace(&mut self.transform, Affine2::IDENTITY);
+        self.surface =
+            Some(SurfaceScope { pixels, size, stack, transform, clip: self.clip.take(), layer: self.layer, on_top: self.on_top });
+        self.on_top = false;
+        true
+    }
+
+    /// Back to the screen, with the transform and clip it had.
+    pub fn end_surface(&mut self) {
+        if let Some(s) = self.surface.take() {
+            self.stack = s.stack;
+            self.transform = s.transform;
+            self.clip = s.clip;
+            self.layer = s.layer;
+            self.on_top = s.on_top;
+        }
+    }
+
+    /// Draws over everything else of the "ui" layer until it is turned off again. Returns the previous state.
+    pub fn set_on_top(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.on_top, on)
+    }
+
+    /// Ends the drawing of a frame: what was drawn on top joins the "ui" layer. Called by the frame runner.
+    pub fn finish(&mut self) {
+        let ui = &mut self.layers[Layer::Ui as usize];
+        let base = ui.vertices.len() as u32;
+        ui.vertices.append(&mut self.top.vertices);
+        ui.batches.extend(self.top.batches.drain(..).map(|b| Batch { start: b.start + base, ..b }));
+        self.on_top = false;
     }
 
     // ---- transform stack ------------------------------------------------------------------
@@ -442,7 +590,8 @@ impl Canvas {
     /// Adds a light of the current frame: it lights what is drawn after it on its layer. Position and reach are in the
     /// space of the draw calls that follow it, like a `draw.*` position.
     pub fn add_light(&mut self, mut light: Light2d) {
-        if !light.position.is_finite() || !light.radius.is_finite() {
+        // A picture in a texture is lit by the world it hangs in.
+        if self.surface.is_some() || !light.position.is_finite() || !light.radius.is_finite() {
             return;
         }
         // The vertices are stored in screen space: the light follows the transform that is active when it is added.
@@ -505,7 +654,7 @@ impl Canvas {
     /// A vertex whose color is already linear: a quad converts its one color once instead of once per corner, and
     /// `Color::to_linear` does three `powf` calls (a tilemap emits tens of thousands of vertices a frame).
     fn raw_vertex_linear(&self, p: Vec2, uv: Vec2, base: [f32; 4]) -> RawVertex2D {
-        RawVertex2D { pos: self.transform.transform_point2(p), uv, base }
+        RawVertex2D { pos: self.transform.transform_point2(p), uv, base, shape: 0 }
     }
 
     fn emit(&mut self, texture: CanvasTexture, nearest: bool, raw: &[RawVertex2D]) {
@@ -523,11 +672,15 @@ impl Canvas {
             }
             _ => raw,
         };
-        let data = &mut self.layers[self.layer as usize];
+        let data = match self.surfaces.last_mut() {
+            Some(s) if self.surface.is_some() => &mut s.data,
+            _ if self.on_top && self.layer == Layer::Ui => &mut self.top,
+            _ => &mut self.layers[self.layer as usize],
+        };
         let start = data.vertices.len() as u32;
         // Straight into the layer's buffer: a tilemap emits thousands of quads a frame, and a scratch `Vec` per quad
         // costs more than the vertex math itself.
-        data.vertices.extend(raw.iter().map(|v| Vertex2D { pos: v.pos.to_array(), uv: v.uv.to_array(), color: v.base }));
+        data.vertices.extend(raw.iter().map(|v| Vertex2D { pos: v.pos.to_array(), uv: v.uv.to_array(), color: v.base, shape: v.shape }));
         let count = data.vertices.len() as u32 - start;
         match data.batches.last_mut() {
             Some(b) if b.texture == texture && b.nearest == nearest => b.count += count,
@@ -570,6 +723,175 @@ impl Canvas {
         let br = tl + size;
         let z = Vec2::ZERO;
         self.quad([tl, Vec2::new(br.x, tl.y), br, Vec2::new(tl.x, br.y)], [z; 4], color, CanvasTexture::White, false);
+    }
+
+    /// Keeps a look for the vertices that follow; 0 when the frame holds too many.
+    fn add_shape(&mut self, record: ShapeRecord) -> u32 {
+        if self.shapes.last() == Some(&record) {
+            return self.shapes.len() as u32 - 1;
+        }
+        if self.shapes.len() >= MAX_SHAPES {
+            return 0;
+        }
+        self.shapes.push(record);
+        self.shapes.len() as u32 - 1
+    }
+
+    /// A quad around `center` whose fragments know their place in the box; `grow` leaves room for a soft edge.
+    fn shaped_quad(&mut self, center: Vec2, half: Vec2, grow: f32, base: [f32; 4], (texture, nearest): (CanvasTexture, bool), shape: u32) {
+        let h = half + Vec2::splat(grow);
+        let local = [-h, Vec2::new(h.x, -h.y), h, Vec2::new(-h.x, h.y)];
+        let raw = [0, 1, 2, 0, 2, 3].map(|i| RawVertex2D { shape, ..self.raw_vertex_linear(center + local[i], local[i], base) });
+        self.emit(texture, nearest, &raw);
+    }
+
+    /// A box with rounded corners, a border, a gradient, a shadow or a blurred background. `texture` fills it with a
+    /// picture, tinted by `color`: its region is left, top, width, height in 0..1.
+    pub fn shaped_rect(
+        &mut self,
+        pos: Vec2,
+        size: Vec2,
+        color: Color,
+        align: Align,
+        look: &BoxLook,
+        texture: Option<(TextureId, [f32; 4], bool)>,
+    ) {
+        if look.is_plain() && texture.is_none() {
+            return self.rect(pos, size, color, align);
+        }
+        if !(size.x > 0.0 && size.y > 0.0) {
+            return;
+        }
+        let half = size * 0.5;
+        let center = Self::aligned(pos, size, align) + half;
+        let radius = fit_radius(look.radius, half);
+        // One real pixel on each side: the edge is smoothed over it.
+        let pixel = 1.0 / (self.scale() * self.transform.matrix2.determinant().abs().sqrt()).max(1e-3);
+        if let Some(s) = look.shadow.filter(|s| s.color.a > 0.0) {
+            let blur = s.blur.max(0.0);
+            let grown = (half + Vec2::splat(s.spread)).max(Vec2::splat(0.01));
+            let shape = self.add_shape(ShapeRecord {
+                half: grown.to_array(),
+                soft: blur.max(pixel),
+                kind: ShapeKind::Shadow as u32,
+                radius: fit_radius(radius.map(|r| if r > 0.0 { r + s.spread } else { 0.0 }), grown),
+                area: [s.offset.x, s.offset.y, half.x, half.y],
+                extra: radius,
+                ..Default::default()
+            });
+            if shape != 0 {
+                self.shaped_quad(center + s.offset, grown, blur + pixel, s.color.to_linear(), (CanvasTexture::White, false), shape);
+            }
+        }
+        if look.blur > 0.0 {
+            let shape = self.add_shape(ShapeRecord {
+                half: half.to_array(),
+                soft: pixel,
+                kind: ShapeKind::Backdrop as u32,
+                radius,
+                ..Default::default()
+            });
+            let level = (look.blur / pixel).clamp(1.0, MAX_BLUR) as u8;
+            // Only the screen has a picture behind it: elsewhere the fill alone is drawn.
+            if shape != 0 && self.surface.is_none() && self.layer == Layer::Ui {
+                self.shaped_quad(center, half, pixel, [1.0; 4], (CanvasTexture::Backdrop(level), false), shape);
+            }
+        }
+        let (gradient, direction, fill2) = match look.gradient {
+            Some(g) => (if g.radial { 2.0 } else { 1.0 }, Vec2::from_angle(g.angle).to_array(), g.to.to_linear()),
+            None => (0.0, [1.0, 0.0], [0.0; 4]),
+        };
+        let (border_width, border) = look.border.map_or((0.0, [0.0; 4]), |(w, c)| (w.max(0.0), c.to_linear()));
+        let (texture, area, nearest) = match texture {
+            Some((id, area, nearest)) => (CanvasTexture::Texture(id), area, nearest),
+            None => (CanvasTexture::White, [0.0, 0.0, 1.0, 1.0], false),
+        };
+        let shape = self.add_shape(ShapeRecord {
+            half: half.to_array(),
+            soft: pixel,
+            kind: ShapeKind::Box as u32,
+            radius,
+            fill2,
+            border,
+            gradient,
+            direction,
+            border_width,
+            area,
+            extra: [0.0; 4],
+        });
+        if shape == 0 {
+            return self.rect(pos, size, color, align);
+        }
+        self.shaped_quad(center, half, pixel, color.to_linear(), (texture, nearest), shape);
+    }
+
+    /// Stretches a picture over a box without stretching its frame: the corners keep their size, the edges stretch
+    /// (or repeat) along one side and the middle along both. `border` is left, top, right, bottom in texture pixels,
+    /// drawn `scale` times as large.
+    pub fn nine_slice(&mut self, texture: TextureId, texture_size: (u32, u32), pos: Vec2, size: Vec2, p: &NineSlice) {
+        if !(size.x > 0.0 && size.y > 0.0) {
+            return;
+        }
+        let (tw, th) = (texture_size.0.max(1) as f32, texture_size.1.max(1) as f32);
+        let [rx, ry, rw, rh] = p.region.unwrap_or([0.0, 0.0, tw, th]);
+        let nearest = p.nearest.unwrap_or(self.nearest);
+        let base = p.color.to_linear();
+        // Cut positions along one side: on the box and in the texture. A box smaller than its frame squeezes it.
+        let cuts = |start: f32, length: f32, from: f32, region: f32, a: f32, b: f32| {
+            let (a, b) = (a.clamp(0.0, region), b.clamp(0.0, region));
+            let b = b.min(region - a);
+            let (mut da, mut db) = (a * p.scale, b * p.scale);
+            if da + db > length {
+                let k = length / (da + db);
+                (da, db) = (da * k, db * k);
+            }
+            ([start, start + da, start + length - db, start + length], [from, from + a, from + region - b, from + region])
+        };
+        let (xs, us) = cuts(pos.x, size.x, rx, rw, p.border[0], p.border[2]);
+        let (ys, vs) = cuts(pos.y, size.y, ry, rh, p.border[1], p.border[3]);
+        // Pieces of one side: the middle one repeats when asked, cut at the end.
+        let pieces = |d: &[f32; 4], t: &[f32; 4], i: usize| -> Vec<[f32; 4]> {
+            let (from, to, a, b) = (d[i], d[i + 1], t[i], t[i + 1]);
+            let step = (b - a) * p.scale;
+            if to <= from || b <= a {
+                return Vec::new();
+            }
+            if i != 1 || !p.tile || step < 1.0 || (to - from) / step > 256.0 {
+                return vec![[from, to, a, b]];
+            }
+            let mut out = Vec::new();
+            let mut at = from;
+            while at < to - 1e-3 {
+                let end = (at + step).min(to);
+                out.push([at, end, a, a + (end - at) / p.scale]);
+                at = end;
+            }
+            out
+        };
+        for row in 0..3 {
+            for column in 0..3 {
+                if row == 1 && column == 1 && !p.fill {
+                    continue;
+                }
+                let across = pieces(&xs, &us, column);
+                for [y0, y1, v0, v1] in pieces(&ys, &vs, row) {
+                    for &[x0, x1, u0, u1] in &across {
+                        self.quad_linear(
+                            [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)],
+                            [
+                                Vec2::new(u0 / tw, v0 / th),
+                                Vec2::new(u1 / tw, v0 / th),
+                                Vec2::new(u1 / tw, v1 / th),
+                                Vec2::new(u0 / tw, v1 / th),
+                            ],
+                            base,
+                            CanvasTexture::Texture(texture),
+                            nearest,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Rectangle outline, `thickness` drawn inside the rectangle.
@@ -665,10 +987,7 @@ impl Canvas {
 
     /// Raster pixel size + raster pixels per virtual pixel for text at `size` on the current layer.
     fn text_raster(&self, size: f32) -> (u16, f32) {
-        let target_h = match self.layer {
-            Layer::Ui => self.output.1,
-            Layer::Scene => self.internal.1,
-        } as f32;
+        let target_h = self.target().1 as f32;
         let zoom = self.transform.matrix2.determinant().abs().sqrt().max(1e-3);
         let px = (size * target_h / self.height() * zoom).round().clamp(1.0, MAX_GLYPH_PX as f32);
         (px as u16, px / size.max(1e-3))
@@ -690,9 +1009,14 @@ impl Canvas {
         w / k
     }
 
-    fn layout(&mut self, text: &str, p: &TextParams) -> (Vec<(String, f32)>, Vec2, u16, f32) {
+    /// Raster size of a text block: glyphs from a distance field have one size and are scaled to any other.
+    fn raster(&self, p: &TextParams) -> (u16, f32) {
         let size = p.size.max(1.0);
-        let (px, k) = self.text_raster(size);
+        if p.look.is_plain() { self.text_raster(size) } else { (FIELD_PX, f32::from(FIELD_PX) / size) }
+    }
+
+    fn layout(&mut self, text: &str, p: &TextParams) -> (Vec<(String, f32)>, Vec2, u16, f32) {
+        let (px, k) = self.raster(p);
         let lines = wrap_lines(text, p.width, |s| self.line_width(s, p.font, px, k));
         let lines: Vec<(String, f32)> = lines
             .into_iter()
@@ -742,7 +1066,9 @@ impl Canvas {
         self.texts.push(text.to_string());
         if let Some(color) = shadow {
             let offset = Vec2::splat((p.size / 16.0).max(1.0));
-            self.paint_text(text, pos + offset, &TextParams { color, ..*p });
+            // The shadow of outlined text is the shadow of its outline too.
+            let look = TextLook { outline: p.look.outline.map(|(w, _)| (w, color)), glow: None, ..p.look };
+            self.paint_text(text, pos + offset, &TextParams { color, look, ..*p });
         }
         self.paint_text(text, pos, p)
     }
@@ -752,12 +1078,13 @@ impl Canvas {
         let m = self.fonts.line_metrics(p.font, px);
         let line_h = m.line_height / k * p.line_height;
         let top_left = Self::aligned(pos, block, p.align);
+        let field = !p.look.is_plain();
         let mut quads = Vec::new();
         for (i, (line, w)) in lines.iter().enumerate() {
             let mut pen = Vec2::new(top_left.x + (block.x - w) * p.align.x, top_left.y + i as f32 * line_h + m.ascent / k);
             if !line.is_ascii() {
                 for shaped in self.fonts.shape(line, p.font, px).glyphs {
-                    let glyph = self.fonts.draw_shaped_glyph(shaped, px);
+                    let glyph = if field { self.fonts.field_shaped(shaped) } else { self.fonts.draw_shaped_glyph(shaped, px) };
                     if glyph.size.x > 0.0 {
                         quads.push((pen + (shaped.origin + glyph.offset) / k, glyph.size / k, glyph.uv_min, glyph.uv_max));
                     }
@@ -769,7 +1096,12 @@ impl Canvas {
                 if let Some(pc) = prev {
                     pen.x += self.fonts.kern(p.font, pc, ch, px) / k;
                 }
-                let g = self.fonts.glyph(p.font, ch, px);
+                let g = if field {
+                    let (font, index) = self.fonts.find_glyph(p.font, ch);
+                    self.fonts.field_glyph(font, index)
+                } else {
+                    self.fonts.glyph(p.font, ch, px)
+                };
                 if g.size.x > 0.0 {
                     let tl = pen + g.offset / k;
                     let sz = g.size / k;
@@ -779,15 +1111,27 @@ impl Canvas {
                 prev = Some(ch);
             }
         }
-        for (tl, sz, a, b) in quads {
-            let br = tl + sz;
-            self.flat_quad(
-                [tl, Vec2::new(br.x, tl.y), br, Vec2::new(tl.x, br.y)],
-                [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)],
-                p.color,
-                CanvasTexture::Glyphs,
-                false,
-            );
+        let mut shapes = vec![0];
+        if field {
+            let (outline, border) = p.look.outline.map_or((0.0, [0.0; 4]), |(w, c)| (w.max(0.0), c.to_linear()));
+            let (glow, extra) = p.look.glow.map_or((0.0, [0.0; 4]), |(w, c)| (w.max(0.0), c.to_linear()));
+            // The reach of the field in virtual pixels.
+            let plain = ShapeRecord { half: [SPREAD as f32 / k; 2], kind: ShapeKind::Text as u32, ..Default::default() };
+            // The outlines of all the letters lie under all the letters: a neighbour never cuts into a glyph.
+            shapes = vec![self.add_shape(plain)];
+            if outline > 0.0 || glow > 0.0 {
+                shapes.insert(0, self.add_shape(ShapeRecord { border, border_width: outline, soft: glow, extra, ..plain }));
+            }
+        }
+        let base = p.color.to_linear();
+        for shape in shapes {
+            for &(tl, sz, a, b) in &quads {
+                let br = tl + sz;
+                let corners = [tl, Vec2::new(br.x, tl.y), br, Vec2::new(tl.x, br.y)];
+                let uv = [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)];
+                let raw = [0, 1, 2, 0, 2, 3].map(|i| RawVertex2D { shape, ..self.raw_vertex_linear(corners[i], uv[i], base) });
+                self.emit(CanvasTexture::Glyphs, false, &raw);
+            }
         }
         block
     }
@@ -818,6 +1162,7 @@ fn clip_raw(verts: &[RawVertex2D], clip: [f32; 4]) -> Vec<RawVertex2D> {
                         pos: a.pos.lerp(b.pos, k),
                         uv: a.uv.lerp(b.uv, k),
                         base: std::array::from_fn(|i| mix(a.base[i], b.base[i])),
+                        shape: a.shape,
                     });
                 }
             }

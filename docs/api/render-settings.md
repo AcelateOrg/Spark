@@ -274,6 +274,7 @@ graphics.fog_falloff: number
 graphics.fog_height: number
 graphics.wind: vector
 graphics.lod_fade: number
+graphics.quality: "low" | "medium" | "high" | "ultra"
 graphics.texture_budget: number
 graphics.animation_lod: boolean
 graphics.debug_view: string
@@ -317,6 +318,7 @@ graphics.dynamic_resolution: DynamicResolutionSettings?
 - `fog_height`: the height (meters) below which the fog has its full strength (default 0)
 - `wind`: the wind over the scene (x and z): how far, per meter of height, it bends what has material.wind
 - `lod_fade`: how softly levels of detail swap: a share of the distance where the next one begins (default 0.1, 0 = hard)
+- `quality`: what the player's machine can take: "low", "medium", "high" (default, as the game was made) or "ultra". It scales the settings of the game and adds no effect the game does not use.
 - `texture_budget`: video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything is uploaded in full
 - `animation_lod`: characters far away or out of sight are posed less often (default true)
 - `debug_view`: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw" probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red

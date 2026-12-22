@@ -97,6 +97,19 @@ pub(crate) fn tables(text: &str) -> Result<Vec<(String, Value)>, String> {
         .collect()
 }
 
+/// Everything a TOML file says.
+pub(crate) fn values(text: &str) -> Result<Vec<(String, Value)>, String> {
+    let file: toml::Table = text.parse().map_err(|e: toml::de::Error| at_line(text, &e))?;
+    Ok(file.into_iter().map(|(name, value)| (name, plain(value))).collect())
+}
+
+fn at_line(text: &str, e: &toml::de::Error) -> String {
+    match e.span() {
+        Some(span) => format!("line {}: {}", text.get(..span.start).unwrap_or_default().matches('\n').count() + 1, e.message()),
+        None => e.message().to_string(),
+    }
+}
+
 fn plain(v: toml::Value) -> Value {
     match v {
         toml::Value::String(s) => Value::Str(s),

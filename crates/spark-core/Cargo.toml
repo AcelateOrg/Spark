@@ -22,6 +22,7 @@ spark-video.workspace = true
 spark-reflect = { workspace = true, features = ["glam"] }
 bytemuck.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 bincode.workspace = true
 log.workspace = true
 rayon.workspace = true

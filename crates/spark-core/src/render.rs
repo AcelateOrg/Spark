@@ -216,6 +216,8 @@ pub struct RenderSettings {
     pub animation_lod: bool,
     /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
     pub debug_view: DebugView,
+    /// The graphics level the player chose (see [`RenderSettings::set_quality`]).
+    pub(crate) quality: crate::quality::QualityState,
 }
 
 /// What the default surface shader outputs instead of the lit color: for finding why a surface looks wrong.
@@ -320,6 +322,7 @@ impl Default for RenderSettings {
             texture_budget: 1024,
             animation_lod: true,
             debug_view: DebugView::Off,
+            quality: Default::default(),
         }
     }
 }

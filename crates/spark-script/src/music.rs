@@ -85,14 +85,17 @@ fn file(lua: &Lua, v: &Value, what: &str) -> LuaResult<std::path::PathBuf> {
 
 fn whole(v: &Value, what: &str) -> LuaResult<u32> {
     let n = to_num(v, what)?;
-    if n.fract() == 0.0 && (1.0..=10_000.0).contains(&n) { Ok(n as u32) } else { Err(rt(format!("{what}: expected a whole number from 1"))) }
+    if n.fract() == 0.0 && (1.0..=10_000.0).contains(&n) {
+        Ok(n as u32)
+    } else {
+        Err(rt(format!("{what}: expected a whole number from 1")))
+    }
 }
 
 const SECTION_KEYS: &str = "name, layers, tempo, beats, bars, looping, next";
 
 fn section(lua: &Lua, t: &Table, what: &str) -> LuaResult<MusicSection> {
-    let mut s =
-        MusicSection { name: String::new(), layers: Vec::new(), tempo: 120.0, beats: 4, bars: None, looped: true, next: None };
+    let mut s = MusicSection { name: String::new(), layers: Vec::new(), tempo: 120.0, beats: 4, bars: None, looped: true, next: None };
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let what = format!("{what}.{k}");

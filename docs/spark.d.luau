@@ -684,6 +684,48 @@ export type TextOptions = {
     width: number?,
     line_height: number?,
     shadow: (boolean | ColorLike)?,
+    -- width of a line around the letters, and its color (default black)
+    outline: number?,
+    outline_color: ColorLike?,
+    -- how far the letters glow, and in what color (default: that of the text)
+    glow: number?,
+    glow_color: ColorLike?,
+    -- drawn from a shape that stays sharp at any size and rotation: for text that is scaled every frame
+    smooth: boolean?,
+}
+-- A second color, or a table: `angle` in radians (0 = to the right, default a quarter turn = down), `radial` = from the middle.
+export type Gradient2d = ColorLike | { to: ColorLike, angle: number?, radial: boolean? }
+-- `true`, a color, or a table; `spread` makes it larger than the box.
+export type BoxShadow = boolean | ColorLike | { x: number?, y: number?, blur: number?, spread: number?, color: ColorLike? }
+export type RectOptions = {
+    align: Align?,
+    -- only an outline, this wide
+    line: number?,
+    -- corner radius: one, or top left, top right, bottom right, bottom left
+    radius: (number | { number })?,
+    gradient: Gradient2d?,
+    border: number?,
+    border_color: ColorLike?,
+    shadow: BoxShadow?,
+    -- blurs what was drawn behind the box, 0..64 (on the ui layer)
+    blur: number?,
+    texture: (Texture | string)?,
+    -- the part of the texture, in pixels: x, y, width, height
+    region: { number }?,
+    filter: ("nearest" | "linear")?,
+}
+export type NineOptions = {
+    -- width of the frame in texture pixels: one, or left, top, right, bottom
+    border: (number | { number })?,
+    -- size of the frame on the screen against its size in the texture (default 1)
+    scale: number?,
+    color: ColorLike?,
+    -- repeat the edges and the middle instead of stretching them
+    tile: boolean?,
+    -- false leaves the middle out
+    fill: boolean?,
+    region: { number }?,
+    filter: ("nearest" | "linear")?,
 }
 export type SoundOptions = {
     -- quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
@@ -707,6 +749,11 @@ export type SoundOptions = {
     falloff: (SoundFalloff | { { number } })?,
     -- who is heard when there are more sounds than voices, 0..1 (default 0.5)
     priority: number?,
+    -- what a player who cannot hear it reads (a text or the key of one), and who says it
+    caption: string?,
+    speaker: string?,
+    -- spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
+    voice: boolean?,
 }
 -- "smooth" falls fast at first, "inverse" is the open air (half as loud at every doubling of the distance beyond
 -- `near`), "flat" is equally loud everywhere within the range.
@@ -742,6 +789,11 @@ export type SoundSpec = {
     steal: boolean?,
     -- seconds before it can be played again
     cooldown: number?,
+    -- what a player who cannot hear it reads (a text or the key of one), and who says it
+    caption: string?,
+    speaker: string?,
+    -- spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
+    voice: boolean?,
 }
 -- The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on
 -- top of what the named sound says.
@@ -2833,6 +2885,9 @@ declare graphics: {
     wind: vector,
     -- how softly levels of detail swap: a share of the distance where the next one begins (default 0.1, 0 = hard)
     lod_fade: number,
+    -- what the player's machine can take: "low", "medium", "high" (default, as the game was made) or "ultra". It scales the settings
+    -- of the game and adds no effect the game does not use.
+    quality: "low" | "medium" | "high" | "ultra",
     -- video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything
     -- is uploaded in full
     texture_budget: number,
@@ -3118,7 +3173,11 @@ declare sound: {
 -- ===================================================================== 2D drawing (inside render())
 
 declare draw: {
-    rect: (x: number, y: number, w: number, h: number, color: ColorLike?, opts: { align: Align?, line: number? }?) -> (),
+    rect: (x: number, y: number, w: number, h: number, color: ColorLike?, opts: RectOptions?) -> (),
+    -- a frame picture: its corners keep their size, its edges and its middle stretch
+    nine: (texture: Texture | string, x: number, y: number, w: number, h: number, opts: NineOptions?) -> (),
+    -- draws what the function draws over everything else of the layer
+    on_top: (body: () -> ()) -> (),
     circle: (x: number, y: number, r: number, color: ColorLike?, opts: { line: number? }?) -> (),
     line: (x1: number, y1: number, x2: number, y2: number, color: ColorLike?, width: number?) -> (),
     polygon: (points: { number }, color: ColorLike?, opts: { line: number? }?) -> (),
@@ -3195,6 +3254,19 @@ export type UiFlexOptions = {
     items: { UiFlexItem },
 }
 
+-- What a style can say; see ui.define_style. Colors, border and corners of a style with `transition` change over that many seconds.
+export type UiStyleFields = {
+    extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number?,
+    -- background under the mouse and while pressed
+    hover: ColorLike?, pressed: ColorLike?,
+    radius: (number | { number })?, border_width: number?, gradient: Gradient2d?, shadow: BoxShadow?, blur: number?,
+    -- a frame picture instead of the plain box, tinted by the background (see draw.nine)
+    image: (Texture | string)?, image_border: (number | { number })?, image_scale: number?, image_tile: boolean?,
+    -- outline and glow of the text
+    outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?,
+    transition: number?,
+}
+
 -- Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
 export type UiViewStyle = {
     -- A named style from ui.define_style: its fields fill in whatever this table leaves unset.
@@ -3211,11 +3283,15 @@ export type UiViewStyle = {
     justify: ("start" | "center" | "end")?,
     -- Wrap a row/column's children onto new lines (default false); with no explicit cross, lines share the cross axis evenly.
     wrap: boolean?,
+    hover: ColorLike?, pressed: ColorLike?, radius: (number | { number })?, border_width: number?, gradient: Gradient2d?,
+    shadow: BoxShadow?, blur: number?, image: (Texture | string)?, image_border: (number | { number })?, image_scale: number?,
+    image_tile: boolean?, outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?, transition: number?,
 }
 export type UiViewValue = string | number | boolean
 -- One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
 export type UiViewNode = {
-    kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area",
+    kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area"
+        | "image" | "progress" | "dropdown",
     -- A style name (a string) or inline fields, which may carry name = "a style" for the fields they leave unset.
     id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?,
     -- Flex key of a child of a row/column: unitless weight of the free main-axis space (default 0). Any flex key switches the container to the ui.flex solver.
@@ -3232,37 +3308,85 @@ export type UiViewNode = {
     cross: number?,
     columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?,
     value: UiViewValue?, label: string?, min: number?, max: number?,
+    -- where the text of a label sits in its cell
+    text_align: ("left" | "center" | "right")?, text_valign: ("top" | "middle" | "bottom")?,
+    -- of an `image`; `tint` also colors a `progress`
+    texture: (Texture | string)?, tint: ColorLike?,
+    -- of a `dropdown`, whose value is the number of the chosen one
+    options: { string }?,
+    -- false leaves the node out; it keeps its place
+    visible: boolean?,
+    -- shown next to the mouse that rests on the node
+    tooltip: string?,
+}
+-- What ui.view_set changes.
+export type UiViewChange = {
+    text: string?, text_key: string?, value: UiViewValue?, visible: boolean?, texture: (Texture | string)?, tint: ColorLike?,
+    spans: { UiSpan }?, options: { string }?, tooltip: string?,
+}
+export type UiSurfaceOptions = {
+    -- size of the screen the function draws on, in its own pixels; default that of the texture
+    width: number?, height: number?,
+    background: ColorLike?,
+    -- the object that shows the texture: the player points at it with the mouse, or with the middle of the view while the mouse is locked
+    object: Object?,
+    -- from how far, in metres (default 3)
+    reach: number?,
 }
 export type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
 export type UiTheme = {
     panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?,
     border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?,
     check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?,
+    -- corner radius of the widgets, and seconds their colors take to change
+    radius: number?, transition: number?,
 }
 
 declare ui: {
     -- sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
     theme: (options: UiTheme?) -> (),
     -- defines (or redefines) a named style; extends names a style whose fields it starts from
-    define_style: (name: string, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }) -> (),
+    define_style: (name: string, fields: UiStyleFields) -> (),
     -- the named style resolved over the theme: every field filled in, colours as "#rrggbbaa"
     style: (name: string) -> { name: string, background: string, border: string, text: string, text_size: number, pad: number, gap: number },
+    -- defines several styles by name; one may extend another of them
+    define_styles: (styles: { [string]: UiStyleFields }) -> (),
     -- only the fields the style and the styles it extends actually set
-    style_fields: (name: string) -> { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? },
+    style_fields: (name: string) -> UiStyleFields,
     -- every defined style name, sorted
     styles: () -> { string },
     -- pushes a named style and/or inline fields as the active style; an unknown name is an error
-    push_style: (name: string?, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }?) -> (),
+    push_style: (name: string?, fields: UiStyleFields?) -> (),
     -- pops the innermost pushed style; true when there was one
     pop_style: () -> boolean,
     -- calls draw with the named style pushed, and pops it even when draw raises
     with_style: (name: string, draw: () -> ()) -> (),
     -- mounts a copy of the widget tree and owns its control values across frames
-    mount: (id: WidgetId, root: UiViewNode) -> (),
+    -- a path of a `*.ui.toml` file mounts that file; while the game is made, a saved change shows at once
+    mount: (id: WidgetId, root: UiViewNode | string) -> (),
+    -- defines the styles of a `*.ui.toml` file and returns its tree
+    load: (path: string) -> UiViewNode,
     unmount: (id: WidgetId) -> (),
     -- draws a mounted tree and returns control events in drawing order
     view: (id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent },
     view_value: (id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?,
+    -- changes a mounted node: its text, picture, options, whether it is there
+    view_set: (id: WidgetId, node: string, fields: UiViewChange) -> (),
+    -- where a node was drawn last; nil when it was not
+    view_rect: (id: WidgetId, node: string) -> UiRect?,
+    -- a number or a color on its way to `target`, which it reaches in `seconds` (default 0.15); call it every frame
+    animate: ((id: WidgetId, target: number, seconds: number?) -> number) & ((id: WidgetId, target: ColorLike, seconds: number?) -> Color),
+    -- draws an interface into a Texture.target; true while the player points at it
+    surface: (texture: Texture, options: UiSurfaceOptions?, body: () -> ()) -> boolean,
+    -- something to pick up and carry; preview(x, y, payload) draws the copy under the mouse. "drop" on the frame it is let go
+    drag: (id: WidgetId, x: number, y: number, w: number, h: number, payload: any, preview: ((x: number, y: number, payload: any) -> ())?) -> ("click" | "start" | "drag" | "drop")?,
+    -- a place to drop things on: what was dropped here this frame, and what hangs over it now
+    drop: (id: WidgetId, x: number, y: number, w: number, h: number, accepts: ((payload: any) -> boolean)?) -> (any, any),
+    -- what is being carried
+    dragging: () -> any,
+    cancel_drag: () -> (),
+    -- a hint next to the mouse that rests on the rectangle for `delay` seconds (default 0.4); true while it is shown
+    tooltip: (x: number, y: number, w: number, h: number, text: string, delay: number?) -> boolean,
     anchor: (x: number, y: number, w: number, h: number, left: number, top: number, right: number, bottom: number, offsets: UiAnchor?) -> UiRect,
     -- assigns a screen reader label to a widget just drawn this frame
     describe: (id: WidgetId, label: string) -> (),
@@ -3273,7 +3397,7 @@ declare ui: {
     label: (x: number, y: number, text: string, size: number?, color: ColorLike?) -> (),
     measure: (text: string, size: number?) -> (number, number),
     rich_text: (x: number, y: number, spans: { UiSpan }, size: number?) -> number,
-    image: (x: number, y: number, w: number, h: number, texture: Texture | string) -> (),
+    image: (x: number, y: number, w: number, h: number, texture: Texture | string, tint: ColorLike?) -> (),
     progress: (x: number, y: number, w: number, h: number, t: number, color: ColorLike?) -> (),
     -- the text (changed by typing), and true on the frame Enter was pressed in it
     text_field: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
@@ -3366,6 +3490,22 @@ declare input: {
     pads: () -> number,
     pad_name: (pad: number?) -> string?,
     any_pressed: () -> boolean,
+    -- vibrates a gamepad, or all: the heavy and the light motor 0..1 (default: the same), seconds (default 0.2, at most 10).
+    -- Vibrations add up; 0 stops them. False when there is no gamepad.
+    rumble: (low: number, high: number?, seconds: number?, pad: number?) -> boolean,
+    -- how strongly the two motors turn now
+    rumbling: (pad: number?) -> (number, number),
+    -- actions that work only while their set is on: "menu", "driving"
+    action_set: (set: string, actions: { [string]: string | { string } }) -> (),
+    -- turns these sets on and every other one off; actions outside sets always work
+    use_sets: (...string) -> (),
+    sets: () -> { string },
+    -- seconds the action has been held (0 = up); with `seconds`, true in the one frame it gets that long
+    held: ((action: string) -> number) & ((action: string, seconds: number) -> boolean),
+    -- let go this frame after a press of at most `seconds` (default 0.25)
+    tapped: (action: string, seconds: number?) -> boolean,
+    -- names a series of actions, at most `window` seconds apart (default 0.35); without `steps`: was it finished this frame
+    combo: ((name: string, steps: { string }, window: number?) -> ()) & ((name: string) -> boolean),
     -- Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
     bind: ((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ()),
     bindings: ((action: string) -> { string }) & (() -> { [string]: { string } }),
@@ -3705,6 +3845,47 @@ declare locale: {
     load: (path: string, language: string?) -> (),
     languages: () -> { string },
     has: (key: string) -> boolean,
+    -- the file of an asset in the current language: for "voice/hi.ogg" in Russian "voice/ru/hi.ogg" or "voice/hi.ru.ogg",
+    -- then the same in the fallback language, then the path itself
+    asset: (path: string) -> string,
+}
+export type SubtitleOptions = {
+    -- how long it stays (default: as long as it takes to read)
+    seconds: number?,
+    speaker: string?,
+    color: ColorLike?,
+    -- where it comes from: an arrow shows the side while that is out of view
+    from: (vector | Object)?,
+    -- a sound and not speech: hidden while `subtitles.captions` is off
+    caption: boolean?,
+    -- subtitles.play only: goes along with this sound
+    sound: Sound?,
+}
+-- Lines at the bottom of the screen, over everything. Texts may be keys of `locale`. The fields are the settings of the player.
+declare subtitles: {
+    show: (text: string, opts: SubtitleOptions?) -> number,
+    -- the lines of an `.srt` or `.vtt` file, in the current language (see locale.asset)
+    play: (path: string, opts: SubtitleOptions?) -> number,
+    stop: (id: number) -> boolean,
+    playing: (id: number) -> boolean,
+    clear: () -> (),
+    -- what is shown now, oldest first
+    lines: () -> { { id: number, text: string, speaker: string, left: number, caption: boolean } },
+    -- the settings a game starts with
+    reset: () -> (),
+    -- false: nothing is drawn; `lines` still works for a game that draws its own
+    enabled: boolean,
+    captions: boolean,
+    speakers: boolean,
+    size: number,
+    -- how dark the box behind a line is, 0..1
+    background: number,
+    -- widest line and distance from the bottom, as parts of the screen
+    width: number,
+    bottom: number,
+    -- most lines at once
+    rows: number,
+    color: ColorLike,
 }
 -- The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
 declare function tr(key: string, params: { [string]: any }?): string
@@ -3827,6 +4008,15 @@ declare window: {
     resize: (self: any, width: number, height: number) -> (),
     -- platform minimum in logical pixels; omit both dimensions to clear
     min_size: (self: any, width: number?, height: number?) -> (),
+    -- wait for the monitor (the start value is `vsync` of game.toml); `--no-vsync` wins
+    vsync: boolean,
+    -- most frames per second, nil = no limit; `--max-fps` wins
+    max_fps: number?,
+    -- the mouse cursor: "default", "none" (hidden), "pointer", "text", "move", "grab", "grabbing", "crosshair", "wait", "progress",
+    -- "help", "not-allowed", "all-scroll", "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "zoom-in", "zoom-out", "copy"
+    cursor: string,
+    -- a picture as the cursor, `size` logical pixels high (default 32, at most 128); x and y are the point that clicks, 0..1
+    cursor_image: (self: any, image: Texture | string, size: number?, x: number?, y: number?) -> (),
 }
 
 -- Spark's debug overlay merged with the standard Luau debug library.

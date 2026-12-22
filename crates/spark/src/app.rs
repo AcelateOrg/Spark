@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spark_core::branding::{SPARK_URL, Splash, splash_frame};
-use spark_core::{Game, ImageData, Snapshot, SnapshotRing, VERSION, World, run_frame, run_frame_fixed};
+use spark_core::{Cursor, Game, ImageData, Snapshot, SnapshotRing, VERSION, World, run_frame, run_frame_fixed};
 use spark_render::Renderer;
 use spark_window::winit;
 
@@ -14,7 +14,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, Icon, Window, WindowId};
+use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowId};
 
 /// Flags every Spark game understands.
 pub const HELP: &str = "\
@@ -1208,6 +1208,8 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let now = Instant::now();
     let mut world = new_world(&app.args);
     world.window.fullscreen = (app.fullscreen || app.args.fullscreen) && !app.args.windowed;
+    world.window.vsync = app.vsync;
+    world.window.max_fps = app.max_fps;
     let pending_audio = if wants_audio(&app.args) && !world.audio().has_backend() {
         spark_audio::PendingOutput::watch_default().inspect_err(|e| log::warn!("cannot watch for an audio device: {e}")).ok()
     } else {
@@ -1236,7 +1238,8 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         next_frame: now,
         focused: true,
         cursor_locked: false,
-        pointer: false,
+        cursor: Cursor::Arrow,
+        cursor_visible: true,
         gamepads: spark_window::Gamepads::new(),
         clipboard: arboard::Clipboard::new().ok(),
         devtools: None,
@@ -1252,6 +1255,40 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         Err(e) => runner.end_run(None, EndReason::Error(e)),
     }
     runner.result
+}
+
+/// A picture scaled to `height` pixels as a cursor; averaged when it gets smaller.
+fn cursor_picture(image: &spark_core::ImageData, height: u32, hot: [f32; 2]) -> Option<winit::window::CustomCursorSource> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    if w == 0 || h == 0 || image.pixels.len() < w * h * 4 {
+        return None;
+    }
+    let width = ((height as f32 * w as f32 / h as f32).round() as u32).clamp(1, 256);
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    let span = |i: u32, of: u32, size: usize| {
+        let from = (i as usize * size / of as usize).min(size - 1);
+        from..((i as usize + 1) * size).div_ceil(of as usize).clamp(from + 1, size)
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let (mut sum, mut count) = ([0.0f32; 4], 0.0);
+            for sy in span(y, height, h) {
+                for sx in span(x, width, w) {
+                    let p = &image.pixels[(sy * w + sx) * 4..][..4];
+                    let a = f32::from(p[3]);
+                    for (s, v) in sum.iter_mut().zip(&p[..3]) {
+                        *s += f32::from(*v) * a;
+                    }
+                    sum[3] += a;
+                    count += 1.0;
+                }
+            }
+            let alpha = sum[3].max(1.0);
+            out.extend([sum[0] / alpha, sum[1] / alpha, sum[2] / alpha, sum[3] / count].map(|v| v.round() as u8));
+        }
+    }
+    let at = |hot: f32, size: u32| ((hot * size as f32) as u32).min(size - 1) as u16;
+    CustomCursor::from_rgba(out, width as u16, height as u16, at(hot[0], width), at(hot[1], height)).ok()
 }
 
 struct Runner<G: Game> {
@@ -1284,8 +1321,9 @@ struct Runner<G: Game> {
     focused: bool,
     /// Cursor grab state currently applied to the window.
     cursor_locked: bool,
-    /// Hand cursor shown (over the Spark badge).
-    pointer: bool,
+    /// Cursor and its visibility last given to the window.
+    cursor: Cursor,
+    cursor_visible: bool,
     gamepads: spark_window::Gamepads,
     clipboard: Option<arboard::Clipboard>,
     /// Live link to Spark Editor (`--devtools`).
@@ -1418,26 +1456,44 @@ impl<G: Game> Runner<G> {
             if let Err(e) = grabbed {
                 log::warn!("cannot capture the mouse: {e}");
             }
-            window.set_cursor_visible(false);
         } else {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
-            window.set_cursor_visible(true);
         }
         self.cursor_locked = want;
     }
 
-    /// Hand cursor over the Spark badge; opens the link when it was clicked.
-    fn apply_branding(&mut self) {
+    /// The cursor the game asked for, or a hand over the Spark badge; opens the link of the badge when it was clicked.
+    fn apply_cursor(&mut self, event_loop: &ActiveEventLoop) {
         if self.world.branding.take_open_request() {
             open_url(SPARK_URL);
         }
-        let want = self.world.branding.badge_hovered && !self.cursor_locked;
-        if want != self.pointer {
-            if let Some(w) = &self.window {
-                w.set_cursor(if want { CursorIcon::Pointer } else { CursorIcon::Default });
-            }
-            self.pointer = want;
+        let Some(window) = &self.window else { return };
+        let want = if self.world.branding.badge_hovered && !self.cursor_locked {
+            Cursor::Shape("pointer".into())
+        } else {
+            self.world.window.cursor.clone()
+        };
+        let visible = !self.cursor_locked && want != Cursor::Hidden;
+        if visible != self.cursor_visible {
+            window.set_cursor_visible(visible);
+            self.cursor_visible = visible;
         }
+        if want == self.cursor {
+            return;
+        }
+        match &want {
+            Cursor::Arrow => window.set_cursor(CursorIcon::Default),
+            Cursor::Shape(name) => window.set_cursor(name.parse::<CursorIcon>().unwrap_or_default()),
+            Cursor::Image { texture, size, hot } => {
+                let height = (f64::from(*size) * window.scale_factor()).round().clamp(1.0, 256.0) as u32;
+                match self.world.assets.texture(*texture).and_then(|image| cursor_picture(image, height, *hot)) {
+                    Some(source) => window.set_cursor(event_loop.create_custom_cursor(source)),
+                    None => log::warn!("window.cursor: the picture cannot be a cursor"),
+                }
+            }
+            Cursor::Hidden => {}
+        }
+        self.cursor = want;
     }
 
     /// Applies fullscreen / title changes requested through `world.window`.
@@ -1454,6 +1510,9 @@ impl<G: Game> Runner<G> {
         if self.world.window.min_size != self.applied_min_size {
             self.applied_min_size = self.world.window.min_size;
             window.set_min_inner_size(self.applied_min_size.map(|(w, h)| winit::dpi::LogicalSize::new(w, h)));
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_vsync(self.world.window.vsync && !self.app.args.no_vsync);
         }
         if let Some((w, h)) = self.world.window.requested_size.take()
             && let Some(size) = window.request_inner_size(winit::dpi::LogicalSize::new(w, h))
@@ -1541,7 +1600,7 @@ impl<G: Game> Runner<G> {
             draw_debug_overlay(&mut self.world, &gpu_name, stats);
         }
         self.apply_cursor_lock();
-        self.apply_branding();
+        self.apply_cursor(event_loop);
         self.apply_window();
         let Some(renderer) = self.renderer.as_mut() else { return };
         let to_file = std::mem::take(&mut self.screenshot_requested);
@@ -1690,7 +1749,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         self.accessibility = Some(accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.access_proxy.clone()));
         window.set_visible(true);
         let size = window.inner_size();
-        let vsync = self.app.vsync && !self.app.args.no_vsync;
+        let vsync = self.world.window.vsync && !self.app.args.no_vsync;
         match Renderer::new_windowed(window.clone(), size.width.max(1), size.height.max(1), vsync) {
             Ok(r) => {
                 log::info!("Spark {VERSION} | GPU: {}", r.info());
@@ -1808,7 +1867,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         let Some(w) = &self.window else { return };
         let minimized = self.window_minimized();
         // Minimized: ~20 updates per second, no rendering (saves battery / GPU).
-        let max_fps = if minimized { Some(20.0) } else { self.app.args.max_fps.or(self.app.max_fps) };
+        let max_fps = if minimized { Some(20.0) } else { self.app.args.max_fps.or(self.world.window.max_fps) };
         let now = Instant::now();
         match max_fps.filter(|f| *f > 0.0) {
             Some(_) if now < self.next_frame => {

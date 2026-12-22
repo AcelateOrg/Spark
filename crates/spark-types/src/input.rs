@@ -284,6 +284,7 @@ impl Default for DeadZone {
 pub struct Input {
     /// Named actions and what they are bound to.
     pub actions: crate::actions::Actions,
+    pub(crate) motors: crate::rumble::Motors,
     /// Window input is muted while the window is inactive or its debugger is paused.
     suspended: bool,
     /// Radial dead zone applied to the sticks before bindings see them.

@@ -46,6 +46,87 @@ end
 - `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
 - Widgets never change `draw.layer` or the draw transform. Only the left mouse button interacts.
 
+### Moving, dragging, hints
+
+```lua
+local slots = { "sword", "apple", nil, nil }
+function render()
+    for i = 1, 4 do
+        local x = 20 + (i - 1) * 70
+        local lit = ui.animate(`slot {i}`, if ui.dragging() then 1 else 0, 0.2)   -- goes there smoothly
+        draw.rect(x, 20, 64, 64, Color.rgb(0.1, 0.1 + lit * 0.1, 0.2), { radius = 8 })
+        local dropped = ui.drop(`to {i}`, x, 20, 64, 64)
+        if dropped then slots[dropped], slots[i] = slots[i], slots[dropped] end
+        local item = slots[i]
+        if item then
+            ui.label(x + 8, 40, item)
+            ui.drag(`from {i}`, x, 20, 64, 64, i, function(px, py) ui.label(px + 8, py + 20, item) end)
+            ui.tooltip(x, 20, 64, 64, `A {item}`)
+        end
+    end
+end
+```
+
+- `ui.drag(id, x, y, w, h, payload, preview?)` -> `"click"`, `"start"`, `"drag"`, `"drop"` or nil. With `ui.navigation(true)` the accept
+  button picks up and puts down. Escape and `ui.cancel_drag()` let go.
+- `ui.drop(id, x, y, w, h, accepts?)` -> what was dropped, what hangs over it. `ui.dragging()` -> the payload in the air.
+
+### Interfaces in files
+
+A `*.ui.toml` file holds the tree of `ui.mount` and its styles. Spark Editor opens it as a picture: elements are added, moved and styled
+with the mouse, drawn by the game's own code.
+
+```toml
+# hud.ui.toml
+size = [1280, 720]
+
+[styles.card]
+background = "#141824d0"
+radius = 12
+blur = 12
+
+[root]
+kind = "overlay"
+
+[[root.children]]
+kind = "label"
+id = "score"
+text = "0"
+text_align = "center"
+text_valign = "middle"
+style = { name = "card", text_size = 28 }
+anchor = { x0 = 0.5, y0 = 0, x1 = 0.5, y1 = 0, left = -80, right = -80, top = 16, bottom = -64 }
+```
+
+```text
+ui.mount("hud", "hud.ui.toml")
+ui.view_set("hud", "score", { text = tostring(score), visible = playing })
+for _, e in ui.view("hud", 0, 0, screen.width, screen.height) do print(e.id, e.kind, e.value) end
+```
+
+`anchor` holds an element to parts of its parent: `x0 y0 x1 y1` are fractions of it, `left top right bottom` pixels inwards from there. A
+file that is saved while the game runs shows at once; what the player entered stays.
+
+### An interface in the world
+
+```lua
+local target = Texture.target(512, 320)
+local monitor, on = nil, false
+function start()
+    monitor = spawn(Mesh.quad(1.6, 1), Material.texture(target):with_unlit(), { position = vec3(0, 1.5, 0) })
+    camera.position = vec3(0, 1.5, 2)
+    camera:look_at(monitor.position)
+end
+function render()
+    ui.surface(target, { object = monitor, reach = 4 }, function()
+        if ui.button("lamp", 156, 130, 200, 60, if on then "Off" else "On") then on = not on end
+    end)
+end
+```
+
+The widgets work through the mouse, or through the middle of the view while the mouse is locked. Something in the way or a menu over
+the world stops it. `screen.width`, `screen.height` and `screen.mouse()` inside are those of the surface.
+
 ### Named styles
 
 A node's `style` is a style name or a table of fields, and `ui.define_style` names a set of fields once so a node or a
@@ -66,6 +147,10 @@ fields or the scope `ui.push_style` / `ui.with_style` opened. `pad` and `gap` ar
 inherited. `ui.style(name)` returns the resolved fields (colours as `"#rrggbbaa"`), `ui.style_fields(name)` only the ones
 the chain sets, `ui.styles()` the sorted names. An unknown name is the coded error `ui.style.unknown_style` naming the
 styles that do exist; `ui.mount` raises it while the tree is mounted, so a typo never draws.
+
+Looks of a style: `hover`, `pressed`, `radius`, `border_width`, `gradient`, `shadow`, `blur`, `image` with `image_border` (a frame picture),
+`outline`, `glow` of the text, and `transition`: the seconds a change of color takes. `ui.theme({ radius = 6, transition = 0.12 })` does it for
+every widget.
 
 ### Focus order
 
@@ -139,17 +224,28 @@ Signatures, field names, defaults and units for the items on this page. The full
 
 ```luau
 ui.theme(options: UiTheme?)
-ui.define_style(name: string, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? })
+ui.define_style(name: string, fields: UiStyleFields)
 ui.style(name: string) -> { name: string, background: string, border: string, text: string, text_size: number, pad: number, gap: number }
-ui.style_fields(name: string) -> { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }
+ui.define_styles(styles: { [string]: UiStyleFields })
+ui.style_fields(name: string) -> UiStyleFields
 ui.styles() -> { string }
-ui.push_style(name: string?, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }?)
+ui.push_style(name: string?, fields: UiStyleFields?)
 ui.pop_style() -> boolean
 ui.with_style(name: string, draw: () -> ())
-ui.mount(id: WidgetId, root: UiViewNode)
+ui.mount(id: WidgetId, root: UiViewNode | string)
+ui.load(path: string) -> UiViewNode
 ui.unmount(id: WidgetId)
 ui.view(id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent }
 ui.view_value(id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?
+ui.view_set(id: WidgetId, node: string, fields: UiViewChange)
+ui.view_rect(id: WidgetId, node: string) -> UiRect?
+ui.animate: ((id: WidgetId, target: number, seconds: number?) -> number) & ((id: WidgetId, target: ColorLike, seconds: number?) -> Color)
+ui.surface(texture: Texture, options: UiSurfaceOptions?, body: () -> ()) -> boolean
+ui.drag(id: WidgetId, x: number, y: number, w: number, h: number, payload: any, preview: ((x: number, y: number, payload: any) -> ())?) -> ("click" | "start" | "drag" | "drop")?
+ui.drop(id: WidgetId, x: number, y: number, w: number, h: number, accepts: ((payload: any) -> boolean)?) -> (any, any)
+ui.dragging() -> any
+ui.cancel_drag()
+ui.tooltip(x: number, y: number, w: number, h: number, text: string, delay: number?) -> boolean
 ui.anchor(x: number, y: number, w: number, h: number, left: number, top: number, right: number, bottom: number, offsets: UiAnchor?) -> UiRect
 ui.describe(id: WidgetId, label: string)
 ui.button(id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean
@@ -159,7 +255,7 @@ ui.panel(x: number, y: number, w: number, h: number, color: ColorLike?, border: 
 ui.label(x: number, y: number, text: string, size: number?, color: ColorLike?)
 ui.measure(text: string, size: number?) -> (number, number)
 ui.rich_text(x: number, y: number, spans: { UiSpan }, size: number?) -> number
-ui.image(x: number, y: number, w: number, h: number, texture: Texture | string)
+ui.image(x: number, y: number, w: number, h: number, texture: Texture | string, tint: ColorLike?)
 ui.progress(x: number, y: number, w: number, h: number, t: number, color: ColorLike?)
 ui.text_field(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
 ui.text_area(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
@@ -186,13 +282,23 @@ ui.hovered() -> boolean
 - `theme`: sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
 - `define_style`: defines (or redefines) a named style; extends names a style whose fields it starts from
 - `style`: the named style resolved over the theme: every field filled in, colours as "#rrggbbaa"
+- `define_styles`: defines several styles by name; one may extend another of them
 - `style_fields`: only the fields the style and the styles it extends actually set
 - `styles`: every defined style name, sorted
 - `push_style`: pushes a named style and/or inline fields as the active style; an unknown name is an error
 - `pop_style`: pops the innermost pushed style; true when there was one
 - `with_style`: calls draw with the named style pushed, and pops it even when draw raises
-- `mount`: mounts a copy of the widget tree and owns its control values across frames
+- `mount`: mounts a copy of the widget tree and owns its control values across frames a path of a `*.ui.toml` file mounts that file; while the game is made, a saved change shows at once
+- `load`: defines the styles of a `*.ui.toml` file and returns its tree
 - `view`: draws a mounted tree and returns control events in drawing order
+- `view_set`: changes a mounted node: its text, picture, options, whether it is there
+- `view_rect`: where a node was drawn last; nil when it was not
+- `animate`: a number or a color on its way to `target`, which it reaches in `seconds` (default 0.15); call it every frame
+- `surface`: draws an interface into a Texture.target; true while the player points at it
+- `drag`: something to pick up and carry; preview(x, y, payload) draws the copy under the mouse. "drop" on the frame it is let go
+- `drop`: a place to drop things on: what was dropped here this frame, and what hangs over it now
+- `dragging`: what is being carried
+- `tooltip`: a hint next to the mouse that rests on the rectangle for `delay` seconds (default 0.4); true while it is shown
 - `describe`: assigns a screen reader label to a widget just drawn this frame
 - `text_field`: the text (changed by typing), and true on the frame Enter was pressed in it
 - `text_area`: Enter inserts a line break and Ctrl+Enter submits
@@ -309,7 +415,7 @@ type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiV
 ### `UiTheme` (type)
 
 ```luau
-type UiTheme = { panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }
+type UiTheme = { panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, radius: number?, transition: number?, }
 ```
 
 - `panel`: `ColorLike?`
@@ -324,4 +430,68 @@ type UiTheme = { panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?
 - `text`: `ColorLike?`
 - `focus`: `ColorLike?`
 - `button_text_size`: `number?`
+- `radius`: `number?` - corner radius of the widgets, and seconds their colors take to change
+- `transition`: `number?`
+
+### `UiStyleFields` (type)
+
+```luau
+type UiStyleFields = { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number?, hover: ColorLike?, pressed: ColorLike?, radius: (number | { number })?, border_width: number?, gradient: Gradient2d?, shadow: BoxShadow?, blur: number?, image: (Texture | string)?, image_border: (number | { number })?, image_scale: number?, image_tile: boolean?, outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?, transition: number?, }
+```
+
+What a style can say; see ui.define_style. Colors, border and corners of a style with `transition` change over that many seconds.
+
+- `extends`: `string?`
+- `background`: `ColorLike?`
+- `border`: `ColorLike?`
+- `text`: `ColorLike?`
+- `text_size`: `number?`
+- `pad`: `number?`
+- `gap`: `number?`
+- `hover`: `ColorLike?` - background under the mouse and while pressed
+- `pressed`: `ColorLike?`
+- `radius`: `(number | { number })?`
+- `border_width`: `number?`
+- `gradient`: `Gradient2d?`
+- `shadow`: `BoxShadow?`
+- `blur`: `number?`
+- `image`: `(Texture | string)?` - a frame picture instead of the plain box, tinted by the background (see draw.nine)
+- `image_border`: `(number | { number })?`
+- `image_scale`: `number?`
+- `image_tile`: `boolean?`
+- `outline`: `number?` - outline and glow of the text
+- `outline_color`: `ColorLike?`
+- `glow`: `number?`
+- `glow_color`: `ColorLike?`
+- `transition`: `number?`
+
+### `UiViewChange` (type)
+
+```luau
+type UiViewChange = { text: string?, text_key: string?, value: UiViewValue?, visible: boolean?, texture: (Texture | string)?, tint: ColorLike?, spans: { UiSpan }?, options: { string }?, tooltip: string?, }
+```
+
+What ui.view_set changes.
+
+- `text`: `string?`
+- `text_key`: `string?`
+- `value`: `UiViewValue?`
+- `visible`: `boolean?`
+- `texture`: `(Texture | string)?`
+- `tint`: `ColorLike?`
+- `spans`: `{ UiSpan }?`
+- `options`: `{ string }?`
+- `tooltip`: `string?`
+
+### `UiSurfaceOptions` (type)
+
+```luau
+type UiSurfaceOptions = { width: number?, height: number?, background: ColorLike?, object: Object?, reach: number?, }
+```
+
+- `width`: `number?` - size of the screen the function draws on, in its own pixels; default that of the texture
+- `height`: `number?`
+- `background`: `ColorLike?`
+- `object`: `Object?` - the object that shows the texture: the player points at it with the mouse, or with the middle of the view while the mouse is locked
+- `reach`: `number?` - from how far, in metres (default 3)
 

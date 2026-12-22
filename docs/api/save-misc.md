@@ -101,6 +101,8 @@ desktop-only.
 - `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)
 - `window:resize(width, height)` requests a content size in logical pixels. `window:min_size(width, height)` sets the minimum
   and `window:min_size()` clears it. The window manager applies these requests.
+- For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
+- `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
 
 ## Debug overlay
 
@@ -164,10 +166,18 @@ window.width: number
 window.height: number
 window.resize(self: any, width: number, height: number)
 window.min_size(self: any, width: number?, height: number?)
+window.vsync: boolean
+window.max_fps: number?
+window.cursor: string
+window.cursor_image(self: any, image: Texture | string, size: number?, x: number?, y: number?)
 ```
 
 - `resize`: request a content size in logical pixels (the window manager may adjust it)
 - `min_size`: platform minimum in logical pixels; omit both dimensions to clear
+- `vsync`: wait for the monitor (the start value is `vsync` of game.toml); `--no-vsync` wins
+- `max_fps`: most frames per second, nil = no limit; `--max-fps` wins
+- `cursor`: the mouse cursor: "default", "none" (hidden), "pointer", "text", "move", "grab", "grabbing", "crosshair", "wait", "progress", "help", "not-allowed", "all-scroll", "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "zoom-in", "zoom-out", "copy"
+- `cursor_image`: a picture as the cursor, `size` logical pixels high (default 32, at most 128); x and y are the point that clicks, 0..1
 
 ### `storage` (table)
 

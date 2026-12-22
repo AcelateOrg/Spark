@@ -35,7 +35,7 @@ impl Workspace {
         }
         let mut found = Vec::new();
         let document = self.context_doc();
-        let map = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_tilemap()));
+        let map = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_visual()));
         if document.is_some() && map.is_none() {
             found.extend(ui.input_mut(|i| keys::take(i, Scope::Code, typing, |_| true)));
         }

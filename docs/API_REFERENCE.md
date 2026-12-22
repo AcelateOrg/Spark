@@ -341,6 +341,10 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 [2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 
 - `draw` (table)
+- `RectOptions` (type)
+- `NineOptions` (type)
+- `Gradient2d` (type) - A second color, or a table: `angle` in radians (0 = to the right, default a quarter turn = down), `radial` = from the middle.
+- `BoxShadow` (type) - `true`, a color, or a table; `spread` makes it larger than the box.
 - `Tilemap` (table)
 - `screen` (table)
 - `particles2d` (table) - A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
@@ -368,6 +372,9 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `UiViewValue` (type)
 - `UiViewEvent` (type)
 - `UiTheme` (type)
+- `UiStyleFields` (type) - What a style can say; see ui.define_style. Colors, border and corners of a style with `transition` change over that many seconds.
+- `UiViewChange` (type) - What ui.view_set changes.
+- `UiSurfaceOptions` (type)
 
 ## UI layout
 
@@ -427,6 +434,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `tr(key: string, params: { [string]: any }?) -> string` - global function - The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
 - `scene` (table)
 - `locale` (table) - Texts of the game in several languages.
+- `subtitles` (table) - Lines at the bottom of the screen, over everything. Texts may be keys of `locale`. The fields are the settings of the player.
+- `SubtitleOptions` (type)
 - `Loading` (class) - A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
 - `SceneLoadOptions` (type) - Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
 
