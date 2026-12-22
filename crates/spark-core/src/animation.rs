@@ -1161,6 +1161,14 @@ fn sample_pose(
             }
         }
     }
+    for &(node, target, weight) in &inst.face.morphs {
+        if let Some(value) = morph_weights.get_mut(&node).and_then(|w| w.get_mut(target)) {
+            *value += weight;
+        }
+    }
+    if let Some((node, turn)) = inst.face.turn {
+        pose[node] = pose[node].or(bind(node)).map(|(t, r, s)| (t, r * turn, s));
+    }
     Some(SampledPose { nodes: pose, morph: morph_weights })
 }
 

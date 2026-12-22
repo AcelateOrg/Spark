@@ -207,6 +207,17 @@ pub struct Instance {
     pub springs: Vec<SpringChain>,
     /// Time since the pose was last computed, for characters that are too far away to pose every frame.
     pub waited: f32,
+    /// What speech adds to the pose.
+    pub face: Face,
+}
+
+/// Morph weights and a turn on top of the pose: a mouth that speaks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Face {
+    /// Node, target, weight.
+    pub morphs: Vec<(usize, usize, f32)>,
+    /// A node and how it turns from where the clips have it.
+    pub turn: Option<(usize, Quat)>,
 }
 
 /// A named event at a time in a clip (seconds from its start), with the values it carries.
@@ -362,6 +373,7 @@ impl Instance {
             constraints: Vec::new(),
             springs: Vec::new(),
             waited: 0.0,
+            face: Face::default(),
         }
     }
 

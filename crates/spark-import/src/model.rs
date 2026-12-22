@@ -75,6 +75,9 @@ pub struct Primitive {
 /// Per-vertex displacements for a glTF morph target. Empty arrays mean no displacement for that attribute.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct MorphTarget {
+    /// From the source file at every load, so caches do not hold it.
+    #[serde(skip)]
+    pub name: String,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub tangents: Vec<[f32; 3]>,
@@ -946,6 +949,7 @@ impl ModelData {
                         return Err(err("morph target displacement could not be read".into()));
                     }
                     let target = MorphTarget {
+                        name: String::new(),
                         positions: positions_delta.map(Iterator::collect).unwrap_or_default(),
                         normals: normals_delta.map(Iterator::collect).unwrap_or_default(),
                         tangents: tangents_delta.map(Iterator::collect).unwrap_or_default(),

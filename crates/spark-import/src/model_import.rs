@@ -137,10 +137,40 @@ fn load_impl(
         && let Ok(encoded) = spark_types::vfs::read(&cache)
         && let Some(model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| read_dependency(&path, file))
     {
-        return Ok(refined(model, &path));
+        return Ok(named(refined(model, &path), bytes));
     }
     let source = path.clone();
-    PreparedModelWithStreams::read(path, stamp, bytes, cancelled, with_streams).map(|model| refined(model, &source))
+    PreparedModelWithStreams::read(path, stamp, bytes, cancelled, with_streams).map(|model| named(refined(model, &source), bytes))
+}
+
+/// The morph targets get the names most tools write next to a mesh (`extras.targetNames`).
+fn named(mut model: PreparedModelWithStreams, source: &[u8]) -> PreparedModelWithStreams {
+    use gltf::json;
+    if !model.prepared.model.meshes.iter().flatten().any(|p| !p.morph_targets.is_empty()) {
+        return model;
+    }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Source {
+        meshes: Vec<Mesh>,
+    }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Mesh {
+        extras: json::Value,
+    }
+    let glb = source.starts_with(b"glTF").then(|| gltf::Glb::from_slice(source).ok()).flatten();
+    let text = glb.as_ref().map_or(source, |g| g.json.as_ref());
+    let Ok(source) = json::deserialize::from_slice::<Source>(text) else { return model };
+    for (parts, mesh) in model.prepared.model.meshes.iter_mut().zip(&source.meshes) {
+        let Some(names) = mesh.extras.get("targetNames").and_then(|n| n.as_array()) else { continue };
+        for part in parts {
+            for (target, name) in part.morph_targets.iter_mut().zip(names) {
+                target.name = name.as_str().unwrap_or_default().to_string();
+            }
+        }
+    }
+    model
 }
 
 /// The clips as the settings file next to the model wants them. A cache holds them as the source has them.

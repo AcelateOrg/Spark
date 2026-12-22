@@ -64,8 +64,16 @@ fn streams(len: u64) -> bool {
 /// length of its tracks.
 pub fn install(world: &mut spark_core::World) {
     world.audio_mut().set_track_length(track_length);
+    world.speakers.set_decoder(samples_of);
     #[cfg(not(target_arch = "wasm32"))]
     world.audio_mut().hearing.set_device(Box::new(capture::Capture::default()));
+}
+
+/// A sound file as one channel.
+fn samples_of(path: &Path) -> Option<(Vec<f32>, u32)> {
+    let bytes = spark_core::vfs::read(path).ok()?;
+    let sound = StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).ok()?;
+    Some((sound.frames.iter().map(|f| (f.left + f.right) * 0.5).collect(), sound.sample_rate))
 }
 
 /// Seconds of a sound file (`None` when it cannot be read as one).

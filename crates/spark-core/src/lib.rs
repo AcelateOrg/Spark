@@ -63,6 +63,7 @@ pub mod pick;
 pub mod plants;
 pub mod profile;
 pub(crate) use spark_types::reflect;
+pub mod lips;
 pub mod locale;
 pub mod origin;
 pub mod quality;

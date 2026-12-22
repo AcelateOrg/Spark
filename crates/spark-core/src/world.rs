@@ -124,6 +124,8 @@ pub struct World {
     /// Language and texts.
     pub locale: crate::locale::Locale,
     pub subtitles: crate::subtitles::Subtitles,
+    /// Mouths that follow speech.
+    pub speakers: crate::lips::Speakers,
     /// Commands and messages over the running game.
     pub console: crate::console::Console,
     pub time: Time,
