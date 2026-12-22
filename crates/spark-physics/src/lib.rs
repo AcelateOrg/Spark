@@ -824,7 +824,7 @@ impl RapierBackend {
                     friction: made_of.and_then(|s| s.friction).unwrap_or(body.friction),
                     bounciness: made_of.and_then(|s| s.bounciness).unwrap_or(body.bounciness),
                     one_way: body.one_way,
-                    special: body.one_way || body.conveyor != Vec3::ZERO,
+                    special: body.one_way || body.conveyor != Vec3::ZERO || world.blocks.body(id).is_some(),
                     sensor: body.sensor,
                     still: body.kind == BodyKind::Static && !body.sensor,
                     groups: InteractionGroups::new(
@@ -1297,7 +1297,7 @@ impl PhysicsBackend for RapierBackend {
         let (force_send, _force_recv) = mpsc::channel();
         let (tear_send, _tear_recv) = mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send, tear_send);
-        let hooks = contacts::Hooks::new(&self.entries);
+        let hooks = contacts::Hooks::new(&self.entries, &self.block_owners, &self.world.colliders);
         self.world.step_with_events(&hooks, &collector);
         self.write_back(world);
         self.tear_joints(world, dt);

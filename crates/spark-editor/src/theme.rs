@@ -224,6 +224,7 @@ pub fn component_icon(name: &str) -> &'static str {
         "spline" => icon::SPLINE,
         "sequence" => icon::FIRST_FRAME,
         "sound" => icon::VOLUME,
+        "blocks" => icon::CUBE,
         "nav_agent" => icon::NAV_AGENT,
         "nav_obstacle" => icon::NAV_OBSTACLE,
         _ => icon::COMPONENT,

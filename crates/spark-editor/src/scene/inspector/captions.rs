@@ -117,6 +117,8 @@ pub(super) fn caption(name: &str) -> Option<&'static str> {
         "layers" => "property.layers",
         "patches" => "property.patches",
         "mask" => "property.mask",
+        "palette" => "property.palette",
+        "cell" => "property.cell",
         "solid" => "property.solid",
         "size_curve" => "property.size_curve",
         "colors" => "property.colors",

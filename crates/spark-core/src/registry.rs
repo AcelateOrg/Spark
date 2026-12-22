@@ -126,11 +126,13 @@ pub fn registry() -> &'static Registry {
             component::<ReflectionProbeComponent>(),
             component::<WaterComponent>(),
             component::<FoliageComponent>(),
+            component::<Blocks>(),
             component::<CameraRigComponent>(),
             component::<DestructibleOptions>(),
             component::<TerrainComponent>(),
             component::<NavAgent>(),
             component::<Sequence>(),
+            component::<SoundEmitter>(),
             component::<NavObstacle>(),
         ],
     };

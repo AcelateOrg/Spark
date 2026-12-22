@@ -21,6 +21,7 @@ mod camera;
 mod compass;
 mod drops;
 mod interaction;
+mod build;
 mod paint;
 mod shape;
 mod tools;
@@ -191,6 +192,7 @@ pub struct SceneView {
     colliders: ColliderOverlay,
     shape: Option<shape::Session>,
     brush: paint::Brush,
+    builder: build::Builder,
     move_step: f32,
     rotate_step_deg: f32,
     scale_step: f32,
@@ -254,6 +256,7 @@ impl SceneView {
             colliders: ColliderOverlay::default(),
             shape: None,
             brush: paint::Brush::default(),
+            builder: build::Builder::default(),
             move_step: 0.5,
             rotate_step_deg: 15.0,
             scale_step: 0.1,
@@ -471,6 +474,7 @@ impl SceneView {
         self.overlay(ui, rect, doc);
         self.paint_ghost(ui, rect, doc);
         self.paint_cursor(ui, rect, doc);
+        self.build_cursor(ui, rect, doc);
         if response.has_focus() {
             theme::focus_ring(ui, rect.shrink(1.));
         }
@@ -489,6 +493,7 @@ impl SceneView {
         self.commit_navigation(ui.ctx(), doc, before, events);
         self.shape_controls(ui, rect, doc);
         self.paint_controls(ui, rect, doc, events);
+        self.build_controls(ui, rect, doc, events);
         self.isolation_pill(ui, rect, doc);
         self.camera_preview(ui, rect, doc, events);
     }
@@ -741,6 +746,7 @@ impl SceneView {
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.finish_shape();
+            self.leave_build(doc);
             if let Err(e) = self.finish_paint(doc) {
                 events.push(SceneEvent::Error(e));
             }
@@ -748,7 +754,7 @@ impl SceneView {
     }
 
     fn gizmo(&self, doc: &SceneDocument, cam: &Camera, screen: Vec2) -> Option<Gizmo> {
-        if self.tool == Tool::Select || !self.handles || self.clean || self.painting() {
+        if self.tool == Tool::Select || !self.handles || self.clean || self.painting() || self.building() {
             return None;
         }
         if self.shape.is_some() {

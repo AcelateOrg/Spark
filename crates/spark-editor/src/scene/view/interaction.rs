@@ -47,7 +47,9 @@ impl SceneView {
         let click = self.fly(ui, response, doc);
         self.keys(ui, response, doc, events);
         if !self.looking && self.secondary.is_none() && !popup {
-            if self.painting() {
+            if self.building() {
+                self.build_mouse(ui, response, response.rect, doc);
+            } else if self.painting() {
                 self.paint_mouse(ui, response, response.rect, doc);
             } else {
                 self.mouse(ui, response, response.rect, doc, events);
@@ -109,7 +111,8 @@ impl SceneView {
                 i.pointer.secondary_released(),
                 i.pointer.interact_pos(),
                 i.pointer.delta(),
-                i.smooth_scroll_delta.y,
+                // Alt and the wheel change the floor of a level that is being built.
+                if self.building() && i.modifiers.alt { 0.0 } else { i.smooth_scroll_delta.y },
                 keys,
                 i.modifiers.shift,
                 i.stable_dt.min(0.1),

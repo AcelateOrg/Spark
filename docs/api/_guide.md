@@ -2033,7 +2033,7 @@ end
   turns further and `Blocks.turn_of(rotation)` finds the closest one.
 - The level is drawn, cut off and lit in chunks of 16 x 16 x 16 cells, and an edit builds only the chunks it touches again.
   Pieces that are covered by full boxes on all sides are not drawn. `full = true` says so of a model.
-- Colliders, surfaces and `nav` come from the pieces. A hit of `physics.raycast` or a collision names the object of the level;
+- Colliders, surfaces and `nav` come from the pieces. A hit of `raycast` or a collision names the object of the level;
   `blocks:raycast` also tells the cell, the side and where a new piece goes. A navigation grid made by `nav.world`
   bakes the places that changed again.
 - `origin` (`bottom`, `center`, `corner`), `offset`, `angle` and `scale` fit a model into its cell. `color`, `texture`,
