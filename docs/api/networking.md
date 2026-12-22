@@ -76,6 +76,29 @@ end
   ```
 
   In `spark test` players talk inside one process: `net.host_key` is nil and `key` is ignored.
+- **Many players:** `max_players` goes up to 1000. The cost grows with players times objects in sight: give each player an
+  object it owns, set `net.relevance`, and lower `net.send_rate` or `net.bandwidth` before raising the number. A game of
+  that size belongs on a dedicated server (`spark serve`).
+- **The host leaves, the match goes on:** with `net.host({ migrate = true })` a client takes over when the host closes its
+  game or is silent for longer than a link takes to come back. Its number becomes 1, everybody else keeps theirs, and
+  `net.on("migrate", ...)` runs on all sides with the number the new host had until then:
+
+  ```lua
+  net.on("migrate", function(player)
+      scores[1], scores[player] = scores[player], nil     -- what the game keeps by player number moves with it
+      if net.is_host then
+          say("You are the host now")
+          net.replicate(ball, { sync = { "color" }, validate = inside_field })   -- validate has to be set again
+      end
+  end)
+  ```
+
+  Replicated objects stay where they are, bodies are simulated by the new host with the speed they had, and `sync`,
+  `always` and the owners stay as they were. What only the old host knew (variables of its scripts, objects that are not
+  replicated) is gone, so keep what matters in `sync` fields or send it around. The next host is the longest-standing
+  player others can reach at the address the host sees: in a local network that always works, over the internet that player
+  needs a public address or a forwarded port. The new host learns the password and can decide anything, as any host does:
+  for a ranked game use a dedicated server instead. `net.close({ migrate = false })` on the host ends the match for all.
 - **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). No NAT traversal or relay; the web build will use WebSocket behind the same API.
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
@@ -227,14 +250,14 @@ net.tick: number?
 net.port: number?
 net.host_key: string?
 net.view_tick: number?
-net.host(options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string? }?) -> number
+net.host(options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean? }?) -> number
 net.join(address: string, options: { password: string?, key: string? }?)
 net.new_secret() -> string
 net.send(to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?)
 net.on(name: string, handler: ((peer: number, data: any) -> ())?)
 net.peers() -> { number }
 net.kick(peer: number)
-net.close()
+net.close(options: { migrate: boolean? }?)
 net.send_rate: number
 net.bandwidth: number
 net.interpolation: number
@@ -260,12 +283,13 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `port`: Port the host listens on (a client: the host's port)
 - `host_key`: The public key of the host as text (a client: of its host): what `join` takes as `key`. nil in `spark test`.
 - `view_tick`: The tick a client shows the objects of others at (`interpolation` behind `tick`); the host: its tick
-- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted. secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
+- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted. max_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on("migrate") secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
 - `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s key: only the host with this `host_key` is accepted, whoever answers at the address
 - `new_secret`: A new secret for `host`
 - `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
-- `on`: One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+- `on`: One handler per name: "join" (peer), "leave" (peer, reason), "migrate" (the number the new host had) or a message name (peer, data); nil removes it
 - `peers`: The other side only: the host's clients, or { 1 } on a client; empty while joining or closed, never includes id.
+- `close`: migrate = false: a session that could go on with another host ends for everybody
 - `send_rate`: Replication: states per second (1..120, default 20)
 - `bandwidth`: Replication: bytes per second per client (default 65536)
 - `interpolation`: Replication: seconds clients show objects in the past (0..1, default 0.1)

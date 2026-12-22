@@ -107,6 +107,10 @@ pub trait Transport: Send {
     fn host_key(&self) -> Option<crate::secure::HostKey> {
         None
     }
+    /// The address packets of a peer come from.
+    fn address(&self, _peer: PeerId) -> Option<std::net::IpAddr> {
+        None
+    }
     /// The peers connected now.
     fn peers(&self) -> Vec<PeerId>;
 }
@@ -308,6 +312,10 @@ impl Loopback {
 }
 
 impl Transport for Loopback {
+    fn address(&self, _: PeerId) -> Option<std::net::IpAddr> {
+        Some(std::net::Ipv4Addr::LOCALHOST.into())
+    }
+
     fn now(&self) -> Instant {
         let h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
         h.started + h.now()

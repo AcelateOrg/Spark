@@ -18934,12 +18934,12 @@
             "params": [
               {
                 "name": "options",
-                "ty": "{ port: number?, max_players: number?, public: boolean?, password: string?, secret: string? }?",
+                "ty": "{ port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean? }?",
                 "optional": true
               }
             ],
             "ret": "number",
-            "doc": "Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are\nrefused. max_players counts clients (default 8); the host is always player 1 and is not counted.\nsecret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone"
+            "doc": "Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are\nrefused. max_players counts clients (default 8); the host is always player 1 and is not counted.\nmax_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on(\"migrate\")\nsecret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone"
           }
         },
         {
@@ -19018,7 +19018,7 @@
               }
             ],
             "ret": "()",
-            "doc": "One handler per name: \"join\" (peer), \"leave\" (peer, reason) or a message name (peer, data); nil removes it"
+            "doc": "One handler per name: \"join\" (peer), \"leave\" (peer, reason), \"migrate\" (the number the new host had) or a message\nname (peer, data); nil removes it"
           }
         },
         {
@@ -19049,9 +19049,15 @@
           "Function": {
             "name": "close",
             "generics": "",
-            "params": [],
+            "params": [
+              {
+                "name": "options",
+                "ty": "{ migrate: boolean? }?",
+                "optional": true
+              }
+            ],
             "ret": "()",
-            "doc": ""
+            "doc": "migrate = false: a session that could go on with another host ends for everybody"
           }
         },
         {

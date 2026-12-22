@@ -4057,8 +4057,9 @@ declare net: {
     view_tick: number?,
     -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are
     -- refused. max_players counts clients (default 8); the host is always player 1 and is not counted.
+    -- max_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on("migrate")
     -- secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
-    host: (options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string? }?) -> number,
+    host: (options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean? }?) -> number,
     -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
     -- key: only the host with this `host_key` is accepted, whoever answers at the address
     join: (address: string, options: { password: string?, key: string? }?) -> (),
@@ -4066,12 +4067,14 @@ declare net: {
     new_secret: () -> string,
     -- "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
     send: (to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?) -> (),
-    -- One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+    -- One handler per name: "join" (peer), "leave" (peer, reason), "migrate" (the number the new host had) or a message
+    -- name (peer, data); nil removes it
     on: (name: string, handler: ((peer: number, data: any) -> ())?) -> (),
     -- The other side only: the host's clients, or { 1 } on a client; empty while joining or closed, never includes id.
     peers: () -> { number },
     kick: (peer: number) -> (),
-    close: () -> (),
+    -- migrate = false: a session that could go on with another host ends for everybody
+    close: (options: { migrate: boolean? }?) -> (),
     -- Replication: states per second (1..120, default 20)
     send_rate: number,
     -- Replication: bytes per second per client (default 65536)

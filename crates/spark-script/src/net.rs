@@ -18,7 +18,7 @@ use crate::convert::*;
 const HANDLERS: &str = "spark.net.handlers";
 
 /// Names `net.on` takes besides message names.
-const BUILT_IN: [&str; 2] = ["join", "leave"];
+const BUILT_IN: [&str; 3] = ["join", "leave", "migrate"];
 
 #[derive(Default)]
 struct State {
@@ -154,15 +154,17 @@ impl UserData for NetRef {
         m.add_function("rewind", rewind);
         m.add_function("host", |lua, opts: Option<Table>| {
             check_allowed(lua, "net.host")?;
-            let mut cfg = HostConfig { port: 7777, max_players: 8, public: false, game: String::new(), password: None, secret: None };
+            let mut cfg =
+                HostConfig { port: 7777, max_players: 8, public: false, game: String::new(), password: None, secret: None, migrate: false };
             if let Some(t) = &opts {
-                check_keys(t, "net.host", &["port", "max_players", "public", "password", "secret"])?;
+                check_keys(t, "net.host", &["port", "max_players", "public", "password", "secret", "migrate"])?;
                 if let Some(p) = t.get::<Option<f64>>("port")? {
                     cfg.port = whole(p, 0, 65535, "net.host: port")? as u16;
                 }
                 if let Some(n) = t.get::<Option<f64>>("max_players")? {
                     cfg.max_players = whole(n, 1, spark_net::MAX_PLAYERS, "net.host: max_players")?;
                 }
+                cfg.migrate = t.get::<Option<bool>>("migrate")?.unwrap_or(false);
                 cfg.public = t.get::<Option<bool>>("public")?.unwrap_or(false);
                 cfg.password = t.get::<Option<String>>("password")?;
                 cfg.secret = t.get::<Option<String>>("secret")?;
@@ -266,8 +268,8 @@ impl UserData for NetRef {
         m.add_function("replicate", |lua, (obj, opts): (mlua::UserDataRef<crate::types::Obj>, Option<Table>)| {
             let sync = crate::replicate::sync_option(opts.as_ref())?;
             let owner = match opts.as_ref().map(|t| t.get::<Option<f64>>("owner")).transpose()?.flatten() {
-                Some(o) => whole(o, 1, u32::MAX, "net.replicate: owner")?,
-                None => spark_net::HOST,
+                Some(o) => Some(whole(o, 1, u32::MAX, "net.replicate: owner")?),
+                None => None,
             };
             let validate = opts.as_ref().map(|t| t.get::<Option<Function>>("validate")).transpose()?.flatten();
             let always = opts.as_ref().map(|t| t.get::<Option<bool>>("always")).transpose()?.flatten().unwrap_or(false);
@@ -344,7 +346,12 @@ impl UserData for NetRef {
             let net = s.net.as_mut().ok_or_else(|| rt("net.kick: not hosting"))?;
             net.kick(whole(peer, 1, u32::MAX, "net.kick: peer")?).map_err(|e| net_err("net.kick", e))
         });
-        m.add_function("close", |lua, ()| {
+        m.add_function("close", |lua, opts: Option<Table>| {
+            let mut migrate = true;
+            if let Some(t) = &opts {
+                check_keys(t, "net.close", &["migrate"])?;
+                migrate = t.get::<Option<bool>>("migrate")?.unwrap_or(true);
+            }
             let s = state(lua)?;
             let mut s = crate::convert::try_mut(&s, "net")?;
             s.session_epoch = s.session_epoch.wrapping_add(1);
@@ -353,7 +360,7 @@ impl UserData for NetRef {
             let net = s.net.take();
             drop(s);
             if let Some(mut n) = net {
-                n.close();
+                if migrate { n.close() } else { n.finish() }
             }
             previous.clear_received(lua)
         });
@@ -602,6 +609,24 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             Event::Join(peer) => {
                 if let Some(f) = handlers.raw_get::<Option<Function>>("join")? {
                     f.call::<()>(peer).map_err(|e| e.context("in net.on(\"join\")"))?;
+                }
+            }
+            Event::Migrate(player) => {
+                let s = state(lua)?;
+                let (is_host, rate) = s.borrow().net.as_ref().map_or((false, 60.0), |n| (n.is_host(), n.tick_rate()));
+                let (mut rep, epoch) = take_rep(&s);
+                drop(s);
+                let r = if is_host {
+                    crate::replicate::take_over(lua, &mut rep, player, rate)
+                } else {
+                    crate::replicate::expect_host(&mut rep);
+                    Ok(())
+                };
+                restore_rep(lua, rep, epoch)?;
+                r?;
+                crate::convert::try_mut(&*state(lua)?, "net")?.failures.clear();
+                if let Some(f) = handlers.raw_get::<Option<Function>>("migrate")? {
+                    f.call::<()>(player).map_err(|e| e.context("in net.on(\"migrate\")"))?;
                 }
             }
             Event::Leave(peer, reason) => {

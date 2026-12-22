@@ -48,6 +48,8 @@ pub(crate) const SPAWN: &str = "spark:spawn";
 pub(crate) const DESPAWN: &str = "spark:despawn";
 pub(crate) const OWNER: &str = "spark:owner";
 pub(crate) const RPC: &str = "spark:rpc";
+/// The new player has every spawn. After a change of the host, what was not among them is gone.
+pub(crate) const SPAWNED: &str = "spark:spawned";
 const KEY_FRAME: Duration = Duration::from_secs(1);
 /// States kept per object for interpolation.
 const HISTORY: usize = 16;
@@ -117,6 +119,8 @@ pub(super) struct Sent {
     pub(super) fields: Vec<u8>,
     /// (tick, pose as sent), oldest first, for [`rewind`]. An object that stands still has one.
     pub(super) past: VecDeque<(f64, PastPose)>,
+    /// Taken over from the old host, whose `validate` is unknown here: `net.replicate` may be called for it once more.
+    pub(super) inherited: bool,
 }
 
 /// Position, rotation and scale on the wire's precision, so it does not depend on the origin of the world.
@@ -147,6 +151,12 @@ pub(super) struct Received {
     pub(super) error: f32,
     /// Owned: the position error still to be removed, a little each frame (`net.correction_speed`).
     pub(super) shift: Vec3,
+    /// The options of the host and what its bodies are, should this client become the host.
+    pub(super) sync: Vec<String>,
+    pub(super) always: bool,
+    pub(super) bodies: Vec<(ObjectId, spark_core::physics::BodyKind)>,
+    /// The host changed and the new one did not mention this object yet.
+    pub(super) stale: bool,
 }
 
 impl Received {
@@ -165,6 +175,10 @@ impl Received {
             last_ack: None,
             error: 0.0,
             shift: Vec3::ZERO,
+            sync: Vec::new(),
+            always: false,
+            bodies: Vec::new(),
+            stale: false,
         }
     }
 }
@@ -199,11 +213,47 @@ impl PendingState {
     const FULL: Self = Self { mask: ALL, followups: 0 };
 }
 
+/// Parts (POS, ROT, ...) of each object (by number) not sent yet. A flat list: every change of every object is noted for
+/// every client.
+#[derive(Default)]
+pub(super) struct Dirty(Vec<PendingState>);
+
+impl Dirty {
+    fn entry(&mut self, index: u16) -> &mut PendingState {
+        let i = usize::from(index);
+        if i >= self.0.len() {
+            self.0.resize(i + 1, PendingState::default());
+        }
+        &mut self.0[i]
+    }
+
+    fn insert(&mut self, index: u16, state: PendingState) {
+        *self.entry(index) = state;
+    }
+
+    fn get_mut(&mut self, index: u16) -> Option<&mut PendingState> {
+        self.0.get_mut(usize::from(index)).filter(|p| p.mask != 0)
+    }
+
+    fn remove(&mut self, index: u16) {
+        if let Some(p) = self.0.get_mut(usize::from(index)) {
+            *p = PendingState::default();
+        }
+    }
+
+    /// From `cursor` to the end, then from the start.
+    fn ordered(&self, cursor: u16) -> impl Iterator<Item = (u16, u8)> {
+        let (before, after) = self.0.split_at(usize::from(cursor).min(self.0.len()));
+        let from = before.len();
+        let after = after.iter().enumerate().map(move |(i, p)| (i + from, p));
+        after.chain(before.iter().enumerate()).filter(|(_, p)| p.mask != 0).map(|(i, p)| (i as u16, p.mask))
+    }
+}
+
 /// What one client still has to get.
 #[derive(Default)]
 pub(super) struct Client {
-    /// Parts (POS, ROT, ...) of each object (by number) not sent yet.
-    dirty: BTreeMap<u16, PendingState>,
+    dirty: Dirty,
     pub(super) last_key: Option<f64>,
     pub(super) credit: f64,
     pub(super) cursor: u16,
@@ -216,7 +266,7 @@ impl Client {
     }
 
     fn changed(&mut self, index: u16, mask: u8, moved: bool) {
-        let pending = self.dirty.entry(index).or_default();
+        let pending = self.dirty.entry(index);
         pending.mask |= mask;
         if moved {
             // The first equal sample supplies zero velocity. A second covers one
@@ -227,18 +277,18 @@ impl Client {
 
     fn sent_or_skipped(&mut self, index: u16, sent: bool) {
         if sent
-            && let Some(pending) = self.dirty.get_mut(&index)
+            && let Some(pending) = self.dirty.get_mut(index)
             && pending.followups > 0
         {
             pending.mask = POS;
             pending.followups -= 1;
         } else {
-            self.dirty.remove(&index);
+            self.dirty.remove(index);
         }
     }
 
-    fn ordered_dirty(&self) -> impl Iterator<Item = (&u16, u8)> {
-        self.dirty.range(self.cursor..).chain(self.dirty.range(..self.cursor)).map(|(i, entry)| (i, entry.mask))
+    fn ordered_dirty(&self) -> impl Iterator<Item = (u16, u8)> {
+        self.dirty.ordered(self.cursor)
     }
 }
 
@@ -372,16 +422,19 @@ impl Replication {
 /// Options of `net.replicate`.
 pub(crate) struct Options {
     pub sync: Vec<String>,
-    pub owner: u32,
+    /// `None`: the host.
+    pub owner: Option<u32>,
     pub validate: Option<mlua::Function>,
     pub always: bool,
 }
 
 mod client;
 mod codec;
+mod heir;
 mod host;
 
 pub(crate) use client::{client_frame, client_message, client_send_owned, client_states, prediction};
+pub(crate) use heir::{expect_host, take_over};
 pub(crate) use host::{correct, host_frame, past_places, prepare_owned, replicate, take_move};
 pub(crate) fn owner(rep: &Replication, oid: ObjectId) -> Option<u32> {
     if let Some(s) = rep.sent.iter().find(|s| s.oid == oid) {

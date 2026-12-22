@@ -12,12 +12,15 @@ use crate::types::Obj;
 
 pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net, obj: &Obj, opts: Options) -> LuaResult<()> {
     let Options { sync, owner, validate, always } = opts;
+    let given = owner;
+    let owner = owner.unwrap_or(spark_net::HOST);
     if owner != spark_net::HOST && !net.peers().contains(&owner) {
         return Err(rt(format!("net.replicate: owner {owner} is not a connected player (players: {:?})", net.peers())));
     }
     let oid = obj.0;
     must_exist(lua, oid)?;
-    if rep.sent.iter().any(|s| s.oid == oid) {
+    let known = rep.sent.iter().position(|s| s.oid == oid);
+    if known.is_some_and(|i| !rep.sent[i].inherited) {
         return Err(rt("net.replicate: this object is replicated already"));
     }
     if rep.sent.len() >= MAX_REPLICATED {
@@ -63,6 +66,24 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         initial_fields.insert(f.clone(), encode_field(&v, f)?);
     }
     let initial_fields = serialize_fields(initial_fields)?;
+    if let Some(i) = known {
+        // The new host says again how it keeps the object; the clients have it already.
+        let s = &mut rep.sent[i];
+        s.inherited = false;
+        (s.sync, s.always) = (sync, always);
+        s.validate = validate.map(|f| lua.create_registry_value(f)).transpose()?;
+        if given.is_some_and(|new| new != s.owner) {
+            s.owner = owner;
+            net.send(
+                spark_net::Target::All,
+                OWNER,
+                &json!({ "index": s.index, "incarnation": s.incarnation, "owner": owner }),
+                spark_net::Channel::Reliable,
+            )
+            .map_err(|e| rt(format!("net.replicate: {e}")))?;
+        }
+        return Ok(());
+    }
     // Free the number of a destroyed object only when no number is left: numbers then stay unique for a long time.
     let index = (0..=u16::MAX)
         .map(|i| rep.next_index.wrapping_add(i))
@@ -71,8 +92,7 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
     rep.next_index = index.wrapping_add(1);
     let incarnation = rep.next_incarnation;
     rep.next_incarnation = incarnation.wrapping_add(1);
-    let (node, mut msg) = spawn_message(lua, oid, index, incarnation)?;
-    msg["owner"] = json!(owner);
+    let (node, msg) = spawn_message(lua, oid, index, incarnation, Told { owner, sync: &sync, always })?;
     let validate = validate.map(|f| lua.create_registry_value(f)).transpose()?;
     for peer in rep.clients.keys().copied().collect::<Vec<_>>() {
         net.send(spark_net::Target::Peer(peer), SPAWN, &msg, spark_net::Channel::Reliable)
@@ -94,6 +114,7 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         scale: Vec3::NAN,
         fields: initial_fields,
         past: VecDeque::new(),
+        inherited: false,
     };
     track_spawn(rep, sent);
     Ok(())
@@ -106,7 +127,7 @@ pub(super) fn track_spawn(rep: &mut Replication, object: Sent) {
     let replaced = rep.sent.iter().position(|old| old.node == object.node).map(|i| rep.sent.remove(i).index);
     for client in rep.clients.values_mut() {
         if let Some(index) = replaced {
-            client.dirty.remove(&index);
+            client.dirty.remove(index);
         }
         client.dirty.insert(object.index, PendingState::FULL);
     }
@@ -137,20 +158,22 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         net.send(spark_net::Target::All, DESPAWN, &json!({ "node": node.as_str() }), spark_net::Channel::Reliable)
             .map_err(|e| rt(format!("net: {e}")))?;
         for c in rep.clients.values_mut() {
-            c.dirty.remove(index);
+            c.dirty.remove(*index);
         }
     }
     rep.sent.retain(|s| !gone.iter().any(|(_, i)| *i == s.index));
     // New players: everything that exists, parents first.
     for &p in &peers {
-        if rep.clients.contains_key(&p) {
+        // One that is on its way back from a lost link hears it when it is here.
+        if rep.clients.contains_key(&p) || !net.is_linked(p) {
             continue;
         }
         for s in &rep.sent {
-            let (_, mut msg) = spawn_message(lua, s.oid, s.index, s.incarnation)?;
-            msg["owner"] = json!(s.owner);
+            let (_, msg) = spawn_message(lua, s.oid, s.index, s.incarnation, Told { owner: s.owner, sync: &s.sync, always: s.always })?;
             net.send(spark_net::Target::Peer(p), SPAWN, &msg, spark_net::Channel::Reliable).map_err(|e| rt(format!("net: {e}")))?;
         }
+        net.send(spark_net::Target::Peer(p), SPAWNED, &serde_json::Value::Null, spark_net::Channel::Reliable)
+            .map_err(|e| rt(format!("net: {e}")))?;
         rep.clients.insert(p, Client::default());
     }
     let now = clock(lua)?;
@@ -238,7 +261,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         let mut spent = 0usize;
         let mut done = Vec::new();
         let mut cursor = c.cursor;
-        for (&index, mask) in c.ordered_dirty() {
+        for (index, mask) in c.ordered_dirty() {
             let Some(&i) = by_index.get(&index) else {
                 done.push((index, false));
                 continue;

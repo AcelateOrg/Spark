@@ -37,7 +37,14 @@ pub(super) fn quat16(q: Quat) -> [i16; 4] {
 }
 
 /// A replicated object on the host.
-pub(super) fn spawn_message(lua: &Lua, oid: ObjectId, index: u16, incarnation: u32) -> LuaResult<(NodeId, Json)> {
+/// What the clients hear about an object besides the object.
+pub(super) struct Told<'a> {
+    pub owner: u32,
+    pub sync: &'a [String],
+    pub always: bool,
+}
+
+pub(super) fn spawn_message(lua: &Lua, oid: ObjectId, index: u16, incarnation: u32, told: Told) -> LuaResult<(NodeId, Json)> {
     with(lua, |w| {
         let node = w.node_id(oid).ok_or_else(dead)?;
         let parent = w.scene.get(oid).and_then(|o| o.parent()).and_then(|p| w.node_id(p));
@@ -55,7 +62,14 @@ pub(super) fn spawn_message(lua: &Lua, oid: ObjectId, index: u16, incarnation: u
                 "net.replicate: the object cannot be sent ({e}); objects made of files, primitives (Mesh.cube, ...) and prefabs can, meshes and textures made by code cannot"
             ))
         })?;
-        let msg = json!({ "node": node.as_str(), "index": index, "incarnation": incarnation, "parent": parent.map(|p| p.as_str().to_string()), "scene": text });
+        let mut msg = json!({ "node": node.as_str(), "index": index, "incarnation": incarnation, "owner": told.owner, "parent": parent.map(|p| p.as_str().to_string()), "scene": text });
+        // For a client that has to go on as the host.
+        if !told.sync.is_empty() {
+            msg["sync"] = json!(told.sync);
+        }
+        if told.always {
+            msg["always"] = json!(true);
+        }
         Ok((node, msg))
     })
 }

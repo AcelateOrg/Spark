@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::transport::{LinkConditioner, LoopbackNet, PeerId, Transport};
-use crate::{Dial, HostConfig, Net};
+use crate::{HostConfig, Links, Net};
 
 /// The in-process network: who hosts on which port.
 #[derive(Clone)]
@@ -67,9 +67,7 @@ impl NetLab {
             .and_then(|p| p.trim().parse().ok())
             .ok_or_else(|| format!("'{addr}' has no port (host:port, e.g. 127.0.0.1:7777)"))?;
         let (first, server) = self.dial(port)?;
-        let lab = self.clone();
-        let dial: Dial = Box::new(move || lab.dial(port));
-        Ok(Net::join_on(first, server, game, password, port, Some(dial)))
+        Ok(Net::join_on(first, server, game, password, port, Some(Box::new(LabLinks { lab: self.clone(), port }))))
     }
 
     fn dial(&self, port: u16) -> Result<(Box<dyn Transport>, PeerId), String> {
@@ -81,5 +79,30 @@ impl NetLab {
         };
         self.net.connect_ids(end.id(), host);
         Ok((Box::new(end), host))
+    }
+}
+
+struct LabLinks {
+    lab: NetLab,
+    port: u16,
+}
+
+impl Links for LabLinks {
+    fn dial(&mut self) -> Result<(Box<dyn Transport>, PeerId), String> {
+        self.lab.dial(self.port)
+    }
+
+    fn aim(&mut self, addr: &str, _: Option<&str>) -> Result<(), String> {
+        self.port = addr.rsplit(':').next().and_then(|p| p.parse().ok()).ok_or_else(|| format!("'{addr}' has no port"))?;
+        Ok(())
+    }
+
+    fn listen(&mut self, _: u32) -> Result<(Box<dyn Transport>, u16), String> {
+        let mut hosts = self.lab.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        hosts.retain(|_, id| self.lab.net.is_open(*id));
+        let port = (49152..=u16::MAX).find(|p| !hosts.contains_key(p)).ok_or("no free port")?;
+        let end = self.lab.net.endpoint();
+        hosts.insert(port, end.id());
+        Ok((Box::new(end), port))
     }
 }

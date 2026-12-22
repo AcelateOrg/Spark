@@ -23,6 +23,20 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
             let (Ok(node), Ok(index), Ok(incarnation)) = (NodeId::new(node), u16::try_from(index), u32::try_from(incarnation)) else {
                 return Ok(());
             };
+            let owner = data.get("owner").and_then(Json::as_u64).and_then(|o| u32::try_from(o).ok()).unwrap_or(spark_net::HOST);
+            let sync: Vec<String> =
+                data.get("sync").and_then(Json::as_array).into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+            let always = data.get("always").and_then(Json::as_bool).unwrap_or(false);
+            if rep.numbers.get(&node) == Some(&index)
+                && let Some(r) = rep.received.get_mut(&index).filter(|r| r.stale)
+                && with(lua, |w| Ok(w.scene.contains(r.oid)))?
+            {
+                // The new host has the object this client already shows: it stays, scripts keep hold of it.
+                let sent = r.sent;
+                *r = Received { bodies: std::mem::take(&mut r.bodies), ..Received::new(r.oid, incarnation, r.last, owner, owner == my_id) };
+                (r.sent, r.sync, r.always) = (sent, sync, always);
+                return Ok(());
+            }
             rep.numbers.retain(|old_node, old_index| *old_index != index || *old_node == node);
             for old in
                 [rep.received.remove(&index).map(|r| r.oid), rep.numbers.remove(&node).and_then(|i| rep.received.remove(&i)).map(|r| r.oid)]
@@ -34,6 +48,7 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 with(lua, |w| Ok(w.destroy_object(old)))?;
             }
             let parent = data.get("parent").and_then(Json::as_str).and_then(|p| NodeId::new(p).ok());
+            let mut bodies = Vec::new();
             let (oid, pose) = with(lua, |w| {
                 let file = spark_scene::parse(text).map_err(|e| rt(format!("net: a replicated object from the host: {e}")))?;
                 spark_core::doc::instantiate(&file.file, w).map_err(|e| rt(format!("net: a replicated object from the host: {e}")))?;
@@ -52,6 +67,7 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 while let Some(o) = stack.pop() {
                     if let Some(obj) = w.scene.get_mut(o) {
                         if let Some(b) = obj.body.as_mut() {
+                            bodies.push((o, b.kind));
                             b.kind = spark_core::physics::BodyKind::Kinematic;
                         }
                         stack.extend(obj.child_ids().iter().copied());
@@ -61,9 +77,7 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 Ok((oid, Pose { pos: t.position, rot: t.rotation, scale: t.scale }))
             })?;
             rep.numbers.insert(node, index);
-            let owner = data.get("owner").and_then(Json::as_u64).and_then(|o| u32::try_from(o).ok()).unwrap_or(spark_net::HOST);
-            let owned = owner == my_id;
-            rep.received.insert(index, Received::new(oid, incarnation, pose, owner, owned));
+            rep.received.insert(index, Received { sync, always, bodies, ..Received::new(oid, incarnation, pose, owner, owner == my_id) });
         }
         OWNER => {
             let index = data.get("index").and_then(Json::as_u64).and_then(|v| u16::try_from(v).ok());
@@ -75,6 +89,18 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
             {
                 obj.owner = owner;
                 obj.owned = owner == my_id;
+            }
+        }
+        SPAWNED => {
+            let mut gone: Vec<u16> = rep.received.iter().filter(|(_, r)| r.stale).map(|(&i, _)| i).collect();
+            gone.sort_unstable();
+            for index in gone {
+                rep.numbers.retain(|_, i| *i != index);
+                let Some(r) = rep.received.remove(&index) else { continue };
+                if with(lua, |w| Ok(w.scene.contains(r.oid)))? {
+                    crate::object_scripts::before_destroy(lua, r.oid)?;
+                    with(lua, |w| Ok(w.destroy_object(r.oid)))?;
+                }
             }
         }
         DESPAWN => {

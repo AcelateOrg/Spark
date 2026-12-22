@@ -18,7 +18,7 @@
 //! - `PING` nothing (keeps the link alive)
 //! - `BYE` reason (UTF-8)
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -68,8 +68,11 @@ const MAX_REORDER: usize = 4096;
 /// Bytes held for one peer in `early`, `reliable_parts` and `other_parts`. The message count above alone allowed about
 /// 260 MiB per peer (4096 partial messages of `MAX_PAYLOAD`); this is the real limit and the count is a second guard.
 const MAX_REASSEMBLY_BYTES: usize = 4 * 1024 * 1024;
-/// Datagrams read in one [`Udp::poll`]: far above what a full host receives in a frame.
+/// Datagrams read in one [`Udp::poll`], and as many more for each connection: far above what a host receives in a frame.
 const MAX_DATAGRAMS_PER_POLL: usize = 4096;
+const DATAGRAMS_PER_PEER: usize = 64;
+/// What the system keeps between two polls. Its own 64 KiB hold one frame of a hundred players.
+const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 /// Reliable messages waiting for the window: at most this many (the documented "too slow" disconnect)...
 const MAX_QUEUE_MESSAGES: usize = 4096;
 /// ... and at most this many bytes, counted as they are kept on the wire (fragments with their headers).
@@ -280,6 +283,8 @@ pub struct Udp {
     socket: UdpSocket,
     role: Role,
     conns: BTreeMap<PeerId, Conn>,
+    /// The connection of each address.
+    addrs: HashMap<SocketAddr, PeerId>,
     events: Vec<TransportEvent>,
     conditioner: Option<(LinkConditioner, u64, Vec<Delayed>)>,
     /// CONNECT datagrams a source has sent in the current window: the cheap flood limiter of [`Udp::on_connect`].
@@ -301,10 +306,14 @@ impl Udp {
     pub fn host_as(addr: &str, max_peers: usize, secret: Option<[u8; 32]>) -> Result<Self, NetError> {
         let socket = UdpSocket::bind(addr).map_err(|e| NetError::Io(format!("cannot listen on {addr}: {e}")))?;
         socket.set_nonblocking(true).map_err(|e| NetError::Io(e.to_string()))?;
+        // The system may give less.
+        let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(SOCKET_BUFFER);
+        let _ = socket2::SockRef::from(&socket).set_send_buffer_size(SOCKET_BUFFER);
         Ok(Self {
             socket,
             role: Role::Host { max_peers, next_id: SERVER + 1, identity: Identity::new(secret), started: Instant::now() },
             conns: BTreeMap::new(),
+            addrs: HashMap::new(),
             events: Vec::new(),
             conditioner: None,
             connect_tries: BTreeMap::new(),
@@ -348,6 +357,7 @@ impl Udp {
                 pin,
             },
             conns: BTreeMap::new(),
+            addrs: HashMap::new(),
             events: Vec::new(),
             conditioner: None,
             connect_tries: BTreeMap::new(),
@@ -466,8 +476,15 @@ impl Udp {
         self.raw_send(to, &d);
     }
 
+    /// Drops a connection; false when there was none.
+    fn forget(&mut self, peer: PeerId) -> bool {
+        let Some(c) = self.conns.remove(&peer) else { return false };
+        self.addrs.remove(&c.addr);
+        true
+    }
+
     fn peer_of(&self, addr: SocketAddr) -> Option<PeerId> {
-        self.conns.iter().find(|(_, c)| c.addr == addr).map(|(id, _)| *id)
+        self.addrs.get(&addr).copied()
     }
 
     fn send_datagram(&mut self, peer: PeerId, d: &[u8], now: Instant) {
@@ -539,7 +556,7 @@ impl Udp {
                     ACK => self.on_ack(peer, rest, now),
                     BYE => {
                         let reason = String::from_utf8_lossy(rest).into_owned();
-                        self.conns.remove(&peer);
+                        self.forget(peer);
                         self.events.push(TransportEvent::Disconnected(peer, if reason.is_empty() { "closed".into() } else { reason }));
                     }
                     _ => {} // PING, unknown
@@ -590,7 +607,8 @@ impl Udp {
             return;
         }
         // A repeated CONNECT (the ACCEPT was lost) gets the same answer.
-        if let Some(d) = self.conns.values().find(|c| c.addr == from && c.nonce == nonce).map(|c| c.accept.clone()) {
+        let known = self.peer_of(from).and_then(|p| self.conns.get(&p));
+        if let Some(d) = known.filter(|c| c.nonce == nonce).map(|c| c.accept.clone()) {
             self.raw_send(from, &d);
             return;
         }
@@ -602,7 +620,7 @@ impl Udp {
         }
         // The same address with a new nonce: the old connection is a client that restarted.
         if let Some(old) = self.peer_of(from) {
-            self.conns.remove(&old);
+            self.forget(old);
             self.events.push(TransportEvent::Disconnected(old, "reconnected".into()));
         }
         let Role::Host { next_id, identity, .. } = &mut self.role else { return };
@@ -615,6 +633,7 @@ impl Udp {
         tail.extend_from_slice(&greeting.host.0);
         tail.extend_from_slice(&sign);
         let d = answer(ACCEPT, &tail);
+        self.addrs.insert(from, id);
         self.conns.insert(id, Conn::new(from, nonce, seal, d.clone(), now));
         self.events.push(TransportEvent::Connected(id));
         self.raw_send(from, &d);
@@ -662,6 +681,7 @@ impl Udp {
         let Some(seal) = own.take().and_then(|own| greeting.finish(own, &fresh)) else { return };
         *accepted = true;
         let (addr, n) = (*server, *nonce);
+        self.addrs.insert(addr, SERVER);
         self.conns.insert(SERVER, Conn::new(addr, n, seal, Vec::new(), now));
         self.events.push(TransportEvent::Connected(SERVER));
     }
@@ -797,7 +817,7 @@ impl Udp {
         let mut d = vec![BYE];
         d.extend_from_slice(reason.as_bytes());
         self.send_datagram(peer, &d, now);
-        if self.conns.remove(&peer).is_some() {
+        if self.forget(peer) {
             self.events.push(TransportEvent::Disconnected(peer, reason.to_string()));
         }
     }
@@ -920,7 +940,7 @@ impl Transport for Udp {
         let now = Instant::now();
         let mut buf = [0u8; MTU + 64];
         // Bounded: a flood of datagrams must not keep the frame here. The rest waits in the socket's buffer.
-        for _ in 0..MAX_DATAGRAMS_PER_POLL {
+        for _ in 0..MAX_DATAGRAMS_PER_POLL + self.conns.len() * DATAGRAMS_PER_PEER {
             match self.socket.recv_from(&mut buf) {
                 Ok((n, from)) => self.handle(from, &buf[..n], now),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -943,7 +963,7 @@ impl Transport for Udp {
             for _ in 0..3 {
                 self.send_datagram(peer, &d, now);
             }
-            self.conns.remove(&peer);
+            self.forget(peer);
             // Closing a conditioned link must not fast-forward other players.
             self.flush_delayed(now, Some(address));
         }
@@ -953,8 +973,40 @@ impl Transport for Udp {
         self.conns.get(&peer).map(|c| c.stats)
     }
 
+    fn address(&self, peer: PeerId) -> Option<std::net::IpAddr> {
+        self.conns.get(&peer).map(|c| c.addr.ip())
+    }
+
     fn peers(&self) -> Vec<PeerId> {
         self.conns.keys().copied().collect()
+    }
+}
+
+/// [`crate::Links`] over UDP.
+pub(crate) struct Links {
+    pub addr: String,
+    pub pin: Pin,
+}
+
+impl crate::Links for Links {
+    fn dial(&mut self) -> Result<(Box<dyn Transport>, PeerId), String> {
+        let udp = Udp::connect_to(&self.addr, self.pin.clone()).map_err(|e| e.to_string())?;
+        Ok((Box::new(udp), SERVER))
+    }
+
+    fn aim(&mut self, addr: &str, key: Option<&str>) -> Result<(), String> {
+        let key = key.ok_or("no key")?.parse()?;
+        self.addr = addr.to_string();
+        self.pin = Arc::new(Mutex::new(Some(key)));
+        Ok(())
+    }
+
+    fn listen(&mut self, players: u32) -> Result<(Box<dyn Transport>, u16), String> {
+        // A match on one machine stays on it.
+        let local = self.addr.to_socket_addrs().ok().and_then(|mut a| a.next()).is_some_and(|a| a.ip().is_loopback());
+        let udp = Udp::host(if local { "127.0.0.1:0" } else { "0.0.0.0:0" }, players as usize * 2 + 4).map_err(|e| e.to_string())?;
+        let port = udp.local_addr().ok_or("no port")?.port();
+        Ok((Box::new(udp), port))
     }
 }
 
