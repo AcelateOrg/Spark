@@ -12,7 +12,7 @@ fn decode(png: &[u8]) -> Option<image::RgbaImage> {
 }
 
 /// Uploads once per egui context, then reuses the texture.
-fn texture(ctx: &egui::Context, name: &'static str, png: &'static [u8]) -> Option<TextureHandle> {
+pub(crate) fn texture(ctx: &egui::Context, name: &'static str, png: &'static [u8]) -> Option<TextureHandle> {
     let id = egui::Id::new(("spark-brand", name));
     if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return Some(t);

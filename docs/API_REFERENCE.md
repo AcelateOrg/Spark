@@ -1,6 +1,6 @@
 # Spark Luau API reference
 
-Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS=1 cargo test -p spark-api`.
+Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS=1 cargo test -p spark-api`.
 
 ## Getting started
 

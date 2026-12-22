@@ -55,6 +55,22 @@ fn streams(len: u64) -> bool {
     len > STREAM_BYTES
 }
 
+/// Prepares a world for sound, before any device is opened and also when none will be: a playlist keeps time by the
+/// length of its tracks.
+pub fn install(world: &mut spark_core::World) {
+    world.audio_mut().set_track_length(track_length);
+}
+
+/// Seconds of a sound file (`None` when it cannot be read as one).
+fn track_length(path: &Path) -> Option<f64> {
+    let bytes = spark_core::vfs::read(path).map(std::io::Cursor::new);
+    #[cfg(not(target_arch = "wasm32"))]
+    let length = bytes.and_then(|b| StreamingSoundData::from_cursor(b).map(|s| s.duration()).map_err(|e| e.to_string()));
+    #[cfg(target_arch = "wasm32")]
+    let length = bytes.and_then(|b| StaticSoundData::from_cursor(b).map(|s| s.duration()).map_err(|e| e.to_string()));
+    length.inspect_err(|e| log::error!("can't load sound {}: {e}", path.display())).ok().map(|d| d.as_secs_f64())
+}
+
 /// Low-pass cutoff of a fully walled sound: what is left of a shot or a voice through a wall.
 const OCCLUDED_CUTOFF_HZ: f32 = 600.0;
 

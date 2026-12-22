@@ -1,6 +1,6 @@
 # Spark
 
-> Spark 1.0.0 is a native game engine with Luau scripting, a desktop editor and command-line tools.
+> Spark 1.0.1 is a native game engine with Luau scripting, a desktop editor and command-line tools.
 
 ## Start here
 

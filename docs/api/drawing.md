@@ -2,7 +2,7 @@
 
 > 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
 
-Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -134,7 +134,7 @@ end
 - To paint spawn points or pickups, set the Tiled boolean property `spark.markers = true` on a tile layer or
   group. Its cells are editable and `map:get` still reads them. They don't appear in an ordinary `draw.tilemap`
   or contribute to `map:solid`, `map:move` or an unfiltered `map:collide2d`. Selecting the layer explicitly still
-  lets you draw its icons or bake its solid cells as sensors. See the `platformer` starter for a playable example.
+  lets you draw its icons or bake its solid cells as sensors.
 - `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
   a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
   On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.

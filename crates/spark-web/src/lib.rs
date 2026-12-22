@@ -383,6 +383,7 @@ fn new_world() -> World {
     let mut world = World::new();
     world.time.fixed_dt = 1.0 / 60.0;
     spark_physics::install(&mut world);
+    spark_audio::install(&mut world);
     match spark_audio::KiraBackend::new() {
         Some(audio) => world.audio.set_backend(Box::new(audio)),
         None => log::warn!("no audio device: browsers start audio after a click or a key press"),

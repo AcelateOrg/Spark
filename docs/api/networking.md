@@ -2,7 +2,7 @@
 
 > Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 
-Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -142,14 +142,6 @@ end
 `--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
 `public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
 Call `quit()` to stop. A script error exits with code 1.
-
-Try the shipped game: `spark new Duel --template multiplayer`, then `spark serve Duel` in one terminal and
-`spark Duel` in another. In the client press J with a blank address. A dedicated host has no player cube.
-For two local players, open two windows instead: H hosts on this PC and J joins. For different PCs, copy
-the same game, choose **Host LAN** on one and enter its IPv4 address and optional port in the other.
-Move with WASD. Press L to leave, then join again: a new player number gets a free starting pad, not
-another player's cube. A short automatic reconnect keeps the original peer number. `spark test Duel duel`
-uses a simulated network; it does not prove that the two machines can reach each other.
 
 ## Discord Rich Presence
 

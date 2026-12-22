@@ -477,6 +477,16 @@ impl AnimationPreview {
         }
     }
 
+    pub(crate) fn preview_model(&mut self, doc: &mut SceneDocument, path: &std::path::Path) {
+        match rig::insert(doc, path, None) {
+            Ok(node) => {
+                doc.select(node);
+                self.prepare_shot(doc, false);
+            }
+            Err(error) => log::warn!("{error}"),
+        }
+    }
+
     /// Same model, authored events and pose sampler as the interactive tab. A camera
     /// turn is useful for source rigs authored facing -Z rather than +Z.
     pub(crate) fn prepare_shot(&mut self, doc: &SceneDocument, reverse: bool) {
@@ -545,12 +555,31 @@ impl AnimationPreview {
         self.sync_selection(doc);
         if let Some(blocked) = &self.loaded.blocked {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space((ui.available_height() * 0.10).clamp(0.0, 28.0));
+                theme::panel_header(ui, icon::ANIMATOR, t("anim_track.title"), "GLB / glTF", theme::ASSISTANT);
                 ui.vertical_centered(|ui| {
-                    theme::symbol_label(ui, icon::ANIMATOR, 32.0, theme::ACCENT);
-                    ui.strong(t("anim_track.title"));
-                    ui.label(blocked.text());
+                    ui.add_space((ui.available_height() * 0.18).clamp(10., 88.));
+                    theme::symbol_label(ui, icon::ANIMATOR, 34., theme::ASSISTANT);
+                    ui.add_space(5.);
+                    if matches!(blocked, Blocked::NoSelection) {
+                        ui.label(egui::RichText::new(t("sections.anim_pick")).size(16.).strong());
+                    } else {
+                        ui.label(egui::RichText::new(blocked.text()).color(theme::TEXT_DIM));
+                    }
+                    if doc.edits_environment() {
+                        ui.weak(t("anim_track.drop_hint"));
+                    }
+                    ui.add_space(8.);
                     Self::select_root(ui, doc);
+                    if doc.edits_environment()
+                        && ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("studio.add_rig")))).clicked()
+                        && let Some(path) =
+                            rfd::FileDialog::new().set_directory(doc.root()).add_filter("glTF", &["glb", "gltf"]).pick_file()
+                    {
+                        match rig::insert(doc, &path, None) {
+                            Ok(_) => ui.ctx().request_repaint(),
+                            Err(error) => events.push(SceneEvent::Error(error)),
+                        }
+                    }
                     if matches!(blocked, Blocked::NoModel)
                         && doc.selection().len() == 1
                         && markers::machine(doc).is_none()
@@ -562,8 +591,11 @@ impl AnimationPreview {
                     }
                     if doc.edits_environment() {
                         ui.add_space(6.0);
-                        ui.weak(t("anim_track.drop_hint"));
-                        ui.weak(t("anim_track.open_project"));
+                        ui.label(
+                            egui::RichText::new(format!("{}   Ctrl+Shift+E", t("anim_track.open_project")))
+                                .size(12.)
+                                .color(theme::TEXT_DIM),
+                        );
                     }
                 });
             });

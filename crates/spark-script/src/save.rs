@@ -382,7 +382,7 @@ fn to_json_inner(v: &Value, what: &str, verb: &str, path: &mut Vec<*const std::f
                 Json::Number(Number::from_f64(*n).ok_or_else(|| rt(format!("{what}: cannot {verb} NaN / infinity")))?)
             }
         }
-        Value::String(s) => Json::String(s.to_string_lossy()),
+        Value::String(s) => text_to_json(s),
         Value::Vector(v) => {
             if !(v.x().is_finite() && v.y().is_finite() && v.z().is_finite()) {
                 return Err(rt(format!("{what}: cannot {verb} NaN / infinity (in a vector)")));
@@ -412,6 +412,27 @@ fn to_json_inner(v: &Value, what: &str, verb: &str, path: &mut Vec<*const std::f
 
 /// Key of a table stored as `[[key, value], ...]`.
 const PAIRS: &str = "$pairs";
+/// Key of a string that is not UTF-8 (`buffer.tostring`, `string.pack`), stored as hexadecimal digits.
+const BYTES: &str = "$bytes";
+
+/// JSON text is UTF-8 and a Luau string is any bytes: the others keep every byte in a marked object.
+fn text_to_json(s: &mlua::LuaString) -> Json {
+    match s.to_str() {
+        Ok(text) => Json::String(text.to_owned()),
+        Err(_) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let hex = s.as_bytes().iter().flat_map(|b| [HEX[usize::from(b >> 4)] as char, HEX[usize::from(b & 15)] as char]).collect();
+            Json::Object(Map::from_iter([(BYTES.to_string(), Json::String(hex))]))
+        }
+    }
+}
+
+/// The bytes of a [`BYTES`] object; `None` for text that this encoding never writes.
+fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    let digit = |c: u8| char::from(c).to_digit(16).map(|d| d as u8);
+    rest.is_empty().then(|| pairs.iter().map(|[a, b]| Some(digit(*a)? << 4 | digit(*b)?)).collect::<Option<_>>()).flatten()
+}
 
 fn table_to_json(t: &Table, what: &str, verb: &str, path: &mut Vec<*const std::ffi::c_void>, budget: &mut usize) -> LuaResult<Json> {
     let len = t.raw_len();
@@ -429,16 +450,22 @@ fn table_to_json(t: &Table, what: &str, verb: &str, path: &mut Vec<*const std::f
     }
     let mut m = Map::new();
     let mut pairs = Vec::new();
+    // Set by a key that JSON text cannot hold: a number, or a string that is not UTF-8.
     let mut numbers = false;
     for pair in t.clone().pairs::<Value, Value>() {
         let (k, val) = pair?;
         let val = to_json_inner(&val, what, verb, path, budget)?;
         match &k {
-            Value::String(s) => {
-                let key = s.to_string_lossy();
-                pairs.push((Json::String(key.clone()), val.clone()));
-                m.insert(key, val);
-            }
+            Value::String(s) => match text_to_json(s) {
+                Json::String(key) => {
+                    pairs.push((Json::String(key.clone()), val.clone()));
+                    m.insert(key, val);
+                }
+                bytes => {
+                    numbers = true;
+                    pairs.push((bytes, val));
+                }
+            },
             Value::Integer(_) | Value::Number(_) => {
                 numbers = true;
                 pairs.push((to_json_inner(&k, what, verb, path, budget)?, val));
@@ -447,7 +474,7 @@ fn table_to_json(t: &Table, what: &str, verb: &str, path: &mut Vec<*const std::f
         }
     }
     // JSON has text keys only: a table with numbers as keys (or one that looks like our own marks) is a list of pairs.
-    let marked = m.len() == 1 && (m.contains_key("$vec") || m.contains_key(PAIRS));
+    let marked = m.len() == 1 && ["$vec", PAIRS, BYTES].iter().any(|mark| m.contains_key(*mark));
     if numbers || marked {
         let list = pairs.into_iter().map(|(k, v)| Json::Array(vec![k, v])).collect();
         return Ok(Json::Object(Map::from_iter([(PAIRS.to_string(), Json::Array(list))])));
@@ -475,6 +502,11 @@ fn to_lua(lua: &Lua, j: &Json) -> LuaResult<Value> {
             if let (1, Some(Json::Array(v))) = (m.len(), m.get("$vec")) {
                 let c = |i: usize| v.get(i).and_then(Json::as_f64).unwrap_or(0.0) as f32;
                 return Ok(Value::Vector(mlua::Vector::new(c(0), c(1), c(2))));
+            }
+            if let (1, Some(Json::String(hex))) = (m.len(), m.get(BYTES))
+                && let Some(bytes) = hex_bytes(hex)
+            {
+                return Ok(Value::String(lua.create_string(bytes)?));
             }
             let t = lua.create_table()?;
             if let (1, Some(Json::Array(list))) = (m.len(), m.get(PAIRS)) {

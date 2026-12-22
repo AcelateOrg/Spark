@@ -18,6 +18,19 @@ for example `check_on_save`, then choose **Apply**. **File → Project Settings*
 window in `game.toml`, not the editor's size. Resolve any pending manifest edits or recovery draft
 first. **Extensions** shows the data-only `spark.import.toml` rules, not executable plugins.
 
+## Place and find things faster
+
+- Select a camera to see its picture in the corner of the scene. **C** looks through it, **Shift+C** lets the view steer
+  it, **Ctrl+Shift+F** moves it to where you are looking. **Ctrl+1…9** saves a view, **1…9** returns to it.
+- **/** isolates the selection, **H** hides it, **Alt+H** shows everything, **L** locks it. This lives in your local
+  editor settings, not in the scene file.
+- **End** sets objects down on whatever is under them. Drag a rectangle to select, Alt+drag a handle to move a copy.
+- **History** lists every undo step; click one to go there. Right-click a property to pin it to **Favorites**. Number
+  fields take `2*5` and `+=1`.
+- Drag files and folders between panels, onto objects, into fields and into code. Ctrl copies files, Esc cancels. A move
+  shows the references it will update, and the ones it cannot, before it happens.
+- **Ctrl+P** opens a file, **Ctrl+Shift+P** any command. Change every key in **Editor Preferences → Keyboard**.
+
 ## Choose a panel layout
 
 Move the panels into place, then use **View → Panel layouts → Save layout as…**. Choose the
@@ -191,8 +204,7 @@ stale pinned caches should stop a build. See [the import rules](../../docs/api/a
 
 ## Paint a playable 2D level
 
-Run `spark new Cliffside --template platformer`, then `spark editor Cliffside`. Open
-`assets/terrain/valley.tmj` in **Project**. Pick a layer and a tile, then drag to paint.
+Open a Tiled JSON map (`.tmj`) in **Project**. Pick a layer and a tile, then drag to paint.
 Right-drag erases. Middle-click samples the tile and its flip flags. Layers locked in Tiled are visible but read-only. Choose **Fill** or Shift-click to
 replace a connected area with the same tile and transform (Shift-right-click erases it). **Current only**
 previews a layer without changing visibility in the file. The inspector shows the brush and last cell.
@@ -303,7 +315,7 @@ Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
   A busy free model is retried before the chat reports it.
 
 Open any `.scene` / `.prefab` from the Project panel (a project opens `scenes/main.scene` by itself; new games made
-in the editor start from `spark new --template scene`).
+in the editor start from `spark new --template 3d`).
 
 - **Hierarchy**: create (+ / right click), rename (F2), duplicate (Ctrl+D), delete (Del), drag to reparent or
   reorder, Ctrl / Shift multi-select, search. Drop a `.prefab` from the Project panel to place an instance.
@@ -379,7 +391,7 @@ For visual regression review set `SPARK_EDITOR_SCREENSHOT` to an output PNG and 
 layout. This sets the editor UI scale, not the operating system DPI. Use `SPARK_EDITOR_SHOT_STATE=select`
 for a selected scene node, `select,components` for the picker, `drawer_short` or `drawer_tree` for Project,
 `preferences` or `project_settings` for an unapplied settings form, `assistant_demo` for an offline
-sample conversation, `tilemap:assets/terrain/valley.tmj` in the platformer, `asset:path/to/image.png` for a project preview,
+sample conversation, `tilemap:path/to/map.tmj` for a tile map, `asset:path/to/image.png` for a project preview,
 `play` for the embedded session,
 `play,profiler` for live CPU measurements, `game,play,profiler_gpu` for optional GPU timing,
 `export_plan` to preview the shipping inputs, or `external` to start the separate player.

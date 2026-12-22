@@ -41,7 +41,8 @@ impl Sheet {
     pub(crate) fn show<R>(self, ctx: &Context, id: Id, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
         let bounds = ctx.content_rect();
         let width = self.width.min((bounds.width() - 64.0).max(120.0));
-        let height = (bounds.height() - 56.0).max(110.0);
+        let height = (bounds.height() - 40.0).max(110.0);
+        let small = height < 330.;
         let owns_keys = ctx.memory(|m| m.top_modal_layer().is_none_or(|layer| layer.id == id));
         let escape =
             owns_keys && !egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -51,20 +52,22 @@ impl Sheet {
         }
         let frame = egui::Frame::new()
             .fill(PANEL)
-            .inner_margin(egui::Margin::symmetric(16, 12))
+            .inner_margin(if small { egui::Margin::same(8) } else { egui::Margin::symmetric(16, 12) })
             .stroke(egui::Stroke::new(1.0, BORDER))
-            .corner_radius(8);
+            .corner_radius(3);
         let modal = egui::Modal::new(id).frame(frame).backdrop_color(Color32::from_black_alpha(112)).show(ctx, |ui| {
             let first = remember(ctx, ui.layer_id());
             ui.set_width(width);
             ui.set_max_height(height);
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().item_spacing.y = if small { 3. } else { 6. };
             ui.spacing_mut().interact_size.y = 26.0;
             let close = ui
                 .horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (mark, _) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
-                    super::symbol(ui.painter(), mark.center(), self.glyph, 18.0, if self.warning { WARN } else { ACCENT });
+                    let ink = if self.warning { WARN } else { ACCENT };
+                    ui.painter().rect_filled(mark.expand(2.), 5., ink.gamma_multiply(0.1));
+                    super::symbol(ui.painter(), mark.center(), self.glyph, 17.0, ink);
                     let reserve = if self.required { 0.0 } else { 34.0 };
                     ui.allocate_ui_with_layout(vec2((ui.available_width() - reserve).max(1.0), 22.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_min_width(ui.available_width());
@@ -101,12 +104,13 @@ impl Sheet {
 
 /// Reserve the bottom row for decisions, even when the OS scales the window.
 pub(crate) fn body_height(ui: &Ui, preferred: f32) -> f32 {
-    (ui.available_height() - 56.0).max(30.0).min(preferred)
+    (ui.available_height() - if ui.available_width() < 320. { 82. } else { 56. }).max(18.0).min(preferred)
 }
 
 pub(crate) fn body<R>(ui: &mut Ui, preferred: f32, content: impl FnOnce(&mut Ui) -> R) -> R {
     egui::ScrollArea::vertical()
         .id_salt("sheet-body")
+        .min_scrolled_height(18.)
         .max_height(body_height(ui, preferred))
         .auto_shrink([false, true])
         .show(ui, content)
@@ -165,8 +169,13 @@ impl<'a> Actions<'a> {
         let mut choice = Choice::None;
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let action =
-                if self.destructive { egui::Button::new(RichText::new(self.primary).color(ERROR)) } else { primary_button(self.primary) };
+            let action = if self.destructive {
+                egui::Button::new(RichText::new(self.primary).color(ERROR).strong())
+                    .fill(ERROR.gamma_multiply(0.12))
+                    .stroke(egui::Stroke::new(1., ERROR.gamma_multiply(0.45)))
+            } else {
+                primary_button(self.primary)
+            };
             if ui.add_enabled(self.enabled, action.min_size(vec2(88.0, 28.0))).clicked() {
                 choice = Choice::Primary;
             }

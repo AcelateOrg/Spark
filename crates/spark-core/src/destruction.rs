@@ -24,10 +24,8 @@ const MIN_CHUNK_MASS: f32 = 0.01;
 const MIN_TOTAL_MASS: f32 = 1e-4;
 /// Geometric tolerance, relative to the object's largest side.
 const RELATIVE_EPS: f32 = 1e-5;
-/// A triangle smaller than this fraction of the bounding box is dropped.
-const DEGENERATE_FACE: f32 = 1e-6;
 /// A chunk with less volume than this (m^3) is a sliver, not a piece.
-const MIN_CHUNK_VOLUME: f32 = 1e-9;
+const MIN_CHUNK_VOLUME: f32 = 1e-12;
 /// Force units to m/s: a chunk hit with `force` flies this fast times the force, before `impulse_scale`.
 const DEBRIS_SPEED_PER_FORCE: f32 = 0.01;
 /// No chunk leaves faster than this (m/s), however large the force.
@@ -421,9 +419,6 @@ fn cell_chunk(planes: &[Plane], bounds: Aabb, eps: f32) -> Option<Chunk> {
             let b = face[((k + 1) % count) as usize];
             indices.extend([base, base + 1 + k, base + 1 + (k + 1) % count]);
             let vol6 = a.dot(b.cross(center));
-            if vol6.abs() <= DEGENERATE_FACE {
-                continue;
-            }
             sum6 += vol6;
             weighted += (a + b + center) * vol6;
         }
@@ -564,10 +559,10 @@ fn contact_break(world: &mut World, collision: &Collision) {
         if impulse <= strength {
             continue;
         }
-        let point = match (world.scene.get(me), world.scene.get(other)) {
-            (Some(a), Some(b)) => (a.transform.position + b.transform.position) * 0.5,
-            _ => world.scene.world_position(me),
-        };
+        let mut point = world.scene.world_position(me);
+        if world.scene.contains(other) {
+            point = (point + world.scene.world_position(other)) * 0.5;
+        }
         let _ = break_object(world, me, Some(point), impulse);
     }
 }

@@ -472,12 +472,13 @@ impl World {
                 *h = (*h + delta * falloff).clamp(-limit, limit);
             }
         }
-        // The cell range maps to chunk ranges. The last (short) chunk is included by clamping.
+        // The cell range maps to chunk ranges. The last (short) chunk is included by clamping. A vertex on a chunk edge
+        // belongs to both chunks and its normal changed too, so the cell before the range counts as well.
         let (chunk_x0, chunk_z0, chunk_x1, chunk_z1) = {
             let chunk_of = |g: usize, cells: usize| g.min(cells.saturating_sub(1)) / terrain.chunk_cells;
-            let cx0 = chunk_of(x_start, last);
+            let cx0 = chunk_of(x_start.saturating_sub(1), last);
             let cx1 = chunk_of(x_end, last);
-            let cz0 = chunk_of(z_start, last);
+            let cz0 = chunk_of(z_start.saturating_sub(1), last);
             let cz1 = chunk_of(z_end, last);
             (cx0, cz0, cx1, cz1)
         };

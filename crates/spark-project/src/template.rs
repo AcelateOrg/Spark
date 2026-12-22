@@ -14,99 +14,6 @@
 
 use std::path::Path;
 
-const MAIN: &str = r##"-- {TITLE}: entry point. Keep this file short - it only wires the modules in src/ together.
--- Run:   spark .          (saving any file reloads the game instantly)
--- Ship:  spark build .    (one .exe with everything inside)
-
-local Level = require("./src/level")
-local Player = require("./src/player")
-local Hud = require("./src/hud")
-
-local player
-
-function start()
-    Level.build()
-    player = Player.new(vec3(0, 0.5, 0))
-end
-
-function update(dt)
-    player:update(dt)
-end
-
-function render()
-    Hud.draw(player)
-end
-"##;
-
-const LEVEL: &str = r##"-- The world: light, ground and a few props.
-
-local Level = {}
-
-local PROPS = 8
-
-function Level.build()
-    background("#9cc8f0")
-    sun(vec3(-0.5, -1, -0.3))
-    ambient("#4a5068")
-    spawn(Mesh.plane(30), "#5a8f4e")
-    for i = 1, PROPS do
-        local a = i / PROPS * math.pi * 2
-        spawn(Mesh.cube(), "#c8873a", { position = vec3(math.cos(a) * 6, 0.5, math.sin(a) * 6) })
-    end
-end
-
-return Level
-"##;
-
-const PLAYER: &str = r##"-- The player: WASD to move, the camera follows.
-
-local Player = {}
-Player.__index = Player
-
-local SPEED = 5
-local CAMERA_OFFSET = vec3(0, 6, 9)
-
-export type Player = typeof(setmetatable({} :: { body: any, walked: number }, Player))
-
-function Player.new(position: vector): Player
-    local self = setmetatable({}, Player)
-    self.body = spawn(Mesh.cube(), "#e04848", { position = position, scale = vec3(0.6, 1, 0.6) })
-    self.walked = 0
-    return self
-end
-
-function Player.update(self: Player, dt: number)
-    local move = vec3(0, 0, 0)
-    if input.down("w") then move += vec3(0, 0, -1) end
-    if input.down("s") then move += vec3(0, 0, 1) end
-    if input.down("a") then move += vec3(-1, 0, 0) end
-    if input.down("d") then move += vec3(1, 0, 0) end
-    -- gamepad left stick (0 inside the dead zone, up = +1)
-    move += vec3(input.pad_axis("left_x"), 0, -input.pad_axis("left_y"))
-    if length(move) > 0 then
-        local step = (if length(move) > 1 then normalize(move) else move) * SPEED * dt
-        self.body.position += step
-        self.walked += length(step)
-    end
-    camera.position = self.body.position + CAMERA_OFFSET
-    camera:look_at(self.body)
-end
-
-return Player
-"##;
-
-const HUD: &str = r##"-- 2D overlay, drawn every frame from render().
-
-local Hud = {}
-
-function Hud.draw(player)
-    draw.text(string.format("walked: %.1f m", player.walked), 20, 20, { size = 28, shadow = true })
-    draw.text("WASD / left stick - move", 20, 56, { size = 18, color = "#ffffffaa" })
-end
-
-return Hud
-"##;
-
 const TOML: &str = r##"# Spark game manifest (all keys optional, see docs/SPARK_API.md).
 title = "{TITLE}"
 spark = "{SPARK}"         # engine version the game is made for
@@ -120,31 +27,6 @@ height = 720
 exclude = {EXCLUDE}
 "##;
 
-/// The starter scenario test of the 2D template: a 2D game is tested through what it draws.
-const TEST_2D: &str = r##"-- Scenario test: plays the game headless and checks what it drew. Run: spark test .
-
-test.step("the HUD shows the score")
-test.wait_text("Coins: 0")
-test.step("move left, then up to collect the first coin")
--- From (640, 560) to the coin's column at x = 300, at 420 pixels/s.
-test.hold("a", 0.8)
-test.press("w")
-test.wait_until(function() return test.sees_exact("Coins: 1") end, 1, "the first coin should increase the score")
-test.release("w")
-"##;
-
-/// The starter scenario test of the 3D template (`spark test .`): shows an agent what a test looks like.
-const TEST_3D: &str = r##"-- Scenario test: plays the game headless and checks the result. Run: spark test .
--- Keep one scenario per mechanic and extend it as the mechanic grows; see "Scenario tests" in docs/SPARK_API.md.
-
-test.step("the player walks right and the camera follows")
-test.wait(0.2)
-local start_x = camera.position.x
-test.hold("d", 1)
-test.expect(camera.position.x > start_x + 3, "the camera should follow the player to the right")
-"##;
-
-/// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
 const CLAUDE: &str = "# CLAUDE.md\n\nRead AGENTS.md for the game workflow.\n";
 
 const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-packages.marker-tmp\n.spark-install-*/\n.spark-package-scratch-*/\n.spark-registry/\n.spark-write.guard\n.spark-write-*.tmp\n";
@@ -287,253 +169,55 @@ pub fn engine_minor() -> String {
 /// Which starter game `spark new` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Template {
-    /// A small 3D scene with a player, a level and a HUD, one module per system (the default).
     #[default]
     D3,
-    /// A 2D game drawn only with `draw.*`.
     D2,
-    /// Only the skeleton: `main.luau` with the callbacks, `game.toml`, the folders and the docs.
-    Empty,
-    /// A level in a scene file (`scenes/main.scene`, edited in Spark Editor or as text) with a script on an object.
-    Scene,
-    /// A platformer using Tiled terrain and the 2D character controller.
-    Platformer,
-    /// A top-down shooter in 2D.
-    TopDown,
-    /// A Sokoban puzzle on a grid with undo.
-    Puzzle,
-    /// A first-person shooter: mouse look, WASD, ray shots.
-    Fps,
-    /// A host/client game with replicated player cubes.
-    Multiplayer,
-    /// A desktop application: ui.* widgets, a scrolling list and saved data.
     App,
-    /// A lap race: a raycast-wheel car, checkpoints, a follow camera and a saved best lap.
-    Racing,
-    /// A third-person character: an orbit camera with collision, jumping and a small level.
-    ThirdPerson,
-}
-
-// Discovery and parsing use exactly the same spellings, in the same public order.
-macro_rules! template_names {
-    ($($kind:ident => $name:literal),+ $(,)?) => {
-        /// The values of `spark new --template`.
-        pub const NAMES: &[&str] = &[$($name),+];
-
-        /// A template name of `spark new --template` (see [`Template::NAMES`]).
-        pub fn parse(name: &str) -> Result<Self, String> {
-            match name {
-                $($name => Ok(Self::$kind),)+
-                other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
-            }
-        }
-    };
+    Empty,
 }
 
 impl Template {
-    template_names! {
-        D3 => "3d",
-        D2 => "2d",
-        Empty => "empty",
-        Scene => "scene",
-        Platformer => "platformer",
-        TopDown => "topdown",
-        Puzzle => "puzzle",
-        Fps => "fps",
-        Multiplayer => "multiplayer",
-        App => "app",
-        Racing => "racing",
-        ThirdPerson => "thirdperson",
+    pub const NAMES: &[&str] = &["3d", "2d", "app", "empty"];
+
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "3d" => Ok(Self::D3),
+            "2d" => Ok(Self::D2),
+            "app" => Ok(Self::App),
+            "empty" => Ok(Self::Empty),
+            other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
+        }
     }
 }
 
-const MAIN_2D: &str = r##"-- {TITLE}: a 2D game drawn with draw.* only. Coordinates are virtual pixels: origin top-left, Y down.
--- Run:   spark .          (saving any file reloads the game instantly)
--- Ship:  spark build .    (one .exe with everything inside)
-
-local SPEED = 420
-local player = { x = 640, y = 560, size = 40 }
-local score = 0
-local coin = { x = 300, y = 300, r = 14 }
-
-local function move_coin()
-    coin.x = 60 + math.random() * (screen.width - 120)
-    coin.y = 60 + math.random() * (screen.height - 200)
-end
-
-function update(dt)
-    local dx, dy = 0, 0
-    if input.down("a") or input.down("left") then dx -= 1 end
-    if input.down("d") or input.down("right") then dx += 1 end
-    if input.down("w") or input.down("up") then dy -= 1 end
-    if input.down("s") or input.down("down") then dy += 1 end
-    dx += input.pad_axis("left_x")
-    dy -= input.pad_axis("left_y")
-    player.x = math.clamp(player.x + dx * SPEED * dt, 0, screen.width)
-    player.y = math.clamp(player.y + dy * SPEED * dt, 0, screen.height)
-    local ox, oy = player.x - coin.x, player.y - coin.y
-    if ox * ox + oy * oy < (player.size * 0.5 + coin.r) ^ 2 then
-        score += 1
-        move_coin()
-    end
-end
-
-function render()
-    draw.rect(player.x, player.y, player.size, player.size, "#5ad1ff", { align = "center" })
-    draw.circle(coin.x, coin.y, coin.r, "#ffd34d")
-    draw.text("Coins: " .. score, 20, 20, { size = 32, shadow = true })
-    draw.text("WASD / arrows / left stick - move", 20, 62, { size = 18, color = "#ffffffaa" })
-end
-"##;
-
-const MAIN_EMPTY: &str = r##"-- {TITLE}: entry point. Keep this file short - move systems into src/ modules (require("./src/name")).
--- Run:   spark .          (saving any file reloads the game instantly)
--- Ship:  spark build .    (one .exe with everything inside)
-
-function start()
-    -- build the world here: spawn(...), camera, lights
-end
-
-function update(dt)
-    -- game logic, once per frame
-end
-
-function render()
-    -- 2D overlay: draw.text(...), draw.rect(...)
-end
-"##;
-
-const MAIN_SCENE: &str = r##"-- {TITLE}: the level lives in scenes/main.scene (open it in Spark Editor, or edit the text).
--- Behaviour is in scripts attached to objects (src/spinner.luau) and here.
--- Run:   spark .          (saving any file reloads the game instantly)
--- Ship:  spark build .    (one .exe with everything inside)
-
-function start()
-    scene.load("scenes/main.scene", { replace = true })
-end
-
-function render()
-    draw.text("{TITLE}", 20, 20, { size = 28, shadow = true })
-end
-"##;
-
-const SPINNER: &str = r##"-- A script attached to an object (see [node.script] in scenes/main.scene). `self` is this object's instance:
--- the props below (set per object in the scene), `self.object`, and anything you store on it.
-
-local Spinner = {}
-Spinner.props = { speed = 1 }   -- turns per ~6 seconds; shown in the editor's inspector
-
-function Spinner:update(dt)
-    self.object:rotate_y(self.speed * dt)
-end
-
-return Spinner
-"##;
-
-const MAIN_SCENE_FILE: &str = r##"# The first level. Edit it in Spark Editor (spark editor .) or as text; `spark check .` validates it.
-[scene]
-format_version = 2
-
-[environment]
-ambient = "#4a5068"
-background = "#9cc8f0"
-
-[environment.sun]
-direction = [-0.5, -1, -0.3]
-
-[[node]]
-id = "camera"
-name = "Camera"
-
-[node.transform]
-position = [0, 4, 9]
-rotation = [-20, 0, 0]
-
-[node.camera]
-
-[[node]]
-id = "ground"
-name = "Ground"
-
-[node.mesh]
-primitive = "plane"
-width = 30.0
-depth = 30.0
-
-[node.material]
-color = "#5a8f4e"
-
-[[node]]
-id = "crate"
-name = "Crate"
-
-[node.transform]
-position = [0, 0.5, 0]
-
-[node.mesh]
-primitive = "cube"
-size = 1.0
-
-[node.material]
-color = "#c8873a"
-
-[node.script]
-path = "src/spinner.luau"
-
-[node.script.props]
-speed = 1.0
-"##;
-
-/// The starter scenario test of the scene template.
-const TEST_SCENE: &str = r##"-- Scenario test: plays the game headless and checks the result. Run: spark test .
-
-test.step("the level is loaded from scenes/main.scene")
-test.wait(0.1)
-local crate = test.find("Crate")
-test.expect(crate ~= nil, "the scene has a Crate")
-test.step("the script on the crate turns it")
-local before = crate.rotation.y
-test.wait(0.5)
-test.expect(crate.rotation.y ~= before, "src/spinner.luau should rotate the crate")
-"##;
-
-/// Writes the default (3D) starter game; see [`write_template_kind`].
 pub fn write_template(dir: &Path, title: &str) -> Result<(), String> {
-    write_template_kind(dir, title, Template::D3)
+    write_template_kind(dir, title, Template::default())
 }
 
-fn starter_sources(kind: Template) -> crate::genres::Files {
+// The public examples are the exact sources used by both creation paths.
+fn starter_sources(kind: Template) -> Vec<(&'static str, &'static str)> {
+    macro_rules! source {
+        ($folder:literal,$file:literal) => {
+            ($file, include_str!(concat!("../../../examples/", $folder, "/", $file)))
+        };
+    }
     match kind {
         Template::D3 => vec![
-            ("main.luau", MAIN),
-            ("src/level.luau", LEVEL),
-            ("src/player.luau", PLAYER),
-            ("src/hud.luau", HUD),
-            ("tests/template_smoke.luau", TEST_3D),
+            source!("3d", "main.luau"),
+            source!("3d", "scenes/main.scene"),
+            source!("3d", "src/spinner.luau"),
+            ("tests/template_smoke.luau", include_str!("starters/3d.luau")),
         ],
-        Template::D2 => vec![("main.luau", MAIN_2D), ("tests/template_smoke.luau", TEST_2D)],
-        Template::Empty => vec![("main.luau", MAIN_EMPTY)],
-        Template::Scene => vec![
-            ("main.luau", MAIN_SCENE),
-            ("scenes/main.scene", MAIN_SCENE_FILE),
-            ("src/spinner.luau", SPINNER),
-            ("tests/template_smoke.luau", TEST_SCENE),
-        ],
-        Template::Platformer => crate::genres::platformer(),
-        Template::TopDown => crate::genres::topdown(),
-        Template::Puzzle => crate::genres::puzzle(),
-        Template::Fps => crate::genres::fps(),
-        Template::Multiplayer => crate::genres::multiplayer(),
-        Template::App => crate::genres::app(),
-        Template::Racing => crate::genres::racing(),
-        Template::ThirdPerson => crate::genres::thirdperson(),
+        Template::D2 => vec![source!("2d", "main.luau")],
+        Template::App => vec![source!("app", "main.luau"), ("tests/template_smoke.luau", include_str!("starters/app.luau"))],
+        Template::Empty => vec![source!("empty", "main.luau")],
     }
 }
 
 /// Only exact starter paths, never a global ban on tests/, Markdown or Luau.
 /// A manifest is the single source of truth for native, web and the export plan.
 fn authoring_file(path: &str) -> bool {
-    matches!(path, "tests/template_smoke.luau" | "tests/duel.luau" | "README.md")
+    path == "tests/template_smoke.luau"
 }
 
 /// Inspect the entry itself. Reject symlinks and other Windows reparse points, including junctions.
@@ -623,9 +307,7 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             }
         }
     }
-    if kind == Template::Platformer {
-        crate::genres::platformer_assets(dir)?;
-    }
+
     write_docs(dir)?;
     for d in ASSET_DIRS {
         let p = dir.join("assets").join(d);

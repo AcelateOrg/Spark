@@ -1,7 +1,7 @@
 //! Audio commands. The game queues commands; a backend (`spark-audio`, kira) plays them at the end of
 //! the frame. Without a backend (headless, tests) everything is silently ignored.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 
@@ -50,6 +50,8 @@ struct Spatial {
     source: SoundSource,
     last_pos: Vec3,
     volume: f32,
+    /// A running `set_volume(v, fade)`: the volume it ends at and the real seconds left.
+    volume_fade: Option<(f32, f32)>,
     range: f32,
     /// Base playback speed; Doppler multiplies it.
     pitch: f32,
@@ -89,6 +91,8 @@ struct Playlist {
     playing: bool,
     paused: bool,
     failures: usize,
+    /// Without a backend: source seconds played of the current track and its length (0 = not a readable sound).
+    silent: Option<(f64, f64)>,
 }
 
 /// A mixer bus ("music", "sfx", "ui", ...): a group of sounds with its own volume, stop and pause.
@@ -520,6 +524,7 @@ pub struct Audio {
     next_id: u64,
     master_volume: f32,
     master_set: bool,
+    output_muted: bool,
     spatial: Vec<Spatial>,
     /// Indices in spatial by owner. Rebuilt only when finished sounds compact the array.
     /// Subtree removal can freeze the right voices without scanning every unrelated sound.
@@ -531,6 +536,8 @@ pub struct Audio {
     backend: Option<Box<dyn AudioBackend>>,
     playlists: Vec<Playlist>,
     next_playlist: u64,
+    /// Length of a sound file in seconds: the clock of playlists while there is no backend.
+    track_length: Option<fn(&Path) -> Option<f64>>,
     /// Camera position of the previous frame, for the listener velocity Doppler needs.
     last_camera: Option<Vec3>,
     /// The backend's device generation the mixer was last restored for (see [`Audio::flush`]).
@@ -558,6 +565,11 @@ impl Audio {
             && self.reverb == ReverbState::default();
         self.device_epoch = fresh.then(|| backend.device_epoch());
         self.backend = Some(backend);
+    }
+
+    /// Lets playlists advance with time in a run without audio. `length` returns the seconds of a sound file.
+    pub fn set_track_length(&mut self, length: fn(&Path) -> Option<f64>) {
+        self.track_length = Some(length);
     }
 
     pub fn has_backend(&self) -> bool {
@@ -588,6 +600,7 @@ impl Audio {
             playing: true,
             paused: false,
             failures: 0,
+            silent: None,
         });
         Ok(id)
     }
@@ -635,6 +648,7 @@ impl Audio {
         }
         let mut p = self.playlists.remove(pos);
         p.failures = 0;
+        p.silent = None;
         p.playing = true;
         p.paused = false;
         p.sound = self.backend.is_some().then(|| self.play(p.tracks[p.index].clone(), p.params));
@@ -681,6 +695,7 @@ impl Audio {
             return;
         };
         playlist.index = next;
+        playlist.silent = None;
         let mut params = playlist.params;
         params.fade_in = playlist.crossfade;
         playlist.sound = self.backend.is_some().then(|| self.play(playlist.tracks[next].clone(), params));
@@ -688,8 +703,43 @@ impl Audio {
         playlist.paused = false;
     }
 
-    fn update_playlists(&mut self) {
+    /// No backend plays anything: the tracks still take the time they would take, so a game that follows its
+    /// playlist behaves the same in a test and on a machine without a sound card.
+    fn advance_silent_playlists(&mut self, dt: f32) {
+        let Some(length) = self.track_length else { return };
+        for p in &mut self.playlists {
+            if !p.playing || p.paused {
+                continue;
+            }
+            let rate = f64::from(p.params.pitch.max(0.01));
+            let mut left = f64::from(dt.max(0.0)) * rate;
+            // One step may finish several very short tracks, but never more than the whole list.
+            for _ in 0..p.tracks.len() {
+                let (at, total) = *p.silent.get_or_insert_with(|| (0.0, length(&p.tracks[p.index]).unwrap_or(0.0)));
+                let has_next = p.repeat || p.index + 1 < p.tracks.len();
+                let overlap = if has_next { (f64::from(p.crossfade) * rate).min(total * 0.5) } else { 0.0 };
+                let end = total - overlap;
+                if total > 0.0 && at + left < end {
+                    p.silent = Some((at + left, total));
+                    p.failures = 0;
+                    break;
+                }
+                p.failures = if total > 0.0 { 0 } else { p.failures + 1 };
+                left = (left - (end - at).max(0.0)).max(0.0);
+                p.silent = None;
+                if !has_next || p.failures >= p.tracks.len() {
+                    p.playing = false;
+                    break;
+                }
+                p.index = (p.index + 1) % p.tracks.len();
+            }
+        }
+    }
+
+    /// `silent_dt` is the clock of a run without a backend.
+    fn update_playlists(&mut self, silent_dt: f32) {
         if self.backend.is_none() {
+            self.advance_silent_playlists(silent_dt);
             return;
         }
         // Prepare the device before interpreting dead handles as completed tracks.
@@ -781,6 +831,7 @@ impl Audio {
             source,
             last_pos,
             volume: params.volume,
+            volume_fade: None,
             range: range.max(0.01),
             pitch: params.pitch.max(0.01),
             occlusion: params.occlusion,
@@ -978,6 +1029,21 @@ impl Audio {
         self.spatial.iter().any(|s| s.id == id)
     }
 
+    /// Moves the volume fades of 3D sounds on by `dt` real seconds: like the fades the backend runs for other sounds,
+    /// they do not follow `time.scale`.
+    fn update_volume_fades(&mut self, dt: f32) {
+        for s in &mut self.spatial {
+            let Some((goal, left)) = s.volume_fade else { continue };
+            if dt < left {
+                s.volume += (goal - s.volume) * (dt / left);
+                s.volume_fade = Some((goal, left - dt));
+            } else {
+                s.volume = goal;
+                s.volume_fade = None;
+            }
+        }
+    }
+
     /// Recomputes volume / pan / pitch of 3D sounds from the camera. Called by `run_frame` before `flush`.
     pub fn update_spatial(&mut self, scene: &Scene, dt: f32) {
         let cam = scene.camera.position;
@@ -1137,7 +1203,13 @@ impl Audio {
 
     pub fn set_volume(&mut self, id: SoundId, volume: f32, fade: f32) {
         if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
-            s.volume = volume;
+            // The volume sent is recomputed from the distance every frame, so the fade has to run here.
+            if fade > 0.0 {
+                s.volume_fade = Some((volume, fade));
+            } else {
+                s.volume = volume;
+                s.volume_fade = None;
+            }
             return;
         }
         self.commands.push(AudioCommand::SetVolume { id, volume, fade });
@@ -1151,6 +1223,8 @@ impl Audio {
                 s.sent_pitch = f32::NEG_INFINITY;
                 return;
             }
+            // Sent below with its fade; the next update_spatial must not cut that short with its own.
+            s.sent_pitch = s.pitch;
         }
         self.commands.push(AudioCommand::SetPitch { id, pitch, fade });
     }
@@ -1244,8 +1318,28 @@ impl Audio {
         self.restore_mixer();
     }
 
+    /// Host monitor mute. Leave the game mixer, queued playback and transport alone,
+    /// even while the frame loop is paused. New mixer commands respect the monitor.
+    pub fn set_output_muted(&mut self, muted: bool) {
+        if muted == self.output_muted {
+            return;
+        }
+        self.output_muted = muted;
+        let volume = if muted { 0. } else { self.master_volume() };
+        if let Some(b) = self.backend.as_mut() {
+            b.apply(vec![AudioCommand::MasterVolume { volume }]);
+        }
+    }
+
     fn apply_prepared(&mut self) {
-        let commands = std::mem::take(&mut self.commands);
+        let mut commands = std::mem::take(&mut self.commands);
+        if self.output_muted {
+            for command in &mut commands {
+                if let AudioCommand::MasterVolume { volume } = command {
+                    *volume = 0.;
+                }
+            }
+        }
         if let Some(b) = self.backend.as_mut() {
             b.apply(commands);
         }
@@ -1300,8 +1394,8 @@ impl Audio {
                 _ => None,
             })
             .collect();
-        if self.master_set {
-            self.commands.push(AudioCommand::MasterVolume { volume: self.master_volume });
+        if self.master_set || self.output_muted {
+            self.commands.push(AudioCommand::MasterVolume { volume: self.master_volume() });
         }
         for index in 0..self.buses.len() {
             let bus = BusId(index as u32);
@@ -1396,7 +1490,10 @@ fn bound_name(name: &str) -> String {
 /// Flushes the audio queue of `world`.
 pub fn flush(world: &mut World) {
     let dt = world.time.simulation_dt();
-    world.audio.update_playlists();
+    world.audio.update_volume_fades(world.time.unscaled_dt);
+    // The simulated length of the frame, without the game speed: a deterministic run has the same playlist every time.
+    let silent_dt = if world.time.is_paused() { 0.0 } else { dt / world.time.scale };
+    world.audio.update_playlists(silent_dt);
     world.audio.update_reverb(&world.scene);
     world.audio.update_occlusion(&world.scene, &world.physics, dt);
     world.audio.update_spatial(&world.scene, dt);

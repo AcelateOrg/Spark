@@ -63,7 +63,35 @@ impl AnimationPreview {
                     .on_hover_text(t("anim_track.fps_hint"));
             };
             if !compact {
-                details(ui);
+                egui::Frame::new().fill(theme::INPUT_BG).inner_margin(8.).corner_radius(4.).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let total = (clip.duration * self.grid.fps as f32).round() as u64;
+                    let current = (self.time * self.grid.fps as f32).round() as u64;
+                    ui.horizontal_wrapped(|ui| {
+                        theme::readout(ui, t("anim_track.frames"), format!("{current} / {total}"), theme::INFO);
+                        ui.separator();
+                        ui.weak(format!("{} FPS", self.grid.fps)).on_hover_text(t("anim_track.fps_hint"));
+                    });
+                    let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), 14.), egui::Sense::click_and_drag());
+                    if (response.clicked() || response.dragged())
+                        && let Some(p) = response.interact_pointer_pos()
+                    {
+                        let time = clip.duration * ((p.x - bar.left()) / bar.width().max(1.)).clamp(0., 1.);
+                        self.time = self.grid.quantize(time, clip.duration);
+                    }
+                    response.on_hover_text(t("anim_track.scrub_hint"));
+                    let track = bar.shrink2(vec2(0., 5.));
+                    let x = track.left() + track.width() * (self.time / clip.duration.max(f32::EPSILON)).clamp(0., 1.);
+                    ui.painter().rect_filled(track, 2., theme::RAISED);
+                    ui.painter().rect_filled(egui::Rect::from_min_max(track.min, egui::pos2(x, track.bottom())), 2., theme::INFO);
+                    ui.painter().circle_filled(egui::pos2(x, bar.center().y), 4., theme::TEXT);
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!("{:.3} {}", self.time, t("anim_track.seconds")));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.weak(format!("{:.3} {}", clip.duration, t("anim_track.seconds")));
+                        });
+                    });
+                });
                 if !editable {
                     Self::select_root(ui, doc);
                     ui.weak(t("anim_track.root_required"));
@@ -88,7 +116,9 @@ impl AnimationPreview {
                 return;
             }
             if list.is_empty() {
-                ui.weak(t("anim_track.first"));
+                if theme::tool_button(ui, icon::PLUS, t("anim_track.add"), theme::ACCENT_HOVER, t("anim_track.new")).clicked() {
+                    self.begin_event(doc, clip, events);
+                }
                 return;
             }
             let mut action = None;

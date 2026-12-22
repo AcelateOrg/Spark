@@ -22,7 +22,7 @@ driver. Check the release notes for the library versions required by your build.
 ## Make a playable game
 
 ```sh
-spark new valley --template platformer
+spark new valley --template 3d
 spark check valley
 spark test valley
 spark editor valley
@@ -32,7 +32,7 @@ spark build valley
 The game and its assets live in valley. The player and distribution archive
 are in valley/dist. Try the player from an empty directory before shipping.
 
-For 3D, use `spark new island --template scene`. List starters with
+For 3D, use `spark new island --template 3d`. List starters with
 `spark new --list-templates`. Every new project contains AGENTS.md,
 docs/AI_GUIDE.md, docs/SPARK_API.md and docs/spark.d.luau.
 Use `spark api search camera` for offline help. Optional static checking

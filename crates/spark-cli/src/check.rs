@@ -525,6 +525,7 @@ fn check_recording(
     let mut game = ScriptGame::new(main.clone()).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(seed));
     let mut world = World::new();
     engine::physics::install(&mut world);
+    engine::audio::install(&mut world);
     game.start(&mut world);
     report.phase = Phase::Startup;
     if frames == 0 {

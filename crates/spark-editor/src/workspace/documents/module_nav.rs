@@ -130,7 +130,7 @@ impl Documents {
         self.visits.retain(|v| !v.source.starts_with(path) && !v.target.starts_with(path));
     }
 
-    pub(super) fn can_return(&self, path: &Path) -> bool {
+    pub(in crate::workspace) fn can_return(&self, path: &Path) -> bool {
         self.visits.last().is_some_and(|v| v.target == path)
     }
 

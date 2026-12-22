@@ -2,7 +2,7 @@
 
 > Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 
-Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -25,7 +25,7 @@ in memory only. Reopen the game to load the winning file. Use a different `--sav
 when testing multiplayer. This is a conflict check between Spark writers, not a way to merge two saves.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
-  numbers (also with gaps) and come back as what they were; NaN and infinity are errors
+  numbers (also with gaps) and come back as what they were; NaN and infinity are errors. A string may hold any bytes
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
   `save.delete(key)` returns whether the key existed. `save.clear()` removes the game's keys but keeps
   `save.version()`: the data is still in the current format, so

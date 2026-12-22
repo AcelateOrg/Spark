@@ -1,5 +1,6 @@
 //! Keyboard navigation and scroll restoration share the same virtual rows as the pointer.
 use super::{Action, Explorer, Node, Path, PathBuf, Search, egui, is_text_file, t};
+use crate::keys::{self, Cmd};
 use crate::workspace::assets;
 use egui::{Id, Key, Modifiers};
 
@@ -61,6 +62,13 @@ impl Explorer {
     pub(super) fn navigate(&mut self, dir: PathBuf) {
         if !dir.starts_with(&self.root) {
             return;
+        }
+        if dir != self.current_dir {
+            self.behind.push(self.current_dir.clone());
+            self.ahead.clear();
+            if self.behind.len() > 50 {
+                self.behind.remove(0);
+            }
         }
         self.filter.clear();
         self.reveal(&dir);
@@ -141,13 +149,35 @@ impl Explorer {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(focus, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
         });
+        for cmd in [
+            Cmd::FilesCopy,
+            Cmd::FilesCut,
+            Cmd::FilesPaste,
+            Cmd::FilesDuplicate,
+            Cmd::FilesRename,
+            Cmd::FilesDelete,
+            Cmd::FilesFolder,
+            Cmd::FilesPath,
+        ] {
+            if ui.input_mut(|i| keys::pressed(i, cmd)) {
+                // The paths also go to the system clipboard, for a script or another program.
+                if matches!(cmd, Cmd::FilesCopy | Cmd::FilesPath) {
+                    self.copy_selection(ui.ctx(), files, false);
+                }
+                self.command(cmd, actions);
+                return;
+            }
+        }
+        for (cmd, forward) in [(Cmd::Back, false), (Cmd::Forward, true)] {
+            if ui.input_mut(|i| keys::pressed(i, cmd)) {
+                self.travel(forward);
+                return;
+            }
+        }
         let extend = ui.input(|input| input.modifiers.shift);
         let key = ui.input_mut(|input| {
             if !extend && input.consume_key(Modifiers::COMMAND, Key::A) {
                 return Some(Key::A);
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::C) || input.events.contains(&egui::Event::Copy) {
-                return Some(Key::C);
             }
             if input.consume_key(Modifiers::ALT, Key::ArrowUp) {
                 return Some(Key::Backspace);
@@ -156,11 +186,7 @@ impl Explorer {
             [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Home, Key::End]
                 .into_iter()
                 .find(|&k| input.consume_key(movement, k))
-                .or_else(|| {
-                    [Key::Backspace, Key::Enter, Key::F2, Key::Delete, Key::Escape]
-                        .into_iter()
-                        .find(|&k| input.consume_key(Modifiers::NONE, k))
-                })
+                .or_else(|| [Key::Backspace, Key::Enter, Key::Escape].into_iter().find(|&k| input.consume_key(Modifiers::NONE, k)))
         });
         let Some(key) = key else { return };
         match key {
@@ -192,20 +218,7 @@ impl Explorer {
                 self.activate(node, actions);
                 return;
             }
-            Key::C if current.is_some() => {
-                self.copy_selection(ui.ctx(), files, false);
-                return;
-            }
-            Key::F2 if current.is_some() && self.selection.len() == 1 => {
-                actions.push(Action::Rename(node.path.clone()));
-                return;
-            }
-            Key::Delete if current.is_some() && self.selection.len() == 1 => {
-                // Use the same confirmation and unsaved-buffer checks as the context menu.
-                actions.push(Action::Delete(node.path.clone()));
-                return;
-            }
-            Key::C | Key::Enter | Key::F2 | Key::Delete => return,
+            Key::Enter => return,
             Key::Home => 0,
             Key::End => last,
             _ if current.is_none() => 0,

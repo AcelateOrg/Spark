@@ -21,7 +21,7 @@ your game and its assets inside. Players don't need Spark or Rust installed.
   [text files](docs/SCENE_FORMAT.md) you can review in Git. In the
   [editor](crates/spark-editor/README.md), pause a running game and step
   through it one frame at a time.
-- **Build a 2D level.** In the `platformer` template, paint a platform on
+- **Build a 2D level.** Paint a platform on
   a Tiled JSON map and try jumping onto it in the editor.
   [2D collisions and joints](docs/api/physics-2d.md) run independently of 3D physics.
 - **Stream a 3D world.** Load [nearby cells](docs/api/world-streaming.md)
@@ -35,7 +35,7 @@ your game and its assets inside. Players don't need Spark or Rust installed.
   an API reference. Try `spark api search camera` offline, inspect a scene
   as JSON or [connect a coding agent](docs/MCP.md) to the same tools.
 
-**Spark 1.0.0 is a preview.** The desktop target is Windows 10/11 x64
+**Spark 1.0.1 is a preview.** The desktop target is Windows 10/11 x64
 (Vulkan and Direct3D 12). Linux x64 (Vulkan) is for development until
 graphics, sound and input are verified on hardware. macOS is deferred.
 
@@ -46,7 +46,7 @@ graphics, sound and input are verified on hardware. macOS is deferred.
 project and open its level:
 
 ```sh
-spark new spin --template scene
+spark new spin --template 3d
 spark editor spin/scenes/main.scene
 ```
 
@@ -77,8 +77,7 @@ To see the new `speed` in the saved project, run `spark map spin --json`.
 The build puts the player and archive in `spin/dist/`. Build on Windows for
 `spin.exe` and `spin.zip`, or on Linux for `spin` and `spin.tar.gz`.
 
-Prefer to start in code? `spark new mygame` creates a 3D game with **WASD**
-controls. For 2D use `spark new mygame --template 2d` instead.
+`spark new mygame` creates a scene with a cube on a ground plane. For 2D use `spark new mygame --template 2d` instead.
 Run `spark new --list-templates` to see all starters.
 
 ## Install
@@ -175,18 +174,9 @@ export PATH="$PWD/target/release:$PATH"
 If the game window won't open, run `spark doctor` to see which graphics
 adapter and backend Spark found.
 
-## Five projects to explore
+## Starter projects
 
-From the repository root, try `spark examples/2d` or `spark examples/3d`.
-In [Tiny Kite](examples/2d/), add a fourth ring to the course.
-In [Alpine Post](examples/3d/), move a cable car station to shorten the ride.
-
-- [Owl Shift](examples/games/owl-shift/) stores a rooftop puzzle in eight
-  characters per row. Change one roof and try the hint system.
-- [Moonwake](examples/games/moonwake/) streams islands into view as a
-  paper crane flies between wind bells.
-- [Orbit Lanterns](examples/games/orbit-lanterns/) is a one-button Rust game.
-  Run it with `cargo run --locked -p hello`.
+[Four starters](examples/README.md) are available in the editor and CLI. Try `spark examples/3d` or `spark examples/app`.
 
 ## Documentation
 

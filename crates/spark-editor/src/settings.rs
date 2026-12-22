@@ -11,12 +11,40 @@ use crate::i18n::{Lang, t};
 
 const MAX_RECENT: usize = 30;
 
+/// Restrict the binding to keys that do not overlap an editor or OS command.
+/// Stop and restart keep their existing, independent shortcuts.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PlayKey {
+    F9,
+    F10,
+    #[default]
+    #[serde(other)]
+    F5,
+}
+impl PlayKey {
+    pub fn key(self) -> eframe::egui::Key {
+        use eframe::egui::Key;
+        match self {
+            Self::F5 => Key::F5,
+            Self::F9 => Key::F9,
+            Self::F10 => Key::F10,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        self.key().name()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     /// `None` = follow the OS language.
     pub language: Option<Lang>,
     pub ui_scale: f32,
+    pub play_key: PlayKey,
+    /// Changed key bindings by command id; everything else keeps its default.
+    #[serde(skip_serializing_if = "crate::keys::Keymap::is_empty")]
+    pub keymap: crate::keys::Keymap,
     pub editor_font_size: f32,
     /// Explicit `spark` executable (`None` = auto-detect).
     pub spark_path: Option<PathBuf>,
@@ -44,6 +72,8 @@ impl Default for Settings {
         Self {
             language: None,
             ui_scale: 1.0,
+            play_key: PlayKey::default(),
+            keymap: Default::default(),
             editor_font_size: 14.0,
             spark_path: None,
             save_before_run: true,
@@ -147,7 +177,7 @@ impl Default for RecentProject {
             last_opened: 0,
             open_files: Vec::new(),
             active_file: None,
-            layout: WorkspaceLayout::default(),
+            layout: WorkspaceLayout { hide_folders: true, ..Default::default() },
             browser: BrowserPreferences::default(),
         }
     }
@@ -226,6 +256,8 @@ impl Settings {
         }
         update(&base.language, &self.language, &mut disk.language)?;
         update(&base.ui_scale, &self.ui_scale, &mut disk.ui_scale)?;
+        update(&base.play_key, &self.play_key, &mut disk.play_key)?;
+        update(&base.keymap, &self.keymap, &mut disk.keymap)?;
         update(&base.editor_font_size, &self.editor_font_size, &mut disk.editor_font_size)?;
         update(&base.spark_path, &self.spark_path, &mut disk.spark_path)?;
         update(&base.save_before_run, &self.save_before_run, &mut disk.save_before_run)?;

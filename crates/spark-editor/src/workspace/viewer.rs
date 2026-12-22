@@ -1,13 +1,14 @@
 //! Dock tab viewer, global keyboard shortcuts, insert presets, and empty-project start page.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
+use eframe::egui::{self, RichText};
 use egui_dock::TabViewer;
 use egui_dock::tab_viewer::OnCloseResponse;
 
 use crate::drafts::Drafts;
 use crate::i18n::{t, tf};
+use crate::keys::Cmd;
 use crate::preview;
 use crate::scene::SceneEvent;
 use crate::scene::document::{NewNode, SceneDocument};
@@ -28,11 +29,33 @@ use super::profiler::{GameRun, ProfilerPanel};
 use super::viewport::Viewport;
 use super::{Action, Tab};
 
+impl Viewer<'_> {
+    fn is_pinned(&self, tab: &Tab) -> bool {
+        let (Tab::Doc(path) | Tab::Asset(path)) = tab else { return false };
+        let key = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        self.pinned_tabs.contains(&key)
+    }
+
+    /// Keep adding ancestors only while another open document has the same suffix.
+    fn tab_name(&self, path: &Path) -> String {
+        let local = path.strip_prefix(self.root).unwrap_or(path);
+        let mut suffix = PathBuf::new();
+        for part in local.components().rev() {
+            suffix = Path::new(part.as_os_str()).join(suffix);
+            if !self.open_paths.iter().any(|other| other != path && other.ends_with(&suffix)) {
+                break;
+            }
+        }
+        suffix.components().collect::<PathBuf>().display().to_string()
+    }
+}
+
 /// Draws the tabs; borrows the parts of the workspace the panels need.
 pub(super) struct Viewer<'a> {
     pub(super) root: &'a Path,
     pub(super) drawer: Option<(Tab, bool)>,
     pub(super) current: Option<Tab>,
+    pub(super) open_paths: Vec<PathBuf>,
     pub(super) dock_groups: Vec<(egui_dock::NodePath, Tab)>,
     pub(super) pinned: bool,
     pub(super) separate: bool,
@@ -62,6 +85,10 @@ pub(super) struct Viewer<'a> {
     pub(super) assistant_action: Option<crate::ai::panel::PanelAction>,
     pub(super) failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     pub(super) scene_events: Vec<SceneEvent>,
+    pub(super) history: &'a mut super::history::HistoryPanel,
+    pub(super) pinned_tabs: &'a [String],
+    /// The panel under the pointer.
+    pub(super) hovered: Option<Tab>,
     /// A panel was clicked this frame: `Some(true)` = a scene panel, `Some(false)` = any other.
     pub(super) clicked_scene: Option<bool>,
     pub(super) settings: &'a Settings,
@@ -87,37 +114,6 @@ pub(super) enum ShortcutScope {
 /// text field being edited.
 pub(super) fn shortcut_fires(scope: ShortcutScope, dialog_open: bool, game_has_keyboard: bool, typing: bool) -> bool {
     !dialog_open && !game_has_keyboard && (scope == ShortcutScope::Global || !typing)
-}
-
-/// The editor-wide keys, drawn from the central table so closing or docking a panel cannot disable them.
-pub(super) fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
-    let none = Modifiers::NONE;
-    let ctrl = Modifiers::COMMAND;
-    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-    vec![
-        (KeyboardShortcut::new(ctrl_shift, Key::S), Action::SaveAll),
-        (KeyboardShortcut::new(ctrl, Key::S), Action::SaveActive),
-        (KeyboardShortcut::new(ctrl, Key::W), Action::CloseActive),
-        (KeyboardShortcut::new(Modifiers::SHIFT, Key::F5), Action::Stop),
-        (KeyboardShortcut::new(ctrl, Key::F5), Action::Restart),
-        (KeyboardShortcut::new(none, Key::F5), Action::TogglePlay),
-        (KeyboardShortcut::new(ctrl, Key::P), Action::TogglePlay),
-        (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
-        (KeyboardShortcut::new(ctrl_shift, Key::P), Action::TogglePause),
-        (KeyboardShortcut::new(ctrl, Key::F7), Action::FirstFrame),
-        (KeyboardShortcut::new(none, Key::F7), Action::Step),
-        (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
-        (KeyboardShortcut::new(none, Key::F8), Action::Check),
-        (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
-        (KeyboardShortcut::new(ctrl, Key::J), Action::ToggleDrawer),
-        (KeyboardShortcut::new(ctrl_shift, Key::E), Action::FocusProject),
-        (KeyboardShortcut::new(Modifiers::ALT, Key::Num1), Action::ShowTab(Tab::SceneView)),
-        (KeyboardShortcut::new(Modifiers::ALT, Key::Num2), Action::ShowTab(Tab::Viewport)),
-        (KeyboardShortcut::new(Modifiers::ALT, Key::Num3), Action::ShowScript),
-        (KeyboardShortcut::new(ctrl, Key::K), Action::OpenPalette(palette::Mode::Commands)),
-        (KeyboardShortcut::new(ctrl, Key::L), Action::ShowTab(Tab::Assistant)),
-        (KeyboardShortcut::new(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)),
-    ]
 }
 
 /// Something the "Insert" picker (Ctrl+Shift+A) and Scene/Hierarchy menus can add to the scene.
@@ -151,10 +147,16 @@ pub(crate) fn insert_presets() -> Vec<InsertPreset> {
 /// What the scene panels show when no scene is open.
 fn no_scene(ui: &mut egui::Ui, root: &Path, actions: &mut Vec<Action>) {
     egui::ScrollArea::vertical().show(ui, |ui| {
+        theme::panel_header(ui, icon::SCENE, t("tab.scene_view"), "", theme::INFO);
+        ui.add_space(4.);
+        ui.add(egui::Label::new(RichText::new(t("scene.none_open")).color(theme::TEXT_DIM)).wrap());
+        ui.add_space(4.);
         if ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("scene.new")))).clicked() {
             actions.push(Action::NewScene(root.join("scenes")));
         }
-        ui.weak(t("scene.none_open"));
+        if theme::command_button(ui, icon::FOLDER, t("tab.explorer"), false, t("workbench.files")).clicked() {
+            actions.push(Action::FocusProject);
+        }
     });
 }
 
@@ -170,42 +172,91 @@ impl Viewer<'_> {
     }
 
     fn open_documents(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2((ui.available_width() - 32.).max(1.), 26.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    theme::panel_header(ui, icon::FILE_TEXT, t("studio.files_here"), &self.docs.iter().count().to_string(), theme::INFO);
+                },
+            );
+            if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("tab.explorer")).clicked() {
+                self.actions.push(Action::ShowTab(Tab::Explorer));
+            }
+        });
         let mut files = self.docs.iter().map(|d| (&d.path, d.is_dirty(), d.conflict)).collect::<Vec<_>>();
         files.sort_by_key(|(path, _, _)| *path);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 24.0, files.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for &(path, dirty, conflict) in &files[range] {
-                let active = matches!(&self.current,Some(Tab::Doc(current)) if current==path);
-                let label = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-                let glyph = if conflict {
-                    icon::WARN
-                } else if dirty {
-                    icon::DOT
-                } else {
-                    icon::FILE_TEXT
-                };
-                let tint = if conflict {
-                    theme::ERROR
-                } else if dirty {
-                    theme::WARN
-                } else {
-                    theme::TEXT
-                };
-                let button = egui::Button::selectable(active, RichText::new(format!("{glyph}  {label}")).size(12.5).color(tint)).truncate();
-                let row = ui.add_sized([ui.available_width(), 24.0], button).on_hover_text(label);
-                if row.clicked() {
-                    self.actions.push(Action::ShowTab(Tab::Doc(path.clone())));
+        egui::ScrollArea::vertical()
+            .id_salt("open-documents")
+            .max_height(ui.available_height() * 0.32)
+            .auto_shrink([false, true])
+            .show_rows(ui, 24.0, files.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for &(path, dirty, conflict) in &files[range] {
+                    let active = matches!(&self.current,Some(Tab::Doc(current)) if current==path);
+                    let label = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+                    let glyph = if conflict {
+                        icon::WARN
+                    } else if dirty {
+                        icon::DOT
+                    } else {
+                        icon::FILE_TEXT
+                    };
+                    let tint = if conflict {
+                        theme::ERROR
+                    } else if dirty {
+                        theme::WARN
+                    } else {
+                        theme::TEXT
+                    };
+                    let button = egui::Button::selectable(active, RichText::new(format!("{glyph}  {label}")).size(12.5).color(tint))
+                        .right_text("")
+                        .truncate();
+                    let row = ui.add_sized([ui.available_width(), 24.0], button).on_hover_text(label);
+                    if row.clicked() {
+                        self.actions.push(Action::ShowTab(Tab::Doc(path.clone())));
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button(t("workbench.files")).clicked() {
+                            self.actions.push(Action::Locate(path.clone()));
+                            ui.close();
+                        }
+                        if ui.button(t("menu.close_tab")).clicked() {
+                            self.actions.push(Action::CloseDoc(path.clone()));
+                            ui.close();
+                        }
+                    });
                 }
-                row.context_menu(|ui| {
-                    if ui.button(t("workbench.files")).clicked() {
-                        self.actions.push(Action::Locate(path.clone()));
-                        ui.close();
+            });
+        ui.separator();
+        theme::section_bar(ui, icon::SCRIPT, t("studio.source_files"));
+        let Some(snapshot) = crate::project_index::Snapshot::read(ui.ctx(), self.root) else {
+            ui.spinner();
+            return;
+        };
+        let files = snapshot.paths.iter().filter(|name| name.ends_with(".luau") || name.ends_with(".lua") || name.ends_with(".wgsl"));
+        let mut groups = std::collections::BTreeMap::new();
+        for path in files {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            groups.entry(folder).or_insert_with(Vec::new).push((path, name));
+        }
+        egui::ScrollArea::vertical().id_salt("project-sources").show(ui, |ui| {
+            for (folder, entries) in groups {
+                let mut list = |ui: &mut egui::Ui| {
+                    for (path, name) in &entries {
+                        let file = self.root.join(path);
+                        let active = matches!(&self.current,Some(Tab::Doc(current)) if *current==file);
+                        let link = egui::Button::selectable(active, format!("{}  {name}", icon::SCRIPT)).right_text("").truncate();
+                        if ui.add_sized([ui.available_width(), 25.], link).on_hover_text(*path).clicked() {
+                            self.actions.push(Action::OpenFile(file));
+                        }
                     }
-                    if ui.button(t("menu.close_tab")).clicked() {
-                        self.actions.push(Action::CloseDoc(path.clone()));
-                        ui.close();
-                    }
-                });
+                };
+                if folder.is_empty() {
+                    list(ui);
+                } else {
+                    egui::CollapsingHeader::new(format!("{}  {folder}", icon::FOLDER)).default_open(folder == "src").show(ui, list);
+                }
             }
         });
     }
@@ -223,12 +274,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Start => plain(icon::HOME, t("tab.start")),
             Tab::Explorer => plain(icon::FOLDER, t("tab.explorer")),
             Tab::Doc(path) => {
-                let duplicate = self.docs.iter().any(|d| d.path.as_path() != path.as_path() && d.path.file_name() == path.file_name());
-                let name = if duplicate {
-                    path.strip_prefix(self.root).unwrap_or(path).display().to_string()
-                } else {
-                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                };
+                let name = self.tab_name(path);
                 let (glyph, _) = explorer::path_icon(path);
                 match self.docs.get(path) {
                     Some(d) if d.conflict => RichText::new(format!("{}  {name}", icon::WARN)).color(theme::ERROR).into(),
@@ -236,10 +282,7 @@ impl TabViewer for Viewer<'_> {
                     _ => plain(glyph, &name),
                 }
             }
-            Tab::Asset(path) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                plain(assets::icon_for(path), &name)
-            }
+            Tab::Asset(path) => plain(assets::icon_for(path), &self.tab_name(path)),
             Tab::Console => {
                 let (warnings, errors) = self.console.counts();
                 if warnings + errors > 0 {
@@ -261,9 +304,13 @@ impl TabViewer for Viewer<'_> {
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
             Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
+            Tab::Hierarchy if self.play_panels => plain(icon::RUN, t("studio.runtime")),
+            Tab::Hierarchy if self.tilemap.is_some() => plain(icon::BODY_2D, t("studio.map_layers")),
+            Tab::Inspector if self.play_panels => plain(icon::INFO, t("studio.runtime")),
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
-            Tab::Hierarchy if self.code().is_some() => plain(icon::FILE_TEXT, t("shell.files")),
-            Tab::Hierarchy => plain(icon::HIERARCHY, t("tab.hierarchy")),
+            Tab::Hierarchy if self.code().is_some() => plain(icon::FILE_TEXT, t("studio.source_files")),
+            Tab::Hierarchy => plain(icon::HIERARCHY, t("studio.nodes")),
+            Tab::History => plain(icon::UNDO, t("tab.history")),
             Tab::Inspector
                 if self.pinned
                     && self.current != Some(Tab::Viewport)
@@ -295,10 +342,20 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        if ui.rect_contains_pointer(ui.max_rect()) {
+            self.hovered = Some(tab.clone());
+        }
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
             if matches!(
                 tab,
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start
+                Tab::SceneView
+                    | Tab::MaterialPreview
+                    | Tab::AnimationPreview
+                    | Tab::ParticlePreview
+                    | Tab::Viewport
+                    | Tab::Doc(_)
+                    | Tab::Asset(_)
+                    | Tab::Start
             ) {
                 self.clicked_work = Some(tab.clone());
             }
@@ -312,6 +369,15 @@ impl TabViewer for Viewer<'_> {
                             || (matches!(tab, Tab::Hierarchy | Tab::Inspector)
                                 && (self.code().is_none() || self.pinned && matches!(tab, Tab::Inspector))))),
             );
+        }
+        if matches!(tab, Tab::Inspector)
+            && self.pinned
+            && (self.tilemap.is_some() || self.asset.is_some() || self.current == Some(Tab::Viewport))
+            && let Some(doc) = self.scene.as_ref()
+            && let Some(name) = self.inspector.pinned_name(doc)
+        {
+            let text = format!("{} · {name}", t("studio.pin_paused"));
+            ui.add(egui::Label::new(RichText::new(&text).small().color(theme::WARN)).truncate()).on_hover_text(text);
         }
         match tab {
             Tab::Start => start_page(ui, self.actions),
@@ -340,9 +406,14 @@ impl TabViewer for Viewer<'_> {
                     self.animation_preview,
                     self.material_preview,
                 );
+                self.assets.separate_inspector = self.separate && self.asset == Some(path);
                 self.assets.ui(ui, self.root, path, self.docs, target, self.actions);
             }
             Tab::Console => self.console.ui(ui, self.actions),
+            Tab::History => match self.scene.as_mut() {
+                Some(doc) => self.history.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
             Tab::Problems => self.problems.ui(
                 ui,
                 self.root,
@@ -499,14 +570,15 @@ impl TabViewer for Viewer<'_> {
             return;
         };
         let mut open = |ui: &mut egui::Ui, glyph: &str, name: &str, action: Action| {
-            if ui.button(format!("{glyph}   {name}")).clicked() {
+            if theme::menu_action(ui, glyph, name, "", true).clicked() {
                 self.actions.push(action);
                 ui.close();
             }
         };
         match active {
-            Tab::Explorer | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
+            Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
                 for (glyph, label, tab) in [
+                    (icon::UNDO, t("tab.history"), Tab::History),
                     (icon::BUG, t("tab.debug"), Tab::Debug),
                     (icon::PROFILER, t("tab.profiler"), Tab::Profiler),
                     (icon::LIVE, t("tab.scene"), Tab::Scene),
@@ -537,26 +609,66 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
-    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, group: egui_dock::NodePath) {
+        ui.menu_button(format!("{}   {}", icon::LAYOUT, t("workbench.panels")), |ui| self.add_popup(ui, group));
         let path = match tab {
             Tab::Doc(path) | Tab::Asset(path) => Some(path.as_path()),
             Tab::SceneView => self.scene.as_ref().map(|doc| doc.path()),
             _ => None,
         };
         if let Some(path) = path {
-            if ui.button(t("asset_browser.locate")).clicked() {
+            if theme::menu_action(ui, icon::FRAME, t("asset_browser.locate"), "", true).clicked() {
                 self.actions.push(Action::Locate(path.to_owned()));
                 ui.close();
             }
-            if ui.button(t("explorer.copy_path")).clicked() {
+            if theme::menu_action(ui, icon::COPY, t("explorer.copy_path"), "", true).clicked() {
                 ui.ctx().copy_text(path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/"));
                 ui.close();
             }
             ui.separator();
         }
+        if theme::menu_action(ui, icon::FRAME, Cmd::Maximize.label(), &Cmd::Maximize.keys(), true).clicked() {
+            self.hovered = Some(tab.clone());
+            self.actions.push(Action::Cmd(Cmd::Maximize));
+            ui.close();
+        }
+        if matches!(tab, Tab::Doc(_) | Tab::Asset(_)) {
+            let pinned = self.is_pinned(tab);
+            let label = if pinned { t("tabs.unpin") } else { t("tabs.pin") };
+            for (glyph, label, keys, action) in [
+                (icon::MARKER, label, String::new(), Action::TogglePin(tab.clone())),
+                (icon::CLOSE, t("tabs.close_others"), String::new(), Action::CloseOthers(tab.clone(), false)),
+                (icon::ARROW_RIGHT, t("tabs.close_right"), String::new(), Action::CloseOthers(tab.clone(), true)),
+                (icon::UNDO, Cmd::ReopenTab.label(), Cmd::ReopenTab.keys(), Action::Cmd(Cmd::ReopenTab)),
+            ] {
+                if theme::menu_action(ui, glyph, label, &keys, true).clicked() {
+                    self.actions.push(action);
+                    ui.close();
+                }
+            }
+        }
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        // Resting on a tab during a drag shows its panel, so the drop can go there.
+        if egui::DragAndDrop::has_any_payload(&response.ctx)
+            && response.contains_pointer()
+            && crate::dnd::dwell(&response.ctx, response.id.with("open"), 0.55)
+        {
+            self.actions.push(Action::ShowTab(tab.clone()));
+        }
+        if response.double_clicked() && !super::drawer::is_panel(tab) {
+            self.hovered = Some(tab.clone());
+            self.actions.push(Action::Cmd(Cmd::Maximize));
+        }
+        if self.is_pinned(tab) {
+            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
+            theme::symbol(&paint, response.rect.left_top() + egui::vec2(7., 7.), icon::MARKER, 9., theme::ACCENT);
+        }
+        if self.current.as_ref() == Some(&*tab) || self.drawer.as_ref().is_some_and(|(active, folded)| !*folded && *active == *tab) {
+            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
+            paint.hline(response.rect.x_range().shrink(1.), response.rect.top() + 1., (2., theme::ACCENT));
+        }
         if let Some((active, folded)) = &self.drawer
             && super::drawer::is_panel(tab)
         {
@@ -574,12 +686,19 @@ impl TabViewer for Viewer<'_> {
         if response.clicked() {
             if matches!(
                 tab,
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start
+                Tab::SceneView
+                    | Tab::MaterialPreview
+                    | Tab::AnimationPreview
+                    | Tab::ParticlePreview
+                    | Tab::Viewport
+                    | Tab::Doc(_)
+                    | Tab::Asset(_)
+                    | Tab::Start
             ) {
                 self.clicked_work = Some(tab.clone());
             }
             match tab {
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview => self.clicked_scene = Some(true),
+                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.clicked_scene = Some(true),
                 Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.clicked_scene = Some(false),
                 _ => {}
             }
@@ -597,7 +716,7 @@ impl TabViewer for Viewer<'_> {
                 self.material_preview.request_review();
                 OnCloseResponse::Focus
             }
-            Tab::MaterialPreview | Tab::AnimationPreview => {
+            Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
                 // The dock chooses the successor *after* this callback. Release
                 // the scene override so a revealed script owns Ctrl+S/Ctrl+Z.
                 self.clicked_scene = Some(false);
@@ -610,11 +729,13 @@ impl TabViewer for Viewer<'_> {
                     OnCloseResponse::Focus
                 } else {
                     self.docs.close(path);
+                    self.actions.push(Action::TabClosed(tab.clone()));
                     OnCloseResponse::Close
                 }
             }
             Tab::Asset(path) => {
                 self.assets.close(path);
+                self.actions.push(Action::TabClosed(tab.clone()));
                 OnCloseResponse::Close
             }
             _ => OnCloseResponse::Close,
@@ -640,47 +761,71 @@ impl TabViewer for Viewer<'_> {
 
 /// The code area when no file is open: what to do next.
 fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    ui.add_space(ui.available_height() * 0.14);
-    ui.vertical_centered(|ui| {
-        crate::brand::mark(ui, 42.0, theme::ACCENT);
-        ui.add_space(8.0);
-        ui.label(RichText::new(t("start.title")).size(22.0).color(egui::Color32::WHITE));
-        ui.add_space(4.0);
-        ui.label(RichText::new(t("start.body")).color(theme::TEXT_DIM));
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            let width = 360.0_f32.min(ui.available_width());
-            ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
-            if ui.add(theme::primary_button(format!("{}  {}", icon::RUN, t("game.run")))).clicked() {
-                actions.push(Action::TogglePlay);
-            }
-            if ui.button(format!("{}  {}", icon::COMMAND, t("palette.title"))).clicked() {
-                actions.push(Action::OpenPalette(palette::Mode::Commands));
-            }
-        });
-        ui.add_space(22.0);
-        egui::Frame::new()
-            .fill(theme::PANEL)
-            .stroke(egui::Stroke::new(1.0, theme::BORDER))
-            .corner_radius(egui::CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(14))
-            .show(ui, |ui| {
-                egui::Grid::new("start-shortcuts").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    for (keys, what) in [
-                        ("Ctrl+K", t("palette.title")),
-                        ("Ctrl+Shift+A", t("insert.title")),
-                        ("F5", t("game.run")),
-                        ("Shift+F5", t("game.stop")),
-                        ("F6", t("game.pause")),
-                        ("F8", t("game.check")),
-                        ("Ctrl+S", t("menu.save")),
-                        ("Ctrl+W", t("menu.close_tab")),
-                    ] {
-                        theme::key_chip(ui, keys);
-                        ui.label(RichText::new(what).color(theme::TEXT_DIM));
-                        ui.end_row();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space(((ui.available_height() - 328.) * 0.36).max(10.));
+        ui.vertical_centered(|ui| {
+            crate::brand::mark(ui, 38., theme::ACCENT);
+            ui.add_space(6.);
+            ui.label(RichText::new(t("start.title")).size(21.).strong().color(theme::TEXT));
+            ui.label(RichText::new(t("start.body")).color(theme::TEXT_DIM));
+            ui.add_space(14.);
+            let width = ui.available_width().min(384.);
+            ui.allocate_ui_with_layout(egui::vec2(width, 0.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 5.;
+                for (glyph, label, key, action) in [
+                    (icon::RUN, t("game.run"), Cmd::Play, Action::TogglePlay),
+                    (icon::CHECK, t("game.check"), Cmd::Check, Action::Check),
+                    (icon::PLUS, t("insert.title"), Cmd::Insert, Action::OpenPalette(palette::Mode::Insert)),
+                    (icon::COMMAND, t("palette.title"), Cmd::Palette, Action::OpenPalette(palette::Mode::Commands)),
+                ] {
+                    let key = key.keys();
+                    let response = ui.add_sized([width, 40.], egui::Button::new("").fill(theme::PANEL));
+                    let rect = response.rect;
+                    let active = response.hovered() || response.has_focus();
+                    if active {
+                        ui.painter().rect_filled(rect, 4., theme::ACCENT.gamma_multiply(0.08));
                     }
-                });
+                    theme::symbol(
+                        ui.painter(),
+                        egui::pos2(rect.left() + 20., rect.center().y),
+                        glyph,
+                        16.,
+                        if glyph == icon::RUN {
+                            theme::OK
+                        } else if active {
+                            theme::ACCENT
+                        } else {
+                            theme::TEXT_DIM
+                        },
+                    );
+                    let right = if width > 280. {
+                        ui.painter()
+                            .text(
+                                rect.right_center() - egui::vec2(14., 0.),
+                                egui::Align2::RIGHT_CENTER,
+                                &key,
+                                egui::FontId::monospace(12.),
+                                theme::TEXT_DIM,
+                            )
+                            .left()
+                    } else {
+                        rect.right()
+                    };
+                    let mut clip = rect;
+                    clip.max.x = right - 8.;
+                    ui.painter().with_clip_rect(clip.intersect(ui.clip_rect())).text(
+                        rect.left_center() + egui::vec2(40., 0.),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(14.),
+                        theme::TEXT,
+                    );
+                    if response.on_hover_text(format!("{label}  ·  {key}")).clicked() {
+                        actions.push(action);
+                    }
+                }
             });
+        });
     });
 }

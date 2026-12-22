@@ -314,7 +314,13 @@ impl NavGrid {
         if jumps.is_empty() && a != b && self.island(a) != self.island(b) {
             return None;
         }
-        let min_cost = 0.01; // the smallest area multiplier, so the heuristic never overestimates
+        // The cheapest metre anywhere, so the heuristic never overestimates: plain ground costs 1, a painted volume or a
+        // link may cost less. A link is measured between its two places, which can be further apart than its ends.
+        let min_cost = jumps
+            .iter()
+            .map(|j| (j.from.distance(j.to) * j.cost) / self.at(j.a).distance(self.at(j.b)).max(f32::MIN_POSITIVE))
+            .chain(self.areas.iter().map(|a| a.cost))
+            .fold(1.0, f32::min);
         let mut cost: HashMap<Spot, f32> = HashMap::from([(a, 0.0)]);
         let mut came: HashMap<Spot, (Spot, Option<Taken>)> = HashMap::new();
         let mut open = BinaryHeap::from([Open(0.0, a)]);

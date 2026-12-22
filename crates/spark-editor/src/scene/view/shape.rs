@@ -313,7 +313,7 @@ impl SceneView {
             (Drag::begin(self.tool, handle, gizmo, cam, screen, mouse)?, None)
         };
         let start = Start { node: id.clone(), source: body.colliders.clone(), frame, index, face, revision: doc.revision() };
-        Some(Dragging { drag, target: DragTarget::Part(Box::new(start)), last: None, applied: false })
+        Some(Dragging { drag, target: DragTarget::Part(Box::new(start)), last: None, copies: false, applied: false })
     }
 
     pub(super) fn shape_controls(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &SceneDocument) {
@@ -324,7 +324,17 @@ impl SceneView {
         }
         let index = self.shape.as_ref().map_or(0, |s| s.index);
         let frame = Frame::read(doc, index);
-        let panel = Rect::from_min_size(rect.left_bottom() + egui::vec2(60., -50.), egui::vec2(rect.width() - 70., 40.));
+        let inset = if rect.height() < 148. {
+            190.
+        } else if rect.height() < 230. {
+            58.
+        } else {
+            10.
+        };
+        if rect.width() < inset + 104. {
+            return;
+        }
+        let panel = Rect::from_min_size(rect.left_bottom() + egui::vec2(inset, -48.), egui::vec2(rect.width() - inset - 10., 38.));
         let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::left_to_right(egui::Align::Center)));
         theme::overlay_frame().show(&mut bar, |ui| {
             let editing = self.shape.is_some();

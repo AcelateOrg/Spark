@@ -419,6 +419,7 @@ fn map_game(path: &Path, frames: u32, summary_only: bool) -> Result<MapReport, S
     let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(0));
     let mut world = World::new();
     engine::physics::install(&mut world);
+    engine::audio::install(&mut world);
     game.start(&mut world);
     let mut ran = 0u32;
     while ran < frames && game.error().is_none() && !world.quit_requested() {

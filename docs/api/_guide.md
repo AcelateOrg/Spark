@@ -8,7 +8,7 @@ Repo-only: this file is not shipped into games. Do not edit the generated pages;
 
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
-                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
+                              #   --template 3d (default, editable scene) | 2d (square) | app (Spark UI) | empty
 spark docs path/to/game       # replaces bundled docs and definitions; compare an existing game's definitions first
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
@@ -2101,7 +2101,7 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - `b.volume` (read/write, instant), `b:set_volume(v, fade=0)`, `b.paused` (read/write), `b:pause(fade=0)`,
   `b:resume(fade=0)`, `b:stop(fade=0)` (stops every sound on the bus), `b.name`
 - `b:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, fade=0)`: under water, caves; `lowpass = false` / `reverb = 0` turn them off
-- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index` (1-based), `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it is silent but still runs: `playing` is true and `index` advances with time, so logic that follows the playlist works in tests.
+- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index` (1-based), `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it is silent but still runs: `playing` is true and `index` advances by the length of each track in game time (`time.scale` does not change the pace, a pause stops it), so logic that follows the playlist works in tests.
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
@@ -2287,7 +2287,7 @@ end
 - To paint spawn points or pickups, set the Tiled boolean property `spark.markers = true` on a tile layer or
   group. Its cells are editable and `map:get` still reads them. They don't appear in an ordinary `draw.tilemap`
   or contribute to `map:solid`, `map:move` or an unfiltered `map:collide2d`. Selecting the layer explicitly still
-  lets you draw its icons or bake its solid cells as sensors. See the `platformer` starter for a playable example.
+  lets you draw its icons or bake its solid cells as sensors.
 - `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
   a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
   On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.
@@ -3188,7 +3188,7 @@ in memory only. Reopen the game to load the winning file. Use a different `--sav
 when testing multiplayer. This is a conflict check between Spark writers, not a way to merge two saves.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
-  numbers (also with gaps) and come back as what they were; NaN and infinity are errors
+  numbers (also with gaps) and come back as what they were; NaN and infinity are errors. A string may hold any bytes
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
   `save.delete(key)` returns whether the key existed. `save.clear()` removes the game's keys but keeps
   `save.version()`: the data is still in the current format, so
@@ -3371,14 +3371,6 @@ end
 `--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
 `public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
 Call `quit()` to stop. A script error exits with code 1.
-
-Try the shipped game: `spark new Duel --template multiplayer`, then `spark serve Duel` in one terminal and
-`spark Duel` in another. In the client press J with a blank address. A dedicated host has no player cube.
-For two local players, open two windows instead: H hosts on this PC and J joins. For different PCs, copy
-the same game, choose **Host LAN** on one and enter its IPv4 address and optional port in the other.
-Move with WASD. Press L to leave, then join again: a new player number gets a free starting pad, not
-another player's cube. A short automatic reconnect keeps the original peer number. `spark test Duel duel`
-uses a simulated network; it does not prove that the two machines can reach each other.
 
 ## Discord Rich Presence
 

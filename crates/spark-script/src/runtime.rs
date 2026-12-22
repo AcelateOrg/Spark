@@ -236,7 +236,11 @@ fn resume_task(lua: &Lua, id: u64, args: MultiValue) -> LuaResult<()> {
             finish_task(lua, id, TaskStatus::Failed)?;
             Err(e.context("in task"))
         }
-        Ok(values) if thread.is_resumable() => schedule_wait(lua, id, values),
+        Ok(values) if thread.is_resumable() => schedule_wait(lua, id, values).or_else(|e| {
+            // Nothing will ever wake it up: a task with a bad wait has failed, it is not running.
+            finish_task(lua, id, TaskStatus::Failed)?;
+            Err(e)
+        }),
         Ok(_) => finish_task(lua, id, TaskStatus::Done),
     }
 }
@@ -395,6 +399,8 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
                     let mut guard = crate::convert::try_mut(&rtc, "runtime")?;
                     let Runtime { sched, tasks, .. } = &mut *guard;
                     if let Some(t) = tasks.get_mut(&task) {
+                        // The check that just ran is replaced, not kept: a long wait must not collect one id per frame.
+                        t.timers.retain(|id| *id != fired.id);
                         t.timers.push(sched.after_frames(1, Job::Until { task, token, pred }));
                     }
                 }

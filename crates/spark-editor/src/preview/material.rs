@@ -332,7 +332,10 @@ impl MaterialPreview {
         let Ok(mut scene) = resolve(doc) else { return };
         let Some(target) = doc.primary().and_then(|id| doc.object(id)) else { return };
         let pending = self.pending();
-        self.view.toolbar(ui, &mut self.bench.original, pending);
+        egui::Frame::new().fill(theme::INPUT_BG).inner_margin(egui::Margin::symmetric(5, 3)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.view.toolbar(ui, &mut self.bench.original, pending);
+        });
         let draft = self.bench.study.as_ref().filter(|_| !self.bench.original);
         let maps = if let Some(study) = draft {
             scene.material = study.edit;

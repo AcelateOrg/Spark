@@ -93,6 +93,14 @@ impl AnimationPreview {
         rehearse
     }
 
+    pub(super) fn begin_event(&mut self, doc: &SceneDocument, clip: &Clip, events: &mut Vec<SceneEvent>) {
+        if let Err(e) = self.track.begin(doc, clip, self.time, None, true) {
+            events.push(SceneEvent::Error(e));
+        } else {
+            self.time = self.grid.quantize(self.time, clip.duration);
+        }
+    }
+
     fn clock(&mut self, ui: &mut Ui, clip: &Clip) {
         let mut time = self.time;
         if ui
@@ -201,6 +209,9 @@ impl AnimationPreview {
             if !compact && theme::icon_button(ui, icon::STEP, false, t("anim_track.end")).clicked() {
                 self.time = clip.duration;
             }
+            if width > 580. {
+                ui.separator();
+            }
             if theme::icon_button(ui, icon::LOOP, self.grid.looping, t("anim_track.loop")).clicked() {
                 self.grid.looping = !self.grid.looping;
             }
@@ -208,6 +219,18 @@ impl AnimationPreview {
                 self.speed(ui);
             }
             self.clock(ui, clip);
+            if width > 675. {
+                ui.label(
+                    RichText::new(format!(
+                        "#{:04} / {:04}",
+                        (self.time * self.grid.fps as f32).round() as u32,
+                        (clip.duration * self.grid.fps as f32).round() as u32
+                    ))
+                    .monospace()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.separator();
+            }
             if !tiny && theme::icon_button(ui, icon::SNAP, self.grid.snap, t("anim_track.snap")).clicked() {
                 self.grid.snap = !self.grid.snap;
             }
@@ -240,11 +263,7 @@ impl AnimationPreview {
                         .inner
                         .clicked()
                     {
-                        if let Err(e) = self.track.begin(doc, clip, self.time, None, true) {
-                            events.push(SceneEvent::Error(e));
-                        } else {
-                            self.time = self.grid.quantize(self.time, clip.duration);
-                        }
+                        self.begin_event(doc, clip, events);
                     }
                 });
             }

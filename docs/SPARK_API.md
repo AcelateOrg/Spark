@@ -1,6 +1,6 @@
 # Spark game API guide
 
-Spark 1.0.0. This is the router, not the guide: open the page for the system you need. Every page is under
+Spark 1.0.1. This is the router, not the guide: open the page for the system you need. Every page is under
 `docs/api/`. `spark api search <word>` finds a name; `spark api show <name>` prints its signature, field
 defaults and units. `spark check . --json` after an edit, `spark test . --json` for a scenario. Start with the
 [short game guide](AI_GUIDE.md); the [API index](API_REFERENCE.md) lists every global, table, class and type.

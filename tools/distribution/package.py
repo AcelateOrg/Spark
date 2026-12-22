@@ -25,7 +25,7 @@ def verify(folder):
         data = json.loads(subprocess.check_output([exe, "--version", "--json"]))
         if data["version"] != version or data["revision"] != os.environ["SPARK_BUILD_REVISION"]:
             raise SystemExit(f"Wrong build: {exe} {data}")
-    for example in ("2d", "3d"):
+    for example in ("3d", "2d", "app", "empty"):
         subprocess.run([folder.resolve() / programs[0].name, "check", f"examples/{example}", "--frames", "60"], check=True)
 
 

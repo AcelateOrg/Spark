@@ -138,6 +138,18 @@ impl Menu {
                 ui.ctx().copy_text(path.clone());
                 ui.close();
             }
+            if matches!(cx.owner, FieldOwner::Component) {
+                let luau = super::favorites::luau_path(path);
+                let button = ui.add_enabled(luau.is_some(), egui::Button::new(t("inspect_ui.copy_luau")));
+                let button = button.on_disabled_hover_text(t("inspect_ui.no_luau"));
+                if let Some(luau) = luau
+                    && button.on_hover_text(&luau).clicked()
+                {
+                    ui.ctx().copy_text(luau);
+                    ui.close();
+                }
+                super::favorites::menu_line(ui, path);
+            }
             let mut next = None;
             let compatible = stored.as_ref().is_some_and(|v| v.accepts(menu.ty, &menu.meta));
             let paste = ui.add_enabled(compatible, egui::Button::new(t("inspect_ui.paste_value")));

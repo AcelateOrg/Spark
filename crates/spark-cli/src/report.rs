@@ -193,6 +193,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     let mut world = World::new();
     world.time.fixed_dt = FIXED_DT;
     engine::physics::install(&mut world);
+    engine::audio::install(&mut world);
     // `--audio` is opt-in: without it the run stays silent and headless like every other report, so no test and no CI
     // job needs a sound card. A device that will not open is a state of the document (`open-failed`, see
     // [`audio_value`]), never an error: the game still runs, and the report states what happened.

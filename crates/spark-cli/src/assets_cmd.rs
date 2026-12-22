@@ -283,11 +283,14 @@ impl ExportPlan {
     }
 
     fn json(&self) -> Value {
+        // The editor filters the read-only selection locally. Ordinary CLI and MCP
+        // responses keep their documented 100-entry cap.
+        let limit = if std::env::var("SPARK_EDITOR_EXPORT_PATHS").as_deref() == Ok("1") { 100_000 } else { MAX_JSON_FINDINGS };
         let list = |paths: &[String]| {
             json!({
                 "count": paths.len(),
-                "paths": &paths[..paths.len().min(MAX_JSON_FINDINGS)],
-                "truncated": paths.len() > MAX_JSON_FINDINGS,
+                "paths": &paths[..paths.len().min(limit)],
+                "truncated": paths.len() > limit,
             })
         };
         json!({ "files": list(&self.files), "skipped_links": list(&self.links) })

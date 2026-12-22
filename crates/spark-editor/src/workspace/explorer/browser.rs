@@ -7,7 +7,10 @@ use super::{
     dir_menu, egui, file_caption, file_icon, grid_items, icon, project_path, t, tf, theme, tree_rows, vec2,
 };
 
+use super::files::drop_into;
 use super::selection::Grid;
+use crate::dnd;
+use crate::keys::Cmd;
 use crate::settings::{CardSize, FolderView};
 
 impl CardSize {
@@ -39,7 +42,16 @@ impl Explorer {
         self.thumbnails.begin(ui.ctx(), self.index_version);
         let bounds = ui.available_rect_before_wrap();
         let focus = ui.make_persistent_id("project-files");
+        self.focus_id = Some(focus);
         let body = ui.interact(bounds, focus, Sense::focusable_noninteractive());
+        if ui.rect_contains_pointer(bounds) && !egui::Popup::is_any_open(ui.ctx()) {
+            for (button, forward) in [(egui::PointerButton::Extra1, false), (egui::PointerButton::Extra2, true)] {
+                if ui.input(|i| i.pointer.button_pressed(button)) {
+                    self.travel(forward);
+                }
+            }
+            self.wheel_zoom(ui);
+        }
         let key = self.header(ui, actions);
         let nodes = std::mem::take(&mut self.nodes);
         let mut search = std::mem::take(&mut self.search);
@@ -58,13 +70,16 @@ impl Explorer {
                 _ => {}
             }
         }
-        if self.grid_mode && self.sidebar && ui.available_width() >= 410.0 {
+        if self.grid_mode && self.sidebar && ui.available_width() >= 465.0 {
             let width = (ui.available_width() * 0.21).clamp(125.0, 225.0);
             let height = ui.available_height().max(0.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                    if height > 142. {
+                        theme::section_bar(ui, icon::FOLDER, t("sections.folders"));
+                    }
                     self.folders(ui, &nodes, actions);
                 });
                 ui.separator();
@@ -81,7 +96,7 @@ impl Explorer {
                 (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>())
             });
             if !files.is_empty() {
-                actions.push(Action::ImportAssets { dir: self.target_dir(), files });
+                actions.push(Action::ImportDropped(self.target_dir(), files));
             } else if hovering {
                 let area = bounds.shrink(2.0);
                 ui.painter().rect_filled(area, theme::RADIUS, theme::PANEL.gamma_multiply(0.94));
@@ -116,17 +131,34 @@ impl Explorer {
         let small = w < 320.0;
         // Surface the two primary actions without crowding the path or search.
         // On very small docks Import is still reachable from the Create menu.
-        let captions = w >= 710.0;
+        let captions = w >= 615.0;
         let create_label = if captions { t("asset_browser.create") } else { "" };
         let import_label = if captions { t("symbols.import") } else { "" };
-        let type_label = if w >= 940.0 { t("asset_cards.filter") } else { "" };
-        let quick_label = if w >= 940.0 { t("asset_cards.quick") } else { "" };
+        let type_label = if w >= 915.0 { t("asset_cards.filter") } else { "" };
+        let quick_label = if w >= 915.0 { t("asset_cards.quick") } else { "" };
+        // While searching a subfolder, keep the project-level files reachable
+        // without losing the query. Reserve the actual button widths first.
+        let documents = w >= 880. && self.current_dir != self.root && !self.filter.is_empty();
+        let docs_width =
+            if documents { ROOT_DOCUMENTS.iter().map(|(name, _)| theme::command_width(ui, name) + 4.).sum::<f32>() } else { 0. };
         let mut key = None;
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let name = self.current_dir.display().to_string();
-            let home = theme::icon_button_sized(ui, icon::HOME, self.current_dir == self.root, &self.title, 22.0);
+            if w >= 420. {
+                for (forward, glyph, list, cmd) in [
+                    (false, icon::ARROW_LEFT, self.behind.is_empty(), Cmd::Back),
+                    (true, icon::ARROW_RIGHT, self.ahead.is_empty(), Cmd::Forward),
+                ] {
+                    let clicked =
+                        ui.add_enabled_ui(!list, |ui| theme::icon_button_sized(ui, glyph, false, &cmd.hint(), 20.0).clicked()).inner;
+                    if clicked {
+                        self.travel(forward);
+                    }
+                }
+            }
+            let home = theme::icon_button_sized(ui, icon::HOME, false, &self.title, 22.0);
             if home.clicked() {
                 self.navigate(self.root.clone());
             }
@@ -145,39 +177,19 @@ impl Explorer {
             } else {
                 57.0
             };
-            // Preserve a useful search field in a very narrow dock. As with Import, keep a
-            // menu route there; elsewhere give the project files their own one-click targets.
-            let count = self.search.root_documents.iter().flatten().count() as f32;
-            let inline = !small || ui.available_width() >= 55.0 + 66.0 + 25.0 * count;
-            let preferred = (w * 0.25).clamp(115.0, 250.0);
-            let labels = ROOT_DOCUMENTS
-                .iter()
-                .zip(self.search.root_documents)
-                .filter(|(_, entry)| entry.is_some())
-                .map(|((name, _), _)| theme::command_width(ui, name) + 3.0)
-                .sum::<f32>();
-            let show_labels = !small && ui.available_width() - buttons - preferred >= labels + 80.0;
-            let reserved = if !inline {
-                0.0
-            } else if show_labels {
-                labels
-            } else {
-                25.0 * count
-            };
-            let available = ui.available_width() - reserved;
+            let preferred = (w * 0.30).clamp(120., 310.);
+            let available = ui.available_width();
             let search = if small { (available - 55.0).clamp(66.0, 220.0) } else { preferred };
-            let path_width = available - search - buttons - 6.0;
+            let search = search.min((available - buttons - docs_width - 10.).max(80.));
+            let path_width = available - search - buttons - docs_width - 6.0;
             if !small && path_width > 28.0 {
                 ui.allocate_ui_with_layout(vec2(path_width, 23.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                    self.breadcrumbs(ui);
+                    self.breadcrumbs(ui, actions);
                 });
             }
             let response =
                 theme::search_field(ui, &mut self.filter, t("editor_ui.explorer_filter"), search).on_hover_text(t("asset_browser.find"));
-            if inline {
-                self.project_documents(ui, actions, show_labels);
-            }
             if std::mem::take(&mut self.focus_search) {
                 self.focus_files = false;
                 response.request_focus();
@@ -219,7 +231,7 @@ impl Explorer {
                 let settings = theme::icon_button_sized(ui, icon::MENU, false, t("asset_browser.options"), 22.0);
                 egui::Popup::menu(&settings).show(|ui| {
                     ui.add(egui::Label::new(RichText::new(name).small().color(theme::TEXT_DIM)).truncate());
-                    if !inline {
+                    if !documents {
                         self.project_documents(ui, actions, true);
                     }
                     if self.current_dir != self.root && ui.button(t("asset_browser.parent")).clicked() {
@@ -278,6 +290,9 @@ impl Explorer {
                     }
                     super::copy_paths(ui, &self.root, &self.current_dir);
                 });
+                if documents {
+                    self.project_documents(ui, actions, true);
+                }
                 if wide {
                     let icon = if self.grid_mode { icon::LIST } else { icon::SQUARES };
                     if theme::icon_button_sized(ui, icon, false, self.view_hint(), 22.0).clicked() {
@@ -285,7 +300,7 @@ impl Explorer {
                     }
                     let quick = theme::command_button(ui, icon::MARKER, quick_label, false, t("asset_cards.quick_hint"));
                     egui::Popup::menu(&quick).show(|ui| self.quick_access(ui));
-                    let filtered = Search::parts(&self.filter).0.is_some();
+                    let filtered = crate::project_index::parts(&self.filter).0.is_some();
                     let types = theme::command_button(ui, icon::TAG, type_label, filtered, t("asset_cards.filter"));
                     egui::Popup::menu(&types).show(|ui| self.type_filter(ui));
                     if theme::command_button(ui, icon::IMPORT, import_label, false, t("intake.menu")).clicked() {
@@ -323,7 +338,7 @@ impl Explorer {
         let mut kinds = self.search.kinds.clone();
         kinds.sort_unstable();
         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-            let (filter, name) = Search::parts(&self.filter);
+            let (filter, name) = crate::project_index::parts(&self.filter);
             for kind in kinds {
                 let active = filter.is_some_and(|k| k.eq_ignore_ascii_case(kind));
                 if ui.selectable_label(active, format!("type:{kind}")).clicked() {
@@ -340,7 +355,7 @@ impl Explorer {
         if self.grid_mode { t("editor_ui.explorer_tree") } else { t("editor_ui.explorer_grid") }
     }
 
-    fn breadcrumbs(&mut self, ui: &mut egui::Ui) {
+    fn breadcrumbs(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let folder = self.current_dir.clone();
         let mut parts: Vec<_> = folder.ancestors().take_while(|p| p.starts_with(&self.root)).collect();
         parts.reverse();
@@ -371,6 +386,10 @@ impl Explorer {
                 if active { RichText::new(label).strong().color(theme::TEXT) } else { RichText::new(label).color(theme::TEXT_DIM) };
             let width = if active { ui.available_width() } else { (ui.available_width() / (parts.len() - i) as f32 - 22.0).max(16.0) };
             let response = ui.add_sized([width.min(natural).max(1.0), 22.0], egui::Label::new(letters).truncate().sense(Sense::click()));
+            // A file dropped on the path moves up to that folder.
+            if drop_into(&self.root, &response, dir, actions) {
+                dnd::mark(ui.painter(), response.rect, true);
+            }
             if response.on_hover_text(dir.display().to_string()).clicked() {
                 self.navigate(dir.to_path_buf());
             }
@@ -407,6 +426,7 @@ impl Explorer {
             }
         }
         let shown = tree.show_rows(ui, ROW, rows.len() + 1, |ui, range| {
+            dnd::autoscroll(ui, ui.clip_rect());
             for i in range {
                 let (dir, caption, depth, branches) = if i == 0 {
                     (self.root.clone(), self.title.as_str(), 0, false)
@@ -442,6 +462,12 @@ impl Explorer {
                 file_caption(&painter, label, caption, if selected { Color32::WHITE } else { theme::TEXT });
                 if resp.has_focus() {
                     theme::focus_ring(ui, rect);
+                }
+                if drop_into(&self.root, &resp, &dir, actions) {
+                    dnd::mark(&painter, rect, true);
+                    if branches && !expanded && dnd::dwell(ui.ctx(), resp.id, 0.6) {
+                        self.expanded.insert(dir.clone());
+                    }
                 }
                 if resp.clicked() {
                     if branches && resp.interact_pointer_pos().is_some_and(|point| point.x < x + 14.0) {
@@ -480,15 +506,20 @@ impl Explorer {
         } else {
             (Files::Tree(tree_rows(nodes, &self.expanded, false)), ui.make_persistent_id("project-tree"))
         };
+        let auto_width = 144.;
+        let auto_cols = ((w - 12.) / auto_width).floor().max(1.) as usize;
+        let auto_rows = files.len().div_ceil(auto_cols).max(1);
+        let available_per_row = (h + 4.) / auto_rows as f32;
+        let fits = w >= 320. && available_per_row >= 48.;
         let cards = match &files {
             Files::Cards(nodes) => match self.folder_view {
                 FolderView::Cards => true,
                 FolderView::List => false,
                 FolderView::Auto => {
-                    // A fixed sample keeps large projects bounded. Directories and source files
-                    // are compact by default; image/model folders benefit from the thumbnail grid.
+                    // Use tiles when a small folder fits without scrolling. Keep dense
+                    // text lists in narrow docks and thumbnail grids for visual assets.
                     let sample = &nodes[..nodes.len().min(24)];
-                    sample.iter().filter(|n| !n.dir && matches!(file_icon(n, false).0, icon::IMAGE | icon::MODEL)).count() * 2
+                    fits || sample.iter().filter(|n| !n.dir && matches!(file_icon(n, false).0, icon::IMAGE | icon::MODEL)).count() * 2
                         > sample.len()
                 }
             },
@@ -498,7 +529,12 @@ impl Explorer {
         self.sync_selection(&files, view);
         let surface = ui.interact(bounds, id.with("surface"), Sense::hover());
         let gap = if cards { 4.0 } else { 0.0 };
-        let (card_width, card_height) = self.card_size.dimensions(h);
+        let (card_width, card_height) = if cards && self.folder_view == FolderView::Auto && fits {
+            let height = (available_per_row - 4.).floor();
+            (auto_width, height.min(if height < 80. { 58. } else { 94. }))
+        } else {
+            self.card_size.dimensions(h)
+        };
         let cols = if cards { ((w - 12.0) / card_width).floor().max(1.0) as usize } else { 1 };
         let item_width = ((w - 12.0 + gap) / cols as f32 - gap).max(1.0);
         // Only the card itself becomes denser. The path, selection and folder tree do not depend on height.
@@ -519,6 +555,9 @@ impl Explorer {
                 self.select_only(None);
                 self.focus_files = true;
             }
+            if drop_into(&self.root, &surface, &self.current_dir, actions) {
+                dnd::mark(&ui.painter_at(bounds), bounds.shrink(1.), false);
+            }
             self.empty(ui, matches!(files, Files::Results(..)), actions);
             self.show_file_menu(&surface, &files, actions);
             return;
@@ -531,8 +570,10 @@ impl Explorer {
         ui.spacing_mut().item_spacing.y = gap;
         let rows = files.len().div_ceil(cols);
         let mut preview = None;
+        let mut enter = None;
         let out = area.show_rows(ui, row_height, rows, |ui, range| {
             let origin = ui.next_widget_position() - vec2(0., range.start as f32 * stride);
+            dnd::autoscroll(ui, bounds);
             let mut canvas = bounds.intersect(ui.clip_rect());
             canvas.max.y = canvas.max.y.min(bounds.top() + h);
             canvas.max.x = canvas.max.x.min(bounds.right() - 12.);
@@ -583,10 +624,22 @@ impl Explorer {
                             }
                             let (glyph, color) = file_icon(node, open);
                             theme::symbol(&painter, egui::pos2(x + 8.0, y), glyph, 16.0, color);
-                            let label = egui::Rect::from_min_max(
+                            let mut label = egui::Rect::from_min_max(
                                 egui::pos2(x + 22.0, rect.top()),
                                 rect.right_bottom() - vec2(if pinned { 20. } else { 0. }, 0.),
                             );
+                            if label.width() > 385. {
+                                let kind = description(node);
+                                let meta = egui::Rect::from_min_max(egui::pos2(label.right() - 112., rect.top()), label.max);
+                                painter.with_clip_rect(meta).text(
+                                    meta.right_center() - vec2(6., 0.),
+                                    Align2::RIGHT_CENTER,
+                                    kind,
+                                    FontId::proportional(11.5),
+                                    theme::TEXT_FAINT,
+                                );
+                                label.max.x = meta.left() - 8.;
+                            }
                             file_caption(
                                 &painter,
                                 label,
@@ -600,8 +653,18 @@ impl Explorer {
                         if active {
                             theme::focus_ring(ui, rect);
                         }
-                        if !node.dir {
-                            response.dnd_set_drag_payload(crate::scene::AssetDrag(node.path.clone()));
+                        if self.fading(&node.path) {
+                            painter.rect_filled(rect, 1., theme::PANEL.gamma_multiply(0.55));
+                        }
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            self.start_drag(ui.ctx(), node);
+                        }
+                        if node.dir && drop_into(&self.root, &response, &node.path, actions) {
+                            dnd::mark(&painter, rect, true);
+                            // Resting on a folder opens it, so a drop can go deeper.
+                            if dnd::dwell(ui.ctx(), response.id, 0.8) {
+                                enter = Some(node.path.clone());
+                            }
                         }
                         let click_id = id.with("plain-click");
                         if response.secondary_clicked() {
@@ -662,6 +725,10 @@ impl Explorer {
             }
             self.marquee(&blank, &files, canvas, Grid { origin, columns: cols, width: item_width, stride, gap });
         });
+        // A file row or the empty space: the folder that is open.
+        if drop_into(&self.root, &surface, &self.current_dir, actions) {
+            dnd::mark(&ui.painter_at(bounds), bounds.shrink(1.), false);
+        }
         self.scroll_anchor = Some(ScrollAnchor { id, cols, stride, offset: out.state.offset.y, height: out.inner_rect.height() });
         self.show_file_menu(&surface, &files, actions);
         if show_preview {
@@ -686,6 +753,34 @@ impl Explorer {
             }
             ui.advance_cursor_after_rect(strip);
         }
+        if let Some(dir) = enter {
+            if matches!(files, Files::Tree(_)) {
+                self.expanded.insert(dir);
+            } else {
+                self.navigate(dir);
+            }
+        }
+    }
+
+    /// Ctrl and the wheel change the size of the cards, like in a file manager.
+    fn wheel_zoom(&mut self, ui: &egui::Ui) {
+        let zoom = ui.input(|i| i.zoom_delta());
+        let slot = egui::Id::new("project-card-zoom");
+        let total = ui.data(|d| d.get_temp::<f32>(slot)).unwrap_or(1.) * zoom;
+        let next = match self.card_size {
+            _ if (0.87..1.15).contains(&total) => None,
+            CardSize::Compact if total > 1. => Some(CardSize::Regular),
+            CardSize::Regular if total > 1. => Some(CardSize::Large),
+            CardSize::Large if total < 1. => Some(CardSize::Regular),
+            CardSize::Regular if total < 1. => Some(CardSize::Compact),
+            _ => None,
+        };
+        if let Some(size) = next {
+            self.card_size = size;
+            self.folder_view = FolderView::Cards;
+        }
+        let keep = if (0.87..1.15).contains(&total) { total } else { 1. };
+        ui.data_mut(|d| d.insert_temp(slot, keep));
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, searching: bool, actions: &mut Vec<Action>) {
@@ -695,15 +790,20 @@ impl Explorer {
                 ui.spinner();
                 ui.weak(t("explorer.indexing"));
             } else if searching {
+                theme::symbol_label(ui, icon::SEARCH, 17., theme::TEXT_FAINT);
                 ui.weak(t("asset_browser.no_results"));
                 if ui.button(t("asset_browser.clear")).clicked() {
                     self.filter.clear();
                     self.focus_search = true;
                 }
             } else if self.scan_issue.is_none() {
+                theme::symbol_label(ui, icon::FOLDER_OPEN, 20., FOLDER_COLOR);
                 ui.weak(t("asset_browser.empty"));
-                if ui.button(t("explorer.new_file")).clicked() {
+                if theme::command_button(ui, icon::FILE_TEXT, t("explorer.new_file"), false, t("menu.new_file")).clicked() {
                     actions.push(Action::NewFile(self.current_dir.clone()));
+                }
+                if theme::command_button(ui, icon::FOLDER_PLUS, t("menu.new_folder"), false, t("menu.new_folder")).clicked() {
+                    actions.push(Action::NewFolder(self.current_dir.clone()));
                 }
             }
         });
@@ -712,10 +812,10 @@ impl Explorer {
 
 fn paint_selection(p: &egui::Painter, r: egui::Rect, selected: bool, hovered: bool) {
     if selected {
-        p.rect_filled(r, theme::RADIUS, theme::SELECT);
+        p.rect_filled(r, 1., theme::SELECT);
         p.rect_filled(egui::Rect::from_min_size(r.min + vec2(0.0, 3.0), vec2(3.0, r.height() - 6.0)), 1.0, theme::ACCENT);
     } else if hovered {
-        p.rect_filled(r, theme::RADIUS, theme::RAISED);
+        p.rect_filled(r, 1., theme::RAISED);
     }
 }
 
@@ -727,12 +827,12 @@ fn card(p: &egui::Painter, r: egui::Rect, node: &Node, selected: bool, hovered: 
     } else {
         theme::SURFACE
     };
-    let edge = if selected { theme::ACCENT } else { Color32::TRANSPARENT };
-    p.rect(r, theme::RADIUS, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let edge = if selected { theme::ACCENT } else { theme::BORDER };
+    p.rect(r, 2., fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let detailed = r.height() >= 42.0;
     let stacked = r.height() >= 80. && r.width() >= 112.;
     let size = if stacked {
-        (r.height() * 0.4).min(50.)
+        (r.height() * 0.46).min(56.)
     } else if detailed {
         28.0
     } else {
@@ -757,12 +857,41 @@ fn card(p: &egui::Painter, r: egui::Rect, node: &Node, selected: bool, hovered: 
             p.rect_filled(f(-0.39, -0.21, 0.78, 0.35), 1.0, Color32::from_rgb(255, 235, 195));
         }
         p.rect_filled(f(-0.49, -0.11, 0.98, 0.50), 2.0, color);
+        if stacked && r.width() > 104. {
+            p.text(
+                r.right_top() + vec2(if pinned { -25. } else { -7. }, 6.),
+                Align2::RIGHT_TOP,
+                node.children.len().to_string(),
+                FontId::monospace(11.),
+                theme::TEXT_DIM,
+            );
+        }
     } else {
         let (glyph, color) = file_icon(node, false);
-        p.rect_filled(egui::Rect::from_center_size(center, vec2(size, size)), theme::RADIUS, color.gamma_multiply(0.12));
-        theme::symbol(p, center, glyph, size * 0.79, color);
+        if stacked {
+            let page = egui::Rect::from_center_size(center, vec2(size * 0.84, size));
+            p.rect(page, 3., color.gamma_multiply(0.09), egui::Stroke::new(1., color.gamma_multiply(0.46)), egui::StrokeKind::Inside);
+            theme::symbol(p, center - vec2(0., size * 0.12), glyph, size * 0.53, color);
+            if let Some(ext) = node.path.extension().and_then(|v| v.to_str()).filter(|v| v.len() <= 5) {
+                p.text(
+                    page.center_bottom() - vec2(0., 2.),
+                    Align2::CENTER_BOTTOM,
+                    ext.to_ascii_uppercase(),
+                    FontId::monospace((size * 0.22).clamp(8., 11.)),
+                    color,
+                );
+            }
+        } else {
+            p.rect_filled(egui::Rect::from_center_size(center, vec2(size, size)), theme::RADIUS, color.gamma_multiply(0.12));
+            theme::symbol(p, center, glyph, size * 0.79, color);
+        }
     }
     if stacked {
+        p.rect_filled(
+            egui::Rect::from_min_max(r.left_bottom() + vec2(1., -25.), r.right_bottom() - vec2(1., 1.)),
+            1.,
+            if selected || hovered { fill } else { theme::PANEL },
+        );
         let mut label = egui::Rect::from_min_max(r.left_bottom() + vec2(8., -25.), r.right_bottom() - vec2(7., 2.));
         if preview.is_some() {
             let (glyph, color) = file_icon(node, false);
