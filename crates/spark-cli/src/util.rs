@@ -7,8 +7,8 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -136,6 +136,9 @@ pub fn run_self(args: &[String], cwd: Option<&Path>) -> Result<Child, String> {
     run_limited(cmd, None)
 }
 
+/// How long the output of a killed child is still collected.
+const DRAIN_AFTER_KILL: Duration = Duration::from_secs(2);
+
 /// Runs `cmd` with its output captured. Past `limit` it is killed and fails with a message on stderr: one hung child must
 /// not block its caller indefinitely. An MCP budget can also cancel the child or set an earlier deadline.
 pub fn run_limited(mut cmd: Command, limit: Option<Duration>) -> Result<Child, String> {
@@ -158,17 +161,23 @@ pub fn run_limited(mut cmd: Command, limit: Option<Duration>) -> Result<Child, S
     let mut child =
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start spark: {e}"))?;
     // Both pipes are read on threads: a child that fills one of them would otherwise never end.
-    let read = |p: Option<Box<dyn Read + Send>>| {
+    let read = |p: Option<Box<dyn Read + Send>>, sink: Arc<Mutex<Vec<u8>>>| {
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = p {
-                let _ = p.read_to_end(&mut buf);
+            let mut chunk = [0; 16 * 1024];
+            let Some(mut p) = p else { return };
+            loop {
+                match p.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(n) => sink.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
             }
-            String::from_utf8_lossy(&buf).into_owned()
         })
     };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let (out_text, err_text) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), out_text.clone());
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>), err_text.clone());
     let mut killed = false;
     let status = loop {
         match child.try_wait().map_err(|e| format!("spark: {e}"))? {
@@ -181,8 +190,19 @@ pub fn run_limited(mut cmd: Command, limit: Option<Duration>) -> Result<Child, S
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    // Killing a child does not end the processes it started (a compiler, an analyser), and those keep the pipes open:
+    // after a kill take what has arrived instead of waiting for them.
+    let drained = Instant::now() + DRAIN_AFTER_KILL;
+    while killed && !(out.is_finished() && err.is_finished()) && Instant::now() < drained {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let text = |reader: std::thread::JoinHandle<()>, sink: &Mutex<Vec<u8>>| {
+        if !killed || reader.is_finished() {
+            let _ = reader.join();
+        }
+        String::from_utf8_lossy(&sink.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+    };
+    let (stdout, stderr) = (text(out, &out_text), text(err, &err_text));
     if cancelled() {
         return Err("tool request cancelled".into());
     }
