@@ -464,6 +464,9 @@ fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
     if theme::menu_action(ui, icon::TABLE, t("data.new_file"), "", true).clicked() {
         actions.push(Action::NewData(dir.to_path_buf()));
     }
+    if theme::menu_action(ui, icon::GRID, t("tile_shapes.new_file"), "", true).clicked() {
+        actions.push(Action::NewMap(dir.to_path_buf()));
+    }
     if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), &Cmd::FilesFolder.keys(), true).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }

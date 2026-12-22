@@ -141,6 +141,7 @@ pub mod icon {
     pub const SELECT: &str = p::CURSOR;
     pub const MOVE: &str = p::ARROWS_OUT_CARDINAL;
     pub const ROTATE: &str = p::ARROW_CLOCKWISE;
+    pub const MIRROR: &str = p::FLIP_HORIZONTAL;
     pub const SCALE: &str = p::ARROWS_OUT;
     pub const WORLD: &str = p::GLOBE;
     pub const LOCAL: &str = p::CUBE_FOCUS;

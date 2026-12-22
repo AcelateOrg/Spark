@@ -868,6 +868,11 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
         let sizes: Vec<_> =
             map.textures.iter().map(|&tex| w.assets.texture(tex).map(|img| Vec2::new(img.width as f32, img.height as f32))).collect();
         let nearest = nearest.unwrap_or(w.canvas.nearest);
+        // How far inside its picture a tile samples: filtering at the edge would mix in the next picture of the image, and a
+        // map that is drawn smaller uses mip levels, whose texels are larger.
+        let shown = w.canvas.transform().matrix2.determinant().abs().sqrt() * scale * w.canvas.layer_pixel_scale().min_element();
+        let mip = if shown > 0.0 { shown.recip().log2().ceil().clamp(0.0, 8.0).exp2() } else { 1.0 };
+        let inset = if nearest && mip <= 1.0 { 0.02 } else { 0.5 * mip };
         for l in t.runtime_layers(layer) {
             let meta = t.layer_meta.get(l).copied().unwrap_or_default();
             if !meta.visible || meta.opacity <= 0.0 {
@@ -964,7 +969,8 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
                 if !positions[0].is_finite() || !positions[2].is_finite() {
                     return;
                 }
-                let uvs = picture.parts.map(|part| (region + part * tile_size) / size);
+                let inset = Vec2::splat(inset).min(tile_size * 0.25);
+                let uvs = picture.parts.map(|part| (region + (part * tile_size).clamp(inset, tile_size - inset)) / size);
                 w.canvas.quad_linear(positions, uvs, tint, CanvasTexture::Texture(map.textures[set_index]), nearest);
             };
             for (c, r) in cells {

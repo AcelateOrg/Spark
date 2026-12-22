@@ -155,6 +155,7 @@ pub enum Action {
     NewFile(PathBuf),
     NewInterface(PathBuf),
     NewData(PathBuf),
+    NewMap(PathBuf),
     NewFolder(PathBuf),
     /// An empty list opens the picker. A drop skips the picker, never the confirmation.
     ImportAssets {
@@ -296,6 +297,7 @@ enum Dialog {
         files: Vec<PathBuf>,
     },
     TerrainBrush(Box<terrain_brush::Brush>),
+    NewMap(Box<tilemap::create::Form>),
     ExportPlan(Box<export_plan::Preview>),
     NewFile {
         dir: PathBuf,
@@ -617,6 +619,11 @@ impl Workspace {
             "start" => self.show_tab(Tab::Start),
             "new_file" => {
                 self.handle(Action::NewFile(self.project.root.clone()), settings, toasts);
+            }
+            step if step.starts_with("new_map:") => {
+                let mut form = tilemap::create::Form::new(self.project.root.clone());
+                form.preset(&step["new_map:".len()..]);
+                self.open_dialog(Dialog::NewMap(Box::new(form)));
             }
             "new_folder" => {
                 self.handle(Action::NewFolder(self.project.root.clone()), settings, toasts);
