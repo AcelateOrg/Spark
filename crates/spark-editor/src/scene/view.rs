@@ -842,7 +842,7 @@ impl SceneView {
             return Some(marker.id.clone());
         }
         let (origin, dir) = cam.screen_to_ray(mouse, screen);
-        let hit = pick_visible(doc, origin, dir, cam.far.max(1000.))?;
+        let hit = pick_visible(doc, cam.position, origin, dir, cam.far.max(1000.))?;
         doc.id_of(hit.object)
     }
 
@@ -1110,15 +1110,15 @@ fn drag_command(tool: Tool, delta: Delta, pivot: Vec3, nodes: &[(NodeId, NodeSta
 }
 
 /// Clicks go through what the view hides and through locked objects.
-fn pick_visible(doc: &SceneDocument, origin: Vec3, ray: Vec3, far: f32) -> Option<engine::PickHit> {
-    doc.cast(origin, ray, far, SceneDocument::untouchable)
+fn pick_visible(doc: &SceneDocument, eye: Vec3, origin: Vec3, ray: Vec3, far: f32) -> Option<engine::PickHit> {
+    doc.cast(eye, origin, ray, far, SceneDocument::untouchable)
 }
 
 /// Match object picking: snap to actual triangles of the frontmost visible mesh, not a collider or its AABB.
 /// A locked floor is still a floor.
-fn surface_point(doc: &SceneDocument, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
+fn surface_point(doc: &SceneDocument, eye: Vec3, origin: Vec3, ray: Vec3, far: f32) -> Option<Vec3> {
     let hidden = |doc: &SceneDocument, oid: ObjectId| doc.id_of(oid).is_some_and(|id| doc.masked(&id));
-    doc.cast(origin, ray, far, hidden).map(|h| h.point).filter(|p| p.is_finite())
+    doc.cast(eye, origin, ray, far, hidden).map(|h| h.point).filter(|p| p.is_finite())
 }
 
 /// SceneDocument takes positions in the parent's space. A nested instance must hit the

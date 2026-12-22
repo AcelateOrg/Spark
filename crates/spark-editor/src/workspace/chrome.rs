@@ -5,7 +5,7 @@ use eframe::egui::{self, RichText};
 use super::palette::{self, Entry, Group};
 use super::{Action, Tab, Workspace, explorer, game, insert_presets, tab_visible};
 use crate::i18n::{t, tf};
-use crate::keys::{Cmd, with_keys};
+use crate::keys::{Cmd, Scope, with_keys};
 use crate::theme::{self, icon};
 use game::GameState;
 
@@ -501,8 +501,11 @@ impl Workspace {
             Entry::new(glyph, theme::command_tint(glyph), label, Group::Command, action).detail(keys)
         };
         // Everything that can run now, in the order of the registry. What cannot is one menu away, with the reason.
+        // While a script is being edited the scene commands would change a scene that is not in front of the user.
+        let in_code = self.context_doc().is_some() && !self.scene_focus;
         for spec in crate::keys::COMMANDS {
-            if self.can_run(spec.cmd).is_ok() && spec.cmd != Cmd::Palette {
+            let elsewhere = in_code && matches!(spec.scope, Scope::Scene | Scope::View);
+            if !elsewhere && self.can_run(spec.cmd).is_ok() && spec.cmd != Cmd::Palette {
                 let glyph = super::menus::glyph(spec.cmd);
                 out.push(command(glyph, spec.cmd.label(), spec.cmd.keys(), Action::Cmd(spec.cmd)));
             }

@@ -66,7 +66,7 @@ impl SceneView {
                 doc.clear_selection();
             }
             let (origin, ray) = camera.screen_to_ray(local, screen);
-            let hit = surface_point(doc, origin, ray, camera.far.max(1000.)).unwrap_or_else(|| spawn_point(origin, ray));
+            let hit = surface_point(doc, camera.position, origin, ray, camera.far.max(1000.)).unwrap_or_else(|| spawn_point(origin, ray));
             let target =
                 Target { at, hit, node, selection: doc.selection().to_vec(), revision: doc.revision(), scene: doc.path().to_owned() };
             ui.data_mut(|d| d.insert_temp(id, target));

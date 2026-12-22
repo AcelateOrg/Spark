@@ -164,14 +164,22 @@ impl SceneDocument {
         out
     }
 
-    /// The first thing a ray meets, passing through `skip` and through what the view hides.
-    pub(crate) fn cast(&self, origin: Vec3, dir: Vec3, far: f32, skip: impl Fn(&Self, ObjectId) -> bool) -> Option<engine::PickHit> {
+    /// The first thing a ray meets, passing through `skip` and through what the view hides. Terrain answers with the
+    /// detail drawn for a camera at `eye`.
+    pub(crate) fn cast(
+        &self,
+        eye: Vec3,
+        origin: Vec3,
+        dir: Vec3,
+        far: f32,
+        skip: impl Fn(&Self, ObjectId) -> bool,
+    ) -> Option<engine::PickHit> {
         let dir = dir.normalize_or_zero();
         let mut start = origin;
         let mut gone = 0.;
         // Every pass leaves one surface behind; a stack deeper than this is not worth waiting for.
         for _ in 0..64 {
-            let mut hit = self.world.pick_from_view(origin, start, dir, far - gone, None)?;
+            let mut hit = self.world.pick_from_view(eye, start, dir, far - gone, None)?;
             if !skip(self, hit.object) {
                 hit.distance += gone;
                 return Some(hit);
@@ -200,7 +208,7 @@ impl SceneDocument {
             // From the middle of the piece: a floor it stands in is found, a ceiling over it is not.
             let start = depth.min(middle) - 1e-3;
             let origin = point + down * (start - depth);
-            let mut hit = self.cast(origin, down, REACH, skip).map(|h| (h.distance, h.normal));
+            let mut hit = self.cast(origin, origin, down, REACH, skip).map(|h| (h.distance, h.normal));
             for (low, high) in &boxes {
                 if let Some(t) = enter_box(origin, down, *low, *high)
                     && hit.is_none_or(|(d, _)| t < d)
@@ -261,7 +269,8 @@ impl SceneDocument {
             let skip = |doc: &Self, oid: ObjectId| {
                 members.contains(&oid) || waiting.contains(&oid) || doc.id_of(oid).is_some_and(|id| doc.masked(&id))
             };
-            let Some(hit) = self.cast((low + high) * 0.5, down, REACH, skip) else { return Ok(None) };
+            let middle = (low + high) * 0.5;
+            let Some(hit) = self.cast(middle, middle, down, REACH, skip) else { return Ok(None) };
             let up = self.world.scene.world_parts(oid).1 * Vec3::Y;
             let rotation = Quat::from_rotation_arc(up.normalize_or(Vec3::Y), hit.normal);
             for p in &mut corners {

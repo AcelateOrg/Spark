@@ -384,7 +384,8 @@ impl HierarchyPanel {
                 .find(|k| input.consume_key(Modifiers::NONE, *k))
         });
         // Changing nodes that the filter hides would be a surprise.
-        let all_shown = doc.selection().len() == 1 || doc.selection().iter().all(|s| rows.iter().any(|r| &r.id == s));
+        let all_shown = (doc.selection().len() == 1 && self.filter.trim().is_empty())
+            || doc.selection().iter().all(|s| rows.iter().any(|r| &r.id == s));
         for cmd in [Cmd::Rename, Cmd::Duplicate, Cmd::Delete] {
             if ui.input_mut(|i| keys::pressed(i, cmd))
                 && let Some(id) = doc.primary()

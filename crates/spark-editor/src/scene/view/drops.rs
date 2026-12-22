@@ -220,7 +220,8 @@ impl SceneView {
             return Some(Plan::No(t("inspect_ui.bad_asset")));
         }
         let (origin, ray) = cam.screen_to_ray(mouse, screen);
-        let surface = if self.surface_drop != modifiers.shift { surface_point(doc, origin, ray, cam.far.max(1000.)) } else { None };
+        let surface =
+            if self.surface_drop != modifiers.shift { surface_point(doc, cam.position, origin, ray, cam.far.max(1000.)) } else { None };
         let mut at = surface
             .or_else(|| crate::scene::gizmo::plane_hit(Vec3::ZERO, Vec3::Y, origin, ray))
             .filter(|at| at.is_finite())
