@@ -2936,6 +2936,9 @@ impl InspectorPanel {
 
 /// `*=2` over a selection: every object multiplies its own value, all in one undo step.
 fn change_each(doc: &mut SceneDocument, ids: &[NodeId], path: &str, axis: Option<usize>, op: char, by: f64) -> Result<(), String> {
+    if op == '/' && by == 0. {
+        return Err(t("studio.invalid_number").into());
+    }
     let mut commands = Vec::new();
     for id in ids.iter().filter(|id| !doc.is_locked(id)) {
         let Some(oid) = doc.object(id) else { continue };

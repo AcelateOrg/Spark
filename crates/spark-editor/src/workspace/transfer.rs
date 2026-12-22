@@ -79,15 +79,18 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// `sword.png` -> `sword 2.png`.
-fn free_name(path: &Path) -> PathBuf {
+/// `sword.png` -> `sword 2.png`. Names in `used` are promised to other files of the same transfer.
+fn free_name(path: &Path, used: &[PathBuf]) -> PathBuf {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let extension = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let base = match stem.rsplit_once(' ') {
         Some((left, n)) if !left.is_empty() && n.parse::<u32>().is_ok() => left.to_owned(),
         _ => stem,
     };
-    (2..).map(|n| path.with_file_name(format!("{base} {n}{extension}"))).find(|p| p.symlink_metadata().is_err()).unwrap_or_default()
+    (2..)
+        .map(|n| path.with_file_name(format!("{base} {n}{extension}")))
+        .find(|p| !used.contains(p) && p.symlink_metadata().is_err())
+        .unwrap_or_default()
 }
 
 /// A script that loads its neighbours by relative paths stops finding them when it moves alone.
@@ -345,14 +348,7 @@ impl Transfer {
                 if self.clash == Clash::Skip {
                     continue;
                 }
-                to = free_name(&to);
-                while used.contains(&to) {
-                    let next = free_name(&to);
-                    if next == to {
-                        break;
-                    }
-                    to = next;
-                }
+                to = free_name(&to, &used);
             }
             used.push(to.clone());
             out.push((item.from.clone(), to));
