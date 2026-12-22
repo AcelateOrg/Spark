@@ -440,8 +440,10 @@ impl NavMesh {
         let ((a, start), (b, goal)) = (self.project(from, 2.0)?, self.project(to, 2.0)?);
         let center = |i: usize| self.polygons[i].center();
         let weight = |i: usize| self.areas[self.polygons[i].area].1;
-        // All cost multipliers are >= .01, so this remains admissible even with cheap links/areas.
-        let h = |i: usize| center(i).distance(center(b)) * 0.01;
+        // The cheapest metre of this mesh, so the estimate never exceeds the real cost even with cheap links or areas.
+        let links = self.edges.iter().flatten().filter_map(|e| e.link.as_ref()).map(|l| l.cost);
+        let min_cost = self.areas.iter().map(|a| a.1).chain(links).fold(1.0, f32::min);
+        let h = |i: usize| center(i).distance(center(b)) * min_cost;
         let mut best = vec![f32::INFINITY; self.polygons.len()];
         let mut prev = vec![None; best.len()];
         let mut queue = BinaryHeap::from([super::Open(h(a), (a, 0, 0))]);
