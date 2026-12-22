@@ -98,6 +98,8 @@ pub struct World {
     /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
     pub trails: crate::trail::Trails,
     pub sequences: crate::sequence::Sequences,
+    /// What the `sound` components of the objects play.
+    pub emitters: crate::audio::Emitters,
     /// World-space polyline ribbons made by scripts (see [`crate::trail`]).
     pub lines: crate::trail::Lines,
     /// `path.follow` runners (see [`crate::spline`]).

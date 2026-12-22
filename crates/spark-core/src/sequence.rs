@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use spark_reflect::{Reflect, ReflectEnum, Value};
 
 use crate::animation::{self, AnimParams};
-use crate::audio::{PlayParams, SoundId, SoundSource};
+use crate::audio::{SoundId, SoundSource, event};
 use crate::camera::Camera;
 use crate::registry::registry;
 use crate::scene::{Object, ObjectId, Scene};
@@ -563,15 +563,17 @@ fn step(world: &mut World, owner: ObjectId, from: f32, to: f32) {
             }
             TrackKind::Sounds { cues } => {
                 for cue in cues.iter().filter(|c| passed(c.time)) {
-                    let path = world.assets.root.join(&cue.path);
-                    let params = PlayParams { volume: cue.volume, ..Default::default() };
-                    let sound = if cue.range > 0.0 {
-                        world.audio.play_at(path, params, SoundSource::Object(id), cue.range)
-                    } else {
-                        world.audio.play(path, params)
-                    };
-                    if let Some(p) = world.sequences.active.get_mut(&owner) {
-                        p.sounds.push(sound);
+                    let Some(mut shot) = event::shot(world, &cue.path) else { continue };
+                    shot.params.volume *= cue.volume;
+                    shot.reach.range = cue.range;
+                    let place = (cue.range > 0.0).then_some(SoundSource::Object(id));
+                    match event::play(world, shot, place) {
+                        Ok(sound) => {
+                            if let Some(p) = world.sequences.active.get_mut(&owner) {
+                                p.sounds.push(sound);
+                            }
+                        }
+                        Err(e) => problem = Some(e),
                     }
                 }
             }

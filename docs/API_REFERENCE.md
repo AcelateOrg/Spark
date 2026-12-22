@@ -387,6 +387,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `sound` (table)
 - `Sound` (class)
 - `ReverbZone` (class) - The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
+- `Music` (class) - Music from `sound.music`. `on("music_beat", fn(music, bar, beat))` hears every beat.
+- `SoundEmitter` (class) - The player of an object's `sound` component (`obj:sound()`).
 - `Playlist` (class)
 - `Bus` (class)
 - `Key` (type) - Keys accepted by input.down / pressed / released / repeated and sent by key_pressed / key_released
@@ -394,6 +396,11 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `PadButton` (type)
 - `PadAxis` (type)
 - `SoundOptions` (type)
+- `SoundFalloff` (type) - "smooth" falls fast at first, "inverse" is the open air (half as loud at every doubling of the distance beyond
+- `SoundFile` (type)
+- `SoundSpec` (type) - A sound with a name (`sound.define`, `sounds.toml`).
+- `SoundEmitterSpec` (type) - The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on
+- `MusicSection` (type)
 - `ReverbZoneOptions` (type) - A box in world metres whose reverb reaches the listener inside it.
 - `PlayOptions` (type) - `inertial`: the body keeps its speed and flows into the new clip at once, instead of mixing both clips during the fade.
 

@@ -455,6 +455,16 @@ fn effects_value(effects: &engine::BusEffects) -> Value {
         "delay_time": n(effects.delay_time),
         "delay_feedback": n(effects.delay_feedback),
         "delay_mix": n(effects.delay_mix),
+        "chorus_rate": n(effects.chorus_rate),
+        "chorus_depth": n(effects.chorus_depth),
+        "chorus_mix": n(effects.chorus_mix),
+        "phaser_rate": n(effects.phaser_rate),
+        "phaser_feedback": n(effects.phaser_feedback),
+        "phaser_mix": n(effects.phaser_mix),
+        "distortion_drive": n(effects.distortion_drive),
+        "distortion_mix": n(effects.distortion_mix),
+        "pitch_shift": n(effects.pitch_shift),
+        "limiter": n(effects.limiter),
     })
 }
 

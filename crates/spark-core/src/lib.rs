@@ -98,7 +98,8 @@ pub use assets::{
     TextureId, guid_of_reference, is_guid_reference,
 };
 pub use audio::{
-    Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, ReverbPreset, ReverbZoneId, SoundId, SoundSource,
+    Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, ReverbPreset, ReverbZoneId, SoundEmitter, SoundId,
+    SoundSource,
 };
 pub use branding::{BadgeParams, BadgeState, Branding, SPARK_URL, Splash};
 pub use camera::{Camera, CameraNode};

@@ -45,6 +45,7 @@ use crate::reflection_probe::ReflectionProbeComponent;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
 use crate::scenery::{FoliageComponent, WaterComponent};
 use crate::sequence::Sequence;
+use crate::audio::SoundEmitter;
 use crate::spline::Spline;
 use crate::terrain::TerrainComponent;
 use crate::trail::TrailSpec;
@@ -321,6 +322,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("terrain_spec", FieldDecision::Component("terrain")),
     ("nav_agent", FieldDecision::Component("nav_agent")),
     ("sequence", FieldDecision::Component("sequence")),
+    ("sound", FieldDecision::Component("sound")),
     ("nav_obstacle", FieldDecision::Component("nav_obstacle")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
@@ -703,6 +705,24 @@ impl Component for TrailSpec {
     }
     fn clear(o: &mut Object) -> bool {
         o.trail.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for SoundEmitter {
+    const NAME: &'static str = "sound";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("sound");
+    fn load(o: &Object) -> Option<Self> {
+        o.sound.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.sound = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.sound.take().is_some()
     }
     fn create() -> Option<Self> {
         Some(Self::default())

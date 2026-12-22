@@ -231,6 +231,7 @@ fn node_to_json(n: &NodeDoc) -> Json {
     o.terrain_spec = n.terrain_spec.clone();
     o.nav_agent = n.nav_agent.clone();
     o.sequence = n.sequence.clone();
+    o.sound = n.sound.clone();
     o.nav_obstacle = n.nav_obstacle.clone();
     let mut comps = Map::new();
     if let Some(c) = &n.camera {
@@ -379,6 +380,7 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.terrain_spec = o.terrain_spec;
     n.nav_agent = o.nav_agent;
     n.sequence = o.sequence;
+    n.sound = o.sound;
     n.nav_obstacle = o.nav_obstacle;
     let levels = opt_array_field(m, "lod", at)?;
     if levels.is_some() && mesh.is_none() {

@@ -53,6 +53,7 @@ mod rope;
 mod runtime;
 mod save;
 mod scene_api;
+mod music;
 mod sequence;
 mod shader;
 mod skeleton2d;
@@ -543,8 +544,10 @@ impl ScriptGame {
         let seed = self.seed;
         let network = self.network;
         let lab = self.lab.clone();
-        if let Err(e) = spark_core::surface::load(world) {
-            log::error!("{e}");
+        for read in [spark_core::surface::load(world), spark_core::audio::event::load(world)] {
+            if let Err(e) = read {
+                log::error!("{e}");
+            }
         }
         self.run(world, |lua| {
             api::install(lua)?;
@@ -999,6 +1002,7 @@ impl Game for ScriptGame {
                 runtime::emit(lua, &runtime::object_event("animation_event", event.object), args)?;
             }
             sequence::dispatch(lua)?;
+            music::dispatch(lua)?;
             video::dispatch(lua)?;
             call_global(lua, "late_update", dt)?;
             if objects {

@@ -220,6 +220,7 @@ pub fn component_icon(name: &str) -> &'static str {
         "trail" => icon::TRAIL,
         "spline" => icon::SPLINE,
         "sequence" => icon::FIRST_FRAME,
+        "sound" => icon::VOLUME,
         "nav_agent" => icon::NAV_AGENT,
         "nav_obstacle" => icon::NAV_OBSTACLE,
         _ => icon::COMPONENT,
@@ -237,7 +238,7 @@ pub fn component_color(name: &str) -> Color32 {
         "light" => WARN,
         "camera" | "camera_rig" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
         "animator" | "script" => OK,
-        "trail" | "spline" | "sequence" => Color32::from_rgb(0x9b, 0x92, 0xf6),
+        "trail" | "spline" | "sequence" | "sound" => Color32::from_rgb(0x9b, 0x92, 0xf6),
         _ => TEXT_DIM,
     }
 }

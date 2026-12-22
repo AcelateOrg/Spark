@@ -2403,13 +2403,53 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
+- `near` keeps the full volume up to a distance, and `falloff` shapes the way from there to `range`: `"smooth"` (default),
+  `"linear"`, `"inverse"` (the open air), `"flat"`, or your own points `{ { 0, 1 }, { 0.2, 0.5 }, { 1, 0 } }` (share of the
+  way, volume).
+
+**Sounds with a name.** Steps, shots and hits need several recordings, or the ear hears the machine. `sounds.toml` next to
+`game.toml` describes them once, and `sound.play` takes the name instead of a path:
+
+```toml
+[step_grass]
+files = ["sounds/grass1.ogg", "sounds/grass2.ogg", { path = "sounds/twig.ogg", volume = 0.6 }]
+volume = [0.8, 1]
+pitch = [0.94, 1.06]
+range = 15
+bus = "sfx"
+
+[alarm]
+files = "sounds/alarm.ogg"
+range = 80
+near = 5
+falloff = "inverse"
+limit = 1
+cooldown = 2
+```
+
+- `pick = "shuffle"` (default) plays every file once in a random order, never the same twice in a row; `"random"` follows
+  the `weight` of the files, `"order"` goes down the list.
+- `limit` is the most of them at once: the oldest makes room, or with `steal = false` the new one is not played. The same goes
+  for `cooldown` seconds after one was played. `sound.play` then returns a sound that is not `playing`.
+- `sound.define(name, spec)` does the same from a script, `sound.names()` lists them. Options of `sound.play` go on top.
+- A surface can carry the name: `step = "step_grass"` in `surfaces.toml`, then `sound.play(physics.surface(name).step, { at = p })`.
+
+**The sound of an object** is its `sound` component: `radio:sound({ sound = "sounds/radio.ogg", range = 12 })`, or the
+Inspector. It starts with the scene (`autoplay = false` waits for `radio:sound():play()`), loops, follows the object and
+ends with it.
+
+**Voices.** At most `sound.max_voices` sounds (128) are heard at once, and `bus.max_voices` limits a bus. The higher
+`priority` stays, then the louder and the newer one. A loop that lost its voice, or that is out of range, costs nothing: it
+goes on in silence and comes back at the place it would have reached. `sound.voices()` counts both kinds.
 
 Reverb zones: a box in world metres gives every sound the reverb of the room its listener stands in. Zones fade in
 over 3 metres beyond their edge, so walking from a hall into a cave crossfades the two instead of switching.
 Presets are `"hall"` (large, long tail), `"room"` (small), `"cave"` (long and bright) and `"outdoor"` (short and damped).
 
 - `local z = sound.reverb_zone({ min = vec3(-8, 0, -8), max = vec3(8, 4, 8), preset = "cave", mix = 0.6 })`
-- `z.mix` (0..1, read/write), `z.preset` (read), `z:remove()`; overlapping zones add up and clamp at 1.
+- Your own walls: `decay` (seconds until a sound is gone) and `damping` (how much of the highs they swallow, 0..1) instead of
+  a preset or on top of one; `fade` is the width of the edge in metres. A tiled bathroom is `{ decay = 1.2, damping = 0.05 }`.
+- `z.mix` (0..1, read/write), `z.decay`, `z.damping` (read/write), `z.preset` (read), `z:remove()`; overlapping zones add up and clamp at 1.
 - A restart drops the zones, so a game that creates them in `start` does not stack them across runs.
 
 Mixer buses: groups of sounds with their own volume / pause / stop (music, sfx, ui, voice...). A bus is created
@@ -2422,6 +2462,12 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index` (1-based), `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it is silent but still runs: `playing` is true and `index` advances by the length of each track in game time (`time.scale` does not change the pace, a pause stops it), so logic that follows the playlist works in tests.
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
+
+- Colour: `chorus_mix` with `chorus_rate` (Hz) and `chorus_depth`; `phaser_mix` with `phaser_rate` and `phaser_feedback`;
+  `distortion_mix` with `distortion_drive` (dB); `pitch_shift` in semitones at the same speed; `limiter` in dB is a ceiling
+  nothing gets through (`false` = off). A radio voice is `{ eq_low = -18, eq_high = -12, distortion_mix = 0.5 }`.
+- `music:duck("voice")` turns the music bus down while something can be heard on the voice bus. `{ to = 0.35, attack = 0.15,
+  hold = 0.3, release = 0.8 }` are the defaults, `music:duck("voice", false)` ends it.
 
 If the output stream fails, the game keeps running and Spark tries to open the current default output.
 Changing the OS default alone need not interrupt a working stream. After 20 failed attempts Spark reports
@@ -2437,12 +2483,31 @@ outage the status is `lost` or `unavailable`. The `event` values are `opened`, `
 `last_gap_ms` (last completed outage, capped at 60,000 ms), the buses and `active_streams`. These numbers
 describe the backend, not a measured audible interruption. With no backend, `sound.enabled()` is false.
 
+**Music that follows the game** is made of sections, and a section of layers that play in step. The clock of the output device
+starts them, so layers never drift apart and a change comes on the bar line:
+
 ```lua
--- layered music: all layers loop in sync, the mix follows the action
-local music = sound.bus("music")
-local calm = sound.play("music/calm.ogg", { loop = true, bus = music })
-local drums = sound.play("music/drums.ogg", { loop = true, volume = 0, bus = music })
-function on_danger(on) drums:set_volume(if on then 1 else 0, 1.5) end
+local music = sound.music({
+    bus = "music",
+    sections = {
+        { name = "calm", tempo = 96, layers = { pads = "music/pads.ogg", drums = { path = "music/drums.ogg", volume = 0.8 } } },
+        { name = "fight", tempo = 140, bars = 16, layers = { all = "music/fight.ogg" } },
+        { name = "won", tempo = 140, layers = { all = "music/won.ogg" }, next = "calm" },
+    },
+})
+music:layer("drums", 0) -- not yet
+function on_danger(on) music:layer("drums", if on then 1 else 0, 1.5) end
+function on_fight() music:go("fight", { at = "bar", stinger = "music/hit.ogg" }) end
+on("music_beat", function(m, bar, beat) if beat == 1 then emit("pulse") end end)
+```
+
+- `music:go(section, { at = "bar", fade = 0 })`: `"now"`, `"beat"`, `"bar"` (default) or `"end"`. With a `fade` both sections
+  overlap.
+- `bars` cuts a loop to a length; the files must be at least that long. `next` names the section that follows by itself.
+- `music.section`, `music.bar`, `music.beat`, `music:set_volume(v, fade)`, `music:pause(fade)`, `music:resume(fade)`,
+  `music:stop(fade)`. Without an audio device the music keeps its time and its beats, so a game that follows it can be tested.
+
+```lua
 -- pause menu: game sounds stop, the menu keeps its own bus
 sound.bus("sfx"):pause(0.2)
 ```

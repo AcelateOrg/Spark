@@ -74,17 +74,27 @@ impl Surfaces {
 
     /// Adds what a file says: a table for every surface.
     pub fn read(&mut self, text: &str) -> Result<(), String> {
-        let file: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_string())?;
-        for (name, entry) in file {
-            let toml::Value::Table(entry) = entry else { return Err(format!("{name}: expected a table: [{name}]")) };
+        for (name, entry) in tables(text)? {
+            let Value::Map(entry) = entry else { continue };
             let mut surface = Surface::default();
             for (key, value) in entry {
-                surface.set(&key, plain(value)).map_err(|e| format!("{name}.{e}"))?;
+                surface.set(&key, value).map_err(|e| format!("{name}.{e}"))?;
             }
             self.insert(&name, surface)?;
         }
         Ok(())
     }
+}
+
+/// The tables of a file by name.
+pub(crate) fn tables(text: &str) -> Result<Vec<(String, Value)>, String> {
+    let file: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_string())?;
+    file.into_iter()
+        .map(|(name, entry)| match entry {
+            toml::Value::Table(_) => Ok((name, plain(entry))),
+            _ => Err(format!("{name}: expected a table: [{name}]")),
+        })
+        .collect()
 }
 
 fn plain(v: toml::Value) -> Value {

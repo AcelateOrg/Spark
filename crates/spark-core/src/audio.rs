@@ -8,6 +8,20 @@ use glam::Vec3;
 use crate::scene::{ObjectId, Scene};
 use crate::world::World;
 
+mod duck;
+pub mod emitter;
+pub mod event;
+mod falloff;
+mod music;
+mod voices;
+
+pub use duck::Ducking;
+pub use emitter::{Emitters, SoundEmitter};
+pub use event::{SoundEvent, SoundEvents};
+pub use falloff::{Falloff, FalloffShape, Reach};
+pub use music::{Beat, Layer as MusicLayer, MusicId, Section as MusicSection, When};
+pub use voices::{DEFAULT_VOICES, MAX_VOICES};
+
 /// Where a 3D sound comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SoundSource {
@@ -44,7 +58,7 @@ const SEND_EPSILON: f32 = 0.005;
 const DOPPLER_NEAR_DISTANCE: f32 = 1e-4;
 
 /// A sound whose volume and pan follow the camera (the listener).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Spatial {
     id: SoundId,
     source: SoundSource,
@@ -52,7 +66,7 @@ struct Spatial {
     volume: f32,
     /// A running `set_volume(v, fade)`: the volume it ends at and the real seconds left.
     volume_fade: Option<(f32, f32)>,
-    range: f32,
+    reach: Reach,
     /// Base playback speed; Doppler multiplies it.
     pitch: f32,
     /// Walls between the camera and the sound make it quieter and duller.
@@ -155,14 +169,51 @@ impl ReverbPreset {
     }
 }
 
+/// The walls of a place, for the reverb in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    feedback: f32,
+    damping: f32,
+}
+
+/// Seconds a comb of the reverb takes for one round.
+const REVERB_ROUND: f32 = 0.0307;
+
+impl Room {
+    /// `decay`: seconds until the sound is gone (60 dB down). `damping`: how much of the highs the walls swallow, 0..1.
+    pub fn new(decay: f32, damping: f32) -> Self {
+        let feedback = 10f32.powf(-3.0 * REVERB_ROUND / decay.max(0.05));
+        Self { feedback: feedback.clamp(0.0, 0.995), damping: damping.clamp(0.0, 1.0) }
+    }
+
+    pub fn decay(&self) -> f32 {
+        if self.feedback <= 0.0 { 0.0 } else { -3.0 * REVERB_ROUND / self.feedback.log10() }
+    }
+
+    pub fn damping(&self) -> f32 {
+        self.damping
+    }
+}
+
+impl From<ReverbPreset> for Room {
+    fn from(preset: ReverbPreset) -> Self {
+        let (feedback, damping) = preset.parameters();
+        Self { feedback, damping }
+    }
+}
+
 /// One listener volume: a box in world metres plus the reverb it gives the listener inside it.
 #[derive(Clone, Copy, Debug)]
 struct ReverbZone {
     id: ReverbZoneId,
     min: Vec3,
     max: Vec3,
-    preset: ReverbPreset,
+    /// Nothing for a room of its own.
+    preset: Option<ReverbPreset>,
+    room: Room,
     mix: f32,
+    /// Metres beyond the box over which it fades.
+    fade: f32,
 }
 
 /// The reverb currently applied to every sound, mixed from the zones the listener stands in.
@@ -200,11 +251,27 @@ pub struct PlayParams {
     pub occlusion: bool,
     /// Follow the relative velocity of the source and the listener with a pitch shift.
     pub doppler: bool,
+    /// Who is heard when there are more sounds than voices, 0..1. Infinite = always, and it takes nobody's voice.
+    pub priority: f32,
+    /// A loop turns back here (s), not at the end of the file.
+    pub loop_end: Option<f64>,
 }
 
 impl Default for PlayParams {
     fn default() -> Self {
-        Self { bus: None, volume: 1.0, pitch: 1.0, pan: 0.0, looped: false, fade_in: 0.0, hrtf: false, occlusion: false, doppler: false }
+        Self {
+            bus: None,
+            volume: 1.0,
+            pitch: 1.0,
+            pan: 0.0,
+            looped: false,
+            fade_in: 0.0,
+            hrtf: false,
+            occlusion: false,
+            doppler: false,
+            priority: 0.5,
+            loop_end: None,
+        }
     }
 }
 
@@ -296,6 +363,11 @@ pub enum AudioCommand {
         open: f32,
         fade: f32,
     },
+    /// `Play`, `Stop`, `Pause` and `SetVolume` commands that happen together at a moment of [`AudioBackend::clock`].
+    Sync {
+        at: f64,
+        commands: Vec<AudioCommand>,
+    },
     /// Forget every decoded sound (game reload): frees memory, changed files are read again.
     ClearCache,
 }
@@ -327,6 +399,21 @@ pub struct BusEffects {
     pub delay_time: f32,
     pub delay_feedback: f32,
     pub delay_mix: f32,
+    /// Copies that swim around the sound: rate in Hz, depth and mix in 0..1.
+    pub chorus_rate: f32,
+    pub chorus_depth: f32,
+    pub chorus_mix: f32,
+    /// Notches that sweep through the sound: rate in Hz, feedback and mix in 0..1.
+    pub phaser_rate: f32,
+    pub phaser_feedback: f32,
+    pub phaser_mix: f32,
+    /// Overdrive in decibels, and how much of it is heard.
+    pub distortion_drive: f32,
+    pub distortion_mix: f32,
+    /// Semitones up or down at the same speed.
+    pub pitch_shift: f32,
+    /// Nothing gets louder than this (dB; 0 = off).
+    pub limiter: f32,
 }
 
 impl Default for BusEffects {
@@ -350,6 +437,16 @@ impl Default for BusEffects {
             delay_time: 0.5,
             delay_feedback: 0.0,
             delay_mix: 0.0,
+            chorus_rate: 0.8,
+            chorus_depth: 0.5,
+            chorus_mix: 0.0,
+            phaser_rate: 0.4,
+            phaser_feedback: 0.4,
+            phaser_mix: 0.0,
+            distortion_drive: 12.0,
+            distortion_mix: 0.0,
+            pitch_shift: 0.0,
+            limiter: 0.0,
         }
     }
 }
@@ -500,6 +597,10 @@ pub trait AudioBackend: Send {
     fn progress(&self, _id: SoundId) -> Option<(f64, f64)> {
         None
     }
+    /// Seconds the output has played: what [`AudioCommand::Sync`] refers to. `None`: it can't start sounds in step.
+    fn clock(&self) -> Option<f64> {
+        None
+    }
     /// Device and stream facts for [`Audio::mixer_dump`]. `None` (the default) is a backend that cannot say
     /// anything about its device; the dump then reports the honest [`DeviceEvent::Unreported`].
     fn report(&self) -> Option<BackendReport> {
@@ -542,6 +643,14 @@ pub struct Audio {
     last_camera: Option<Vec3>,
     /// The backend's device generation the mixer was last restored for (see [`Audio::flush`]).
     device_epoch: Option<u64>,
+    /// Sounds with a name.
+    pub events: SoundEvents,
+    voices: voices::Voices,
+    ducks: Vec<duck::Duck>,
+    musics: Vec<music::Music>,
+    beats: Vec<Beat>,
+    /// The clock of a run without audio.
+    silent_clock: f64,
 }
 
 impl std::fmt::Debug for Audio {
@@ -578,6 +687,7 @@ impl Audio {
             && !self.master_set
             && self.buses.is_empty()
             && self.playlists.is_empty()
+            && self.musics.is_empty()
             && self.reverb == ReverbState::default();
         self.device_epoch = fresh.then(|| backend.device_epoch());
         self.backend = Some(backend);
@@ -601,6 +711,7 @@ impl Audio {
             return Err("playlist crossfade must be finite and non-negative".into());
         }
         params.looped = false;
+        params.priority = f32::INFINITY;
         self.next_playlist = self.next_playlist.checked_add(1).ok_or("playlist id space exhausted")?;
         let id = PlaylistId(self.next_playlist);
         let sound = self.backend.is_some().then(|| self.play(tracks[0].clone(), params));
@@ -808,26 +919,36 @@ impl Audio {
     pub fn play(&mut self, path: impl Into<PathBuf>, params: PlayParams) -> SoundId {
         self.next_id += 1;
         let id = SoundId(self.next_id);
-        self.commands.push(AudioCommand::Play { id, path: path.into(), params });
+        let path = path.into();
+        self.voices.add(id, Some(path.clone()), params);
+        self.commands.push(AudioCommand::Play { id, path, params });
         id
     }
 
     /// Queues a sound decoded in memory (a video's WAV soundtrack; no file and no cache entry).
-    pub fn play_bytes(&mut self, bytes: Vec<u8>, params: PlayParams) -> SoundId {
+    pub fn play_bytes(&mut self, bytes: Vec<u8>, mut params: PlayParams) -> SoundId {
         self.next_id += 1;
         let id = SoundId(self.next_id);
+        params.priority = f32::INFINITY;
+        self.voices.add(id, None, params);
         self.commands.push(AudioCommand::PlayBytes { id, bytes, params });
         id
     }
 
     /// Pauses (`true`) or resumes a sound.
     pub fn pause(&mut self, id: SoundId, paused: bool, fade: f32) {
+        if let Some(v) = self.voices.get(id) {
+            v.paused = paused;
+        }
         self.commands.push(AudioCommand::Pause { id, paused, fade });
     }
 
     /// Moves a sound to `position` seconds of its source.
     pub fn seek(&mut self, id: SoundId, position: f32) {
         if position.is_finite() {
+            if let Some(v) = self.voices.get(id) {
+                v.moved(position.max(0.0));
+            }
             self.commands.push(AudioCommand::Seek { id, position: position.max(0.0) });
         }
     }
@@ -848,7 +969,7 @@ impl Audio {
             last_pos,
             volume: params.volume,
             volume_fade: None,
-            range: range.max(0.01),
+            reach: Reach::new(range),
             pitch: params.pitch.max(0.01),
             occlusion: params.occlusion,
             open: 1.0,
@@ -861,6 +982,13 @@ impl Audio {
             hrtf: params.hrtf,
         });
         id
+    }
+
+    /// How a 3D sound gets quieter with the distance.
+    pub fn set_reach(&mut self, id: SoundId, reach: Reach) {
+        if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
+            s.reach = Reach { range: reach.range.max(0.01), ..reach };
+        }
     }
 
     /// Turns the damping by walls of a 3D sound on or off.
@@ -911,7 +1039,7 @@ impl Audio {
             };
             let d = at.distance(cam);
             // The last bit is the thing that makes the sound.
-            let blocked = d > 0.2 && d < s.range && physics.raycast(cam, at - cam, d - 0.1, ignore).is_some();
+            let blocked = d > 0.2 && d < s.reach.range && physics.raycast(cam, at - cam, d - 0.1, ignore).is_some();
             s.open_target = if blocked { BEHIND_WALL } else { 1.0 };
             s.open += (s.open_target - s.open) * alpha;
             if s.sent_open.is_none_or(|sent| (sent - s.open).abs() > SEND_EPSILON) {
@@ -928,14 +1056,25 @@ impl Audio {
     /// the box, so walking from one zone into another crossfades instead of switching. `mix` is the share of the
     /// reverb (0..1) inside the box.
     pub fn reverb_zone(&mut self, min: Vec3, max: Vec3, preset: ReverbPreset, mix: f32) -> ReverbZoneId {
+        let id = self.reverb_room(min, max, preset.into(), mix, REVERB_EDGE_FADE);
+        if let Some(zone) = self.reverb_zones.last_mut() {
+            zone.preset = Some(preset);
+        }
+        id
+    }
+
+    /// The same with walls of its own, and its own way of fading in (metres beyond the box).
+    pub fn reverb_room(&mut self, min: Vec3, max: Vec3, room: Room, mix: f32, fade: f32) -> ReverbZoneId {
         self.next_reverb_zone = self.next_reverb_zone.wrapping_add(1);
         let id = ReverbZoneId(self.next_reverb_zone);
         self.reverb_zones.push(ReverbZone {
             id,
             min: min.min(max),
             max: min.max(max),
-            preset,
+            preset: None,
+            room,
             mix: if mix.is_finite() { mix.clamp(0.0, 1.0) } else { 0.0 },
+            fade: fade.max(0.0),
         });
         id
     }
@@ -945,7 +1084,17 @@ impl Audio {
     }
 
     pub fn reverb_zone_preset(&self, id: ReverbZoneId) -> Option<ReverbPreset> {
-        self.reverb_zones.iter().find(|z| z.id == id).map(|z| z.preset)
+        self.reverb_zones.iter().find(|z| z.id == id).and_then(|z| z.preset)
+    }
+
+    pub fn reverb_zone_room(&self, id: ReverbZoneId) -> Option<Room> {
+        self.reverb_zones.iter().find(|z| z.id == id).map(|z| z.room)
+    }
+
+    pub fn set_reverb_zone_room(&mut self, id: ReverbZoneId, room: Room) {
+        if let Some(z) = self.reverb_zones.iter_mut().find(|z| z.id == id) {
+            (z.room, z.preset) = (room, None);
+        }
     }
 
     pub fn set_reverb_zone_mix(&mut self, id: ReverbZoneId, mix: f32) {
@@ -976,10 +1125,9 @@ impl Audio {
             if weight <= 0.0 {
                 continue;
             }
-            let (zone_feedback, zone_damping) = zone.preset.parameters();
             total += weight;
-            feedback += weight * zone_feedback;
-            damping += weight * zone_damping;
+            feedback += weight * zone.room.feedback;
+            damping += weight * zone.room.damping;
         }
         let state = if total > 0.0 {
             ReverbState { mix: total.clamp(0.0, 1.0), feedback: feedback / total, damping: damping / total }
@@ -1099,8 +1247,7 @@ impl Audio {
             let source_velocity = if dt > 0.0 && !s.fresh { (s.last_pos - previous) / dt } else { Vec3::ZERO };
             let to = s.last_pos - cam;
             let d = to.length();
-            let near = (1.0 - d / s.range).clamp(0.0, 1.0);
-            let gain = near * near * s.volume * s.open;
+            let gain = s.reach.gain(d) * s.volume * s.open;
             // Close sounds are centered; far ones are panned harder.
             let pan = if d > 0.001 { to.normalize().dot(right) * 0.85 * (d / 2.0).min(1.0) } else { 0.0 };
             let pitch = if s.doppler { doppler_pitch(s.pitch, source_velocity - listener_velocity, to) } else { s.pitch };
@@ -1181,6 +1328,16 @@ impl Audio {
                 delay_time: finite(effects.delay_time, b.effects.delay_time).clamp(0.001, 2.0),
                 delay_feedback: finite(effects.delay_feedback, b.effects.delay_feedback).clamp(0.0, 0.99),
                 delay_mix: finite(effects.delay_mix, b.effects.delay_mix).clamp(0.0, 1.0),
+                chorus_rate: finite(effects.chorus_rate, b.effects.chorus_rate).clamp(0.01, 20.0),
+                chorus_depth: finite(effects.chorus_depth, b.effects.chorus_depth).clamp(0.0, 1.0),
+                chorus_mix: finite(effects.chorus_mix, b.effects.chorus_mix).clamp(0.0, 1.0),
+                phaser_rate: finite(effects.phaser_rate, b.effects.phaser_rate).clamp(0.01, 20.0),
+                phaser_feedback: finite(effects.phaser_feedback, b.effects.phaser_feedback).clamp(0.0, 0.95),
+                phaser_mix: finite(effects.phaser_mix, b.effects.phaser_mix).clamp(0.0, 1.0),
+                distortion_drive: finite(effects.distortion_drive, b.effects.distortion_drive).clamp(0.0, 60.0),
+                distortion_mix: finite(effects.distortion_mix, b.effects.distortion_mix).clamp(0.0, 1.0),
+                pitch_shift: finite(effects.pitch_shift, b.effects.pitch_shift).clamp(-24.0, 24.0),
+                limiter: finite(effects.limiter, b.effects.limiter).clamp(-60.0, 0.0),
             };
             b.effects = effects;
             self.commands.push(AudioCommand::BusEffects { bus, effects, fade: finite(fade, 0.0).max(0.0) });
@@ -1194,7 +1351,7 @@ impl Audio {
     pub fn set_bus_volume(&mut self, bus: BusId, volume: f32, fade: f32) {
         if let Some(b) = self.buses.get_mut(bus.0 as usize) {
             b.volume = volume.max(0.0);
-            self.commands.push(AudioCommand::BusVolume { bus, volume: b.volume, fade });
+            self.send_bus_volume(bus, fade);
         }
     }
 
@@ -1210,10 +1367,12 @@ impl Audio {
     }
 
     pub fn stop_bus(&mut self, bus: BusId, fade: f32) {
+        self.voices.forget(|v| v.params.bus == Some(bus));
         self.commands.push(AudioCommand::StopBus { bus, fade });
     }
 
     pub fn stop(&mut self, id: SoundId, fade: f32) {
+        self.voices.forget(|v| v.id == id);
         self.commands.push(AudioCommand::Stop { id, fade });
     }
 
@@ -1228,10 +1387,16 @@ impl Audio {
             }
             return;
         }
+        if let Some(v) = self.voices.get(id) {
+            v.params.volume = volume;
+        }
         self.commands.push(AudioCommand::SetVolume { id, volume, fade });
     }
 
     pub fn set_pitch(&mut self, id: SoundId, pitch: f32, fade: f32) {
+        if let Some(v) = self.voices.get(id) {
+            v.params.pitch = pitch.max(0.01);
+        }
         if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
             s.pitch = pitch.max(0.01);
             if s.doppler {
@@ -1245,7 +1410,19 @@ impl Audio {
         self.commands.push(AudioCommand::SetPitch { id, pitch, fade });
     }
 
+    /// Multiplies the volume and the pitch of a sound.
+    pub(crate) fn scale(&mut self, id: SoundId, volume: f32, pitch: f32) {
+        let spatial = self.spatial.iter().find(|s| s.id == id).map(|s| (s.volume, s.pitch));
+        if let Some((v, p)) = spatial.or_else(|| self.voices.get(id).map(|v| (v.params.volume, v.params.pitch))) {
+            self.set_volume(id, v * volume, EFFECT_TWEEN);
+            self.set_pitch(id, p * pitch, EFFECT_TWEEN);
+        }
+    }
+
     pub fn set_pan(&mut self, id: SoundId, pan: f32) {
+        if let Some(v) = self.voices.get(id) {
+            v.params.pan = pan;
+        }
         self.commands.push(AudioCommand::SetPan { id, pan });
     }
 
@@ -1263,6 +1440,11 @@ impl Audio {
         self.commands.push(AudioCommand::Reverb { mix: dry.mix, feedback: dry.feedback, damping: dry.damping, fade: 0.0 });
         // A new level's camera has no previous position, so the first frame has no listener velocity.
         self.last_camera = None;
+        self.beats.clear();
+        self.voices.no_limits();
+        for duck in std::mem::take(&mut self.ducks) {
+            self.send_bus_volume(duck.bus, 0.0);
+        }
         for i in 0..self.buses.len() {
             let bus = BusId(i as u32);
             if self.buses[i].volume != 1.0 {
@@ -1282,6 +1464,8 @@ impl Audio {
 
     pub fn stop_all(&mut self, fade: f32) {
         self.playlists.clear();
+        self.musics.clear();
+        self.voices.forget(|_| true);
         self.spatial.clear();
         self.attached.clear();
         self.commands.push(AudioCommand::StopAll { fade });
@@ -1300,6 +1484,9 @@ impl Audio {
     /// `true` while the sound plays (also for sounds queued this frame). Always `false` without a backend
     /// once the frame that queued it has ended.
     pub fn is_playing(&self, id: SoundId) -> bool {
+        if self.voices.rests(id) {
+            return true;
+        }
         let queued = self.commands.iter().rev().find_map(|c| match c {
             AudioCommand::Play { id: i, .. } | AudioCommand::PlayBytes { id: i, .. } if *i == id => Some(true),
             AudioCommand::Stop { id: i, .. } if *i == id => Some(false),
@@ -1415,7 +1602,7 @@ impl Audio {
         }
         for index in 0..self.buses.len() {
             let bus = BusId(index as u32);
-            let volume = self.buses[index].volume;
+            let volume = self.bus_level(bus);
             let effects = self.buses[index].effects;
             let paused = self.buses[index].paused;
             self.commands.push(AudioCommand::BusVolume { bus, volume, fade: 0.0 });
@@ -1457,8 +1644,10 @@ impl Audio {
                     | AudioCommand::PauseBus { .. }
                     | AudioCommand::BusEffects { .. }
                     | AudioCommand::Reverb { .. }
+                    | AudioCommand::Sync { .. } // It was meant for another clock.
             )
         }));
+        self.restart_music();
     }
 }
 
@@ -1472,11 +1661,11 @@ fn zone_weight(zone: &ReverbZone, at: Vec3) -> f32 {
     .length();
     if outside <= 0.0 {
         1.0
-    } else if outside >= REVERB_EDGE_FADE {
+    } else if outside >= zone.fade {
         0.0
     } else {
         // Smoothstep: the slope is zero at both ends of the margin, so walking in or out does not step.
-        let t = 1.0 - outside / REVERB_EDGE_FADE;
+        let t = 1.0 - outside / zone.fade;
         t * t * (3.0 - 2.0 * t)
     }
 }
@@ -1513,6 +1702,9 @@ pub fn flush(world: &mut World) {
     world.audio.update_reverb(&world.scene);
     world.audio.update_occlusion(&world.scene, &world.physics, dt);
     world.audio.update_spatial(&world.scene, dt);
+    world.audio.update_voices(dt);
+    world.audio.update_ducks(world.time.unscaled_dt);
+    world.audio.update_music(silent_dt);
     // update_playlists prepared the device. Do not select another output underneath this mix.
     world.audio.apply_prepared();
 }

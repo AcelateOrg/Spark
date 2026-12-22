@@ -699,7 +699,83 @@ export type SoundOptions = {
     fade_in: number?,
     bus: (string | Bus)?,
     at: (vector | Object)?,
+    -- silent from here on, in metres (default 20)
     range: number?,
+    -- full volume up to here, in metres (default 0)
+    near: number?,
+    -- how it gets quieter in between: a name, or points { share of the way 0..1, volume } (default "smooth")
+    falloff: (SoundFalloff | { { number } })?,
+    -- who is heard when there are more sounds than voices, 0..1 (default 0.5)
+    priority: number?,
+}
+-- "smooth" falls fast at first, "inverse" is the open air (half as loud at every doubling of the distance beyond
+-- `near`), "flat" is equally loud everywhere within the range.
+export type SoundFalloff = "smooth" | "linear" | "inverse" | "flat"
+export type SoundFile = {
+    path: string,
+    volume: number?,
+    pitch: number?,
+    -- how often it comes with `pick = "random"`, against the others (default 1)
+    weight: number?,
+}
+-- A sound with a name (`sound.define`, `sounds.toml`).
+export type SoundSpec = {
+    -- one path, or a list of paths and tables
+    files: string | { string | SoundFile },
+    -- "shuffle" (default) plays all of them in a random order and never one twice in a row
+    pick: ("shuffle" | "random" | "order")?,
+    -- a number, or { min, max } to be a little different every time
+    volume: (number | { number })?,
+    pitch: (number | { number })?,
+    bus: string?,
+    range: number?,
+    near: number?,
+    falloff: SoundFalloff?,
+    looping: boolean?,
+    fade_in: number?,
+    priority: number?,
+    occlusion: boolean?,
+    doppler: boolean?,
+    hrtf: boolean?,
+    -- most of them at once (0 = any number); the oldest makes room, or with `steal = false` the new one is not played
+    limit: number?,
+    steal: boolean?,
+    -- seconds before it can be played again
+    cooldown: number?,
+}
+-- The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on
+-- top of what the named sound says.
+export type SoundEmitterSpec = {
+    sound: string?,
+    -- starts with the scene (default true)
+    autoplay: boolean?,
+    -- default true
+    looping: boolean?,
+    volume: number?,
+    pitch: number?,
+    -- 0 = heard everywhere (default 20)
+    range: number?,
+    near: number?,
+    falloff: SoundFalloff?,
+    bus: string?,
+    priority: number?,
+    occlusion: boolean?,
+    doppler: boolean?,
+    hrtf: boolean?,
+}
+export type MusicSection = {
+    name: string,
+    -- recordings that play in step; they should be equally long
+    layers: { [string]: string | { path: string, volume: number? } },
+    -- beats per minute (default 120) and beats per bar (default 4)
+    tempo: number?,
+    beats: number?,
+    -- length; without it the longest layer counts
+    bars: number?,
+    -- plays again when it ends (default true, false with `next`)
+    looping: boolean?,
+    -- the section that follows
+    next: string?,
 }
 -- A box in world metres whose reverb reaches the listener inside it.
 export type ReverbZoneOptions = {
@@ -708,6 +784,11 @@ export type ReverbZoneOptions = {
     max: vector,
     -- hall (large, long tail), room (small), cave (long and bright) or outdoor (short and damped); default "room"
     preset: ("hall" | "room" | "cave" | "outdoor")?,
+    -- walls of your own: seconds until a sound is gone, and how much of the highs they swallow, 0..1
+    decay: number?,
+    damping: number?,
+    -- metres beyond the box over which it fades (default 3)
+    fade: number?,
     -- share of the reverb inside the box, 0..1 (default 1)
     mix: number?,
 }
@@ -1162,10 +1243,41 @@ end
 declare extern type ReverbZone with
     -- share of the reverb inside the box, 0..1 (read/write)
     mix: number
-    -- "hall" | "room" | "cave" | "outdoor" (read)
-    preset: string
+    -- "hall" | "room" | "cave" | "outdoor" (read), nil for walls of your own
+    preset: string?
+    decay: number
+    damping: number
     -- removes the zone; later reads on this handle are errors
     function remove(self): ()
+end
+
+-- Music from `sound.music`. `on("music_beat", fn(music, bar, beat))` hears every beat.
+declare extern type Music with
+    section: string
+    -- both count from 1
+    bar: number
+    beat: number
+    playing: boolean
+    -- Goes to a section "now", on the next "beat", on the next "bar" (default) or at the "end" of this one. `stinger` is
+    -- a sound that plays over the change. Asking again before it happens replaces the order.
+    function go(self, section: string, opts: { at: ("now" | "beat" | "bar" | "end")?, fade: number?, stinger: string? }?): ()
+    -- Volume of a layer, in this and every later section that has it.
+    function layer(self, name: string, volume: number, fade: number?): ()
+    function set_volume(self, volume: number, fade: number?): ()
+    function pause(self, fade: number?): ()
+    function resume(self, fade: number?): ()
+    function stop(self, fade: number?): ()
+end
+
+-- The player of an object's `sound` component (`obj:sound()`).
+declare extern type SoundEmitter with
+    playing: boolean
+    volume: number
+    pitch: number
+    -- What it plays now.
+    voice: Sound?
+    function play(self): ()
+    function stop(self, fade: number?): ()
 end
 
 declare extern type Playlist with
@@ -1184,8 +1296,13 @@ declare extern type Bus with
     name: string
     volume: number
     paused: boolean
+    -- Most sounds at once on this bus; nil = only `sound.max_voices` counts.
+    max_voices: number?
+    -- Goes down to `to` (0..1, default 0.35) while something can be heard on the other bus, in `attack` seconds (0.15); it
+    -- comes back in `release` seconds (0.8), `hold` seconds after the last sound (0.3). `false` ends it.
+    function duck(self, under: string | Bus, how: (false | { to: number?, attack: number?, hold: number?, release: number? })?): ()
     -- Frequencies are Hz, gains and compressor threshold are dB, attack/release are seconds.
-    function effects(self, effects: { lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number? }, fade: number?): ()
+    function effects(self, effects: { lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number?, chorus_rate: number?, chorus_depth: number?, chorus_mix: number?, phaser_rate: number?, phaser_feedback: number?, phaser_mix: number?, distortion_drive: number?, distortion_mix: number?, pitch_shift: number?, limiter: (number | false)? }, fade: number?): ()
     function set_volume(self, volume: number, fade: number?): ()
     function pause(self, fade: number?): ()
     function resume(self, fade: number?): ()
@@ -1751,6 +1868,8 @@ declare extern type Object with
     -- With a spec: gives the object a sequence, or replaces it; it is a component, so the scene keeps it. Without one: the
     -- player of the sequence it has (an error when it has none). `obj:on("sequence_finished", fn)` tells when it ends.
     function sequence(self, spec: SequenceSpec?): SequencePlayer
+    -- With a path, the name of a sound or a table: gives the object a sound, or replaces it. Without: the one it has.
+    function sound(self, spec: (string | SoundEmitterSpec)?): SoundEmitter
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
     -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
@@ -2977,11 +3096,21 @@ declare foliage: {
 -- ===================================================================== sound
 
 declare sound: {
+    -- A file, or the name of a sound from `sound.define` or `sounds.toml`; `volume` and `pitch` then multiply its own.
     play: (path: string, opts: SoundOptions?) -> Sound,
+    define: (name: string, spec: SoundSpec) -> (),
+    -- Names of the defined sounds.
+    names: () -> { string },
+    -- Starts with the first section.
+    music: (opts: { sections: { MusicSection }, bus: (string | Bus)?, volume: number?, fade_in: number? }) -> Music,
     playlist: (tracks: { string }, opts: { volume: number?, pitch: number?, bus: (string | Bus)?, crossfade: number?, looped: boolean? }?) -> Playlist,
     reverb_zone: (opts: ReverbZoneOptions) -> ReverbZone,
     bus: (name: string) -> Bus,
     volume: number,
+    -- Most sounds at once (default 128, at most 512); playlists and music do not count.
+    max_voices: number,
+    -- How many are heard now, and how many loops go on in silence.
+    voices: () -> (number, number),
     stop_all: (fade: number?) -> (),
     enabled: () -> boolean,
 }

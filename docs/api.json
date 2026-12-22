@@ -1502,7 +1502,7 @@
     },
     {
       "name": "SoundOptions",
-      "def": "{ occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }",
+      "def": "{ occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, }",
       "doc": "",
       "fields": [
         {
@@ -1558,13 +1558,266 @@
         {
           "name": "range",
           "ty": "number?",
+          "doc": "silent from here on, in metres (default 20)"
+        },
+        {
+          "name": "near",
+          "ty": "number?",
+          "doc": "full volume up to here, in metres (default 0)"
+        },
+        {
+          "name": "falloff",
+          "ty": "(SoundFalloff | { { number } })?",
+          "doc": "how it gets quieter in between: a name, or points { share of the way 0..1, volume } (default \"smooth\")"
+        },
+        {
+          "name": "priority",
+          "ty": "number?",
+          "doc": "who is heard when there are more sounds than voices, 0..1 (default 0.5)"
+        }
+      ]
+    },
+    {
+      "name": "SoundFalloff",
+      "def": "\"smooth\" | \"linear\" | \"inverse\" | \"flat\"",
+      "doc": "\"smooth\" falls fast at first, \"inverse\" is the open air (half as loud at every doubling of the distance beyond\n`near`), \"flat\" is equally loud everywhere within the range."
+    },
+    {
+      "name": "SoundFile",
+      "def": "{ path: string, volume: number?, pitch: number?, weight: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "path",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "volume",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "pitch",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": "how often it comes with `pick = \"random\"`, against the others (default 1)"
+        }
+      ]
+    },
+    {
+      "name": "SoundSpec",
+      "def": "{ files: string | { string | SoundFile }, pick: (\"shuffle\" | \"random\" | \"order\")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, }",
+      "doc": "A sound with a name (`sound.define`, `sounds.toml`).",
+      "fields": [
+        {
+          "name": "files",
+          "ty": "string | { string | SoundFile }",
+          "doc": "one path, or a list of paths and tables"
+        },
+        {
+          "name": "pick",
+          "ty": "(\"shuffle\" | \"random\" | \"order\")?",
+          "doc": "\"shuffle\" (default) plays all of them in a random order and never one twice in a row"
+        },
+        {
+          "name": "volume",
+          "ty": "(number | { number })?",
+          "doc": "a number, or { min, max } to be a little different every time"
+        },
+        {
+          "name": "pitch",
+          "ty": "(number | { number })?",
+          "doc": ""
+        },
+        {
+          "name": "bus",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "near",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "falloff",
+          "ty": "SoundFalloff?",
+          "doc": ""
+        },
+        {
+          "name": "looping",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "fade_in",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "priority",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "occlusion",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "doppler",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "hrtf",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "limit",
+          "ty": "number?",
+          "doc": "most of them at once (0 = any number); the oldest makes room, or with `steal = false` the new one is not played"
+        },
+        {
+          "name": "steal",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "cooldown",
+          "ty": "number?",
+          "doc": "seconds before it can be played again"
+        }
+      ]
+    },
+    {
+      "name": "SoundEmitterSpec",
+      "def": "{ sound: string?, autoplay: boolean?, looping: boolean?, volume: number?, pitch: number?, range: number?, near: number?, falloff: SoundFalloff?, bus: string?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, }",
+      "doc": "The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on\ntop of what the named sound says.",
+      "fields": [
+        {
+          "name": "sound",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "autoplay",
+          "ty": "boolean?",
+          "doc": "starts with the scene (default true)"
+        },
+        {
+          "name": "looping",
+          "ty": "boolean?",
+          "doc": "default true"
+        },
+        {
+          "name": "volume",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "pitch",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": "0 = heard everywhere (default 20)"
+        },
+        {
+          "name": "near",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "falloff",
+          "ty": "SoundFalloff?",
+          "doc": ""
+        },
+        {
+          "name": "bus",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "priority",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "occlusion",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "doppler",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "hrtf",
+          "ty": "boolean?",
           "doc": ""
         }
       ]
     },
     {
+      "name": "MusicSection",
+      "def": "{ name: string, layers: { [string]: string | { path: string, volume: number? } }, tempo: number?, beats: number?, bars: number?, looping: boolean?, next: string?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "layers",
+          "ty": "{ [string]: string | { path: string, volume: number? } }",
+          "doc": "recordings that play in step; they should be equally long"
+        },
+        {
+          "name": "tempo",
+          "ty": "number?",
+          "doc": "beats per minute (default 120) and beats per bar (default 4)"
+        },
+        {
+          "name": "beats",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "bars",
+          "ty": "number?",
+          "doc": "length; without it the longest layer counts"
+        },
+        {
+          "name": "looping",
+          "ty": "boolean?",
+          "doc": "plays again when it ends (default true, false with `next`)"
+        },
+        {
+          "name": "next",
+          "ty": "string?",
+          "doc": "the section that follows"
+        }
+      ]
+    },
+    {
       "name": "ReverbZoneOptions",
-      "def": "{ min: vector, max: vector, preset: (\"hall\" | \"room\" | \"cave\" | \"outdoor\")?, mix: number?, }",
+      "def": "{ min: vector, max: vector, preset: (\"hall\" | \"room\" | \"cave\" | \"outdoor\")?, decay: number?, damping: number?, fade: number?, mix: number?, }",
       "doc": "A box in world metres whose reverb reaches the listener inside it.",
       "fields": [
         {
@@ -1581,6 +1834,21 @@
           "name": "preset",
           "ty": "(\"hall\" | \"room\" | \"cave\" | \"outdoor\")?",
           "doc": "hall (large, long tail), room (small), cave (long and bright) or outdoor (short and damped); default \"room\""
+        },
+        {
+          "name": "decay",
+          "ty": "number?",
+          "doc": "walls of your own: seconds until a sound is gone, and how much of the highs they swallow, 0..1"
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "fade",
+          "ty": "number?",
+          "doc": "metres beyond the box over which it fades (default 3)"
         },
         {
           "name": "mix",
@@ -6690,8 +6958,18 @@
         },
         {
           "name": "preset",
-          "ty": "string",
-          "doc": "\"hall\" | \"room\" | \"cave\" | \"outdoor\" (read)"
+          "ty": "string?",
+          "doc": "\"hall\" | \"room\" | \"cave\" | \"outdoor\" (read), nil for walls of your own"
+        },
+        {
+          "name": "decay",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "damping",
+          "ty": "number",
+          "doc": ""
         }
       ],
       "methods": [
@@ -6704,6 +6982,180 @@
         }
       ],
       "doc": "The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from\none zone into another crossfades their presets instead of switching."
+    },
+    {
+      "name": "Music",
+      "fields": [
+        {
+          "name": "section",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "bar",
+          "ty": "number",
+          "doc": "both count from 1"
+        },
+        {
+          "name": "beat",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "playing",
+          "ty": "boolean",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "go",
+          "generics": "",
+          "params": [
+            {
+              "name": "section",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "{ at: (\"now\" | \"beat\" | \"bar\" | \"end\")?, fade: number?, stinger: string? }?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Goes to a section \"now\", on the next \"beat\", on the next \"bar\" (default) or at the \"end\" of this one. `stinger` is\na sound that plays over the change. Asking again before it happens replaces the order."
+        },
+        {
+          "name": "layer",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "volume",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Volume of a layer, in this and every later section that has it."
+        },
+        {
+          "name": "set_volume",
+          "generics": "",
+          "params": [
+            {
+              "name": "volume",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "pause",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "resume",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "Music from `sound.music`. `on(\"music_beat\", fn(music, bar, beat))` hears every beat."
+    },
+    {
+      "name": "SoundEmitter",
+      "fields": [
+        {
+          "name": "playing",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "volume",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "pitch",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "voice",
+          "ty": "Sound?",
+          "doc": "What it plays now."
+        }
+      ],
+      "methods": [
+        {
+          "name": "play",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "The player of an object's `sound` component (`obj:sound()`)."
     },
     {
       "name": "Playlist",
@@ -6811,16 +7263,39 @@
           "name": "paused",
           "ty": "boolean",
           "doc": ""
+        },
+        {
+          "name": "max_voices",
+          "ty": "number?",
+          "doc": "Most sounds at once on this bus; nil = only `sound.max_voices` counts."
         }
       ],
       "methods": [
+        {
+          "name": "duck",
+          "generics": "",
+          "params": [
+            {
+              "name": "under",
+              "ty": "string | Bus",
+              "optional": false
+            },
+            {
+              "name": "how",
+              "ty": "(false | { to: number?, attack: number?, hold: number?, release: number? })?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Goes down to `to` (0..1, default 0.35) while something can be heard on the other bus, in `attack` seconds (0.15); it\ncomes back in `release` seconds (0.8), `hold` seconds after the last sound (0.3). `false` ends it."
+        },
         {
           "name": "effects",
           "generics": "",
           "params": [
             {
               "name": "effects",
-              "ty": "{ lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number? }",
+              "ty": "{ lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number?, chorus_rate: number?, chorus_depth: number?, chorus_mix: number?, phaser_rate: number?, phaser_feedback: number?, phaser_mix: number?, distortion_drive: number?, distortion_mix: number?, pitch_shift: number?, limiter: (number | false)? }",
               "optional": false
             },
             {
@@ -8221,6 +8696,19 @@
           ],
           "ret": "SequencePlayer",
           "doc": "With a spec: gives the object a sequence, or replaces it; it is a component, so the scene keeps it. Without one: the\nplayer of the sequence it has (an error when it has none). `obj:on(\"sequence_finished\", fn)` tells when it ends."
+        },
+        {
+          "name": "sound",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "(string | SoundEmitterSpec)?",
+              "optional": true
+            }
+          ],
+          "ret": "SoundEmitter",
+          "doc": "With a path, the name of a sound or a table: gives the object a sound, or replaces it. Without: the one it has."
         },
         {
           "name": "root_motion",
@@ -12323,7 +12811,51 @@
               }
             ],
             "ret": "Sound",
+            "doc": "A file, or the name of a sound from `sound.define` or `sounds.toml`; `volume` and `pitch` then multiply its own."
+          }
+        },
+        {
+          "Function": {
+            "name": "define",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "SoundSpec",
+                "optional": false
+              }
+            ],
+            "ret": "()",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "names",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": "Names of the defined sounds."
+          }
+        },
+        {
+          "Function": {
+            "name": "music",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "{ sections: { MusicSection }, bus: (string | Bus)?, volume: number?, fade_in: number? }",
+                "optional": false
+              }
+            ],
+            "ret": "Music",
+            "doc": "Starts with the first section."
           }
         },
         {
@@ -12381,6 +12913,22 @@
             "name": "volume",
             "ty": "number",
             "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "max_voices",
+            "ty": "number",
+            "doc": "Most sounds at once (default 128, at most 512); playlists and music do not count."
+          }
+        },
+        {
+          "Function": {
+            "name": "voices",
+            "generics": "",
+            "params": [],
+            "ret": "(number, number)",
+            "doc": "How many are heard now, and how many loops go on in silence."
           }
         },
         {

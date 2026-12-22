@@ -1,7 +1,10 @@
 //! Sound for scripts: `sound.play(path, opts)`, handles, mixer buses, master volume.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
+use spark_core::audio::{Ducking, Falloff, FalloffShape, Room, event};
 use spark_core::{BusEffects, BusId, PlayParams, PlaylistId, ReverbPreset, ReverbZoneId, SoundId, SoundSource};
+
+use spark_reflect::ReflectEnum;
 
 use crate::convert::*;
 
@@ -125,9 +128,27 @@ impl UserData for LuaReverbZone {
         });
         f.add_field_method_get("preset", |lua, this| {
             with(lua, |w| {
-                w.audio().reverb_zone_preset(this.0).map(|preset| preset.code()).ok_or_else(|| rt("reverb zone no longer exists"))
+                w.audio().reverb_zone_room(this.0).ok_or_else(|| rt("reverb zone no longer exists"))?;
+                Ok(w.audio().reverb_zone_preset(this.0).map(|preset| preset.code()))
             })
         });
+        for name in ["decay", "damping"] {
+            f.add_field_method_get(name, move |lua, this| {
+                with(lua, |w| {
+                    let room = w.audio().reverb_zone_room(this.0).ok_or_else(|| rt("reverb zone no longer exists"))?;
+                    Ok(if name == "decay" { room.decay() } else { room.damping() })
+                })
+            });
+            f.add_field_method_set(name, move |lua, this, Num(v): Num| {
+                let v = non_negative(v, name)?;
+                with(lua, |w| {
+                    let room = w.audio().reverb_zone_room(this.0).ok_or_else(|| rt("reverb zone no longer exists"))?;
+                    let room = if name == "decay" { Room::new(v, room.damping()) } else { Room::new(room.decay(), v) };
+                    w.audio_mut().set_reverb_zone_room(this.0, room);
+                    Ok(())
+                })
+            });
+        }
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -159,6 +180,14 @@ impl UserData for LuaBus {
                 Ok(())
             })
         });
+        f.add_field_method_get("max_voices", |lua, this| with(lua, |w| Ok(w.audio().bus_voices(this.0))));
+        f.add_field_method_set("max_voices", |lua, this, v: Value| {
+            let limit = if v.is_nil() { None } else { Some(voices(&v, "bus.max_voices")?) };
+            with(lua, |w| {
+                w.audio_mut().set_bus_voices(this.0, limit);
+                Ok(())
+            })
+        });
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -187,7 +216,18 @@ impl UserData for LuaBus {
                     ("delay_time", v) => e.delay_time = positive(to_num(v, &what)?, &what)?,
                     ("delay_feedback", v) => e.delay_feedback = non_negative(to_num(v, &what)?, &what)?,
                     ("delay_mix", v) => e.delay_mix = non_negative(to_num(v, &what)?, &what)?,
-                    _ => return Err(rt(format!("unknown {what} (allowed: lowpass, reverb, room, compressor_threshold, compressor_ratio, compressor_attack, compressor_release, compressor_makeup, eq_low, eq_mid, eq_high, eq_low_frequency, eq_mid_frequency, eq_high_frequency, eq_mid_q, delay_time, delay_feedback, delay_mix)"))),
+                    ("chorus_rate", v) => e.chorus_rate = positive(to_num(v, &what)?, &what)?,
+                    ("chorus_depth", v) => e.chorus_depth = non_negative(to_num(v, &what)?, &what)?,
+                    ("chorus_mix", v) => e.chorus_mix = non_negative(to_num(v, &what)?, &what)?,
+                    ("phaser_rate", v) => e.phaser_rate = positive(to_num(v, &what)?, &what)?,
+                    ("phaser_feedback", v) => e.phaser_feedback = non_negative(to_num(v, &what)?, &what)?,
+                    ("phaser_mix", v) => e.phaser_mix = non_negative(to_num(v, &what)?, &what)?,
+                    ("distortion_drive", v) => e.distortion_drive = non_negative(to_num(v, &what)?, &what)?,
+                    ("distortion_mix", v) => e.distortion_mix = non_negative(to_num(v, &what)?, &what)?,
+                    ("pitch_shift", v) => e.pitch_shift = to_num(v, &what)?,
+                    ("limiter", Value::Boolean(false)) => e.limiter = 0.0,
+                    ("limiter", v) => e.limiter = to_num(v, &what)?,
+                    _ => return Err(rt(format!("unknown {what} (allowed: lowpass, reverb, room, compressor_threshold, compressor_ratio, compressor_attack, compressor_release, compressor_makeup, eq_low, eq_mid, eq_high, eq_low_frequency, eq_mid_frequency, eq_high_frequency, eq_mid_q, delay_time, delay_feedback, delay_mix, chorus_rate, chorus_depth, chorus_mix, phaser_rate, phaser_feedback, phaser_mix, distortion_drive, distortion_mix, pitch_shift, limiter)"))),
                 }
             }
             with(lua, |w| {
@@ -198,6 +238,37 @@ impl UserData for LuaBus {
         m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
                 w.audio_mut().set_bus_volume(this.0, non_negative(v, "bus:set_volume")?, fade_of(fade)?);
+                Ok(())
+            })
+        });
+        m.add_method("duck", |lua, this, (under, opts): (Value, Option<Value>)| {
+            let under = bus_of(lua, &under, "bus:duck")?;
+            if under == this.0 {
+                return Err(rt("bus:duck: a bus can't make room for itself"));
+            }
+            let how = match opts {
+                Some(Value::Boolean(false)) => None,
+                None => Some(Ducking::default()),
+                Some(Value::Table(t)) => {
+                    let mut how = Ducking::default();
+                    for pair in t.pairs::<String, Value>() {
+                        let (k, v) = pair?;
+                        let what = format!("bus:duck option '{k}'");
+                        let slot = match k.as_str() {
+                            "to" => &mut how.to,
+                            "attack" => &mut how.attack,
+                            "hold" => &mut how.hold,
+                            "release" => &mut how.release,
+                            _ => return Err(rt(format!("unknown {what} (allowed: to, attack, hold, release)"))),
+                        };
+                        *slot = non_negative(to_num(&v, &what)?, &what)?;
+                    }
+                    Some(how)
+                }
+                Some(_) => return Err(rt("bus:duck: expected { to, attack, hold, release }, or false to end it")),
+            };
+            with(lua, |w| {
+                w.audio_mut().duck(this.0, under, how);
                 Ok(())
             })
         });
@@ -224,7 +295,7 @@ impl UserData for LuaBus {
     }
 }
 
-fn bus_of(lua: &Lua, v: &Value, what: &str) -> LuaResult<BusId> {
+pub(crate) fn bus_of(lua: &Lua, v: &Value, what: &str) -> LuaResult<BusId> {
     match v {
         Value::UserData(ud) if ud.is::<LuaBus>() => Ok(ud.borrow::<LuaBus>()?.0),
         Value::String(s) => {
@@ -248,7 +319,7 @@ fn bus_of(lua: &Lua, v: &Value, what: &str) -> LuaResult<BusId> {
 }
 
 /// A fade time: missing is none, negative is an error.
-fn fade_of(fade: Option<f32>) -> LuaResult<f32> {
+pub(crate) fn fade_of(fade: Option<f32>) -> LuaResult<f32> {
     non_negative(fade.unwrap_or(0.0), "fade")
 }
 
@@ -257,7 +328,27 @@ fn pan(v: f32, what: &str) -> LuaResult<f32> {
     if (-1.0..=1.0).contains(&v) { Ok(v) } else { Err(rt(format!("{what}: pan is -1 (left) .. 1 (right), got {v}"))) }
 }
 
-const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, doppler, bus, hrtf";
+const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, doppler, bus, hrtf, near, falloff, priority";
+
+fn voices(v: &Value, what: &str) -> LuaResult<usize> {
+    let n = to_num(v, what)?;
+    if n >= 1.0 && n.fract() == 0.0 { Ok(n as usize) } else { Err(rt(format!("{what}: expected a whole number from 1"))) }
+}
+
+/// The name of a shape, or `{ { share, volume }, ... }`.
+fn falloff(v: &Value, what: &str) -> LuaResult<Falloff> {
+    let shape = match v {
+        Value::String(s) => FalloffShape::from_value(&spark_reflect::Value::Str(s.to_string_lossy())).ok().map(Falloff::from),
+        Value::Table(t) => {
+            let points = t.clone().sequence_values::<[f32; 2]>().collect::<LuaResult<Vec<_>>>().unwrap_or_default();
+            Falloff::curve(points)
+        }
+        _ => None,
+    };
+    shape.ok_or_else(|| {
+        rt(format!("{what}: expected \"smooth\", \"linear\", \"inverse\", \"flat\" or 2 to 64 points {{ {{ share of the way, volume }}, ... }}"))
+    })
+}
 
 fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
     match v {
@@ -266,43 +357,36 @@ fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
     }
 }
 
-struct Spatial {
-    at: Option<SoundSource>,
-    range: f32,
-    occlusion: bool,
-    doppler: bool,
-}
-
-fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
-    let mut p = PlayParams::default();
-    let mut s = Spatial { at: None, range: 20.0, occlusion: false, doppler: false };
-    let Some(t) = opts else { return Ok((p, s)) };
+/// Puts the options on top of a sound; returns where it comes from.
+fn params(lua: &Lua, opts: Option<Table>, shot: &mut event::Shot) -> LuaResult<Option<SoundSource>> {
+    let Some(t) = opts else { return Ok(None) };
+    let (p, reach) = (&mut shot.params, &mut shot.reach);
+    let mut at = None;
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let what = format!("sound.play option '{k}'");
         match k.as_str() {
-            "volume" => p.volume = non_negative(to_num(&v, &what)?, &what)?,
-            "pitch" => p.pitch = positive(to_num(&v, &what)?, &what)?,
+            "volume" => p.volume *= non_negative(to_num(&v, &what)?, &what)?,
+            "pitch" => p.pitch *= positive(to_num(&v, &what)?, &what)?,
             "pan" => p.pan = pan(to_num(&v, &what)?, &what)?,
             "loop" => p.looped = to_bool(&v, &what)?,
             "fade_in" => p.fade_in = non_negative(to_num(&v, &what)?, &what)?,
-            "at" => s.at = Some(to_source(&v, &what)?),
-            "range" => s.range = positive(to_num(&v, &what)?, &what)?,
-            "occlusion" => s.occlusion = to_bool(&v, &what)?,
-            "doppler" => s.doppler = to_bool(&v, &what)?,
+            "at" => at = Some(to_source(&v, &what)?),
+            "range" => reach.range = positive(to_num(&v, &what)?, &what)?,
+            "near" => reach.near = non_negative(to_num(&v, &what)?, &what)?,
+            "falloff" => reach.falloff = falloff(&v, &what)?,
+            "occlusion" => p.occlusion = to_bool(&v, &what)?,
+            "doppler" => p.doppler = to_bool(&v, &what)?,
             "hrtf" => p.hrtf = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
+            "priority" => p.priority = non_negative(to_num(&v, &what)?, &what)?,
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
         }
     }
-    if p.hrtf && s.at.is_none() {
+    if at.is_none() && t.get::<Option<bool>>("hrtf")? == Some(true) {
         return Err(rt("sound.play: hrtf needs a positional source in 'at'"));
     }
-    // The flags only mean something for a positional sound, and the backend builds the occlusion filter when
-    // the sound is queued, so they have to be on the Play command too.
-    p.occlusion = s.at.is_some() && s.occlusion;
-    p.doppler = s.at.is_some() && s.doppler;
-    Ok((p, s))
+    Ok(at)
 }
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
@@ -344,31 +428,32 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     sound.set(
         "play",
-        lua.create_function(|lua, (path, opts): (String, Option<Table>)| {
-            let (p, s) = params(lua, opts)?;
+        lua.create_function(|lua, (name, opts): (String, Option<Table>)| {
+            // Not its turn: the handle of a sound that has ended.
+            let Some(mut shot) = with(lua, |w| Ok(event::shot(w, &name)))? else { return Ok(LuaSound(SoundId(0))) };
+            let at = params(lua, opts, &mut shot)?;
             with(lua, |w| {
-                let full = w.assets.resolve(&path).map_err(|e| rt(format!("sound.play: {e}")))?;
-                if !spark_core::vfs::is_file(&full) {
-                    return Err(rt(format!("sound.play: file not found: '{path}' (looked at {})", full.display())));
+                if let Some(SoundSource::Object(o)) = at
+                    && !w.scene.contains(o)
+                {
+                    return Err(dead());
                 }
-                Ok(LuaSound(match s.at {
-                    Some(src) => {
-                        // The object may be destroyed before the sound starts.
-                        let at = match src {
-                            SoundSource::Object(o) if !w.scene.contains(o) => return Err(dead()),
-                            SoundSource::Object(o) => w.scene.world_position(o),
-                            SoundSource::Point(p) => p,
-                        };
-                        let id = w.audio_mut().play_at(full, p, src, s.range);
-                        w.audio_mut().note_position(id, at);
-                        w.audio_mut().set_occlusion(id, s.occlusion);
-                        id
-                    }
-                    None => w.audio_mut().play(full, p),
-                }))
+                event::play(w, shot, at).map(LuaSound).map_err(|e| rt(format!("sound.play: {e}")))
             })
         })?,
     )?;
+    sound.set("music", lua.create_function(crate::music::music)?)?;
+    sound.set(
+        "define",
+        lua.create_function(|lua, (name, spec): (String, Table)| {
+            let what = format!("sound.define '{name}'");
+            let value = crate::object_scripts::lua_to_prop(&Value::Table(spec), &what, 0)?;
+            let event = event::SoundEvent::read(&value).map_err(|e| rt(format!("{what}: {e}")))?;
+            with(lua, |w| w.audio_mut().events.define(&name, event).map_err(|e| rt(format!("sound.define: {e}"))))
+        })?,
+    )?;
+    sound.set("names", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio().events.names().map(String::from).collect::<Vec<_>>())))?)?;
+    sound.set("voices", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio().voice_count())))?)?;
     sound.set(
         "reverb_zone",
         lua.create_function(|lua, opts: Table| {
@@ -376,6 +461,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let mut max = None;
             let mut preset = ReverbPreset::Room;
             let mut mix = 1.0;
+            let mut fade = 3.0;
+            let (mut decay, mut damping) = (None, None);
             for pair in opts.pairs::<String, Value>() {
                 let (k, v) = pair?;
                 let what = format!("sound.reverb_zone option '{k}'");
@@ -391,12 +478,24 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                             .ok_or_else(|| rt(format!("{what}: '{name}' (allowed: hall, room, cave, outdoor)")))?;
                     }
                     "mix" => mix = non_negative(to_num(&v, &what)?, &what)?.min(1.0),
-                    _ => return Err(rt(format!("{what}: unknown option (allowed: min, max, preset, mix)"))),
+                    "decay" => decay = Some(positive(to_num(&v, &what)?, &what)?),
+                    "damping" => damping = Some(non_negative(to_num(&v, &what)?, &what)?),
+                    "fade" => fade = non_negative(to_num(&v, &what)?, &what)?,
+                    _ => return Err(rt(format!("{what}: unknown option (allowed: min, max, preset, decay, damping, mix, fade)"))),
                 }
             }
             let min = min.ok_or_else(|| rt("sound.reverb_zone: 'min' is required (a vec3 corner)"))?;
             let max = max.ok_or_else(|| rt("sound.reverb_zone: 'max' is required (a vec3 corner)"))?;
-            with(lua, |w| Ok(LuaReverbZone(w.audio_mut().reverb_zone(min, max, preset, mix))))
+            with(lua, |w| {
+                let audio = w.audio_mut();
+                Ok(LuaReverbZone(if decay.is_none() && damping.is_none() && fade == 3.0 {
+                    audio.reverb_zone(min, max, preset, mix)
+                } else {
+                    let like = Room::from(preset);
+                    let room = Room::new(decay.unwrap_or(like.decay()), damping.unwrap_or(like.damping()));
+                    audio.reverb_room(min, max, room, mix, fade)
+                }))
+            })
         })?,
     )?;
     sound.set(
@@ -422,8 +521,9 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "__index",
         lua.create_function(|lua, (_, k): (Table, String)| match k.as_str() {
             "volume" => with(lua, |w| Ok(Value::Number(w.audio().master_volume() as f64))),
+            "max_voices" => with(lua, |w| Ok(Value::Number(w.audio().max_voices() as f64))),
             _ => Err(rt(format!(
-                "sound.{k} does not exist (use sound.play, sound.playlist, sound.bus, sound.reverb_zone, sound.stop_all, sound.volume, sound.enabled)"
+                "sound.{k} does not exist (use sound.play, sound.define, sound.names, sound.music, sound.playlist, sound.bus, sound.reverb_zone, sound.voices, sound.max_voices, sound.stop_all, sound.volume, sound.enabled)"
             ))),
         })?,
     )?;
@@ -437,7 +537,14 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     Ok(())
                 })
             }
-            _ => Err(rt(format!("sound.{k} can't be set (only sound.volume)"))),
+            "max_voices" => {
+                let n = voices(&v, "sound.max_voices")?;
+                with(lua, |w| {
+                    w.audio_mut().set_max_voices(n);
+                    Ok(())
+                })
+            }
+            _ => Err(rt(format!("sound.{k} can't be set (only sound.volume and sound.max_voices)"))),
         })?,
     )?;
     sound.set_metatable(Some(meta))?;

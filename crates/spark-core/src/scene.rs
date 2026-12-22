@@ -198,6 +198,8 @@ pub struct Object {
     pub nav_agent: Option<NavAgent>,
     /// Moves properties, clips, sounds and cameras over time: the `sequence` component.
     pub sequence: Option<crate::sequence::Sequence>,
+    /// What it plays: the `sound` component.
+    pub sound: Option<crate::audio::SoundEmitter>,
     /// Authored navigation obstacle component.
     pub nav_obstacle: Option<NavObstacle>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
@@ -258,6 +260,7 @@ impl Object {
             && self.camera.is_none()
             && self.nav_agent.is_none()
             && self.sequence.is_none()
+            && self.sound.is_none()
             && self.nav_obstacle.is_none()
             && self.script.is_none()
     }
@@ -291,6 +294,7 @@ impl Object {
             terrain_spec: None,
             nav_agent: None,
             sequence: None,
+            sound: None,
             nav_obstacle: None,
             script: None,
             camera: None,
@@ -700,7 +704,7 @@ struct Slot {
 
 impl Slot {
     fn has_runtime_component(&self) -> bool {
-        self.object.as_ref().is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some() || o.sequence.is_some())
+        self.object.as_ref().is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some() || o.sequence.is_some() || o.sound.is_some())
     }
 
     fn track_body_edit(&mut self, index: u32, candidates: &mut Vec<u32>, bodies: &mut BodySlots) {

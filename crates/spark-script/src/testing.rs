@@ -77,8 +77,13 @@ pub struct TestState {
 impl TestState {
     pub(crate) fn record_sounds(&mut self, world: &World) {
         self.played_sounds.clear();
-        for command in world.audio().pending() {
-            if let spark_core::audio::AudioCommand::Play { path, .. } = command {
+        use spark_core::audio::AudioCommand;
+        let all = world.audio().pending().iter().flat_map(|command| match command {
+            AudioCommand::Sync { commands, .. } => commands.as_slice(),
+            one => std::slice::from_ref(one),
+        });
+        for command in all {
+            if let AudioCommand::Play { path, .. } = command {
                 let relative = path.strip_prefix(&world.assets.root).unwrap_or(path);
                 if relative.is_relative() {
                     self.played_sounds.push(relative.to_string_lossy().replace('\\', "/"));

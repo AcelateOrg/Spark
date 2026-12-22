@@ -124,6 +124,7 @@ fn restore(node: &NodeId, state: &ComponentState) -> Option<Vec<Json>> {
         ComponentState::Terrain(t) => optional(node, "terrain", t.as_ref()),
         ComponentState::NavAgent(a) => optional(node, "nav_agent", a.as_ref()),
         ComponentState::Sequence(s) => optional(node, "sequence", s.as_ref()),
+        ComponentState::Sound(s) => optional(node, "sound", s.as_ref()),
         ComponentState::NavObstacle(o) => optional(node, "nav_obstacle", o.as_ref()),
         ComponentState::Script(Some(s)) => vec![add(node, "script", &s.to_value())],
         ComponentState::Script(None) => vec![remove(node, "script")],

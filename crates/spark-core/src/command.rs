@@ -52,6 +52,7 @@ use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
 use crate::scenery::{FoliageComponent, WaterComponent};
 use crate::sequence::Sequence;
+use crate::audio::SoundEmitter;
 use crate::terrain::TerrainComponent;
 use crate::vehicle::Vehicle;
 use crate::world::World;
@@ -242,6 +243,7 @@ pub struct NodeDoc {
     pub terrain_spec: Option<TerrainComponent>,
     pub nav_agent: Option<NavAgent>,
     pub sequence: Option<Sequence>,
+    pub sound: Option<SoundEmitter>,
     pub nav_obstacle: Option<NavObstacle>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
@@ -280,6 +282,7 @@ impl Clone for NodeDoc {
             terrain_spec: n.terrain_spec.clone(),
             nav_agent: n.nav_agent.clone(),
             sequence: n.sequence.clone(),
+            sound: n.sound.clone(),
             nav_obstacle: n.nav_obstacle.clone(),
             mesh: n.mesh.clone(),
             script: n.script.clone(),
@@ -325,6 +328,7 @@ impl Default for NodeDoc {
             terrain_spec: None,
             nav_agent: None,
             sequence: None,
+            sound: None,
             nav_obstacle: None,
             mesh: None,
             script: None,
@@ -398,6 +402,7 @@ pub enum ComponentState {
     Terrain(Option<TerrainComponent>),
     NavAgent(Option<NavAgent>),
     Sequence(Option<Sequence>),
+    Sound(Option<SoundEmitter>),
     NavObstacle(Option<NavObstacle>),
     Mesh(Option<MeshState>),
     /// The scene environment, restored through the node address [`NodeId::ENVIRONMENT`] (it is not a node component).
@@ -432,6 +437,7 @@ impl ComponentState {
             ComponentState::Terrain(_) => "terrain",
             ComponentState::NavAgent(_) => "nav_agent",
             ComponentState::Sequence(_) => "sequence",
+            ComponentState::Sound(_) => "sound",
             ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
             ComponentState::Environment(_) => "environment",
@@ -463,6 +469,7 @@ impl ComponentState {
                 | ComponentState::Terrain(None)
                 | ComponentState::NavAgent(None)
                 | ComponentState::Sequence(None)
+                | ComponentState::Sound(None)
                 | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
                 | ComponentState::Prefab(None)
@@ -704,6 +711,7 @@ impl World {
         o.destructible = n.destructible.clone();
         o.nav_agent = n.nav_agent.clone();
         o.sequence = n.sequence.clone();
+        o.sound = n.sound.clone();
         o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
@@ -810,6 +818,7 @@ impl World {
                 terrain_spec: ob.terrain_spec.clone(),
                 nav_agent: ob.nav_agent.clone(),
                 sequence: ob.sequence.clone(),
+                sound: ob.sound.clone(),
                 nav_obstacle: ob.nav_obstacle.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
@@ -1105,6 +1114,7 @@ impl World {
             "terrain" => ComponentState::Terrain(o.terrain_spec.clone()),
             "nav_agent" => ComponentState::NavAgent(o.nav_agent.clone()),
             "sequence" => ComponentState::Sequence(o.sequence.clone()),
+            "sound" => ComponentState::Sound(o.sound.clone()),
             "nav_obstacle" => ComponentState::NavObstacle(o.nav_obstacle.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
             _ => return None,
@@ -1143,6 +1153,7 @@ impl World {
             ComponentState::Terrain(t) => self.stage_terrain(oid, t)?,
             ComponentState::NavAgent(a) => self.scene[oid].nav_agent = a,
             ComponentState::Sequence(s) => self.scene[oid].sequence = s,
+            ComponentState::Sound(s) => self.scene[oid].sound = s,
             ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);
