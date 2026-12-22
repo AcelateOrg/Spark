@@ -41,6 +41,7 @@ const KINDS: &[(&str, &str)] = &[
     ("glb", "model"),
     ("bin", "data"),
     ("fbx", "model"),
+    ("blend", "model"),
     ("obj", "model"),
     ("wgsl", "shader"),
     ("ogg", "audio"),

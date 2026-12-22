@@ -33,7 +33,7 @@ const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots"];
 
 /// Extensions that name an asset; only a string ending in one is checked for case.
 const ASSET_EXTS: &[&str] =
-    &["hdr", "exr", "ktx2", "gltf", "glb", "fbx", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl", "scene", "prefab"];
+    &["hdr", "exr", "ktx2", "gltf", "glb", "fbx", "blend", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl", "scene", "prefab"];
 
 const USAGE: &str = "usage: spark lint path/to/game [--json]\n\
                      Static warnings for traps: action names passed to key functions, objects used after destroy(),\n\

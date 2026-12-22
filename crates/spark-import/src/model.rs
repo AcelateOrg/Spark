@@ -1112,7 +1112,7 @@ impl ModelData {
             let names: Vec<_> = gltf.scenes().map(|s| s.name().map_or_else(|| format!("scene {}", s.index()), str::to_owned)).collect();
             log::info!("{}: the file has {} scenes ({}); its default one is used", model.name, names.len(), names.join(", "));
         }
-        if gltf.as_json().extensions_used.iter().any(|e| e == "KHR_lights_punctual") {
+        if gltf.as_json().extensions_used.iter().any(|e| e == LIGHTS) {
             log::warn!("{}: lights inside a model are not imported; add them to the scene", model.name);
         }
 
@@ -1138,8 +1138,10 @@ impl ModelData {
     }
 }
 
-/// Required extensions Spark reads itself; the glTF reader would refuse the file for them.
-const READ_HERE: &[&str] = &[SHEEN, TEXTURE_TRANSFORM, read::QUANTIZATION, EMISSIVE_STRENGTH, ANISOTROPY, WEBP];
+/// Required extensions Spark reads itself; the glTF reader would refuse the file for them. Lights are left out with a
+/// warning: Blender requires them in every file that has one, and the model is whole without them.
+const READ_HERE: &[&str] = &[SHEEN, TEXTURE_TRANSFORM, read::QUANTIZATION, EMISSIVE_STRENGTH, ANISOTROPY, WEBP, LIGHTS];
+const LIGHTS: &str = "KHR_lights_punctual";
 pub(crate) const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 pub(crate) const ANISOTROPY: &str = "KHR_materials_anisotropy";
 const WEBP: &str = "EXT_texture_webp";

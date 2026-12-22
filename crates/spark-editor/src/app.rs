@@ -65,6 +65,7 @@ impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>, smoke: Option<Rc<Cell<bool>>>) -> Self {
         let screenshot = std::env::var_os("SPARK_EDITOR_SCREENSHOT");
         let saved_settings = if smoke.is_some() || screenshot.is_some() { None } else { Settings::load() };
+        engine::blend::choose(saved_settings.as_ref().and_then(|s| s.blender_path.clone()));
         let mut settings = saved_settings.clone().unwrap_or_default();
         if screenshot.is_some() {
             if let Some(paths) = std::env::var_os("SPARK_EDITOR_SHOT_RECENT") {

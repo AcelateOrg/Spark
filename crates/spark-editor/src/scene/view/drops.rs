@@ -15,7 +15,7 @@ use eframe::egui::{self, Pos2, Rect, Stroke};
 use engine::{Aabb, NodeId, Vec2, Vec3};
 use spark_reflect::Value;
 
-const MODELS: &[&str] = &["glb", "gltf", "fbx"];
+const MODELS: &[&str] = &["glb", "gltf", "fbx", "blend"];
 const SCRIPTS: &[&str] = &["luau", "lua"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -94,7 +94,7 @@ impl UserData for LuaModel {
 
 pub(crate) fn is_model_path(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
-    l.ends_with(".glb") || l.ends_with(".gltf") || l.ends_with(".fbx")
+    l.ends_with(".glb") || l.ends_with(".gltf") || l.ends_with(".fbx") || l.ends_with(".blend")
 }
 
 /// A `Model` userdata or a `"file.glb"` path.

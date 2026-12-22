@@ -367,7 +367,7 @@ fn stage(
     let script = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("luau") || e.eq_ignore_ascii_case("lua"));
     let plain =
         matches!(kind, Some("texture" | "audio" | "font" | "video" | "shader" | "scene" | "prefab" | "data" | "tilemap" | "tileset"));
-    if !model && !script && !plain {
+    if !model && !script && !plain && !engine::blend::is_blend(file) {
         return Err(unsupported());
     }
     if place.components().any(|c| !matches!(c, Component::Normal(part) if part.to_str().is_some_and(valid_file_name))) {

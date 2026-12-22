@@ -48,6 +48,8 @@ pub struct Settings {
     pub editor_font_size: f32,
     /// Explicit `spark` executable (`None` = auto-detect).
     pub spark_path: Option<PathBuf>,
+    /// The Blender that reads `.blend` files (`None` = auto-detect).
+    pub blender_path: Option<PathBuf>,
     /// Save files automatically when the editor loses focus / before running the game.
     pub save_before_run: bool,
     /// Run `spark check` after every save.
@@ -76,6 +78,7 @@ impl Default for Settings {
             keymap: Default::default(),
             editor_font_size: 14.0,
             spark_path: None,
+            blender_path: None,
             save_before_run: true,
             check_on_save: false,
             show_hidden_files: false,
@@ -260,6 +263,7 @@ impl Settings {
         update(&base.keymap, &self.keymap, &mut disk.keymap)?;
         update(&base.editor_font_size, &self.editor_font_size, &mut disk.editor_font_size)?;
         update(&base.spark_path, &self.spark_path, &mut disk.spark_path)?;
+        update(&base.blender_path, &self.blender_path, &mut disk.blender_path)?;
         update(&base.save_before_run, &self.save_before_run, &mut disk.save_before_run)?;
         update(&base.check_on_save, &self.check_on_save, &mut disk.check_on_save)?;
         update(&base.show_hidden_files, &self.show_hidden_files, &mut disk.show_hidden_files)?;

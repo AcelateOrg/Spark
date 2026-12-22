@@ -125,8 +125,12 @@ impl Models {
 
     fn prepare(&mut self, key: &str) -> Option<engine::ModelId> {
         let path = self.assets.root.join(key);
-        let bytes = read_local(&self.assets.root, &path, 12 * MIB)?;
+        let mut bytes = read_local(&self.assets.root, &path, 12 * MIB)?;
         let stamp = engine::vfs::modified(&path);
+        // Browsing a folder must not start Blender: a picture needs a model that was loaded once.
+        if engine::blend::is_blend(&path) {
+            bytes = engine::blend::cached(&path, &bytes)?;
+        }
         let bytes = model_source(&bytes)?;
         let model = engine::assets::PreparedModelWithStreams::from_bytes(path, stamp, &bytes).ok()?;
         self.assets.insert_prepared_model_with_streams(key, model).ok()

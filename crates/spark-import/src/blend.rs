@@ -326,7 +326,13 @@ mod run {
 
     impl Drop for Workspace {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // A program that was just ended holds its folder a moment longer.
+            for _ in 0..20 {
+                match std::fs::remove_dir_all(&self.0) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(25)),
+                    _ => break,
+                }
+            }
         }
     }
 
@@ -348,6 +354,8 @@ mod run {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(command, 0);
         let mut child = command.stdin(Stdio::null()).stdout(file).stderr(errors).spawn().map_err(failed)?;
         let started = Instant::now();
         loop {
@@ -356,11 +364,39 @@ mod run {
             }
             let late = started.elapsed() > limit;
             if late || cancelled() {
+                end_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Ok(if late { Ended::Late } else { Ended::Cancelled });
             }
             std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    /// `blender` may be a launcher or a script: the program it started must end with it.
+    fn end_tree(id: u32) {
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            let mut command = Command::new("taskkill");
+            command.args(["/T", "/F", "/PID", &id.to_string()]).creation_flags(0x0800_0000);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("kill");
+            command.args(["-KILL", "--", &format!("-{id}")]);
+            command
+        };
+        let _ = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+
+    /// Blender does not take the `\\?\` form of Windows paths everywhere.
+    fn plain(path: PathBuf) -> PathBuf {
+        let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) else { return path };
+        match rest.strip_prefix(r"UNC\") {
+            Some(share) => PathBuf::from(format!(r"\\{share}")),
+            None => PathBuf::from(rest),
         }
     }
 
@@ -386,7 +422,7 @@ mod run {
     }
 
     pub fn export(blender: &Blender, source: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
-        let source = std::path::absolute(source).map_err(|e| e.to_string())?;
+        let source = plain(std::path::absolute(source).map_err(|e| e.to_string())?);
         let work = Workspace::new()?;
         let (script, glb, output) = (work.0.join("export.py"), work.0.join("model.glb"), work.0.join("output.txt"));
         std::fs::write(&script, super::SCRIPT).map_err(|e| format!("cannot write '{}': {e}", script.display()))?;
