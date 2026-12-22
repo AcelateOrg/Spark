@@ -35,7 +35,7 @@ your game and its assets inside. Players don't need Spark or Rust installed.
   an API reference. Try `spark api search camera` offline, inspect a scene
   as JSON or [connect a coding agent](docs/MCP.md) to the same tools.
 
-**Spark 1.0.0 is a preview.** The desktop target is Windows 10/11 x64
+**Spark 1.0.1 is a preview.** The desktop target is Windows 10/11 x64
 (Vulkan and Direct3D 12). Linux x64 (Vulkan) is for development until
 graphics, sound and input are verified on hardware. macOS is deferred.
 

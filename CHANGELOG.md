@@ -25,7 +25,7 @@ before raising `spark = "..."` in `game.toml`.
   by rays that hit nothing, so it can look slightly brighter.
 - `tween` with a `delay` no longer starts after it was cancelled or its object was destroyed, and with
   `unscaled = true` the delay ignores `time.scale` too.
-- `wait_until` with a timeout no longer leaves its timer behind on every check, which slowed long waits down.
+- `wait_until` no longer leaves a used timer behind on every check, which made the end of a long wait slow.
 - `save` keeps strings that are not valid UTF-8 (such as `buffer.tostring` results) unchanged instead of damaging them.
 - AI state belongs to the object it was made for: an object that reuses the slot of a destroyed one starts fresh.
 - A playlist without an audio device (headless runs, `spark test`, servers) moves on to its next track.

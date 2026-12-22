@@ -3188,7 +3188,7 @@ in memory only. Reopen the game to load the winning file. Use a different `--sav
 when testing multiplayer. This is a conflict check between Spark writers, not a way to merge two saves.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
-  numbers (also with gaps) and come back as what they were; NaN and infinity are errors
+  numbers (also with gaps) and come back as what they were; NaN and infinity are errors. A string may hold any bytes
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
   `save.delete(key)` returns whether the key existed. `save.clear()` removes the game's keys but keeps
   `save.version()`: the data is still in the current format, so
