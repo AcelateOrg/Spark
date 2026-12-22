@@ -389,6 +389,64 @@ const ACCESSORS: &[Accessor] = &[
         },
     },
     Accessor {
+        path: "body.solver_iterations",
+        get: |_, o| Ok(o.body.as_ref().map_or(Value::Nil, |b| Value::Number(f64::from(b.solver_iterations)))),
+        stage: |v, c| in_range(number(v, c)?, 0.0, 64.0, c.what, "").map(Staged::Num),
+        set: |o, s, w| {
+            if let Staged::Num(x) = s {
+                body_of(o, w)?.solver_iterations = x as u32;
+            }
+            Ok(())
+        },
+    },
+    Accessor {
+        path: "body.surface",
+        get: |lua, o| match o.body.as_ref() {
+            Some(b) => Ok(Value::String(lua.create_string(&b.surface)?)),
+            None => Ok(Value::Nil),
+        },
+        stage: |v, c| to_str(v, c.what).map(Staged::Str),
+        set: |o, s, w| {
+            if let Staged::Str(x) = s {
+                body_of(o, w)?.surface = x;
+            }
+            Ok(())
+        },
+    },
+    Accessor {
+        path: "body.conveyor",
+        get: |_, o| Ok(o.body.as_ref().map_or(Value::Nil, |b| Value::Vector(vv(b.conveyor)))),
+        stage: |v, c| to_vec3(v, c.what).map(Staged::Vec3),
+        set: |o, s, w| {
+            if let Staged::Vec3(x) = s {
+                body_of(o, w)?.conveyor = x;
+            }
+            Ok(())
+        },
+    },
+    Accessor {
+        path: "body.one_way",
+        get: |_, o| Ok(Value::Boolean(o.body.as_ref().is_some_and(|b| b.one_way))),
+        stage: |v, c| flag(v, c).map(Staged::Bool),
+        set: |o, s, w| {
+            if let Staged::Bool(x) = s {
+                body_of(o, w)?.one_way = x;
+            }
+            Ok(())
+        },
+    },
+    Accessor {
+        path: "body.climbable",
+        get: |_, o| Ok(Value::Boolean(o.body.as_ref().is_some_and(|b| b.climbable))),
+        stage: |v, c| flag(v, c).map(Staged::Bool),
+        set: |o, s, w| {
+            if let Staged::Bool(x) = s {
+                body_of(o, w)?.climbable = x;
+            }
+            Ok(())
+        },
+    },
+    Accessor {
         path: "body.in_water",
         get: |_, o| Ok(Value::Number(o.body.as_ref().map_or(0.0, |b| b.in_water) as f64)),
         stage: |v, c| number(v, c).map(Staged::Num),

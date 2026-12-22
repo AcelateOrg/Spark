@@ -215,7 +215,9 @@ impl World {
                 self.assets.add_texture(ImageData::solid(Color::WHITE))
             });
             let tiling = spec.tiling[i];
-            layers.push(TerrainLayer { texture, normal_map: None, tiling: if tiling.is_finite() { tiling.max(0.01) } else { 1.0 } });
+            let tiling = if tiling.is_finite() { tiling.max(0.01) } else { 1.0 };
+            let surface = spec.surfaces.get(i).cloned().unwrap_or_default();
+            layers.push(TerrainLayer { texture, normal_map: None, tiling, surface });
         }
         let splat = (!spec.splat.is_empty() && layers.len() > 1).then(|| {
             let image = crate::vfs::jail(&self.assets.root, &spec.splat).and_then(|p| ImageData::load(&p));

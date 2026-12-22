@@ -53,7 +53,7 @@ pub const DEFAULT_TILING: f32 = 8.0;
 pub struct TerrainId(pub u32);
 
 /// One material layer: a base colour texture, an optional normal map and how many metres one repeat covers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TerrainLayer {
     /// Albedo texture, sampled triplanar on steep faces.
     pub texture: TextureId,
@@ -61,11 +61,13 @@ pub struct TerrainLayer {
     pub normal_map: Option<TextureId>,
     /// Metres per texture repeat. Values below 0.01 are clamped.
     pub tiling: f32,
+    /// Name of what it is made of ([`crate::surface`]); empty = what the body says.
+    pub surface: String,
 }
 
 impl TerrainLayer {
     pub fn new(texture: TextureId) -> Self {
-        Self { texture, normal_map: None, tiling: DEFAULT_TILING }
+        Self { texture, normal_map: None, tiling: DEFAULT_TILING, surface: String::new() }
     }
 }
 
@@ -931,6 +933,8 @@ pub struct TerrainComponent {
     /// Metres one repeat of each layer's texture covers.
     #[reflect(unit = "m")]
     pub tiling: [f32; 4],
+    /// What each layer is made of: names from `surfaces.toml`, for steps and hits.
+    pub surfaces: Vec<String>,
     /// Picture whose red, green, blue and alpha say how much of layers 1 to 4 is where. Empty = slope and height decide.
     pub splat: String,
 }
@@ -1007,6 +1011,7 @@ impl Default for TerrainComponent {
             layer3: String::new(),
             layer4: String::new(),
             tiling: [DEFAULT_TILING; 4],
+            surfaces: Vec::new(),
             splat: String::new(),
         }
     }

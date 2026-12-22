@@ -36,7 +36,7 @@ struct Record<'a> {
     chunk_size: u32,
     heightmap: &'a str,
     #[serde(borrow)]
-    layers: [&'a str; 5],
+    layers: [&'a str; 6],
     tiling: [f32; 4],
     resolution: u32,
     #[serde(serialize_with = "write_bytes")]
@@ -49,6 +49,7 @@ fn write_bytes<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::E
 
 impl Serialize for Entry {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let surfaces = self.spec.surfaces.join("\n");
         #[cfg(target_endian = "little")]
         let grid = bytemuck::cast_slice(&self.heights);
         #[cfg(target_endian = "big")]
@@ -60,7 +61,7 @@ impl Serialize for Entry {
             height_scale: self.spec.height_scale,
             chunk_size: self.spec.chunk_size,
             heightmap: &self.spec.heightmap,
-            layers: [&self.spec.layer1, &self.spec.layer2, &self.spec.layer3, &self.spec.layer4, &self.spec.splat],
+            layers: [&self.spec.layer1, &self.spec.layer2, &self.spec.layer3, &self.spec.layer4, &self.spec.splat, &surfaces],
             tiling: self.spec.tiling,
             resolution: self.resolution as u32,
             grid,
@@ -144,6 +145,7 @@ impl<'de> Deserialize<'de> for TerrainTable {
                         layer4: record.layers[3].to_owned(),
                         splat: record.layers[4].to_owned(),
                         tiling: record.tiling,
+                        surfaces: record.layers[5].split('\n').filter(|_| !record.layers[5].is_empty()).map(str::to_owned).collect(),
                     };
                     let resolution = record.resolution as usize;
                     budget.reserve(&spec, resolution, record.grid.len()).map_err(A::Error::custom)?;

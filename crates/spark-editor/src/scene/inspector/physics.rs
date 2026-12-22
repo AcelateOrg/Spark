@@ -57,6 +57,22 @@ pub(super) fn label(key: &str) -> Option<&'static str> {
         "sphere" => t("physics_fields.sphere"),
         "capsule" => t("physics_fields.capsule"),
         "cylinder" => t("physics_fields.cylinder"),
+        "surface" => t("physics_fields.surface"),
+        "conveyor" => t("physics_fields.conveyor"),
+        "one_way" => t("physics_fields.one_way"),
+        "climbable" => t("physics_fields.climbable"),
+        "zone" => t("physics_fields.zone"),
+        "gravity" => t("physics_fields.gravity"),
+        "wind" => t("physics_fields.wind"),
+        "grip" => t("physics_fields.grip"),
+        "damping" => t("physics_fields.damping"),
+        "priority" => t("physics_fields.priority"),
+        "strength" => t("physics_fields.strength"),
+        "pieces" => t("physics_fields.pieces"),
+        "convex" => t("physics_fields.convex"),
+        "world" => t("physics_fields.world"),
+        "direction" => t("physics_fields.direction"),
+        "point" => t("physics_fields.point"),
         _ => return None,
     })
 }
@@ -128,8 +144,8 @@ pub(super) fn fields(
     let single = selection.len() == 1;
     let group = |name: &str| match name {
         "kind" | "shape" | "colliders" => 0,
-        "mass" | "friction" | "bounciness" => 1,
-        "sensor" | "layer" | "ccd" => 2,
+        "mass" | "friction" | "bounciness" | "surface" => 1,
+        "sensor" | "layer" | "ccd" | "one_way" | "climbable" => 2,
         _ => 3,
     };
     let mut fields: Vec<_> = component.info().fields.iter().filter(|f| super::matches_field(component.name, f, term)).collect();

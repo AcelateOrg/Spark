@@ -52,13 +52,13 @@
     },
     {
       "name": "ColliderPart",
-      "def": "{ shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, position: vector?, rotation: vector?, }",
+      "def": "{ shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\" | \"convex\")?, size: (number | vector)?, radius: number?, height: number?, pieces: number?, position: vector?, rotation: vector?, }",
       "doc": "",
       "fields": [
         {
           "name": "shape",
-          "ty": "(\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?",
-          "doc": "Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.\nDefault \"box\"."
+          "ty": "(\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\" | \"convex\")?",
+          "doc": "Primitive shape of this part. `auto` and `convex` are a ball of radius 0.5, independent of the object's mesh.\nDefault \"box\"."
         },
         {
           "name": "size",
@@ -76,6 +76,11 @@
           "doc": "\"capsule\": Total height including the caps. Greater than 0. Default 2.\n\"cylinder\": Height. Greater than 0. Default 1."
         },
         {
+          "name": "pieces",
+          "ty": "number?",
+          "doc": "Most pieces; 1 = one hull around everything.\nRange 1 to 64. Default 16.\nUsed by \"convex\"."
+        },
+        {
           "name": "position",
           "ty": "vector?",
           "doc": "Offset from the body origin before the object's scale is applied.\nUnit: m. Default vec3(0, 0, 0)."
@@ -89,7 +94,7 @@
     },
     {
       "name": "BodySpec",
-      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: vector?, }",
+      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\" | \"convex\")?, size: (number | vector)?, radius: number?, height: number?, pieces: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, surface: string?, conveyor: vector?, one_way: boolean?, climbable: boolean?, zone: ForceZone?, velocity: vector?, angular_velocity: vector?, }",
       "doc": "",
       "fields": [
         {
@@ -99,7 +104,7 @@
         },
         {
           "name": "shape",
-          "ty": "(\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?",
+          "ty": "(\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\" | \"convex\")?",
           "doc": "Collision shape in the object's local space.\nDefault \"auto\"."
         },
         {
@@ -116,6 +121,11 @@
           "name": "height",
           "ty": "number?",
           "doc": "\"capsule\": Total height including the caps. Greater than 0. Default 2.\n\"cylinder\": Height. Greater than 0. Default 1."
+        },
+        {
+          "name": "pieces",
+          "ty": "number?",
+          "doc": "Most pieces; 1 = one hull around everything.\nRange 1 to 64. Default 16.\nUsed by \"convex\"."
         },
         {
           "name": "colliders",
@@ -176,6 +186,31 @@
           "name": "solver_iterations",
           "ty": "number?",
           "doc": "Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the\nbottom of a tall stack stays firm without making the whole world more expensive.\nRange 0 to 64. Default 0."
+        },
+        {
+          "name": "surface",
+          "ty": "string?",
+          "doc": "What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here."
+        },
+        {
+          "name": "conveyor",
+          "ty": "vector?",
+          "doc": "Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays.\nUnit: m/s. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "one_way",
+          "ty": "boolean?",
+          "doc": "Things pass through from below and land on top (along the object's up).\nDefault false."
+        },
+        {
+          "name": "climbable",
+          "ty": "boolean?",
+          "doc": "Characters climb it: a ladder, a net, ivy. It may be a sensor.\nDefault false."
+        },
+        {
+          "name": "zone",
+          "ty": "ForceZone?",
+          "doc": "Gravity and wind inside the collider."
         },
         {
           "name": "velocity",
@@ -728,8 +763,8 @@
     },
     {
       "name": "Hit",
-      "def": "{ object: Object, point: vector, normal: vector, distance: number }",
-      "doc": "",
+      "def": "{ object: Object, point: vector, normal: vector, distance: number, surface: string? }",
+      "doc": "`surface` = what it is made of there: the name on the body, or the layer of the terrain.",
       "fields": [
         {
           "name": "object",
@@ -749,6 +784,38 @@
         {
           "name": "distance",
           "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "surface",
+          "ty": "string?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "SurfaceSpec",
+      "def": "{ friction: number?, bounciness: number?, density: number?, [string]: any, }",
+      "doc": "What things are made of. Keys the engine does not know are kept for the game.",
+      "fields": [
+        {
+          "name": "friction",
+          "ty": "number?",
+          "doc": "Instead of the friction of the body."
+        },
+        {
+          "name": "bounciness",
+          "ty": "number?",
+          "doc": "Instead of the bounciness of the body."
+        },
+        {
+          "name": "density",
+          "ty": "number?",
+          "doc": "kg per cubic metre, for bodies without a mass."
+        },
+        {
+          "name": "[string]",
+          "ty": "any",
           "doc": ""
         }
       ]
@@ -772,8 +839,8 @@
     },
     {
       "name": "QueryOptions",
-      "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean? }",
-      "doc": "What a physics query looks at: `layers` = only these, `sensors` = sensors too.",
+      "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean? }",
+      "doc": "What a physics query looks at: `layers` = only these, `sensors` = sensors too, `one_way = false` = without the\nplatforms that are open from below.",
       "fields": [
         {
           "name": "ignore",
@@ -789,12 +856,17 @@
           "name": "sensors",
           "ty": "boolean?",
           "doc": ""
+        },
+        {
+          "name": "one_way",
+          "ty": "boolean?",
+          "doc": ""
         }
       ]
     },
     {
       "name": "ShapeQueryOptions",
-      "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }",
+      "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean?, rotation: vector? }",
       "doc": "",
       "fields": [
         {
@@ -809,6 +881,11 @@
         },
         {
           "name": "sensors",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "one_way",
           "ty": "boolean?",
           "doc": ""
         },
@@ -857,13 +934,18 @@
       "doc": "A sphere radius, a box size or a shape with its keys."
     },
     {
+      "name": "JointAxis",
+      "def": "\"locked\" | \"free\" | { number } | { limits: (\"free\" | { number })?, position: number?, speed: number?, stiffness: number?, damping: number?, force: number?, }",
+      "doc": "One axis of a joint: held, free, between two limits, or driven. `x`, `y`, `z` are in metres, `rx`, `ry`, `rz` in radians."
+    },
+    {
       "name": "JointOptions",
-      "def": "{ type: (\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, multibody: boolean?, softness: number?, }",
+      "def": "{ type: (\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\" | \"axes\")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, axes: { x: JointAxis?, y: JointAxis?, z: JointAxis?, rx: JointAxis?, ry: JointAxis?, rz: JointAxis? }?, break_force: number?, break_torque: number?, multibody: boolean?, softness: number?, }",
       "doc": "",
       "fields": [
         {
           "name": "type",
-          "ty": "(\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\")?",
+          "ty": "(\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\" | \"axes\")?",
           "doc": ""
         },
         {
@@ -905,6 +987,21 @@
           "name": "collide",
           "ty": "boolean?",
           "doc": ""
+        },
+        {
+          "name": "axes",
+          "ty": "{ x: JointAxis?, y: JointAxis?, z: JointAxis?, rx: JointAxis?, ry: JointAxis?, rz: JointAxis? }?",
+          "doc": "For `type = \"axes\"`: how each axis moves. The ones left out are locked."
+        },
+        {
+          "name": "break_force",
+          "ty": "number?",
+          "doc": "Force (N) that tears the joint: event \"joint_broken\". Default none."
+        },
+        {
+          "name": "break_torque",
+          "ty": "number?",
+          "doc": "Torque (N m) that twists it off. Default none."
         },
         {
           "name": "multibody",
@@ -1066,7 +1163,7 @@
     },
     {
       "name": "CharacterOptions",
-      "def": "{ radius: number?, height: number?, crouch_height: number?, max_step: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, speed: number?, acceleration: number?, air_acceleration: number?, air_control: number?, jump_speed: number?, gravity_scale: number?, terminal_velocity: number?, coyote_time: number?, jump_buffer: number?, push_mass: number?, push_force: number?, up: vector?, }",
+      "def": "{ radius: number?, height: number?, crouch_height: number?, max_step: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, speed: number?, acceleration: number?, air_acceleration: number?, air_control: number?, jump_speed: number?, gravity_scale: number?, terminal_velocity: number?, coyote_time: number?, jump_buffer: number?, push_mass: number?, push_force: number?, up: vector?, climb_speed: number?, swim_speed: number?, swim_depth: number?, }",
       "doc": "",
       "fields": [
         {
@@ -1168,6 +1265,21 @@
           "name": "up",
           "ty": "vector?",
           "doc": "Up axis of the character. Default: (0, 1, 0)."
+        },
+        {
+          "name": "climb_speed",
+          "ty": "number?",
+          "doc": "Speed on ladders in m/s; 0 = does not climb. Default: 3."
+        },
+        {
+          "name": "swim_speed",
+          "ty": "number?",
+          "doc": "Speed in water in m/s. Default: 3.5."
+        },
+        {
+          "name": "swim_depth",
+          "ty": "number?",
+          "doc": "Share of the capsule under water at which it swims; above 1 = never. Default: 0.7."
         }
       ]
     },
@@ -2784,7 +2896,7 @@
     },
     {
       "name": "TerrainLayer",
-      "def": "{ texture: Texture | string, normal_map: (Texture | string)?, tiling: number?, }",
+      "def": "{ texture: Texture | string, normal_map: (Texture | string)?, tiling: number?, surface: string?, }",
       "doc": "One material layer of a terrain.",
       "fields": [
         {
@@ -2801,6 +2913,11 @@
           "name": "tiling",
           "ty": "number?",
           "doc": "Metres covered by one texture repeat; must be positive. Default 8."
+        },
+        {
+          "name": "surface",
+          "ty": "string?",
+          "doc": "What it is made of: a name from `surfaces.toml`. Hits and steps tell it."
         }
       ]
     },
@@ -4205,8 +4322,8 @@
     },
     {
       "name": "NavMode",
-      "def": "\"grid\" | \"mesh\"",
-      "doc": ""
+      "def": "\"grid\" | \"mesh\" | string",
+      "doc": "The kind of the main surface, or the name another one was baked with."
     },
     {
       "name": "NavArea",
@@ -6083,6 +6200,24 @@
           ],
           "ret": "()",
           "doc": ""
+        },
+        {
+          "name": "set_axis",
+          "generics": "",
+          "params": [
+            {
+              "name": "axis",
+              "ty": "\"x\" | \"y\" | \"z\" | \"rx\" | \"ry\" | \"rz\"",
+              "optional": false
+            },
+            {
+              "name": "rule",
+              "ty": "JointAxis",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Changes one axis of a joint with `type = \"axes\"`."
         }
       ],
       "doc": ""
@@ -6221,6 +6356,36 @@
           "name": "height",
           "ty": "number",
           "doc": "Capsule height currently used, in meters (the standing or crouching height)."
+        },
+        {
+          "name": "moving",
+          "ty": "\"walking\" | \"climbing\" | \"swimming\"",
+          "doc": "How it moves now."
+        },
+        {
+          "name": "in_water",
+          "ty": "number",
+          "doc": "Share of the capsule under water, 0..1."
+        },
+        {
+          "name": "ground",
+          "ty": "Object?",
+          "doc": "What it stands on, whatever its body type."
+        },
+        {
+          "name": "surface",
+          "ty": "string?",
+          "doc": "What the ground is made of (see `physics.surface`)."
+        },
+        {
+          "name": "ladder",
+          "ty": "Object?",
+          "doc": "The object it climbs."
+        },
+        {
+          "name": "up",
+          "ty": "vector",
+          "doc": "Its up axis. Writing turns the character: set it to the opposite of the gravity to walk around a planet."
         }
       ],
       "methods": [
@@ -6274,6 +6439,33 @@
           ],
           "ret": "()",
           "doc": "Replaces the velocity (a teleport, an external impulse); the terminal velocity still caps the fall."
+        },
+        {
+          "name": "footstep",
+          "generics": "",
+          "params": [
+            {
+              "name": "length",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": "True once for every `length` metres walked on the ground: the moment to play a step."
+        },
+        {
+          "name": "drop",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Falls through the `one_way` platform it stands on."
+        },
+        {
+          "name": "let_go",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Lets go of a ladder."
         }
       ],
       "doc": "A stateful character controller on a kinematic capsule: gravity, steps, slopes, moving platforms, jump timing\n(coyote time and buffering), air control and crouching."
@@ -7244,6 +7436,26 @@
           "name": "solver_iterations",
           "ty": "number",
           "doc": "Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the\nbottom of a tall stack stays firm without making the whole world more expensive.\nRange 0 to 64. Default 0."
+        },
+        {
+          "name": "surface",
+          "ty": "string",
+          "doc": "What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here."
+        },
+        {
+          "name": "conveyor",
+          "ty": "vector",
+          "doc": "Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays.\nUnit: m/s. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "one_way",
+          "ty": "boolean",
+          "doc": "Things pass through from below and land on top (along the object's up).\nDefault false."
+        },
+        {
+          "name": "climbable",
+          "ty": "boolean",
+          "doc": "Characters climb it: a ladder, a net, ivy. It may be a sensor.\nDefault false."
         },
         {
           "name": "velocity",
@@ -11363,6 +11575,41 @@
         },
         {
           "Function": {
+            "name": "gravity_at",
+            "generics": "",
+            "params": [
+              {
+                "name": "point",
+                "ty": "vector | Object",
+                "optional": false
+              }
+            ],
+            "ret": "vector",
+            "doc": "Gravity at a point, with the zones there."
+          }
+        },
+        {
+          "Function": {
+            "name": "surface",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "SurfaceSpec?",
+                "optional": true
+              }
+            ],
+            "ret": "SurfaceSpec?",
+            "doc": "Reads a surface (nil when there is none), or makes or changes it."
+          }
+        },
+        {
+          "Function": {
             "name": "layers_collide",
             "generics": "",
             "params": [
@@ -15412,7 +15659,7 @@
             "params": [
               {
                 "name": "opts",
-                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, }",
+                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, name: string?, }",
                 "optional": false
               }
             ],
@@ -15427,7 +15674,7 @@
             "params": [
               {
                 "name": "opts",
-                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, wait: boolean?, speed: number?, }",
+                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, name: string?, wait: boolean?, speed: number?, }",
                 "optional": false
               }
             ],
@@ -15471,7 +15718,7 @@
             "params": [
               {
                 "name": "opts",
-                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, areas: { NavArea }?, links: { NavLink }?, }",
+                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, name: string?, areas: { NavArea }?, links: { NavLink }?, }",
                 "optional": false
               }
             ],
@@ -15566,7 +15813,7 @@
               },
               {
                 "name": "opts",
-                "ty": "{ speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?, avoidance_priority: number?, mode: NavMode?, }?",
+                "ty": "{ speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?, avoidance_priority: number?, mode: NavMode?, surface: NavMode?, }?",
                 "optional": true
               }
             ],
@@ -18463,7 +18710,7 @@
           {
             "name": "shape",
             "kind": "enum",
-            "luau_type": "\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\"",
+            "luau_type": "\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\" | \"convex\"",
             "doc": "Collision shape in the object's local space.",
             "default": "auto",
             "read_only": false,
@@ -18587,6 +18834,27 @@
                       "clamp": false
                     },
                     "unit": "m",
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  }
+                ]
+              },
+              {
+                "name": "convex",
+                "doc": "The mesh cut into convex pieces, so that a moving bowl holds things and a table has room below it. The pieces are\nfound once for every mesh, which takes a moment for a large one.",
+                "fields": [
+                  {
+                    "name": "pieces",
+                    "kind": "int",
+                    "luau_type": "number",
+                    "doc": "Most pieces; 1 = one hull around everything.",
+                    "default": 16,
+                    "range": {
+                      "min": 1.0,
+                      "max": 64.0,
+                      "clamp": true
+                    },
                     "read_only": false,
                     "hidden": false,
                     "transient": false
@@ -18733,6 +19001,65 @@
               "max": 64.0,
               "clamp": false
             },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "surface",
+            "lua": "surface",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "conveyor",
+            "lua": "conveyor",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays.",
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "unit": "m/s",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "one_way",
+            "lua": "one_way",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Things pass through from below and land on top (along the object's up).",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "climbable",
+            "lua": "climbable",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Characters climb it: a ladder, a net, ivy. It may be a sensor.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "zone",
+            "kind": "option",
+            "luau_type": "ForceZone?",
+            "doc": "Gravity and wind inside the collider.",
+            "default": null,
             "read_only": false,
             "hidden": false,
             "transient": false
@@ -21357,6 +21684,16 @@
             "transient": false
           },
           {
+            "name": "surfaces",
+            "kind": "list",
+            "luau_type": "{ string }",
+            "doc": "What each layer is made of: names from `surfaces.toml`, for steps and hits.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
             "name": "splat",
             "kind": "string",
             "luau_type": "string",
@@ -21443,6 +21780,16 @@
               "max": 1.0,
               "clamp": false
             },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "surface",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Name of the surface it walks on (`nav.bake { name = \"big\", radius = 1.5 }`); empty = the main one.",
+            "default": "",
             "read_only": false,
             "hidden": false,
             "transient": false

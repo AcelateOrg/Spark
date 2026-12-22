@@ -4395,6 +4395,7 @@ dependencies = [
  "spark-types",
  "spark-ui",
  "spark-video",
+ "toml",
  "web-time",
 ]
 

@@ -29,6 +29,9 @@ pub(crate) const CHARACTER_KEYS: &[&str] = &[
     "push_mass",
     "push_force",
     "up",
+    "climb_speed",
+    "swim_speed",
+    "swim_depth",
 ];
 
 /// `physics.character(obj, opts?)`.
@@ -73,6 +76,9 @@ pub(crate) fn character(lua: &Lua, (obj, opts): (Value, Option<Table>)) -> LuaRe
             "jump_buffer" => options.jump_buffer = non_negative(to_num(&value, &what)?, &what)?,
             "push_mass" => options.max_push_mass = non_negative(to_num(&value, &what)?, &what)?,
             "push_force" => options.push_force = non_negative(to_num(&value, &what)?, &what)?,
+            "climb_speed" => options.climb_speed = non_negative(to_num(&value, &what)?, &what)?,
+            "swim_speed" => options.swim_speed = non_negative(to_num(&value, &what)?, &what)?,
+            "swim_depth" => options.swim_depth = non_negative(to_num(&value, &what)?, &what)?,
             "up" => {
                 options.up = to_vec3(&value, &what)?;
                 if options.up.length_squared() < 1e-8 {
@@ -103,6 +109,22 @@ impl UserData for LuaCharacter {
         f.add_field_method_get("velocity", |_, this| Ok(vv(this.0.velocity())));
         f.add_field_method_get("on_platform", |_, this| Ok(this.0.on_platform().map(Obj)));
         f.add_field_method_get("crouching", |_, this| Ok(this.0.crouching()));
+        f.add_field_method_get("moving", |_, this| Ok(this.0.moving().name()));
+        f.add_field_method_get("in_water", |_, this| Ok(this.0.in_water()));
+        f.add_field_method_get("ground", |_, this| Ok(this.0.ground().map(Obj)));
+        f.add_field_method_get("ladder", |_, this| Ok(this.0.ladder().map(Obj)));
+        f.add_field_method_get("surface", |lua, this| {
+            with(lua, |w| {
+                let Some(ground) = this.0.ground() else { return Ok(None) };
+                let at = w.scene.world_position(this.0.object());
+                Ok(spark_core::surface::at(w, ground, at).map(str::to_string))
+            })
+        });
+        f.add_field_method_get("up", |_, this| Ok(vv(this.0.up())));
+        f.add_field_method_set("up", |lua, this, v: Value| {
+            let up = to_vec3(&v, "character.up")?;
+            with(lua, |w| this.0.set_up(w, up).map_err(rt))
+        });
         f.add_field_method_get("height", |_, this| Ok(this.0.height()));
     }
 
@@ -121,6 +143,16 @@ impl UserData for LuaCharacter {
         });
         // Returns whether the requested state was reached: standing up fails under a ceiling.
         m.add_method_mut("crouch", |lua, this, on: Option<bool>| with(lua, |w| this.0.crouch(w, on.unwrap_or(true)).map_err(rt)));
+        // True once for every `length` metres walked on the ground: play a footstep.
+        m.add_method_mut("footstep", |_, this, length: Num| Ok(this.0.take_stride(positive(length.0, "character:footstep")?)));
+        m.add_method_mut("drop", |_, this, ()| {
+            this.0.drop_down();
+            Ok(())
+        });
+        m.add_method_mut("let_go", |_, this, ()| {
+            this.0.let_go();
+            Ok(())
+        });
         m.add_method_mut("set_velocity", |_, this, v: Value| {
             let v = to_vec3(&v, "character:set_velocity")?;
             this.0.set_velocity(v);

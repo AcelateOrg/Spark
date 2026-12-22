@@ -22,8 +22,9 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 (1 kg), while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
-  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, solver_iterations, velocity, angular_velocity }`
-- `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
+  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, solver_iterations, surface, conveyor, one_way, climbable, zone, velocity, angular_velocity }`
+- `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`,
+  `convex` (the mesh cut into at most `pieces = 16` convex parts: a dynamic bowl holds things, a table has room below it)
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
   Without a 3D body, `obj.mass`, `obj.gravity_scale` and `obj.layer` are `nil`. Even with a body, `obj.mass` reads as
@@ -47,9 +48,10 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   `info.speed` is the magnitude of the relative linear velocity (m/s) before the contact solver, including this
   step's impulses and kinematic motion. It is zero on `collision_end`. `info.sensor` is true for sensors, which
   detect overlap without pushing.
-- `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
+- `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance, surface }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
-  `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
+  `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise), `one_way = false` (without
+  the platforms that are open from below)
 - `physics.raycast_all(origin, dir, max=1000, opts?)` -> every hit, nearest first
 - `physics.overlap(shape, position, opts?)` -> the objects touching a shape; `physics.sweep(shape, position, dir, max=1000, opts?)`
   -> the first hit of a moving shape (or nil). `shape`: a number (sphere radius), a vector (box size) or
@@ -83,6 +85,69 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   dynamic body moved by position on consecutive frames warns once: use velocity or forces to let contacts affect motion.
 - Querying an unknown layer is an error that lists the known layers.
 
+### Belts, platforms, surfaces
+
+```lua
+spawn(Mesh.box(8, 0.3, 2), "gray", { body = { type = "static", conveyor = vec3(2, 0, 0) } })   -- carries things along x
+spawn(Mesh.box(4, 0.2, 4), "gray", { body = { type = "static", one_way = true } })              -- jump up through it
+spawn(Mesh.box(9, 0.2, 9), "white", { body = { type = "static", surface = "ice" } })
+
+physics.surface("mud", { friction = 1.4, step = "sounds/mud.ogg" })
+local hit = raycast(camera.position, camera:forward(), 100)
+if hit and hit.surface then sound.play(physics.surface(hit.surface).hit) end
+```
+
+- `conveyor` is the speed of the surface in the space of the object; the body itself stays. Characters ride it too.
+- `one_way` lets things through from below, along the up of the object. A character falls through after `walker:drop()`.
+- `surface` names what a body is made of. Surfaces are tables of `surfaces.toml` in the folder of the game, or made with
+  `physics.surface(name, spec)`. `friction`, `bounciness` and `density` (kg per cubic metre, for bodies without a `mass`)
+  replace those of the body; all other keys are yours. Layers of a terrain have a `surface` as well, and a hit tells the
+  one of the strongest layer at its point.
+
+```toml
+# surfaces.toml
+[ice]
+friction = 0.02
+density = 900
+hit = "sounds/ice.ogg"
+```
+
+### Gravity and wind zones
+
+A `zone` changes how bodies move inside the collider, which is usually a sensor:
+
+```lua
+local planet = { type = "static", shape = "sphere", radius = 60, sensor = true, zone = { gravity = { type = "point", strength = 9 } } }
+local lift = { type = "static", shape = "box", size = vec3(3, 12, 3), sensor = true, zone = { gravity = vec3(0, 4, 0), damping = 0.5 } }
+local gale = { type = "static", shape = "box", size = vec3(40, 10, 40), sensor = true, zone = { wind = vec3(12, 0, 0), grip = 0.8 } }
+```
+
+- `gravity`: a vector in the space of the object, or `{ type = "point", strength, radius }` towards its middle; beyond
+  `radius` it falls with the square of the distance. Without it the gravity of the world stays. Where zones overlap, the
+  one with the highest `priority` decides.
+- `wind` in m/s with `grip` per second (1 = bodies reach most of its speed in a second); the winds of zones add up.
+  `damping` slows bodies down, per second.
+- `physics.gravity_at(point)` tells the gravity somewhere. Character controllers follow it; `obj:move` does not.
+
+### Joints that break, and joints axis by axis
+
+```lua
+local rope = physics.joint(hook, crate, { type = "ball", break_force = 5000 })
+crate:on("joint_broken", function(other, force) sound.play("sounds/snap.wav") end)
+
+local suspension = physics.joint(car, wheel, { type = "axes", axes = {
+    y = { limits = { -0.2, 0.2 }, position = 0, stiffness = 30000, damping = 2500 },
+    rx = "free",
+} })
+suspension:set_axis("y", { limits = { -0.2, 0.2 }, position = 0.1, stiffness = 30000, damping = 2500 })
+```
+
+- `break_force` (N) and `break_torque` (N m) tear a joint that has to hold more. Both objects get `joint_broken` with the
+  other one and the force; the global event gets both objects and the force. Such a joint is never a `multibody`.
+- `type = "axes"` describes a joint by its six axes, in the directions of the world when it is made (`axis` turns x):
+  `"free"`, `"locked"` (what is left out), limits `{ min, max }`, or a table with `limits` and a drive. A drive needs
+  `stiffness` to reach a `position` and `damping` to keep a `speed`; `force` is the most it can do.
+
 ### Compound colliders
 
 Give one body a list of primitives to leave gaps or offset the collision shape from its origin:
@@ -115,6 +180,8 @@ Signatures, field names, defaults and units for the items on this page. The full
 ```luau
 physics.gravity: vector
 physics.enabled: boolean
+physics.gravity_at(point: vector | Object) -> vector
+physics.surface(name: string, spec: SurfaceSpec?) -> SurfaceSpec?
 physics.layers_collide(a: string, b: string, collide: boolean?) -> boolean
 physics.raycast_all(origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit }
 physics.overlap(shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object }
@@ -125,6 +192,9 @@ physics.ragdoll(model: Object, opts: RagdollOptions?) -> Ragdoll
 physics.character(obj: Object, opts: CharacterOptions?) -> Character
 physics.water(spec: WaterSpec) -> Water
 ```
+
+- `gravity_at`: Gravity at a point, with the zones there.
+- `surface`: Reads a surface (nil when there is none), or makes or changes it.
 
 ### `raycast` (function)
 
@@ -147,27 +217,29 @@ type BodyType = "dynamic" | "static" | "kinematic"
 ### `ColliderPart` (type)
 
 ```luau
-type ColliderPart = { shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: (number | vector)?, radius: number?, height: number?, position: vector?, rotation: vector?, }
+type ColliderPart = { shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder" | "convex")?, size: (number | vector)?, radius: number?, height: number?, pieces: number?, position: vector?, rotation: vector?, }
 ```
 
-- `shape`: `("auto" | "box" | "sphere" | "capsule" | "cylinder")?` - Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh. Default "box".
+- `shape`: `("auto" | "box" | "sphere" | "capsule" | "cylinder" | "convex")?` - Primitive shape of this part. `auto` and `convex` are a ball of radius 0.5, independent of the object's mesh. Default "box".
 - `size`: `(number | vector)?` - Full size (width, height, depth). Default vec3(1, 1, 1). Used by "box".
 - `radius`: `number?` - Radius. Greater than 0. Default 0.5. Used by "sphere", "capsule", "cylinder".
 - `height`: `number?` - "capsule": Total height including the caps. Greater than 0. Default 2. "cylinder": Height. Greater than 0. Default 1.
+- `pieces`: `number?` - Most pieces; 1 = one hull around everything. Range 1 to 64. Default 16. Used by "convex".
 - `position`: `vector?` - Offset from the body origin before the object's scale is applied. Unit: m. Default vec3(0, 0, 0).
 - `rotation`: `vector?` - Local pitch, yaw and roll relative to the body. Scene files use degrees; Luau uses radians.
 
 ### `BodySpec` (type)
 
 ```luau
-type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: vector?, }
+type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder" | "convex")?, size: (number | vector)?, radius: number?, height: number?, pieces: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, surface: string?, conveyor: vector?, one_way: boolean?, climbable: boolean?, zone: ForceZone?, velocity: vector?, angular_velocity: vector?, }
 ```
 
 - `type`: `BodyType?` - How the body moves. Default "dynamic".
-- `shape`: `("auto" | "box" | "sphere" | "capsule" | "cylinder")?` - Collision shape in the object's local space. Default "auto".
+- `shape`: `("auto" | "box" | "sphere" | "capsule" | "cylinder" | "convex")?` - Collision shape in the object's local space. Default "auto".
 - `size`: `(number | vector)?` - Full size (width, height, depth). Default vec3(1, 1, 1). Used by "box".
 - `radius`: `number?` - Radius. Greater than 0. Default 0.5. Used by "sphere", "capsule", "cylinder".
 - `height`: `number?` - "capsule": Total height including the caps. Greater than 0. Default 2. "cylinder": Height. Greater than 0. Default 1.
+- `pieces`: `number?` - Most pieces; 1 = one hull around everything. Range 1 to 64. Default 16. Used by "convex".
 - `colliders`: `{ ColliderPart }?` - A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
 - `mass`: `number?` - Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1). Greater than 0.
 - `friction`: `number?` - Surface friction (0 = ice). At least 0. Default 0.5.
@@ -180,19 +252,27 @@ type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule"
 - `angular_damping`: `number?` - Slows the rotation down over time. Default 0.05.
 - `ccd`: `boolean?` - Continuous collision detection for fast objects (bullets). Default false.
 - `solver_iterations`: `number?` - Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the bottom of a tall stack stays firm without making the whole world more expensive. Range 0 to 64. Default 0.
+- `surface`: `string?` - What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here.
+- `conveyor`: `vector?` - Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays. Unit: m/s. Default vec3(0, 0, 0).
+- `one_way`: `boolean?` - Things pass through from below and land on top (along the object's up). Default false.
+- `climbable`: `boolean?` - Characters climb it: a ladder, a net, ivy. It may be a sensor. Default false.
+- `zone`: `ForceZone?` - Gravity and wind inside the collider.
 - `velocity`: `vector?` - World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
 - `angular_velocity`: `vector?` - World-space angular velocity (rad/s). Unit: rad/s. Default vec3(0, 0, 0).
 
 ### `Hit` (type)
 
 ```luau
-type Hit = { object: Object, point: vector, normal: vector, distance: number }
+type Hit = { object: Object, point: vector, normal: vector, distance: number, surface: string? }
 ```
+
+`surface` = what it is made of there: the name on the body, or the layer of the terrain.
 
 - `object`: `Object`
 - `point`: `vector`
 - `normal`: `vector`
 - `distance`: `number`
+- `surface`: `string?`
 
 ### `CollisionInfo` (type)
 
@@ -203,27 +283,51 @@ type CollisionInfo = { speed: number, sensor: boolean }
 - `speed`: `number`
 - `sensor`: `boolean`
 
+### `SurfaceSpec` (type)
+
+```luau
+type SurfaceSpec = { friction: number?, bounciness: number?, density: number?, [string]: any, }
+```
+
+What things are made of. Keys the engine does not know are kept for the game.
+
+- `friction`: `number?` - Instead of the friction of the body.
+- `bounciness`: `number?` - Instead of the bounciness of the body.
+- `density`: `number?` - kg per cubic metre, for bodies without a mass.
+- `[string]`: `any`
+
+### `JointAxis` (type)
+
+```luau
+type JointAxis = "locked" | "free" | { number } | { limits: ("free" | { number })?, position: number?, speed: number?, stiffness: number?, damping: number?, force: number?, }
+```
+
+One axis of a joint: held, free, between two limits, or driven. `x`, `y`, `z` are in metres, `rx`, `ry`, `rz` in radians.
+
 ### `QueryOptions` (type)
 
 ```luau
-type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
+type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean? }
 ```
 
-What a physics query looks at: `layers` = only these, `sensors` = sensors too.
+What a physics query looks at: `layers` = only these, `sensors` = sensors too, `one_way = false` = without the
+platforms that are open from below.
 
 - `ignore`: `Object?`
 - `layers`: `(string | { string })?`
 - `sensors`: `boolean?`
+- `one_way`: `boolean?`
 
 ### `ShapeQueryOptions` (type)
 
 ```luau
-type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
+type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean?, rotation: vector? }
 ```
 
 - `ignore`: `Object?`
 - `layers`: `(string | { string })?`
 - `sensors`: `boolean?`
+- `one_way`: `boolean?`
 - `rotation`: `vector?`
 
 ### `QueryShape` (type)

@@ -1540,7 +1540,7 @@ fn ground_below(world: &World, root: ObjectId, tip: Vec3, max_step: f32, layers:
     if max_step.is_nan() || max_step <= 0.0 {
         return None;
     }
-    let options = QueryOptions { ignore: Some(root), layers: layers.to_vec(), sensors: false };
+    let options = QueryOptions { ignore: Some(root), layers: layers.to_vec(), ..Default::default() };
     world
         .physics
         .raycast_all(tip + Vec3::Y * max_step, Vec3::NEG_Y, max_step * FOOT_IK_RAY_SPAN, &options)

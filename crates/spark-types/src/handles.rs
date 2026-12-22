@@ -319,4 +319,6 @@ pub struct QueryOptions {
     pub layers: Vec<String>,
     /// Sensors too (they are skipped otherwise).
     pub sensors: bool,
+    /// Without the platforms that let things pass from below.
+    pub skip_one_way: bool,
 }

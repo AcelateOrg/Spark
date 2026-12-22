@@ -73,6 +73,7 @@ pub mod skeleton2d;
 pub mod snapshot;
 pub mod spline;
 pub mod stream;
+pub mod surface;
 pub mod tasks;
 pub mod terrain;
 pub use spark_import::texture_import;

@@ -54,9 +54,9 @@ export type BlendMode = "auto" | "opaque" | "alpha" | "additive"
 
 -- @generated components begin
 export type ColliderPart = {
-    -- Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.
+    -- Primitive shape of this part. `auto` and `convex` are a ball of radius 0.5, independent of the object's mesh.
     -- Default "box".
-    shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?,
+    shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder" | "convex")?,
     -- Full size (width, height, depth).
     -- Default vec3(1, 1, 1).
     -- Used by "box".
@@ -68,6 +68,10 @@ export type ColliderPart = {
     -- "capsule": Total height including the caps. Greater than 0. Default 2.
     -- "cylinder": Height. Greater than 0. Default 1.
     height: number?,
+    -- Most pieces; 1 = one hull around everything.
+    -- Range 1 to 64. Default 16.
+    -- Used by "convex".
+    pieces: number?,
     -- Offset from the body origin before the object's scale is applied.
     -- Unit: m. Default vec3(0, 0, 0).
     position: vector?,
@@ -81,7 +85,7 @@ export type BodySpec = {
     type: BodyType?,
     -- Collision shape in the object's local space.
     -- Default "auto".
-    shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?,
+    shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder" | "convex")?,
     -- Full size (width, height, depth).
     -- Default vec3(1, 1, 1).
     -- Used by "box".
@@ -93,6 +97,10 @@ export type BodySpec = {
     -- "capsule": Total height including the caps. Greater than 0. Default 2.
     -- "cylinder": Height. Greater than 0. Default 1.
     height: number?,
+    -- Most pieces; 1 = one hull around everything.
+    -- Range 1 to 64. Default 16.
+    -- Used by "convex".
+    pieces: number?,
     -- A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
     colliders: { ColliderPart }?,
     -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
@@ -129,6 +137,19 @@ export type BodySpec = {
     -- bottom of a tall stack stays firm without making the whole world more expensive.
     -- Range 0 to 64. Default 0.
     solver_iterations: number?,
+    -- What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here.
+    surface: string?,
+    -- Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays.
+    -- Unit: m/s. Default vec3(0, 0, 0).
+    conveyor: vector?,
+    -- Things pass through from below and land on top (along the object's up).
+    -- Default false.
+    one_way: boolean?,
+    -- Characters climb it: a ladder, a net, ivy. It may be a sensor.
+    -- Default false.
+    climbable: boolean?,
+    -- Gravity and wind inside the collider.
+    zone: ForceZone?,
     -- World-space velocity (m/s). Written back by the simulation; set it to change it.
     -- Unit: m/s. Default vec3(0, 0, 0).
     velocity: vector?,
@@ -447,17 +468,41 @@ export type DestructibleSpec = {
 -- `{distance, mesh}`: from `distance` meters away the object draws `mesh`.
 export type LodLevel = { number | Mesh }
 
-export type Hit = { object: Object, point: vector, normal: vector, distance: number }
+-- `surface` = what it is made of there: the name on the body, or the layer of the terrain.
+export type Hit = { object: Object, point: vector, normal: vector, distance: number, surface: string? }
+-- What things are made of. Keys the engine does not know are kept for the game.
+export type SurfaceSpec = {
+    -- Instead of the friction of the body.
+    friction: number?,
+    -- Instead of the bounciness of the body.
+    bounciness: number?,
+    -- kg per cubic metre, for bodies without a mass.
+    density: number?,
+    [string]: any,
+}
 export type CollisionInfo = { speed: number, sensor: boolean }
--- What a physics query looks at: `layers` = only these, `sensors` = sensors too.
-export type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
-export type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
+-- What a physics query looks at: `layers` = only these, `sensors` = sensors too, `one_way = false` = without the
+-- platforms that are open from below.
+export type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean? }
+export type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean?, rotation: vector? }
 export type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }
 export type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
 -- A sphere radius, a box size or a shape with its keys.
 export type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
+-- One axis of a joint: held, free, between two limits, or driven. `x`, `y`, `z` are in metres, `rx`, `ry`, `rz` in radians.
+export type JointAxis = "locked" | "free" | { number } | {
+    limits: ("free" | { number })?,
+    -- Where the drive pulls it, with `stiffness` (N/m or N m/rad).
+    position: number?,
+    -- The speed the drive keeps, with `damping` (N s/m or N m s/rad).
+    speed: number?,
+    stiffness: number?,
+    damping: number?,
+    -- Strongest force or torque of the drive. Default no limit.
+    force: number?,
+}
 export type JointOptions = {
-    type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?,
+    type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring" | "axes")?,
     anchor: (vector | Object)?,
     axis: vector?,
     limits: { number }?,
@@ -466,6 +511,12 @@ export type JointOptions = {
     stiffness: number?,
     damping: number?,
     collide: boolean?,
+    -- For `type = "axes"`: how each axis moves. The ones left out are locked.
+    axes: { x: JointAxis?, y: JointAxis?, z: JointAxis?, rx: JointAxis?, ry: JointAxis?, rz: JointAxis? }?,
+    -- Force (N) that tears the joint: event "joint_broken". Default none.
+    break_force: number?,
+    -- Torque (N m) that twists it off. Default none.
+    break_torque: number?,
     -- Solve the pair as one articulation with its neighbours, so a long chain stays together under load. Default false.
     multibody: boolean?,
     -- Constraint softness: 0 = rigid, 1 = springy. Default 0.
@@ -556,6 +607,12 @@ export type CharacterOptions = {
     push_force: number?,
     -- Up axis of the character. Default: (0, 1, 0).
     up: vector?,
+    -- Speed on ladders in m/s; 0 = does not climb. Default: 3.
+    climb_speed: number?,
+    -- Speed in water in m/s. Default: 3.5.
+    swim_speed: number?,
+    -- Share of the capsule under water at which it swims; above 1 = never. Default: 0.7.
+    swim_depth: number?,
 }
 export type WaveSpec = {
     -- Peak height of the wave sum, in metres.
@@ -986,6 +1043,8 @@ declare extern type Joint with
     alive: boolean
     function remove(self): boolean
     function set_motor(self, speed: number?, force: number?): ()
+    -- Changes one axis of a joint with `type = "axes"`.
+    function set_axis(self, axis: "x" | "y" | "z" | "rx" | "ry" | "rz", rule: JointAxis): ()
 end
 
 -- A chain of capsule bodies joined by ball joints, drawn as one smooth tube.
@@ -1030,6 +1089,18 @@ declare extern type Character with
     crouching: boolean
     -- Capsule height currently used, in meters (the standing or crouching height).
     height: number
+    -- How it moves now.
+    moving: "walking" | "climbing" | "swimming"
+    -- Share of the capsule under water, 0..1.
+    in_water: number
+    -- What it stands on, whatever its body type.
+    ground: Object?
+    -- What the ground is made of (see `physics.surface`).
+    surface: string?
+    -- The object it climbs.
+    ladder: Object?
+    -- Its up axis. Writing turns the character: set it to the opposite of the gravity to walk around a planet.
+    up: vector
     -- Moves with `direction` (length 0..1, 1 = full speed) for `dt` seconds. Returns the actual world movement
     -- and whether the character is grounded afterwards. Call once per fixed_update with the fixed step.
     function move(self, direction: vector, dt: number): (vector, boolean)
@@ -1039,6 +1110,12 @@ declare extern type Character with
     function crouch(self, on: boolean?): boolean
     -- Replaces the velocity (a teleport, an external impulse); the terminal velocity still caps the fall.
     function set_velocity(self, v: vector): ()
+    -- True once for every `length` metres walked on the ground: the moment to play a step.
+    function footstep(self, length: number): boolean
+    -- Falls through the `one_way` platform it stands on.
+    function drop(self): ()
+    -- Lets go of a ladder.
+    function let_go(self): ()
 end
 
 declare extern type Joint2d with
@@ -1569,6 +1646,17 @@ declare extern type Object with
     -- bottom of a tall stack stays firm without making the whole world more expensive.
     -- Range 0 to 64. Default 0.
     solver_iterations: number
+    -- What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here.
+    surface: string
+    -- Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays.
+    -- Unit: m/s. Default vec3(0, 0, 0).
+    conveyor: vector
+    -- Things pass through from below and land on top (along the object's up).
+    -- Default false.
+    one_way: boolean
+    -- Characters climb it: a ladder, a net, ivy. It may be a sensor.
+    -- Default false.
+    climbable: boolean
     -- World-space velocity (m/s). Written back by the simulation; set it to change it.
     -- Unit: m/s. Default vec3(0, 0, 0).
     velocity: vector
@@ -1991,6 +2079,8 @@ export type TerrainLayer = {
     normal_map: (Texture | string)?,
     -- Metres covered by one texture repeat; must be positive. Default 8.
     tiling: number?,
+    -- What it is made of: a name from `surfaces.toml`. Hits and steps tell it.
+    surface: string?,
 }
 
 -- A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image (8 or 16 bit PNG) or raw `.r16` path, or nil for flat.
@@ -2746,6 +2836,10 @@ declare function timeline(cues: { TimelineCue }): Timeline
 declare physics: {
     gravity: vector,
     enabled: boolean,
+    -- Gravity at a point, with the zones there.
+    gravity_at: (point: vector | Object) -> vector,
+    -- Reads a surface (nil when there is none), or makes or changes it.
+    surface: (name: string, spec: SurfaceSpec?) -> SurfaceSpec?,
     layers_collide: (a: string, b: string, collide: boolean?) -> boolean,
     raycast_all: (origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit },
     overlap: (shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object },
@@ -3252,7 +3346,8 @@ declare save: {
     migrate: (version: number, steps: { [number]: (data: { [string]: any }) -> { [string]: any }? }) -> number,
 }
 
-export type NavMode = "grid" | "mesh"
+-- The kind of the main surface, or the name another one was baked with.
+export type NavMode = "grid" | "mesh" | string
 export type NavArea = { name: string, min: vector, max: vector, cost: number? }
 export type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
 
@@ -3380,13 +3475,13 @@ end
 declare nav: {
     bake: (opts: {
         min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
-        ignore: Object?, layers: (string | { string })?,
+        ignore: Object?, layers: (string | { string })?, name: string?,
     }) -> number,
     -- A grid for a large world, up to 400 million cells, baked tile by tile: near the camera and the agents first, `speed`
     -- tiles per fixed step (default 2), or everything now with `wait`. Returns the number of tiles.
     world: (opts: {
         min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
-        ignore: Object?, layers: (string | { string })?, wait: boolean?, speed: number?,
+        ignore: Object?, layers: (string | { string })?, name: string?, wait: boolean?, speed: number?,
     }) -> number,
     -- Share of the surface that is baked, 0..1.
     ready: () -> number,
@@ -3395,7 +3490,7 @@ declare nav: {
     -- Bake merged polygons, clearance-tested portals and authored traversals. Does not overwrite the grid.
     bake_mesh: (opts: {
         min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
-        ignore: Object?, layers: (string | { string })?, areas: { NavArea }?, links: { NavLink }?,
+        ignore: Object?, layers: (string | { string })?, name: string?, areas: { NavArea }?, links: { NavLink }?,
     }) -> number,
     -- Inspect up to 4096 baked polygons by 1-based index, for debug drawing.
     polygons: (first: number?, count: number?) -> { { vertices: { vector }, area: string } },
@@ -3403,7 +3498,7 @@ declare nav: {
     nearest: (point: vector | Object, reach: number?, mode: NavMode?) -> vector?,
     go: (object: Object, target: vector | Object, opts: {
         speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?,
-        avoidance_priority: number?, mode: NavMode?,
+        avoidance_priority: number?, mode: NavMode?, surface: NavMode?,
     }?) -> boolean,
     -- Remaining world-space waypoints of the object's trip; nil if it has no agent.
     route: (object: Object) -> { vector }?,

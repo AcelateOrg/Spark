@@ -1023,6 +1023,7 @@ enum ShapeSnap {
     Sphere { radius: f32 },
     Capsule { radius: f32, height: f32 },
     Cylinder { radius: f32, height: f32 },
+    Convex { pieces: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1054,7 +1055,12 @@ struct BodySnap {
     impulse: [f32; 3],
     torque_impulse: [f32; 3],
     force: [f32; 3],
+    /// The rest of the component by the names of its fields.
+    more: Vec<(String, ValueSnap)>,
 }
+
+/// Fields of a body that a snapshot keeps as values, when they are not at their defaults.
+const BODY_VALUES: [&str; 5] = ["surface", "conveyor", "one_way", "climbable", "zone"];
 
 /// [`Shape2d`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1495,7 +1501,13 @@ fn object_from_snap(snap: &ObjectSnap) -> Result<Object, SnapshotError> {
 }
 
 fn body_snap(body: &Body) -> BodySnap {
+    let plain = Body::default();
+    let more = BODY_VALUES.iter().filter_map(|&name| {
+        let value = body.get(name).ok()?;
+        (plain.get(name).ok()? != value).then(|| (name.to_string(), value_snap(&value)))
+    });
     BodySnap {
+        more: more.collect(),
         kind: KindSnap::of(body.kind),
         shape: shape_snap(body.shape),
         colliders: body
@@ -1527,7 +1539,7 @@ fn body_snap(body: &Body) -> BodySnap {
 }
 
 fn body_from_snap(snap: &BodySnap) -> Body {
-    Body {
+    let mut body = Body {
         kind: snap.kind.back(),
         shape: shape_from_snap(snap.shape),
         colliders: snap
@@ -1557,7 +1569,15 @@ fn body_from_snap(snap: &BodySnap) -> Body {
         force: Vec3::from_array(snap.force),
         // Written by the next physics step from the volume the body is in; a snapshot does not restore a wet body.
         in_water: 0.0,
+        ..Body::default()
+    };
+    for (name, value) in &snap.more {
+        let set = value_from_snap(value).map_err(|e| e.to_string()).and_then(|v| body.set(name, v).map_err(|e| e.to_string()));
+        if let Err(e) = set {
+            log::warn!("snapshot: body: {e}");
+        }
     }
+    body
 }
 
 fn shape_snap(shape: Shape) -> ShapeSnap {
@@ -1567,6 +1587,7 @@ fn shape_snap(shape: Shape) -> ShapeSnap {
         Shape::Sphere { radius } => ShapeSnap::Sphere { radius },
         Shape::Capsule { radius, height } => ShapeSnap::Capsule { radius, height },
         Shape::Cylinder { radius, height } => ShapeSnap::Cylinder { radius, height },
+        Shape::Convex { pieces } => ShapeSnap::Convex { pieces },
     }
 }
 
@@ -1577,6 +1598,7 @@ fn shape_from_snap(snap: ShapeSnap) -> Shape {
         ShapeSnap::Sphere { radius } => Shape::Sphere { radius },
         ShapeSnap::Capsule { radius, height } => Shape::Capsule { radius, height },
         ShapeSnap::Cylinder { radius, height } => Shape::Cylinder { radius, height },
+        ShapeSnap::Convex { pieces } => Shape::Convex { pieces },
     }
 }
 

@@ -79,8 +79,23 @@ pub fn bake_world(world: &mut World, spec: &NavSpec, speed: usize, wait: bool) -
     Ok(count)
 }
 
+/// Does something for the main surface and for every one with a name.
+fn everywhere(world: &mut World, mut act: impl FnMut(&mut World)) {
+    for sheet in 0..world.nav.sheets() {
+        world.nav.swap(sheet);
+        act(world);
+        world.nav.swap(sheet);
+    }
+}
+
 /// Has the tiles that touch a box baked again: something was built or torn down there. Returns their number.
 pub fn refresh(world: &mut World, min: Vec3, max: Vec3) -> usize {
+    let mut tiles = 0;
+    everywhere(world, |w| tiles += refresh_tiles(w, min, max));
+    tiles
+}
+
+fn refresh_tiles(world: &mut World, min: Vec3, max: Vec3) -> usize {
     let tiles = world.nav.grid.tiles_in([min.x, min.z], [max.x, max.z]);
     let Some(baking) = &mut world.nav.baking else { return 0 };
     baking.waiting.extend(&tiles);
@@ -116,7 +131,7 @@ fn keep_baking(world: &mut World) {
         changed.push((id.0, terrain.stamp(), lo, hi));
     }
     for (id, stamp, min, max) in changed {
-        refresh(world, min, max);
+        refresh_tiles(world, min, max);
         if let Some(b) = &mut world.nav.baking {
             b.ground.insert(id, stamp);
         }
@@ -208,19 +223,21 @@ fn refresh_carves(world: &mut World) {
     if wanted == world.nav.carves {
         return;
     }
-    let regions: Vec<(Vec3, Vec3)> = wanted.iter().map(|&(_, min, max)| (min, max)).collect();
-    let span = union_span(carve_span(&regions), carve_span(&world.nav.carve_regions()));
     let before = std::mem::replace(&mut world.nav.carves, wanted);
     // Only around what moved: two obstacles may stand at opposite ends of the world.
-    let now = &world.nav.carves;
-    let moved: Vec<(Vec3, Vec3)> =
-        before.iter().filter(|o| !now.contains(o)).chain(now.iter().filter(|o| !before.contains(o))).map(|o| (o.1, o.2)).collect();
-    let mut grid_changed = false;
-    for part in moved {
-        grid_changed |= world.nav.grid.apply_carves(&regions, part);
-    }
-    let mesh_changed = world.nav.mesh.as_mut().is_some_and(|m| m.apply_carves(&regions, span));
-    if grid_changed || mesh_changed {
+    let mut changed = false;
+    everywhere(world, |world| {
+        let nav = &mut world.nav;
+        let regions = nav.carve_regions();
+        let span = union_span(carve_span(&regions), carve_span(&nav.grown(before.iter())));
+        let now = &nav.carves;
+        let moved = before.iter().filter(|o| !now.contains(o)).chain(now.iter().filter(|o| !before.contains(o)));
+        for part in nav.grown(moved) {
+            changed |= nav.grid.apply_carves(&regions, part);
+        }
+        changed |= nav.mesh.as_mut().is_some_and(|m| m.apply_carves(&regions, span));
+    });
+    if changed {
         for agent in world.nav.agents.values_mut() {
             agent.replan = true;
         }
@@ -246,7 +263,7 @@ pub fn go_on(
     priority: f32,
 ) -> bool {
     let Some(obj) = world.scene.get(id) else { return false };
-    if mode == NavMode::Mesh && (obj.body2d.is_some() || obj.body.as_ref().is_some_and(|b| b.kind != crate::BodyKind::Kinematic)) {
+    if mode.is_mesh() && (obj.body2d.is_some() || obj.body.as_ref().is_some_and(|b| b.kind != crate::BodyKind::Kinematic)) {
         return false;
     }
     let from = feet(world, id);
@@ -392,7 +409,7 @@ pub fn update(world: &mut World, dt: f32) {
         return;
     }
     world.nav.obstacles.retain(|id, _| world.scene.contains(*id));
-    keep_baking(world);
+    everywhere(world, keep_baking);
     // Re-cut the tiles a moved carving obstacle covers before the agents look at their routes.
     refresh_carves(world);
     if world.nav.agents.is_empty() {
@@ -438,7 +455,7 @@ pub fn update(world: &mut World, dt: f32) {
         while a.next + 1 >= a.path.len()
             && let Some(rest) = a.rest.take()
         {
-            let Some(more) = world.nav.extend(&rest, a.target) else {
+            let Some(more) = world.nav.extend(&rest, a.target, a.mode) else {
                 replan(&world.nav, a, here);
                 break;
             };

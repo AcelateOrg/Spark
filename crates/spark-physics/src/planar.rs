@@ -557,7 +557,8 @@ fn joint_data(j: &Joint2d) -> GenericJoint {
         builder.build()
     };
     match j.kind {
-        JointKind::Fixed => frames(JointAxesMask::LOCKED_FIXED_AXES).build(),
+        // `physics2d.joint` has no type for the second one.
+        JointKind::Fixed | JointKind::Axes(_) => frames(JointAxesMask::LOCKED_FIXED_AXES).build(),
         JointKind::Hinge { limits } => motor(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, limits),
         JointKind::Ball => motor(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, None),
         // In 2D only the twist around the bone axis exists; swing would leave the plane.

@@ -219,6 +219,7 @@ fn ball_joint(world: &World, a: ObjectId, b: ObjectId, at: Vec3, articulated: bo
         // Rapier calls a soft constraint "softness 1"; the script-facing name is stiffness, and a rigid rope is the
         // common case, so keep the joint on rapier's exact rigid default rather than a very stiff spring.
         softness: (stiffness < 1.0).then(|| (1.0 - stiffness).clamp(0.0, 1.0)),
+        strength: [f32::INFINITY; 2],
     }
 }
 
@@ -269,7 +270,7 @@ fn shape_reach(world: &World, object: &crate::scene::Object, shape: Shape, dir: 
             half * dir.y.abs() + r
         }
         Shape::Cylinder { radius, height } => cylinder_reach(radius, height),
-        Shape::Auto => {
+        Shape::Auto | Shape::Convex { .. } => {
             let bounds = object.local_bounds();
             if bounds.is_empty() {
                 return 0.5 * scale.max_element();

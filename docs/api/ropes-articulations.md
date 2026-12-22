@@ -95,10 +95,10 @@ rope:remove() -> boolean
 ### `JointOptions` (type)
 
 ```luau
-type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, multibody: boolean?, softness: number?, }
+type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring" | "axes")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, axes: { x: JointAxis?, y: JointAxis?, z: JointAxis?, rx: JointAxis?, ry: JointAxis?, rz: JointAxis? }?, break_force: number?, break_torque: number?, multibody: boolean?, softness: number?, }
 ```
 
-- `type`: `("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?`
+- `type`: `("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring" | "axes")?`
 - `anchor`: `(vector | Object)?`
 - `axis`: `vector?`
 - `limits`: `{ number }?`
@@ -107,6 +107,9 @@ type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "s
 - `stiffness`: `number?`
 - `damping`: `number?`
 - `collide`: `boolean?`
+- `axes`: `{ x: JointAxis?, y: JointAxis?, z: JointAxis?, rx: JointAxis?, ry: JointAxis?, rz: JointAxis? }?` - For `type = "axes"`: how each axis moves. The ones left out are locked.
+- `break_force`: `number?` - Force (N) that tears the joint: event "joint_broken". Default none.
+- `break_torque`: `number?` - Torque (N m) that twists it off. Default none.
 - `multibody`: `boolean?` - Solve the pair as one articulation with its neighbours, so a long chain stays together under load. Default false.
 - `softness`: `number?` - Constraint softness: 0 = rigid, 1 = springy. Default 0.
 
@@ -116,5 +119,8 @@ type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "s
 joint.alive: boolean
 joint:remove() -> boolean
 joint:set_motor(speed: number?, force: number?)
+joint:set_axis(axis: "x" | "y" | "z" | "rx" | "ry" | "rz", rule: JointAxis)
 ```
+
+- `set_axis`: Changes one axis of a joint with `type = "axes"`.
 

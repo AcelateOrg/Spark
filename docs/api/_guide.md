@@ -1562,8 +1562,9 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 (1 kg), while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
-  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, solver_iterations, velocity, angular_velocity }`
-- `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
+  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, solver_iterations, surface, conveyor, one_way, climbable, zone, velocity, angular_velocity }`
+- `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`,
+  `convex` (the mesh cut into at most `pieces = 16` convex parts: a dynamic bowl holds things, a table has room below it)
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
   Without a 3D body, `obj.mass`, `obj.gravity_scale` and `obj.layer` are `nil`. Even with a body, `obj.mass` reads as
@@ -1587,9 +1588,10 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   `info.speed` is the magnitude of the relative linear velocity (m/s) before the contact solver, including this
   step's impulses and kinematic motion. It is zero on `collision_end`. `info.sensor` is true for sensors, which
   detect overlap without pushing.
-- `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
+- `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance, surface }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
-  `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
+  `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise), `one_way = false` (without
+  the platforms that are open from below)
 - `physics.raycast_all(origin, dir, max=1000, opts?)` -> every hit, nearest first
 - `physics.overlap(shape, position, opts?)` -> the objects touching a shape; `physics.sweep(shape, position, dir, max=1000, opts?)`
   -> the first hit of a moving shape (or nil). `shape`: a number (sphere radius), a vector (box size) or
@@ -1622,6 +1624,69 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 - Kinematic bodies reject writes to `velocity` and `angular_velocity`; change the transform or use `obj:move`. A
   dynamic body moved by position on consecutive frames warns once: use velocity or forces to let contacts affect motion.
 - Querying an unknown layer is an error that lists the known layers.
+
+### Belts, platforms, surfaces
+
+```lua
+spawn(Mesh.box(8, 0.3, 2), "gray", { body = { type = "static", conveyor = vec3(2, 0, 0) } })   -- carries things along x
+spawn(Mesh.box(4, 0.2, 4), "gray", { body = { type = "static", one_way = true } })              -- jump up through it
+spawn(Mesh.box(9, 0.2, 9), "white", { body = { type = "static", surface = "ice" } })
+
+physics.surface("mud", { friction = 1.4, step = "sounds/mud.ogg" })
+local hit = raycast(camera.position, camera:forward(), 100)
+if hit and hit.surface then sound.play(physics.surface(hit.surface).hit) end
+```
+
+- `conveyor` is the speed of the surface in the space of the object; the body itself stays. Characters ride it too.
+- `one_way` lets things through from below, along the up of the object. A character falls through after `walker:drop()`.
+- `surface` names what a body is made of. Surfaces are tables of `surfaces.toml` in the folder of the game, or made with
+  `physics.surface(name, spec)`. `friction`, `bounciness` and `density` (kg per cubic metre, for bodies without a `mass`)
+  replace those of the body; all other keys are yours. Layers of a terrain have a `surface` as well, and a hit tells the
+  one of the strongest layer at its point.
+
+```toml
+# surfaces.toml
+[ice]
+friction = 0.02
+density = 900
+hit = "sounds/ice.ogg"
+```
+
+### Gravity and wind zones
+
+A `zone` changes how bodies move inside the collider, which is usually a sensor:
+
+```lua
+local planet = { type = "static", shape = "sphere", radius = 60, sensor = true, zone = { gravity = { type = "point", strength = 9 } } }
+local lift = { type = "static", shape = "box", size = vec3(3, 12, 3), sensor = true, zone = { gravity = vec3(0, 4, 0), damping = 0.5 } }
+local gale = { type = "static", shape = "box", size = vec3(40, 10, 40), sensor = true, zone = { wind = vec3(12, 0, 0), grip = 0.8 } }
+```
+
+- `gravity`: a vector in the space of the object, or `{ type = "point", strength, radius }` towards its middle; beyond
+  `radius` it falls with the square of the distance. Without it the gravity of the world stays. Where zones overlap, the
+  one with the highest `priority` decides.
+- `wind` in m/s with `grip` per second (1 = bodies reach most of its speed in a second); the winds of zones add up.
+  `damping` slows bodies down, per second.
+- `physics.gravity_at(point)` tells the gravity somewhere. Character controllers follow it; `obj:move` does not.
+
+### Joints that break, and joints axis by axis
+
+```lua
+local rope = physics.joint(hook, crate, { type = "ball", break_force = 5000 })
+crate:on("joint_broken", function(other, force) sound.play("sounds/snap.wav") end)
+
+local suspension = physics.joint(car, wheel, { type = "axes", axes = {
+    y = { limits = { -0.2, 0.2 }, position = 0, stiffness = 30000, damping = 2500 },
+    rx = "free",
+} })
+suspension:set_axis("y", { limits = { -0.2, 0.2 }, position = 0.1, stiffness = 30000, damping = 2500 })
+```
+
+- `break_force` (N) and `break_torque` (N m) tear a joint that has to hold more. Both objects get `joint_broken` with the
+  other one and the force; the global event gets both objects and the force. Such a joint is never a `multibody`.
+- `type = "axes"` describes a joint by its six axes, in the directions of the world when it is made (`axis` turns x):
+  `"free"`, `"locked"` (what is left out), limits `{ min, max }`, or a table with `limits` and a drive. A drive needs
+  `stiffness` to reach a `position` and `damping` to keep a `speed`; `force` is the most it can do.
 
 ### Compound colliders
 
@@ -1716,6 +1781,35 @@ end
 - Fields: `object`, `grounded`, `ground_normal`, `velocity` (m/s), `on_platform` (or nil), `crouching`, `height`.
   `set_velocity(v)` replaces the velocity for a teleport or an external impulse. The object needs one capsule body (not
   a compound one); defaults come from the collider when `radius` / `height` are omitted.
+
+### Ladders, swimming, planets, steps
+
+```lua
+local ladder = group({ position = vec3(0, 2, -1), body = {
+    type = "static", shape = "box", size = vec3(1, 4, 0.2), sensor = true, climbable = true,
+} })
+
+function fixed_update(dt)
+    walker.up = -vector.normalize(physics.gravity_at(hero))   -- only for a game with planets
+    walker:move(wish, dt)
+    if walker:footstep(0.8) then
+        local ground = walker.surface and physics.surface(walker.surface)
+        sound.play(if ground then ground.step else "sounds/step.ogg")
+    end
+end
+```
+
+- `moving` is `"walking"`, `"climbing"` or `"swimming"`; `move` takes the same wish in all three.
+- **Ladders.** Walking into a body with `climbable = true` (a sensor or not) catches it. The wish towards it climbs up,
+  away from it down, aside along it; at the top the character steps over the edge. `jump()` pushes off, `let_go()` lets
+  go. It keeps to a ladder that moves. `climb_speed` is the speed, 0 turns climbing off.
+- **Swimming** starts when more than `swim_depth` of the capsule is under a water surface. There is no gravity; the wish
+  may point up and down (use the direction of the camera), the flow of the water carries along, and without a wish the
+  character floats up. `jump()` near the surface leaps out onto a shore. `in_water` is the share under water.
+- **Gravity** comes from the zones at the place. `up` can be written: the capsule turns with it.
+- **Steps.** `footstep(length)` is true once for every `length` metres walked on the ground, however fast. `ground` is the
+  object below, `surface` the name of what it is made of there.
+- `drop()` falls through a `one_way` platform.
 
 ## Water
 
@@ -2178,6 +2272,10 @@ nav.go(enemy, player, { speed = 3 })
   tiles first and walked out in detail as the agent goes, so they may be a little longer than the shortest. Trees and other
   solid instances count even far from the camera. Sculpted terrain is baked again by itself; after other
   changes call `nav.refresh(min, max)`.
+- **Units of several sizes** need a surface each: `nav.bake({ ..., radius = 1.5, height = 3.5, name = "big" })` (also
+  `nav.bake_mesh` and `nav.world`) makes one beside the main one. Its name is the `mode` of `nav.path` and `nav.nearest` and
+  the `surface` of `nav.go`; a `nav_agent` component has it as `surface`. Links, prices and carving obstacles count for all
+  of them; an obstacle keeps more room for wider units. At most 15.
 - `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
 - `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true, avoidance_priority = 0.5 })` -> false when
   there is no way. `max_speed` is another name for `speed`. The object walks in `fixed_update`, keeps away from other

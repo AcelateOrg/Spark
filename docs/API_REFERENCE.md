@@ -203,9 +203,11 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `BodyType` (type)
 - `ColliderPart` (type)
 - `BodySpec` (type)
-- `Hit` (type)
+- `Hit` (type) - `surface` = what it is made of there: the name on the body, or the layer of the terrain.
 - `CollisionInfo` (type)
-- `QueryOptions` (type) - What a physics query looks at: `layers` = only these, `sensors` = sensors too.
+- `SurfaceSpec` (type) - What things are made of. Keys the engine does not know are kept for the game.
+- `JointAxis` (type) - One axis of a joint: held, free, between two limits, or driven. `x`, `y`, `z` are in metres, `rx`, `ry`, `rz` in radians.
+- `QueryOptions` (type) - What a physics query looks at: `layers` = only these, `sensors` = sensors too, `one_way = false` = without the
 - `ShapeQueryOptions` (type)
 - `QueryShape` (type) - A sphere radius, a box size or a shape with its keys.
 - `RagdollOptions` (type)
@@ -216,7 +218,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 [Navigation and agents](api/navigation.md) - Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
 
 - `nav` (table) - Walkable places of the level (made from its physics bodies), paths and walking objects.
-- `NavMode` (type)
+- `NavMode` (type) - The kind of the main surface, or the name another one was baked with.
 - `NavArea` (type)
 - `NavLink` (type)
 

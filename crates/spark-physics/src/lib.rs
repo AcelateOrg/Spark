@@ -10,6 +10,8 @@
 
 mod collider_debug;
 mod compound;
+mod contacts;
+mod convex;
 mod planar;
 mod vehicle;
 
@@ -27,7 +29,7 @@ use rapier3d::prelude::{
     PhysicsWorld, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RopeJointBuilder, SharedShape, SpringCoefficients,
     SpringJointBuilder,
 };
-use spark_core::physics::{BallLimits, BallMotor, MAX_LAYERS};
+use spark_core::physics::{AxisLimit, AxisRule, BallLimits, BallMotor, MAX_LAYERS, Pull};
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
     QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec2, Vec3, Water, WaterEvent, World, layer_name,
@@ -126,6 +128,7 @@ fn part_extents(shape: Shape, scale: Vec3) -> (Vec3, f32) {
             let half = full * 0.5;
             (half, full.x * full.y * full.z)
         }
+        Shape::Convex { .. } => part_extents(Shape::Auto, scale),
         Shape::Capsule { radius, height } => {
             let r = (radius * radial).max(0.0);
             let h = (height * s.y).max(2.0 * r);
@@ -259,8 +262,12 @@ struct ColliderKey {
 #[derive(Clone, Copy, PartialEq)]
 struct ColliderSettings {
     mass: Option<f32>,
+    density: f32,
     friction: f32,
     bounciness: f32,
+    /// Its contacts are looked at before they are solved.
+    special: bool,
+    one_way: bool,
     sensor: bool,
     /// A solid body that never moves. Two of them have nothing to tell each other, and a level has thousands that touch.
     still: bool,
@@ -277,8 +284,10 @@ impl ColliderSettings {
         c.set_collision_groups(self.groups);
         match self.mass {
             Some(m) => c.set_mass(m.max(1e-4)),
-            None => c.set_density(1.0),
+            None => c.set_density(self.density),
         }
+        c.user_data = (c.user_data & u128::from(u64::MAX)) | if self.one_way { contacts::ONE_WAY_MARK } else { 0 };
+        c.set_active_hooks(if self.special { rp::ActiveHooks::MODIFY_SOLVER_CONTACTS } else { rp::ActiveHooks::empty() });
     }
 }
 
@@ -346,6 +355,11 @@ struct Entry {
     water_id: u64,
     last_teleport_frame: Option<u64>,
     warned_teleport: bool,
+    /// Speed of the surface and whether things pass from below.
+    conveyor: Vec3,
+    one_way: bool,
+    /// What the zones made of it at the last step.
+    pull: Pull,
 }
 
 /// rapier3d-based physics backend.
@@ -454,6 +468,9 @@ impl RapierBackend {
         if let Some(e) = opts.ignore.and_then(|id| self.terrain_colliders.get(&id)).and_then(|body| self.entries.get(body)) {
             filter = filter.exclude_collider(e.collider);
         }
+        if opts.skip_one_way {
+            filter.predicate = Some(&contacts::solid);
+        }
         if !opts.layers.is_empty() {
             let bit = |name: &String| self.layers.iter().position(|l| l == layer_name(name)).map_or(0, |i| 1u32 << i);
             let mask = opts.layers.iter().map(bit).fold(0, |a, b| a | b);
@@ -514,6 +531,8 @@ impl RapierBackend {
             // Re-evaluate the live body kind on rebuild. Coupled distance axes (rope/spring)
             // and softened locked axes without a cable's extra degree of freedom need impulse joints.
             let articulated = j.multibody
+                // The solver tells what holds an impulse joint only.
+                && j.strength.iter().all(|s| s.is_infinite())
                 && self.world.bodies[b].is_dynamic()
                 && !matches!(j.kind, JointKind::Rope { .. } | JointKind::Spring { .. })
                 && (spring.is_some() || j.softness.unwrap_or_default() <= 0.0);
@@ -598,6 +617,10 @@ impl RapierBackend {
         }
         let collider = make_collider(world, id, o, body, &key);
         let (bh, ch) = self.world.insert(builder, collider);
+        // The first step already looks for it in the zones.
+        if let Some(c) = self.world.colliders.get(ch) {
+            self.world.broad_phase.set_aabb(&self.world.integration_parameters, ch, c.compute_aabb());
+        }
         self.entries.insert(
             id,
             Entry {
@@ -618,6 +641,9 @@ impl RapierBackend {
                 water_id: 0,
                 last_teleport_frame: None,
                 warned_teleport: false,
+                conveyor: body.conveyor,
+                one_way: body.one_way,
+                pull: Pull::default(),
             },
         );
         if let Some(tid) = o.terrain()
@@ -707,6 +733,8 @@ impl RapierBackend {
         let mut live_kind = live_body_cursor(ids.iter().copied());
         let retired: Vec<_> = self.entries.iter().filter_map(|(id, e)| (live_kind(id) != Some(e.kind)).then_some(*id)).collect();
         self.drop_joints_of(&retired);
+        world.physics_mut().zones =
+            ids.iter().map(|b| b.0).filter(|&id| world.scene[id].body.as_ref().is_some_and(|b| b.zone.is_some())).collect();
         for id in retired {
             self.remove(id);
         }
@@ -771,16 +799,20 @@ impl RapierBackend {
                 let t = world.terrains.get(id)?;
                 Some((id.0, o.terrain_tile().map_or_else(|| t.version(), |tile| t.tile_version(tile))))
             });
+            let made_of = if body.surface.is_empty() { None } else { world.physics().surfaces.get(&body.surface) };
             let key = ColliderKey {
                 shape: if basis.is_some() { Shape::Auto } else { body.shape },
-                mesh: if basis.is_none() && body.shape == Shape::Auto { o.mesh } else { None },
+                mesh: if basis.is_none() && matches!(body.shape, Shape::Auto | Shape::Convex { .. }) { o.mesh } else { None },
                 terrain,
                 scale,
                 basis,
                 settings: ColliderSettings {
                     mass: body.mass,
-                    friction: body.friction,
-                    bounciness: body.bounciness,
+                    density: made_of.and_then(|s| s.density).unwrap_or(1.0),
+                    friction: made_of.and_then(|s| s.friction).unwrap_or(body.friction),
+                    bounciness: made_of.and_then(|s| s.bounciness).unwrap_or(body.bounciness),
+                    one_way: body.one_way,
+                    special: body.one_way || body.conveyor != Vec3::ZERO,
                     sensor: body.sensor,
                     still: body.kind == BodyKind::Static && !body.sensor,
                     groups: InteractionGroups::new(
@@ -796,7 +828,7 @@ impl RapierBackend {
                     // Keep the collider handle. Removing it would lose the old pair's stop event
                     // and report another start for a contact that never actually ended.
                     let (bodies, colliders) = (&mut self.world.bodies, &mut self.world.colliders);
-                    let mass_changed = e.key.settings.mass != key.settings.mass;
+                    let mass_changed = e.key.settings.mass != key.settings.mass || e.key.settings.density != key.settings.density;
                     if geometry_changed {
                         // Reattachment also refreshes Rapier's CCD extent for the new geometry.
                         let next = make_collider(world, id, o, body, &key);
@@ -824,6 +856,16 @@ impl RapierBackend {
                     }
                     // A changed collider (another layer, another shape) must be noticed by what lies on it.
                     self.world.wake_up(e.body, true);
+                }
+                if e.conveyor != body.conveyor || e.one_way != body.one_way {
+                    (e.conveyor, e.one_way) = (body.conveyor, body.one_way);
+                    let pairs = self.world.narrow_phase.contact_pairs_with(e.collider);
+                    let touching: Vec<_> = pairs.flat_map(|p| [p.collider1, p.collider2]).collect();
+                    for collider in touching {
+                        if let Some(body) = self.world.colliders.get(collider).and_then(|c| c.parent()) {
+                            self.world.wake_up(body, true);
+                        }
+                    }
                 }
                 let rb = &mut self.world.bodies[e.body];
                 let config = BodyConfig::of(body);
@@ -1129,6 +1171,53 @@ impl RapierBackend {
         }
     }
 
+    /// Gravity, wind and thick air of the zones, for the bodies that touch them.
+    fn apply_zones(&mut self, world: &World, dt: f32) {
+        let mut pulls: BTreeMap<ObjectId, Pull> = BTreeMap::new();
+        for &id in &world.physics().zones {
+            let Some(zone) = world.scene.get(id).and_then(|o| o.body.as_ref()).and_then(|b| b.zone) else { continue };
+            let Some(collider) = self.entries.get(&id).and_then(|e| self.world.colliders.get(e.collider)) else { continue };
+            let filter = QueryFilter::only_dynamic().exclude_sensors().groups(collider.collision_groups());
+            for (handle, _) in self.world.intersect_shape(*collider.position(), collider.shape(), filter) {
+                let Some(body) = self.world.colliders.get(handle).and_then(|c| c.parent()) else { continue };
+                let rb = &self.world.bodies[body];
+                let other = ObjectId::from_bits(rb.user_data as u64);
+                // Reported once for every collider of a body, and it has one.
+                zone.add(&world.scene, id, sv(rb.center_of_mass()), pulls.entry(other).or_default());
+            }
+        }
+        for (id, e) in &mut self.entries {
+            let pull = pulls.remove(id).unwrap_or_default();
+            if pull == Pull::default() && e.pull == pull {
+                continue;
+            }
+            let rb = &mut self.world.bodies[e.body];
+            // A body at rest sleeps on until something changes for it.
+            let changed = pull != e.pull;
+            e.pull = pull;
+            let gravity = pull.gravity.map_or(Vec3::ZERO, |g| (g.1 - world.physics().gravity) * rb.gravity_scale());
+            let push = pull.push(sv(rb.linvel()), dt);
+            rb.add_force(rv((gravity + push) * rb.mass()), changed || push.length_squared() > 0.01);
+        }
+    }
+
+    /// Joints that held more than they can.
+    fn tear_joints(&mut self, world: &mut World, dt: f32) {
+        for (&id, made) in &self.joints {
+            let [force, torque] = made.made.strength;
+            if force.is_infinite() && torque.is_infinite() {
+                continue;
+            }
+            let JointHandle::Impulse(handle) = made.handle else { continue };
+            let Some(joint) = self.world.impulse_joints.get(handle) else { continue };
+            let held = joint.impulses.map(|i| i / dt.max(1e-6));
+            let (pull, twist) = (Vec3::new(held[0], held[1], held[2]).length(), Vec3::new(held[3], held[4], held[5]).length());
+            if pull > force || twist > torque {
+                world.physics_mut().break_joint(id, if pull > force { pull } else { twist });
+            }
+        }
+    }
+
     /// Finish applying impulses and sample the velocities used by contact callbacks.
     fn prepare_motion(&mut self, world: &mut World, dt: f32) {
         // Rapier and the scene are disjoint. Borrow only the actual cars mutably: no per-step
@@ -1188,14 +1277,17 @@ impl PhysicsBackend for RapierBackend {
         self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
 
         self.apply_water(world, dt);
+        self.apply_zones(world, dt);
         self.prepare_motion(world, dt);
 
         let (collision_send, collision_recv) = mpsc::channel();
         let (force_send, _force_recv) = mpsc::channel();
         let (tear_send, _tear_recv) = mpsc::channel();
         let collector = ChannelEventCollector::new(collision_send, force_send, tear_send);
-        self.world.step_with_events(&(), &collector);
+        let hooks = contacts::Hooks::new(&self.entries);
+        self.world.step_with_events(&hooks, &collector);
         self.write_back(world);
+        self.tear_joints(world, dt);
 
         while let Ok(event) = collision_recv.try_recv() {
             let (h1, h2, started) = match event {
@@ -1353,7 +1445,21 @@ impl PhysicsBackend for RapierBackend {
             at *= *offset;
         }
         // What the body does not collide with does not stop it either.
-        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(e.body).groups(collider.collision_groups());
+        let mut filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(e.body).groups(collider.collision_groups());
+        // A crouching character sweeps a shorter capsule than the body's collider.
+        let custom = match (options.radius, options.height) {
+            (Some(radius), Some(height)) => Some(SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius)),
+            _ => None,
+        };
+        let shape: &dyn rapier3d::parry::shape::Shape = match &custom {
+            Some(shape) => &**shape,
+            None => collider.shape(),
+        };
+        let passes = contacts::Passing { shape, at, desired: rv(desired), drop: options.drop, entries: &self.entries };
+        let stops = |_, other: &rp::Collider| passes.stops(other);
+        if self.entries.values().any(|e| e.one_way) {
+            filter.predicate = Some(&stops);
+        }
         let queries = self.world.query_pipeline_with_filter(filter);
         let controller = KinematicCharacterController {
             up: rv(if options.up.is_finite() && options.up.length_squared() > 1e-8 { options.up.normalize() } else { Vec3::Y }),
@@ -1367,15 +1473,6 @@ impl PhysicsBackend for RapierBackend {
             min_slope_slide_angle: options.slide_slope.clamp(0.0, std::f32::consts::FRAC_PI_2),
             slide: options.slide,
             ..Default::default()
-        };
-        // A crouching character sweeps a shorter capsule than the body's collider.
-        let custom = match (options.radius, options.height) {
-            (Some(radius), Some(height)) => Some(SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius)),
-            _ => None,
-        };
-        let shape: &dyn rapier3d::parry::shape::Shape = match &custom {
-            Some(shape) => &**shape,
-            None => collider.shape(),
         };
         // Rapier's platform carry comes from the kinematic body's velocity of the previous step, which can be stale
         // on the frame a platform starts moving. A controller that adds the platform shift to `desired` itself turns
@@ -1408,7 +1505,7 @@ fn query_shape(shape: Shape) -> SharedShape {
         Shape::Sphere { radius } => SharedShape::ball(radius),
         Shape::Capsule { radius, height } => SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius),
         Shape::Cylinder { radius, height } => SharedShape::cylinder(height * 0.5, radius),
-        Shape::Auto => SharedShape::ball(0.5),
+        Shape::Auto | Shape::Convex { .. } => SharedShape::ball(0.5),
     }
 }
 
@@ -1506,7 +1603,34 @@ fn rapier_joint(j: &Joint) -> GenericJoint {
             .contacts_enabled(j.collide)
             .build()
             .into(),
+        JointKind::Axes(rules) => axes_joint(j, &rules),
     }
+}
+
+/// The axes of a joint in the order of [`JointKind::Axes`].
+const AXES: [JointAxis; 6] = [JointAxis::LinX, JointAxis::LinY, JointAxis::LinZ, JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
+
+fn axes_joint(j: &Joint, rules: &[AxisRule; 6]) -> GenericJoint {
+    let locked = rules.iter().zip(AXES).filter(|(r, _)| r.limit == AxisLimit::Locked);
+    let locked = locked.fold(JointAxesMask::empty(), |mask, (_, axis)| mask | JointAxesMask::from(axis));
+    let mut b = GenericJointBuilder::new(locked)
+        .local_frame1(pose(j.frame_a.0, j.frame_a.1))
+        .local_frame2(pose(j.frame_b.0, j.frame_b.1))
+        .contacts_enabled(j.collide);
+    for (rule, axis) in rules.iter().zip(AXES) {
+        if rule.limit == AxisLimit::Locked {
+            continue;
+        }
+        if let AxisLimit::Range(limits) = rule.limit {
+            b = b.limits(axis, limits);
+        }
+        if let Some(d) = rule.drive {
+            b = b.set_motor(axis, d.position, d.speed, d.stiffness, d.damping).motor_max_force(axis, d.force);
+            // Newtons and metres, whatever the bodies weigh.
+            b = b.motor_model(axis, rp::MotorModel::ForceBased);
+        }
+    }
+    b.build()
 }
 
 /// Shape and local pose shared by the simulator and the editor preview.
@@ -1531,6 +1655,9 @@ fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis:
             }
             Shape::Cylinder { radius, height } => ColliderBuilder::cylinder(height * s.y * 0.5, radius * radial),
             Shape::Auto => auto_collider(world, o, body.kind, scale),
+            Shape::Convex { pieces } => {
+                convex::collider(world, o, pieces, scale).unwrap_or_else(|| auto_collider(world, o, BodyKind::Dynamic, scale))
+            }
         }
     }
 }

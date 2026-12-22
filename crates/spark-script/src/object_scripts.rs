@@ -277,7 +277,7 @@ fn prop_to_lua_as(lua: &Lua, def: &Value, v: &Prop) -> LuaResult<Value> {
 }
 
 /// A prop value from a document as a Luau value.
-fn prop_to_lua(lua: &Lua, v: &Prop) -> LuaResult<Value> {
+pub(crate) fn prop_to_lua(lua: &Lua, v: &Prop) -> LuaResult<Value> {
     Ok(match v {
         Prop::Bool(b) => Value::Boolean(*b),
         Prop::Int(i) => Value::Number(*i as f64),

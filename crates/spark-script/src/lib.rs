@@ -543,6 +543,9 @@ impl ScriptGame {
         let seed = self.seed;
         let network = self.network;
         let lab = self.lab.clone();
+        if let Err(e) = spark_core::surface::load(world) {
+            log::error!("{e}");
+        }
         self.run(world, |lua| {
             api::install(lua)?;
             loading::install(lua)?;
@@ -924,6 +927,7 @@ impl Game for ScriptGame {
             physics::dispatch_collisions(lua)?;
             destruction::dispatch(lua)?;
             physics::dispatch_water(lua)?;
+            physics::dispatch_breaks(lua)?;
             nav::dispatch(lua)?;
             call_global(lua, "fixed_update", dt)?;
             if objects {
@@ -945,6 +949,7 @@ impl Game for ScriptGame {
             physics::dispatch_collisions(lua)?;
             destruction::dispatch(lua)?;
             physics::dispatch_water(lua)?;
+            physics::dispatch_breaks(lua)?;
             nav::dispatch(lua)?;
             call_global(lua, "update", dt)?;
             if objects {

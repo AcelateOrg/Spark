@@ -13,12 +13,16 @@ fn object(v: &Value, what: &str) -> LuaResult<spark_core::ObjectId> {
     crate::types::to_parent(v, what)?.ok_or_else(|| rt(format!("{what}: expected an object")))
 }
 
-fn mode(mode: Option<&str>, default: NavMode) -> LuaResult<NavMode> {
+fn mode(w: &spark_core::World, mode: Option<&str>) -> LuaResult<NavMode> {
+    let nav = w.nav();
     match mode {
-        None => Ok(default),
+        None | Some("") => Ok(nav.mode()),
         Some("grid") => Ok(NavMode::Grid),
         Some("mesh") => Ok(NavMode::Mesh),
-        Some(s) => Err(rt(format!("nav: expected mode 'grid' or 'mesh', got '{s}'"))),
+        Some(s) => nav.named(s).ok_or_else(|| {
+            let names: Vec<_> = nav.names().collect();
+            rt(format!("nav: expected 'grid', 'mesh' or the name of a baked surface ({}), got '{s}'", names.join(", ")))
+        }),
     }
 }
 
@@ -63,6 +67,7 @@ fn bake_surface(lua: &Lua, opts: Table, kind: Surface) -> LuaResult<usize> {
     let mesh = kind == Surface::Mesh;
     let (mut wait, mut speed) = (false, 2);
     let mut s = NavSpec::default();
+    let mut called = String::new();
     let (mut areas, mut links) = (Vec::new(), Vec::new());
     let name = match kind {
         Surface::Grid => "nav.bake",
@@ -80,6 +85,12 @@ fn bake_surface(lua: &Lua, opts: Table, kind: Surface) -> LuaResult<usize> {
             "height" => s.height = positive(to_num(&v, &at)?, &at)?,
             "step" => s.step = non_negative(to_num(&v, &at)?, &at)?,
             "slope" => s.slope = radians(to_num(&v, &at)?, std::f32::consts::FRAC_PI_2, &at)?,
+            "name" => {
+                called = to_str(&v, &at)?;
+                if matches!(called.as_str(), "" | "grid" | "mesh") {
+                    return Err(rt(format!("{at}: '{called}' is taken by the main surface")));
+                }
+            }
             "ignore" => s.query.ignore = crate::types::to_parent(&v, &at)?,
             "layers" => match &v {
                 Value::Table(l) => s.query.layers = l.clone().sequence_values::<String>().collect::<LuaResult<_>>()?,
@@ -108,26 +119,33 @@ fn bake_surface(lua: &Lua, opts: Table, kind: Surface) -> LuaResult<usize> {
                     Surface::World => ", wait, speed",
                 };
                 return Err(rt(format!(
-                    "{name}: unknown option '{k}' (allowed: min, max, cell, radius, height, step, slope, ignore, layers{extra})"
+                    "{name}: unknown option '{k}' (allowed: min, max, cell, radius, height, step, slope, ignore, layers, name{extra})"
                 )));
             }
         }
     }
     with(lua, |w| {
+        let sheet = w.nav_mut().sheet(&called).map_err(rt)?;
+        w.nav_mut().swap(sheet);
+        w.nav_mut().wider = if sheet == 0 { 0.0 } else { (s.radius - NavSpec::default().radius).max(0.0) };
         // Large bakes are engine work, not a script that hangs.
-        if kind == Surface::World {
+        let baked = if kind == Surface::World {
             crate::untimed(|| nav::bake_world(w, &s, speed, wait)).map_err(rt)
         } else if mesh {
-            let mesh = crate::untimed(|| nav::bake_mesh(w, &s, &areas, &links)).map_err(rt)?;
-            let n = mesh.polygons().len();
-            w.nav_mut().set_mesh(mesh);
-            Ok(n)
+            crate::untimed(|| nav::bake_mesh(w, &s, &areas, &links)).map_err(rt).map(|mesh| {
+                let n = mesh.polygons().len();
+                w.nav_mut().set_mesh(mesh);
+                n
+            })
         } else {
-            let grid = crate::untimed(|| nav::bake(w, &s)).map_err(rt)?;
-            let n = grid.len();
-            w.nav_mut().set_grid(grid);
-            Ok(n)
-        }
+            crate::untimed(|| nav::bake(w, &s)).map_err(rt).map(|grid| {
+                let n = grid.len();
+                w.nav_mut().set_grid(grid);
+                n
+            })
+        };
+        w.nav_mut().swap(sheet);
+        baked
     })
 }
 
@@ -249,7 +267,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (from, to, surface): (Value, Value, Option<String>)| {
             with(lua, |w| {
                 let (a, b) = (to_point(w, &from, "nav.path: from")?, to_point(w, &to, "nav.path: to")?);
-                Ok(w.nav().path(a, b, mode(surface.as_deref(), w.nav().mode())?).map(|p| p.into_iter().map(vv).collect::<Vec<_>>()))
+                Ok(w.nav().path(a, b, mode(w, surface.as_deref())?).map(|p| p.into_iter().map(vv).collect::<Vec<_>>()))
             })
         })?,
     )?;
@@ -258,7 +276,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (p, ONum(reach), surface): (Value, ONum, Option<String>)| {
             with(lua, |w| {
                 let p = to_point(w, &p, "nav.nearest")?;
-                Ok(w.nav().nearest(p, reach.unwrap_or(5.0).clamp(0.0, 100.0), mode(surface.as_deref(), w.nav().mode())?).map(vv))
+                Ok(w.nav().nearest(p, reach.unwrap_or(5.0).clamp(0.0, 100.0), mode(w, surface.as_deref())?).map(vv))
             })
         })?,
     )?;
@@ -277,10 +295,10 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     "stop" => stop = Some(non_negative(to_num(&v, &at)?, &at)?),
                     "turn" => turn = Some(to_bool(&v, &at)?),
                     "avoidance_priority" => priority = Some(to_num(&v, &at)?),
-                    "mode" => surface = Some(to_str(&v, &at)?),
+                    "mode" | "surface" => surface = Some(to_str(&v, &at)?),
                     _ => {
                         return Err(rt(format!(
-                            "nav.go: unknown option '{k}' (allowed: speed, max_speed, radius, stop, turn, avoidance_priority, mode)"
+                            "nav.go: unknown option '{k}' (allowed: speed, max_speed, radius, stop, turn, avoidance_priority, mode, surface)"
                         )));
                     }
                 }
@@ -295,7 +313,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 let turn = turn.unwrap_or(authored.is_none_or(|a| a.turn));
                 let priority = priority.unwrap_or(authored.map_or(0.5, |a| a.priority));
                 let to = to_point(w, &to, "nav.go: target")?;
-                let mode = mode(surface.as_deref(), w.nav().mode())?;
+                let surface = surface.or_else(|| w.scene[id].nav_agent.as_ref().map(|a| a.surface.clone()));
+                let mode = mode(w, surface.as_deref())?;
                 Ok(nav::go_on(w, id, to, speed, radius, stop, turn, mode, priority))
             })
         })?,

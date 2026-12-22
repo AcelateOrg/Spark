@@ -191,7 +191,7 @@ Options of `terrain.create`. Omitted keys use the defaults below.
 ### `TerrainLayer` (type)
 
 ```luau
-type TerrainLayer = { texture: Texture | string, normal_map: (Texture | string)?, tiling: number?, }
+type TerrainLayer = { texture: Texture | string, normal_map: (Texture | string)?, tiling: number?, surface: string?, }
 ```
 
 One material layer of a terrain.
@@ -199,6 +199,7 @@ One material layer of a terrain.
 - `texture`: `Texture | string` - Base colour texture: a Texture or an image path. Required.
 - `normal_map`: `(Texture | string)?` - Tangent-space normal map (OpenGL convention): a Texture or an image path. Default none.
 - `tiling`: `number?` - Metres covered by one texture repeat; must be positive. Default 8.
+- `surface`: `string?` - What it is made of: a name from `surfaces.toml`. Hits and steps tell it.
 
 ### `TerrainHeight` (type)
 

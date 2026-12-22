@@ -756,6 +756,38 @@ pub enum NavMode {
     #[default]
     Grid,
     Mesh,
+    /// A surface with a name ([`Nav::sheet`]), for units of another size.
+    Named {
+        sheet: u8,
+        mesh: bool,
+    },
+}
+
+impl NavMode {
+    pub fn is_mesh(self) -> bool {
+        matches!(self, Self::Mesh | Self::Named { mesh: true, .. })
+    }
+
+    fn sheet(self) -> usize {
+        match self {
+            Self::Named { sheet, .. } => sheet as usize,
+            _ => 0,
+        }
+    }
+}
+
+/// Most surfaces with a name.
+pub const MAX_SHEETS: usize = 15;
+
+/// A surface with a name beside the main one.
+#[derive(Debug, Default)]
+struct Sheet {
+    name: String,
+    grid: NavGrid,
+    mesh: Option<NavMesh>,
+    baking: Option<Baking>,
+    mode: NavMode,
+    wider: f32,
 }
 
 /// An object that walks.
@@ -827,6 +859,11 @@ pub struct Nav {
     /// Set while the grid is one that is baked tile by tile.
     pub baking: Option<Baking>,
     pub mode: NavMode,
+    /// How much wider than usual the units of this surface are: carving obstacles keep that much more room.
+    pub wider: f32,
+    /// The surfaces with a name, and which of them is in the place of the main one now ([`Nav::swap`]).
+    others: Vec<Sheet>,
+    current: usize,
     pub agents: BTreeMap<ObjectId, Agent>,
     pub obstacles: BTreeMap<ObjectId, Obstacle>,
     /// The world bounds of the carving obstacles applied to the surfaces now.
@@ -849,6 +886,71 @@ impl Nav {
         self.mode
     }
 
+    /// Number of a surface by its name, made if it is not there. 0 = the main one, which has no name.
+    pub fn sheet(&mut self, name: &str) -> Result<usize, String> {
+        if name.is_empty() {
+            return Ok(0);
+        }
+        if let Some(i) = self.others.iter().position(|s| s.name == name) {
+            return Ok(i + 1);
+        }
+        if self.others.len() >= MAX_SHEETS || name.len() > 64 {
+            return Err(format!("nav: at most {MAX_SHEETS} named surfaces, with names of at most 64 bytes"));
+        }
+        self.others.push(Sheet { name: name.into(), ..Default::default() });
+        Ok(self.others.len())
+    }
+
+    /// What an agent has to be given to walk on a surface with a name.
+    pub fn named(&self, name: &str) -> Option<NavMode> {
+        let i = self.others.iter().position(|s| s.name == name)?;
+        Some(NavMode::Named { sheet: i as u8 + 1, mesh: self.others[i].mode.is_mesh() })
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.others.iter().map(|s| s.name.as_str())
+    }
+
+    pub fn sheets(&self) -> usize {
+        self.others.len() + 1
+    }
+
+    /// Puts a named surface in the place of the main one, so that everything here works on it; the same call puts it
+    /// back.
+    pub fn swap(&mut self, sheet: usize) {
+        let Some(other) = sheet.checked_sub(1).and_then(|i| self.others.get_mut(i)) else { return };
+        std::mem::swap(&mut self.grid, &mut other.grid);
+        std::mem::swap(&mut self.mesh, &mut other.mesh);
+        std::mem::swap(&mut self.baking, &mut other.baking);
+        std::mem::swap(&mut self.mode, &mut other.mode);
+        std::mem::swap(&mut self.wider, &mut other.wider);
+        self.current = if self.current == sheet { 0 } else { sheet };
+    }
+
+    fn here(&self, mesh: bool) -> NavMode {
+        match (self.current, mesh) {
+            (0, false) => NavMode::Grid,
+            (0, true) => NavMode::Mesh,
+            (i, mesh) => NavMode::Named { sheet: i as u8, mesh },
+        }
+    }
+
+    fn grid_of(&self, mode: NavMode) -> &NavGrid {
+        mode.sheet().checked_sub(1).and_then(|i| self.others.get(i)).map_or(&self.grid, |s| &s.grid)
+    }
+
+    fn mesh_of(&self, mode: NavMode) -> Option<&NavMesh> {
+        mode.sheet().checked_sub(1).and_then(|i| self.others.get(i)).map_or(self.mesh.as_ref(), |s| s.mesh.as_ref())
+    }
+
+    fn meshes(&mut self) -> impl Iterator<Item = &mut NavMesh> {
+        self.mesh.iter_mut().chain(self.others.iter_mut().filter_map(|s| s.mesh.as_mut()))
+    }
+
+    fn grids(&mut self) -> impl Iterator<Item = &mut NavGrid> {
+        std::iter::once(&mut self.grid).chain(self.others.iter_mut().map(|s| &mut s.grid))
+    }
+
     pub fn mesh(&self) -> Option<&NavMesh> {
         self.mesh.as_ref()
     }
@@ -857,7 +959,8 @@ impl Nav {
         self.grid = grid;
         self.baking = None;
         self.mode = NavMode::Grid;
-        self.agents.retain(|_, a| a.mode != NavMode::Grid);
+        let gone = self.here(false);
+        self.agents.retain(|_, a| a.mode != gone);
         let regions = self.carve_regions();
         self.grid.apply_carves(&regions, carve_span(&regions));
     }
@@ -865,7 +968,8 @@ impl Nav {
     pub fn set_mesh(&mut self, mesh: NavMesh) {
         self.mesh = Some(mesh);
         self.mode = NavMode::Mesh;
-        self.agents.retain(|_, a| a.mode != NavMode::Mesh);
+        let gone = self.here(true);
+        self.agents.retain(|_, a| a.mode != gone);
         let regions = self.carve_regions();
         let span = carve_span(&regions);
         if let Some(mesh) = &mut self.mesh {
@@ -879,41 +983,38 @@ impl Nav {
     }
 
     pub fn path(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<Vec<Vec3>> {
-        match mode {
-            NavMode::Grid if !self.links.is_empty() => self.grid.path_with_links(from, to, &self.links).map(|(p, _)| p),
-            NavMode::Grid => self.grid.path(from, to),
-            NavMode::Mesh => self.mesh.as_ref()?.path(from, to),
+        match mode.is_mesh() {
+            false if !self.links.is_empty() => self.grid_of(mode).path_with_links(from, to, &self.links).map(|(p, _)| p),
+            false => self.grid_of(mode).path(from, to),
+            true => self.mesh_of(mode)?.path(from, to),
         }
     }
 
     pub fn nearest(&self, p: Vec3, reach: f32, mode: NavMode) -> Option<Vec3> {
-        match mode {
-            NavMode::Grid => self.grid.nearest(p, reach),
-            NavMode::Mesh => self.mesh.as_ref()?.nearest(p, reach),
-        }
+        if mode.is_mesh() { self.mesh_of(mode)?.nearest(p, reach) } else { self.grid_of(mode).nearest(p, reach) }
     }
 
     /// Like [`Nav::route`], but a way across a large grid comes in parts: see [`Nav::extend`].
     pub fn plan(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<Route> {
-        if mode == NavMode::Grid {
-            return self.grid.begin(from, to, &self.links);
+        if !mode.is_mesh() {
+            return self.grid_of(mode).begin(from, to, &self.links);
         }
         self.route(from, to, mode).map(|(path, steps)| Route { path, steps, rest: None })
     }
 
     /// The part of a way that follows `rest`. `None`: the ground changed, search anew.
-    pub fn extend(&self, rest: &Rest, to: Vec3) -> Option<Route> {
-        self.grid.go_on(rest, to)
+    pub fn extend(&self, rest: &Rest, to: Vec3, mode: NavMode) -> Option<Route> {
+        self.grid_of(mode).go_on(rest, to)
     }
 
     pub fn route(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<(Vec<Vec3>, Vec<Step>)> {
-        match mode {
-            NavMode::Grid if !self.links.is_empty() => self.grid.path_with_links(from, to, &self.links),
-            NavMode::Grid => self.grid.path(from, to).map(|path| {
+        match mode.is_mesh() {
+            false if !self.links.is_empty() => self.grid_of(mode).path_with_links(from, to, &self.links),
+            false => self.grid_of(mode).path(from, to).map(|path| {
                 let steps = vec![Step::Walk; path.len()];
                 (path, steps)
             }),
-            NavMode::Mesh => Some(self.mesh.as_ref()?.route(from, to)?.into_iter().map(|w| (w.point, w.step)).unzip()),
+            true => Some(self.mesh_of(mode)?.route(from, to)?.into_iter().map(|w| (w.point, w.step)).unzip()),
         }
     }
 
@@ -961,6 +1062,14 @@ impl Nav {
         if let Some(mesh) = &mut self.mesh {
             mesh.add_link(id, link)?;
         }
+        for sheet in &mut self.others {
+            // Units of another size may have no floor at its ends.
+            if let Some(mesh) = &mut sheet.mesh
+                && let Err(e) = mesh.add_link(id, link)
+            {
+                log::debug!("nav: a link is not on surface '{}': {e}", sheet.name);
+            }
+        }
         self.next_link = id + 1;
         self.links.push((id, link));
         for agent in self.agents.values_mut() {
@@ -978,7 +1087,7 @@ impl Nav {
         if self.links.len() == before {
             return false;
         }
-        if let Some(mesh) = &mut self.mesh {
+        for mesh in self.meshes() {
             mesh.remove_link(id);
         }
         // Routes store their own copies of the link's corners, not a reference to the graph.
@@ -1003,10 +1112,8 @@ impl Nav {
         }
         let cost = self.price_of(name);
         let area = NavArea { name: name.to_owned(), min, max, cost };
-        self.grid.paint(area.clone());
-        if let Some(mesh) = &mut self.mesh {
-            mesh.paint(area);
-        }
+        self.grids().for_each(|g| g.paint(area.clone()));
+        self.meshes().for_each(|m| m.paint(area.clone()));
         true
     }
 
@@ -1017,8 +1124,8 @@ impl Nav {
             return false;
         }
         self.prices.insert(name.to_owned(), cost);
-        let in_grid = self.grid.price(name, cost);
-        let in_mesh = self.mesh.as_mut().is_some_and(|m| m.price(name, cost));
+        let in_grid = self.grids().fold(false, |any, g| g.price(name, cost) | any);
+        let in_mesh = self.meshes().fold(false, |any, m| m.price(name, cost) | any);
         in_grid || in_mesh
     }
 
@@ -1040,16 +1147,20 @@ impl Nav {
 
     /// The carve volumes as AABBs, for the surfaces.
     pub fn carve_regions(&self) -> Vec<(Vec3, Vec3)> {
-        self.carves.iter().map(|&(_, min, max)| (min, max)).collect()
+        self.grown(self.carves.iter())
+    }
+
+    /// Carves with the room the units of this surface need.
+    pub fn grown<'a>(&self, carves: impl Iterator<Item = &'a (ObjectId, Vec3, Vec3)>) -> Vec<(Vec3, Vec3)> {
+        let more = Vec3::new(self.wider, 0.0, self.wider);
+        carves.map(|&(_, min, max)| (min - more, max + more)).collect()
     }
 
     /// Moves the surfaces and everyone on them with the whole world.
     pub fn shift(&mut self, by: Vec3) {
-        self.grid.shift(by);
-        if let Some(mesh) = &mut self.mesh {
-            mesh.shift(by);
-        }
-        if let Some(baking) = &mut self.baking {
+        self.grids().for_each(|g| g.shift(by));
+        self.meshes().for_each(|m| m.shift(by));
+        for baking in self.baking.iter_mut().chain(self.others.iter_mut().filter_map(|s| s.baking.as_mut())) {
             baking.spec.min += by;
             baking.spec.max += by;
         }
@@ -1094,11 +1205,13 @@ pub struct NavAgent {
     /// Local avoidance priority in `0..=1`.
     #[reflect(range = 0.0..=1.0)]
     pub priority: f32,
+    /// Name of the surface it walks on (`nav.bake { name = "big", radius = 1.5 }`); empty = the main one.
+    pub surface: String,
 }
 
 impl Default for NavAgent {
     fn default() -> Self {
-        Self { speed: 4.0, radius: 0.4, stop: 0.25, turn: true, priority: 0.5 }
+        Self { speed: 4.0, radius: 0.4, stop: 0.25, turn: true, priority: 0.5, surface: String::new() }
     }
 }
 

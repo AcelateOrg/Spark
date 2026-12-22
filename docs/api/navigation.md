@@ -24,6 +24,10 @@ nav.go(enemy, player, { speed = 3 })
   tiles first and walked out in detail as the agent goes, so they may be a little longer than the shortest. Trees and other
   solid instances count even far from the camera. Sculpted terrain is baked again by itself; after other
   changes call `nav.refresh(min, max)`.
+- **Units of several sizes** need a surface each: `nav.bake({ ..., radius = 1.5, height = 3.5, name = "big" })` (also
+  `nav.bake_mesh` and `nav.world`) makes one beside the main one. Its name is the `mode` of `nav.path` and `nav.nearest` and
+  the `surface` of `nav.go`; a `nav_agent` component has it as `surface`. Links, prices and carving obstacles count for all
+  of them; an obstacle keeps more room for wider units. At most 15.
 - `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
 - `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true, avoidance_priority = 0.5 })` -> false when
   there is no way. `max_speed` is another name for `speed`. The object walks in `fixed_update`, keeps away from other
@@ -75,15 +79,15 @@ Signatures, field names, defaults and units for the items on this page. The full
 Walkable places of the level (made from its physics bodies), paths and walking objects.
 
 ```luau
-nav.bake(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, }) -> number
-nav.world(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, wait: boolean?, speed: number?, }) -> number
+nav.bake(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, name: string?, }) -> number
+nav.world(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, name: string?, wait: boolean?, speed: number?, }) -> number
 nav.ready() -> number
 nav.refresh(min: vector | Object, max: vector | Object) -> number
-nav.bake_mesh(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, areas: { NavArea }?, links: { NavLink }?, }) -> number
+nav.bake_mesh(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, name: string?, areas: { NavArea }?, links: { NavLink }?, }) -> number
 nav.polygons(first: number?, count: number?) -> { { vertices: { vector }, area: string } }
 nav.path(from: vector | Object, to: vector | Object, mode: NavMode?) -> { vector }?
 nav.nearest(point: vector | Object, reach: number?, mode: NavMode?) -> vector?
-nav.go(object: Object, target: vector | Object, opts: { speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?, avoidance_priority: number?, mode: NavMode?, }?) -> boolean
+nav.go(object: Object, target: vector | Object, opts: { speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?, avoidance_priority: number?, mode: NavMode?, surface: NavMode?, }?) -> boolean
 nav.route(object: Object) -> { vector }?
 nav.stop(object: Object) -> boolean
 nav.arrived(object: Object) -> boolean
@@ -112,8 +116,10 @@ nav.mark(name: string, min: vector, max: vector) -> boolean
 ### `NavMode` (type)
 
 ```luau
-type NavMode = "grid" | "mesh"
+type NavMode = "grid" | "mesh" | string
 ```
+
+The kind of the main surface, or the name another one was baked with.
 
 ### `NavArea` (type)
 

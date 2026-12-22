@@ -174,6 +174,10 @@ object.layer: string?
 object.sensor: boolean
 object.gravity_scale: number?
 object.solver_iterations: number
+object.surface: string
+object.conveyor: vector
+object.one_way: boolean
+object.climbable: boolean
 object.velocity: vector
 object.angular_velocity: vector
 object.in_water: number
@@ -310,6 +314,10 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `sensor`: Sensors detect overlaps (collision events) but don't push anything. Default false.
 - `gravity_scale`: Multiplier of the world gravity for this body (0 = floats, negative = rises). Default 1. Reads `nil` without a 3D body.
 - `solver_iterations`: Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the bottom of a tall stack stays firm without making the whole world more expensive. Range 0 to 64. Default 0.
+- `surface`: What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here.
+- `conveyor`: Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays. Unit: m/s. Default vec3(0, 0, 0).
+- `one_way`: Things pass through from below and land on top (along the object's up). Default false.
+- `climbable`: Characters climb it: a ladder, a net, ivy. It may be a sensor. Default false.
 - `velocity`: World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
 - `angular_velocity`: World-space angular velocity (rad/s). Unit: rad/s. Default vec3(0, 0, 0).
 - `in_water`: Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation. Range 0 to 1. Default 0.

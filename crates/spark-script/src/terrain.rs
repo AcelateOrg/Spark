@@ -20,7 +20,7 @@ use crate::convert::*;
 /// Keys `terrain.create` accepts.
 const TERRAIN_KEYS: &[&str] = &["size", "resolution", "height", "max_height", "layers", "splat", "hills"];
 /// Keys of one layer table.
-const LAYER_KEYS: &[&str] = &["texture", "normal_map", "tiling"];
+const LAYER_KEYS: &[&str] = &["texture", "normal_map", "tiling", "surface"];
 /// Default samples per side.
 const DEFAULT_RESOLUTION: u32 = 129;
 /// Default metre range used by the layer rules and height clamping.
@@ -46,12 +46,14 @@ fn optional_texture(w: &mut World, v: &Value, what: &str) -> LuaResult<Option<sp
 fn layer(w: &mut World, table: &Table, what: &str) -> LuaResult<TerrainLayer> {
     let mut texture = None;
     let mut normal_map = None;
+    let mut surface = String::new();
     let mut tiling = spark_core::terrain::DEFAULT_TILING;
     for pair in table.pairs::<String, Value>() {
         let (key, value) = pair?;
         let at = format!("{what}.{key}");
         match key.as_str() {
             "texture" => texture = Some(texture_arg(w, &value, &at)?),
+            "surface" => surface = to_str(&value, &at)?,
             "normal_map" => normal_map = optional_texture(w, &value, &at)?,
             "tiling" => tiling = positive(to_num(&value, &at)?, &at)?,
             _ => {
@@ -64,7 +66,7 @@ fn layer(w: &mut World, table: &Table, what: &str) -> LuaResult<TerrainLayer> {
         }
     }
     let texture = texture.ok_or_else(|| rt(format!("{what}.texture is required (a Texture or an image path)")))?;
-    Ok(TerrainLayer { texture, normal_map, tiling })
+    Ok(TerrainLayer { texture, normal_map, tiling, surface })
 }
 
 fn layers(w: &mut World, v: &Value) -> LuaResult<Vec<TerrainLayer>> {

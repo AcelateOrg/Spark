@@ -317,6 +317,8 @@ pub const PAGES: &[Page] = &[
             "type:BodySpec",
             "type:Hit",
             "type:CollisionInfo",
+            "type:SurfaceSpec",
+            "type:JointAxis",
             "type:QueryOptions",
             "type:ShapeQueryOptions",
             "type:QueryShape",
