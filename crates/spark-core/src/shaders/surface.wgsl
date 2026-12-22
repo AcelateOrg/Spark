@@ -477,7 +477,7 @@ fn sample_normal_map(uv: vec2<f32>) -> vec3<f32> {
 }
 
 // Shading normal: the geometric normal tilted by the material's tangent-space normal map
-// (OpenGL convention, green = +V). Tangents come from screen-space derivatives (no tangent
+// (OpenGL convention, green = up the image). Tangents come from screen-space derivatives (no tangent
 // attribute needed); materials without a normal map sample a flat 1x1 map, so the result is the
 // geometric normal. Call it in uniform control flow (it uses derivatives).
 fn surface_normal(world_pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
@@ -493,7 +493,8 @@ fn surface_normal(world_pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec
     let b = dp2perp * duv1.y + dp1perp * duv2.y;
     let scale = max(dot(t, t), dot(b, b));
     let inv = inverseSqrt(max(scale, 1e-30));
-    let mapped = normalize(t * inv * tn.x + b * inv * tn.y + n * tn.z);
+    // dpdy points down the screen, so `t` and `b` run against U and V: that is the image's up for `b`.
+    let mapped = normalize(-t * inv * tn.x + b * inv * tn.y + n * tn.z);
     // No normal map, or degenerate UVs (no tangent frame): keep the geometric normal.
     return select(mapped, n, object.pbr.z < 0.5 || scale < 1e-20);
 }
@@ -515,7 +516,8 @@ fn spark_uv_frame(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, dx: vec2<f32>, d
     // One scale for both keeps the aspect of a stretched texture; degenerate coordinates give zero vectors.
     let scale = max(dot(u, u), dot(v, v));
     let inv = select(inverseSqrt(max(scale, 1e-30)), 0.0, scale < 1e-20);
-    return SparkFrame(u * inv, v * inv, n);
+    // Negated because dpdy points down the screen.
+    return SparkFrame(-u * inv, -v * inv, n);
 }
 
 // Where a view ray really meets the relief of the height map: the texture coordinate to shade instead of `uv`.
@@ -1348,6 +1350,8 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
         if (object.pbr.z >= 0.5 || object.relief.y != 0.0) {
             // The mesh's own tangents where it has them, else the ones the texture coordinates give.
             var axes = spark_uv_frame(geometric, pos_dx, pos_dy, bump.dx, bump.dy);
+            // The green of a normal map points up the image, V down.
+            axes.v = -axes.v;
             let axis = f.tangent.xyz - geometric * dot(f.tangent.xyz, geometric);
             if (abs(f.tangent.w) > 0.5 && dot(axis, axis) > 1e-20) {
                 axes.u = normalize(axis);
