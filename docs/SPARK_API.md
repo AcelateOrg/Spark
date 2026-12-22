@@ -184,6 +184,12 @@ A node's `animator` component: states, transitions, blend spaces, events with pa
 
 [Read Models, animation, particles and tweens](api/animation.md#particles).
 
+## Sequences
+
+`obj:sequence()`: saved tracks of properties, clips, sounds, events and cameras on one clock.
+
+[Read Models, animation, particles and tweens](api/animation.md#sequences).
+
 ## Cut-scene timeline
 
 `timeline(cues)`: camera shots, animation, audio, events and property changes in game time.

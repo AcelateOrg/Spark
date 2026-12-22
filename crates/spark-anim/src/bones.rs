@@ -120,23 +120,15 @@ pub fn check(springs: &[SpringBones], constraints: &[BoneConstraint]) -> Result<
         }
     }
     for (i, s) in springs.iter().enumerate() {
-        if s.bone.is_empty() {
-            return Err(format!("springs[{i}].bone: names no bone"));
-        }
         let numbers = [s.stiffness, s.damping, s.radius, s.weight];
         if !s.gravity.is_finite() || numbers.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err(format!("springs[{i}]: expected finite numbers of 0 or more"));
         }
-        if let Some(j) =
-            s.balls.iter().position(|b| b.bone.is_empty() || !b.offset.is_finite() || !(b.radius >= 0.0 && b.radius.is_finite()))
-        {
-            return Err(format!("springs[{i}].balls[{j}]: expected a bone, a finite offset and a radius of 0 or more"));
+        if let Some(j) = s.balls.iter().position(|b| !b.offset.is_finite() || !(b.radius >= 0.0 && b.radius.is_finite())) {
+            return Err(format!("springs[{i}].balls[{j}]: expected a finite offset and a radius of 0 or more"));
         }
     }
     for (i, c) in constraints.iter().enumerate() {
-        if c.bone.is_empty() || c.source.is_empty() {
-            return Err(format!("constraints[{i}]: needs a bone and its source"));
-        }
         let axis = match c.rule {
             BoneRule::Aim { axis, limit } if limit.is_finite() => axis,
             BoneRule::Aim { .. } => Vec3::ZERO,

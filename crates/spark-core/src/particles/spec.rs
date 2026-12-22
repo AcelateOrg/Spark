@@ -79,7 +79,7 @@ pub enum ParticleMoment {
 /// Particles that make particles of another emitter.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct ParticleChild {
-    /// Name of a child object with an emitter; its rate is usually 0.
+    /// Name of a child object with an emitter; its rate is usually 0. Empty = none yet.
     pub emitter: String,
     pub on: ParticleMoment,
     /// How many; a second for "alive".
@@ -151,9 +151,6 @@ impl ParticleSpec {
         }
         if !self.colors.is_sorted_by(|a, b| a.at <= b.at) {
             return Err(("colors".into(), "stops in ascending order"));
-        }
-        if let Some(i) = self.children.iter().position(|c| c.emitter.is_empty()) {
-            return Err((format!("children.{i}.emitter"), "the name of a child object"));
         }
         Ok(())
     }

@@ -159,7 +159,7 @@ fn child_named(scene: &Scene, root: ObjectId, name: &str) -> Option<ObjectId> {
 /// Makes the particles that follow those of `owner`.
 pub(super) fn follow(world: &mut World, owner: ObjectId, place: &Affine3A, events: &mut Events, dt: f32) {
     let Some(e) = world.particles.emitters.get(&owner) else { return };
-    let children = e.spec.children.clone();
+    let children: Vec<_> = e.spec.children.iter().filter(|c| !c.emitter.is_empty()).cloned().collect();
     if children.iter().any(|c| c.on == ParticleMoment::Alive) {
         let to_world = e.spec.local.then_some(place);
         e.alive.iter().for_each(|p| events.push(ParticleMoment::Alive, p, to_world));

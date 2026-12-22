@@ -33,7 +33,8 @@ pub fn set_springs(world: &mut World, root: ObjectId, springs: &[SpringBones]) -
     let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
     let model = world.assets.model(inst.model).ok_or("the model was unloaded")?;
     let mut chains = Vec::with_capacity(springs.len());
-    for spec in springs {
+    // One without a bone yet does nothing.
+    for spec in springs.iter().filter(|s| !s.bone.is_empty()) {
         let mut joints = Vec::new();
         let mut stack = vec![find(model, &spec.bone)?];
         while let Some(node) = stack.pop() {
@@ -48,7 +49,12 @@ pub fn set_springs(world: &mut World, root: ObjectId, springs: &[SpringBones]) -
                 return Err(format!("the springs of '{}' have more than {MAX_SPRING_BONES} bones", spec.bone));
             }
         }
-        let balls = spec.balls.iter().map(|b| Ok((find(model, &b.bone)?, b.offset, b.radius))).collect::<Result<_, String>>()?;
+        let balls = spec
+            .balls
+            .iter()
+            .filter(|b| !b.bone.is_empty())
+            .map(|b| Ok((find(model, &b.bone)?, b.offset, b.radius)))
+            .collect::<Result<_, String>>()?;
         chains.push(SpringChain { joints, balls, spec: spec.clone() });
     }
     // Bones that no longer swing go back to where the clips have them.
@@ -66,7 +72,7 @@ pub fn set_constraints(world: &mut World, root: ObjectId, constraints: &[BoneCon
     let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
     let model = world.assets.model(inst.model).ok_or("the model was unloaded")?;
     let mut bound = Vec::with_capacity(constraints.len());
-    for c in constraints {
+    for c in constraints.iter().filter(|c| !c.bone.is_empty() && !c.source.is_empty()) {
         let node = find(model, &c.bone)?;
         let own = rest(model, node);
         let (source, offset) = match find(model, &c.source) {

@@ -27,6 +27,7 @@ use crate::i18n::{t, tf};
 use crate::theme;
 
 mod captions;
+mod curves;
 mod explain;
 mod favorites;
 mod lists;
@@ -278,6 +279,24 @@ pub fn set_variant_field(v: &mut Value, name: &str, value: Value) -> bool {
             true
         }
         None => false,
+    }
+}
+
+/// Writes a value somewhere inside another one: `on` or `kind.radius`. False when there is no such place.
+fn set_inside(v: &mut Value, path: &str, value: Value) -> bool {
+    let (name, rest) = path.split_once('.').map_or((path, None), |(name, rest)| (name, Some(rest)));
+    let slot = match v {
+        Value::Map(fields) | Value::Enum { fields, .. } => fields.iter_mut().find(|(k, _)| k == name).map(|(_, v)| v),
+        Value::List(items) => name.parse::<usize>().ok().and_then(|i| items.get_mut(i)),
+        _ => None,
+    };
+    match (slot, rest) {
+        (Some(slot), Some(rest)) => set_inside(slot, rest, value),
+        (Some(slot), None) => {
+            *slot = value;
+            true
+        }
+        (None, _) => false,
     }
 }
 
@@ -988,6 +1007,9 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
                 if owner == "script" || !registry().components.iter().any(|component| component.name == owner) {
                     return None;
                 }
+                if path.starts_with("particles.forces") && path.ends_with(".strength") {
+                    return Some(t("property.power"));
+                }
                 captions::caption(path.rsplit('.').next()?)
             });
     }
@@ -1042,6 +1064,14 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
         return;
     }
     let label = translated.unwrap_or(f.name);
+    if matches!(cx.owner, FieldOwner::Component) && curves::is_curve(path) {
+        curves::curve(ui, cx, path, label, value, meta);
+        return;
+    }
+    if matches!(cx.owner, FieldOwner::Component) && curves::is_gradient(path) {
+        curves::colors(ui, cx, path, label, value, meta);
+        return;
+    }
     if let Some((source, local)) = cx.overrides.get(path) {
         ui.horizontal(|ui| {
             let width = ui.available_width();
@@ -2659,7 +2689,7 @@ impl InspectorPanel {
                 ("camera", "near" | "far") => 1,
                 ("camera", _) => 0,
                 (_, "rate" | "life" | "shape" | "duration" | "length_seconds" | "min_distance") => 0,
-                (_, "speed" | "direction" | "spread" | "gravity" | "drag" | "local") => 1,
+                (_, "speed" | "direction" | "spread" | "gravity" | "drag" | "local" | "forces" | "collide") => 1,
                 (_, "max" | "seed") => 3,
                 _ => 2,
             };

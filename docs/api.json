@@ -1496,8 +1496,8 @@
     },
     {
       "name": "PlayOptions",
-      "def": "{ loop: boolean?, speed: number?, fade: number?, restart: boolean? }",
-      "doc": "",
+      "def": "{ loop: boolean?, speed: number?, fade: number?, restart: boolean?, inertial: boolean? }",
+      "doc": "`inertial`: the body keeps its speed and flows into the new clip at once, instead of mixing both clips during the fade.",
       "fields": [
         {
           "name": "loop",
@@ -1516,6 +1516,11 @@
         },
         {
           "name": "restart",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "inertial",
           "ty": "boolean?",
           "doc": ""
         }
@@ -1683,19 +1688,19 @@
     },
     {
       "name": "AnimStates",
-      "def": "{ [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }",
-      "doc": "",
+      "def": "{ [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean?, parent: string?, start: string?, remember: boolean?, } }",
+      "doc": "A state that others name as their `parent` is a group: it plays nothing itself, `start` is the state it begins in, and\nwith `remember` it goes on in the state it was left in.",
       "fields": [
         {
           "name": "[string]",
-          "ty": "string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? }",
+          "ty": "string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean?, parent: string?, start: string?, remember: boolean?, }",
           "doc": ""
         }
       ]
     },
     {
       "name": "AnimTransition",
-      "def": "{ from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }",
+      "def": "{ from: string?, to: string, when: (string | { string })?, after: number?, fade: number?, inertial: boolean? }",
       "doc": "",
       "fields": [
         {
@@ -1721,6 +1726,11 @@
         {
           "name": "fade",
           "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "inertial",
+          "ty": "boolean?",
           "doc": ""
         }
       ]
@@ -1748,6 +1758,134 @@
         {
           "name": "triggers",
           "ty": "{ string }?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "SpringBonesSpec",
+      "def": "{ bone: string, stiffness: number?, damping: number?, gravity: vector?, radius: number?, balls: { { bone: string, offset: vector?, radius: number? } }?, weight: number?, }",
+      "doc": "Bones that swing after the body: hair, tails, coats, straps. `bone` is the first one; all bones below it swing too.",
+      "fields": [
+        {
+          "name": "bone",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": "Swings per second back to the animation (0 to 15)."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "0 = a swing never dies out, 1 = it does not swing over."
+        },
+        {
+          "name": "gravity",
+          "ty": "vector?",
+          "doc": "World-space pull (m/s2)."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "Thickness of the bones for `balls` (m)."
+        },
+        {
+          "name": "balls",
+          "ty": "{ { bone: string, offset: vector?, radius: number? } }?",
+          "doc": "Balls on bones that the chain does not enter."
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": "Share of the swing that is applied, 0 to 1."
+        }
+      ]
+    },
+    {
+      "name": "BoneConstraintSpec",
+      "def": "{ bone: string, source: string, rule: (\"copy\" | \"copy_position\" | \"copy_rotation\" | \"copy_scale\" | { type: \"aim\", axis: vector?, limit: number? } | { type: \"twist\", axis: vector? })?, weight: number?, keep_offset: boolean?, }",
+      "doc": "A bone that follows another bone of the model or, when the model has no bone of that name, an object of the scene.",
+      "fields": [
+        {
+          "name": "bone",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "source",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "rule",
+          "ty": "(\"copy\" | \"copy_position\" | \"copy_rotation\" | \"copy_scale\" | { type: \"aim\", axis: vector?, limit: number? } | { type: \"twist\", axis: vector? })?",
+          "doc": "Default \"copy\". \"aim\" turns `axis` of the bone to the source by at most `limit` radians; \"twist\" takes only the turn\naround `axis`."
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": "0 to 1."
+        },
+        {
+          "name": "keep_offset",
+          "ty": "boolean?",
+          "doc": "Keeps the distance and the turn of the rest pose."
+        }
+      ]
+    },
+    {
+      "name": "SequenceTrackSpec",
+      "def": "{ target: string?, muted: boolean?, kind: { type: \"property\", property: string, keys: { { time: number, value: { number }, ease: (\"smooth\" | \"linear\" | \"hold\" | \"in\" | \"out\" | \"in_out\")? } } } | { type: \"clips\", cues: { { time: number, clip: string, fade: number?, speed: number?, looping: boolean? } } } | { type: \"sounds\", cues: { { time: number, path: string, volume: number?, range: number? } } } | { type: \"events\", cues: { { time: number, name: string, text: string? } } } | { type: \"cameras\", cues: { { time: number, camera: string?, blend: number? } } }, }",
+      "doc": "One track of a sequence. `target` is the name of an object; without it the track moves the owner.",
+      "fields": [
+        {
+          "name": "target",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "muted",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "kind",
+          "ty": "{ type: \"property\", property: string, keys: { { time: number, value: { number }, ease: (\"smooth\" | \"linear\" | \"hold\" | \"in\" | \"out\" | \"in_out\")? } } } | { type: \"clips\", cues: { { time: number, clip: string, fade: number?, speed: number?, looping: boolean? } } } | { type: \"sounds\", cues: { { time: number, path: string, volume: number?, range: number? } } } | { type: \"events\", cues: { { time: number, name: string, text: string? } } } | { type: \"cameras\", cues: { { time: number, camera: string?, blend: number? } } }",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "SequenceSpec",
+      "def": "{ duration: number?, autoplay: boolean?, looping: boolean?, speed: number?, tracks: { SequenceTrackSpec }?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "duration",
+          "ty": "number?",
+          "doc": "Seconds; absent = up to the last key."
+        },
+        {
+          "name": "autoplay",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "looping",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "speed",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "tracks",
+          "ty": "{ SequenceTrackSpec }?",
           "doc": ""
         }
       ]
@@ -1966,7 +2104,7 @@
     },
     {
       "name": "ParticleSpec",
-      "def": "{ rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: (\"alpha\" | \"additive\")?, texture: (Texture | string)?, grid: { number }?, [\"local\"]: boolean?, max: number?, duration: number?, seed: number?, }",
+      "def": "{ rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: (\"alpha\" | \"additive\")?, texture: (Texture | string)?, grid: { number }?, [\"local\"]: boolean?, max: number?, duration: number?, seed: number?, size_curve: { { number } }?, colors: { any }?, style: (\"sprite\" | \"flat\" | \"ribbon\" | { type: \"streak\", length: number? } | { type: \"mesh\", model: string })?, lit: boolean?, forces: { ParticleForce }?, collide: (boolean | { bounce: number?, friction: number?, radius: number?, wear: number? })?, children: { { emitter: string, on: (\"birth\" | \"death\" | \"hit\" | \"alive\")?, count: number?, inherit: number? } }?, light: { intensity: number?, range: number?, count: number? }?, }",
       "doc": "",
       "fields": [
         {
@@ -2058,6 +2196,133 @@
           "name": "seed",
           "ty": "number?",
           "doc": "Seed of the random numbers: the same seed makes the same particles every run.\nDefault 0."
+        },
+        {
+          "name": "size_curve",
+          "ty": "{ { number } }?",
+          "doc": "Multiplies `size` over the life: `{ { 0, 0.2 }, { 0.3, 1 }, { 1, 0 } }` = share of the life, factor.\nDefault nothing changes."
+        },
+        {
+          "name": "colors",
+          "ty": "{ any }?",
+          "doc": "Colors over the life, instead of `color`: a list of colors spread evenly, or of `{ at = 0..1, color = ... }`.\nDefault none."
+        },
+        {
+          "name": "style",
+          "ty": "(\"sprite\" | \"flat\" | \"ribbon\" | { type: \"streak\", length: number? } | { type: \"mesh\", model: string })?",
+          "doc": "What a particle looks like. \"ribbon\" draws one band through all of them; a mesh is a model path, \"box\", \"sphere\"\nor \"shard\".\nDefault \"sprite\"."
+        },
+        {
+          "name": "lit",
+          "ty": "boolean?",
+          "doc": "Lamps and the sun light the particles.\nDefault false."
+        },
+        {
+          "name": "forces",
+          "ty": "{ ParticleForce }?",
+          "doc": "Forces in the space the particles move in. `radius` 0 = everywhere; \"field\" is an `.fga` vector field.\nDefault none."
+        },
+        {
+          "name": "collide",
+          "ty": "(boolean | { bounce: number?, friction: number?, radius: number?, wear: number? })?",
+          "doc": "Particles hit the bodies of the world; `true` = the usual collision.\nDefault false."
+        },
+        {
+          "name": "children",
+          "ty": "{ { emitter: string, on: (\"birth\" | \"death\" | \"hit\" | \"alive\")?, count: number?, inherit: number? } }?",
+          "doc": "Child objects with emitters that these particles feed; \"alive\" makes `count` a second for each particle.\nDefault none."
+        },
+        {
+          "name": "light",
+          "ty": "{ intensity: number?, range: number?, count: number? }?",
+          "doc": "Lamps a few of the particles carry.\nDefault none."
+        }
+      ]
+    },
+    {
+      "name": "ParticleForce",
+      "def": "{ type: \"pull\", at: vector?, strength: number?, radius: number? } | { type: \"vortex\", at: vector?, axis: vector?, strength: number?, inward: number?, radius: number? } | { type: \"turbulence\", strength: number?, size: number?, speed: number? } | { type: \"wind\", strength: number? } | { type: \"field\", file: string, size: vector?, strength: number? }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "type",
+          "ty": "\"pull\"",
+          "doc": ""
+        },
+        {
+          "name": "at",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "radius",
+          "ty": "number? } | { type: \"vortex\"",
+          "doc": ""
+        },
+        {
+          "name": "at",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "axis",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "inward",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "radius",
+          "ty": "number? } | { type: \"turbulence\"",
+          "doc": ""
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "speed",
+          "ty": "number? } | { type: \"wind\"",
+          "doc": ""
+        },
+        {
+          "name": "strength",
+          "ty": "number? } | { type: \"field\"",
+          "doc": ""
+        },
+        {
+          "name": "file",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": ""
         }
       ]
     },
@@ -6577,6 +6842,73 @@
       "doc": ""
     },
     {
+      "name": "SequencePlayer",
+      "fields": [
+        {
+          "name": "playing",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "time",
+          "ty": "number",
+          "doc": "Seconds from the start; `seek` moves it."
+        },
+        {
+          "name": "duration",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "speed",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "looping",
+          "ty": "boolean",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "play",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "From the start, or on from where it was paused."
+        },
+        {
+          "name": "pause",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Back to the start; what the tracks moved stays where it is."
+        },
+        {
+          "name": "seek",
+          "generics": "",
+          "params": [
+            {
+              "name": "time",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "The player of an object's `sequence` component (`obj:sequence()`)."
+    },
+    {
       "name": "Emitter2d",
       "fields": [
         {
@@ -7624,7 +7956,59 @@
           "generics": "",
           "params": [],
           "ret": "string?",
-          "doc": ""
+          "doc": "The innermost state that plays."
+        },
+        {
+          "name": "in_animation_state",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": "True for the state that plays and for every group it is in."
+        },
+        {
+          "name": "spring_bones",
+          "generics": "",
+          "params": [
+            {
+              "name": "list",
+              "ty": "{ SpringBonesSpec }?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Bones that swing after the body; replaces the list, nil removes it."
+        },
+        {
+          "name": "constrain_bones",
+          "generics": "",
+          "params": [
+            {
+              "name": "list",
+              "ty": "{ BoneConstraintSpec }?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Bones that follow other bones or objects, solved in the order of the list; nil removes them."
+        },
+        {
+          "name": "sequence",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "SequenceSpec?",
+              "optional": true
+            }
+          ],
+          "ret": "SequencePlayer",
+          "doc": "With a spec: gives the object a sequence, or replaces it; it is a component, so the scene keeps it. Without one: the\nplayer of the sequence it has (an error when it has none). `obj:on(\"sequence_finished\", fn)` tells when it ends."
         },
         {
           "name": "root_motion",
@@ -10716,6 +11100,13 @@
             "name": "texture_budget",
             "ty": "number",
             "doc": "video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything\nis uploaded in full"
+          }
+        },
+        {
+          "Field": {
+            "name": "animation_lod",
+            "ty": "boolean",
+            "doc": "characters far away or out of sight are posed less often (default true)"
           }
         },
         {
@@ -19624,6 +20015,142 @@
             "read_only": false,
             "hidden": false,
             "transient": false
+          },
+          {
+            "name": "size_curve",
+            "kind": "list",
+            "luau_type": "{ vector }",
+            "doc": "Multiplies `size` over the life of a particle: points `[share of life, factor]` of a smooth curve.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "colors",
+            "kind": "list",
+            "luau_type": "{ ColorStop }",
+            "doc": "Colors over the life of a particle, instead of `color`.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "style",
+            "kind": "enum",
+            "luau_type": "\"sprite\" | \"streak\" | \"flat\" | \"ribbon\" | \"mesh\"",
+            "doc": "What a particle looks like.",
+            "default": "sprite",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "sprite",
+                "doc": "A picture that faces the camera.",
+                "fields": []
+              },
+              {
+                "name": "streak",
+                "doc": "A picture drawn out along the way of the particle: sparks, rain, tracers.",
+                "fields": [
+                  {
+                    "name": "length",
+                    "kind": "float",
+                    "luau_type": "number",
+                    "doc": "Seconds of its way the streak covers.",
+                    "default": 0.05,
+                    "range": {
+                      "min": 0.0,
+                      "max": 10.0,
+                      "clamp": true
+                    },
+                    "step": 0.005,
+                    "unit": "s",
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  }
+                ]
+              },
+              {
+                "name": "flat",
+                "doc": "A picture lying in the plane of the object: rings, ripples, ground dust.",
+                "fields": []
+              },
+              {
+                "name": "ribbon",
+                "doc": "One band through the particles in the order they were born: smoke trails, magic, lightning. The particles that\nfollow one particle of a parent emitter make a band of their own.",
+                "fields": []
+              },
+              {
+                "name": "mesh",
+                "doc": "A model for every particle: debris, leaves, shells, coins. The spin tumbles it.",
+                "fields": [
+                  {
+                    "name": "model",
+                    "kind": "string",
+                    "luau_type": "string",
+                    "doc": "Project path of a model, or one of \"box\", \"sphere\", \"shard\".",
+                    "default": "shard",
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "lit",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Lamps and the sun light the particles.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "forces",
+            "kind": "list",
+            "luau_type": "{ \"pull\" | \"vortex\" | \"turbulence\" | \"wind\" | \"field\" }",
+            "doc": "What pushes the particles besides gravity and drag.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "collide",
+            "kind": "option",
+            "luau_type": "ParticleCollision?",
+            "doc": "Particles hit the bodies of the world.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "children",
+            "kind": "list",
+            "luau_type": "{ ParticleChild }",
+            "doc": "Particles make particles of other emitters.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "light",
+            "kind": "option",
+            "luau_type": "ParticleLight?",
+            "doc": "Some of the particles carry lamps.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
           }
         ]
       },
@@ -19678,6 +20205,26 @@
             "kind": "list",
             "luau_type": "{ AnimMarker }",
             "doc": "Event markers, per clip.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "constraints",
+            "kind": "list",
+            "luau_type": "{ BoneConstraint }",
+            "doc": "Bones that follow other bones or objects. They work without states too.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "springs",
+            "kind": "list",
+            "luau_type": "{ SpringBones }",
+            "doc": "Bones that swing: tails, hair, straps. They work without states too.",
             "default": [],
             "read_only": false,
             "hidden": false,
@@ -20896,6 +21443,76 @@
               "max": 1.0,
               "clamp": false
             },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "sequence",
+        "doc": "The `sequence` component.",
+        "required": false,
+        "lua_scope": "handle:sequence",
+        "fields": [
+          {
+            "name": "duration",
+            "kind": "option",
+            "luau_type": "number?",
+            "doc": "How long it is; absent = up to its last key.",
+            "default": null,
+            "range": {
+              "min": 0.0,
+              "clamp": false
+            },
+            "step": 0.1,
+            "unit": "s",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "autoplay",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Starts by itself.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "looping",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "speed",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 100.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "tracks",
+            "kind": "list",
+            "luau_type": "{ SequenceTrack }",
+            "doc": "",
+            "default": [],
             "read_only": false,
             "hidden": false,
             "transient": false

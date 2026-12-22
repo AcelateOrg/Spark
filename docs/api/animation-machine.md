@@ -30,6 +30,9 @@ events = [
   state by a parameter; `y = "strafe"` with a `y` in every sample gives it two axes, the same points `blend2d` takes.
   A `clip` and a `blend_space` in one state is an error; the machine is checked when the level loads, and an unknown
   clip or state names what the model has.
+- `parent = "move"` puts a state into the group `move`, a state without a clip; `start` and `remember` work as in `obj:animate`.
+  `inertial = true` in a transition keeps the speed of the body. `place = [x, y]` is where the editor's State graph draws the state.
+- `springs` and `constraints` take the lists of `obj:spring_bones` and `obj:constrain_bones`; an entry without a bone does nothing.
 - Each state can carry `layers = [{ name = "arm", clip = "reach", mask = ["hand.R"], weight = 0.5, order = 2 }]`.
   A layer starts on state entry, not on every frame, and ends on exit. Layers accept `speed`, `looping`, `fade`
   (seconds to fade in), `additive`, `mask` (bone subtrees, empty means the whole rig), `weight` and `order`.

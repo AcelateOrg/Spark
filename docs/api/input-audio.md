@@ -352,11 +352,14 @@ A box in world metres whose reverb reaches the listener inside it.
 ### `PlayOptions` (type)
 
 ```luau
-type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean?, inertial: boolean? }
 ```
+
+`inertial`: the body keeps its speed and flows into the new clip at once, instead of mixing both clips during the fade.
 
 - `loop`: `boolean?`
 - `speed`: `number?`
 - `fade`: `number?`
 - `restart`: `boolean?`
+- `inertial`: `boolean?`
 

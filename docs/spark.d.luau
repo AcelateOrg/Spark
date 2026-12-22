@@ -655,7 +655,8 @@ export type ReverbZoneOptions = {
     mix: number?,
 }
 export type MeshOptions = { tile: number?, cell: number? }
-export type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+-- `inertial`: the body keeps its speed and flows into the new clip at once, instead of mixing both clips during the fade.
+export type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean?, inertial: boolean? }
 export type VideoOptions = {
     -- wrap to the first frame instead of ending (the soundtrack restarts too)
     looping: boolean?,
@@ -1158,9 +1159,61 @@ declare extern type LightRef with
     -- @generated components end
 end
 
-export type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
-export type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
+-- A state that others name as their `parent` is a group: it plays nothing itself, `start` is the state it begins in, and
+-- with `remember` it goes on in the state it was left in.
+export type AnimStates = { [string]: string | {
+    clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean?,
+    parent: string?, start: string?, remember: boolean?,
+} }
+export type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number?, inertial: boolean? }
 export type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
+-- Bones that swing after the body: hair, tails, coats, straps. `bone` is the first one; all bones below it swing too.
+export type SpringBonesSpec = {
+    bone: string,
+    -- Swings per second back to the animation (0 to 15).
+    stiffness: number?,
+    -- 0 = a swing never dies out, 1 = it does not swing over.
+    damping: number?,
+    -- World-space pull (m/s2).
+    gravity: vector?,
+    -- Thickness of the bones for `balls` (m).
+    radius: number?,
+    -- Balls on bones that the chain does not enter.
+    balls: { { bone: string, offset: vector?, radius: number? } }?,
+    -- Share of the swing that is applied, 0 to 1.
+    weight: number?,
+}
+-- A bone that follows another bone of the model or, when the model has no bone of that name, an object of the scene.
+export type BoneConstraintSpec = {
+    bone: string,
+    source: string,
+    -- Default "copy". "aim" turns `axis` of the bone to the source by at most `limit` radians; "twist" takes only the turn
+    -- around `axis`.
+    rule: ("copy" | "copy_position" | "copy_rotation" | "copy_scale" | { type: "aim", axis: vector?, limit: number? } | { type: "twist", axis: vector? })?,
+    -- 0 to 1.
+    weight: number?,
+    -- Keeps the distance and the turn of the rest pose.
+    keep_offset: boolean?,
+}
+-- One track of a sequence. `target` is the name of an object; without it the track moves the owner.
+export type SequenceTrackSpec = {
+    target: string?,
+    muted: boolean?,
+    kind:
+        { type: "property", property: string, keys: { { time: number, value: { number }, ease: ("smooth" | "linear" | "hold" | "in" | "out" | "in_out")? } } }
+        | { type: "clips", cues: { { time: number, clip: string, fade: number?, speed: number?, looping: boolean? } } }
+        | { type: "sounds", cues: { { time: number, path: string, volume: number?, range: number? } } }
+        | { type: "events", cues: { { time: number, name: string, text: string? } } }
+        | { type: "cameras", cues: { { time: number, camera: string?, blend: number? } } },
+}
+export type SequenceSpec = {
+    -- Seconds; absent = up to the last key.
+    duration: number?,
+    autoplay: boolean?,
+    looping: boolean?,
+    speed: number?,
+    tracks: { SequenceTrackSpec }?,
+}
 export type FootChain = { upper: string, lower: string, tip: string }
 -- Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
 -- tilted to its slope, and the pelvis lowers so the far leg reaches. A foot with no ground within max_step stays as animated.
@@ -1261,7 +1314,38 @@ export type ParticleSpec = {
     -- Seed of the random numbers: the same seed makes the same particles every run.
     -- Default 0.
     seed: number?,
+    -- Multiplies `size` over the life: `{ { 0, 0.2 }, { 0.3, 1 }, { 1, 0 } }` = share of the life, factor.
+    -- Default nothing changes.
+    size_curve: { { number } }?,
+    -- Colors over the life, instead of `color`: a list of colors spread evenly, or of `{ at = 0..1, color = ... }`.
+    -- Default none.
+    colors: { any }?,
+    -- What a particle looks like. "ribbon" draws one band through all of them; a mesh is a model path, "box", "sphere"
+    -- or "shard".
+    -- Default "sprite".
+    style: ("sprite" | "flat" | "ribbon" | { type: "streak", length: number? } | { type: "mesh", model: string })?,
+    -- Lamps and the sun light the particles.
+    -- Default false.
+    lit: boolean?,
+    -- Forces in the space the particles move in. `radius` 0 = everywhere; "field" is an `.fga` vector field.
+    -- Default none.
+    forces: { ParticleForce }?,
+    -- Particles hit the bodies of the world; `true` = the usual collision.
+    -- Default false.
+    collide: (boolean | { bounce: number?, friction: number?, radius: number?, wear: number? })?,
+    -- Child objects with emitters that these particles feed; "alive" makes `count` a second for each particle.
+    -- Default none.
+    children: { { emitter: string, on: ("birth" | "death" | "hit" | "alive")?, count: number?, inherit: number? } }?,
+    -- Lamps a few of the particles carry.
+    -- Default none.
+    light: { intensity: number?, range: number?, count: number? }?,
 }
+export type ParticleForce =
+    { type: "pull", at: vector?, strength: number?, radius: number? }
+    | { type: "vortex", at: vector?, axis: vector?, strength: number?, inward: number?, radius: number? }
+    | { type: "turbulence", strength: number?, size: number?, speed: number? }
+    | { type: "wind", strength: number? }
+    | { type: "field", file: string, size: vector?, strength: number? }
 declare extern type Particles with
     -- Paused or running; the saved emitter starts running.
     emitting: boolean
@@ -1279,6 +1363,22 @@ declare extern type Particles with
     function burst_gpu(self, count: number): boolean
     -- Removes the component (and its particles); false when the object has none.
     function remove(self): boolean
+end
+
+-- The player of an object's `sequence` component (`obj:sequence()`).
+declare extern type SequencePlayer with
+    playing: boolean
+    -- Seconds from the start; `seek` moves it.
+    time: number
+    duration: number
+    speed: number
+    looping: boolean
+    -- From the start, or on from where it was paused.
+    function play(self): ()
+    function pause(self): ()
+    -- Back to the start; what the tracks moved stays where it is.
+    function stop(self): ()
+    function seek(self, time: number): ()
 end
 
 -- A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
@@ -1552,7 +1652,17 @@ declare extern type Object with
     function animate(self, spec: AnimSpec): ()
     function set_param(self, name: string, value: number | boolean): ()
     function trigger(self, name: string): ()
+    -- The innermost state that plays.
     function animation_state(self): string?
+    -- True for the state that plays and for every group it is in.
+    function in_animation_state(self, name: string): boolean
+    -- Bones that swing after the body; replaces the list, nil removes it.
+    function spring_bones(self, list: { SpringBonesSpec }?): ()
+    -- Bones that follow other bones or objects, solved in the order of the list; nil removes them.
+    function constrain_bones(self, list: { BoneConstraintSpec }?): ()
+    -- With a spec: gives the object a sequence, or replaces it; it is a component, so the scene keeps it. Without one: the
+    -- player of the sequence it has (an error when it has none). `obj:on("sequence_finished", fn)` tells when it ends.
+    function sequence(self, spec: SequenceSpec?): SequencePlayer
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
     -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
@@ -2517,6 +2627,8 @@ declare graphics: {
     -- video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything
     -- is uploaded in full
     texture_budget: number,
+    -- characters far away or out of sight are posed less often (default true)
+    animation_lod: boolean,
     -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
     -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
     -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red

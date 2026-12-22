@@ -164,6 +164,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `Model` (table)
 - `Model` (class)
 - `Particles` (class)
+- `SequencePlayer` (class) - The player of an object's `sequence` component (`obj:sequence()`).
 - `Tween` (class)
 - `Timeline` (class)
 - `Cutscene` (table) - Create cues for timeline(). Times and optional playback lengths are in game seconds.
@@ -175,7 +176,12 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `TimelineCue` (type)
 - `CameraShot` (type) - A camera move, or a cut for zero duration. Choose either a rotation or a live point of interest.
 - `ParticleSpec` (type)
-- `AnimStates` (type)
+- `ParticleForce` (type)
+- `SpringBonesSpec` (type) - Bones that swing after the body: hair, tails, coats, straps. `bone` is the first one; all bones below it swing too.
+- `BoneConstraintSpec` (type) - A bone that follows another bone of the model or, when the model has no bone of that name, an object of the scene.
+- `SequenceSpec` (type)
+- `SequenceTrackSpec` (type) - One track of a sequence. `target` is the name of an object; without it the track moves the owner.
+- `AnimStates` (type) - A state that others name as their `parent` is a group: it plays nothing itself, `start` is the state it begins in, and
 - `AnimTransition` (type)
 - `AnimSpec` (type)
 
@@ -387,7 +393,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `PadAxis` (type)
 - `SoundOptions` (type)
 - `ReverbZoneOptions` (type) - A box in world metres whose reverb reaches the listener inside it.
-- `PlayOptions` (type)
+- `PlayOptions` (type) - `inertial`: the body keeps its speed and flows into the new clip at once, instead of mixing both clips during the fade.
 
 ## Video playback
 

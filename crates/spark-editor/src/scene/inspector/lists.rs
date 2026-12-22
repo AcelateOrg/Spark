@@ -1,5 +1,5 @@
 //! A list replacement is one SetProperty. Row edits never address an index in a different selection.
-use super::{Cx, FieldType, Meta, Value, default_value, simple_widget, struct_fields, t, theme};
+use super::{Cx, FieldType, Meta, Value, default_value, has_fields, nested_fields, set_inside, simple_widget, struct_fields, t, theme};
 use eframe::egui;
 use spark_reflect::Reflect;
 
@@ -12,6 +12,10 @@ pub(super) fn title(path: &str) -> Option<&'static str> {
         "animator.transitions" => "studio.transitions",
         "animator.events" => "studio.events",
         "animator.triggers" => "studio.triggers",
+        "animator.springs" => "property.springs",
+        "animator.constraints" => "property.constraints",
+        "particles.forces" => "property.forces",
+        "particles.children" => "property.children",
         _ => return None,
     }))
 }
@@ -23,7 +27,8 @@ enum Change {
 }
 
 pub(super) fn draw(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, inner: &FieldType, items: &[Value], meta: &Meta) {
-    let editable = !meta.read_only && !cx.multiple && !path.starts_with("animator.");
+    let editable =
+        !meta.read_only && !cx.multiple && (!path.starts_with("animator.") || matches!(path, "animator.springs" | "animator.constraints"));
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("{title}  ·  {}", items.len()));
@@ -40,8 +45,8 @@ pub(super) fn draw(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, inne
     for (index, item) in items.iter().enumerate() {
         let prefix = format!("{path}.{index}");
         let start = cx.edits.len();
-        let name = match item.field("name").or_else(|| item.field("clip")) {
-            Some(Value::Str(s)) => s.clone(),
+        let name = match ["name", "clip", "bone", "emitter"].iter().find_map(|k| item.field(k)) {
+            Some(Value::Str(s)) if !s.is_empty() => s.clone(),
             _ => format!("{title}  {}", index + 1),
         };
         ui.push_id(&prefix, |ui| {
@@ -53,6 +58,9 @@ pub(super) fn draw(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, inne
                 let mut m = *meta;
                 m.read_only = !editable;
                 simple_widget(ui, cx, inner, &m, &prefix, item);
+                if has_fields(inner, item) {
+                    ui.indent("fields", |ui| nested_fields(ui, cx, inner, &m, &prefix, item));
+                }
             }
             if editable {
                 ui.horizontal(|ui| {
@@ -81,10 +89,8 @@ pub(super) fn draw(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, inne
             let values = changed.get_or_insert_with(|| items.to_vec());
             if edit.path == prefix {
                 values[index] = edit.value;
-            } else if let Value::Map(fields) = &mut values[index]
-                && let Some((_, value)) = fields.iter_mut().find(|(k, _)| edit.path == format!("{prefix}.{k}"))
-            {
-                *value = edit.value;
+            } else if let Some(inside) = edit.path.strip_prefix(&prefix).and_then(|p| p.strip_prefix('.')) {
+                set_inside(&mut values[index], inside, edit.value);
             }
             continuous &= edit.continuous;
         }
