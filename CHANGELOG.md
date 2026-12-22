@@ -13,6 +13,35 @@ before raising `spark = "..."` in `game.toml`.
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-22
+
+### Fixes
+
+- Vehicles no longer shake while parked, braking or rolling to a stop. Friction and brakes now stop the car within the
+  step instead of pushing it back, and the tyre slip of a standing car reads zero. Top speed, acceleration, grip limits
+  and the brake force stay as tuned; `brake` now also holds a car still below 0.05 m/s and on slopes.
+- Fixed `graphics.ssgi` drawing faint bands fixed to the screen, mostly in its lower part and along the borders, and
+  leaving a strip without bounce light at the edge of a moving camera's view. Bounce light is also no longer darkened
+  by rays that hit nothing, so it can look slightly brighter.
+- `tween` with a `delay` no longer starts after it was cancelled or its object was destroyed, and with
+  `unscaled = true` the delay ignores `time.scale` too.
+- `wait_until` with a timeout no longer leaves its timer behind on every check, which slowed long waits down.
+- `save` keeps strings that are not valid UTF-8 (such as `buffer.tostring` results) unchanged instead of damaging them.
+- AI state belongs to the object it was made for: an object that reuses the slot of a destroyed one starts fresh.
+- A playlist without an audio device (headless runs, `spark test`, servers) moves on to its next track.
+- `set_volume` with a fade works on 3D sounds, and a `set_pitch` fade on them is no longer cut short.
+- Networking: an oversized packet no longer stalls every connection, a flood cannot hold the frame, a restarted client
+  gets its place back on a full server, and one burst of loss slows sending down once instead of many times. The
+  warning about a message without a `net.on` handler appears once per name.
+- Path search on graphs and navigation meshes follows its distance estimate and visits fewer nodes.
+- Destruction: the break point of an object with a parent is reported in world space, and objects of a few
+  centimetres break into pieces with the right mass.
+- Editing terrain exactly on a chunk border updates the lighting on both sides of it.
+- `spark` commands with a time limit no longer hang when a stopped program leaves child processes behind.
+- "Did you mean" hints for object scripts always suggest the same name.
+
+### Highlights
+
 - The [examples](examples/README.md) now start with two small projects: Tiny Kite (2D) and Alpine Post (3D).
   Three playable games show how to build a full loop: solve rooftop puzzles in Owl Shift, fly between
   streamed islands in Moonwake or time five taps in Orbit Lanterns. The Rust package is still named `hello`.

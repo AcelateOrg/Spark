@@ -277,11 +277,17 @@ fn ssgi_gather(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     }
     let ndc = clip.xy / clip.w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+    // A point that was just off screen (the camera moved back or turned) keeps the light of the nearest edge, fading out over
+    // a tenth of the screen: a hard cut shows as a strip along the border.
+    let outside = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) - 0.5;
+    let fade = 1.0 - smoothstep(0.0, 0.1, outside);
+    if (fade <= 0.0) {
         return vec4<f32>(0.0);
     }
-    let gi = textureSampleLevel(spark_gi, spark_sky_sampler, uv, 0.0);
-    return vec4<f32>(gi.rgb, gi.a * strength);
+    let half_texel = 0.5 / vec2<f32>(textureDimensions(spark_gi));
+    let gi = textureSampleLevel(spark_gi, spark_sky_sampler, clamp(uv, half_texel, vec2<f32>(1.0) - half_texel), 0.0);
+    // The target holds premultiplied light, which is what filtering needs.
+    return vec4<f32>(gi.rgb / max(gi.a, 1e-4), gi.a * strength * fade);
 }
 
 // ─── Diffuse irradiance probes (crates/spark-render/src/gi_probes.rs) ───
