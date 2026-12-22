@@ -551,7 +551,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
     let Some(s) = lua.app_data_ref::<RefCell<State>>() else { return Ok(()) };
     if s.borrow().net.is_none() {
-        return Ok(());
+        // Hearing oneself needs no session.
+        return crate::voice::frame(lua);
     }
     // The host's tick is its count of fixed steps (game time / fixed_dt).
     let (tick, rate) = with(lua, |w| {
@@ -589,6 +590,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 restore_rep(lua, rep, epoch)?;
                 r?;
             }
+            Event::Raw { from, bytes, .. } if bytes.first() == Some(&spark_net::voice::TAG) => crate::voice::received(lua, from, bytes)?,
             Event::Raw { from, bytes, .. } => {
                 let s = state(lua)?;
                 let is_host = s.borrow().net.as_ref().is_some_and(Net::is_host);
@@ -625,6 +627,8 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 restore_rep(lua, rep, epoch)?;
                 r?;
                 crate::convert::try_mut(&*state(lua)?, "net")?.failures.clear();
+                crate::voice::gone(lua, player)?;
+                crate::voice::gone(lua, spark_net::HOST)?;
                 if let Some(f) = handlers.raw_get::<Option<Function>>("migrate")? {
                     f.call::<()>(player).map_err(|e| e.context("in net.on(\"migrate\")"))?;
                 }
@@ -645,6 +649,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                     rep.clear_received(lua)?;
                 }
                 crate::convert::try_mut(&*state(lua)?, "net")?.failures.remove(&peer);
+                crate::voice::gone(lua, peer)?;
                 if let Some(f) = handlers.raw_get::<Option<Function>>("leave")? {
                     f.call::<()>((peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
                 }
@@ -664,8 +669,26 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             },
         }
     }
+    crate::voice::frame(lua)?;
     replication_frame(lua)?;
     overlay(lua)
+}
+
+/// Whether this is the host, and the players a voice can go to. `None`: no session.
+pub(crate) fn voices(lua: &Lua) -> LuaResult<Option<(bool, Vec<u32>)>> {
+    let s = state(lua)?;
+    let s = s.borrow();
+    Ok(s.net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(|n| (n.is_host(), n.peers())))
+}
+
+pub(crate) fn send_voice(lua: &Lua, to: u32, packet: &[u8]) -> LuaResult<()> {
+    let s = state(lua)?;
+    let mut s = crate::convert::try_mut(&s, "net")?;
+    if let Some(net) = &mut s.net {
+        // Not said is better than an error in the middle of a sentence.
+        let _ = net.send_raw(to, packet, Channel::Unreliable);
+    }
+    Ok(())
 }
 
 /// Host: the moves an owner sent. `validate` is game code and may use `net`, so nothing is borrowed while it runs.

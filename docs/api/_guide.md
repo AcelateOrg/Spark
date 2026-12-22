@@ -2434,6 +2434,10 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
   The sound follows the camera orientation and is mixed through the requested bus.
 - `occlusion = true`: a physics body between the camera and the sound makes it quieter and removes its high
   frequencies. The change is smoothed over a quarter second, so a wall appearing or vanishing is not a click.
+- `bend = true`: behind a wall the sound comes around it. The engine looks for the shortest way through the open doors and
+  past the corners: the sound is heard from the corner, as loud as the way is long, and duller the more it turns. With no
+  way around it is only damped, as with `occlusion`. The search takes a few rays a frame for each such sound, so the
+  corner may take a moment to be found.
 - `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
   in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
   sonic boom.
@@ -2544,6 +2548,25 @@ on("music_beat", function(m, bar, beat) if beat == 1 then emit("pulse") end end)
 - `bars` cuts a loop to a length; the files must be at least that long. `next` names the section that follows by itself.
 - `music.section`, `music.bar`, `music.beat`, `music:set_volume(v, fade)`, `music:pause(fade)`, `music:resume(fade)`,
   `music:stop(fade)`. Without an audio device the music keeps its time and its beats, so a game that follows it can be tested.
+
+**Sounds from numbers.** `sound.synth` makes a sound without a file:
+
+```lua
+sound.synth({ wave = "square", frequency = "A5", sweep = { to = "A4", time = 0.12 }, length = 0.12 })          -- a jump
+sound.synth({ wave = "noise", decay = 0.5, sustain = 0, length = 0.6, filter = { cutoff = 900, envelope = 2 } }) -- a blast
+local engine = sound.synth({ waves = { "saw", { wave = "square", ratio = 0.5 } }, frequency = 60,
+    filter = { cutoff = 400 } }, { at = car, range = 60 })
+function update() engine.frequency = 60 + speed * 3; engine.cutoff = 400 + speed * 40 end
+```
+
+- Without a `length` it goes on until `release()` (it fades within its release time) or `stop()`.
+- The options are those of `sound.play`; `engine.sound` is the Sound itself for volume, position and pauses.
+- `sound.render(patch, seconds)` gives the samples in a buffer of f32 (`buffer.readf32`), and
+  `sound.from_samples(buffer, rate, opts)` plays samples of your own.
+
+**The microphone** is closed until `mic.start()`. `mic.level` is how loud it is now, and `mic.read()` gives what was heard since
+the last call. A device that is unplugged or that the player forbids closes it and leaves the reason in `mic.error`. In a
+browser there is no microphone yet. Tests speak with `test.speak(samples)`.
 
 ```lua
 -- pause menu: game sounds stop, the menu keeps its own bus
@@ -3963,6 +3986,22 @@ end
 - **Many players:** `max_players` goes up to 1000. The cost grows with players times objects in sight: give each player an
   object it owns, set `net.relevance`, and lower `net.send_rate` or `net.bandwidth` before raising the number. A game of
   that size belongs on a dedicated server (`spark serve`).
+- **Voice chat:** `voice.talk = input.down("v")` sends what the microphone hears while the key is held; silence is not sent.
+  Every player hears the others at once. The host decides who hears whom, and the packets of others never reach a player
+  who may not hear them:
+
+  ```lua
+  voice.set("all", { range = 25, bend = true })
+  net.on("join", function(player) voice.set(player, { at = avatars[player] }) end)
+  if net.is_host then voice.route = function(from, to) return team[from] == team[to] end end
+  function render()
+      for _, player in voice.speakers() do draw.text(names[player], 20, 40 * player) end
+  end
+  ```
+
+  `voice.set(player, { muted = true })` silences one player here, `{ volume = 0.5 }` makes them quieter, and `at = false`
+  brings a voice back from the world. About 3 KB a second go up for each speaker, and down for each voice that is heard. The
+  sound is some 80 ms late on a steady line and waits longer when packets come unevenly.
 - **The host leaves, the match goes on:** with `net.host({ migrate = true })` a client takes over when the host closes its
   game or is silent for longer than a link takes to come back. Its number becomes 1, everybody else keeps theirs, and
   `net.on("migrate", ...)` runs on all sides with the number the new host had until then:

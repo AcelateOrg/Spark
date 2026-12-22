@@ -63,6 +63,7 @@ mod shader;
 mod skeleton2d;
 mod spline;
 mod subtitles;
+mod synth;
 mod terrain;
 pub mod testing;
 mod tilemap;
@@ -76,6 +77,7 @@ pub mod ui_preview;
 mod values;
 mod vehicle;
 mod video;
+mod voice;
 mod world_stream;
 mod zones;
 

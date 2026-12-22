@@ -8,17 +8,22 @@ use glam::Vec3;
 use crate::scene::{ObjectId, Scene};
 use crate::world::World;
 
+mod detour;
 mod duck;
 pub mod emitter;
 pub mod event;
 mod falloff;
+pub mod feed;
+pub mod microphone;
 mod music;
+pub mod synth;
 mod voices;
 
 pub use duck::Ducking;
 pub use emitter::{Emitters, SoundEmitter};
 pub use event::{SoundEvent, SoundEvents};
 pub use falloff::{Falloff, FalloffShape, Reach};
+pub use feed::Feed;
 pub use music::{Beat, Layer as MusicLayer, MusicId, Section as MusicSection, When};
 pub use voices::{DEFAULT_VOICES, MAX_VOICES};
 
@@ -71,6 +76,11 @@ struct Spatial {
     pitch: f32,
     /// Walls between the camera and the sound make it quieter and duller.
     occlusion: bool,
+    /// Behind a wall it is heard from the corner it comes around.
+    bend: bool,
+    detour: detour::Detour,
+    /// From where the sound is to where it is heard; follows the detour over time.
+    bent: Vec3,
     /// 1 = free, down to [`BEHIND_WALL`]; follows [`Spatial::open_target`] over time.
     open: f32,
     open_target: f32,
@@ -249,6 +259,8 @@ pub struct PlayParams {
     pub hrtf: bool,
     /// Walls between the listener and a positional sound damp it and remove its high frequencies.
     pub occlusion: bool,
+    /// With [`Self::occlusion`]: the sound comes around the wall when there is a way.
+    pub bend: bool,
     /// Follow the relative velocity of the source and the listener with a pitch shift.
     pub doppler: bool,
     /// Who is heard when there are more sounds than voices, 0..1. Infinite = always, and it takes nobody's voice.
@@ -268,6 +280,7 @@ impl Default for PlayParams {
             fade_in: 0.0,
             hrtf: false,
             occlusion: false,
+            bend: false,
             doppler: false,
             priority: 0.5,
             loop_end: None,
@@ -287,6 +300,12 @@ pub enum AudioCommand {
     PlayBytes {
         id: SoundId,
         bytes: Vec<u8>,
+        params: PlayParams,
+    },
+    /// Plays what a [`feed::Source`] makes.
+    PlayFeed {
+        id: SoundId,
+        feed: Feed,
         params: PlayParams,
     },
     Stop {
@@ -651,6 +670,7 @@ pub struct Audio {
     beats: Vec<Beat>,
     /// The clock of a run without audio.
     silent_clock: f64,
+    pub hearing: microphone::Hearing,
 }
 
 impl std::fmt::Debug for Audio {
@@ -667,6 +687,7 @@ impl Audio {
     pub(crate) fn shift(&mut self, by: Vec3) {
         for sound in &mut self.spatial {
             sound.last_pos += by;
+            sound.detour.forget();
             if let SoundSource::Point(p) = &mut sound.source {
                 *p += by;
             }
@@ -935,6 +956,17 @@ impl Audio {
         id
     }
 
+    /// Queues a sound that is made while it plays.
+    pub fn play_feed(&mut self, source: Box<dyn feed::Source>, mut params: PlayParams) -> SoundId {
+        self.next_id += 1;
+        let id = SoundId(self.next_id);
+        // It could not be started again where it was.
+        params.priority = f32::INFINITY;
+        self.voices.add(id, None, params);
+        self.commands.push(AudioCommand::PlayFeed { id, feed: Feed::new(source), params });
+        id
+    }
+
     /// Pauses (`true`) or resumes a sound.
     pub fn pause(&mut self, id: SoundId, paused: bool, fade: f32) {
         if let Some(v) = self.voices.get(id) {
@@ -956,6 +988,12 @@ impl Audio {
     /// Queues a 3D sound: louder near the camera, silent beyond `range` meters, panned left/right.
     pub fn play_at(&mut self, path: impl Into<PathBuf>, params: PlayParams, source: SoundSource, range: f32) -> SoundId {
         let id = self.play(path, params);
+        self.place(id, params, source, range);
+        id
+    }
+
+    /// Gives a sound that was queued with `params` a place in the world.
+    pub fn place(&mut self, id: SoundId, params: PlayParams, source: SoundSource, range: f32) {
         let last_pos = match source {
             SoundSource::Point(p) => p,
             SoundSource::Object(_) => Vec3::ZERO,
@@ -972,6 +1010,9 @@ impl Audio {
             reach: Reach::new(range),
             pitch: params.pitch.max(0.01),
             occlusion: params.occlusion,
+            bend: params.bend,
+            detour: detour::Detour::default(),
+            bent: Vec3::ZERO,
             open: 1.0,
             open_target: 1.0,
             sent_open: None,
@@ -981,7 +1022,6 @@ impl Audio {
             sent: (-1.0, 0.0),
             hrtf: params.hrtf,
         });
-        id
     }
 
     /// How a 3D sound gets quieter with the distance.
@@ -1008,7 +1048,7 @@ impl Audio {
         }
         // The sound may still be queued this frame: the backend builds (or skips) its filter track from this.
         for c in self.commands.iter_mut() {
-            if let AudioCommand::Play { id: queued, params, .. } = c
+            if let AudioCommand::Play { id: queued, params, .. } | AudioCommand::PlayFeed { id: queued, params, .. } = c
                 && *queued == id
             {
                 params.occlusion = on;
@@ -1030,6 +1070,7 @@ impl Audio {
             if !s.occlusion {
                 s.open = 1.0;
                 s.open_target = 1.0;
+                s.bent = Vec3::ZERO;
                 continue;
             }
             let (at, ignore) = match s.source {
@@ -1041,6 +1082,19 @@ impl Audio {
             // The last bit is the thing that makes the sound.
             let blocked = d > 0.2 && d < s.reach.range && physics.raycast(cam, at - cam, d - 0.1, ignore).is_some();
             s.open_target = if blocked { BEHIND_WALL } else { 1.0 };
+            let mut bent = Vec3::ZERO;
+            if !blocked {
+                s.detour.forget();
+            } else if s.bend
+                && let Some(way) = s.detour.find(physics, cam, at, ignore)
+                // Through the wall may still be the louder way.
+                && s.reach.gain(way.length) * way.open(BEHIND_WALL) > s.reach.gain(d) * BEHIND_WALL
+            {
+                s.open_target = way.open(BEHIND_WALL);
+                bent = cam + way.direction * way.length - at;
+            }
+            // A sound that begins behind a wall does not swing around the corner first.
+            s.bent = if s.fresh { bent } else { s.bent + (bent - s.bent) * alpha };
             s.open += (s.open_target - s.open) * alpha;
             if s.sent_open.is_none_or(|sent| (sent - s.open).abs() > SEND_EPSILON) {
                 self.commands.push(AudioCommand::SetOcclusion { id: s.id, open: s.open, fade: EFFECT_TWEEN });
@@ -1250,7 +1304,7 @@ impl Audio {
             }
             // A fresh sound has no previous position yet; a still one has zero velocity.
             let source_velocity = if dt > 0.0 && !s.fresh { (s.last_pos - previous) / dt } else { Vec3::ZERO };
-            let to = s.last_pos - cam;
+            let to = s.last_pos + s.bent - cam;
             let d = to.length();
             let gain = s.reach.gain(d) * s.volume * s.open;
             // Close sounds are centered; far ones are panned harder.
@@ -1266,7 +1320,7 @@ impl Audio {
             if s.fresh {
                 s.fresh = false;
                 for c in self.commands.iter_mut() {
-                    if let AudioCommand::Play { id, params, .. } = c
+                    if let AudioCommand::Play { id, params, .. } | AudioCommand::PlayFeed { id, params, .. } = c
                         && *id == s.id
                     {
                         params.volume = gain;
@@ -1493,7 +1547,9 @@ impl Audio {
             return true;
         }
         let queued = self.commands.iter().rev().find_map(|c| match c {
-            AudioCommand::Play { id: i, .. } | AudioCommand::PlayBytes { id: i, .. } if *i == id => Some(true),
+            AudioCommand::Play { id: i, .. } | AudioCommand::PlayBytes { id: i, .. } | AudioCommand::PlayFeed { id: i, .. } if *i == id => {
+                Some(true)
+            }
             AudioCommand::Stop { id: i, .. } if *i == id => Some(false),
             AudioCommand::StopAll { .. } => Some(false),
             _ => None,
@@ -1700,6 +1756,7 @@ fn bound_name(name: &str) -> String {
 /// Flushes the audio queue of `world`.
 pub fn flush(world: &mut World) {
     let dt = world.time.simulation_dt();
+    world.audio.hearing.listen(world.time.unscaled_dt);
     world.audio.update_volume_fades(world.time.unscaled_dt);
     // The simulated length of the frame, without the game speed: a deterministic run has the same playlist every time.
     let silent_dt = if world.time.is_paused() { 0.0 } else { dt / world.time.scale };

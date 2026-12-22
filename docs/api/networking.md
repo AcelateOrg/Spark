@@ -79,6 +79,22 @@ end
 - **Many players:** `max_players` goes up to 1000. The cost grows with players times objects in sight: give each player an
   object it owns, set `net.relevance`, and lower `net.send_rate` or `net.bandwidth` before raising the number. A game of
   that size belongs on a dedicated server (`spark serve`).
+- **Voice chat:** `voice.talk = input.down("v")` sends what the microphone hears while the key is held; silence is not sent.
+  Every player hears the others at once. The host decides who hears whom, and the packets of others never reach a player
+  who may not hear them:
+
+  ```lua
+  voice.set("all", { range = 25, bend = true })
+  net.on("join", function(player) voice.set(player, { at = avatars[player] }) end)
+  if net.is_host then voice.route = function(from, to) return team[from] == team[to] end end
+  function render()
+      for _, player in voice.speakers() do draw.text(names[player], 20, 40 * player) end
+  end
+  ```
+
+  `voice.set(player, { muted = true })` silences one player here, `{ volume = 0.5 }` makes them quieter, and `at = false`
+  brings a voice back from the world. About 3 KB a second go up for each speaker, and down for each voice that is heard. The
+  sound is some 80 ms late on a steady line and waits longer when packets come unevenly.
 - **The host leaves, the match goes on:** with `net.host({ migrate = true })` a client takes over when the host closes its
   game or is silent for longer than a link takes to come back. Its number becomes 1, everybody else keeps theirs, and
   `net.on("migrate", ...)` runs on all sides with the number the new host had until then:
@@ -305,6 +321,53 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `rpc`: Calls the method named by `method` (an rpc_... name, e.g. "rpc_open") on the object's script on the other side: method(self, peer, ...) (client -> host, host -> every client)
 - `replicated`: Whether the object is replicated (host: sent; client: received)
 - `stats`: Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
+
+### `voice` (table)
+
+Players of a network game talk to each other.
+
+```luau
+voice.talk: boolean
+voice.talking: boolean
+voice.set(who: number | "all", opts: VoiceOptions)
+voice.level(player: number) -> number
+voice.speakers() -> { number }
+voice.route: ((from: number, to: number) -> boolean)?
+voice.gate: number
+voice.auto_level: boolean
+voice.bitrate: number
+voice.echo: boolean
+```
+
+- `talk`: While true, what the microphone hears is sent. The microphone opens by itself.
+- `talking`: whether something is sent right now
+- `set`: How a player is heard, or everybody with "all". What is not named stays as it was.
+- `level`: loudness of a player now, 0..1
+- `speakers`: the players who are heard now
+- `route`: Host: whether `to` may hear `from`. Asked about four times a second for every pair; without it all hear all.
+- `gate`: Quieter than this is not sent, 0..1 (default 0.01); 0 sends everything.
+- `auto_level`: Brings quiet and loud microphones to the same volume (default true).
+- `bitrate`: bits per second, 6000 to 128000 (default 24000)
+- `echo`: The player hears themself, also without a session: for a settings screen.
+
+### `VoiceOptions` (type)
+
+```luau
+type VoiceOptions = { volume: number?, muted: boolean?, at: (vector | Object | false)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, occlusion: boolean?, bend: boolean?, hrtf: boolean?, bus: (string | Bus)?, }
+```
+
+How another player is heard (`voice.set`).
+
+- `volume`: `number?`
+- `muted`: `boolean?`
+- `at`: `(vector | Object | false)?` - where the voice comes from: a place, an object, or false for everywhere (default)
+- `range`: `number?`
+- `near`: `number?`
+- `falloff`: `(SoundFalloff | { { number } })?`
+- `occlusion`: `boolean?`
+- `bend`: `boolean?`
+- `hrtf`: `boolean?`
+- `bus`: `(string | Bus)?`
 
 ### `discord` (table)
 

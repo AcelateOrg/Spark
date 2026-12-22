@@ -220,6 +220,16 @@ fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
 pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
     lua.set_app_data(shared);
     let t = lua.create_table()?;
+    t.set(
+        "speak",
+        lua.create_function(|lua, data: Value| {
+            let said = crate::synth::samples(&data, "test.speak")?;
+            with(lua, |w| {
+                w.audio_mut().hearing.say(&said);
+                Ok(())
+            })
+        })?,
+    )?;
     t.set("press", lua.create_function(|lua, k: String| push(lua, TestInput::Key(key(&k, "test.press")?, true)))?)?;
     t.set("release", lua.create_function(|lua, k: String| push(lua, TestInput::Key(key(&k, "test.release")?, false)))?)?;
     t.set(

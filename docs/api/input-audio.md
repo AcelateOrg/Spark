@@ -108,6 +108,10 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
   The sound follows the camera orientation and is mixed through the requested bus.
 - `occlusion = true`: a physics body between the camera and the sound makes it quieter and removes its high
   frequencies. The change is smoothed over a quarter second, so a wall appearing or vanishing is not a click.
+- `bend = true`: behind a wall the sound comes around it. The engine looks for the shortest way through the open doors and
+  past the corners: the sound is heard from the corner, as loud as the way is long, and duller the more it turns. With no
+  way around it is only damped, as with `occlusion`. The search takes a few rays a frame for each such sound, so the
+  corner may take a moment to be found.
 - `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
   in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
   sonic boom.
@@ -219,6 +223,25 @@ on("music_beat", function(m, bar, beat) if beat == 1 then emit("pulse") end end)
 - `music.section`, `music.bar`, `music.beat`, `music:set_volume(v, fade)`, `music:pause(fade)`, `music:resume(fade)`,
   `music:stop(fade)`. Without an audio device the music keeps its time and its beats, so a game that follows it can be tested.
 
+**Sounds from numbers.** `sound.synth` makes a sound without a file:
+
+```lua
+sound.synth({ wave = "square", frequency = "A5", sweep = { to = "A4", time = 0.12 }, length = 0.12 })          -- a jump
+sound.synth({ wave = "noise", decay = 0.5, sustain = 0, length = 0.6, filter = { cutoff = 900, envelope = 2 } }) -- a blast
+local engine = sound.synth({ waves = { "saw", { wave = "square", ratio = 0.5 } }, frequency = 60,
+    filter = { cutoff = 400 } }, { at = car, range = 60 })
+function update() engine.frequency = 60 + speed * 3; engine.cutoff = 400 + speed * 40 end
+```
+
+- Without a `length` it goes on until `release()` (it fades within its release time) or `stop()`.
+- The options are those of `sound.play`; `engine.sound` is the Sound itself for volume, position and pauses.
+- `sound.render(patch, seconds)` gives the samples in a buffer of f32 (`buffer.readf32`), and
+  `sound.from_samples(buffer, rate, opts)` plays samples of your own.
+
+**The microphone** is closed until `mic.start()`. `mic.level` is how loud it is now, and `mic.read()` gives what was heard since
+the last call. A device that is unplugged or that the player forbids closes it and leaves the reason in `mic.error`. In a
+browser there is no microphone yet. Tests speak with `test.speak(samples)`.
+
 ```lua
 -- pause menu: game sounds stop, the menu keeps its own bus
 sound.bus("sfx"):pause(0.2)
@@ -310,6 +333,10 @@ time.fixed_dt: number
 
 ```luau
 sound.play(path: string, opts: SoundOptions?) -> Sound
+sound.synth(patch: SynthPatch, opts: SoundOptions?) -> Synth
+sound.render(patch: SynthPatch, seconds: number?, rate: number?) -> buffer
+sound.from_samples(samples: buffer | { number }, rate: number?, opts: SoundOptions?) -> Sound
+sound.note(name: Pitch) -> number
 sound.define(name: string, spec: SoundSpec)
 sound.names() -> { string }
 sound.music(opts: { sections: { MusicSection }, bus: (string | Bus)?, volume: number?, fade_in: number? }) -> Music
@@ -324,10 +351,34 @@ sound.enabled() -> boolean
 ```
 
 - `play`: A file, or the name of a sound from `sound.define` or `sounds.toml`; `volume` and `pitch` then multiply its own.
+- `synth`: Plays a sound made from a description, with no file.
+- `render`: The samples of such a sound: a buffer of f32, one channel. `seconds` counts when the patch has no length (default 1), `rate` is 48000 when left out.
+- `from_samples`: Plays samples: a buffer of f32 or a list of numbers from -1 to 1, one channel, at most 2880000.
+- `note`: The frequency of a note in Hz.
 - `names`: Names of the defined sounds.
 - `music`: Starts with the first section.
 - `max_voices`: Most sounds at once (default 128, at most 512); playlists and music do not count.
 - `voices`: How many are heard now, and how many loops go on in silence.
+
+### `mic` (table)
+
+The microphone of the player. It is closed until the game opens it, and the system may ask the player first.
+
+```luau
+mic.start(device: string?) -> (boolean, string?)
+mic.stop()
+mic.devices() -> { string }
+mic.read() -> buffer
+mic.on: boolean
+mic.level: number
+mic.rate: number
+mic.error: string?
+```
+
+- `start`: The device of the system, or one of `mic.devices()`. False and the reason when there is none. What goes wrong while opening shows a moment later in `mic.error`.
+- `read`: What was heard since the last call, at most ten seconds: a buffer of f32, one channel, `mic.rate` a second.
+- `level`: loudness now, 0..1
+- `rate`: 48000
 
 ### `Sound` (class)
 
@@ -344,6 +395,23 @@ sound:set_position(at: vector | Object)
 
 - `pause`: Pause or resume this voice without touching the rest of its mixer bus.
 - `set_position`: Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error.
+
+### `Synth` (class)
+
+A sound from `sound.synth`. What is set changes while it plays, without a click.
+
+```luau
+synth.sound: Sound
+synth.playing: boolean
+synth.frequency: Pitch
+synth.cutoff: number
+synth.fm: number
+synth:release()
+synth:stop(fade: number?)
+```
+
+- `fm`: how much the second sine bends the first
+- `release`: The key is let go: the sound ends within the release time of the patch.
 
 ### `ReverbZone` (class)
 
@@ -461,10 +529,11 @@ type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
 ### `SoundOptions` (type)
 
 ```luau
-type SoundOptions = { occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, caption: string?, speaker: string?, voice: boolean?, }
+type SoundOptions = { occlusion: boolean?, bend: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, caption: string?, speaker: string?, voice: boolean?, }
 ```
 
 - `occlusion`: `boolean?` - quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
+- `bend`: `boolean?` - behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on
 - `doppler`: `boolean?` - pitch follows the relative speed of the source and the listener; for sounds with `at`
 - `hrtf`: `boolean?` - analytic binaural spatialization for headphone playback (requires `at`)
 - `volume`: `number?`
@@ -502,10 +571,50 @@ type SoundFile = { path: string, volume: number?, pitch: number?, weight: number
 - `pitch`: `number?`
 - `weight`: `number?` - how often it comes with `pick = "random"`, against the others (default 1)
 
+### `SynthPatch` (type)
+
+```luau
+type SynthPatch = { wave: Wave?, pulse: number?, waves: { Wave | { wave: Wave?, ratio: number?, volume: number?, pulse: number? } }?, frequency: Pitch?, attack: number?, decay: number?, sustain: number?, release: number?, length: number?, sweep: { to: Pitch, time: number }?, vibrato: { rate: number?, depth: number? }?, tremolo: { rate: number?, depth: number? }?, fm: { ratio: number?, depth: number?, decay: number? }?, arpeggio: { notes: { number }, rate: number? }?, filter: { type: ("lowpass" | "highpass" | "bandpass")?, cutoff: number?, q: number?, envelope: number? }?, drive: number?, seed: number?, }
+```
+
+How a made sound is made (`sound.synth`, `sound.render`). Every field may be left out.
+
+- `wave`: `Wave?` - default "sine"; `pulse` is the share of the period a square is up (default 0.5)
+- `pulse`: `number?`
+- `waves`: `{ Wave | { wave: Wave?, ratio: number?, volume: number?, pulse: number? } }?` - several at once instead of `wave`, at most 16; `ratio` multiplies the frequency
+- `frequency`: `Pitch?` - default 440
+- `attack`: `number?` - seconds up to full volume (0.005), down to `sustain` (0), and away after the end (0.05)
+- `decay`: `number?`
+- `sustain`: `number?` - volume after the decay, 0..1 (default 1)
+- `release`: `number?`
+- `length`: `number?` - seconds until the release begins; without it the sound goes on until `release()`
+- `sweep`: `{ to: Pitch, time: number }?` - the frequency glides to another one
+- `vibrato`: `{ rate: number?, depth: number? }?` - the pitch trembles: times a second (5) and semitones (0.3)
+- `tremolo`: `{ rate: number?, depth: number? }?` - the volume trembles: times a second (5) and how much, 0..1 (0.5)
+- `fm`: `{ ratio: number?, depth: number?, decay: number? }?` - a second sine bends the first (bells, metal): its frequency as a multiple (1), how much (1), seconds to half of that (0 = stays)
+- `arpeggio`: `{ notes: { number }, rate: number? }?` - semitones played one after another, `rate` a second (12)
+- `filter`: `{ type: ("lowpass" | "highpass" | "bandpass")?, cutoff: number?, q: number?, envelope: number? }?` - cutoff in Hz (1000), q (0.7; more whistles), and the octaves the volume envelope opens it by (0)
+- `drive`: `number?` - overdrive in decibels, up to 60
+- `seed`: `number?` - of the noise: the same number is the same noise
+
+### `Wave` (type)
+
+```luau
+type Wave = "sine" | "triangle" | "saw" | "square" | "noise" | "pink" | "brown"
+```
+
+### `Pitch` (type)
+
+```luau
+type Pitch = number | string
+```
+
+A frequency in Hz, or a note: "A4", "C#5", "Eb3".
+
 ### `SoundSpec` (type)
 
 ```luau
-type SoundSpec = { files: string | { string | SoundFile }, pick: ("shuffle" | "random" | "order")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, caption: string?, speaker: string?, voice: boolean?, }
+type SoundSpec = { files: string | { string | SoundFile }, pick: ("shuffle" | "random" | "order")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, bend: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, caption: string?, speaker: string?, voice: boolean?, }
 ```
 
 A sound with a name (`sound.define`, `sounds.toml`).
@@ -522,6 +631,7 @@ A sound with a name (`sound.define`, `sounds.toml`).
 - `fade_in`: `number?`
 - `priority`: `number?`
 - `occlusion`: `boolean?`
+- `bend`: `boolean?` - behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on
 - `doppler`: `boolean?`
 - `hrtf`: `boolean?`
 - `limit`: `number?` - most of them at once (0 = any number); the oldest makes room, or with `steal = false` the new one is not played
@@ -534,7 +644,7 @@ A sound with a name (`sound.define`, `sounds.toml`).
 ### `SoundEmitterSpec` (type)
 
 ```luau
-type SoundEmitterSpec = { sound: string?, autoplay: boolean?, looping: boolean?, volume: number?, pitch: number?, range: number?, near: number?, falloff: SoundFalloff?, bus: string?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, }
+type SoundEmitterSpec = { sound: string?, autoplay: boolean?, looping: boolean?, volume: number?, pitch: number?, range: number?, near: number?, falloff: SoundFalloff?, bus: string?, priority: number?, occlusion: boolean?, bend: boolean?, doppler: boolean?, hrtf: boolean?, }
 ```
 
 The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on
@@ -551,6 +661,7 @@ top of what the named sound says.
 - `bus`: `string?`
 - `priority`: `number?`
 - `occlusion`: `boolean?`
+- `bend`: `boolean?` - behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on
 - `doppler`: `boolean?`
 - `hrtf`: `boolean?`
 

@@ -1144,6 +1144,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::locale::install(lua, &g)?;
     crate::subtitles::install(lua, &g)?;
     crate::net::install(lua, &g)?;
+    crate::voice::install(lua, &g)?;
     crate::nav::install(lua, &g)?;
     crate::world_stream::install(lua, &g)?;
     crate::ai::install(lua)?;

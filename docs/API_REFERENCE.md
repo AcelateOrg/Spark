@@ -407,7 +407,9 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `input` (table)
 - `time` (table)
 - `sound` (table)
+- `mic` (table) - The microphone of the player. It is closed until the game opens it, and the system may ask the player first.
 - `Sound` (class)
+- `Synth` (class) - A sound from `sound.synth`. What is set changes while it plays, without a click.
 - `ReverbZone` (class) - The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
 - `Music` (class) - Music from `sound.music`. `on("music_beat", fn(music, bar, beat))` hears every beat.
 - `SoundEmitter` (class) - The player of an object's `sound` component (`obj:sound()`).
@@ -420,6 +422,9 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `SoundOptions` (type)
 - `SoundFalloff` (type) - "smooth" falls fast at first, "inverse" is the open air (half as loud at every doubling of the distance beyond
 - `SoundFile` (type)
+- `SynthPatch` (type) - How a made sound is made (`sound.synth`, `sound.render`). Every field may be left out.
+- `Wave` (type)
+- `Pitch` (type) - A frequency in Hz, or a note: "A4", "C#5", "Eb3".
 - `SoundSpec` (type) - A sound with a name (`sound.define`, `sounds.toml`).
 - `SoundEmitterSpec` (type) - The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on
 - `MusicSection` (type)
@@ -439,6 +444,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 [Networking and Discord](api/networking.md) - Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 
 - `net` (table) - Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
+- `voice` (table) - Players of a network game talk to each other.
+- `VoiceOptions` (type) - How another player is heard (`voice.set`).
 - `discord` (table)
 
 ## Assets, scenes and localization

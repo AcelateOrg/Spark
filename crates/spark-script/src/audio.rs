@@ -329,7 +329,7 @@ fn pan(v: f32, what: &str) -> LuaResult<f32> {
 }
 
 const PLAY_KEYS: &str =
-    "volume, pitch, pan, loop, fade_in, at, range, occlusion, doppler, bus, hrtf, near, falloff, priority, caption, speaker, voice";
+    "volume, pitch, pan, loop, fade_in, at, range, occlusion, bend, doppler, bus, hrtf, near, falloff, priority, caption, speaker, voice";
 
 fn voices(v: &Value, what: &str) -> LuaResult<usize> {
     let n = to_num(v, what)?;
@@ -361,10 +361,11 @@ pub(crate) fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
 }
 
 /// Puts the options on top of a sound; returns where it comes from.
-fn params(lua: &Lua, opts: Option<Table>, shot: &mut event::Shot) -> LuaResult<Option<SoundSource>> {
+pub(crate) fn params(lua: &Lua, opts: Option<Table>, shot: &mut event::Shot) -> LuaResult<Option<SoundSource>> {
     let Some(t) = opts else { return Ok(None) };
     let (p, reach) = (&mut shot.params, &mut shot.reach);
     let mut at = None;
+    let mut bend = None;
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let what = format!("sound.play option '{k}'");
@@ -379,6 +380,7 @@ fn params(lua: &Lua, opts: Option<Table>, shot: &mut event::Shot) -> LuaResult<O
             "near" => reach.near = non_negative(to_num(&v, &what)?, &what)?,
             "falloff" => reach.falloff = falloff(&v, &what)?,
             "occlusion" => p.occlusion = to_bool(&v, &what)?,
+            "bend" => bend = Some(to_bool(&v, &what)?),
             "doppler" => p.doppler = to_bool(&v, &what)?,
             "hrtf" => p.hrtf = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
@@ -388,6 +390,11 @@ fn params(lua: &Lua, opts: Option<Table>, shot: &mut event::Shot) -> LuaResult<O
             "voice" => shot.voice = to_bool(&v, &what)?,
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
         }
+    }
+    if let Some(on) = bend {
+        // Only a sound that walls damp needs a way around them.
+        p.bend = on;
+        p.occlusion |= on;
     }
     if at.is_none() && t.get::<Option<bool>>("hrtf")? == Some(true) {
         return Err(rt("sound.play: hrtf needs a positional source in 'at'"));
@@ -523,6 +530,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             Ok(LuaBus(id, label))
         })?,
     )?;
+    crate::synth::install(lua, &sound, g)?;
     let meta = lua.create_table()?;
     meta.set(
         "__index",
@@ -530,7 +538,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             "volume" => with(lua, |w| Ok(Value::Number(w.audio().master_volume() as f64))),
             "max_voices" => with(lua, |w| Ok(Value::Number(w.audio().max_voices() as f64))),
             _ => Err(rt(format!(
-                "sound.{k} does not exist (use sound.play, sound.define, sound.names, sound.music, sound.playlist, sound.bus, sound.reverb_zone, sound.voices, sound.max_voices, sound.stop_all, sound.volume, sound.enabled)"
+                "sound.{k} does not exist (use sound.play, sound.synth, sound.render, sound.from_samples, sound.note, sound.define, sound.names, sound.music, sound.playlist, sound.bus, sound.reverb_zone, sound.voices, sound.max_voices, sound.stop_all, sound.volume, sound.enabled)"
             ))),
         })?,
     )?;

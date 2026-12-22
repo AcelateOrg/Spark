@@ -895,6 +895,7 @@ fn info_plist(name: &str, title: &str, icon: bool) -> String {
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>{title} uses the microphone when you talk to other players.</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>{icon}
 </dict>
 </plist>

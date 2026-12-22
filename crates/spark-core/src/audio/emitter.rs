@@ -35,6 +35,8 @@ pub struct SoundEmitter {
     #[reflect(range = 0.0..=1.0, clamp, step = 0.05)]
     pub priority: f32,
     pub occlusion: bool,
+    /// Behind a wall it comes around the corner.
+    pub bend: bool,
     pub doppler: bool,
     pub hrtf: bool,
 }
@@ -53,6 +55,7 @@ impl Default for SoundEmitter {
             bus: String::new(),
             priority: 0.5,
             occlusion: false,
+            bend: false,
             doppler: false,
             hrtf: false,
         }
@@ -91,7 +94,7 @@ fn start(world: &mut World, id: ObjectId, spec: &SoundEmitter) -> Result<Option<
     if shot.event.is_none() {
         let p = &mut shot.params;
         (p.looped, p.priority) = (spec.looping, spec.priority);
-        (p.occlusion, p.doppler, p.hrtf) = (spec.occlusion, spec.doppler, spec.hrtf);
+        (p.occlusion, p.bend, p.doppler, p.hrtf) = (spec.occlusion || spec.bend, spec.bend, spec.doppler, spec.hrtf);
         p.bus = (!spec.bus.is_empty()).then(|| world.audio.bus(&spec.bus));
         shot.reach = Reach { range: spec.range, near: spec.near, falloff: spec.falloff.into() };
     }

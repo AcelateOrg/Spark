@@ -15,6 +15,7 @@ pub mod secure;
 pub mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
+pub mod voice;
 
 pub use lab::NetLab;
 

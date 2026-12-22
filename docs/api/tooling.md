@@ -270,6 +270,7 @@ test.tap_pad(button: PadButton)
 test.click(x: number?, y: number?, button: string?)
 test.text(s: string)
 test.type(s: string)
+test.speak(samples: buffer | { number })
 test.widgets() -> { TestWidget }
 test.widget(id: WidgetId) -> TestWidget
 test.click_widget(id: WidgetId)
@@ -296,6 +297,7 @@ test.players: number
 test.sync(name: string, timeout: number?)
 ```
 
+- `speak`: The microphone hears this from now on, and then silence: samples as `sound.from_samples` takes them, at 48000.
 - `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
 - `click_widget`: clicks the middle of the widget
 - `texts`: every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once

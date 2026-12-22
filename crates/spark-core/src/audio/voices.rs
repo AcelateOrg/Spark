@@ -124,7 +124,7 @@ impl Audio {
             .commands
             .iter()
             .filter_map(|c| match c {
-                AudioCommand::Play { id, .. } | AudioCommand::PlayBytes { id, .. } => Some(*id),
+                AudioCommand::Play { id, .. } | AudioCommand::PlayBytes { id, .. } | AudioCommand::PlayFeed { id, .. } => Some(*id),
                 _ => None,
             })
             .collect();
@@ -193,7 +193,7 @@ impl Audio {
             v.resting = Some(progress.filter(|_| !queued).map_or(0.0, |p| p.0));
         }
         if queued {
-            self.commands.retain(|c| !matches!(c, AudioCommand::Play { id, .. } | AudioCommand::PlayBytes { id, .. } if *id == v.id));
+            self.commands.retain(|c| !matches!(c, AudioCommand::Play { id, .. } | AudioCommand::PlayBytes { id, .. } | AudioCommand::PlayFeed { id, .. } if *id == v.id));
         } else {
             self.commands.push(AudioCommand::Stop { id: v.id, fade: STEAL_FADE });
         }

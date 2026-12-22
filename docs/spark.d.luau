@@ -730,6 +730,8 @@ export type NineOptions = {
 export type SoundOptions = {
     -- quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
     occlusion: boolean?,
+    -- behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on
+    bend: boolean?,
     -- pitch follows the relative speed of the source and the listener; for sounds with `at`
     doppler: boolean?,
     -- analytic binaural spatialization for headphone playback (requires `at`)
@@ -755,6 +757,20 @@ export type SoundOptions = {
     -- spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
     voice: boolean?,
 }
+-- How another player is heard (`voice.set`).
+export type VoiceOptions = {
+    volume: number?,
+    muted: boolean?,
+    -- where the voice comes from: a place, an object, or false for everywhere (default)
+    at: (vector | Object | false)?,
+    range: number?,
+    near: number?,
+    falloff: (SoundFalloff | { { number } })?,
+    occlusion: boolean?,
+    bend: boolean?,
+    hrtf: boolean?,
+    bus: (string | Bus)?,
+}
 -- "smooth" falls fast at first, "inverse" is the open air (half as loud at every doubling of the distance beyond
 -- `near`), "flat" is equally loud everywhere within the range.
 export type SoundFalloff = "smooth" | "linear" | "inverse" | "flat"
@@ -764,6 +780,43 @@ export type SoundFile = {
     pitch: number?,
     -- how often it comes with `pick = "random"`, against the others (default 1)
     weight: number?,
+}
+export type Wave = "sine" | "triangle" | "saw" | "square" | "noise" | "pink" | "brown"
+-- A frequency in Hz, or a note: "A4", "C#5", "Eb3".
+export type Pitch = number | string
+-- How a made sound is made (`sound.synth`, `sound.render`). Every field may be left out.
+export type SynthPatch = {
+    -- default "sine"; `pulse` is the share of the period a square is up (default 0.5)
+    wave: Wave?,
+    pulse: number?,
+    -- several at once instead of `wave`, at most 16; `ratio` multiplies the frequency
+    waves: { Wave | { wave: Wave?, ratio: number?, volume: number?, pulse: number? } }?,
+    -- default 440
+    frequency: Pitch?,
+    -- seconds up to full volume (0.005), down to `sustain` (0), and away after the end (0.05)
+    attack: number?,
+    decay: number?,
+    -- volume after the decay, 0..1 (default 1)
+    sustain: number?,
+    release: number?,
+    -- seconds until the release begins; without it the sound goes on until `release()`
+    length: number?,
+    -- the frequency glides to another one
+    sweep: { to: Pitch, time: number }?,
+    -- the pitch trembles: times a second (5) and semitones (0.3)
+    vibrato: { rate: number?, depth: number? }?,
+    -- the volume trembles: times a second (5) and how much, 0..1 (0.5)
+    tremolo: { rate: number?, depth: number? }?,
+    -- a second sine bends the first (bells, metal): its frequency as a multiple (1), how much (1), seconds to half of that (0 = stays)
+    fm: { ratio: number?, depth: number?, decay: number? }?,
+    -- semitones played one after another, `rate` a second (12)
+    arpeggio: { notes: { number }, rate: number? }?,
+    -- cutoff in Hz (1000), q (0.7; more whistles), and the octaves the volume envelope opens it by (0)
+    filter: { type: ("lowpass" | "highpass" | "bandpass")?, cutoff: number?, q: number?, envelope: number? }?,
+    -- overdrive in decibels, up to 60
+    drive: number?,
+    -- of the noise: the same number is the same noise
+    seed: number?,
 }
 -- A sound with a name (`sound.define`, `sounds.toml`).
 export type SoundSpec = {
@@ -782,6 +835,8 @@ export type SoundSpec = {
     fade_in: number?,
     priority: number?,
     occlusion: boolean?,
+    -- behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on
+    bend: boolean?,
     doppler: boolean?,
     hrtf: boolean?,
     -- most of them at once (0 = any number); the oldest makes room, or with `steal = false` the new one is not played
@@ -812,6 +867,8 @@ export type SoundEmitterSpec = {
     bus: string?,
     priority: number?,
     occlusion: boolean?,
+    -- behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on
+    bend: boolean?,
     doppler: boolean?,
     hrtf: boolean?,
 }
@@ -1347,6 +1404,18 @@ declare extern type Water with
     function remove(self): boolean
 end
 
+-- A sound from `sound.synth`. What is set changes while it plays, without a click.
+declare extern type Synth with
+    sound: Sound
+    playing: boolean
+    frequency: Pitch
+    cutoff: number
+    -- how much the second sine bends the first
+    fm: number
+    -- The key is let go: the sound ends within the release time of the patch.
+    function release(self): ()
+    function stop(self, fade: number?): ()
+end
 declare extern type Sound with
     playing: boolean
     -- Pause or resume this voice without touching the rest of its mixer bus.
@@ -3298,6 +3367,15 @@ declare foliage: {
 declare sound: {
     -- A file, or the name of a sound from `sound.define` or `sounds.toml`; `volume` and `pitch` then multiply its own.
     play: (path: string, opts: SoundOptions?) -> Sound,
+    -- Plays a sound made from a description, with no file.
+    synth: (patch: SynthPatch, opts: SoundOptions?) -> Synth,
+    -- The samples of such a sound: a buffer of f32, one channel. `seconds` counts when the patch has no length (default 1),
+    -- `rate` is 48000 when left out.
+    render: (patch: SynthPatch, seconds: number?, rate: number?) -> buffer,
+    -- Plays samples: a buffer of f32 or a list of numbers from -1 to 1, one channel, at most 2880000.
+    from_samples: (samples: buffer | { number }, rate: number?, opts: SoundOptions?) -> Sound,
+    -- The frequency of a note in Hz.
+    note: (name: Pitch) -> number,
     define: (name: string, spec: SoundSpec) -> (),
     -- Names of the defined sounds.
     names: () -> { string },
@@ -3313,6 +3391,47 @@ declare sound: {
     voices: () -> (number, number),
     stop_all: (fade: number?) -> (),
     enabled: () -> boolean,
+}
+
+-- The microphone of the player. It is closed until the game opens it, and the system may ask the player first.
+declare mic: {
+    -- The device of the system, or one of `mic.devices()`. False and the reason when there is none. What goes wrong while
+    -- opening shows a moment later in `mic.error`.
+    start: (device: string?) -> (boolean, string?),
+    stop: () -> (),
+    devices: () -> { string },
+    -- What was heard since the last call, at most ten seconds: a buffer of f32, one channel, `mic.rate` a second.
+    read: () -> buffer,
+    on: boolean,
+    -- loudness now, 0..1
+    level: number,
+    -- 48000
+    rate: number,
+    error: string?,
+}
+
+-- Players of a network game talk to each other.
+declare voice: {
+    -- While true, what the microphone hears is sent. The microphone opens by itself.
+    talk: boolean,
+    -- whether something is sent right now
+    talking: boolean,
+    -- How a player is heard, or everybody with "all". What is not named stays as it was.
+    set: (who: number | "all", opts: VoiceOptions) -> (),
+    -- loudness of a player now, 0..1
+    level: (player: number) -> number,
+    -- the players who are heard now
+    speakers: () -> { number },
+    -- Host: whether `to` may hear `from`. Asked about four times a second for every pair; without it all hear all.
+    route: ((from: number, to: number) -> boolean)?,
+    -- Quieter than this is not sent, 0..1 (default 0.01); 0 sends everything.
+    gate: number,
+    -- Brings quiet and loud microphones to the same volume (default true).
+    auto_level: boolean,
+    -- bits per second, 6000 to 128000 (default 24000)
+    bitrate: number,
+    -- The player hears themself, also without a session: for a settings screen.
+    echo: boolean,
 }
 
 -- ===================================================================== 2D drawing (inside render())
@@ -3700,6 +3819,8 @@ declare test: {
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),
+    -- The microphone hears this from now on, and then silence: samples as `sound.from_samples` takes them, at 48000.
+    speak: (samples: buffer | { number }) -> (),
     -- the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
     widgets: () -> { TestWidget },
     widget: (id: WidgetId) -> TestWidget,

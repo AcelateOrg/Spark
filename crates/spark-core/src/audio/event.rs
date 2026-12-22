@@ -67,6 +67,8 @@ pub struct SoundEvent {
     #[reflect(range = 0.0..=1.0, clamp)]
     pub priority: f32,
     pub occlusion: bool,
+    /// Behind a wall it comes around the corner.
+    pub bend: bool,
     pub doppler: bool,
     pub hrtf: bool,
     /// Most of them at once; 0 = any number.
@@ -100,6 +102,7 @@ impl Default for SoundEvent {
             fade_in: 0.0,
             priority: 0.5,
             occlusion: false,
+            bend: false,
             doppler: false,
             hrtf: false,
             limit: 0,
@@ -287,7 +290,8 @@ pub fn shot(world: &mut World, name: &str) -> Option<Shot> {
             looped: e.looping,
             fade_in: e.fade_in,
             hrtf: e.hrtf,
-            occlusion: e.occlusion,
+            occlusion: e.occlusion || e.bend,
+            bend: e.bend,
             doppler: e.doppler,
             priority: e.priority,
             ..Default::default()

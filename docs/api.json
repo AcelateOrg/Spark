@@ -1641,13 +1641,18 @@
     },
     {
       "name": "SoundOptions",
-      "def": "{ occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, caption: string?, speaker: string?, voice: boolean?, }",
+      "def": "{ occlusion: boolean?, bend: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, priority: number?, caption: string?, speaker: string?, voice: boolean?, }",
       "doc": "",
       "fields": [
         {
           "name": "occlusion",
           "ty": "boolean?",
           "doc": "quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts"
+        },
+        {
+          "name": "bend",
+          "ty": "boolean?",
+          "doc": "behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on"
         },
         {
           "name": "doppler",
@@ -1732,6 +1737,63 @@
       ]
     },
     {
+      "name": "VoiceOptions",
+      "def": "{ volume: number?, muted: boolean?, at: (vector | Object | false)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, occlusion: boolean?, bend: boolean?, hrtf: boolean?, bus: (string | Bus)?, }",
+      "doc": "How another player is heard (`voice.set`).",
+      "fields": [
+        {
+          "name": "volume",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "muted",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "at",
+          "ty": "(vector | Object | false)?",
+          "doc": "where the voice comes from: a place, an object, or false for everywhere (default)"
+        },
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "near",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "falloff",
+          "ty": "(SoundFalloff | { { number } })?",
+          "doc": ""
+        },
+        {
+          "name": "occlusion",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "bend",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "hrtf",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "bus",
+          "ty": "(string | Bus)?",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "SoundFalloff",
       "def": "\"smooth\" | \"linear\" | \"inverse\" | \"flat\"",
       "doc": "\"smooth\" falls fast at first, \"inverse\" is the open air (half as loud at every doubling of the distance beyond\n`near`), \"flat\" is equally loud everywhere within the range."
@@ -1764,8 +1826,110 @@
       ]
     },
     {
+      "name": "Wave",
+      "def": "\"sine\" | \"triangle\" | \"saw\" | \"square\" | \"noise\" | \"pink\" | \"brown\"",
+      "doc": ""
+    },
+    {
+      "name": "Pitch",
+      "def": "number | string",
+      "doc": "A frequency in Hz, or a note: \"A4\", \"C#5\", \"Eb3\"."
+    },
+    {
+      "name": "SynthPatch",
+      "def": "{ wave: Wave?, pulse: number?, waves: { Wave | { wave: Wave?, ratio: number?, volume: number?, pulse: number? } }?, frequency: Pitch?, attack: number?, decay: number?, sustain: number?, release: number?, length: number?, sweep: { to: Pitch, time: number }?, vibrato: { rate: number?, depth: number? }?, tremolo: { rate: number?, depth: number? }?, fm: { ratio: number?, depth: number?, decay: number? }?, arpeggio: { notes: { number }, rate: number? }?, filter: { type: (\"lowpass\" | \"highpass\" | \"bandpass\")?, cutoff: number?, q: number?, envelope: number? }?, drive: number?, seed: number?, }",
+      "doc": "How a made sound is made (`sound.synth`, `sound.render`). Every field may be left out.",
+      "fields": [
+        {
+          "name": "wave",
+          "ty": "Wave?",
+          "doc": "default \"sine\"; `pulse` is the share of the period a square is up (default 0.5)"
+        },
+        {
+          "name": "pulse",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "waves",
+          "ty": "{ Wave | { wave: Wave?, ratio: number?, volume: number?, pulse: number? } }?",
+          "doc": "several at once instead of `wave`, at most 16; `ratio` multiplies the frequency"
+        },
+        {
+          "name": "frequency",
+          "ty": "Pitch?",
+          "doc": "default 440"
+        },
+        {
+          "name": "attack",
+          "ty": "number?",
+          "doc": "seconds up to full volume (0.005), down to `sustain` (0), and away after the end (0.05)"
+        },
+        {
+          "name": "decay",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "sustain",
+          "ty": "number?",
+          "doc": "volume after the decay, 0..1 (default 1)"
+        },
+        {
+          "name": "release",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "length",
+          "ty": "number?",
+          "doc": "seconds until the release begins; without it the sound goes on until `release()`"
+        },
+        {
+          "name": "sweep",
+          "ty": "{ to: Pitch, time: number }?",
+          "doc": "the frequency glides to another one"
+        },
+        {
+          "name": "vibrato",
+          "ty": "{ rate: number?, depth: number? }?",
+          "doc": "the pitch trembles: times a second (5) and semitones (0.3)"
+        },
+        {
+          "name": "tremolo",
+          "ty": "{ rate: number?, depth: number? }?",
+          "doc": "the volume trembles: times a second (5) and how much, 0..1 (0.5)"
+        },
+        {
+          "name": "fm",
+          "ty": "{ ratio: number?, depth: number?, decay: number? }?",
+          "doc": "a second sine bends the first (bells, metal): its frequency as a multiple (1), how much (1), seconds to half of that (0 = stays)"
+        },
+        {
+          "name": "arpeggio",
+          "ty": "{ notes: { number }, rate: number? }?",
+          "doc": "semitones played one after another, `rate` a second (12)"
+        },
+        {
+          "name": "filter",
+          "ty": "{ type: (\"lowpass\" | \"highpass\" | \"bandpass\")?, cutoff: number?, q: number?, envelope: number? }?",
+          "doc": "cutoff in Hz (1000), q (0.7; more whistles), and the octaves the volume envelope opens it by (0)"
+        },
+        {
+          "name": "drive",
+          "ty": "number?",
+          "doc": "overdrive in decibels, up to 60"
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "of the noise: the same number is the same noise"
+        }
+      ]
+    },
+    {
       "name": "SoundSpec",
-      "def": "{ files: string | { string | SoundFile }, pick: (\"shuffle\" | \"random\" | \"order\")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, caption: string?, speaker: string?, voice: boolean?, }",
+      "def": "{ files: string | { string | SoundFile }, pick: (\"shuffle\" | \"random\" | \"order\")?, volume: (number | { number })?, pitch: (number | { number })?, bus: string?, range: number?, near: number?, falloff: SoundFalloff?, looping: boolean?, fade_in: number?, priority: number?, occlusion: boolean?, bend: boolean?, doppler: boolean?, hrtf: boolean?, limit: number?, steal: boolean?, cooldown: number?, caption: string?, speaker: string?, voice: boolean?, }",
       "doc": "A sound with a name (`sound.define`, `sounds.toml`).",
       "fields": [
         {
@@ -1829,6 +1993,11 @@
           "doc": ""
         },
         {
+          "name": "bend",
+          "ty": "boolean?",
+          "doc": "behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on"
+        },
+        {
           "name": "doppler",
           "ty": "boolean?",
           "doc": ""
@@ -1872,7 +2041,7 @@
     },
     {
       "name": "SoundEmitterSpec",
-      "def": "{ sound: string?, autoplay: boolean?, looping: boolean?, volume: number?, pitch: number?, range: number?, near: number?, falloff: SoundFalloff?, bus: string?, priority: number?, occlusion: boolean?, doppler: boolean?, hrtf: boolean?, }",
+      "def": "{ sound: string?, autoplay: boolean?, looping: boolean?, volume: number?, pitch: number?, range: number?, near: number?, falloff: SoundFalloff?, bus: string?, priority: number?, occlusion: boolean?, bend: boolean?, doppler: boolean?, hrtf: boolean?, }",
       "doc": "The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on\ntop of what the named sound says.",
       "fields": [
         {
@@ -1929,6 +2098,11 @@
           "name": "occlusion",
           "ty": "boolean?",
           "doc": ""
+        },
+        {
+          "name": "bend",
+          "ty": "boolean?",
+          "doc": "behind a wall it is heard from the corner it comes around, when there is one; turns `occlusion` on"
         },
         {
           "name": "doppler",
@@ -7949,6 +8123,59 @@
         }
       ],
       "doc": "A water volume returned by `physics.water`. It pushes and drags dynamic bodies that overlap it and carries them with\nits flow."
+    },
+    {
+      "name": "Synth",
+      "fields": [
+        {
+          "name": "sound",
+          "ty": "Sound",
+          "doc": ""
+        },
+        {
+          "name": "playing",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "frequency",
+          "ty": "Pitch",
+          "doc": ""
+        },
+        {
+          "name": "cutoff",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "fm",
+          "ty": "number",
+          "doc": "how much the second sine bends the first"
+        }
+      ],
+      "methods": [
+        {
+          "name": "release",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "The key is let go: the sound ends within the release time of the patch."
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "A sound from `sound.synth`. What is set changes while it plays, without a click."
     },
     {
       "name": "Sound",
@@ -14279,6 +14506,91 @@
         },
         {
           "Function": {
+            "name": "synth",
+            "generics": "",
+            "params": [
+              {
+                "name": "patch",
+                "ty": "SynthPatch",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "SoundOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Synth",
+            "doc": "Plays a sound made from a description, with no file."
+          }
+        },
+        {
+          "Function": {
+            "name": "render",
+            "generics": "",
+            "params": [
+              {
+                "name": "patch",
+                "ty": "SynthPatch",
+                "optional": false
+              },
+              {
+                "name": "seconds",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "rate",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "buffer",
+            "doc": "The samples of such a sound: a buffer of f32, one channel. `seconds` counts when the patch has no length (default 1),\n`rate` is 48000 when left out."
+          }
+        },
+        {
+          "Function": {
+            "name": "from_samples",
+            "generics": "",
+            "params": [
+              {
+                "name": "samples",
+                "ty": "buffer | { number }",
+                "optional": false
+              },
+              {
+                "name": "rate",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "opts",
+                "ty": "SoundOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Sound",
+            "doc": "Plays samples: a buffer of f32 or a list of numbers from -1 to 1, one channel, at most 2880000."
+          }
+        },
+        {
+          "Function": {
+            "name": "note",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "Pitch",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "The frequency of a note in Hz."
+          }
+        },
+        {
+          "Function": {
             "name": "define",
             "generics": "",
             "params": [
@@ -14420,6 +14732,181 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "mic",
+      "members": [
+        {
+          "Function": {
+            "name": "start",
+            "generics": "",
+            "params": [
+              {
+                "name": "device",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "(boolean, string?)",
+            "doc": "The device of the system, or one of `mic.devices()`. False and the reason when there is none. What goes wrong while\nopening shows a moment later in `mic.error`."
+          }
+        },
+        {
+          "Function": {
+            "name": "stop",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "devices",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "read",
+            "generics": "",
+            "params": [],
+            "ret": "buffer",
+            "doc": "What was heard since the last call, at most ten seconds: a buffer of f32, one channel, `mic.rate` a second."
+          }
+        },
+        {
+          "Field": {
+            "name": "on",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "level",
+            "ty": "number",
+            "doc": "loudness now, 0..1"
+          }
+        },
+        {
+          "Field": {
+            "name": "rate",
+            "ty": "number",
+            "doc": "48000"
+          }
+        },
+        {
+          "Field": {
+            "name": "error",
+            "ty": "string?",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "The microphone of the player. It is closed until the game opens it, and the system may ask the player first."
+    },
+    {
+      "name": "voice",
+      "members": [
+        {
+          "Field": {
+            "name": "talk",
+            "ty": "boolean",
+            "doc": "While true, what the microphone hears is sent. The microphone opens by itself."
+          }
+        },
+        {
+          "Field": {
+            "name": "talking",
+            "ty": "boolean",
+            "doc": "whether something is sent right now"
+          }
+        },
+        {
+          "Function": {
+            "name": "set",
+            "generics": "",
+            "params": [
+              {
+                "name": "who",
+                "ty": "number | \"all\"",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "VoiceOptions",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "How a player is heard, or everybody with \"all\". What is not named stays as it was."
+          }
+        },
+        {
+          "Function": {
+            "name": "level",
+            "generics": "",
+            "params": [
+              {
+                "name": "player",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "loudness of a player now, 0..1"
+          }
+        },
+        {
+          "Function": {
+            "name": "speakers",
+            "generics": "",
+            "params": [],
+            "ret": "{ number }",
+            "doc": "the players who are heard now"
+          }
+        },
+        {
+          "Field": {
+            "name": "route",
+            "ty": "((from: number, to: number) -> boolean)?",
+            "doc": "Host: whether `to` may hear `from`. Asked about four times a second for every pair; without it all hear all."
+          }
+        },
+        {
+          "Field": {
+            "name": "gate",
+            "ty": "number",
+            "doc": "Quieter than this is not sent, 0..1 (default 0.01); 0 sends everything."
+          }
+        },
+        {
+          "Field": {
+            "name": "auto_level",
+            "ty": "boolean",
+            "doc": "Brings quiet and loud microphones to the same volume (default true)."
+          }
+        },
+        {
+          "Field": {
+            "name": "bitrate",
+            "ty": "number",
+            "doc": "bits per second, 6000 to 128000 (default 24000)"
+          }
+        },
+        {
+          "Field": {
+            "name": "echo",
+            "ty": "boolean",
+            "doc": "The player hears themself, also without a session: for a settings screen."
+          }
+        }
+      ],
+      "doc": "Players of a network game talk to each other."
     },
     {
       "name": "draw",
@@ -17505,6 +17992,21 @@
             ],
             "ret": "()",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "speak",
+            "generics": "",
+            "params": [
+              {
+                "name": "samples",
+                "ty": "buffer | { number }",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "The microphone hears this from now on, and then silence: samples as `sound.from_samples` takes them, at 48000."
           }
         },
         {

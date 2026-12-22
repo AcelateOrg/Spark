@@ -15,9 +15,12 @@
 //! ```
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod capture;
 mod delay;
 mod device;
 mod effects;
+mod feed;
 mod hrtf;
 
 pub use device::{
@@ -61,6 +64,8 @@ fn streams(len: u64) -> bool {
 /// length of its tracks.
 pub fn install(world: &mut spark_core::World) {
     world.audio_mut().set_track_length(track_length);
+    #[cfg(not(target_arch = "wasm32"))]
+    world.audio_mut().hearing.set_device(Box::new(capture::Capture::default()));
 }
 
 /// Seconds of a sound file (`None` when it cannot be read as one).
@@ -93,6 +98,7 @@ fn occlusion_cutoff(open: f32) -> f32 {
 
 /// A playing sound, decoded whole or streamed.
 enum Handle {
+    Feed(feed::FeedHandle),
     Static(StaticSoundHandle),
     #[cfg(not(target_arch = "wasm32"))]
     Streaming(StreamingSoundHandle<FromFileError>),
@@ -101,6 +107,7 @@ enum Handle {
 impl Handle {
     fn position(&self) -> f64 {
         match self {
+            Self::Feed(h) => h.position(),
             Self::Static(h) => h.position(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.position(),
@@ -108,6 +115,7 @@ impl Handle {
     }
     fn state(&self) -> PlaybackState {
         match self {
+            Self::Feed(h) => h.state(),
             Self::Static(h) => h.state(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.state(),
@@ -115,6 +123,7 @@ impl Handle {
     }
     fn stop(&mut self, t: Tween) {
         match self {
+            Self::Feed(h) => h.stop(seconds(&t)),
             Self::Static(h) => h.stop(t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.stop(t),
@@ -122,6 +131,7 @@ impl Handle {
     }
     fn pause(&mut self, t: Tween) {
         match self {
+            Self::Feed(h) => h.hold(true, seconds(&t)),
             Self::Static(h) => h.pause(t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.pause(t),
@@ -129,6 +139,7 @@ impl Handle {
     }
     fn resume(&mut self, t: Tween) {
         match self {
+            Self::Feed(h) => h.hold(false, seconds(&t)),
             Self::Static(h) => h.resume_at(t.start_time, Tween { start_time: StartTime::Immediate, ..t }),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.resume_at(t.start_time, Tween { start_time: StartTime::Immediate, ..t }),
@@ -136,6 +147,7 @@ impl Handle {
     }
     fn set_volume(&mut self, v: Decibels, t: Tween) {
         match self {
+            Self::Feed(h) => h.set_volume(v.as_amplitude(), seconds(&t)),
             Self::Static(h) => h.set_volume(v, t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_volume(v, t),
@@ -143,6 +155,7 @@ impl Handle {
     }
     fn set_playback_rate(&mut self, r: PlaybackRate, t: Tween) {
         match self {
+            Self::Feed(h) => h.set_pitch(r.0 as f32, seconds(&t)),
             Self::Static(h) => h.set_playback_rate(r, t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_playback_rate(r, t),
@@ -150,6 +163,7 @@ impl Handle {
     }
     fn set_panning(&mut self, p: Panning, t: Tween) {
         match self {
+            Self::Feed(h) => h.set_pan(p.0),
             Self::Static(h) => h.set_panning(p, t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_panning(p, t),
@@ -157,11 +171,16 @@ impl Handle {
     }
     fn seek_to(&mut self, position: f64) {
         match self {
+            Self::Feed(_) => {}
             Self::Static(h) => h.seek_to(position),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.seek_to(position),
         }
     }
+}
+
+fn seconds(t: &Tween) -> f32 {
+    t.duration.as_secs_f32()
 }
 
 /// Linear volume (0..) to decibels.
@@ -739,6 +758,30 @@ impl<H: DeviceHost> KiraBackend<H> {
         }
     }
 
+    fn play_feed(&mut self, id: SoundId, feed: &spark_core::audio::Feed, p: PlayParams) {
+        let Some(source) = feed.take().filter(|_| self.manager.is_some()) else { return };
+        let data = feed::FeedData { source, params: p };
+        let played = if p.hrtf || p.occlusion {
+            self.custom_track(&p).and_then(|mut custom| {
+                let handle = custom.track.play(data).map_err(|e| e.to_string());
+                self.custom.insert(id, custom);
+                handle
+            })
+        } else {
+            let track = match p.bus {
+                Some(bus) => self.track(bus).map(|b| &mut b.track),
+                None => self.world_track().map(|w| &mut w.track),
+            };
+            track.ok_or_else(|| NO_DEVICE.to_string()).and_then(|t| t.play(data).map_err(|e| e.to_string()))
+        };
+        match played {
+            Ok(handle) => {
+                self.sounds.insert(id, (Handle::Feed(handle), p.bus));
+            }
+            Err(e) => log::error!("can't play a made sound: {e}"),
+        }
+    }
+
     fn track(&mut self, bus: BusId) -> Option<&mut Bus> {
         if !self.buses.contains_key(&bus) {
             let off = BusEffects::default();
@@ -804,6 +847,7 @@ impl<H: DeviceHost> KiraBackend<H> {
                 self.at = StartTime::Immediate;
             }
             AudioCommand::Play { id, path, params } => self.play(id, &path, params),
+            AudioCommand::PlayFeed { id, feed, params } => self.play_feed(id, &feed, params),
             AudioCommand::PlayBytes { id, bytes, params } => self.play_bytes(id, bytes, params),
             AudioCommand::Stop { id, fade } => {
                 if let Some((h, _)) = self.sounds.get_mut(&id) {
