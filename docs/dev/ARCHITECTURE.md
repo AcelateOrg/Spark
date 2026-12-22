@@ -33,6 +33,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark-core` | `World`, scene graph, assets store, time, events, scheduler, commands/history, documents, snapshots, and `World`-level orchestration over `spark-types`/`spark-nav`/`spark-ui`/`spark-import`/`spark-anim` |
 | `spark` | application runner and the single windowed/headless frame path |
 | `spark-script` | Luau VM, bindings, scheduler, modules, object scripts and scenario-test runtime |
+| `spark-luau-debug` | the only access to the debugger hooks of the Luau VM: a small safe API over `mlua::ffi`, used by `spark-script/src/debugger.rs` |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
 | `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |
 | `spark-editor` | egui scene/code/project editor and live link |
@@ -55,6 +56,10 @@ supplies their scenarios and reference images. Small codec samples stay beside t
 
 ### Scenes, games and tools
 
+- The script debugger pauses a game by not returning from a hook of the VM (`crates/spark-script/src/debugger.rs`). Its clients,
+  the editor and `spark debug`, speak `spark_devtools::debug`. The host keeps the window alive meanwhile
+  (`crates/spark/src/debug_host.rs`). A game inside the editor moves to a thread of its own for each frame while a debugger is
+  attached (`crates/spark-editor/src/workspace/viewport/script_debug.rs`).
 - The [editor](../../crates/spark-editor/README.md) keeps stable document IDs and applies edits through
   undoable commands. Saving a scene changes the document, not a Play session. Terrain chunks, camera
   previews and generated collision geometry are runtime products, not new authored nodes.

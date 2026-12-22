@@ -28,6 +28,7 @@ mod archive;
 mod assets_cmd;
 mod bake_gi;
 mod check;
+mod debug_cmd;
 mod dist;
 mod doctor;
 mod editor;
@@ -125,6 +126,8 @@ const USAGE: &str = "Usage:
   spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
                 [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
   spark serve <path> [--port N] [--public] [--input FILE] run the game as a dedicated server (no window or GPU)
+  spark debug [path/to/game] [--port N]   script debugger for VS Code and others (Debug Adapter Protocol, docs/DEBUGGING.md)
+                          stdin and stdout, or 127.0.0.1:N; more flags go to the game (--headless --frames 600)
   spark add <name>[@version]              add a package from the registry (game.toml registry = \"url\")
   spark add <name> --path DIR | --git URL add a package from a folder or git URL to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
@@ -217,6 +220,7 @@ fn main() {
         Some("assets") => std::process::exit(assets_cmd::run(rest)),
         Some("import") => std::process::exit(import_cmd::run(rest)),
         Some("serve") => std::process::exit(serve(&rest)),
+        Some("debug") => std::process::exit(debug_cmd::run(rest)),
         Some("add") => std::process::exit(packages::add(rest)),
         Some("remove") => std::process::exit(packages::remove(rest)),
         Some("install") => std::process::exit(packages::install(rest)),
@@ -377,11 +381,12 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
     let seed = app.args().effective_seed();
     // Headless runs exit on the main script's first error. A diagnostic run (scene dump, screenshot, bench) keeps going
     // past a broken object script, so it still reports the scene and lists the failure.
+    let debugged = app.args().debug;
     let diagnostic = headless && app.args().diagnostic_output();
     app.run(
         game.strict(headless)
             .strict_objects(!diagnostic)
-            .hot_reload(!headless && !packed)
+            .hot_reload((!headless || debugged) && !packed)
             .asset_memory_limit(manifest.asset_memory_limit_bytes())
             .application_services(!headless, manifest.http_hosts)
             .seed(seed)

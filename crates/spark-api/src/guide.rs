@@ -956,6 +956,7 @@ pub fn llms_txt(version: &str) -> String {
         let _ = writeln!(o, "- [{}](docs/api/{}.md): {}", page.title, page.id, page.summary);
     }
     o.push_str("\n## For AI agents\n\n");
+    o.push_str("- [Debugging](docs/DEBUGGING.md) shows breakpoints, stepping and values, in Spark Editor and through `spark debug`.\n");
     o.push_str("- [MCP server](docs/MCP.md) lists every `spark mcp` tool, its arguments and the build, check and diagnose loop.\n");
     o.push_str("- [Pitfalls](docs/PITFALLS.md) names the mistakes agents make most in this engine and the fix for each.\n");
     o.push_str("\n## For tools\n\n");

@@ -23,6 +23,7 @@
 mod accessibility;
 mod app;
 pub mod bench;
+mod debug_host;
 mod devtools;
 pub mod input_script;
 
