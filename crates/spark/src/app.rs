@@ -511,6 +511,7 @@ fn new_world(args: &RunArgs) -> World {
     // One fixed step for every runner: `--fixed-dt` changes `time.fixed_dt`, never the per-frame delta.
     world.time.fixed_dt = args.fixed_dt.unwrap_or(1.0 / 60.0);
     spark_physics::install(&mut world);
+    spark_audio::install(&mut world);
     if args.serve {
         world.serve = Some(spark_core::ServeSettings { port: args.port, public: args.public });
     }

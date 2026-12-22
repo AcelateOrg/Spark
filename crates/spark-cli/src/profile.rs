@@ -90,6 +90,7 @@ pub fn profile(path: &Path, frames: u32) -> Result<ProfiledRun, String> {
     let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(0));
     let mut world = World::new();
     engine::physics::install(&mut world);
+    engine::audio::install(&mut world);
     world.profile.set_enabled(true);
     world.profile.calibrate(CALIBRATION_PASSES);
     game.start(&mut world);

@@ -336,6 +336,7 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
                 .test_player(player, count, sync.clone());
             let mut world = World::new();
             engine::physics::install(&mut world);
+            engine::audio::install(&mut world);
             game.start(&mut world);
             (game, world)
         })

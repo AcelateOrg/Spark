@@ -1544,6 +1544,7 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
         .timeout(Some(SCRIPT_TIMEOUT));
     let mut world = World::new();
     engine::physics::install(&mut world);
+    engine::audio::install(&mut world);
     if profile {
         apply_profiling(&mut world.profile, true);
     }
