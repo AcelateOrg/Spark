@@ -86,6 +86,7 @@ pub(super) struct Viewer<'a> {
     pub(super) failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     pub(super) scene_events: Vec<SceneEvent>,
     pub(super) history: &'a mut super::history::HistoryPanel,
+    pub(super) state_graph: &'a mut super::state_graph::StateGraphPanel,
     pub(super) sequencer: &'a mut super::sequencer::TimelinePanel,
     pub(super) pinned_tabs: &'a [String],
     /// The panel under the pointer.
@@ -331,6 +332,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
             Tab::AnimationPreview => plain(icon::ANIMATOR, t("tab.animation_preview")),
+            Tab::StateGraph => plain(icon::HIERARCHY, t("tab.state_graph")),
             Tab::ParticlePreview => plain(icon::PARTICLES, t("tab.particle_preview")),
             Tab::Assistant => plain(icon::ASSISTANT, t("tab.assistant")),
             Tab::SceneView => match self.scene.as_ref() {
@@ -353,6 +355,7 @@ impl TabViewer for Viewer<'_> {
                 Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::StateGraph
                     | Tab::ParticlePreview
                     | Tab::Viewport
                     | Tab::Doc(_)
@@ -367,7 +370,7 @@ impl TabViewer for Viewer<'_> {
                         && self.asset.is_none()
                         && !self.play_panels
                         && self.scene.is_some()
-                        && (matches!(tab, Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)
+                        && (matches!(tab, Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)
                             || (matches!(tab, Tab::Hierarchy | Tab::Inspector)
                                 && (self.code().is_none() || self.pinned && matches!(tab, Tab::Inspector))))),
             );
@@ -533,7 +536,7 @@ impl TabViewer for Viewer<'_> {
                 Some(doc) => self.scene_view.ui(ui, doc, self.hierarchy, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
-            Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview
+            Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview
                 if self.viewport.play_active() || self.game.is_running() || self.tilemap.is_some() || self.asset.is_some() =>
             {
                 ui.weak(t("surface_study.edit_mode"));
@@ -550,6 +553,10 @@ impl TabViewer for Viewer<'_> {
                 &mut self.scene_events,
                 self.separate && self.current == Some(Tab::AnimationPreview),
             ),
+            Tab::StateGraph => match self.scene.as_mut() {
+                Some(doc) => self.state_graph.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
             Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
             Tab::Assistant => {
                 let ready = self.ai_ready.as_ref().map(|_| ()).map_err(String::as_str);
@@ -696,6 +703,7 @@ impl TabViewer for Viewer<'_> {
                 Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::StateGraph
                     | Tab::ParticlePreview
                     | Tab::Viewport
                     | Tab::Doc(_)
@@ -705,7 +713,9 @@ impl TabViewer for Viewer<'_> {
                 self.clicked_work = Some(tab.clone());
             }
             match tab {
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.clicked_scene = Some(true),
+                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview => {
+                    self.clicked_scene = Some(true)
+                }
                 Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.clicked_scene = Some(false),
                 _ => {}
             }
@@ -723,7 +733,7 @@ impl TabViewer for Viewer<'_> {
                 self.material_preview.request_review();
                 OnCloseResponse::Focus
             }
-            Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
+            Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview => {
                 // The dock chooses the successor *after* this callback. Release
                 // the scene override so a revealed script owns Ctrl+S/Ctrl+Z.
                 self.clicked_scene = Some(false);

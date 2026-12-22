@@ -796,6 +796,11 @@ impl Assets {
         self.insert_prepared_model_with_streams(path, prepared)
     }
 
+    /// A model that [`Assets::load_model`] already loaded.
+    pub fn loaded_model(&self, path: &str) -> Option<&ModelData> {
+        self.model(*self.model_paths.get(&self.resolve(path).ok()?)?)
+    }
+
     /// Publish a decoded model. Its local resource ids are rebased onto the live asset arrays.
     pub fn insert_prepared_model(&mut self, path: &str, prepared: PreparedModel) -> Result<ModelId, String> {
         self.publish_model(path, prepared, SheenStreams::new())

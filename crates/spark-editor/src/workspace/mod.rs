@@ -30,6 +30,7 @@ mod project_options;
 mod search;
 mod sequencer;
 pub(crate) use sequencer::Moment;
+mod state_graph;
 mod terrain_brush;
 mod tilemap;
 mod transfer;
@@ -265,6 +266,8 @@ pub enum Tab {
     MaterialPreview,
     /// The selected node's model clips (or its saved animator), scrubbed on a timeline.
     AnimationPreview,
+    /// The states and transitions of the selected node's animator.
+    StateGraph,
     /// The selected node's emitter, simulated off the game loop.
     ParticlePreview,
     /// The AI assistant: a chat that uses the engine's MCP tools and edits the open scene with undo.
@@ -400,6 +403,7 @@ pub struct Workspace {
     search: search::TextSearch,
     history: history::HistoryPanel,
     sequencer: sequencer::TimelinePanel,
+    state_graph: state_graph::StateGraphPanel,
     /// What the editor remembers about this project outside of it.
     local: crate::project_state::Store,
     marks_due: bool,
@@ -512,6 +516,7 @@ impl Workspace {
             search: Default::default(),
             history: Default::default(),
             sequencer: Default::default(),
+            state_graph: Default::default(),
             local: crate::project_state::Store::load(&project.root),
             marks_due: false,
             clipboard: None,
@@ -661,7 +666,21 @@ impl Workspace {
                 self.profiler.profile_gpu = step == "profiler_gpu";
                 self.show_tab(Tab::Profiler);
             }
-            "timeline" => self.show_tab(Tab::Timeline),
+            "state_graph" => {
+                if let Some(doc) = &mut self.scene {
+                    let id = doc.world.scene.iter().find(|(_, o)| o.animator.is_some()).and_then(|(id, _)| doc.id_of(id));
+                    doc.set_selection(id.into_iter().collect());
+                }
+                self.show_tab(Tab::StateGraph);
+            }
+            step if step == "timeline" || step.starts_with("timeline:") => {
+                if let Some(doc) = &mut self.scene {
+                    let id = doc.world.scene.iter().find(|(_, o)| o.sequence.is_some()).and_then(|(id, _)| doc.id_of(id));
+                    doc.set_selection(id.into_iter().collect());
+                }
+                self.sequencer.show(step.strip_prefix("timeline:").and_then(|s| s.parse().ok()).unwrap_or(0.));
+                self.show_tab(Tab::Timeline);
+            }
             step if step.starts_with("tilemap:") || step.starts_with("asset:") => {
                 let Some((kind, relative)) = step.split_once(':') else { return };
                 let path = self.project.root.join(relative);

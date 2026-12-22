@@ -217,13 +217,13 @@ impl Workspace {
                 Some(Tab::MaterialPreview) if self.material_preview.pending() => {
                     toasts.warning(t("surface_study.review"));
                 }
-                Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)) => {
+                Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)) => {
                     if let Some(at) = self.dock.find_tab(&tab) {
                         self.dock.remove_tab(at);
                     }
                     self.scene_focus = matches!(
                         self.focused_work(),
-                        Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)
+                        Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)
                     );
                 }
                 _ => {
@@ -917,7 +917,9 @@ impl Workspace {
         }
         // Explorer and assistant reveals bypass Action::ShowTab.
         match &tab {
-            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.scene_focus = true,
+            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview => {
+                self.scene_focus = true
+            }
             Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
             _ => {}
         }
@@ -926,6 +928,7 @@ impl Workspace {
             Tab::SceneView
                 | Tab::MaterialPreview
                 | Tab::AnimationPreview
+                | Tab::StateGraph
                 | Tab::ParticlePreview
                 | Tab::Viewport
                 | Tab::Doc(_)
@@ -946,6 +949,7 @@ impl Workspace {
                     Tab::SceneView
                         | Tab::MaterialPreview
                         | Tab::AnimationPreview
+                        | Tab::StateGraph
                         | Tab::ParticlePreview
                         | Tab::Viewport
                         | Tab::Doc(_)
@@ -970,7 +974,7 @@ impl Workspace {
                         tree.split_right(egui_dock::NodeIndex::root(), 0.76, vec![tab]);
                     }
                 }
-                Tab::Assistant | Tab::ParticlePreview => {
+                Tab::Assistant | Tab::StateGraph | Tab::ParticlePreview => {
                     let mounting_chat = tab == Tab::Assistant;
                     // Preserve the source while discussing code, and preserve
                     // the inspector while working on an object.

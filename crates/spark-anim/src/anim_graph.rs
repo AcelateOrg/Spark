@@ -646,7 +646,7 @@ impl AnimMachine {
         Ok(())
     }
 
-    fn state(&self, name: &str) -> Option<&MachineState> {
+    pub fn state(&self, name: &str) -> Option<&MachineState> {
         self.states.iter().find(|s| s.name == name)
     }
 

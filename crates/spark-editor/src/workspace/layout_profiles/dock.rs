@@ -27,6 +27,7 @@ const PANELS: &[(&str, Tab)] = &[
     ("live", Tab::Scene),
     ("material", Tab::MaterialPreview),
     ("animation", Tab::AnimationPreview),
+    ("states", Tab::StateGraph),
     ("particles", Tab::ParticlePreview),
     ("assistant", Tab::Assistant),
 ];

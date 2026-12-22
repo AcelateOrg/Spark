@@ -1653,8 +1653,12 @@ pub fn attach(world: &mut World, root: ObjectId) -> bool {
     if world.animator.instances.contains_key(&root) {
         return true;
     }
-    // Every model file the tree has meshes of, the one with the most meshes first: a sword from another file held in
-    // a hand does not decide what the character is.
+    model_files(world, root).into_iter().any(|path| attach_as(world, root, &path))
+}
+
+/// Every model file the tree has meshes of, the one with the most meshes first: a sword from another file held in a hand
+/// does not decide what the character is.
+fn model_files(world: &World, root: ObjectId) -> Vec<String> {
     let mut stack = vec![root];
     let mut files: Vec<(String, usize)> = Vec::new();
     while let Some(id) = stack.pop() {
@@ -1668,7 +1672,16 @@ pub fn attach(world: &mut World, root: ObjectId) -> bool {
         stack.extend(world.scene.children(id));
     }
     files.sort_by_key(|f| std::cmp::Reverse(f.1));
-    files.into_iter().any(|(path, _)| attach_as(world, root, &path))
+    files.into_iter().map(|(path, _)| path).collect()
+}
+
+/// The clips an object can play, of its model that is loaded.
+pub fn clip_names(world: &World, root: ObjectId) -> Vec<String> {
+    let model = match world.animator.instance(root) {
+        Some(instance) => world.assets.model(instance.model),
+        None => model_files(world, root).iter().find_map(|path| world.assets.loaded_model(path)),
+    };
+    model.map(|m| m.clips.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
 }
 
 /// [`attach`] with the model of one file.

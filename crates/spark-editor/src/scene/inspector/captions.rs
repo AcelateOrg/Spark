@@ -118,6 +118,10 @@ pub(super) fn caption(name: &str) -> Option<&'static str> {
         "patches" => "property.patches",
         "mask" => "property.mask",
         "solid" => "property.solid",
+        "autoplay" => "property.autoplay",
+        "constraints" => "property.constraints",
+        "springs" => "property.springs",
+        "tracks" => "property.tracks",
         _ => return None,
     }))
 }

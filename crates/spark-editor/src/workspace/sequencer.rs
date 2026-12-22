@@ -42,6 +42,8 @@ pub(super) struct TimelinePanel {
     drag: Option<(usize, usize)>,
     /// A scrub or a play that ended poses the recorded objects.
     pose: bool,
+    /// Where to start with the next object.
+    first: f32,
     seen: Vec<Option<Vec<f32>>>,
     seen_revision: Option<u64>,
     filter: String,
@@ -62,6 +64,7 @@ impl Default for TimelinePanel {
             selected: None,
             drag: None,
             pose: false,
+            first: 0.,
             seen: Vec::new(),
             seen_revision: None,
             filter: String::new(),
@@ -190,9 +193,8 @@ fn add_key(doc: &SceneDocument, owner: ObjectId, track: &mut SequenceTrack, time
     move_key(&mut track.kind, last, time)
 }
 
-fn clips(doc: &SceneDocument, id: ObjectId) -> Vec<String> {
-    let model = doc.world.animator.instance(id).and_then(|i| doc.world.assets.model(i.model));
-    model.map(|m| m.clips.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
+pub(super) fn clips(doc: &SceneDocument, id: ObjectId) -> Vec<String> {
+    engine::animation::clip_names(&doc.world, id)
 }
 
 /// What to do with the tracks after the panel was drawn.
@@ -203,6 +205,11 @@ enum Change {
 }
 
 impl TimelinePanel {
+    /// Opens the next object at a time (screenshots).
+    pub(super) fn show(&mut self, time: f32) {
+        *self = Self { first: time, ..Default::default() };
+    }
+
     pub(super) fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         let has = |doc: &SceneDocument, id: &NodeId| doc.object(id).is_some_and(|o| doc.world.scene[o].sequence.is_some());
         // A selected object with a sequence of its own takes the panel over; any other one is something to animate.
@@ -210,7 +217,8 @@ impl TimelinePanel {
             && self.owner.as_ref() != Some(id)
         {
             let id = id.clone();
-            *self = Self { owner: Some(id), look: self.look, snap: self.snap, preview: self.preview, ..Default::default() };
+            *self =
+                Self { owner: Some(id), time: self.first, look: self.look, snap: self.snap, preview: self.preview, ..Default::default() };
         }
         let Some(owner) = self.owner.clone().filter(|id| has(doc, id)) else {
             self.owner = None;
@@ -236,6 +244,9 @@ impl TimelinePanel {
             if let Err(e) = result {
                 events.push(SceneEvent::Error(e));
             }
+        }
+        if ui.input(|i| i.pointer.any_released()) {
+            doc.end_interaction();
         }
         if self.record
             && let Err(e) = self.recording(ui, doc, &owner, object)
@@ -332,8 +343,12 @@ impl TimelinePanel {
                 }
                 *change = Some(Change::Tracks(tracks, false));
             }
-            let dot = RichText::new("●").color(if self.record { theme::ERROR } else { theme::TEXT_DIM });
-            if ui.selectable_label(self.record, dot).on_hover_text(t("sequencer.record")).clicked() {
+            let (button, record) = ui.allocate_exact_size(vec2(24., 24.), Sense::click());
+            if self.record || record.hovered() {
+                ui.painter().rect_filled(button, theme::RADIUS, theme::RAISED);
+            }
+            ui.painter().circle_filled(button.center(), 5.5, if self.record { theme::ERROR } else { theme::TEXT_DIM });
+            if record.on_hover_text(t("sequencer.record")).clicked() {
                 self.record = !self.record;
                 self.pose = self.record;
                 self.seen.clear();

@@ -701,6 +701,8 @@ pub fn preview(world: &mut World, owner: ObjectId, time: f32) -> Option<Preview>
         match track.kind {
             TrackKind::Property { .. } => keep(world, id, false),
             TrackKind::Clips { .. } => {
+                // It stays attached: a new copy of its meshes for every picture would be a waste.
+                animation::attach(world, id);
                 keep(world, id, true);
                 if let Some(instance) = world.animator.instance(id)
                     && !saved.models.iter().any(|(i, _)| *i == id)

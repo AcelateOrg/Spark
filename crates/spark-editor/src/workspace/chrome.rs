@@ -144,8 +144,9 @@ impl Workspace {
         let recent = self.recent_work.as_ref().filter(|tab| tab_visible(&self.dock, tab));
         let current = self.focused_work();
         if self.scene_focus && self.editing_scene_visible() {
-            let scene_tab =
-                |tab: &&Tab| matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview);
+            let scene_tab = |tab: &&Tab| {
+                matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)
+            };
             if let Some(tab) = current.filter(scene_tab).or_else(|| recent.filter(scene_tab)) {
                 return Some(tab);
             }
@@ -166,6 +167,7 @@ impl Workspace {
                     | Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::StateGraph
                     | Tab::ParticlePreview
                     | Tab::Start
                     | Tab::Doc(_)
@@ -189,7 +191,7 @@ impl Workspace {
     pub(super) fn work_area(&self) -> WorkArea {
         match self.work_tab() {
             Some(Tab::Viewport) => WorkArea::Game,
-            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview) => WorkArea::Scene,
+            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview) => WorkArea::Scene,
             Some(Tab::Asset(_)) => WorkArea::Asset,
             _ => WorkArea::Script,
         }
@@ -538,6 +540,7 @@ impl Workspace {
             (icon::LIVE, Tab::Scene, "tab.scene"),
             (icon::MATERIAL, Tab::MaterialPreview, "tab.material_preview"),
             (icon::ANIMATOR, Tab::AnimationPreview, "tab.animation_preview"),
+            (icon::HIERARCHY, Tab::StateGraph, "tab.state_graph"),
             (icon::PARTICLES, Tab::ParticlePreview, "tab.particle_preview"),
         ] {
             out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), String::new(), Action::ShowTab(tab)));

@@ -645,6 +645,7 @@ impl Workspace {
                     for (tab, label) in [
                         (Tab::MaterialPreview, t("tab.material_preview")),
                         (Tab::AnimationPreview, t("tab.animation_preview")),
+                        (Tab::StateGraph, t("tab.state_graph")),
                         (Tab::ParticlePreview, t("tab.particle_preview")),
                     ] {
                         if item(ui, label, "", true) {
@@ -793,6 +794,7 @@ impl Workspace {
             scene_events: Vec::new(),
             history: &mut self.history,
             sequencer: &mut self.sequencer,
+            state_graph: &mut self.state_graph,
             pinned_tabs: &self.local.state.pinned_tabs,
             hovered: None,
             clicked_scene: None,
