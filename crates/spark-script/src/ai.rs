@@ -3,13 +3,15 @@
 //! The nodes, the blackboard and the perception handles are plain Luau tables on top of `nav` and the physics queries:
 //! a tree tick only calls the script's actions, and nothing here reads the wall clock or uses random numbers.
 
-use mlua::Lua;
+use mlua::{Lua, Value};
 
 use crate::convert::LuaResult;
+use crate::types::Obj;
 
 /// The Luau implementation. It is one chunk so `ai` has no per-call bridge cost; the public surface is documented in
 /// `docs/spark.d.luau`.
 const PRELUDE: &str = r#"
+local object_key = ...
 local ai = {}
 
 -- Distances are metres and speeds m/s, like nav.
@@ -76,6 +78,53 @@ local function alive(obj)
     if type(obj) ~= "userdata" then return false end
     local ok, exists = pcall(function() return obj:exists() end)
     return ok and exists
+end
+
+-- State kept per object. Every find() returns a new handle of the same object, so the key is the object's identity
+-- (with its generation: a reused slot is another object), never the handle.
+local SWEEP_AT = 64 -- entries before destroyed objects are first looked for
+
+local PerObject = {}
+PerObject.__index = PerObject
+
+local function per_object()
+    return setmetatable({ entries = {}, count = 0, sweep_at = SWEEP_AT, loose = setmetatable({}, { __mode = "k" }) }, PerObject)
+end
+
+function PerObject:get(obj)
+    local key = object_key(obj)
+    if key == nil then return self.loose[obj] end
+    local entry = self.entries[key]
+    return entry and entry.value
+end
+
+function PerObject:set(obj, value)
+    local key = object_key(obj)
+    if key == nil then
+        self.loose[obj] = value
+        return
+    end
+    local entry = self.entries[key]
+    if value == nil then
+        if entry ~= nil then
+            self.entries[key] = nil
+            self.count -= 1
+        end
+    elseif entry ~= nil then
+        entry.value = value
+    else
+        if self.count >= self.sweep_at then
+            for k, e in pairs(self.entries) do
+                if not alive(e.obj) then
+                    self.entries[k] = nil
+                    self.count -= 1
+                end
+            end
+            self.sweep_at = math.max(SWEEP_AT, self.count * 2)
+        end
+        self.entries[key] = { obj = obj, value = value }
+        self.count += 1
+    end
 end
 
 local function as_point(value, what)
@@ -281,10 +330,10 @@ function BehaviorTree:tick(agent, dt)
     if agent == nil then error("tree:tick: expected an agent object", 2) end
     dt = dt or time.dt
     non_negative(dt, "tree:tick: dt")
-    local state = self._agents[agent]
+    local state = self._agents:get(agent)
     if state == nil then
         state = { clock = 0, states = {}, board = {} }
-        self._agents[agent] = state
+        self._agents:set(agent, state)
     end
     state.clock = state.clock + dt
     local ctx = { agent = agent, board = state.board, states = state.states, clock = state.clock, dt = dt }
@@ -293,26 +342,26 @@ end
 
 function BehaviorTree:blackboard(agent)
     if agent == nil then error("tree:blackboard: expected an agent object", 2) end
-    local state = self._agents[agent]
+    local state = self._agents:get(agent)
     if state == nil then
         state = { clock = 0, states = {}, board = {} }
-        self._agents[agent] = state
+        self._agents:set(agent, state)
     end
     return state.board
 end
 
 function BehaviorTree:reset(agent)
     if agent == nil then
-        self._agents = setmetatable({}, { __mode = "k" })
+        self._agents = per_object()
     else
-        self._agents[agent] = nil
+        self._agents:set(agent, nil)
     end
 end
 
 function ai.tree(root)
     local nodes = {}
     local built = build_node(root, nodes, "ai.tree")
-    return setmetatable({ _root = built, _nodes = nodes, _agents = setmetatable({}, { __mode = "k" }) }, BehaviorTree)
+    return setmetatable({ _root = built, _nodes = nodes, _agents = per_object() }, BehaviorTree)
 end
 
 -- ---------------------------------------------------------------- perception
@@ -327,7 +376,7 @@ local function memory_of(section)
 end
 
 local function remember(self, target, position)
-    self.memory[target.id] = { position = position, at = time.elapsed }
+    self.memory:set(target, { position = position, at = time.elapsed })
 end
 
 function Perception:sees(target)
@@ -370,10 +419,10 @@ end
 
 function Perception:last_known(target)
     if not alive(target) then return nil end
-    local record = self.memory[target.id]
+    local record = self.memory:get(target)
     if record == nil then return nil end
     if time.elapsed - record.at > memory_of(self.sight) then
-        self.memory[target.id] = nil
+        self.memory:set(target, nil)
         return nil
     end
     return record.position
@@ -397,10 +446,10 @@ end
 
 function Perception:forget(target)
     if target == nil then
-        self.memory = {}
+        self.memory = per_object()
         self.noises = {}
     else
-        self.memory[target.id] = nil
+        self.memory:set(target, nil)
     end
 end
 
@@ -443,7 +492,7 @@ function ai.perceive(obj, spec)
         if hearing.range < 0 then error("ai.perceive: hearing.range must be 0 or more", 2) end
         if hearing.memory < 0 then error("ai.perceive: hearing.memory must be 0 or more", 2) end
     end
-    local handle = setmetatable({ obj = obj, sight = sight, hearing = hearing, memory = {}, noises = {} }, Perception)
+    local handle = setmetatable({ obj = obj, sight = sight, hearing = hearing, memory = per_object(), noises = {} }, Perception)
     perceptions[handle] = true
     return handle
 end
@@ -469,8 +518,8 @@ end
 
 -- ---------------------------------------------------------------- steering
 
-local move_states = setmetatable({}, { __mode = "k" })
-local patrol_states = setmetatable({}, { __mode = "k" })
+local move_states = per_object()
+local patrol_states = per_object()
 
 -- Nav routes are walked on the ground plane: a goal 0.9 m above the feet is still "here".
 local function ground_distance(a, b)
@@ -491,11 +540,11 @@ function ai.move_to(obj, point, speed)
     local goal = as_point(point, "ai.move_to: point")
     local here = obj:world_position()
     local remaining = flat_distance(here, goal)
-    local state = move_states[obj]
+    local state = move_states:get(obj)
     if remaining <= ARRIVE_RADIUS then
         if state ~= nil then
             nav.stop(obj)
-            move_states[obj] = nil
+            move_states:set(obj, nil)
         end
         return true
     end
@@ -505,10 +554,10 @@ function ai.move_to(obj, point, speed)
     if moved or changed or not nav.walking(obj) then
         local ok = nav.go(obj, goal, { speed = want, stop = ARRIVE_RADIUS })
         if not ok then
-            move_states[obj] = nil
+            move_states:set(obj, nil)
             return false
         end
-        move_states[obj] = { target = goal, speed = want }
+        move_states:set(obj, { target = goal, speed = want })
     end
     return true
 end
@@ -543,10 +592,10 @@ function ai.patrol(obj, points, speed)
     if #points == 0 then return nil end
     speed = speed or MOVE_SPEED
     positive(speed, "ai.patrol: speed")
-    local state = patrol_states[obj]
+    local state = patrol_states:get(obj)
     if state == nil or state.points ~= points then
         state = { points = points, index = 1 }
-        patrol_states[obj] = state
+        patrol_states:set(obj, state)
     end
     for _ = 1, #points do
         if state.index > #points then state.index = 1 end
@@ -603,6 +652,13 @@ return ai
 "#;
 
 pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
-    let table: mlua::Table = lua.load(PRELUDE).set_name("=spark.ai").eval()?;
+    // A generation is given out once in a run, so it names one object that ever lived.
+    let object_key = lua.create_function(|_, v: Value| {
+        Ok(match v {
+            Value::UserData(ud) => ud.borrow::<Obj>().ok().map(|o| o.0.generation()),
+            _ => None,
+        })
+    })?;
+    let table: mlua::Table = lua.load(PRELUDE).set_name("=spark.ai").call(object_key)?;
     lua.globals().set("ai", table)
 }

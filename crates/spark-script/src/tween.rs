@@ -69,13 +69,28 @@ function tween(target, goals, duration, opts)
     if not ease then error("tween: unknown ease '" .. tostring(opts.ease) .. "' (use one of: " .. table.concat(ease_names, ", ") .. ")", 2) end
     local h = { active = true, finished = false }
     function h:cancel() self.active = false end
+    local function stopped()
+        if h.active and (not alive(target) or (opts.owner and not alive(opts.owner))) then h.active = false end
+        return not h.active
+    end
     local function run()
-        if opts.delay and opts.delay > 0 then wait(opts.delay) end
+        if opts.delay and opts.delay > 0 then
+            if opts.unscaled then
+                local left = opts.delay
+                while left > 0 and not stopped() do
+                    wait_frames(1)
+                    left -= time.unscaled_dt
+                end
+            else
+                wait(opts.delay)
+            end
+            -- The target may be gone by now, and reading a field of a destroyed object is an error.
+            if stopped() then return end
+        end
         local from = {}
         for k in goals do from[k] = target[k] end
         local t, forward = 0, true
-        while h.active do
-            if not alive(target) or (opts.owner and not alive(opts.owner)) then h.active = false break end
+        while not stopped() do
             t += if opts.unscaled then time.unscaled_dt else time.dt
             local k = if duration > 0 then math.min(1, t / duration) else 1
             local e = ease(if forward then k else 1 - k)

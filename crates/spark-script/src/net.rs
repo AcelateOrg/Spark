@@ -38,7 +38,12 @@ struct State {
     rates: std::collections::BTreeMap<u32, (f64, f64)>,
     /// `spark test` with several players: host and join go through this in-process network instead of UDP.
     lab: Option<spark_net::NetLab>,
+    /// Message names without a handler that were already reported.
+    unhandled: std::collections::BTreeSet<String>,
 }
+
+/// Most names the "no handler" warning is written for: the names come from the network.
+const MAX_UNHANDLED: usize = 32;
 
 fn state(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, RefCell<State>>> {
     lua.app_data_ref::<RefCell<State>>().ok_or_else(|| rt("net is not available"))
@@ -361,7 +366,16 @@ impl UserData for NetRef {
                 "stats",
                 "correction_speed",
                 "snap_distance",
+                "send_rate",
+                "bandwidth",
+                "relevance",
+                "interpolation",
                 "prediction",
+                "replicate",
+                "replicated",
+                "owner",
+                "correct",
+                "rpc",
             ];
             Err(rt(format!("net has no member '{k}'{}", hint(&k, &known))))
         });
@@ -546,7 +560,13 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                     let value = crate::save::json_to_lua(lua, &data)?;
                     f.call::<()>((from, value)).map_err(|e| e.context(format!("in net.on(\"{name}\")")))?;
                 }
-                None => log::warn!("net: a '{name}' message from peer {from} has no net.on(\"{name}\", ...) handler"),
+                None => {
+                    let s = state(lua)?;
+                    let mut st = crate::convert::try_mut(&s, "net")?;
+                    if st.unhandled.len() < MAX_UNHANDLED && st.unhandled.insert(name.clone()) {
+                        log::warn!("net: a '{name}' message from peer {from} has no net.on(\"{name}\", ...) handler (reported once)");
+                    }
+                }
             },
         }
     }

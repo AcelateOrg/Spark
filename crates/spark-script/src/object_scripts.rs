@@ -466,7 +466,8 @@ fn typo_of(name: &str, members: &HashSet<String>, module: &Table) -> LuaResult<O
         let plural = |a: &str, b: &str| a.strip_suffix('s') == Some(b) || a.strip_suffix("es") == Some(b);
         long && !plural(name, c) && !plural(c, name) && crate::names::distance(&name.to_lowercase(), &c.to_lowercase()) == 1
     };
-    Ok(members.iter().map(String::as_str).chain(own.iter().map(String::as_str)).find(|c| near(c)).map(str::to_string))
+    // The smallest name, not the first one found: a set has a different order in every run.
+    Ok(members.iter().chain(own.iter()).filter(|c| near(c)).min().cloned())
 }
 
 fn load_class(lua: &Lua, members: &Rc<HashSet<String>>, path: &str) -> Result<Rc<Class>, String> {
