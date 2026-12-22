@@ -328,7 +328,7 @@ pub(crate) fn host_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
                 let f: mlua::Function = lua.registry_value(key)?;
                 // A broken validate refuses (and is reported), it never lets a move through.
                 // Like obj.rotation: Euler angles in radians.
-                match f.call::<Value>((from, vv(pos), vv(euler(rot)))) {
+                match crate::debugger::call::<Value>(lua, &f, (from, vv(pos), vv(euler(rot)))) {
                     Ok(v) => !matches!(v, Value::Boolean(false) | Value::Nil),
                     Err(e) => {
                         log::error!("net.replicate validate: {e}");

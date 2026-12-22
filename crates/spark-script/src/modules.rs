@@ -118,7 +118,10 @@ fn require(lua: &Lua, spec: String) -> LuaResult<Value> {
 /// Runs the module's file once and returns what it returned (`true` for a module that returns nothing).
 fn run_module(lua: &Lua, modules: &SharedModules, rel: &str, source: &str) -> LuaResult<Value> {
     crate::convert::try_mut(modules, "modules")?.loading.push(rel.to_string());
-    let result = crate::chunk(lua, source).set_name(format!("@{rel}")).into_function().and_then(|f| f.call::<Value>(()));
+    let result = crate::chunk(lua, source).set_name(format!("@{rel}")).into_function().and_then(|f| {
+        crate::debugger::loaded(lua, rel, &f);
+        crate::debugger::call::<Value>(lua, &f, ())
+    });
     crate::convert::try_mut(modules, "modules")?.loading.pop();
     Ok(match result? {
         Value::Nil => Value::Boolean(true),
@@ -207,7 +210,7 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaR
             n.set_metatable(Some(proxy))?;
             o.set_metatable(n_meta)?;
             if call_hook && let Some(hook) = o.raw_get::<Option<mlua::Function>>("on_reload")? {
-                hook.call::<()>(snapshot.clone()).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
+                crate::debugger::call::<()>(lua, &hook, snapshot.clone()).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
             }
             Ok(Reload::InPlace(Some(snapshot)))
         }

@@ -272,7 +272,7 @@ fn surface(lua: &Lua, (texture, opts, body): (Value, Option<Table>, Function)) -
         }
         Ok((w.ui.begin_surface(size, pointer.map(|uv| uv * size)), pointer.is_some()))
     })?;
-    let drawn = body.call::<()>(());
+    let drawn = crate::debugger::call::<()>(lua, &body, ());
     with(lua, |w| {
         w.ui.end_surface(saved);
         w.canvas.end_surface();
@@ -396,7 +396,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 Ok(())
             })?;
             // The pop runs whether or not the drawing failed: an error inside `draw` must not leave the scope pushed.
-            let drawn = draw.call::<()>(());
+            let drawn = crate::debugger::call::<()>(lua, &draw, ());
             with(lua, |w| {
                 w.ui.pop_style();
                 Ok(())
@@ -557,7 +557,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                     Ok(())
                 })?;
                 let offset = with(lua, |w| Ok(w.ui.begin_scroll(&mut w.canvas, id, rect, content)))?;
-                let r = body.call::<()>(y - offset);
+                let r = crate::debugger::call::<()>(lua, &body, y - offset);
                 with(lua, |w| Ok(w.ui.end_scroll(&mut w.canvas)))?;
                 r
             },
@@ -827,7 +827,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
             w.ui.begin_modal();
             Ok(())
         })?;
-        let result = draw.call::<bool>(());
+        let result = crate::debugger::call::<bool>(lua, &draw, ());
         with(lua, |w| {
             w.ui.end_modal(result.as_ref().is_ok_and(|closed| *closed));
             Ok(())

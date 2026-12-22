@@ -528,7 +528,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "on_top",
         lua.create_function(|lua, body: mlua::Function| {
             let before = with(lua, |w| Ok(w.canvas.set_on_top(true)))?;
-            let drawn = body.call::<()>(());
+            let drawn = crate::debugger::call::<()>(lua, &body, ());
             with(lua, |w| {
                 w.canvas.set_on_top(before);
                 Ok(())

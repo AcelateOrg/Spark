@@ -409,7 +409,7 @@ pub(crate) fn run_rpc(lua: &Lua, rep: &Replication, from: u32, data: &Json) -> L
     for a in data.get("a").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default() {
         args.push(codec::decode_field(lua, a)?);
     }
-    if let Err(e) = f.call::<()>(mlua::MultiValue::from_vec(args)) {
+    if let Err(e) = crate::debugger::call::<()>(lua, &f, mlua::MultiValue::from_vec(args)) {
         log::error!("net: rpc \"{method}\" from player {from}: {e}");
     }
     Ok(())

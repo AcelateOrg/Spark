@@ -42,6 +42,11 @@ pub trait Game {
         Ok(())
     }
 
+    /// The game itself, for a runner that knows its type (the devtools connect a script game with its debugger).
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+
     /// The error that currently stops the game, if any (a script error shown on screen).
     /// Tools like Spark Editor display it; `None` = running fine.
     fn error(&self) -> Option<&str> {

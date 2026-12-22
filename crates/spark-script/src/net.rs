@@ -533,7 +533,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             }
             Event::Join(peer) => {
                 if let Some(f) = handlers.raw_get::<Option<Function>>("join")? {
-                    f.call::<()>(peer).map_err(|e| e.context("in net.on(\"join\")"))?;
+                    crate::debugger::call::<()>(lua, &f, peer).map_err(|e| e.context("in net.on(\"join\")"))?;
                 }
             }
             Event::Leave(peer, reason) => {
@@ -552,13 +552,13 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                     rep.clear_received(lua)?;
                 }
                 if let Some(f) = handlers.raw_get::<Option<Function>>("leave")? {
-                    f.call::<()>((peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
+                    crate::debugger::call::<()>(lua, &f, (peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
                 }
             }
             Event::Message { from, name, data, .. } => match handlers.raw_get::<Option<Function>>(name.as_str())? {
                 Some(f) => {
                     let value = crate::save::json_to_lua(lua, &data)?;
-                    f.call::<()>((from, value)).map_err(|e| e.context(format!("in net.on(\"{name}\")")))?;
+                    crate::debugger::call::<()>(lua, &f, (from, value)).map_err(|e| e.context(format!("in net.on(\"{name}\")")))?;
                 }
                 None => {
                     let s = state(lua)?;

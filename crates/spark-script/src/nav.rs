@@ -221,7 +221,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             continue;
         }
         if let Some(f) = callbacks.get::<Option<Function>>(event.link)? {
-            f.call::<()>((Obj(event.agent), event.link))?;
+            crate::debugger::call::<()>(lua, &f, (Obj(event.agent), event.link))?;
         }
     }
     Ok(())
