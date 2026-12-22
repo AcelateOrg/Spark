@@ -35,6 +35,7 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, spl
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::audio::SoundEmitter;
+use crate::blocks::Blocks;
 use crate::camera::CameraNode;
 use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
@@ -244,6 +245,7 @@ pub struct NodeDoc {
     pub nav_agent: Option<NavAgent>,
     pub sequence: Option<Sequence>,
     pub sound: Option<SoundEmitter>,
+    pub blocks: Option<Blocks>,
     pub nav_obstacle: Option<NavObstacle>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
@@ -283,6 +285,7 @@ impl Clone for NodeDoc {
             nav_agent: n.nav_agent.clone(),
             sequence: n.sequence.clone(),
             sound: n.sound.clone(),
+            blocks: n.blocks.clone(),
             nav_obstacle: n.nav_obstacle.clone(),
             mesh: n.mesh.clone(),
             script: n.script.clone(),
@@ -329,6 +332,7 @@ impl Default for NodeDoc {
             nav_agent: None,
             sequence: None,
             sound: None,
+            blocks: None,
             nav_obstacle: None,
             mesh: None,
             script: None,
@@ -403,6 +407,7 @@ pub enum ComponentState {
     NavAgent(Option<NavAgent>),
     Sequence(Option<Sequence>),
     Sound(Option<SoundEmitter>),
+    Blocks(Option<Blocks>),
     NavObstacle(Option<NavObstacle>),
     Mesh(Option<MeshState>),
     /// The scene environment, restored through the node address [`NodeId::ENVIRONMENT`] (it is not a node component).
@@ -438,6 +443,7 @@ impl ComponentState {
             ComponentState::NavAgent(_) => "nav_agent",
             ComponentState::Sequence(_) => "sequence",
             ComponentState::Sound(_) => "sound",
+            ComponentState::Blocks(_) => "blocks",
             ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
             ComponentState::Environment(_) => "environment",
@@ -470,6 +476,7 @@ impl ComponentState {
                 | ComponentState::NavAgent(None)
                 | ComponentState::Sequence(None)
                 | ComponentState::Sound(None)
+                | ComponentState::Blocks(None)
                 | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
                 | ComponentState::Prefab(None)
@@ -712,6 +719,7 @@ impl World {
         o.nav_agent = n.nav_agent.clone();
         o.sequence = n.sequence.clone();
         o.sound = n.sound.clone();
+        o.blocks = n.blocks.clone();
         o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
@@ -819,6 +827,7 @@ impl World {
                 nav_agent: ob.nav_agent.clone(),
                 sequence: ob.sequence.clone(),
                 sound: ob.sound.clone(),
+                blocks: ob.blocks.clone(),
                 nav_obstacle: ob.nav_obstacle.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
@@ -1115,6 +1124,7 @@ impl World {
             "nav_agent" => ComponentState::NavAgent(o.nav_agent.clone()),
             "sequence" => ComponentState::Sequence(o.sequence.clone()),
             "sound" => ComponentState::Sound(o.sound.clone()),
+            "blocks" => ComponentState::Blocks(o.blocks.clone()),
             "nav_obstacle" => ComponentState::NavObstacle(o.nav_obstacle.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
             _ => return None,
@@ -1154,6 +1164,7 @@ impl World {
             ComponentState::NavAgent(a) => self.scene[oid].nav_agent = a,
             ComponentState::Sequence(s) => self.scene[oid].sequence = s,
             ComponentState::Sound(s) => self.scene[oid].sound = s,
+            ComponentState::Blocks(b) => self.scene[oid].blocks = b,
             ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);

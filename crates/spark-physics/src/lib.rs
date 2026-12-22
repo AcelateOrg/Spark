@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod collider_debug;
+mod blocks;
 mod compound;
 mod contacts;
 mod convex;
@@ -378,6 +379,8 @@ pub struct RapierBackend {
     /// Authored object -> internal heightfield body. Queries see/ignore the owner,
     /// even if that object has a separate ordinary body of its own.
     terrain_colliders: BTreeMap<ObjectId, ObjectId>,
+    /// Objects whose colliders are bodies of their chunks (`blocks`).
+    block_owners: BTreeSet<ObjectId>,
     /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend::take_error`].
     error: Option<String>,
 }
@@ -424,6 +427,7 @@ impl RapierBackend {
             terrain_heights: BTreeMap::new(),
             big_terrains: BTreeMap::new(),
             terrain_colliders: BTreeMap::new(),
+            block_owners: BTreeSet::new(),
             error: None,
         }
     }
@@ -457,7 +461,14 @@ impl RapierBackend {
         Ok(filters)
     }
 
-    fn filter<'a>(&self, opts: &QueryOptions) -> QueryFilter<'a> {
+    /// What a query passes through besides what its filter names: one-way platforms, and every chunk of an ignored level.
+    fn passes(&self, opts: &QueryOptions) -> impl Fn(ColliderHandle, &rp::Collider) -> bool + use<> {
+        let level = opts.ignore.filter(|id| self.block_owners.contains(id)).map(ObjectId::to_bits);
+        let one_way = opts.skip_one_way;
+        move |handle, c| level != Some(c.user_data as u64) && (!one_way || contacts::solid(handle, c))
+    }
+
+    fn filter<'a>(&self, opts: &QueryOptions, passes: &'a dyn Fn(ColliderHandle, &rp::Collider) -> bool) -> QueryFilter<'a> {
         let mut filter = QueryFilter::default();
         if !opts.sensors {
             filter = filter.exclude_sensors();
@@ -468,8 +479,8 @@ impl RapierBackend {
         if let Some(e) = opts.ignore.and_then(|id| self.terrain_colliders.get(&id)).and_then(|body| self.entries.get(body)) {
             filter = filter.exclude_collider(e.collider);
         }
-        if opts.skip_one_way {
-            filter.predicate = Some(&contacts::solid);
+        if opts.skip_one_way || opts.ignore.is_some_and(|id| self.block_owners.contains(&id)) {
+            filter.predicate = Some(passes);
         }
         if !opts.layers.is_empty() {
             let bit = |name: &String| self.layers.iter().position(|l| l == layer_name(name)).map_or(0, |i| 1u32 << i);
@@ -615,6 +626,7 @@ impl RapierBackend {
         if body.lock_rotation {
             builder = builder.lock_rotations();
         }
+        self.block_owners.extend(world.blocks.body(id).map(|b| b.0));
         let collider = make_collider(world, id, o, body, &key);
         let (bh, ch) = self.world.insert(builder, collider);
         // The first step already looks for it in the zones.
@@ -769,7 +781,7 @@ impl RapierBackend {
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
-            let (scale, rot, pos, basis) = if !body.colliders.is_empty() || (o.terrain().is_some() && o.parent().is_some()) {
+            let (scale, rot, pos, basis) = if !body.colliders.is_empty() || world.blocks.body(id).is_some() || (o.terrain().is_some() && o.parent().is_some()) {
                 let (rot, pos, basis) = compound_frame(&world.scene, id, local);
                 if o.terrain().is_some() && (!basis.is_finite() || basis.determinant() == 0.0) {
                     return Err(format!(
@@ -1028,7 +1040,8 @@ impl RapierBackend {
         let mut end = ray.origin;
         end.y = (ray.origin.y + ray.dir.y * max).clamp(f32::MIN, f32::MAX);
         let bounds = rapier3d::parry::bounding_volume::Aabb::new(ray.origin.min(end), ray.origin.max(end));
-        let queries = self.world.query_pipeline_with_filter(self.filter(opts));
+        let passes = self.passes(opts);
+        let queries = self.world.query_pipeline_with_filter(self.filter(opts, &passes));
         for (_, co) in queries.intersect_aabb_conservative(bounds) {
             let shape = co.shape();
             let position = co.position();
@@ -1340,7 +1353,8 @@ impl PhysicsBackend for RapierBackend {
             });
             return first;
         }
-        let (h, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, self.filter(opts))?;
+        let passes = self.passes(opts);
+        let (h, hit) = self.world.cast_ray_and_get_normal(&ray, max_distance, true, self.filter(opts, &passes))?;
         let object = self.object_of(h)?;
         Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
     }
@@ -1357,7 +1371,7 @@ impl PhysicsBackend for RapierBackend {
             hits
         } else {
             self.world
-                .intersect_ray(ray, max_distance, true, self.filter(opts))
+                .intersect_ray(ray, max_distance, true, self.filter(opts, &self.passes(opts)))
                 .filter_map(|(h, _, hit)| {
                     let object = self.object_of(h)?;
                     Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
@@ -1372,7 +1386,7 @@ impl PhysicsBackend for RapierBackend {
         let shape = query_shape(shape);
         let mut out: Vec<ObjectId> = self
             .world
-            .intersect_shape(pose(position, rotation), &*shape, self.filter(opts))
+            .intersect_shape(pose(position, rotation), &*shape, self.filter(opts, &self.passes(opts)))
             .filter_map(|(h, _)| self.object_of(h))
             .collect();
         out.sort();
@@ -1387,7 +1401,8 @@ impl PhysicsBackend for RapierBackend {
         }
         let shape = query_shape(shape);
         let options = rapier3d::parry::query::ShapeCastOptions { max_time_of_impact: max_distance, ..Default::default() };
-        let (h, hit) = self.world.cast_shape(&pose(from, rotation), rv(dir), &*shape, options, self.filter(opts))?;
+        let passes = self.passes(opts);
+        let (h, hit) = self.world.cast_shape(&pose(from, rotation), rv(dir), &*shape, options, self.filter(opts, &passes))?;
         let object = self.object_of(h)?;
         // The contact point and normal of the hit collider are in world space.
         Some(RayHit { object, point: sv(hit.witness1), normal: sv(hit.normal1), distance: hit.time_of_impact })
@@ -1423,6 +1438,7 @@ impl PhysicsBackend for RapierBackend {
         self.terrain_heights.clear();
         self.big_terrains.clear();
         self.terrain_colliders.clear();
+        self.block_owners.clear();
     }
 
     fn move_character(&self, id: ObjectId, position: Vec3, rotation: Quat, desired: Vec3, dt: f32) -> Option<CharacterMove> {
@@ -1715,8 +1731,13 @@ fn terrain_geometry(terrain: &spark_core::Terrain, tile: Option<spark_core::terr
 fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> rp::Collider {
     // A tile hangs under the terrain's helper, which hangs under the authored object.
     let above = if o.terrain_tile().is_some() { o.parent().and_then(|root| world.scene.get(root)?.parent()) } else { o.parent() };
-    let reported = above.filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain()).unwrap_or(id);
-    let mut collider = collider_geometry(world, o, body, key.scale, key.basis)
+    let blocks = world.blocks.body(id);
+    let reported = blocks.map(|b| b.0).or(above.filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain())).unwrap_or(id);
+    let geometry = match blocks {
+        Some((_, shape)) => blocks::collider(shape, key.basis.unwrap_or(Mat3::IDENTITY)),
+        None => collider_geometry(world, o, body, key.scale, key.basis),
+    };
+    let mut collider = geometry
         .active_events(ActiveEvents::COLLISION_EVENTS)
         .user_data(reported.to_bits() as u128)
         .build();

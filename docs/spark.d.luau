@@ -795,6 +795,31 @@ export type SoundSpec = {
     -- spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
     voice: boolean?,
 }
+-- The `blocks` component of an object: a level of pieces that stand in the cells of a grid.
+export type BlocksSpec = {
+    -- the `.blocks` file with the pieces
+    palette: string,
+    -- size of a cell in metres (default: what the palette says, else 1)
+    cell: vector?,
+    -- default true
+    shadows: boolean?,
+    -- pieces farther than this are not drawn (default 1000)
+    distance: number?,
+    -- collision layer
+    layer: string?,
+}
+-- A filled cell. `turn` is one of the 24 ways a piece can stand, 0 to 23.
+export type BlockCell = { cell: vector, piece: string, turn: number }
+export type BlockHit = {
+    -- absent when the ray met the empty floor
+    cell: vector?, piece: string?, turn: number?,
+    -- the cell where a new piece goes: the neighbour on the side the ray came from
+    place: vector,
+    -- direction from `cell` to `place`
+    face: vector,
+    -- in the world
+    point: vector, normal: vector, distance: number,
+}
 -- The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on
 -- top of what the named sound says.
 export type SoundEmitterSpec = {
@@ -1451,6 +1476,44 @@ declare extern type Music with
     function stop(self, fade: number?): ()
 end
 
+-- The level of an object's `blocks` component (`obj:blocks()`). Cells are vectors of whole numbers.
+declare extern type BlockLevel with
+    palette: string
+    cell: vector
+    shadows: boolean
+    distance: number
+    -- Filled cells.
+    read count: number
+    -- Why pieces are missing; empty when all is well.
+    read problems: { string }
+    -- The piece in a cell and its turn, or nil.
+    function get(self, cell: vector): (string?, number?)
+    -- Puts a piece into a cell; nil empties it. Returns whether something changed.
+    function set(self, cell: vector, piece: string?, turn: number?): boolean
+    -- Fills the box between two cells, both included. Returns how many cells changed.
+    function fill(self, from: vector, to: vector, piece: string?, turn: number?): number
+    -- Many cells at once: all of them or, after an error, none. Without `piece` a cell is emptied.
+    function set_many(self, cells: { { cell: vector, piece: string?, turn: number? } }): number
+    -- Puts another piece wherever `old` stands; nil removes them.
+    function replace(self, old: string, new: string?): number
+    function clear(self): ()
+    -- The filled cells, all of them or those of one piece or inside a box.
+    function cells(self, opts: { piece: string?, min: vector?, max: vector? }?): { BlockCell }
+    -- Lowest and highest filled cell; nil when there is none.
+    function bounds(self): (vector?, vector?)
+    -- The cell around a point of the world, and the middle of a cell in the world.
+    function cell_at(self, point: vector): vector
+    function position(self, cell: vector): vector
+    -- The first piece a ray meets (default 1000 m). `floor` also accepts the plane below that layer of cells, for building on
+    -- empty ground; `whole` takes a piece for the whole box of its cell.
+    function raycast(self, origin: vector, dir: vector, max: number?, opts: { floor: number?, whole: boolean? }?): BlockHit?
+    -- Names of the pieces in the palette.
+    function pieces(self): { string }
+    -- The cells as text, for saves and the network.
+    function to_text(self): string
+    function from_text(self, text: string): ()
+end
+
 -- The player of an object's `sound` component (`obj:sound()`).
 declare extern type SoundEmitter with
     playing: boolean
@@ -2054,6 +2117,8 @@ declare extern type Object with
     function sequence(self, spec: SequenceSpec?): SequencePlayer
     -- With a path, the name of a sound or a table: gives the object a sound, or replaces it. Without: the one it has.
     function sound(self, spec: (string | SoundEmitterSpec)?): SoundEmitter
+    -- With the path of a palette or a table: gives the object a level of pieces, or replaces it. Without: the one it has.
+    function blocks(self, spec: (string | BlocksSpec)?): BlockLevel
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
     -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
@@ -3641,6 +3706,15 @@ declare ui: {
     -- moves the focus to the first focusable widget; false when there is none
     focus_first: () -> boolean,
     hovered: () -> boolean,
+}
+
+-- The 24 turns of a piece in a `blocks` level.
+declare Blocks: {
+    -- The turn after quarter turns (default 1) about an axis of the level.
+    turned: (turn: number, axis: "x" | "y" | "z" | vector, quarters: number?) -> number,
+    -- A turn as a rotation, and the turn closest to a rotation.
+    rotation: (turn: number) -> vector,
+    turn_of: (rotation: vector) -> number,
 }
 
 declare Tilemap: {

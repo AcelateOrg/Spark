@@ -1985,6 +1985,65 @@ ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
 - `size`, `resolution` and `max_height` are read-only. A ground built by `terrain.create` is a runtime object:
   recreate it in `start`. To author the surface in a scene, use the heightmap component above.
 
+## Levels from pieces
+
+A `blocks` component keeps a level that is built from pieces on a 3D grid: walls, floors, ramps, parts of a model kit. The
+pieces are listed in a palette, a text file that ends in `.blocks`:
+
+```toml
+# castle.blocks
+cell = [2, 2, 2]              # size of a cell in metres
+
+[stone]
+shape = "box"                 # box, slab, floor, wall, ramp, corner, inner_corner, stairs, pillar
+texture = "textures/stone.png"
+surface = "stone"             # a name from surfaces.toml
+
+[arch]
+model = "models/castle.glb"   # or prefab = "prefabs/arch.prefab"
+part = "Arch_01"              # one node of the model
+collision = "mesh"            # none, box, hull, mesh; default: what suits the piece
+
+[lava]
+shape = "slab"
+emissive = "#ff5a1e"
+nav = false                   # agents do not walk on it
+```
+
+```lua
+local level = group({ name = "castle" })
+local blocks = level:blocks({ palette = "castle.blocks" })
+blocks:fill(vec3(-8, 0, -8), vec3(7, 0, 7), "stone")
+blocks:set(vec3(0, 1, 0), "arch", Blocks.turned(0, "y", 1))
+
+function update()
+    -- a building game: the left button builds, the right one breaks
+    local origin, dir = camera:screen_to_ray(input.mouse())
+    local hit = blocks:raycast(origin, dir, 50, { floor = 0 })
+    if hit and input.mouse_pressed("left") then
+        blocks:set(hit.place, "stone")
+    elseif hit and hit.cell and input.mouse_pressed("right") then
+        blocks:set(hit.cell, nil)
+    end
+end
+```
+
+- Cells are vectors of whole numbers in the space of the object. `cell_at` and `position` go between cells and the world.
+- A piece stands in its cell in one of 24 ways, numbered 0 to 23. Do not count them: `Blocks.turned(turn, axis, quarters)`
+  turns further and `Blocks.turn_of(rotation)` finds the closest one.
+- The level is drawn, cut off and lit in chunks of 16 x 16 x 16 cells, and an edit builds only the chunks it touches again.
+  Pieces that are covered by full boxes on all sides are not drawn. `full = true` says so of a model.
+- Colliders, surfaces and `nav` come from the pieces. A hit of `physics.raycast` or a collision names the object of the level;
+  `blocks:raycast` also tells the cell, the side and where a new piece goes. A navigation grid made by `nav.world`
+  bakes the places that changed again.
+- `origin` (`bottom`, `center`, `corner`), `offset`, `angle` and `scale` fit a model into its cell. `color`, `texture`,
+  `normal_map`, `metallic`, `roughness` and `emissive` replace what the model has.
+- A saved palette changes the running game. A piece that is missing shows as a magenta box and in `blocks.problems`; its
+  cells are kept.
+- In the editor choose the object and press **Build** in the scene view: paint, erase, fill boxes, pick. `PageUp` and
+  `PageDown` or Alt and the wheel change the floor, `T`, `V` and `N` turn the piece.
+- The scene file keeps the cells as text, a line per chunk. `to_text` and `from_text` do the same for saves.
+
 ## Instances and foliage
 
 ```lua

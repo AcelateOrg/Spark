@@ -409,6 +409,7 @@ pub const PAGES: &[Page] = &[
         summary: "Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.",
         sections: &[
             section("Terrain", "Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, layered ground."),
+            section("Levels from pieces", "A `blocks` component builds a level from the pieces of a palette on a 3D grid."),
             section(
                 "Instances and foliage",
                 "Thousands of copies in a few draw calls: placed by hand, or grass and forests grown by a rule.",
@@ -421,6 +422,11 @@ pub const PAGES: &[Page] = &[
             "type:TerrainLayer",
             "type:TerrainHeight",
             "type:TerrainHills",
+            "table:Blocks",
+            "class:BlockLevel",
+            "type:BlocksSpec",
+            "type:BlockCell",
+            "type:BlockHit",
             "table:instances",
             "table:foliage",
             "class:Instances",

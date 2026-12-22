@@ -1155,9 +1155,10 @@ struct ParticleSnap {
 /// Fields of an emitter that a snapshot keeps as values, when they are not at their defaults.
 const EMITTER_VALUES: [&str; 8] = ["size_curve", "colors", "style", "lit", "forces", "collide", "children", "light"];
 /// Components that a snapshot keeps as values.
-const VALUE_COMPONENTS: [&str; 12] = [
+const VALUE_COMPONENTS: [&str; 13] = [
     "sequence",
     "sound",
+    "blocks",
     "vehicle",
     "spline",
     "decal",

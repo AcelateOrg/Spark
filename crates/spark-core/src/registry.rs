@@ -31,6 +31,7 @@ use spark_reflect::{FieldFlags, FieldInfo, FieldType, Reflect, ReflectError, Typ
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::audio::SoundEmitter;
+use crate::blocks::Blocks;
 use crate::camera::CameraNode;
 use crate::camera_rig::CameraRigComponent;
 use crate::cloth::{Cloth, ClothMeta};
@@ -323,6 +324,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("nav_agent", FieldDecision::Component("nav_agent")),
     ("sequence", FieldDecision::Component("sequence")),
     ("sound", FieldDecision::Component("sound")),
+    ("blocks", FieldDecision::Component("blocks")),
     ("nav_obstacle", FieldDecision::Component("nav_obstacle")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
@@ -705,6 +707,24 @@ impl Component for TrailSpec {
     }
     fn clear(o: &mut Object) -> bool {
         o.trail.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Blocks {
+    const NAME: &'static str = "blocks";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("blocks");
+    fn load(o: &Object) -> Option<Self> {
+        o.blocks.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.blocks = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.blocks.take().is_some()
     }
     fn create() -> Option<Self> {
         Some(Self::default())
