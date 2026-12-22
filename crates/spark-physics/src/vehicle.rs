@@ -18,12 +18,10 @@ use crate::{EPS, rv, sq, sv};
 
 /// Forces below this many newtons are float noise at rest and would only wake the body.
 const MIN_FORCE: f32 = 1e-3;
-/// A wheel slower than this (m/s) gets no brake impulse: it would chatter around zero.
-const MIN_BRAKE_SPEED: f32 = 0.05;
 /// Slip ratio and angle divide by ground speed; below this (m/s) the tyre is treated as standing still.
 const LOW_SPEED_SLIP: f32 = 0.5;
-/// Below this angular speed (rad/s) a brake has no direction to oppose; the wheel is already stopped.
-const MIN_SPIN: f32 = 0.1;
+/// Halvings of the slip interval in [`tyre_force`]: enough for a 100 m/s slip to settle within 2 mm/s.
+const SLIP_ITERATIONS: usize = 16;
 /// An automatic waits this long (s) after a shift before it may shift again, so it cannot hunt at a threshold.
 const SHIFT_COOLDOWN: f32 = 0.35;
 /// Above this forward speed (m/s) a reverse request is ignored: the car brakes instead of selecting reverse.
@@ -75,6 +73,9 @@ struct Chassis {
     linear: Vec3,
     angular: Vec3,
     mass: f32,
+    inverse_mass: Vec3,
+    inverse_inertia: rp::AngularInertia,
+    gravity: Vec3,
 }
 
 impl Chassis {
@@ -84,6 +85,19 @@ impl Chassis {
 
     fn velocity_at(&self, point: Vec3) -> Vec3 {
         self.linear + self.angular.cross(point - self.centre)
+    }
+
+    /// Speed (m/s) the body gains at `point` along `direction` from a unit impulse there, turning included.
+    fn mobility(&self, point: Vec3, direction: Vec3) -> f32 {
+        let lever = (point - self.centre).cross(direction);
+        (direction * direction).dot(self.inverse_mass) + lever.dot(sv(self.inverse_inertia * rv(lever)))
+    }
+
+    /// The force that brings `speed` along `direction` to rest within this step when `wheels` wheels share the work.
+    /// A friction force must not exceed it: every wheel sees the same body speed, so four wheels that each stop the
+    /// whole car push it back three times as fast, and a parked car shakes.
+    fn stopping_force(&self, point: Vec3, direction: Vec3, speed: f32, wheels: f32, dt: f32) -> f32 {
+        (speed + self.gravity.dot(direction) * dt) / (self.mobility(point, direction) * wheels * dt).max(f32::MIN_POSITIVE)
     }
 }
 
@@ -103,6 +117,9 @@ pub(crate) fn drive(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle
         linear: sv(rigid.linvel()),
         angular: sv(rigid.angvel()),
         mass: rigid.mass(),
+        inverse_mass: sv(rigid.mass_properties().effective_inv_mass),
+        inverse_inertia: rigid.mass_properties().effective_world_inv_inertia,
+        gravity: sv(world.gravity) * rigid.gravity_scale(),
     };
 
     if let Some(drivetrain) = vehicle.drivetrain.take() {
@@ -116,7 +133,6 @@ pub(crate) fn drive(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle
 /// The original force model: engine force along the wheel, braking and one-step lateral friction. No drivetrain table
 /// means exactly this, so old cars keep their handling.
 fn drive_simple(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &mut Vehicle, dt: f32, chassis: &Chassis) {
-    let rotation = chassis.rotation;
     let throttle = vehicle.input.throttle.clamp(-1.0, 1.0);
     let steer_input = vehicle.input.steer.clamp(-1.0, 1.0);
     let handbrake = vehicle.input.handbrake;
@@ -125,79 +141,106 @@ fn drive_simple(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &m
     let drive_count = vehicle.wheels.iter().filter(|w| w.drive).count().max(1) as f32;
     let brake_count =
         if handbrake { vehicle.wheels.len().max(1) as f32 } else { vehicle.wheels.iter().filter(|w| w.brake).count().max(1) as f32 };
-    let base_forward = rotation * Vec3::NEG_Z;
 
     vehicle.state.resize(vehicle.wheels.len(), WheelState::default());
     vehicle.wheel_velocity.resize(vehicle.wheels.len(), 0.0);
     vehicle.rpm = 0.0;
     vehicle.gear = 0;
-    for (index, wheel) in vehicle.wheels.iter().enumerate() {
-        let mount = chassis.mount(wheel.position);
-        let rest = wheel.suspension_rest.max(0.0);
-        let radius = wheel.radius.max(0.0);
-        let reach = rest + radius;
+    let contacts = suspension(world, body, vehicle, steer_angle, chassis);
+    let grounded = contacts.iter().filter(|c| c.load > MIN_FORCE).count().max(1) as f32;
+    let braking = contacts.iter().zip(&vehicle.wheels).filter(|(c, w)| c.hit && (w.brake || handbrake)).count().max(1) as f32;
+    for (index, (wheel, contact)) in vehicle.wheels.iter().zip(&contacts).enumerate() {
         let state = &mut vehicle.state[index];
-        state.point = mount;
-        state.contact = false;
-        state.compression = 0.0;
-        state.slip_ratio = 0.0;
-        state.slip_angle = 0.0;
         state.angular_velocity = 0.0;
-        if reach <= EPS {
+        if !contact.hit {
             continue;
         }
-
-        // The ray starts at the mount and goes down the body's -Y; the car's own collider is skipped.
-        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(body);
-        let ray = Ray::new(rv(mount), rv(rotation * Vec3::NEG_Y));
-        let Some((_, hit)) = world.cast_ray_and_get_normal(&ray, reach, true, filter) else { continue };
-
-        let normal = sv(hit.normal).normalize_or(rotation * Vec3::Y);
-        let point = mount + (rotation * Vec3::NEG_Y) * hit.time_of_impact;
-        let suspension_length = (hit.time_of_impact - radius).max(0.0);
-        let compression = if rest > EPS { ((rest - suspension_length) / rest).clamp(0.0, 1.0) } else { 0.0 };
-        let velocity_at_wheel = chassis.velocity_at(point);
-
-        // Spring pushes out of the ground; the damper removes the vertical speed that would make it bounce.
-        let spring = wheel.stiffness.max(0.0) * (rest - suspension_length);
-        let damper = wheel.damping.max(0.0) * velocity_at_wheel.dot(normal);
-        let load = (spring - damper).max(0.0);
-
-        let wheel_forward = if wheel.steer { rotation * Quat::from_rotation_y(-steer_angle) * Vec3::NEG_Z } else { base_forward };
-        let forward_speed = velocity_at_wheel.dot(wheel_forward);
+        let forward_speed = contact.velocity.dot(contact.forward);
 
         let mut force = Vec3::ZERO;
-        if load > MIN_FORCE {
-            force += normal * load;
+        if contact.load > MIN_FORCE {
+            force += contact.normal * contact.load;
         }
         if wheel.drive && !handbrake {
-            force += wheel_forward * (throttle * vehicle.tuning.engine_force / drive_count);
+            force += contact.forward * (throttle * vehicle.tuning.engine_force / drive_count);
         }
-        if (wheel.brake || handbrake) && brake_input > 0.0 && forward_speed.abs() > MIN_BRAKE_SPEED {
-            force -= wheel_forward * (forward_speed.signum() * brake_input * vehicle.tuning.brake_force / brake_count);
+        if (wheel.brake || handbrake) && brake_input > 0.0 {
+            let most = brake_input * vehicle.tuning.brake_force / brake_count;
+            let stop = chassis.stopping_force(contact.point, contact.forward, forward_speed, braking, dt);
+            force -= contact.forward * limit(stop, most);
         }
         // Sideways slip is cancelled in one step, but never by more than the tyre's grip times the suspension load.
-        let lateral = wheel_forward.cross(normal).normalize_or_zero();
-        let max_lateral = vehicle.tuning.grip.max(0.0) * load;
-        if lateral != Vec3::ZERO && max_lateral > 0.0 {
-            let slip = velocity_at_wheel.dot(lateral);
-            let wanted = (-slip * chassis.mass / dt).clamp(-max_lateral, max_lateral);
-            force += lateral * wanted;
+        let lateral = contact.forward.cross(contact.normal).normalize_or_zero();
+        if lateral != Vec3::ZERO {
+            let slip = contact.velocity.dot(lateral);
+            let stop = chassis.stopping_force(contact.point, lateral, slip, grounded, dt);
+            force -= lateral * limit(stop, vehicle.tuning.grip.max(0.0) * contact.load);
         }
 
-        state.contact = true;
-        state.compression = compression;
-        state.point = point;
-        state.spin += forward_speed / radius.max(EPS) * dt;
-        state.angular_velocity = forward_speed / radius.max(EPS);
+        let radius = wheel.radius.max(EPS);
+        state.spin += forward_speed / radius * dt;
+        state.angular_velocity = forward_speed / radius;
         vehicle.wheel_velocity[index] = state.angular_velocity;
 
         if force.length_squared() > 0.0
             && let Some(rigid) = world.bodies.get_mut(body)
         {
-            rigid.apply_impulse_at_point(rv(force * dt), rv(point), true);
+            rigid.apply_impulse_at_point(rv(force * dt), rv(contact.point), true);
         }
     }
+}
+
+/// `value`, at most `most` either way.
+fn limit(value: f32, most: f32) -> f32 {
+    value.clamp(-most.max(0.0), most.max(0.0))
+}
+
+/// Casts every wheel ray before any force is applied, so all wheels see the same body, and resets their state.
+fn suspension(world: &rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &mut Vehicle, steer_angle: f32, chassis: &Chassis) -> Vec<Contact> {
+    let rotation = chassis.rotation;
+    let down = rotation * Vec3::NEG_Y;
+    let base_forward = rotation * Vec3::NEG_Z;
+    let mut contacts = Vec::with_capacity(vehicle.wheels.len());
+    for (index, wheel) in vehicle.wheels.iter().enumerate() {
+        let mount = chassis.mount(wheel.position);
+        let rest = wheel.suspension_rest.max(0.0);
+        let radius = wheel.radius.max(0.0);
+        let reach = rest + radius;
+        let mut contact = Contact {
+            point: mount,
+            normal: rotation * Vec3::Y,
+            forward: if wheel.steer { rotation * Quat::from_rotation_y(-steer_angle) * Vec3::NEG_Z } else { base_forward },
+            velocity: Vec3::ZERO,
+            load: 0.0,
+            compression: 0.0,
+            hit: false,
+        };
+        // The ray starts at the mount and goes down the body's -Y; the car's own collider is skipped.
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(body);
+        let ray = Ray::new(rv(mount), rv(down));
+        if reach > EPS
+            && let Some((_, hit)) = world.cast_ray_and_get_normal(&ray, reach, true, filter)
+        {
+            contact.normal = sv(hit.normal).normalize_or(rotation * Vec3::Y);
+            contact.point = mount + down * hit.time_of_impact;
+            contact.velocity = chassis.velocity_at(contact.point);
+            contact.hit = true;
+            let length = (hit.time_of_impact - radius).max(0.0);
+            contact.compression = if rest > EPS { ((rest - length) / rest).clamp(0.0, 1.0) } else { 0.0 };
+            // Spring pushes out of the ground; the damper removes the vertical speed that would make it bounce.
+            let spring = wheel.stiffness.max(0.0) * (rest - length);
+            let damper = wheel.damping.max(0.0) * contact.velocity.dot(contact.normal);
+            contact.load = (spring - damper).max(0.0);
+        }
+        let state = &mut vehicle.state[index];
+        state.contact = contact.hit;
+        state.compression = contact.compression;
+        state.point = contact.point;
+        state.slip_ratio = 0.0;
+        state.slip_angle = 0.0;
+        contacts.push(contact);
+    }
+    contacts
 }
 
 /// The drivetrain model: engine torque curve, gearbox, differential, Pacejka tyres and wheel inertia.
@@ -226,56 +269,9 @@ fn drive_drivetrain(
     vehicle.wheel_velocity.resize(wheel_count, 0.0);
     vehicle.shift_timer = (vehicle.shift_timer - dt).max(0.0);
 
-    // 1. Cast every ray and remember the contact data, so anti-roll and tyre forces see the same state.
-    let mut contacts = Vec::with_capacity(wheel_count);
-    for index in 0..wheel_count {
-        let wheel = vehicle.wheels[index];
-        let mount = chassis.mount(wheel.position);
-        let rest = wheel.suspension_rest.max(0.0);
-        let radius = wheel.radius.max(0.0);
-        let reach = rest + radius;
-        let wheel_forward = if wheel.steer { rotation * Quat::from_rotation_y(-steer_angle) * Vec3::NEG_Z } else { base_forward };
-        let mut contact = Contact {
-            point: mount,
-            normal: rotation * Vec3::Y,
-            forward: wheel_forward,
-            velocity: Vec3::ZERO,
-            load: 0.0,
-            compression: 0.0,
-            hit: false,
-        };
-        let state = &mut vehicle.state[index];
-        state.point = mount;
-        state.contact = false;
-        state.compression = 0.0;
-        state.slip_ratio = 0.0;
-        state.slip_angle = 0.0;
-        state.angular_velocity = vehicle.wheel_velocity[index];
-        if reach > EPS {
-            let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(body);
-            let ray = Ray::new(rv(mount), rv(rotation * Vec3::NEG_Y));
-            if let Some((_, hit)) = world.cast_ray_and_get_normal(&ray, reach, true, filter) {
-                let normal = sv(hit.normal).normalize_or(rotation * Vec3::Y);
-                let point = mount + (rotation * Vec3::NEG_Y) * hit.time_of_impact;
-                let suspension_length = (hit.time_of_impact - radius).max(0.0);
-                let compression = if rest > EPS { ((rest - suspension_length) / rest).clamp(0.0, 1.0) } else { 0.0 };
-                let velocity_at_wheel = chassis.velocity_at(point);
-                let spring = wheel.stiffness.max(0.0) * (rest - suspension_length);
-                let damper = wheel.damping.max(0.0) * velocity_at_wheel.dot(normal);
-                let load = (spring - damper).max(0.0);
-                contact.point = point;
-                contact.normal = normal;
-                contact.velocity = velocity_at_wheel;
-                contact.load = load;
-                contact.compression = compression;
-                contact.hit = true;
-                state.contact = true;
-                state.compression = compression;
-                state.point = point;
-            }
-        }
-        contacts.push(contact);
-    }
+    // 1. Cast every ray first, so anti-roll and tyre forces see the same state.
+    let contacts = suspension(world, body, vehicle, steer_angle, chassis);
+    let grounded = contacts.iter().filter(|c| c.load > MIN_FORCE).count().max(1) as f32;
 
     // 2. Anti-roll bars: the more compressed side of an axle pushes up, the other side down.
     let mut anti_roll = vec![0.0f32; wheel_count];
@@ -320,7 +316,7 @@ fn drive_drivetrain(
     let total_torque = engine_torque * gear_ratio * drivetrain.final_drive * if reverse { -1.0 } else { 1.0 };
     let drive_torque = split_torque(vehicle, drivetrain, total_torque);
 
-    // 5. Per wheel: the brake first, then tyre force from the resulting slip, then drive and tyre reaction.
+    // 5. Per wheel: the drive, brake and tyre torques are solved together for the speed the wheel ends the step with.
     let nominal_load = chassis.mass * STANDARD_GRAVITY / wheel_count as f32;
     let inertia = drivetrain.wheel_inertia.max(EPS);
     let braked = if handbrake { wheel_count.max(1) as f32 } else { vehicle.wheels.iter().filter(|w| w.brake).count().max(1) as f32 };
@@ -328,38 +324,67 @@ fn drive_drivetrain(
     for index in 0..wheel_count {
         let wheel = vehicle.wheels[index];
         let rear = wheel.position.z > 0.0;
+        let radius = wheel.radius.max(EPS);
         let contact = &contacts[index];
         let tire = if rear { &drivetrain.rear_tire } else { &drivetrain.front_tire };
-        let locked = handbrake && rear;
         let right = contact.forward.cross(contact.normal).normalize_or_zero();
         let v_long = contact.velocity.dot(contact.forward);
         let v_lat = contact.velocity.dot(right);
-        // Only wheels configured for the service brake receive its torque. The handbrake
-        // still acts on every wheel, locking the rear axle before the tyre force is computed.
-        let brake_torque = if !locked && (wheel.brake || handbrake) { brake_input * brake_force * wheel.radius } else { 0.0 };
-        let mut omega = if locked { 0.0 } else { vehicle.wheel_velocity[index] };
-        // The brake acts before the tyre reads the wheel speed. A locked wheel must slip from zero in this step, not
-        // from the free-spinning speed it had at the start: a hard brake otherwise alternates lock / release every
-        // frame, and the backward force of the release cancels the forward force of the lock, so the car creeps on.
-        if brake_torque > 0.0 && omega.abs() > MIN_SPIN {
-            let stop = brake_torque / inertia * dt;
-            omega = if stop >= omega.abs() { 0.0 } else { omega - omega.signum() * stop };
-        }
         let denominator = v_long.abs().max(LOW_SPEED_SLIP);
-        let slip_ratio = (omega * wheel.radius - v_long) / denominator;
         let slip_angle = if contact.hit { v_lat.atan2(denominator) } else { 0.0 };
 
+        // Only wheels configured for the service brake receive its torque. The handbrake
+        // still acts on every wheel and locks the rear axle whatever torque that takes.
+        let brake_torque = match (handbrake && rear, wheel.brake || handbrake) {
+            (true, _) => f32::INFINITY,
+            (_, true) => brake_input * brake_force * radius,
+            _ => 0.0,
+        };
+        // Wheel speed after this step without the tyre: the brake can stop the wheel but never turn it back.
+        let after_brake = |omega: f32| {
+            let stop = brake_torque / inertia * dt;
+            if stop >= omega.abs() { 0.0 } else { omega - omega.signum() * stop }
+        };
+        let driven = vehicle.wheel_velocity[index] + drive_torque[index] / inertia * dt;
+        let mut omega = after_brake(driven);
+
         let mut force = Vec3::ZERO;
-        let mut tyre_fx = 0.0;
-        if contact.hit && contact.load > MIN_FORCE {
-            let load = (contact.load + anti_roll[index]).max(0.0);
+        let load = if contact.load > MIN_FORCE { (contact.load + anti_roll[index]).max(0.0) } else { 0.0 };
+        if contact.hit && load > 0.0 {
             let mu = tire_mu(tire, load, nominal_load);
-            // A locked or spinning wheel slides on kinetic friction, which is lower than the static peak.
-            let sliding = ((slip_ratio.abs() - ABS_TARGET_SLIP) / (1.0 - ABS_TARGET_SLIP)).clamp(0.0, 1.0);
-            let longitudinal_mu = mu * (1.0 - LOCKED_SLIDE_GRIP_LOSS * sliding);
             let peak = mu * load;
-            let mut fx = magic(slip_ratio, tire.longitudinal_b, tire.c, longitudinal_mu, tire.e) * load;
-            let mut fy = magic(slip_angle, tire.b, tire.c, mu, tire.e) * load;
+            let curve = |slip: f32| {
+                // A locked or spinning wheel slides on kinetic friction, which is lower than the static peak.
+                let sliding = ((slip.abs() - ABS_TARGET_SLIP) / (1.0 - ABS_TARGET_SLIP)).clamp(0.0, 1.0);
+                magic(slip, tire.longitudinal_b, tire.c, mu * (1.0 - LOCKED_SLIDE_GRIP_LOSS * sliding), tire.e) * load
+            };
+            // What one newton of tyre force changes in a step: the ground speed of this wheel's share of the car, and
+            // the rim speed of the wheel itself.
+            let body_give = chassis.mobility(contact.point, contact.forward) * grounded * dt;
+            let wheel_give = radius * radius / inertia * dt;
+            let ground = v_long + chassis.gravity.dot(contact.forward) * dt;
+            let held = tyre_force(-ground, body_give, denominator, curve);
+            let mut fx = held;
+            // The brake holds the wheel when it is stronger than the drive and the tyre that try to turn it.
+            if brake_torque > 0.0 && (driven * inertia / dt - held * radius).abs() <= brake_torque {
+                omega = 0.0;
+            } else {
+                // A wheel the brake just stopped still turns with the ground: the brake works against that spin.
+                let spin = if omega != 0.0 { omega } else { ground };
+                let free = driven - if brake_torque > 0.0 { spin.signum() * brake_torque / inertia * dt } else { 0.0 };
+                fx = tyre_force(free * radius - ground, wheel_give + body_give, denominator, curve);
+                omega = free - fx * radius / inertia * dt;
+            }
+            // ABS lets a locking wheel back up to the slip ratio where the tyre grips best.
+            if drivetrain.abs && brake_torque > 0.0 && v_long.abs() > MIN_ABS_SPEED {
+                let target = v_long * (1.0 - ABS_TARGET_SLIP) / radius;
+                if if v_long > 0.0 { omega < target } else { omega > target } {
+                    omega = target;
+                    fx = curve(-v_long.signum() * ABS_TARGET_SLIP);
+                }
+            }
+            let most = chassis.stopping_force(contact.point, right, v_lat, grounded, dt).abs();
+            let mut fy = limit(magic(slip_angle, tire.b, tire.c, mu, tire.e) * load, most);
             // The friction circle: longitudinal and lateral forces share one peak.
             let magnitude = (fx * fx + fy * fy).sqrt();
             if magnitude > peak && magnitude > EPS {
@@ -367,31 +392,10 @@ fn drive_drivetrain(
                 fx *= scale;
                 fy *= scale;
             }
-            tyre_fx = fx;
-            force += contact.forward * fx;
-            if right != Vec3::ZERO {
-                force -= right * fy;
-            }
-            force += contact.normal * load;
-        } else if contact.load > MIN_FORCE {
-            force += contact.normal * contact.load;
+            force = contact.forward * fx - right * fy + contact.normal * load;
         }
-
-        if !locked {
-            omega += (drive_torque[index] - tyre_fx * wheel.radius) / inertia * dt;
-            // ABS lets a locking wheel back up to the slip ratio where the tyre grips best.
-            if drivetrain.abs && brake_torque > 0.0 && v_long.abs() > MIN_ABS_SPEED {
-                let target = v_long * (1.0 - ABS_TARGET_SLIP) / wheel.radius.max(EPS);
-                let slipping = if v_long > 0.0 { omega < target } else { omega > target };
-                if slipping {
-                    omega = target;
-                }
-            }
-            vehicle.wheel_velocity[index] = omega;
-        } else {
-            vehicle.wheel_velocity[index] = 0.0;
-            omega = 0.0;
-        }
+        vehicle.wheel_velocity[index] = omega;
+        let slip_ratio = if contact.hit { (omega * radius - v_long) / denominator } else { 0.0 };
 
         let state = &mut vehicle.state[index];
         state.slip_ratio = slip_ratio;
@@ -538,6 +542,23 @@ fn traction_factor(vehicle: &Vehicle, contacts: &[Contact]) -> f32 {
         max_slip = max_slip.max(if vehicle.gear < 0 { -slip } else { slip });
     }
     if max_slip > TC_SLIP_THRESHOLD { (TC_SLIP_THRESHOLD / max_slip).clamp(TC_MIN_FACTOR, 1.0) } else { 1.0 }
+}
+
+/// The longitudinal tyre force of a step that would end with `slip` m/s of slip speed if the tyre did nothing, when one
+/// newton takes `give` m/s of it away. The force is read from the curve at the slip that is left, not at the slip the
+/// step started with: a tyre is so stiff that the latter pushes the wheel past the ground speed and back every step.
+fn tyre_force(slip: f32, give: f32, denominator: f32, curve: impl Fn(f32) -> f32) -> f32 {
+    let (size, sign) = (slip.abs(), slip.signum());
+    let force = |left: f32| curve(left / denominator);
+    let settled = |left: f32| left + give * force(left) >= size;
+    // Up to the peak the curve only rises, so a tyre that can hold the wheel there does; past it the wheel slides.
+    let peak = size.min(ABS_TARGET_SLIP * denominator);
+    let (mut low, mut high) = if settled(peak) { (0.0, peak) } else { (peak, size) };
+    for _ in 0..SLIP_ITERATIONS {
+        let middle = (low + high) * 0.5;
+        if settled(middle) { high = middle } else { low = middle }
+    }
+    sign * force(high)
 }
 
 /// Peak friction coefficient after load sensitivity: a tyre gives less grip per newton when heavily loaded.
