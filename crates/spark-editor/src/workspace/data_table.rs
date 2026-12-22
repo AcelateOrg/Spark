@@ -8,7 +8,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Ri
 use engine::data_file::{self, Column, ColumnKind, DataFile, Row};
 use engine::ui_file::get;
 use engine::{Color, ColorStop, Ease};
-use spark_reflect::{ReflectEnum, ReflectField, Value};
+use spark_reflect::{ReflectEnum, Value};
 
 use super::file_view::FileView;
 use super::interface::{choice, color, float, number, text};
@@ -1200,7 +1200,7 @@ impl DataEditor {
                 held.map(|held| (Value::List(v.into_iter().map(float).collect()), held))
             }
             ColumnKind::Curve => {
-                let mut points = Vec::<[f32; 2]>::from_val(now).unwrap_or_default();
+                let mut points = points_of(now);
                 let touch = curve_view(ui, &mut points, Range::Free, Ease::Smooth, true);
                 let mut changed = touch.changed && !points.is_empty();
                 egui::Grid::new("points").num_columns(3).show(ui, |ui| {
@@ -1290,6 +1290,15 @@ fn hex([r, g, b, a]: [u8; 4]) -> String {
     if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
 }
 
+fn points_of(v: &Value) -> Vec<[f32; 2]> {
+    let Value::List(items) = v else { return Vec::new() };
+    let point = |v: &Value| match v {
+        Value::List(p) if p.len() == 2 => Some([number(&p[0])?, number(&p[1])?]),
+        _ => None,
+    };
+    items.iter().filter_map(point).collect()
+}
+
 fn stops(v: &Value) -> Vec<ColorStop> {
     let Value::List(items) = v else { return vec![ColorStop::default()] };
     let stop = |v: &Value| match v {
@@ -1328,7 +1337,7 @@ fn draw_value(paint: &egui::Painter, rect: Rect, column: &Column, v: &Value, set
             paint.text(area.right_center(), Align2::RIGHT_CENTER, plain(v), FontId::proportional(13.0), ink);
         }
         (ColumnKind::Curve, v) => {
-            let points = Vec::<[f32; 2]>::from_val(v).unwrap_or_default();
+            let points = points_of(v);
             let curve = engine::Curve::from_points(&points, Ease::Smooth);
             let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
             let values: Vec<f32> = (0..=40).map(|i| curve.at(first[0] + (last[0] - first[0]) * i as f32 / 40.0)).collect();
