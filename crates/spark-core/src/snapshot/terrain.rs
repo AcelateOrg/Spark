@@ -10,7 +10,7 @@ use crate::{ObjectId, TerrainComponent, World, terrain::MAX_RESOLUTION};
 
 // Bound the work amplified by a small input: each chunk creates three LOD meshes and an object.
 const MAX_OWNERS: usize = 256;
-const MAX_SAMPLES: usize = 4 * MAX_RESOLUTION * MAX_RESOLUTION;
+const MAX_SAMPLES: usize = 16 * 1024 * 1024 + (1 << 14);
 const MAX_CHUNKS: usize = 4096;
 const MAX_PATH: usize = 4096;
 
@@ -35,6 +35,9 @@ struct Record<'a> {
     height_scale: f32,
     chunk_size: u32,
     heightmap: &'a str,
+    #[serde(borrow)]
+    layers: [&'a str; 5],
+    tiling: [f32; 4],
     resolution: u32,
     #[serde(serialize_with = "write_bytes")]
     grid: &'a [u8],
@@ -57,6 +60,8 @@ impl Serialize for Entry {
             height_scale: self.spec.height_scale,
             chunk_size: self.spec.chunk_size,
             heightmap: &self.spec.heightmap,
+            layers: [&self.spec.layer1, &self.spec.layer2, &self.spec.layer3, &self.spec.layer4, &self.spec.splat],
+            tiling: self.spec.tiling,
             resolution: self.resolution as u32,
             grid,
         }
@@ -90,7 +95,8 @@ impl Budget {
         if bytes != samples * size_of::<f32>() {
             return Err(SnapshotError::corrupt("terrain sample count does not match the grid"));
         }
-        let side = (resolution - 1).div_ceil(chunk);
+        // A big terrain builds its pieces around the camera instead of all at once.
+        let side = if resolution > crate::terrain::WHOLE_RESOLUTION { 1 } else { (resolution - 1).div_ceil(chunk) };
         self.samples += samples;
         self.chunks += side * side;
         if self.samples > MAX_SAMPLES || self.chunks > MAX_CHUNKS {
@@ -123,7 +129,7 @@ impl<'de> Deserialize<'de> for TerrainTable {
                 let mut budget = Budget::default();
                 for _ in 0..count {
                     let record: Record<'de> = seq.next_element()?.ok_or_else(|| A::Error::custom("missing terrain"))?;
-                    if record.heightmap.len() > MAX_PATH {
+                    if record.heightmap.len() > MAX_PATH || record.layers.iter().any(|p| p.len() > MAX_PATH) {
                         return Err(A::Error::custom("terrain path too long"));
                     }
                     let spec = TerrainComponent {
@@ -132,6 +138,12 @@ impl<'de> Deserialize<'de> for TerrainTable {
                         height_scale: record.height_scale,
                         chunk_size: record.chunk_size,
                         heightmap: record.heightmap.to_owned(),
+                        layer1: record.layers[0].to_owned(),
+                        layer2: record.layers[1].to_owned(),
+                        layer3: record.layers[2].to_owned(),
+                        layer4: record.layers[3].to_owned(),
+                        splat: record.layers[4].to_owned(),
+                        tiling: record.tiling,
                     };
                     let resolution = record.resolution as usize;
                     budget.reserve(&spec, resolution, record.grid.len()).map_err(A::Error::custom)?;

@@ -1,6 +1,6 @@
 # Spark Luau API reference
 
-Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS=1 cargo test -p spark-api`.
+Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS=1 cargo test -p spark-api`.
 
 ## Getting started
 
@@ -75,6 +75,9 @@ Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS
 - `camera: Camera` (value) - The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
 - `CameraRig` (class) - A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera.
 - `CameraRigSpec` (type) - Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
+- `cameras` (table) - More cameras: a security monitor, a mirror, a map, split screen. Each draws the scene once more. Removed on restart.
+- `ExtraCamera` (class) - A camera besides the main one. Its fields are those of CameraOptions and can be read and changed at any time.
+- `CameraOptions` (type)
 
 ## Decals
 
@@ -106,11 +109,14 @@ Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS
 - `Color` (table)
 - `Shader` (table)
 - `Font` (table)
-- `sun(direction: vector, color: ColorLike?, intensity: number?)` - global function
+- `sun(direction: vector, color: ColorLike?, intensity: number?, layers: Layers?)` - global function
 - `ambient(color: ColorLike)` - global function
 - `background(color: ColorLike)` - global function
 - `fog(color: ColorLike?, near: number?, far: number?)` - global function
 - `sky(spec: (SkySpec | boolean)?)` - global function - Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
+- `label(text: string | number, opts: LabelOptions?) -> Object` - global function
+- `LabelOptions` (type) - Text standing in the scene: a name above a head, a sign, damage numbers. The result is an ordinary object that turns to
+- `Layers` (type) - Render layers: one number 1 to 32, a list of them, "all" or "none".
 - `Color` (class)
 - `Mesh` (class)
 - `Texture` (class)
@@ -141,6 +147,15 @@ Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS
 - `ChromaticAberrationSettings` (type)
 - `FilmGrainSettings` (type)
 - `VignetteSettings` (type)
+- `LutSettings` (type) - A color table: a `.cube` file, or an image of N squares of N x N pixels in one row. strength 0..1 (default 1).
+- `LensFlareSettings` (type) - Ghosts and a halo around bright lights. threshold is the brightness that starts one (default 2), ghosts 0..8.
+- `DynamicResolutionSettings` (type) - Lowers and raises the size of the 3D image to hold a frame rate: fps to hold (default 60), scale between min and max.
+- `fog_zones` (table)
+- `FogZone` (class)
+- `FogZoneSpec` (type) - A cloud of fog in a box or a ball: mist in a valley, smoke in a room.
+- `post_zones` (table)
+- `PostZone` (class) - `alive`, `remove()` and the fields of PostZoneSpec; the effects are write only.
+- `PostZoneSpec` (type) - Effects of a place: inside the box they replace those of `graphics`, `blend` meters around it they fade in.
 
 ## Models, animation, particles and tweens
 
@@ -240,6 +255,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS
 
 - `Water` (class) - A water volume returned by `physics.water`. It pushes and drags dynamic bodies that overlap it and carries them with
 - `WaterSpec` (type)
+- `WaterLook` (type) - How a water volume is drawn: reflections, depth color, shore foam, light on the floor and the view from below.
 - `WaveSpec` (type)
 
 ## Terrain
@@ -250,7 +266,17 @@ Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS
 - `Terrain` (class) - A terrain returned by `terrain.create`. Positions are world XZ metres.
 - `TerrainSpec` (type) - Options of `terrain.create`. Omitted keys use the defaults below.
 - `TerrainLayer` (type) - One material layer of a terrain.
-- `TerrainHeight` (type) - A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat.
+- `TerrainHeight` (type) - A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image (8 or 16 bit PNG) or raw `.r16` path, or nil for flat.
+- `TerrainHills` (type) - Rolling land for `terrain.create`. The same numbers always give the same land.
+- `instances` (table) - Copies placed by hand: fences, stones, lamps, crowds of props.
+- `foliage` (table) - Plants that grow by a rule around the camera, in any number, always the same in the same place.
+- `Instances` (class) - Many copies of one object in a few draw calls. They are not objects: no scripts, no names, no single handles.
+- `InstanceOptions` (type)
+- `InstanceItem` (type) - One copy for `instances:add`.
+- `FoliageRule` (type)
+- `FoliageOptions` (type)
+- `PlantKind` (type)
+- `PlantOptions` (type)
 
 ## Vehicles
 
@@ -323,7 +349,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS
 [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
 
 - `ui` (table)
-- `jobs` (table) - Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+- `jobs` (table) - Background jobs: the work runs on a worker thread, the frame only collects the result (one worker per CPU core less one, at least 4).
 - `dialogs` (table)
 - `clipboard` (table) - The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
 - `Align` (type)
@@ -391,7 +417,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.1; edit it and run `SPARK_BLESS
 
 ## Streamed worlds
 
-[Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+[Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events, stats and a moving origin for huge maps.
 
 - `world` (table) - A world of `cell_X_Z.scene` files around the camera. The folder also has `world.toml` (cell size) and
 - `WorldCell` (type) - One loaded cell of a streamed world.

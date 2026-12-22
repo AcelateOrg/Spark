@@ -27,8 +27,8 @@ use spark_core::registry::{LuaScope, registry};
 use spark_core::{Body, BodyKind, Color, Light, LightKind, Object, Quat, Transform, Vec3};
 
 use crate::convert::*;
-use crate::light::{LightRef, set_light_key, with_light};
-use crate::types::{LuaColor, Obj, data_table, read, to_blend, to_data};
+use crate::light::{LightRef, assign_light_key, with_light};
+use crate::types::{LuaColor, LuaTexture, Obj, data_table, read, to_blend, to_data};
 
 /// How an argument is checked: the Luau name of the field, the word that starts its error messages, and whether the
 /// value comes from a spawn table (`property 'x'` messages, flags must be booleans) or from a field assignment.
@@ -67,6 +67,9 @@ enum Staged {
     OptNum(Option<f32>),
     Blend(BlendMode),
     Data([f32; 4]),
+    Layers(u32),
+    Pair(f32, f32),
+    Billboard(spark_core::material::Billboard),
 }
 
 /// How one registry field is read and written from Luau.
@@ -190,6 +193,78 @@ const ACCESSORS: &[Accessor] = &[
         get: |_, o| Ok(Value::Boolean(o.material.double_sided)),
         stage: |v, c| flag(v, c).map(Staged::Bool),
         set: store!(o, Staged::Bool(b) => o.material.double_sided = b),
+    },
+    Accessor {
+        path: "material.layers",
+        get: |lua, o| layers_table(lua, o.material.layers),
+        stage: |v, c| to_layers(v, c.what).map(Staged::Layers),
+        set: store!(o, Staged::Layers(l) => o.material.layers = l),
+    },
+    Accessor {
+        path: "material.anisotropy",
+        get: |_, o| Ok(Value::Number(o.material.anisotropy as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.anisotropy = n.clamp(-1.0, 1.0)),
+    },
+    Accessor {
+        path: "material.anisotropy_rotation",
+        get: |_, o| Ok(Value::Number(o.material.anisotropy_rotation as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.anisotropy_rotation = n),
+    },
+    Accessor {
+        path: "material.height_scale",
+        get: |_, o| Ok(Value::Number(o.material.height_scale as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.height_scale = n.clamp(0.0, 0.5)),
+    },
+    Accessor {
+        path: "material.detail_tiling",
+        get: |_, o| Ok(Value::Number(o.material.detail_tiling as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.detail_tiling = n.clamp(0.01, 1000.0)),
+    },
+    Accessor {
+        path: "material.detail_strength",
+        get: |_, o| Ok(Value::Number(o.material.detail_strength as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.detail_strength = n.clamp(0.0, 1.0)),
+    },
+    Accessor {
+        path: "material.offset",
+        get: |_, o| Ok(Value::Vector(mlua::Vector::new(o.material.offset.x, o.material.offset.y, 0.0))),
+        stage: |v, c| to_offset(v, c.what).map(|(x, y)| Staged::Pair(x, y)),
+        set: store!(o, Staged::Pair(x, y) => o.material.offset = spark_core::Vec2::new(x, y)),
+    },
+    Accessor {
+        path: "material.billboard",
+        get: |lua, o| Ok(Value::String(lua.create_string(o.material.billboard.name())?)),
+        stage: |v, c| to_billboard(v, c.what).map(Staged::Billboard),
+        set: store!(o, Staged::Billboard(b) => o.material.billboard = b),
+    },
+    Accessor {
+        path: "material.outline_width",
+        get: |_, o| Ok(Value::Number(o.material.outline_width as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.outline_width = n.clamp(0.0, spark_core::material::MAX_OUTLINE)),
+    },
+    Accessor {
+        path: "material.outline_color",
+        get: |lua, o| Ok(Value::UserData(lua.create_userdata(LuaColor(o.material.outline_color))?)),
+        stage: |v, c| to_color(v, c.what).map(Staged::Color),
+        set: store!(o, Staged::Color(k) => o.material.outline_color = k),
+    },
+    Accessor {
+        path: "material.outline_through",
+        get: |_, o| Ok(Value::Boolean(o.material.outline_through)),
+        stage: |v, c| flag(v, c).map(Staged::Bool),
+        set: store!(o, Staged::Bool(b) => o.material.outline_through = b),
+    },
+    Accessor {
+        path: "material.wind",
+        get: |_, o| Ok(Value::Number(o.material.wind as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.wind = n.clamp(0.0, 4.0)),
     },
     Accessor {
         path: "material.cast_shadow",
@@ -323,7 +398,7 @@ const ACCESSORS: &[Accessor] = &[
 ];
 
 /// The fields of the `light` component that are plain members of the handle. `set` is the shared validation of
-/// light keys (`set_light_key`, also used by spawn tables and `light({...})`: types, clamping, `type` resetting the kind).
+/// light keys (`assign_light_key`, also used by spawn tables and `light({...})`: types, clamping, `type` resetting the kind).
 struct LightAccessor {
     path: &'static str,
     get: fn(&Lua, &Light) -> LuaResult<Value>,
@@ -332,12 +407,21 @@ struct LightAccessor {
 const LIGHT_ACCESSORS: &[LightAccessor] = &[
     LightAccessor {
         path: "light.kind",
-        get: |lua, l| Ok(Value::String(lua.create_string(if matches!(l.kind, LightKind::Spot { .. }) { "spot" } else { "point" })?)),
+        get: |lua, l| {
+            Ok(Value::String(lua.create_string(match l.kind {
+                LightKind::Point => "point",
+                LightKind::Spot { .. } => "spot",
+                LightKind::Rect { .. } => "rect",
+            })?))
+        },
     },
     LightAccessor { path: "light.color", get: |lua, l| color_value(lua, l.color) },
     LightAccessor { path: "light.intensity", get: |_, l| Ok(Value::Number(l.intensity as f64)) },
     LightAccessor { path: "light.range", get: |_, l| Ok(Value::Number(l.range as f64)) },
     LightAccessor { path: "light.shadows", get: |_, l| Ok(Value::Boolean(l.shadows)) },
+    LightAccessor { path: "light.layers", get: |lua, l| layers_table(lua, l.layers) },
+    LightAccessor { path: "light.cookie", get: |lua, l| l.cookie.map(LuaTexture).into_lua(lua) },
+    LightAccessor { path: "light.profile", get: |lua, l| l.profile.map(LuaTexture).into_lua(lua) },
 ];
 
 /// `(luau name, registry path)` of the fields of the object that are bound from the registry, in registry order:
@@ -429,7 +513,7 @@ pub(crate) fn add_light_fields<F: UserDataFields<LightRef>>(f: &mut F) {
         let Some(acc) = LIGHT_ACCESSORS.iter().find(|a| a.path == path) else { continue };
         let get = acc.get;
         f.add_field_method_get(lua_name, move |lua, this| with_light(lua, this.0, |l| get(lua, l)));
-        f.add_field_method_set(lua_name, move |lua, this, v: Value| with_light(lua, this.0, |l| set_light_key(l, lua_name, &v, "light")));
+        f.add_field_method_set(lua_name, move |lua, this, v: Value| assign_light_key(lua, this.0, lua_name, &v));
     }
 }
 
@@ -448,8 +532,20 @@ pub(crate) fn prop_accessor(key: &str) -> Option<&'static Accessor> {
 }
 
 /// Spawn-table keys that are not plain registry fields: handles and values with their own conversion.
-pub(crate) const HAND_WRITTEN_PROPS: &[&str] =
-    &["parent", "shader", "lod", "normal_map", "orm_map", "emissive_map", "body", "body2d", "light"];
+pub(crate) const HAND_WRITTEN_PROPS: &[&str] = &[
+    "parent",
+    "shader",
+    "lod",
+    "normal_map",
+    "orm_map",
+    "emissive_map",
+    "height_map",
+    "detail_map",
+    "detail_normal_map",
+    "body",
+    "body2d",
+    "light",
+];
 
 /// Every key `spawn(mesh, mat, { ... })` accepts: the bound registry fields, then the hand-written ones.
 pub(crate) fn prop_names() -> Vec<&'static str> {

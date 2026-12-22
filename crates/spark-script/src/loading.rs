@@ -3,7 +3,7 @@
 //!
 //! - Textures: a worker thread reads and decodes the file; the frame thread only uploads the finished image.
 //! - Models: a worker reads and decodes the model; the frame thread publishes at most one prepared model per frame.
-//! - At most [`MAX_WORKERS`] workers run at the same time; the rest wait in order.
+//! - At most [`max_workers`] workers run at the same time; the rest wait in order.
 //! - `cancel()` stops a job that has not finished (a worker already reading finishes quietly and its result is dropped).
 
 use std::cell::RefCell;
@@ -22,7 +22,11 @@ use crate::model::LuaModel;
 use crate::types::LuaTexture;
 
 /// Worker threads that decode at the same time.
-pub const MAX_WORKERS: usize = 4;
+pub fn max_workers() -> usize {
+    static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // One core stays with the frame. Four at least: most jobs wait for the disk or the network.
+    *COUNT.get_or_init(|| std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1)).clamp(4, 32))
+}
 const MAX_PENDING: usize = 256;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -246,7 +250,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
 fn spawn_worker(job: &mut Job) -> bool {
     let mut active = ACTIVE_WORKERS.load(Ordering::Acquire);
     loop {
-        if active >= MAX_WORKERS {
+        if active >= max_workers() {
             return false;
         }
         match ACTIVE_WORKERS.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
@@ -352,7 +356,7 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     });
     let mut running = loader.jobs.iter().filter(|j| j.started && (!j.finished_thread || j.prepared.is_some())).count();
     for job in loader.jobs.iter_mut() {
-        if !job.started && running < MAX_WORKERS {
+        if !job.started && running < max_workers() {
             if !spawn_worker(job) {
                 break;
             }

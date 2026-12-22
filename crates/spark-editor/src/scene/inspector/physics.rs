@@ -36,6 +36,7 @@ pub(super) fn label(key: &str) -> Option<&'static str> {
         "linear_damping" => t("physics_fields.linear_damping"),
         "angular_damping" => t("physics_fields.angular_damping"),
         "ccd" => t("physics_fields.ccd"),
+        "solver_iterations" => t("physics_fields.solver_iterations"),
         "velocity" => t("physics_fields.velocity"),
         "angular_velocity" => t("physics_fields.angular_velocity"),
         "impulse" => t("physics_fields.impulse"),

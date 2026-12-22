@@ -667,6 +667,7 @@ impl Workspace {
         self.inspector.favorites.clone_from(&self.local.state.favorites);
         self.inspector.folded = self.local.state.folded.iter().cloned().collect();
         self.scene_view.restore_marks(self.local.state.view.clone(), marks.bookmarks);
+        self.scene_view.start_view(doc);
     }
 
     /// Puts what changed this frame into the project's local file.

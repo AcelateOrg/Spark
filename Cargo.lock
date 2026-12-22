@@ -559,6 +559,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 
 [[package]]
+name = "bit_field"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb2907cc03d08cdb1c6724ad0670ce67c4a71e1c45a6d7635224011714cfc4b1"
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -925,6 +931,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
 ]
 
 [[package]]
@@ -1388,6 +1413,21 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "exr"
+version = "1.74.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb29d0be702adf92c645d9b2f93472906ba83d400e59f98adb3770ce5c18c2f6"
+dependencies = [
+ "bit_field",
+ "half",
+ "lebe",
+ "miniz_oxide 0.8.9",
+ "multiversion",
+ "smallvec",
+ "zune-inflate",
 ]
 
 [[package]]
@@ -2043,6 +2083,7 @@ dependencies = [
  "bytemuck",
  "byteorder-lite",
  "color_quant",
+ "exr",
  "gif",
  "image-webp",
  "moxcms",
@@ -2309,6 +2350,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "lebe"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
 name = "libc"
 version = "0.2.190"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2363,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "licenses"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde_json",
 ]
@@ -2551,6 +2598,28 @@ checksum = "ac9557c559cd6fc9867e122e20d2cbefc9ca29d80d027a8e39310920ed2f0a97"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "multiversion"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb8a68be21d0755f83bfe47e79b896cc732687cf1903f0e50585e8d6ecc53076"
+dependencies = [
+ "multiversion-macros",
+ "target-features",
+]
+
+[[package]]
+name = "multiversion-macros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a05e0c3c3e4edaa21d87c645852ed0b0c3663752bcc6ec43353bd6189dce35e1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "target-features",
 ]
 
 [[package]]
@@ -3268,6 +3337,7 @@ dependencies = [
  "num-derive 0.5.1",
  "num-traits",
  "ordered-float",
+ "rayon",
  "simba",
  "slab",
  "smallvec",
@@ -3294,6 +3364,7 @@ dependencies = [
  "num-derive 0.5.1",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "simba",
  "slab",
@@ -3617,6 +3688,7 @@ dependencies = [
  "num-traits",
  "parry2d",
  "profiling",
+ "rayon",
  "serde",
  "simba",
  "static_assertions",
@@ -3639,6 +3711,7 @@ dependencies = [
  "num-traits",
  "parry3d",
  "profiling",
+ "rayon",
  "serde",
  "simba",
  "static_assertions",
@@ -3669,6 +3742,26 @@ name = "rawpointer"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60a357793950651c4ed0f3f52338f53b2f809f32d83a07f72909fa13e4c6c1e3"
+
+[[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
 
 [[package]]
 name = "read-fonts"
@@ -4208,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "spark"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4229,7 +4322,7 @@ dependencies = [
 
 [[package]]
 name = "spark-anim"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "glam 0.34.1",
  "serde",
@@ -4240,7 +4333,7 @@ dependencies = [
 
 [[package]]
 name = "spark-api"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4250,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "spark-audio"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "kira",
  "log",
@@ -4259,7 +4352,7 @@ dependencies = [
 
 [[package]]
 name = "spark-cli"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bytemuck",
  "flate2",
@@ -4280,11 +4373,11 @@ dependencies = [
 
 [[package]]
 name = "spark-codecs"
-version = "1.0.1"
+version = "1.0.2"
 
 [[package]]
 name = "spark-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bincode-next",
  "bytemuck",
@@ -4292,6 +4385,7 @@ dependencies = [
  "image",
  "log",
  "naga",
+ "rayon",
  "serde",
  "spark-anim",
  "spark-codecs",
@@ -4306,7 +4400,7 @@ dependencies = [
 
 [[package]]
 name = "spark-devtools"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "log",
  "serde",
@@ -4317,7 +4411,7 @@ dependencies = [
 
 [[package]]
 name = "spark-discord"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "discord-rich-presence",
  "log",
@@ -4326,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "spark-editor"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "dirs",
  "eframe",
@@ -4356,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "spark-import"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bincode-next",
  "glam 0.34.1",
@@ -4367,11 +4461,12 @@ dependencies = [
  "serde",
  "spark-codecs",
  "spark-types",
+ "toml",
 ]
 
 [[package]]
 name = "spark-nav"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "glam 0.34.1",
  "log",
@@ -4381,7 +4476,7 @@ dependencies = [
 
 [[package]]
 name = "spark-net"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "log",
  "serde_json",
@@ -4389,7 +4484,7 @@ dependencies = [
 
 [[package]]
 name = "spark-physics"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "log",
  "rapier2d",
@@ -4399,7 +4494,7 @@ dependencies = [
 
 [[package]]
 name = "spark-project"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "process_alive",
  "serde_json",
@@ -4411,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "spark-reflect"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "glam 0.34.1",
  "spark-reflect-derive",
@@ -4419,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "spark-reflect-derive"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4428,7 +4523,7 @@ dependencies = [
 
 [[package]]
 name = "spark-render"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bytemuck",
  "log",
@@ -4440,7 +4535,7 @@ dependencies = [
 
 [[package]]
 name = "spark-scene"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "spark-core",
  "spark-reflect",
@@ -4449,7 +4544,7 @@ dependencies = [
 
 [[package]]
 name = "spark-script"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "log",
  "mlua",
@@ -4467,10 +4562,11 @@ dependencies = [
 
 [[package]]
 name = "spark-types"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bytemuck",
  "glam 0.34.1",
+ "half",
  "image",
  "log",
  "miniz_oxide 0.8.9",
@@ -4481,7 +4577,7 @@ dependencies = [
 
 [[package]]
 name = "spark-ui"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bytemuck",
  "fontdue",
@@ -4497,14 +4593,14 @@ dependencies = [
 
 [[package]]
 name = "spark-video"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "spark-web"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "log",
  "spark-audio",
@@ -4521,7 +4617,7 @@ dependencies = [
 
 [[package]]
 name = "spark-window"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "gilrs",
  "log",
@@ -4726,6 +4822,12 @@ dependencies = [
  "libc",
  "xattr",
 ]
+
+[[package]]
+name = "target-features"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "tempfile"
@@ -6229,6 +6331,15 @@ name = "zune-core"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+
+[[package]]
+name = "zune-inflate"
+version = "0.2.55"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "486bacec05a987e052652dcf937e695b83e3920e19c02e01836b2d2dc561eac9"
+dependencies = [
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-jpeg"

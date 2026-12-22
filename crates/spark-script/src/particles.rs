@@ -2,14 +2,15 @@
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::material::BlendMode;
-use spark_core::particles::{self, EmitShape, MAX_PARTICLES, ParticleSpec};
-use spark_core::{ObjectId, World};
+use spark_core::particles::{self, EmitShape, MAX_PARTICLES, ParticleCollision, ParticleSpec};
+use spark_core::{ColorStop, ObjectId, World};
+use spark_reflect::Reflect;
 
 use crate::convert::*;
 use crate::types::Obj;
 
-const KEYS: &str =
-    "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration, seed";
+const KEYS: &str = "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration, seed, \
+     size_curve, colors, style, lit, forces, collide, children, light";
 
 /// A number, or `{ a, b }` (exactly two).
 fn pair(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
@@ -75,10 +76,33 @@ fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
             "max" => s.max = in_range(to_num(&v, &at)?, 1.0, MAX_PARTICLES as f32, &at, "")? as u32,
             "seed" => s.seed = in_range(to_num(&v, &at)?, 0.0, u32::MAX as f32, &at, "")? as u32,
             "duration" => s.duration = Some(positive(to_num(&v, &at)?, &at)?),
+            // `collide = true` is the usual collision.
+            "collide" if v == Value::Boolean(true) => s.collide = Some(ParticleCollision::default()),
+            "collide" if v == Value::Boolean(false) => s.collide = None,
+            // A list of plain colors is spread evenly.
+            "colors" => s.colors = stops(&v, &at)?,
+            "size_curve" | "style" | "lit" | "forces" | "collide" | "children" | "light" => {
+                let value = crate::object_scripts::lua_to_prop(&v, &at, 0)?;
+                s.set(&k, value).map_err(|e| rt(format!("particles: {e}")))?;
+            }
             _ => return Err(rt(format!("particles: unknown key '{k}' (allowed: {KEYS})"))),
         }
     }
+    s.check().map_err(|(path, expected)| rt(format!("particles: {path}: expected {expected}")))?;
     Ok(s)
+}
+
+fn stops(v: &Value, at: &str) -> LuaResult<Vec<ColorStop>> {
+    let Value::Table(list) = v else { return Err(rt(format!("{at}: expected a list of colors or of {{ at = 0..1, color = ... }}"))) };
+    let last = list.raw_len().saturating_sub(1).max(1) as f32;
+    let stop = |(i, v): (usize, LuaResult<Value>)| match v? {
+        Value::Table(t) if t.contains_key("color")? => {
+            let place = t.get::<Option<f32>>("at")?.unwrap_or(i as f32 / last);
+            Ok(ColorStop { at: in_range(place, 0.0, 1.0, at, "")?, color: to_color(&t.get::<Value>("color")?, at)? })
+        }
+        v => Ok(ColorStop { at: i as f32 / last, color: to_color(&v, at)? }),
+    };
+    list.sequence_values::<Value>().enumerate().map(stop).collect()
 }
 
 /// Handle of an emitter: the object it belongs to.
@@ -103,7 +127,9 @@ impl UserData for LuaParticles {
                 Ok(())
             })
         });
-        f.add_field_method_get("rate", |lua, this| with(lua, |w| Ok(w.scene.get(this.0).and_then(|o| o.emitter).map_or(0.0, |s| s.rate))));
+        f.add_field_method_get("rate", |lua, this| {
+            with(lua, |w| Ok(w.scene.get(this.0).and_then(|o| o.emitter.as_ref()).map_or(0.0, |s| s.rate)))
+        });
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {

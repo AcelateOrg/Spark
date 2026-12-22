@@ -183,6 +183,8 @@ pub mod icon {
     pub const DECAL: &str = p::STICKER;
     pub const PROBE: &str = p::SPHERE;
     pub const TERRAIN: &str = p::MOUNTAINS;
+    pub const WATER: &str = p::WAVES;
+    pub const FOLIAGE: &str = p::PLANT;
     pub const DESTRUCTIBLE: &str = p::WALL;
     pub const TRAIL: &str = p::WIND;
     pub const SPLINE: &str = p::BEZIER_CURVE;
@@ -211,10 +213,13 @@ pub fn component_icon(name: &str) -> &'static str {
         "camera_rig" => icon::CAMERA_RIG,
         "decal" => icon::DECAL,
         "reflection_probe" => icon::PROBE,
+        "water" => icon::WATER,
+        "foliage" => icon::FOLIAGE,
         "terrain" => icon::TERRAIN,
         "destructible" => icon::DESTRUCTIBLE,
         "trail" => icon::TRAIL,
         "spline" => icon::SPLINE,
+        "sequence" => icon::FIRST_FRAME,
         "nav_agent" => icon::NAV_AGENT,
         "nav_obstacle" => icon::NAV_OBSTACLE,
         _ => icon::COMPONENT,
@@ -225,12 +230,14 @@ pub fn component_icon(name: &str) -> &'static str {
 pub fn component_color(name: &str) -> Color32 {
     match name {
         "transform" => Color32::from_rgb(0xe0, 0x8a, 0x4a),
-        "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "terrain" => Color32::from_rgb(0xd8, 0x7a, 0xd0),
+        "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "water" | "foliage" | "terrain" => {
+            Color32::from_rgb(0xd8, 0x7a, 0xd0)
+        }
         "body" | "body2d" | "vehicle" | "destructible" | "nav_agent" | "nav_obstacle" => INFO,
         "light" => WARN,
         "camera" | "camera_rig" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
         "animator" | "script" => OK,
-        "trail" | "spline" => Color32::from_rgb(0x9b, 0x92, 0xf6),
+        "trail" | "spline" | "sequence" => Color32::from_rgb(0x9b, 0x92, 0xf6),
         _ => TEXT_DIM,
     }
 }

@@ -1597,7 +1597,7 @@ impl ModelPreview {
         let (Some(world), Some(root)) = (&mut self.world, self.root) else { return };
         match clip.and_then(|c| self.clips.get(c)) {
             Some(anim::Clip { name, .. }) => {
-                let p = AnimParams { looping: true, speed: self.speed, fade: 0.0, restart: true };
+                let p = AnimParams { looping: true, speed: self.speed, fade: 0.0, restart: true, inertial: false };
                 if let Err(e) = engine::animation::play(world, root, name, p) {
                     log::warn!("{e}");
                 }

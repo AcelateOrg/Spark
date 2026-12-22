@@ -159,6 +159,7 @@ fn model_details(path: &Path, contents: &[u8], artifact: &[u8]) -> serde_json::V
     let Some(prepared) = model_import::decode_with_streams(path, None, contents, artifact) else {
         return serde_json::Value::Null;
     };
+    let prepared = model_import::refined(prepared, path);
     let info = prepared.import_info();
     json!({
         "nodes": info.nodes, "clips": info.clips, "triangles": info.base_triangles, "lod_levels": info.lod_levels,

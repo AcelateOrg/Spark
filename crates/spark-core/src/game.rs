@@ -87,6 +87,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.canvas.begin_frame(internal);
     world.branding.begin_frame();
     world.profile.record(Phase::Other, t);
+    crate::origin::update(world);
     // `time.frame` still counts the frame that ended: the events belong to it.
     t = world.profile.mark();
     world.phases.enter(FramePhase::Cleanup);
@@ -152,6 +153,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.profile.record(Phase::Scene, t);
     world.phases.enter(FramePhase::Animation);
     t = world.profile.mark();
+    crate::sequence::update(world, dt);
     crate::animation::update(world, dt);
     // Skinning and IK have written the final bone transforms, including frames with no fixed step.
     crate::cloth::sync_pins(world);
@@ -166,10 +168,12 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     world.scene.sync_camera_from_node();
     crate::camera_rig::update(world, dt);
+    crate::sequence::apply_camera(world);
     crate::atmosphere::update(world);
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::Particles);
     t = world.profile.mark();
+    world.prepare_view();
     crate::particles::update(world, dt);
     crate::trail::update(world, dt);
     crate::particles2d::update(world, dt);

@@ -599,8 +599,8 @@ decals.add({ texture = "assets/arrow.png", position = vec3(0, 0, 5), size = vec3
 
 The box is `size` (width, height, depth along `normal`; one number = a square half as deep). It must contain the
 surface: put `position` on it (a raycast hit point is exactly right) and give the box some depth, or nothing shows. Surfaces facing away from
-`normal` fade out, so a decal at a corner does not smear along the other wall. At most `decals.max` (128) exist; adding
-one more removes the oldest. `decals.max` is read-only: assigning to it is `SPK-1007`, and 128 is the fixed limit - there
+`normal` fade out, so a decal at a corner does not smear along the other wall. At most `decals.max` (4096) exist; adding
+one more removes the oldest. `decals.max` is read-only: assigning to it is `SPK-1007`, and 4096 is the fixed limit - there
 is no supported way to raise it. At most 16 different images are shown at once (each is resized to 256x256); extra images
 draw as plain `color`. Decals are not part of the scene file and are cleared on restart. `d:remove()`, `decals.clear()`,
 `decals.count()`; `d.alive` is false once it is gone. Custom surface shaders and blended materials do not get decals.
@@ -631,10 +631,10 @@ capture per draw. A screenshot takes a fresh `"always"` capture instead of waiti
 opaque scene without SSR, GI, fog or other probes. Each capture uses the sun, diffuse sky light and up to 16 local
 point or spot lights, including lights behind the main camera. Lights whose ranges reach the probe centre come first;
 ties go to nearer lamps. Capture lighting is unshadowed, so it can leak through a wall. Main-view light and shadow
-budgets are unchanged. At most 8 probes exist; adding one more drops the oldest, and `alive` turns
+budgets are unchanged. At most 32 probes exist; adding one more drops the oldest, and `alive` turns
 false for a handle pushed out. Script-created probes are cleared on restart. A scene can also supply a
 [`[node.reflection_probe]` component](../SCENE_FORMAT.md#reflection-probes): scripts have priority within the same
-eight slots. A component does not create a Luau handle. `p.position`, `p.size`,
+32 slots. A component does not create a Luau handle. `p.position`, `p.size`,
 `p.blend`, `p.mode` and `p.resolution` read and write the live probe; `p:remove()` drops it.
 
 ## Object scripts
@@ -783,6 +783,14 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
   so priorities, `owner` and `once` work like every other `on`.
 - `world.cells()` lists the loaded cells in X then Z order; `world.stats()` returns the counters
   (`cells_loaded`, `cells_loading`, `cells_pending`, `loads`, `unloads`, `errors`, `max_cells_per_frame`).
+- Far from the origin positions lose precision: at 10 km they move in steps of 1 mm, at 100 km of 8 mm, and things shake.
+  `world.auto_shift(4096)` moves the origin to the camera whenever it is farther away than that; `world.shift(offset)` does it
+  at a moment the game picks. The origin moves in whole steps of 1024 m at the start of the next frame, and everything the
+  engine knows moves with it: objects, bodies and joints, particles, water, navigation, sounds, tweens. Nothing jumps on screen.
+- What a script remembers is its own business: `world.on("origin_shifted", function(by) spawn_point += by end)`.
+  `world.origin()` is where the origin is now, so `position + world.origin()` is the place on the map. Scene files, saves of
+  a scene and `net.replicate` use places on the map; positions in your own messages and saves need `world.origin()` added.
+  `world.offset(obj)` is the same for the `position` of one object: zero when a parent carries it.
 - `world.stop()` unloads every cell (objects of `persistent.scene` stay) and clears the stream.
 - Desktop players can stream directly from a packed executable. Include the world folder in the build. Missing
   cells, the optional manifest and the persistent scene are not borrowed from loose files beside the executable.
@@ -1158,11 +1166,16 @@ t:cancel()
   sun moves. `clouds` (coverage) and `stars` (brightness) are clamped to 0..1 and default to 0; `moon` defaults to
   false. Setting any of these options, even to 0 or false, selects the procedural sky. Omit all three when using
   an image `cubemap`. With `lighting` enabled, the same sky appears in PBR reflections and lights the scene.
-- Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; 8 of them can cast shadows):
+- Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; up to 256 of them can cast shadows):
   - `light()` creates a point light with default settings. To place and tune it, use e.g.
     `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
   - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
-  - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
+  - `light({ type = "rect", width = 2, height = 1, ... })` - a glowing panel: windows, lamps, screens. It shines along -Z, and
+    PBR surfaces reflect its shape
+  - `layers = 2` or `{ 1, 3 }`: the light only reaches objects with one of these `render_layers`
+  - `cookie = "window.png"`: a picture in front of a spot light (blinds, leaves); `profile = "lamp.ies"`: how a real lamp spreads its
+    light, from the file of its maker
+  - `shadows = true` (also `obj.light.shadows`): the light casts shadows (PCF). Only the `graphics.light_shadows`
     nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out. The object the light is attached to
     (a bulb mesh around it) never shadows its own light; a *separate* mesh spawned at the same position does, and hides
     the whole light, so attach the bulb with `spawn(..., { light = ... })` or put the light on the bulb object
@@ -1173,6 +1186,42 @@ t:cancel()
     `obj.light = {...}` or remove it with `obj.light = nil`. Range defaults to 10 m for point lights, 15 m for spots.
     Only spots accept `.angle` (degrees) and `.softness`; both read as `nil` on point lights.
   - Flicker: change `obj.light.intensity` in `update`; flashlight: spot light that follows `camera.position/rotation`
+
+## Several cameras
+
+`cameras.add({...})` draws the scene once more, into a texture or over a part of the screen.
+
+```lua
+local monitor = Texture.target(512, 288)
+cameras.add({ position = vec3(6, 5, 6), rotation = vec3(-0.5, 0.8, 0), target = monitor, every = 2 })
+spawn(Mesh.quad(3.2, 1.8), Material.texture(monitor):with_unlit(), { position = vec3(0, 2, -3) })
+
+camera.rect = { 0, 0, 0.5, 1 }                                          -- split screen: the main camera on the left
+local second = cameras.add({ rect = { 0.5, 0, 0.5, 1 }, object = player2, position = vec3(0, 3, 6), effects = true })
+second:look_at(player2)
+```
+
+With `object` the camera moves with that object and `position` / `rotation` are relative to it. `every = n` draws every n-th
+frame. Every camera costs about as much as drawing the scene again at its size, so small targets are cheap and a second full screen
+is not. The 2D canvas (`draw`, `ui`) goes over all cameras. `graphics.taa`, GPU culling and the refresh of light and
+reflection probes stay with the main camera; a camera with `effects` uses FXAA in place of TAA. Extra cameras are not
+part of the scene file and are removed on restart.
+
+## Labels, sprites and outlines
+
+```lua
+local name = label("Guard", { position = vec3(0, 2.2, 0), parent = guard, size = 0.3, outline = 0.08 })
+name.text = "Guard (sleeping)"
+name:set_label({ color = "red" })
+
+spawn(Mesh.quad(2, 3), Material.texture("tree.png"):with_billboard("upright"))       -- turns to the camera
+flame.material = Material.texture("fire.png"):with_unlit():with_frame(8, 4, frame)      -- one frame of a sprite sheet
+chest.material = chest.material:with_outline("gold", 4)                                  -- seen where the chest is
+enemy.material = enemy.material:with_outline("red", 3, true)                             -- also through walls
+```
+
+A label is an object: move, parent, hide and destroy it like any other. `billboard = "none"` in its options makes a sign that stays where it
+is. The width of an outline is in pixels of a 1080 pixels high screen, so it looks the same at every resolution.
 
 ## Render settings and shaders
 
@@ -1195,6 +1244,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 ```
 
 - `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
+- `graphics.texture_budget` (megabytes, default 1024): video memory for textures. What does not fit is kept at a lower
+  resolution, far textures first; details arrive as the camera comes closer. 0 uploads everything in full. Only video memory
+  is saved: the images themselves stay in main memory.
 - `graphics.render_scale` (0.5..1, default 1): temporal upscaling. With `graphics.taa` on, the 3D scene renders at this
   fraction of the window and TAA reconstructs it at full size (Catmull-Rom history + a light sharpen). 0.67 renders about
   45% of the pixels and looks close to native; 0.5 is the softest usable setting. It is the same knob as `graphics.scale`
@@ -1217,7 +1269,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
   ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
-- `graphics.light_shadows` (0..8, default 8: how many `shadows = true` lights get a shadow cube, the nearest first; 0 = off),
+- `graphics.light_shadows` (0..256, default 32: how many `shadows = true` lights get a shadow map, the nearest first; 0 = off),
   `graphics.light_shadow_size` (pixels per cube face, 64..2048, default 512), `graphics.light_shadow_updates` (how many cubes of
   lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn
   at once; with a small number, objects moving through a still light's shadow lag by a few frames.
@@ -1336,6 +1388,13 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   - A light must emit color and the point must be inside its range and, for a spot, inside its outer cone. The map
     ignores the sun, ambient light, surface orientation, materials and shadow visibility. It measures overlap,
     not brightness or GPU time. The view adds no shadow samples, but the renderer still prepares normal shadow maps.
+- `graphics.lut` = `"look.cube"`, an image strip or `{ texture = ..., strength = 0.7 }`: color grading by a table made in a
+  photo or video editor. `graphics.lens_flare` = true or a table: ghosts and a halo around bright lights
+- `graphics.dynamic_resolution = { fps = 60, min = 0.6, max = 1 }`: lowers the size of the 3D image while the GPU is too slow
+  for that frame rate and raises it again after
+- `post_zones.add({ position = ..., size = ..., blend = 2, vignette = {...}, lut = "cave.cube" })`: effects of a place. The
+  effects named there fade in as the camera comes closer than `blend` meters and replace those of `graphics` inside
+- `fog_zones.add({ position = ..., size = ..., shape = "sphere", color = ..., density = 0.4 })`: a cloud of fog of its own
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
@@ -1343,6 +1402,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   `graphics.post` gives the same form back (a scene-size pass as a table), so `graphics.post = graphics.post` keeps it.
 - `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
   `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
+- `#include "common.wgsl"` on a line of its own takes another file into a shader: beside the shader first, then from the game folder.
+  Each file is taken once; saving it reloads every shader that uses it
 - `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
   Colors are converted to linear. `shader:set({ a = 1, b = vec3(...) })` sets many. Unknown names error with the list of params.
 - `shader.texture1`, `shader.texture2` = Texture / image path / nil (bound as `texture1` / `texture2` in WGSL)
@@ -1407,7 +1468,7 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 (1 kg), while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
-  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
+  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, solver_iterations, velocity, angular_velocity }`
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
@@ -1565,7 +1626,7 @@ end
 ## Water
 
 A water volume is a box from `min` to `max` whose top surface is `level`. Make as many as a level needs (a pool, a lake,
-a fountain); volumes are made by code and are not saved in scenes.
+a fountain). A volume made by code is not saved in scenes; a `water` component is.
 
 ```lua
 local sea = physics.water({
@@ -1595,6 +1656,20 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
 - `w.level` and `w.flow` are writable, `w:height(x, z)` returns the surface height including waves at the current fixed
   step (move a water mesh with it), and `w:remove()` drops the volume. Waves are a deterministic sum of three sine
   waves driven by the fixed-step clock, so a replay shows the same surface.
+- `look = true` draws the surface: waves and ripples, reflections, the color of the depth, foam at the shore, moving light
+  on the floor and the view from below. `look = { color, clarity, foam, ripples, caustics }` changes it, also later with
+  `w.look = {...}`. `clarity` is how many metres one can see through the water. `w.camera_inside` tells when the camera is
+  under the surface.
+- In a scene, add a `water` component. Its surface is at the object, `size` is width, depth and length, and the waves run
+  along the object's X axis:
+
+  ```toml
+  [node.water]
+  size = [90, 12, 90]
+  clarity = 8
+  wave_height = 0.2
+  ```
+
 - Overlapping volumes use the highest surface at each point. A body below a volume's `min.y` is dry.
 
 ## Terrain
@@ -1619,13 +1694,17 @@ heightmap = "assets/terrain/ridge.png"
 Load the scene normally with `scene.load("scenes/main.scene")`. The engine builds the
 visible chunks and static ground together; do not spawn a second collider or a second
 `terrain.create` at that location. A physics hit belongs to the authored node, not to an
-internal mesh. Prefer a square grayscale PNG, 2–513 samples per side. The grid is centered on
+internal mesh. Prefer a square grayscale PNG, 2–8193 samples per side, with 16 bits per sample: 8 bits show steps on
+gentle slopes. Raw `.r16` files work too. The grid is centered on
 the node: columns run from local X=`-width/2` to `+width/2`, rows from local Z=`-depth/2`
 to `+depth/2`. Black is at the node's local Y=0, white at Y=`height_scale`; the red channel
 is linear data. An empty heightmap means flat ground. Width and depth are 1–10,000 m,
 height scale 0–2,000 m, and chunk size 16–512 cells.
 
-This component has a neutral surface. Use the script API below for a layered material.
+`layer1` to `layer4` name the textures of the ground, `tiling` the metres one repeat of each covers. `splat` is a picture
+whose red, green, blue and alpha say how much of each layer is where; without it steepness and height decide. Without
+any layer the surface is white. In the editor, select the terrain and use the brushes at the bottom of the scene view:
+they shape the relief, paint the layers and save new pictures in the `terrain` folder.
 When the image changes outside the editor, reapply the property or reopen the scene.
 Use `scene.snapshot()` or a scene document for authored properties, not for rewinding
 simulation state. In Rust, `Snapshot` and `SnapshotRing` store a terrain node and its
@@ -1656,8 +1735,10 @@ ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
 ```
 
 - `size` is the full extent in metres (x, z); the terrain is centred on the origin and spans `±size/2`. `resolution`
-  samples per side (2..513, default 129). `height` is a function `(x, z) -> metres`, a greyscale image path (red
-  channel 0..255 maps to 0..`max_height`) or nil for a flat grid. Heights are clamped to `±max_height` (default 50).
+  samples per side (2..8193, default 129). Above 513 the ground is drawn from a tree of pieces, fine near the camera
+  and coarse far away, and gets a collider in tiles, so 4 x 4 km with a sample per half metre is fine.  `height` is a function `(x, z) -> metres`, a greyscale image path (red
+  channel, 8 or 16 bit, maps to 0..`max_height`), a raw `.r16` path or nil for a flat grid. `hills = { height, scale,
+  ridges, seed, ... }` makes rolling land or mountains without a source. Heights are clamped to `±max_height` (default 50).
 - `layers` takes 1..4 layer tables, each with a `texture` (a `Texture` or an image path), an optional `normal_map` and
   `tiling` (metres per repeat, default 8, must be positive). Layer 1 is the base.
 - Without `splat` the layers are chosen by slope (layer 2 on steep faces) and height (layer 3 on high ground, layer 4
@@ -1673,8 +1754,46 @@ ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
 - `ground:height(x, z)` and `ground:normal(x, z)` sample the surface in world metres; outside the extent they use the
   nearest edge sample. `ground:set_height(x, z, radius, delta)` raises (or lowers) the surface with a smooth falloff and
   rebuilds the touched chunk meshes and the collider in the same frame.
+- `ground:smooth(x, z, radius, strength)` evens out bumps, `ground:flatten(x, z, radius, height, strength)` makes a flat
+  place, `ground:paint(x, z, radius, layer, strength)` paints a layer over the others and `ground:layers_at(x, z)` tells what
+  covers a spot: the sound of a step, the dust of a wheel.
 - `size`, `resolution` and `max_height` are read-only. A ground built by `terrain.create` is a runtime object:
   recreate it in `start`. To author the surface in a scene, use the heightmap component above.
+
+## Instances and foliage
+
+```lua
+local stones = instances.create(Mesh.sphere(0.4), { distance = 200, solid = true })
+stones:add(vec3(3, 0, 5), { scale = 1.4 })
+stones:add({ vec3(1, 0, 1), { position = vec3(4, 0, 2), rotation = 0.7, color = "#998" } })
+
+foliage.create("grass", { terrain = ground, density = 6, layers = 1 })
+local trees = foliage.create("tree", { terrain = ground, density = 0.01, slope = 25, solid = true, impostor = true })
+trees:remove(house.position, 12)
+graphics.wind = vec3(0.4, 0, 0.1)
+```
+
+- A set is one object for the engine and thousands of copies on the screen. Copies have a place, a turn, a size and a
+  color, but no scripts and no handles. Use objects for what lives and instances for what only stands there.
+- The pattern is a `Mesh`, a model, an object of the scene (it becomes the pattern and disappears as an object) or a
+  built-in plant: `"grass"`, `"flowers"`, `"bush"`, `"tree"`, `"pine"`. `Mesh.plant(kind, opts)` gives just the mesh.
+- `foliage.create` grows copies by a rule around the camera: `density` per square metre, `slope`, `altitude`, `layers` of the
+  terrain, `patches`, a painted `mask`. The same rule and `seed` always give the same plants, so nothing has to be stored
+  for a forest of a million trees. Sculpting or painting the terrain changes them where it happens.
+- Far copies thin out from `thin_from` on and end at `distance`. LODs of the pattern are used; `impostor` adds pictures of the
+  object for the far distance. Levels are cross-faded over `graphics.lod_fade` (0 to 1).
+- `solid` gives the copies near the camera a body. `remove(at, radius)` clears a place, also in foliage.
+- `graphics.wind` (direction and strength; the length is at most 2) bends plants and everything with `material:with_wind(amount)`.
+- In a scene, put an object with a `foliage` component under the terrain. In the editor its brush paints the `mask`:
+
+  ```toml
+  [node.foliage]
+  plant = "pine"          # or the path of a model
+  density = 0.02
+  distance = 600
+  solid = true
+  mask = "terrain/pines.png"
+  ```
 
 ## Vehicles
 
@@ -1922,7 +2041,7 @@ end
   `obj.body2d` for the type or `nil`; assign a new spec to replace it or `false`/`nil` to remove it. Methods:
   `add_body2d(spec?)`, `remove_body2d()`. Specs accept `type`, `shape`, `size`, `radius`, `height`, `colliders`,
   `mass`, `friction`, `bounciness`, `layer`, `sensor`, `lock_rotation`, `gravity_scale`, `damping`, `angular_damping`,
-  `ccd`, and initial `velocity` and `angular_velocity` for dynamic bodies.
+  `ccd`, `solver_iterations`, and initial `velocity` and `angular_velocity` for dynamic bodies.
 - Shapes: `box` (the default, full `size`), `circle` (`radius`), and `capsule` (`radius`, full `height` along Y,
   including both caps). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
   `position` and Z `rotation` in radians; mass, material and collision settings apply to the entire body.
@@ -1958,6 +2077,13 @@ nav.go(enemy, player, { speed = 3 })
   `min`..`max` (defaults: 20 m around the origin), several floors included. `cell` 0.5 m, `step` 0.4 m, `slope` 50 degrees (in radians).
   `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned, moved or
   destroyed in the same frame count. Bake again when the level changes.
+- `nav.world(opts)` is `nav.bake` for a large world, up to 400 million cells. It returns at once and bakes tiles of 64 x 64
+  cells while the game runs, near the camera and the agents first; `speed` is the number of tiles per fixed step (2).
+  `wait = true` bakes everything before it returns, for a loading screen: 4 million cells take about a second. `nav.ready()`
+  is the baked share, 0 to 1; places in tiles that are not baked cannot be reached yet. Long ways are searched over
+  tiles first and walked out in detail as the agent goes, so they may be a little longer than the shortest. Trees and other
+  solid instances count even far from the camera. Sculpted terrain is baked again by itself; after other
+  changes call `nav.refresh(min, max)`.
 - `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
 - `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true, avoidance_priority = 0.5 })` -> false when
   there is no way. `max_speed` is another name for `speed`. The object walks in `fixed_update`, keeps away from other
@@ -3014,8 +3140,10 @@ end
 
 **Application services.** These calls return a `Loading` handle. Check `ready` and `failed` before calling `:get()`.
 
-- `jobs.compute(source, input?)` runs a Luau chunk in a fresh VM with a 16 MiB memory limit and a 250 ms execution budget.
-  The chunk receives plain data as `...` and returns plain data. It shares no game globals.
+- `jobs.compute(source, input?, options?)` runs a Luau chunk in a fresh VM on another core. The chunk receives plain data as
+  `...` and returns plain data (up to 16 MiB each way). It shares no game globals. It may run for 0.25 s and use 16 MiB of
+  memory; `{ time_limit = 5, memory_limit = 128 }` raises that, up to 60 s and 512 MiB. Start several jobs to use several
+  cores: there is one worker per core, less the one that draws the game.
 - `jobs.fetch(url)` gets UTF-8 from an HTTPS host declared in `http_hosts` in `game.toml`, returning `{ status, text }`.
   It uses port 443, public DNS addresses, TLS verification, a 1 MiB body limit and a ten-second request budget.
 - `storage.read_text(name)`, `storage.write_text(name, text)`, `storage.list()` and `storage.remove(name)` use the game's

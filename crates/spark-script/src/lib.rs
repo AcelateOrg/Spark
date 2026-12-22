@@ -20,6 +20,7 @@ mod api;
 mod application;
 mod audio;
 mod camera_rig;
+mod cameras;
 mod character;
 mod cloth;
 mod convert;
@@ -30,6 +31,8 @@ mod discord;
 mod draw;
 pub mod error_screen;
 mod flow;
+mod foliage;
+mod label;
 mod light;
 mod loading;
 mod locale;
@@ -50,6 +53,7 @@ mod rope;
 mod runtime;
 mod save;
 mod scene_api;
+mod sequence;
 mod shader;
 mod skeleton2d;
 mod spline;
@@ -64,6 +68,7 @@ mod ui_api;
 mod vehicle;
 mod video;
 mod world_stream;
+mod zones;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -712,15 +717,16 @@ impl ScriptGame {
         self.run(world, scene_api::reload_prefabs);
         let files: Vec<(PathBuf, spark_core::ShaderId)> = world.assets.shader_files().map(|(p, id)| (p.to_path_buf(), id)).collect();
         for (path, id) in files {
-            let m = modified(&path);
+            // The newest of the shader and the files it includes.
+            let included = world.assets.shader(id).into_iter().flat_map(|s| &s.includes);
+            let m = included.map(|file| modified(file)).fold(modified(&path), |a, b| a.max(b));
             match self.shader_mtimes.get(&path) {
                 None => {
                     self.shader_mtimes.insert(path, m);
                 }
                 Some(old) if *old != m => {
                     self.shader_mtimes.insert(path.clone(), m);
-                    let result = spark_core::vfs::read_string(&path)
-                        .and_then(|code| world.assets.shader_mut(id).ok_or_else(|| "shader was unloaded".to_string())?.recompile(&code));
+                    let result = world.assets.reload_shader(id, &path);
                     match result {
                         Ok(()) => {
                             log::info!("shader reloaded: {}", path.display());
@@ -914,6 +920,7 @@ impl Game for ScriptGame {
             if objects {
                 object_scripts::sync(lua)?;
             }
+            world_stream::tell_shift(lua)?;
             physics::dispatch_collisions(lua)?;
             destruction::dispatch(lua)?;
             physics::dispatch_water(lua)?;
@@ -934,6 +941,7 @@ impl Game for ScriptGame {
                 object_scripts::sync(lua)?;
             }
             loading::pump(lua)?;
+            world_stream::tell_shift(lua)?;
             physics::dispatch_collisions(lua)?;
             destruction::dispatch(lua)?;
             physics::dispatch_water(lua)?;
@@ -985,6 +993,7 @@ impl Game for ScriptGame {
                 ]);
                 runtime::emit(lua, &runtime::object_event("animation_event", event.object), args)?;
             }
+            sequence::dispatch(lua)?;
             video::dispatch(lua)?;
             call_global(lua, "late_update", dt)?;
             if objects {

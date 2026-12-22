@@ -27,6 +27,8 @@ export type Key =
     | "numpad0" | "numpad1" | "numpad2" | "numpad3" | "numpad4" | "numpad5" | "numpad6" | "numpad7" | "numpad8" | "numpad9"
     | "numpad_add" | "numpad_subtract" | "numpad_multiply" | "numpad_divide" | "numpad_decimal"
 
+-- Render layers: one number 1 to 32, a list of them, "all" or "none".
+export type Layers = number | { number } | "all" | "none"
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward"
 
 export type PadButton =
@@ -123,6 +125,10 @@ export type BodySpec = {
     -- Continuous collision detection for fast objects (bullets).
     -- Default false.
     ccd: boolean?,
+    -- Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the
+    -- bottom of a tall stack stays firm without making the whole world more expensive.
+    -- Range 0 to 64. Default 0.
+    solver_iterations: number?,
     -- World-space velocity (m/s). Written back by the simulation; set it to change it.
     -- Unit: m/s. Default vec3(0, 0, 0).
     velocity: vector?,
@@ -201,6 +207,10 @@ export type Body2dSpec = {
     -- Enables continuous collision detection for fast bodies.
     -- Default false.
     ccd: boolean?,
+    -- Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the
+    -- bottom of a tall stack stays firm without making the whole world more expensive.
+    -- Range 0 to 64. Default 0.
+    solver_iterations: number?,
     -- Current linear velocity in world XY coordinates.
     -- Default vec3(0, 0, 0).
     velocity: vector?,
@@ -210,9 +220,9 @@ export type Body2dSpec = {
 }
 
 export type LightOptions = {
-    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+    -- Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`).
     -- Default "point".
-    type: ("point" | "spot")?,
+    type: ("point" | "spot" | "rect")?,
     -- Light color.
     -- Default rgba(1, 1, 1, 1).
     color: ColorLike?,
@@ -223,9 +233,18 @@ export type LightOptions = {
     -- At least 0.01 m.
     -- Defaults to 10 m for point lights and 15 m for spot lights.
     range: number?,
-    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    -- Casts shadows (see `RenderSettings::light_shadows`).
     -- Default false.
     shadows: boolean?,
+    -- Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a
+    -- layer with it (`Material::layers`).
+    -- Default 1048575.
+    layers: number?,
+    -- Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped
+    -- around a point light (longitude / latitude), shown on the face of a rectangle light.
+    cookie: Texture?,
+    -- Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
+    profile: Texture?,
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
     angle: number?,
@@ -233,12 +252,20 @@ export type LightOptions = {
     -- Range 0 to 1. Default 0.3.
     -- Used by "spot".
     softness: number?,
+    -- Side along the object's X in meters.
+    -- Range 0.01 to 1000 m. Default 1.
+    -- Used by "rect".
+    width: number?,
+    -- Side along the object's Y in meters.
+    -- Range 0.01 to 1000 m. Default 1.
+    -- Used by "rect".
+    height: number?,
 }
 
 export type LightSpec = {
-    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+    -- Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`).
     -- Default "point".
-    type: ("point" | "spot")?,
+    type: ("point" | "spot" | "rect")?,
     -- Light color.
     -- Default rgba(1, 1, 1, 1).
     color: ColorLike?,
@@ -249,9 +276,18 @@ export type LightSpec = {
     -- At least 0.01 m.
     -- Defaults to 10 m for point lights and 15 m for spot lights.
     range: number?,
-    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    -- Casts shadows (see `RenderSettings::light_shadows`).
     -- Default false.
     shadows: boolean?,
+    -- Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a
+    -- layer with it (`Material::layers`).
+    -- Default 1048575.
+    layers: number?,
+    -- Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped
+    -- around a point light (longitude / latitude), shown on the face of a rectangle light.
+    cookie: Texture?,
+    -- Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
+    profile: Texture?,
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
     angle: number?,
@@ -259,6 +295,14 @@ export type LightSpec = {
     -- Range 0 to 1. Default 0.3.
     -- Used by "spot".
     softness: number?,
+    -- Side along the object's X in meters.
+    -- Range 0.01 to 1000 m. Default 1.
+    -- Used by "rect".
+    width: number?,
+    -- Side along the object's Y in meters.
+    -- Range 0.01 to 1000 m. Default 1.
+    -- Used by "rect".
+    height: number?,
     -- Position of the light object.
     position: vector?,
     -- Rotation of the light object (spot lights shine along -Z).
@@ -313,14 +357,51 @@ export type SpawnProps = {
     -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
     -- Range 0 to 1. Default 0.3.
     alpha_cutoff: number?,
+    -- Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a
+    -- decal marks only objects that share a layer with it.
+    -- Default 1048575.
+    render_layers: number?,
+    -- Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round
+    -- highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.
+    -- Range -1 to 1. Default 0.
+    anisotropy: number?,
+    -- Turns the stretch direction counter-clockwise from the texture's U, radians.
+    anisotropy_rotation: number?,
+    -- Depth of the height map as a share of one texture repeat (0.05 = a 5 cm deep joint on a 1 m tile).
+    -- Range 0 to 0.5. Default 0.05.
+    height_scale: number?,
+    -- Repeats of the detail maps over one repeat of the base texture.
+    -- Range 0.01 to 1000. Default 8.
+    detail_tiling: number?,
+    -- Strength of both detail maps, 0..1.
+    -- Range 0 to 1. Default 1.
+    detail_strength: number?,
+    -- Shifts the texture, in repeats: scrolling water, a frame of a sprite sheet. Only the part after the point counts.
+    -- Default vec3(0, 0, 0).
+    offset: vector?,
+    -- The object turns to the camera by itself.
+    -- Default "none".
+    billboard: ("none" | "full" | "upright")?,
+    -- Width of the line around the object, in pixels of a 1080 pixels high screen (0 = no outline).
+    -- Range 0 to 32. Default 0.
+    outline_width: number?,
+    -- Color of the outline.
+    -- Default rgba(1, 0.8, 0.2, 1).
+    outline_color: ColorLike?,
+    -- The outline shows through whatever stands in front of the object.
+    -- Default false.
+    outline_through: boolean?,
+    -- How much the wind of the scene bends the object: 0 = not at all, 1 = like grass. It bends more towards the top.
+    -- Range 0 to 4. Default 0.
+    wind: number?,
     -- Parent object; position, rotation and scale are then relative to it.
     parent: Object?,
     -- Adds a rigid body: a type name, `true` (dynamic) or a spec table.
     body: (BodyType | true | BodySpec)?,
     -- Adds an XY rigid body. Cannot be used together with `body`.
     body2d: (BodyType | true | Body2dSpec)?,
-    -- Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`.
-    light: (true | "point" | "spot" | LightOptions)?,
+    -- Adds a point (`true`), spot or rect light. Set position, rotation, parent and name on the object, not inside `light`.
+    light: (true | "point" | "spot" | "rect" | LightOptions)?,
     -- Custom surface shader.
     shader: Shader?,
     -- Normal map: a texture or an image path; `false` removes it.
@@ -329,6 +410,12 @@ export type SpawnProps = {
     orm_map: (Texture | string | false)?,
     -- Where the surface glows (times `emissive`): a texture or an image path; `false` removes it.
     emissive_map: (Texture | string | false)?,
+    -- Relief (parallax): a grey image, white = high; `false` removes it.
+    height_map: (Texture | string | false)?,
+    -- Fine color for close-ups, repeated `detail_tiling` times; `false` removes it.
+    detail_map: (Texture | string | false)?,
+    -- Fine relief for close-ups, repeated `detail_tiling` times; `false` removes it.
+    detail_normal_map: (Texture | string | false)?,
     -- spawn(model, { node = "name" }): only that node of a model (and its children), moved to the origin in X / Z
     node: string?,
     -- Level-of-detail meshes: `{ distance, mesh }` pairs.
@@ -505,6 +592,22 @@ export type WaterSpec = {
     flow: vector?,
     -- Waves on top of `level`; the surface is flat when this is absent.
     waves: WaveSpec?,
+    -- Draws the surface: true for the usual look, or a table. Without it the volume is invisible.
+    -- Default none.
+    look: (boolean | WaterLook)?,
+}
+-- How a water volume is drawn: reflections, depth color, shore foam, light on the floor and the view from below.
+export type WaterLook = {
+    -- Color of deep water.
+    color: ColorLike?,
+    -- How many metres one can see through it.
+    clarity: number?,
+    -- Foam at the shore and on steep waves, 0..1.
+    foam: number?,
+    -- Strength of the small ripples; 0 is a mirror.
+    ripples: number?,
+    -- Strength of the moving light on the floor.
+    caustics: number?,
 }
 export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
 export type TweenOptions = {
@@ -597,6 +700,8 @@ declare extern type Loading with
 end
 
 declare extern type Texture with
+    width: number
+    height: number
     -- drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
     function free(self): ()
 end
@@ -673,6 +778,45 @@ declare extern type Material with
     subsurface_color: Color
     subsurface_radius: number
     subsurface_thickness: number
+    -- -1..1: highlights stretched along (or across) the brushing of metal or hair; `anisotropy_rotation` in radians
+    anisotropy: number
+    anisotropy_rotation: number
+    -- grey image, white = high; `height_scale` is the depth in repeats of the texture (0 to 0.5)
+    height_map: Texture?
+    height_scale: number
+    -- fine color and normal map repeated `detail_tiling` times, `detail_strength` 0..1
+    detail_map: Texture?
+    detail_normal_map: Texture?
+    detail_tiling: number
+    detail_strength: number
+    render_layers: Layers
+    -- shift of the texture in repeats (x and y)
+    offset: vector
+    billboard: "none" | "full" | "upright"
+    -- pixels of a 1080 pixels high screen, 0 = no outline
+    outline_width: number
+    outline_color: Color
+    outline_through: boolean
+    -- how much the wind bends it: 0 = not at all, 1 = like grass (see graphics.wind)
+    wind: number
+    -- brushed metal, hair, satin: amount -1..1, rotation in radians; turns PBR on
+    function with_anisotropy(self, amount: number, rotation: number?): Material
+    -- relief without more triangles (parallax): a grey image, white = high, depth in repeats of the texture (default 0.05)
+    function with_height_map(self, map: (Texture | string)?, depth: number?): Material
+    -- fine color and relief for close-ups, repeated `tiling` times (default 8)
+    function with_detail(self, color: (Texture | string)?, normal: (Texture | string)?, tiling: number?): Material
+    -- which lights, cameras and decals the object belongs to
+    function with_render_layers(self, layers: Layers): Material
+    -- shifts the texture by parts of a repeat: scrolling water, conveyor belts
+    function with_offset(self, x: number, y: number?): Material
+    -- one frame of a sprite sheet of columns x rows, counted from 0 along the rows from the top left
+    function with_frame(self, columns: number, rows: number, frame: number): Material
+    -- turns the object to the camera: "full" (default) from every side, "upright" around the vertical axis only
+    function with_billboard(self, mode: ("none" | "full" | "upright")?): Material
+    -- a line around the object: width in pixels of a 1080 pixels high screen (default 3, at most 32); through = seen behind walls
+    function with_outline(self, color: ColorLike, width: number?, through: boolean?): Material
+    -- bends with `graphics.wind`: 0 stands still, 1 is a plant (needs a mesh with its foot at y = 0)
+    function with_wind(self, amount: number): Material
     function with_metallic(self, metallic: number): Material
     function with_roughness(self, roughness: number): Material
     function with_emissive(self, color: ColorLike): Material
@@ -912,7 +1056,11 @@ declare extern type Water with
     flow: vector
     -- False after `remove()` or a world reset.
     alive: boolean
-    -- Top surface height at (x, z) with waves, at the current fixed step: use it to move a water mesh.
+    -- Changes how the surface is drawn; false or nil hides it. Write only.
+    look: (boolean | WaterLook)?
+    -- The camera is below the surface: a moment for a muffled sound or a breath meter. Read-only.
+    camera_inside: boolean
+    -- Top surface height at (x, z) with waves, at the current fixed step.
     function height(self, x: number, z: number): number
     -- Removes the volume. A later read or write through this handle is a stale-handle error.
     function remove(self): boolean
@@ -968,8 +1116,8 @@ end
 
 declare extern type LightRef with
     -- @generated components begin
-    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
-    type: "point" | "spot"
+    -- Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`).
+    type: "point" | "spot" | "rect"
     -- Light color.
     color: Color
     -- Brightness multiplier (0 = off). Must be 0 or more.
@@ -978,8 +1126,16 @@ declare extern type LightRef with
     -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
     -- At least 0.01 m.
     range: number
-    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    -- Casts shadows (see `RenderSettings::light_shadows`).
     shadows: boolean
+    -- Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a
+    -- layer with it (`Material::layers`).
+    layers: number
+    -- Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped
+    -- around a point light (longitude / latitude), shown on the face of a rectangle light.
+    cookie: Texture?
+    -- Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
+    profile: Texture?
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
     -- Reads `nil` on a point light.
@@ -989,6 +1145,16 @@ declare extern type LightRef with
     -- Used by "spot".
     -- Reads `nil` on a point light.
     softness: number?
+    -- Side along the object's X in meters.
+    -- Range 0.01 to 1000 m.
+    -- Used by "rect".
+    -- Reads `nil` on a point light.
+    width: number?
+    -- Side along the object's Y in meters.
+    -- Range 0.01 to 1000 m.
+    -- Used by "rect".
+    -- Reads `nil` on a point light.
+    height: number?
     -- @generated components end
 end
 
@@ -1168,6 +1334,10 @@ declare extern type Object with
     -- The current parent, or nil for a root. Not a liveness test: use `exists()`.
     parent: Object?
     light: LightRef?
+    -- text of a label made by `label(...)`; nil for other objects
+    text: string?
+    -- changes how a label looks: any key of LabelOptions, and `text`
+    function set_label(self, opts: { [string]: any }): ()
     -- path of the attached object script (nil = none); assigning a path attaches it, nil detaches it
     script: string?
     -- labels for finding objects (see `find_all_tagged`): reading returns a new list, assigning replaces the tags (nil = none)
@@ -1235,6 +1405,51 @@ declare extern type Object with
     -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
     -- Range 0 to 1. Default 0.3.
     alpha_cutoff: number
+    -- Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a
+    -- decal marks only objects that share a layer with it.
+    -- Default 1048575.
+    render_layers: number
+    -- Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round
+    -- highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.
+    -- Range -1 to 1. Default 0.
+    anisotropy: number
+    -- Turns the stretch direction counter-clockwise from the texture's U, radians.
+    anisotropy_rotation: number
+    -- Relief of the surface (R, 1 = on the surface, 0 = deepest): bricks and cobbles that hide each other when seen from
+    -- the side, without more triangles. Its depth is `Self::height_scale`.
+    height_map: Texture?
+    -- Depth of the height map as a share of one texture repeat (0.05 = a 5 cm deep joint on a 1 m tile).
+    -- Range 0 to 0.5. Default 0.05.
+    height_scale: number
+    -- Fine color repeated `Self::detail_tiling` times over the surface, for what the base texture is too coarse to
+    -- show up close. Middle gray changes nothing, darker darkens, brighter brightens.
+    detail_map: Texture?
+    -- Fine relief (a tangent-space normal map) at the same scale, added to the normal map.
+    detail_normal_map: Texture?
+    -- Repeats of the detail maps over one repeat of the base texture.
+    -- Range 0.01 to 1000. Default 8.
+    detail_tiling: number
+    -- Strength of both detail maps, 0..1.
+    -- Range 0 to 1. Default 1.
+    detail_strength: number
+    -- Shifts the texture, in repeats: scrolling water, a frame of a sprite sheet. Only the part after the point counts.
+    -- Default vec3(0, 0, 0).
+    offset: vector
+    -- The object turns to the camera by itself.
+    -- Default "none".
+    billboard: "none" | "full" | "upright"
+    -- Width of the line around the object, in pixels of a 1080 pixels high screen (0 = no outline).
+    -- Range 0 to 32. Default 0.
+    outline_width: number
+    -- Color of the outline.
+    -- Default rgba(1, 0.8, 0.2, 1).
+    outline_color: Color
+    -- The outline shows through whatever stands in front of the object.
+    -- Default false.
+    outline_through: boolean
+    -- How much the wind of the scene bends the object: 0 = not at all, 1 = like grass. It bends more towards the top.
+    -- Range 0 to 4. Default 0.
+    wind: number
     -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
     -- Reads `nil` without a 3D body or when mass is automatic.
@@ -1250,6 +1465,10 @@ declare extern type Object with
     -- Default 1.
     -- Reads `nil` without a 3D body.
     gravity_scale: number?
+    -- Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the
+    -- bottom of a tall stack stays firm without making the whole world more expensive.
+    -- Range 0 to 64. Default 0.
+    solver_iterations: number
     -- World-space velocity (m/s). Written back by the simulation; set it to change it.
     -- Unit: m/s. Default vec3(0, 0, 0).
     velocity: vector
@@ -1387,6 +1606,10 @@ declare extern type Object with
 end
 
 declare extern type Camera with
+    -- part of the screen the main camera draws to, `{ x, y, width, height }` as shares of it; nil = all of it (split screen)
+    rect: { number }?
+    -- render layers this camera shows: numbers 1 to 32, "all" or "none"
+    layers: Layers
     position: vector
     x: number
     y: number
@@ -1660,17 +1883,40 @@ export type TerrainLayer = {
     tiling: number?,
 }
 
--- A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat.
+-- A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image (8 or 16 bit PNG) or raw `.r16` path, or nil for flat.
 export type TerrainHeight = ((x: number, z: number) -> number) | string
+
+-- Rolling land for `terrain.create`. The same numbers always give the same land.
+export type TerrainHills = {
+    -- Highest point in metres. Default 40.
+    height: number?,
+    -- Width of the largest hills in metres. Default 300.
+    scale: number?,
+    -- Layers of ever smaller detail, 1..12. Default 7.
+    octaves: number?,
+    -- Strength of each layer relative to the one before. Default 0.5.
+    gain: number?,
+    -- 0 = round hills, 1 = sharp ridges. Default 0.
+    ridges: number?,
+    -- Bends the shapes, 0..1. Default 0.3.
+    warp: number?,
+    -- Above 1 flattens the valleys. Default 1.5.
+    power: number?,
+    -- Default 1.
+    seed: number?,
+}
 
 -- Options of `terrain.create`. Omitted keys use the defaults below.
 export type TerrainSpec = {
     -- Full size in metres (x, z); the grid is centred on the origin. Default vec3(128, 0, 128).
     size: vector?,
-    -- Height samples per side, 2..513. Default 129.
+    -- Height samples per side, 2..8193. Above 513 the terrain is drawn from a tree of pieces and stays cheap at any size.
+    -- Default: the size of the height image, else 129.
     resolution: number?,
     -- Height source: a function (x, z) -> metres, a greyscale image path (red channel: 0 = 0 m, 255 = max_height), or nil for a flat grid. Default nil.
     height: TerrainHeight?,
+    -- Hills made of noise instead of `height`.
+    hills: TerrainHills?,
     -- Heights are clamped to -max_height..max_height; the slope and height layer rules use it too. Default 50.
     max_height: number?,
     -- 1..4 material layers; layer 1 is the base. Required.
@@ -1693,6 +1939,109 @@ declare extern type Terrain with
     function normal(self, x: number, z: number): vector
     -- Raises the surface by `delta` metres inside `radius` (smooth falloff) and rebuilds the touched chunks and the collider.
     function set_height(self, x: number, z: number, radius: number, delta: number): ()
+    -- Evens out bumps inside `radius`; strength 0..1 per call (default 0.5).
+    function smooth(self, x: number, z: number, radius: number, strength: number?): ()
+    -- Pulls the ground to one height: a place for a house or a road. Strength 0..1 (default 1).
+    function flatten(self, x: number, z: number, radius: number, height: number, strength: number?): ()
+    -- Paints layer 1..4 over the others, softly towards the edge; strength 0..1 per call (default 1).
+    function paint(self, x: number, z: number, radius: number, layer: number, strength: number?): ()
+    -- Share of every layer at a point, in the order of `layers`; the shares add up to 1.
+    function layers_at(self, x: number, z: number): { number }
+end
+
+-- ===================================================================== instances and foliage
+
+export type PlantKind = "grass" | "flowers" | "bush" | "tree" | "pine"
+export type PlantOptions = {
+    -- Height in metres; default depends on the plant.
+    height: number?,
+    -- Another number, another plant.
+    seed: number?,
+    -- 1 = all triangles, 0 = the coarsest shape. Default 1.
+    detail: number?,
+    color: ColorLike?,
+    -- Trunk of trees, blossoms of flowers.
+    accent: ColorLike?,
+}
+
+-- One copy for `instances:add`.
+export type InstanceItem = {
+    position: vector,
+    -- Euler angles, or a turn around the vertical axis.
+    rotation: (number | vector)?,
+    scale: number?,
+    -- Multiplies the color of the material.
+    color: ColorLike?,
+}
+export type InstanceOptions = {
+    -- For a Mesh pattern.
+    material: (Material | Texture | ColorLike)?,
+    -- Metres at which the last copies vanish. Default 600.
+    distance: number?,
+    -- Copies thin out from this share of the distance on, 0..1 (1 = never).
+    thin_from: number?,
+    -- Metres up to which copies cast shadows.
+    shadow_distance: number?,
+    -- Size of the squares the copies are kept and culled in, in metres.
+    cell: number?,
+    -- Bodies run into the copies: true takes the size of the mesh or trunk.
+    solid: (boolean | { radius: number, height: number })?,
+    -- Far copies become pictures of the object: true, or the number of views (1..32).
+    impostor: (boolean | number)?,
+    -- The next five are for the built-in plants only.
+    height: number?,
+    seed: number?,
+    color: ColorLike?,
+    accent: ColorLike?,
+    -- How far the plant bends in `graphics.wind`, 0..4.
+    wind: number?,
+}
+export type FoliageRule = {
+    -- The ground. Without it the plants stand on the plane y = 0.
+    terrain: Terrain?,
+    -- Plants per square metre, 0..400. Default 1.
+    density: number?,
+    seed: number?,
+    -- Smallest and largest scale. Default { 0.8, 1.2 }.
+    size: (number | { number })?,
+    -- Steepest ground in degrees, or { from, to }. Default 45.
+    slope: (number | { number })?,
+    -- Lowest and highest ground in metres.
+    altitude: { number }?,
+    -- Terrain layers they grow on, 1..4. Default all.
+    layers: (number | { number })?,
+    -- Leans them with the ground: 0 upright, 1 along its normal. Default 0.
+    align: number?,
+    -- Metres every plant is lowered into the ground.
+    sink: number?,
+    -- Colors are picked between two.
+    tint: (ColorLike | { ColorLike })?,
+    -- Groups of this size with bare ground between them; strength 0..1.
+    patches: { size: number?, strength: number? }?,
+    -- Only inside this rectangle of the ground: { x, z, width, depth }.
+    area: { number }?,
+    -- Picture over the terrain: white grows everywhere, black nowhere.
+    mask: (Texture | string)?,
+}
+export type FoliageOptions = InstanceOptions & FoliageRule
+
+-- Many copies of one object in a few draw calls. They are not objects: no scripts, no names, no single handles.
+declare extern type Instances with
+    -- Copies that exist now. Read-only.
+    count: number
+    -- The object that carries the set: move, hide or parent it. Read-only.
+    object: Object
+    distance: number
+    -- Adds one copy at a point, or a list of points and items.
+    function add(self, at: vector | { vector | InstanceItem }, opts: { rotation: (number | vector)?, scale: number?, color: ColorLike? }?): ()
+    -- Takes the copies around a point away and returns their number. In foliage nothing grows there again.
+    function remove(self, at: vector, radius: number): number
+    -- The copies around a point, nearest first.
+    function near(self, at: vector, radius: number): { { position: vector, rotation: vector, scale: number, color: Color } }
+    function clear(self): ()
+    -- Gives foliage new rules; it changes around the camera cell by cell.
+    function regrow(self, rule: FoliageRule): ()
+    function destroy(self): ()
 end
 
 -- ===================================================================== trails
@@ -1875,6 +2224,8 @@ declare Mesh: {
     quad: (w: number?, h: number?, opts: MeshOptions?) -> Mesh,
     sphere: (radius: number?, segments: number?) -> Mesh,
     cylinder: (radius: number?, height: number?, segments: number?) -> Mesh,
+    -- A built-in plant, ready for `material.wind`.
+    plant: (kind: PlantKind, opts: PlantOptions?) -> Mesh,
     triangles: (points: { vector }) -> Mesh,
     custom: (positions: { vector }, indices: { number }, uvs: { number }?, normals: { vector }?) -> Mesh,
     -- Sweeps a 2D profile along a spline. Two profile points make a flat strip (a road); three or more make a closed
@@ -1883,12 +2234,15 @@ declare Mesh: {
 }
 
 declare Texture: {
-    -- Loads a PNG, JPEG, BMP or WebP as a single texture. Use Video for playback.
+    -- Loads a PNG, JPEG, BMP, WebP, HDR or EXR as a single texture; HDR and EXR keep light brighter than white.
+    -- Use Video for playback.
     load: (path: string) -> Texture,
     -- reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
     load_async: (path: string) -> Loading,
     checker: (a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture,
     solid: (color: ColorLike) -> Texture,
+    -- a picture a camera of `cameras` draws into: use it like any other texture. height defaults to width, at most 4096
+    target: (width: number, height: number?) -> Texture,
 }
 
 declare Video: {
@@ -1938,6 +2292,80 @@ declare function spawn(what: Mesh | Model | string, material: (Material | Textur
 declare function group(props: SpawnProps?): Object
 -- Creates a standalone light object; `light()` creates a point light with default settings.
 declare function light(spec: LightSpec?): Object
+-- Text standing in the scene: a name above a head, a sign, damage numbers. The result is an ordinary object that turns to
+-- the camera (`billboard = "none"` keeps it still); it can also take every key of SpawnProps.
+export type LabelOptions = SpawnProps & {
+    -- height of a line in meters (default 0.3)
+    size: number?,
+    font: Font?,
+    -- wraps lines longer than this (meters)
+    width: number?,
+    align: ("left" | "center" | "right")?,
+    line_height: number?,
+    -- rim around the letters as a share of the line height, 0 to 0.25 (default 0)
+    outline: number?,
+    outline_color: ColorLike?,
+    -- pixels per line of the picture, 8 to 256 (default 64): more is sharper up close
+    pixels: number?,
+}
+declare function label(text: string | number, opts: LabelOptions?): Object
+
+export type CameraOptions = {
+    -- pose in the world, or relative to `object`; rotation in radians like `object.rotation`
+    position: vector?, rotation: vector?,
+    -- degrees, vertical field of view
+    fov: number?,
+    near: number?, far: number?, ortho: (number | false)?,
+    layers: Layers?,
+    -- the camera moves with this object
+    object: Object?,
+    -- draw into this `Texture.target(width, height)`
+    target: Texture?,
+    -- or over a part of the screen, `{ x, y, width, height }` as shares of it (default all of it)
+    rect: { number }?,
+    enabled: boolean?,
+    -- draw every n-th frame only (default 1)
+    every: number?,
+    -- run the post effects of `graphics` on this picture too (default false)
+    effects: boolean?,
+    -- color behind the scene instead of the sky; a transparent one leaves a texture empty there
+    background: ColorLike?,
+    -- views over the screen are drawn from the lowest to the highest
+    order: number?,
+}
+
+-- A camera besides the main one. Its fields are those of CameraOptions and can be read and changed at any time.
+declare extern type ExtraCamera with
+    alive: boolean
+    position: vector
+    rotation: vector
+    fov: number
+    near: number
+    far: number
+    ortho: number?
+    layers: Layers
+    object: Object?
+    target: Texture?
+    rect: { number }?
+    enabled: boolean
+    every: number
+    effects: boolean
+    background: ColorLike?
+    order: number
+    function look_at(self, target: vector | Object): ()
+    -- pixels of the screen, or of the texture the camera draws into; nothing behind the camera
+    function world_to_screen(self, pos: vector | Object): (number?, number?, number?)
+    function screen_to_ray(self, x: number?, y: number?): (vector?, vector?)
+    -- false when it was already gone
+    function remove(self): boolean
+end
+
+-- More cameras: a security monitor, a mirror, a map, split screen. Each draws the scene once more. Removed on restart.
+declare cameras: {
+    add: (opts: CameraOptions) -> ExtraCamera,
+    clear: () -> (),
+    count: () -> number,
+}
 declare function find(name: string): Object?
 declare function find_all(name: string): { Object }
 declare function find_all_tagged(tag: string): { Object }
@@ -1967,7 +2395,7 @@ declare scene: {
 -- follows the first active one and writing to it (`camera.position = ...`, `camera.fov = ...`) moves/changes that object,
 -- so `scene.save` writes the new values. Without a camera object it is the free camera it always was.
 declare camera: Camera
-declare function sun(direction: vector, color: ColorLike?, intensity: number?): ()
+declare function sun(direction: vector, color: ColorLike?, intensity: number?, layers: Layers?): ()
 declare function ambient(color: ColorLike): ()
 declare function background(color: ColorLike): ()
 declare function fog(color: ColorLike?, near: number?, far: number?): ()
@@ -2025,6 +2453,14 @@ export type ColorGradingSettings = {
 } | boolean
 export type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
 export type FilmGrainSettings = { strength: number?, size: number? } | boolean
+-- A color table: a `.cube` file, or an image of N squares of N x N pixels in one row. strength 0..1 (default 1).
+export type LutSettings = Texture | string | { texture: (Texture | string), strength: number? } | boolean
+-- Ghosts and a halo around bright lights. threshold is the brightness that starts one (default 2), ghosts 0..8.
+export type LensFlareSettings = {
+    strength: number?, threshold: number?, ghosts: number?, spacing: number?, halo: number?, dispersion: number?, tint: ColorLike?,
+} | boolean
+-- Lowers and raises the size of the 3D image to hold a frame rate: fps to hold (default 60), scale between min and max.
+export type DynamicResolutionSettings = { fps: number?, min: number?, max: number? } | boolean
 export type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
 
 declare graphics: {
@@ -2074,6 +2510,13 @@ declare graphics: {
     fog_falloff: number,
     -- the height (meters) below which the fog has its full strength (default 0)
     fog_height: number,
+    -- the wind over the scene (x and z): how far, per meter of height, it bends what has material.wind
+    wind: vector,
+    -- how softly levels of detail swap: a share of the distance where the next one begins (default 0.1, 0 = hard)
+    lod_fade: number,
+    -- video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything
+    -- is uploaded in full
+    texture_budget: number,
     -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
     -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
     -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
@@ -2099,6 +2542,70 @@ declare graphics: {
     chromatic_aberration: ChromaticAberrationSettings?,
     film_grain: FilmGrainSettings?,
     vignette: VignetteSettings?,
+    lut: LutSettings?,
+    lens_flare: LensFlareSettings?,
+    -- works in a window; screenshots and `spark bench` keep the full size
+    dynamic_resolution: DynamicResolutionSettings?,
+}
+
+-- Effects of a place: inside the box they replace those of `graphics`, `blend` meters around it they fade in.
+export type PostZoneSpec = {
+    position: vector?, rotation: vector?,
+    -- size of the box, or one number for a cube; nil = everywhere
+    size: (vector | number)?,
+    -- meters around the box over which the effects fade in (default 1)
+    blend: number?,
+    -- where zones overlap the higher one is applied last
+    priority: number?,
+    -- 0..1, for fading a zone by script
+    weight: number?,
+    bloom: BloomSettings?, auto_exposure: AutoExposureSettings?, ssao: SsaoSettings?, motion_blur: MotionBlurSettings?,
+    dof: DofSettings?, color_grading: ColorGradingSettings?, vignette: VignetteSettings?, film_grain: FilmGrainSettings?,
+    chromatic_aberration: ChromaticAberrationSettings?, lens_flare: LensFlareSettings?, lut: LutSettings?,
+}
+-- `alive`, `remove()` and the fields of PostZoneSpec; the effects are write only.
+declare extern type PostZone with
+    alive: boolean
+    function remove(self): boolean
+    [string]: any
+end
+declare post_zones: {
+    add: (opts: PostZoneSpec) -> PostZone,
+    clear: () -> (),
+    count: () -> number,
+}
+
+-- A cloud of fog in a box or a ball: mist in a valley, smoke in a room.
+export type FogZoneSpec = {
+    position: vector?, rotation: vector?,
+    size: (vector | number)?,
+    shape: ("box" | "sphere")?,
+    color: ColorLike?,
+    -- how thick it is, per meter (default 0.1)
+    density: number?,
+    -- share of the size over which the border fades, 0..1
+    softness: number?,
+    -- how fast it thins out upwards, per meter (0 = evenly)
+    falloff: number?,
+}
+declare extern type FogZone with
+    alive: boolean
+    position: vector?
+    rotation: vector?
+    size: vector?
+    shape: ("box" | "sphere")?
+    color: ColorLike?
+    density: number?
+    softness: number?
+    falloff: number?
+    function remove(self): boolean
+end
+declare fog_zones: {
+    add: (opts: FogZoneSpec) -> FogZone,
+    clear: () -> (),
+    count: () -> number,
+    -- read only: how many can exist at once (64)
+    max: number,
 }
 
 -- ===================================================================== scheduler, events, tweens
@@ -2200,8 +2707,18 @@ declare world: {
     cells: () -> { WorldCell },
     -- The counters of the stream now.
     stats: () -> WorldStreamStats,
-    -- Listens for "cell_loaded" / "cell_unloaded"; the handler gets a WorldCell. Other names are an error.
-    on: (event: string, fn: (cell: WorldCell) -> (), opts: ListenerOptions?) -> Listener,
+    -- Asks to move the origin of the world to `to` (a position of today). It moves at the start of the next frame, in whole
+    -- steps of 1024 m; the answer is how far it will move.
+    shift: (to: vector) -> vector,
+    -- Moves the origin to the camera whenever it is farther away than `distance` metres (at least 1024). nil or 0 = off.
+    auto_shift: (distance: number?) -> (),
+    -- Where the origin is on the map: add it to a position to get a place that never changes.
+    origin: () -> vector,
+    -- What to add to `obj.position` to get its place on the map; zero for an object that its parent carries.
+    offset: (obj: Object | Camera) -> vector,
+    -- Listens for "cell_loaded" / "cell_unloaded" (the handler gets a WorldCell) or "origin_shifted" (it gets the vector to
+    -- add to every position the script remembers). Other names are an error.
+    on: (event: string, fn: ((cell: WorldCell) -> ()) | ((by: vector) -> ()), opts: ListenerOptions?) -> Listener,
 }
 
 -- Independent XY solver with +Y down by default. Returned vectors have Z = 0.
@@ -2239,6 +2756,16 @@ declare cloth: {
 declare terrain: {
     -- Creates a terrain centred on the origin and returns its handle. Unknown keys are errors.
     create: (spec: TerrainSpec) -> Terrain,
+}
+
+-- Copies placed by hand: fences, stones, lamps, crowds of props.
+declare instances: {
+    create: (what: Mesh | Model | Object | PlantKind | string, opts: InstanceOptions?) -> Instances,
+}
+
+-- Plants that grow by a rule around the camera, in any number, always the same in the same place.
+declare foliage: {
+    create: (what: PlantKind | Mesh | Model | Object | string, opts: FoliageOptions) -> Instances,
 }
 
 -- ===================================================================== sound
@@ -2677,6 +3204,8 @@ export type DecalSpec = {
     rotation: number?,
     -- multiplied with the image; alpha fades the decal
     color: ColorLike?,
+    -- render layers of the surfaces it marks (default all)
+    layers: Layers?,
 }
 
 -- Images pressed onto surfaces (bullet holes, footprints, scorch marks, road markings): every opaque surface of the
@@ -2685,7 +3214,7 @@ declare decals: {
     add: (opts: DecalSpec) -> Decal,
     clear: () -> (),
     count: () -> number,
-    -- read only: the fixed limit of live decals (128); assigning to it is SPK-1007
+    -- read only: the fixed limit of live decals (4096); assigning to it is SPK-1007
     max: number,
 }
 
@@ -2696,6 +3225,7 @@ declare extern type Decal with
     position: vector?
     -- write only: multiplied with the image
     color: ColorLike
+    layers: Layers?
     -- removes it; false when it was already gone
     function remove(self): boolean
 end
@@ -2740,6 +3270,16 @@ declare nav: {
         min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
         ignore: Object?, layers: (string | { string })?,
     }) -> number,
+    -- A grid for a large world, up to 400 million cells, baked tile by tile: near the camera and the agents first, `speed`
+    -- tiles per fixed step (default 2), or everything now with `wait`. Returns the number of tiles.
+    world: (opts: {
+        min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
+        ignore: Object?, layers: (string | { string })?, wait: boolean?, speed: number?,
+    }) -> number,
+    -- Share of the surface that is baked, 0..1.
+    ready: () -> number,
+    -- Bakes the tiles of `nav.world` that touch a box again. Returns their number. Sculpted terrain is noticed by itself.
+    refresh: (min: vector | Object, max: vector | Object) -> number,
     -- Bake merged polygons, clearance-tested portals and authored traversals. Does not overwrite the grid.
     bake_mesh: (opts: {
         min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
@@ -2913,12 +3453,13 @@ declare discord: {
     status: () -> "off" | "connecting" | "connected",
 }
 
--- Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+-- Background jobs: the work runs on a worker thread, the frame only collects the result (one worker per CPU core less one, at least 4).
 declare jobs: {
     -- a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
     read_text: (path: string) -> Loading,
-    -- runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data
-    compute: (source: string, input: any?) -> Loading,
+    -- runs a Luau chunk in a fresh bounded VM on another core; the chunk receives input as ... and returns plain data.
+    -- time_limit in seconds (default 0.25, up to 60), memory_limit in MiB (default 16, up to 512)
+    compute: (source: string, input: any?, options: { time_limit: number?, memory_limit: number? }?) -> Loading,
     -- UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
     fetch: (url: string) -> Loading,
 }
@@ -2982,3 +3523,4 @@ declare function restart(): ()
 -- Built-in events (on(name, fn)): key_pressed(key), key_released(key), mouse_pressed(button, x, y),
 --   mouse_released(button, x, y), wheel(amount), collision(a, b, info) / obj:on("collision", fn(other, info)),
 --   cell_loaded(cell) and cell_unloaded(cell) for streamed worlds (see world.stream and WorldCell).
+--   origin_shifted(by) when the origin of a huge world has moved (see world.auto_shift).

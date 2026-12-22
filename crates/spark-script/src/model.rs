@@ -183,7 +183,8 @@ pub(crate) fn anim_params(opts: Option<Table>) -> LuaResult<AnimParams> {
             "speed" => p.speed = to_num(&v, &w)?,
             "fade" => p.fade = to_num(&v, &w)?,
             "restart" => p.restart = to_bool(&v, &w)?,
-            _ => return Err(rt(format!("play: unknown option '{k}' (allowed: loop, speed, fade, restart)"))),
+            "inertial" => p.inertial = to_bool(&v, &w)?,
+            _ => return Err(rt(format!("play: unknown option '{k}' (allowed: loop, speed, fade, restart, inertial)"))),
         }
     }
     Ok(p)
@@ -194,9 +195,29 @@ fn unknown_key(what: &str, key: &str, allowed: &str) -> mlua::Error {
 }
 
 /// `{ clip = "walk", speed = 1, loop = true }` or `{ blend = { param = "speed", { 0, "idle" }, { 2, "walk" } } }`, or a clip name.
-fn anim_state(w: &mut World, root: ObjectId, name: &str, v: &Value) -> LuaResult<State> {
+/// A sample of a blend may name another of the `states` instead of a clip.
+fn anim_state(w: &mut World, root: ObjectId, name: &str, v: &Value, states: &[(String, Value)], depth: usize) -> LuaResult<State> {
     let what = format!("animate: state '{name}'");
-    let mut s = State { name: name.into(), motion: Motion::Clip(0), speed: 1.0, looping: true };
+    if depth > 8 {
+        return Err(rt(format!("{what}: blends inside blends go more than 8 deep, or in a circle")));
+    }
+    let sample = |w: &mut World, p: &Table, place: i64, at: &str| -> LuaResult<Motion> {
+        if let Some(inner) = p.get::<Option<String>>("state")? {
+            let (_, v) = states.iter().find(|s| s.0 == inner).ok_or_else(|| rt(format!("{at}: no state '{inner}'")))?;
+            return match anim_state(w, root, &inner, v, states, depth + 1)?.motion {
+                Motion::Group { .. } => Err(rt(format!("{at}: '{inner}' plays nothing itself"))),
+                motion => Ok(motion),
+            };
+        }
+        let clip = to_str(&p.get::<Value>(place)?, at)?;
+        Ok(Motion::Clip(animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{at}: {e}")))?))
+    };
+    let mut s =
+        State { name: name.into(), motion: Motion::Group { start: usize::MAX, remember: false }, speed: 1.0, looping: true, parent: None };
+    let place = |v: &Value, at: &str| -> LuaResult<usize> {
+        let n = to_str(v, at)?;
+        states.iter().position(|s| s.0 == n).ok_or_else(|| rt(format!("{at}: no state '{n}'")))
+    };
     let Value::Table(t) = v else {
         let clip = to_str(v, &what)?;
         s.motion = Motion::Clip(animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{what}: {e}")))?);
@@ -218,12 +239,10 @@ fn anim_state(w: &mut World, root: ObjectId, name: &str, v: &Value) -> LuaResult
                 let mut points = Vec::new();
                 for p in b.clone().sequence_values::<Table>() {
                     let p = p?;
-                    let clip = to_str(&p.get::<Value>(2)?, &at)?;
-                    let clip = animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{at}: {e}")))?;
-                    points.push((to_num(&p.get::<Value>(1)?, &at)?, clip));
+                    points.push((to_num(&p.get::<Value>(1)?, &at)?, 0.0, sample(w, &p, 2, &at)?));
                 }
                 points.sort_by(|a, b| a.0.total_cmp(&b.0));
-                s.motion = Motion::Blend { param, points };
+                s.motion = blend_motion(param, None, points);
                 has_motion = true;
             }
             "blend2d" => {
@@ -241,32 +260,62 @@ fn anim_state(w: &mut World, root: ObjectId, name: &str, v: &Value) -> LuaResult
                     if !px.is_finite() || !py.is_finite() {
                         return Err(rt(format!("{at}: sample coordinates must be finite")));
                     }
-                    if points.iter().any(|&(a, b, _)| a == px && b == py) {
+                    if points.iter().any(|(a, b, _)| *a == px && *b == py) {
                         return Err(rt(format!("{at}: duplicate sample coordinates")));
                     }
-                    let clip = to_str(&p.get::<Value>(3)?, &at)?;
-                    let clip = animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{at}: {e}")))?;
-                    points.push((px, py, clip));
+                    points.push((px, py, sample(w, &p, 3, &at)?));
                 }
                 if points.is_empty() {
                     return Err(rt(format!("{at}: at least one sample is required")));
                 }
-                s.motion = Motion::Blend2D { x, y, points };
+                s.motion = blend_motion(x, Some(y), points);
                 has_motion = true;
             }
             "speed" => s.speed = to_num(&v, &at)?,
             "loop" => s.looping = to_bool(&v, &at)?,
-            _ => return Err(unknown_key(&what, &k, "clip, blend, blend2d, speed, loop")),
+            "parent" => s.parent = Some(place(&v, &at)?),
+            "start" => {
+                if let Motion::Group { start, .. } = &mut s.motion {
+                    *start = place(&v, &at)?;
+                }
+            }
+            "remember" => {
+                if let Motion::Group { remember, .. } = &mut s.motion {
+                    *remember = to_bool(&v, &at)?;
+                }
+            }
+            _ => return Err(unknown_key(&what, &k, "clip, blend, blend2d, speed, loop, parent, start, remember")),
         }
     }
-    if !has_motion {
-        return Err(rt(format!("{what}: needs a clip or a blend")));
+    if has_motion {
+        return Ok(s);
+    }
+    // A state others name as their parent is a group.
+    let in_it = |v: &Value| matches!(v, Value::Table(t) if t.get::<Option<String>>("parent").ok().flatten().as_deref() == Some(name));
+    let first = states.iter().position(|(_, v)| in_it(v)).ok_or_else(|| rt(format!("{what}: needs a clip or a blend")))?;
+    if let Motion::Group { start, .. } = &mut s.motion {
+        if *start == usize::MAX {
+            *start = first;
+        } else if !in_it(&states[*start].1) {
+            return Err(rt(format!("{what}: start: '{}' is not a state of this group", states[*start].0)));
+        }
     }
     Ok(s)
 }
 
+/// A blend of clips, or of clips and other blends.
+fn blend_motion(x: String, y: Option<String>, points: Vec<(f32, f32, Motion)>) -> Motion {
+    let clips: Option<Vec<(f32, f32, usize)>> =
+        points.iter().map(|(x, y, m)| if let Motion::Clip(c) = m { Some((*x, *y, *c)) } else { None }).collect();
+    match (clips, y) {
+        (Some(points), None) => Motion::Blend { param: x, points: points.into_iter().map(|p| (p.0, p.2)).collect() },
+        (Some(points), Some(y)) => Motion::Blend2D { x, y, points },
+        (None, y) => Motion::Tree { x, y, points },
+    }
+}
+
 fn anim_transition(t: &Table, names: &[String]) -> LuaResult<Transition> {
-    let mut out = Transition { from: None, to: usize::MAX, when: Vec::new(), after: None, fade: 0.2 };
+    let mut out = Transition { from: None, to: usize::MAX, when: Vec::new(), after: None, fade: 0.2, inertial: false };
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let at = format!("animate: transition {k}");
@@ -288,7 +337,8 @@ fn anim_transition(t: &Table, names: &[String]) -> LuaResult<Transition> {
             }
             "after" => out.after = Some(non_negative(to_num(&v, &at)?, &at)?),
             "fade" => out.fade = non_negative(to_num(&v, &at)?, &at)?,
-            _ => return Err(unknown_key("animate: transition", &k, "from, to, when, after, fade")),
+            "inertial" => out.inertial = to_bool(&v, &at)?,
+            _ => return Err(unknown_key("animate: transition", &k, "from, to, when, after, fade, inertial")),
         }
     }
     if out.to == usize::MAX {
@@ -309,7 +359,19 @@ fn animate(w: &mut World, root: ObjectId, spec: &Table) -> LuaResult<()> {
     }
     list.sort_by(|a, b| a.0.cmp(&b.0));
     let names: Vec<String> = list.iter().map(|s| s.0.clone()).collect();
-    let built = list.iter().map(|(n, v)| anim_state(w, root, n, v)).collect::<LuaResult<Vec<_>>>()?;
+    let built = list.iter().map(|(n, v)| anim_state(w, root, n, v, &list, 0)).collect::<LuaResult<Vec<_>>>()?;
+    for state in &built {
+        let mut up = Some(state);
+        for _ in 0..built.len() {
+            up = up.and_then(|s| s.parent).map(|p| &built[p]);
+        }
+        if up.is_some() {
+            return Err(rt(format!("animate: state '{}': the groups are inside each other in a circle", state.name)));
+        }
+        if state.parent.is_some_and(|p| !matches!(built[p].motion, Motion::Group { .. })) {
+            return Err(rt(format!("animate: state '{}': its parent plays something itself, so it cannot be a group", state.name)));
+        }
+    }
     let (mut transitions, mut triggers, mut initial) = (Vec::new(), Vec::new(), None);
     for pair in spec.pairs::<String, Value>() {
         let (k, v) = pair?;
@@ -331,6 +393,17 @@ fn animate(w: &mut World, root: ObjectId, spec: &Table) -> LuaResult<()> {
         .position(|n| *n == initial)
         .ok_or_else(|| rt(format!("animate: initial: no state '{initial}' (states: {})", names.join(", "))))?;
     animation::set_machine(w, root, built, transitions, triggers, at).map_err(|e| rt(format!("animate: {e}")))
+}
+
+/// A list of settings with the fields of a scene file. `nil` = none.
+fn bone_rules<T: spark_reflect::Reflect + Default>(list: Option<Value>, what: &str) -> LuaResult<Vec<T>> {
+    let Some(Value::Table(list)) = list else { return Ok(Vec::new()) };
+    let one = |(i, v): (usize, LuaResult<Value>)| {
+        let at = format!("{what}[{}]", i + 1);
+        let value = crate::object_scripts::lua_to_prop(&v?, &at, 0)?;
+        T::from_value(&value).map_err(|e| rt(format!("{at}: {e}")))
+    };
+    list.sequence_values::<Value>().enumerate().map(one).collect()
 }
 
 /// `{ upper, lower, tip, target, pole, weight }` or `{ bone, target, axis, limit, weight }`.
@@ -689,6 +762,17 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
     });
     m.add_method("animation_state", |lua, this, ()| {
         with(lua, |w| Ok(w.animator().instance(this.0).and_then(|i| i.machine()).map(|m| m.states[m.current].name.clone())))
+    });
+    m.add_method("in_animation_state", |lua, this, name: String| {
+        with(lua, |w| Ok(w.animator().instance(this.0).and_then(|i| i.machine()).is_some_and(|m| m.is_in(&name))))
+    });
+    m.add_method("spring_bones", |lua, this, list: Option<Value>| {
+        let springs: Vec<animation::SpringBones> = bone_rules(list, "spring_bones")?;
+        with(lua, |w| animation::set_springs(w, this.0, &springs).map_err(|e| rt(format!("spring_bones: {e}"))))
+    });
+    m.add_method("constrain_bones", |lua, this, list: Option<Value>| {
+        let rules: Vec<animation::BoneConstraint> = bone_rules(list, "constrain_bones")?;
+        with(lua, |w| animation::set_constraints(w, this.0, &rules).map_err(|e| rt(format!("constrain_bones: {e}"))))
     });
     m.add_method("root_motion", |lua, this, (node, apply): (Option<String>, Option<bool>)| {
         with(lua, |w| {

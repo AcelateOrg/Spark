@@ -2,7 +2,7 @@
 
 > Rigid bodies, colliders, joints, raycasts, queries and layers.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -22,7 +22,7 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 (1 kg), while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
-  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
+  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, solver_iterations, velocity, angular_velocity }`
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
@@ -160,7 +160,7 @@ type ColliderPart = { shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder"
 ### `BodySpec` (type)
 
 ```luau
-type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }
+type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: vector?, }
 ```
 
 - `type`: `BodyType?` - How the body moves. Default "dynamic".
@@ -179,6 +179,7 @@ type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule"
 - `damping`: `number?` - Slows the linear velocity down over time. Default 0.
 - `angular_damping`: `number?` - Slows the rotation down over time. Default 0.05.
 - `ccd`: `boolean?` - Continuous collision detection for fast objects (bullets). Default false.
+- `solver_iterations`: `number?` - Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the bottom of a tall stack stays firm without making the whole world more expensive. Range 0 to 64. Default 0.
 - `velocity`: `vector?` - World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
 - `angular_velocity`: `vector?` - World-space angular velocity (rad/s). Unit: rad/s. Default vec3(0, 0, 0).
 

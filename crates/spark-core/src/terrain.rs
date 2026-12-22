@@ -7,10 +7,16 @@
 //! triplanar on steep faces); the CPU packs one texture atlas per terrain instead of baking an image
 //! per chunk, so a sculpt only rebuilds meshes.
 
+mod big;
 mod component;
-pub use component::sample_heightmap;
+mod heights;
+mod paint;
 
-use std::collections::BTreeMap;
+pub use big::{TerrainTile, WHOLE_RESOLUTION};
+pub use component::sample_heightmap;
+pub use heights::{Hills, load_heights};
+
+use std::collections::{BTreeMap, VecDeque};
 
 use glam::{Vec2, Vec3};
 
@@ -32,8 +38,9 @@ pub const CHUNK_LODS: usize = 3;
 pub const LAYER_ATLAS_TILE: u32 = 512;
 /// Side of the 2x2 layer atlas.
 const LAYER_ATLAS_SIZE: u32 = LAYER_ATLAS_TILE * 2;
-/// Largest accepted height sample grid (`513 x 513` = 263,169 floats, about 1 MiB).
-pub const MAX_RESOLUTION: usize = 513;
+/// Largest accepted height sample grid: `8193 x 8193` floats take 256 MiB. Grids above [`WHOLE_RESOLUTION`] are drawn piece
+/// by piece around the camera.
+pub const MAX_RESOLUTION: usize = 8193;
 /// Distance in metres at which LOD 1 and LOD 2 take over. The base mesh is LOD 0.
 const LOD_DISTANCES: [f32; CHUNK_LODS - 1] = [96.0, 224.0];
 /// A skirt always reaches at least this far below the chunk (covers float noise on a flat seam).
@@ -136,11 +143,18 @@ pub struct Terrain {
     normal_atlas: Option<TextureId>,
     /// Linear RGBA splat texture; `None` means the shader uses slope / height rules.
     splat_texture: Option<TextureId>,
+    /// The weights of `splat_texture`, for painting and for plants that ask what grows where.
+    splat: Option<ImageData>,
     chunk_cells: usize,
     chunks: Vec<Chunk>,
     root: Option<ObjectId>,
     collider: Option<ObjectId>,
     version: u64,
+    /// Counts sculpts and strokes of paint together.
+    stamp: u64,
+    edits: VecDeque<big::Edit>,
+    /// The pieces and collision tiles of a grid too fine to be drawn whole.
+    tree: Option<big::Tree>,
 }
 
 impl Terrain {
@@ -154,11 +168,15 @@ impl Terrain {
             albedo_atlas,
             normal_atlas,
             splat_texture,
+            splat: spec.splat,
             chunk_cells: CHUNK_CELLS,
             chunks: Vec::new(),
             root: None,
             collider: None,
             version: 1,
+            stamp: 1,
+            edits: VecDeque::new(),
+            tree: None,
         }
     }
 
@@ -220,12 +238,12 @@ impl Terrain {
         self.root
     }
 
-    /// Exactly the render chunks owned by this terrain, in row-major order.
+    /// Exactly the render chunks owned by this terrain, in row-major order; of a big terrain the pieces that exist now.
     pub fn chunk_objects(&self) -> impl Iterator<Item = ObjectId> + '_ {
-        self.chunks.iter().filter_map(|c| c.object)
+        self.chunks.iter().filter_map(|c| c.object).chain(self.node_objects())
     }
 
-    /// The invisible static object whose body is the heightfield collider.
+    /// The invisible static object whose body is the heightfield collider. A big terrain has one per tile instead.
     pub fn collider_object(&self) -> Option<ObjectId> {
         self.collider
     }
@@ -276,12 +294,13 @@ impl Terrain {
         (x0, z0, gx - x0 as f32, gz - z0 as f32)
     }
 
-    fn normal_grid(&self, gx: usize, gz: usize) -> Vec3 {
+    /// Normal of a sample from its neighbours `step` samples away.
+    fn normal_grid(&self, gx: usize, gz: usize, step: usize) -> Vec3 {
         let last = self.resolution - 1;
-        let xm = gx.saturating_sub(1);
-        let xp = (gx + 1).min(last);
-        let zm = gz.saturating_sub(1);
-        let zp = (gz + 1).min(last);
+        let xm = gx.saturating_sub(step);
+        let xp = (gx + step).min(last);
+        let zm = gz.saturating_sub(step);
+        let zp = (gz + step).min(last);
         let cell = cell_size(self.size, self.resolution);
         let dx = (self.height_index(xp, gz) - self.height_index(xm, gz)) / ((xp - xm).max(1) as f32 * cell.x);
         let dz = (self.height_index(gx, zp) - self.height_index(gx, zm)) / ((zp - zm).max(1) as f32 * cell.y);
@@ -389,9 +408,7 @@ impl World {
         // One atlas per terrain: the surface shader blends the four layers per pixel, so a chunk (and a
         // sculpt) never owns a baked albedo / normal image. Each mip level is built per tile so a lower
         // level cannot average a neighbouring tile into the picture (a pale line at every repeat).
-        let albedo = build_layer_atlas(&self.assets, &spec.layers, false);
-        let albedo_mips = layer_atlas_mips(&albedo);
-        let albedo_atlas = self.assets.add_texture_with_mips(albedo, albedo_mips);
+        let albedo_atlas = self.layer_atlas(&spec.layers);
         let normal_atlas = spec.layers.iter().any(|layer| layer.normal_map.is_some()).then(|| {
             let normal = build_layer_atlas(&self.assets, &spec.layers, true);
             let normal_mips = layer_atlas_mips(&normal);
@@ -402,7 +419,14 @@ impl World {
         Ok(self.install_terrain(Terrain::new(spec, albedo_atlas, normal_atlas, splat_texture), None))
     }
 
+    fn layer_atlas(&mut self, layers: &[TerrainLayer]) -> TextureId {
+        let albedo = build_layer_atlas(&self.assets, layers, false);
+        let mips = layer_atlas_mips(&albedo);
+        self.assets.add_texture_with_mips(albedo, mips)
+    }
+
     fn install_terrain(&mut self, terrain: Terrain, owner: Option<ObjectId>) -> TerrainId {
+        let big = terrain.resolution > WHOLE_RESOLUTION;
         let id = self.terrains.add(terrain);
         // A scene component gets one transient child: both heightfield and parent of the chunk
         // meshes. This keeps the authored object's own mesh/body intact. Luau retains its two roots.
@@ -410,11 +434,11 @@ impl World {
             name: "Terrain collider".into(),
             transient: true,
             parent: owner,
-            body: Some(Body::fixed()),
+            body: (!big).then(Body::fixed),
             terrain: Some(id),
             ..Object::empty()
         };
-        let (root, collider) = if owner.is_some() {
+        let (root, collider) = if owner.is_some() || big {
             let root = self.scene.add(collider);
             (root, root)
         } else {
@@ -423,6 +447,10 @@ impl World {
         };
         let terrain = self.terrains.get_mut(id).expect("just inserted");
         terrain.root = Some(root);
+        if big {
+            self.plant_terrain_tree(id);
+            return id;
+        }
         terrain.collider = Some(collider);
         self.plan_terrain_chunks(id);
         let count = self.terrains.get(id).expect("just inserted").chunks.len();
@@ -445,33 +473,101 @@ impl World {
         if !delta.is_finite() {
             return Err(format!("terrain sculpt delta must be finite, got {delta}"));
         }
+        self.brush_terrain(id, x, z, radius, TerrainBrush::Raise(delta))
+    }
+
+    /// Changes the ground around a terrain-local point, fully in the middle of the brush and not at all at `radius`.
+    /// Returns the number of pieces that were built again.
+    pub fn brush_terrain(&mut self, id: TerrainId, x: f32, z: f32, radius: f32, brush: TerrainBrush) -> Result<usize, String> {
+        let numbers = match brush {
+            TerrainBrush::Raise(delta) => [delta, 0.0],
+            TerrainBrush::Smooth(strength) => [strength, 0.0],
+            TerrainBrush::Flatten { height, strength } => [height, strength],
+        };
+        if ![x, z, radius].iter().chain(&numbers).all(|v| v.is_finite()) || radius <= 0.0 {
+            return Err(format!("a terrain brush needs finite numbers and a positive radius, got ({x}, {z}), {radius}, {brush:?}"));
+        }
         let Some(terrain) = self.terrains.get_mut(id) else {
             return Err("terrain was destroyed (the world was reset?)".into());
         };
         let cell = cell_size(terrain.size, terrain.resolution);
-        let last = terrain.resolution - 1;
+        let side = terrain.resolution;
+        let last = side - 1;
         let cx = (x + terrain.size.x * 0.5) / cell.x;
         let cz = (z + terrain.size.y * 0.5) / cell.y;
         let rx = radius / cell.x;
         let rz = radius / cell.y;
-        let x_start = ((cx - rx).floor() as isize).clamp(0, last as isize) as usize;
-        let x_end = ((cx + rx).ceil() as isize).clamp(0, last as isize) as usize;
-        let z_start = ((cz - rz).floor() as isize).clamp(0, last as isize) as usize;
-        let z_end = ((cz + rz).ceil() as isize).clamp(0, last as isize) as usize;
+        let clamp = |v: f32| (v as isize).clamp(0, last as isize) as usize;
+        let (x_start, x_end) = (clamp((cx - rx).floor()), clamp((cx + rx).ceil()));
+        let (z_start, z_end) = (clamp((cz - rz).floor()), clamp((cz + rz).ceil()));
         let limit = terrain.max_height;
+        let width = x_end - x_start + 1;
+        let before: Vec<f32> =
+            (z_start..=z_end).flat_map(|z| terrain.heights[z * side + x_start..=z * side + x_end].iter().copied()).collect();
         for gz in z_start..=z_end {
             for gx in x_start..=x_end {
-                let dx = (gx as f32 - cx) * cell.x;
-                let dz = (gz as f32 - cz) * cell.y;
-                let d = (dx * dx + dz * dz).sqrt();
+                let d = Vec2::new((gx as f32 - cx) * cell.x, (gz as f32 - cz) * cell.y).length();
                 if d > radius {
                     continue;
                 }
                 let falloff = smoothstep(0.0, 1.0, 1.0 - d / radius);
-                let h = &mut terrain.heights[gz * terrain.resolution + gx];
-                *h = (*h + delta * falloff).clamp(-limit, limit);
+                let old = before[(gz - z_start) * width + gx - x_start];
+                let new = match brush {
+                    TerrainBrush::Raise(delta) => old + delta * falloff,
+                    TerrainBrush::Flatten { height, strength } => old + (height - old) * strength.clamp(0.0, 1.0) * falloff,
+                    TerrainBrush::Smooth(strength) => {
+                        // The mean of the neighbours as they were before this touch.
+                        let mut sum = 0.0;
+                        for nz in [gz.saturating_sub(1), gz, (gz + 1).min(last)] {
+                            for nx in [gx.saturating_sub(1), gx, (gx + 1).min(last)] {
+                                sum += if (x_start..=x_end).contains(&nx) && (z_start..=z_end).contains(&nz) {
+                                    before[(nz - z_start) * width + nx - x_start]
+                                } else {
+                                    terrain.heights[nz * side + nx]
+                                };
+                            }
+                        }
+                        old + (sum / 9.0 - old) * strength.clamp(0.0, 1.0) * falloff
+                    }
+                };
+                terrain.heights[gz * side + gx] = new.clamp(-limit, limit);
             }
         }
+        let before = if terrain.is_big() { before } else { Vec::new() };
+        terrain.log_edit((x_start, z_start), (x_end, z_end), before);
+        Ok(self.rebuild_terrain(id, (x_start, z_start), (x_end, z_end)))
+    }
+
+    /// Replaces all heights: `resolution`² metres, row by row. Undo of a sculpting tool.
+    pub fn set_terrain_heights(&mut self, id: TerrainId, heights: Vec<f32>) -> Result<(), String> {
+        let Some(terrain) = self.terrains.get_mut(id) else {
+            return Err("terrain was destroyed (the world was reset?)".into());
+        };
+        if heights.len() != terrain.heights.len() || !heights.iter().all(|h| h.is_finite()) {
+            return Err(format!("expected {} finite heights, got {}", terrain.heights.len(), heights.len()));
+        }
+        let limit = terrain.max_height;
+        let before = std::mem::replace(&mut terrain.heights, heights);
+        for h in &mut terrain.heights {
+            *h = h.clamp(-limit, limit);
+        }
+        let last = terrain.resolution - 1;
+        let before = if terrain.is_big() { before } else { Vec::new() };
+        terrain.log_edit((0, 0), (last, last), before);
+        self.rebuild_terrain(id, (0, 0), (last, last));
+        Ok(())
+    }
+
+    /// Builds the pieces around changed samples again.
+    fn rebuild_terrain(&mut self, id: TerrainId, (x_start, z_start): (usize, usize), (x_end, z_end): (usize, usize)) -> usize {
+        // The heightfield collider is rebuilt by the next physics sync, which skips work when nothing in the scene
+        // changed: new heights are a change it must not skip.
+        crate::physics::invalidate_sync(self);
+        let Some(terrain) = self.terrains.get(id) else { return 0 };
+        if terrain.is_big() {
+            return self.rebuild_terrain_pieces(id, (x_start, z_start), (x_end, z_end));
+        }
+        let last = terrain.resolution - 1;
         // The cell range maps to chunk ranges. The last (short) chunk is included by clamping. A vertex on a chunk edge
         // belongs to both chunks and its normal changed too, so the cell before the range counts as well.
         let (chunk_x0, chunk_z0, chunk_x1, chunk_z1) = {
@@ -495,13 +591,7 @@ impl World {
                 rebuilt += 1;
             }
         }
-        if let Some(terrain) = self.terrains.get_mut(id) {
-            terrain.version = terrain.version.wrapping_add(1).max(1);
-        }
-        // The heightfield collider is rebuilt by the next physics sync, which skips work when nothing in the scene
-        // changed: new heights are a change it must not skip.
-        crate::physics::invalidate_sync(self);
-        Ok(rebuilt)
+        rebuilt
     }
 }
 
@@ -534,9 +624,7 @@ impl World {
         };
         let meshes: Vec<MeshData> = (0..CHUNK_LODS).map(|lod| build_chunk_mesh(terrain, chunk, 1 << lod)).collect();
         let lod0_bounds = meshes[0].bounds();
-        let albedo = terrain.albedo_atlas;
-        let normal = terrain.normal_atlas;
-        let splat = terrain.splat_texture;
+        let look = terrain.chunk_look();
         let mut mesh_ids = chunk.meshes;
         for (lod, mesh) in meshes.into_iter().enumerate() {
             if create || mesh_ids[lod].0 == u32::MAX {
@@ -553,9 +641,7 @@ impl World {
             object.transform.position = Vec3::new(center.x, 0.0, center.y);
             object.mesh = Some(mesh_ids[0]);
             object.lod = [(LOD_DISTANCES[0], mesh_ids[1]), (LOD_DISTANCES[1], mesh_ids[2])].to_vec();
-            let material =
-                Material::color(Color::WHITE).with_texture(albedo).with_normal_map(normal).with_orm_map(splat).with_double_sided(true);
-            object.material = material;
+            object.material = look;
             object.local_bounds = lod0_bounds;
             object.parent = root;
             object.terrain = Some(id);
@@ -581,6 +667,17 @@ impl World {
     }
 }
 
+impl Terrain {
+    /// The material of its pieces: the atlases and the layer weights sit in the slots the surface shader expects.
+    fn chunk_look(&self) -> Material {
+        Material::color(Color::WHITE)
+            .with_texture(self.albedo_atlas)
+            .with_normal_map(self.normal_atlas)
+            .with_orm_map(self.splat_texture)
+            .with_double_sided(true)
+    }
+}
+
 // ------------------------------------------------------------------------- mesh building
 
 fn build_chunk_mesh(terrain: &Terrain, chunk: &Chunk, step: usize) -> MeshData {
@@ -590,7 +687,7 @@ fn build_chunk_mesh(terrain: &Terrain, chunk: &Chunk, step: usize) -> MeshData {
     let row = nx + 1;
     let cell = cell_size(terrain.size, terrain.resolution);
     let center = chunk.center(terrain.size, terrain.resolution);
-    let (min_h, max_h) = chunk_height_range(terrain, chunk);
+    let (min_h, max_h) = chunk_height_range(terrain, chunk, if chunk.cells_x > CHUNK_CELLS * CHUNK_CELLS { step } else { 1 });
     // Reach below the lowest surface point (not just below the highest) so a neighbour at any LOD and
     // height cannot peek through the seam.
     let skirt_depth = (max_h - min_h) + MIN_SKIRT;
@@ -617,7 +714,7 @@ fn build_chunk_mesh(terrain: &Terrain, chunk: &Chunk, step: usize) -> MeshData {
             // The terrain shader ignores UVs for sampling and reads uv.y as the unskirted surface height:
             // a skirt vertex copies its top vertex's UV, so the layer rules see the top surface instead of
             // one metre lower down (which used to paint the skirt as a pale strip on every chunk seam).
-            mesh.vertices.push(Vertex::new(local, terrain.normal_grid(gx, gz), [tu, world.y]));
+            mesh.vertices.push(Vertex::new(local, terrain.normal_grid(gx, gz, step), [tu, world.y]));
         }
     }
     for j in 0..nz {
@@ -632,11 +729,12 @@ fn build_chunk_mesh(terrain: &Terrain, chunk: &Chunk, step: usize) -> MeshData {
     mesh
 }
 
-fn chunk_height_range(terrain: &Terrain, chunk: &Chunk) -> (f32, f32) {
+/// Heights of a chunk; a huge piece only looks at the samples it draws.
+fn chunk_height_range(terrain: &Terrain, chunk: &Chunk, step: usize) -> (f32, f32) {
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
-    for gz in chunk.z0..=chunk.z0 + chunk.cells_z {
-        for gx in chunk.x0..=chunk.x0 + chunk.cells_x {
+    for gz in (chunk.z0..=chunk.z0 + chunk.cells_z).step_by(step) {
+        for gx in (chunk.x0..=chunk.x0 + chunk.cells_x).step_by(step) {
             let h = terrain.height_index(gx, gz);
             min = min.min(h);
             max = max.max(h);
@@ -820,12 +918,96 @@ pub struct TerrainComponent {
     /// Cells per side of a render chunk. The image determines sample resolution, not this budget.
     #[reflect(range = 16..=512)]
     pub chunk_size: u32,
-    /// Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=513).
+    /// Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=8193).
     pub heightmap: String,
+    /// Texture of the ground. Empty = plain white.
+    pub layer1: String,
+    /// Texture of the second layer: steep ground, unless `splat` says otherwise. Empty = no such layer.
+    pub layer2: String,
+    /// Texture of the third layer: high ground, unless `splat` says otherwise.
+    pub layer3: String,
+    /// Texture of the fourth layer: ground below zero, unless `splat` says otherwise.
+    pub layer4: String,
+    /// Metres one repeat of each layer's texture covers.
+    #[reflect(unit = "m")]
+    pub tiling: [f32; 4],
+    /// Picture whose red, green, blue and alpha say how much of layers 1 to 4 is where. Empty = slope and height decide.
+    pub splat: String,
+}
+
+/// One touch of [`World::brush_terrain`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TerrainBrush {
+    /// Metres to add; negative digs.
+    Raise(f32),
+    /// Evens out bumps, by a share 0..1.
+    Smooth(f32),
+    /// Pulls the ground to one height, by a share 0..1.
+    Flatten { height: f32, strength: f32 },
+}
+
+impl Terrain {
+    /// Where a ray (terrain-local, `dir` of length 1) first meets the ground.
+    pub fn ray_hit(&self, origin: Vec3, dir: Vec3, far: f32) -> Option<Vec3> {
+        let half = self.size * 0.5;
+        let (mut t0, mut t1) = (0.0f32, far);
+        for (o, d, h) in [(origin.x, dir.x, half.x), (origin.z, dir.z, half.y)] {
+            if d.abs() < 1e-9 {
+                if o.abs() > h {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((-h - o) / d, (h - o) / d);
+            (t0, t1) = (t0.max(a.min(b)), t1.min(a.max(b)));
+        }
+        let above = |t: f32| {
+            let p = origin + dir * t;
+            p.y - self.height(p.x, p.z)
+        };
+        let step = cell_size(self.size, self.resolution).min_element() * 0.5;
+        let from_above = above(t0) >= 0.0;
+        let mut t = t0;
+        while t < t1 {
+            // Farther away a pixel covers more ground.
+            let next = (t + step.max(t * 0.002)).min(t1);
+            if (above(next) >= 0.0) != from_above {
+                let (mut a, mut b) = (t, next);
+                for _ in 0..16 {
+                    let m = (a + b) * 0.5;
+                    if (above(m) >= 0.0) == from_above { a = m } else { b = m }
+                }
+                return Some(origin + dir * b);
+            }
+            t = next;
+        }
+        None
+    }
+}
+
+impl TerrainComponent {
+    /// The layer textures up to the last one that is named.
+    pub fn layer_paths(&self) -> Vec<&str> {
+        let all = [&self.layer1, &self.layer2, &self.layer3, &self.layer4].map(String::as_str);
+        let count = all.iter().rposition(|p| !p.is_empty()).map_or(0, |i| i + 1);
+        all[..count].to_vec()
+    }
 }
 
 impl Default for TerrainComponent {
     fn default() -> Self {
-        Self { width: 64.0, depth: 64.0, height_scale: 16.0, chunk_size: 32, heightmap: String::new() }
+        Self {
+            width: 64.0,
+            depth: 64.0,
+            height_scale: 16.0,
+            chunk_size: 32,
+            heightmap: String::new(),
+            layer1: String::new(),
+            layer2: String::new(),
+            layer3: String::new(),
+            layer4: String::new(),
+            tiling: [DEFAULT_TILING; 4],
+            splat: String::new(),
+        }
     }
 }

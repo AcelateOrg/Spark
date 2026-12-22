@@ -11,7 +11,7 @@ use glam::Vec3;
 
 /// Reflection probes stored at once. The renderer binds one fixed-size record buffer and one cube array for all of
 /// them, so adding a probe never rebuilds the frame bind group.
-pub const MAX_REFLECTION_PROBES: usize = 8;
+pub const MAX_REFLECTION_PROBES: usize = 32;
 /// The smallest accepted box side (m). A zero-size box contains no surface and would never apply.
 pub const MIN_PROBE_SIZE: f32 = 0.01;
 /// Side of the capture target at the highest resolution (pixels). The renderer keeps one scratch cube array this size
@@ -289,6 +289,17 @@ impl ReflectionProbes {
             ProbeUpdate::Once | ProbeUpdate::Manual => entry.edits.at,
         };
         ((since..=entry.revision).contains(&revision) && entry.probe.accepts_origin(origin)).then_some(&entry.probe)
+    }
+
+    /// Moves the probes with the whole world: what they captured stays true, so no revision changes.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for entry in &mut self.list {
+            entry.probe.position += by;
+            if let Some(before) = &mut entry.edits.before {
+                before.position += by;
+            }
+        }
+        self.version += 1;
     }
 
     pub fn clear(&mut self) {

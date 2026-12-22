@@ -669,7 +669,9 @@ pub fn path_icon(path: &Path) -> (&'static str, Color32) {
         "tmj" | "tsj" => (icon::GRID, theme::ACCENT),
         "prefab" => (icon::PREFAB, Color32::from_rgb(0x4a, 0xc8, 0xc8)),
         "wgsl" | "glsl" => (icon::SHADER, Color32::from_rgb(0xc6, 0x7a, 0xf0)),
-        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "hdr" | "ktx2" | "webp" | "tga" => (icon::IMAGE, Color32::from_rgb(0x5f, 0xc8, 0x7a)),
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "hdr" | "exr" | "cube" | "ktx2" | "webp" | "tga" => {
+            (icon::IMAGE, Color32::from_rgb(0x5f, 0xc8, 0x7a))
+        }
         "wav" | "ogg" | "mp3" | "flac" => (icon::SOUND, Color32::from_rgb(0xe8, 0x8a, 0x4a)),
         "gltf" | "glb" | "obj" => (icon::MODEL, Color32::from_rgb(0x4a, 0xc0, 0xc0)),
         "toml" | "json" => (icon::SETTINGS, theme::TEXT_DIM),

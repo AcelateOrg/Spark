@@ -24,6 +24,7 @@ use crate::limits::GpuProfile;
 use crate::pass_graph::fx_prefix;
 use crate::renderer::*;
 use crate::resources::*;
+use crate::shaders::shader_resources;
 use crate::uniforms::*;
 
 /// Pipeline key variant of a named entry point (the public `spark_fs` path keeps variant 0).
@@ -34,6 +35,8 @@ const VARIANT_SSAO_AO: u8 = 0x84;
 const VARIANT_TAA_SHARPEN: u8 = 0x85;
 const VARIANT_MOTION: u8 = 0x86;
 const VARIANT_TAA_REACTIVE: u8 = 0x87;
+const VARIANT_FLARE_BRIGHT: u8 = 0x88;
+const VARIANT_FLARE_GHOSTS: u8 = 0x89;
 const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// A source or destination image of a post stage.
@@ -74,6 +77,10 @@ pub(crate) enum StageEntry {
     SsaoAo,
     /// `taa.wgsl`: unsharp mask after the temporal upscale resolve.
     TaaSharpen,
+    /// `lens_flare.wgsl`: the bright parts at quarter resolution.
+    FlareBright,
+    /// `lens_flare.wgsl`: ghosts and halo at quarter resolution.
+    FlareGhosts,
 }
 
 impl StageEntry {
@@ -85,6 +92,8 @@ impl StageEntry {
             Self::BloomBlur => "bloom_blur",
             Self::SsaoAo => "ssao_ao",
             Self::TaaSharpen => "sharpen_fs",
+            Self::FlareBright => "flare_bright",
+            Self::FlareGhosts => "flare_ghosts",
         }
     }
 
@@ -97,6 +106,8 @@ impl StageEntry {
             Self::BloomBlur => VARIANT_BLOOM_BLUR,
             Self::SsaoAo => VARIANT_SSAO_AO,
             Self::TaaSharpen => VARIANT_TAA_SHARPEN,
+            Self::FlareBright => VARIANT_FLARE_BRIGHT,
+            Self::FlareGhosts => VARIANT_FLARE_GHOSTS,
         }
     }
 }
@@ -239,6 +250,25 @@ impl Plan {
                         aux: [0.0; 4],
                     });
                 }
+                ShaderRef::Fx(PostFxKind::LensFlare) => {
+                    let half = half_size(half_size(size));
+                    let bright = pool_slot(&mut pool, &mut targets, half);
+                    let ghosts = pool_slot(&mut pool, &mut targets, half);
+                    let stage = |entry, size, input, aux_view, output| Stage {
+                        shader,
+                        entry,
+                        link: i,
+                        link_end: entry == StageEntry::Spark,
+                        size,
+                        input,
+                        aux_view,
+                        output,
+                        aux: [0.0; 4],
+                    };
+                    stages.push(stage(StageEntry::FlareBright, half, prev, None, TexRef::Pool(bright)));
+                    stages.push(stage(StageEntry::FlareGhosts, half, TexRef::Pool(bright), None, TexRef::Pool(ghosts)));
+                    stages.push(stage(StageEntry::Spark, size, TexRef::Pool(ghosts), Some(prev), out));
+                }
                 ShaderRef::Fx(PostFxKind::Ssao) => {
                     let half = half_size(size);
                     let ao = pool_slot(&mut pool, &mut targets, half);
@@ -346,7 +376,7 @@ impl Renderer {
     /// whole temporal link can run. A disabled velocity or resolve stage disables its partner as well.
     pub(crate) fn preflight_taa(&mut self, world: &World, scene_size: (u32, u32)) -> Option<(u32, u32)> {
         let rs = &world.render;
-        if !rs.postfx.taa
+        if !self.postfx.taa
             || rs.debug_view != spark_core::render::DebugView::Off
             || !self.pass_enabled("fx:taa:velocity")
             || !self.pass_enabled("fx:taa:resolve")
@@ -356,7 +386,8 @@ impl Renderer {
         // Without sharpening, keep the complete native resolve; the final copy can stretch it. A failure
         // to build a requested pipeline, on the other hand, takes out the whole link before the scene.
         let output = (self.width, self.height);
-        let upscale = self.pass_enabled("fx:taa:sharpen") && rs.height.is_none() && (0.5..1.0).contains(&rs.scale) && scene_size != output;
+        let upscale =
+            self.pass_enabled("fx:taa:sharpen") && rs.height.is_none() && (0.5..1.0).contains(&self.scale(rs)) && scene_size != output;
         let taa = ShaderRef::Fx(PostFxKind::Taa);
         let size = if upscale { output } else { scene_size };
         (self.ensure_shader_pipeline(taa, (self.scene_format, 0, 1)) && self.effect_ready(taa, upscale)).then_some(size)
@@ -384,11 +415,11 @@ impl Renderer {
         // pass graph. A debug view shows raw values: no tonemapping, grading, bloom or dither between the shader
         // and the screen.
         let debug_view = world.render.debug_view != spark_core::render::DebugView::Off;
-        let mut passes = if debug_view { Vec::new() } else { world.render.postfx.passes() };
-        if world.render.postfx.taa && self.taa_output_size.is_none() {
+        let mut passes = if debug_view { Vec::new() } else { self.postfx.passes() };
+        if self.postfx.taa && self.taa_output_size.is_none() {
             passes.retain(|(kind, _)| *kind != PostFxKind::Taa);
         }
-        let dither = world.render.postfx.dither && !debug_view;
+        let dither = self.postfx.dither && !debug_view;
         let taa = ShaderRef::Fx(PostFxKind::Taa);
         for (kind, _) in passes.iter() {
             let prefix = fx_prefix(*kind);
@@ -405,7 +436,8 @@ impl Renderer {
         }
 
         // Geometry diagnostics show actual coverage, not a game's postprocessed colours.
-        for p in world.render.post.iter().filter(|_| geometry_variant(world.render.debug_view) == 0) {
+        let game = !self.shot.no_effects && geometry_variant(world.render.debug_view) == 0;
+        for p in world.render.post.iter().filter(|_| game) {
             let Some(r) = self.asset_shader(Some(p.shader), ShaderKind::Post) else { continue };
             chain.push((r, if p.size == PassSize::Scene { scene_size } else { output }));
         }
@@ -445,6 +477,7 @@ impl Renderer {
         }
         self.tune_postfx_for_profile(&mut passes);
         self.update_postfx_params(&passes);
+        self.bind_lut();
         while self.pass_buffers.len() < plan.stages.len() {
             self.pass_buffers.push(uniform_buffer(&self.device, "spark pass info", size_of::<PassUniform>() as u64));
         }
@@ -468,6 +501,8 @@ impl Renderer {
         // Timestamps are indexed by EXECUTED pass, not by declared index: a stage the frame skips leaves no query
         // pair, so the resolved times would otherwise be paired with the next pass's name.
         let mut slot = first;
+        // The lines go over the finished picture and under the 2D "ui" layer.
+        let outlines = self.has_outlines();
         for (index, name, post_pass) in self.graph.post_passes(first) {
             let st = post_pass.0;
             // One pass buffer per plan stage, in plan order: the post stages are the graph's tail.
@@ -592,7 +627,14 @@ impl Renderer {
                     resolve_target: None,
                     // The fullscreen triangle overwrites every pixel; the clear is only the guaranteed initial
                     // state (wgpu exposes LoadOp::DontCare behind an unsafe token, which is not worth it here).
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: if self.shot.keep && st.output == TexRef::Output {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
                 };
                 let attachments = [Some(attachment(out)), current_mask.map(attachment)];
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -603,6 +645,12 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                if st.output == TexRef::Output
+                    && let Some(region) = self.shot.region
+                {
+                    let [x, y, w, h] = region.map(|v| v as f32);
+                    pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                }
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.set_bind_group(1, resources, &[]);
@@ -613,7 +661,7 @@ impl Renderer {
                 {
                     h.motion.draw(self, &mut pass, world.time.frame, motion);
                 }
-                if st.output == TexRef::Output {
+                if st.output == TexRef::Output && !self.shot.defer_ui && !outlines {
                     // 2D "ui" layer: crisp, at full output resolution.
                     self.draw_canvas_batches(&mut pass, format, &world.canvas.layer_data(Layer::Ui).batches, self.canvas_ui_base);
                 }
@@ -650,6 +698,12 @@ impl Renderer {
                 // The stage was skipped before it opened a timing slot: nothing to close, and its name stays out of
                 // the executed list so names and times cannot drift apart.
                 log::debug!("post: pass {name} did not run this frame");
+            }
+        }
+        if outlines {
+            self.draw_outlines(encoder, view, format);
+            if !self.shot.defer_ui {
+                self.draw_ui_layer(encoder, view, format, world);
             }
         }
         debug_assert_eq!(slot - first, self.executed.len().saturating_sub(first), "one timing slot per executed post pass");
@@ -702,6 +756,9 @@ impl Renderer {
             ShaderRef::Fx(PostFxKind::Bloom) => [StageEntry::BloomPrefilter, StageEntry::BloomBlur]
                 .into_iter()
                 .all(|e| self.ensure_named_pipeline(PostFxKind::Bloom, (face, e.variant(), 1), e.name())),
+            ShaderRef::Fx(PostFxKind::LensFlare) => [StageEntry::FlareBright, StageEntry::FlareGhosts]
+                .into_iter()
+                .all(|e| self.ensure_named_pipeline(PostFxKind::LensFlare, (face, e.variant(), 1), e.name())),
             ShaderRef::Fx(PostFxKind::Ssao) => {
                 self.ensure_named_pipeline(PostFxKind::Ssao, (face, StageEntry::SsaoAo.variant(), 1), StageEntry::SsaoAo.name())
             }
@@ -768,6 +825,29 @@ impl Renderer {
         };
         self.built_in_post[kind as usize].pipelines.insert(key, pipeline);
         self.built_in_post[kind as usize].pipelines[&key].is_some()
+    }
+
+    /// Points the color table effect at the table of this frame.
+    fn bind_lut(&mut self) {
+        let texture = self.postfx.lut.and_then(|l| l.texture);
+        let i = PostFxKind::Lut as usize;
+        // The bind group holds a view: a table that was loaded again has a new one under the same number.
+        let uid = texture.and_then(|t| self.texture_uids.get(t.0 as usize).copied());
+        if self.lut_bound == uid && self.built_in_post[i].textures == [texture, None] {
+            return;
+        }
+        let resources = shader_resources(
+            &self.device,
+            &self.shader_layout,
+            &self.texture_samplers,
+            &self.white,
+            &self.textures,
+            &self.built_in_post[i].params,
+            [texture, None],
+        );
+        self.built_in_post[i].resources = resources;
+        self.built_in_post[i].textures = [texture, None];
+        self.lut_bound = uid;
     }
 
     /// Clamps the effect settings the profile cannot afford and says so once. Bloom loses taps and

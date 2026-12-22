@@ -21,6 +21,7 @@ mod camera;
 mod compass;
 mod drops;
 mod interaction;
+mod paint;
 mod shape;
 mod tools;
 pub(crate) use camera::has_camera;
@@ -174,6 +175,8 @@ impl ColliderOverlay {
 
 pub struct SceneView {
     gpu: Option<egui_wgpu::RenderState>,
+    /// The interface pass being drawn.
+    pass: u64,
     renderer: Option<Renderer>,
     target: Option<Target>,
     cam: Fly,
@@ -187,6 +190,7 @@ pub struct SceneView {
     grid: bool,
     colliders: ColliderOverlay,
     shape: Option<shape::Session>,
+    brush: paint::Brush,
     move_step: f32,
     rotate_step_deg: f32,
     scale_step: f32,
@@ -236,6 +240,7 @@ impl SceneView {
         Self {
             gpu: None,
             renderer: None,
+            pass: 0,
             target: None,
             cam: Fly::default(),
             projection: Projection::Scene,
@@ -248,6 +253,7 @@ impl SceneView {
             grid: true,
             colliders: ColliderOverlay::default(),
             shape: None,
+            brush: paint::Brush::default(),
             move_step: 0.5,
             rotate_step_deg: 15.0,
             scale_step: 0.1,
@@ -320,6 +326,19 @@ impl SceneView {
         spawn_point(self.cam.pos, self.cam.forward())
     }
 
+    /// The first look at a scene with a landscape: from its camera, since the usual place near the origin may be underground.
+    pub fn start_view(&mut self, doc: &SceneDocument) {
+        let scene = &doc.world.scene;
+        if doc.world.terrains.is_empty() {
+            return;
+        }
+        if let Some(id) = scene.active_camera_node() {
+            let (_, rotation, position) = scene.world_matrix(id).to_scale_rotation_translation();
+            let (yaw, pitch, _) = rotation.to_euler(engine::EulerRot::YXZ);
+            self.cam = Fly { pos: position, yaw, pitch, ..Fly::default() };
+        }
+    }
+
     /// Moves the camera so the node fills the view.
     pub fn focus(&mut self, doc: &SceneDocument, id: &NodeId) {
         // The whole selection, when the node belongs to one.
@@ -373,6 +392,15 @@ impl SceneView {
         let saved = doc.world.scene.camera;
         doc.world.scene.camera = cam;
         doc.world.canvas.set_output_size(target.size.0, target.size.1);
+        // The panel that asks for it draws after the view, so its wish is one pass old.
+        let moment = doc.moment.clone().filter(|m| m.pass + 2 >= self.pass);
+        let shown = moment.as_ref().and_then(|m| {
+            let owner = doc.object(&m.owner)?;
+            engine::sequence::preview(&mut doc.world, owner, m.time)
+        });
+        if let Some(camera) = shown.as_ref().and_then(|s| s.camera).filter(|_| moment.is_some_and(|m| m.look)) {
+            doc.world.scene.camera = camera;
+        }
         let mut masked = Vec::new();
         for (oid, branch) in doc.mask() {
             let node = &mut doc.world.scene[oid];
@@ -382,6 +410,7 @@ impl SceneView {
                 masked.push((oid, node.visible, node.mesh.take()));
             }
         }
+        doc.world.prepare_view();
         let world = &doc.world;
         let result = crate::workspace::run_guarded(|| r.render_to_view(world, &target.view, VIEW_FORMAT));
         doc.world.scene.camera = saved;
@@ -391,6 +420,9 @@ impl SceneView {
             if mesh.is_some() {
                 doc.world.scene[oid].mesh = mesh;
             }
+        }
+        if let Some(shown) = shown {
+            shown.restore(&mut doc.world);
         }
         self.error = match result {
             Ok(Ok(_)) => None,
@@ -428,12 +460,17 @@ impl SceneView {
         self.interact(ui, &response, doc, hierarchy, events);
         self.commit_navigation(ui.ctx(), doc, before, events);
         self.drop_assets(&response, doc, events);
+        self.pass = ui.ctx().cumulative_pass_nr();
         self.render(doc);
+        if doc.world.view_is_growing() {
+            ui.ctx().request_repaint();
+        }
         if let Some(target) = &self.target {
             ui.painter().image(target.id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.overlay(ui, rect, doc);
         self.paint_ghost(ui, rect, doc);
+        self.paint_cursor(ui, rect, doc);
         if response.has_focus() {
             theme::focus_ring(ui, rect.shrink(1.));
         }
@@ -451,6 +488,7 @@ impl SceneView {
         self.orientation_gizmo(ui, rect, doc);
         self.commit_navigation(ui.ctx(), doc, before, events);
         self.shape_controls(ui, rect, doc);
+        self.paint_controls(ui, rect, doc, events);
         self.isolation_pill(ui, rect, doc);
         self.camera_preview(ui, rect, doc, events);
     }
@@ -684,7 +722,7 @@ impl SceneView {
     }
 
     /// Escape belongs to the view itself. Every other key is a command of the workspace.
-    fn keys(&mut self, ui: &egui::Ui, response: &egui::Response, doc: &mut SceneDocument) {
+    fn keys(&mut self, ui: &egui::Ui, response: &egui::Response, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         if self.dragging.is_some() || self.candidate.is_some() || self.marquee.is_some() {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.candidate = None;
@@ -703,11 +741,14 @@ impl SceneView {
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.finish_shape();
+            if let Err(e) = self.finish_paint(doc) {
+                events.push(SceneEvent::Error(e));
+            }
         }
     }
 
     fn gizmo(&self, doc: &SceneDocument, cam: &Camera, screen: Vec2) -> Option<Gizmo> {
-        if self.tool == Tool::Select || !self.handles || self.clean {
+        if self.tool == Tool::Select || !self.handles || self.clean || self.painting() {
             return None;
         }
         if self.shape.is_some() {

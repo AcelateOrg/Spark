@@ -164,8 +164,11 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
     let mut snapshots = Vec::with_capacity(rep.sent.len());
     for s in &rep.sent {
         let fields = fields_of(lua, s)?;
-        let transform =
-            with(lua, |w| Ok(w.scene.get(s.oid).map(|o| (mm(o.transform.position), quat16(o.transform.rotation), o.transform.scale))))?;
+        let transform = with(lua, |w| {
+            Ok(w.scene
+                .get(s.oid)
+                .map(|o| (mm(o.transform.position, spark_core::origin::offset(w, s.oid)), quat16(o.transform.rotation), o.transform.scale)))
+        })?;
         snapshots.push((transform, fields));
     }
     let mut changes = Vec::new();
@@ -204,7 +207,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
                 && !v.contains_key(&s.owner)
                 && let Some(o) = w.scene.get(s.oid)
             {
-                v.insert(s.owner, o.transform.position);
+                v.insert(s.owner, near(mm(o.transform.position, spark_core::origin::offset(w, s.oid)), Vec3::ZERO));
             }
         }
         Ok(v)
@@ -243,7 +246,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             }
             // Too far from this player: it waits (dirty) until it comes near.
             if let (Some(range), Some(view), false) = (rep.relevance, viewpoints.get(&peer), s.always) {
-                let p = Vec3::new(s.pos[0] as f32, s.pos[1] as f32, s.pos[2] as f32) / 1000.0;
+                let p = near(s.pos, Vec3::ZERO);
                 if f64::from(p.distance(*view)) > range {
                     continue;
                 }
@@ -319,6 +322,7 @@ pub(crate) fn host_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         if !advance_sequence(&mut s.last_owned_sequence, sequence) {
             continue;
         }
+        let pos = near(pos, offset_of(lua, s.oid)?);
         let ok = match &s.validate {
             Some(key) => {
                 let f: mlua::Function = lua.registry_value(key)?;
@@ -362,8 +366,11 @@ pub(crate) fn correct(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net
     if owner == spark_net::HOST {
         return Ok(());
     }
-    let Some((pos, rot, scale)) =
-        with(lua, |w| Ok(w.scene.get(oid).map(|o| (mm(o.transform.position), quat16(o.transform.rotation), o.transform.scale))))?
+    let Some((pos, rot, scale)) = with(lua, |w| {
+        Ok(w.scene
+            .get(oid)
+            .map(|o| (mm(o.transform.position, spark_core::origin::offset(w, oid)), quat16(o.transform.rotation), o.transform.scale)))
+    })?
     else {
         return Ok(());
     };

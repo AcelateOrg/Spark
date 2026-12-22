@@ -162,6 +162,14 @@ impl Trails {
         self.trails.get_mut(&owner)
     }
 
+    /// Moves the samples; returns the objects that draw them.
+    pub(crate) fn shift(&mut self, by: Vec3) -> Vec<ObjectId> {
+        for trail in self.trails.values_mut() {
+            trail.samples.iter_mut().for_each(|s| s.position += by);
+        }
+        self.trails.values().filter_map(|t| t.drawn.map(|d| d.0)).collect()
+    }
+
     pub fn len(&self) -> usize {
         self.trails.len()
     }
@@ -386,6 +394,14 @@ pub struct Lines {
 }
 
 impl Lines {
+    /// Moves the points; returns the objects that draw them.
+    pub(crate) fn shift(&mut self, by: Vec3) -> Vec<ObjectId> {
+        for line in self.lines.values_mut() {
+            line.spec.points.iter_mut().for_each(|p| *p += by);
+        }
+        self.lines.values().filter_map(|l| l.drawn.map(|d| d.0)).collect()
+    }
+
     pub fn get(&self, id: u64) -> Option<&LineSpec> {
         self.lines.get(&id).map(|l| &l.spec)
     }

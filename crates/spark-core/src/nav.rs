@@ -17,17 +17,162 @@ pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
         return Err("nav: there is no physics".into());
     }
     crate::physics::sync(world).map_err(|e| format!("nav: {e}"))?;
-    let physics = &world.physics;
-    spark_nav::bake_with(
-        spec,
-        |origin, max_dist| {
-            physics.raycast_with(origin, Vec3::NEG_Y, max_dist, &spec.query).map(|hit| (hit.point, hit.normal, hit.distance))
-        },
-        |radius, height, at| {
-            let body = Shape::Capsule { radius, height };
-            physics.overlap(body, at, Quat::IDENTITY, &spec.query).is_empty()
-        },
-    )
+    let mut grid = NavGrid::unbaked(spec, MAX_CELLS)?;
+    let all: Vec<usize> = (0..grid.tile_count().0).collect();
+    for (t, tile) in bake_tiles(world, &grid, spec, &all) {
+        grid.put_tile(t, tile);
+    }
+    connect(&grid, &all);
+    if grid.is_empty() {
+        return Err(NO_FLOOR.into());
+    }
+    Ok(grid)
+}
+
+/// Bakes tiles of `grid` on every core. The physics world has to be in step with the scene.
+fn bake_tiles(world: &World, grid: &NavGrid, spec: &NavSpec, tiles: &[usize]) -> Vec<(usize, Tile)> {
+    let (physics, sets, scene, terrains) = (&world.physics, &world.instances, &world.scene, &world.terrains);
+    crate::tasks::map(tiles, 1, |&t| {
+        let ([x0, z0], [x1, z1]) = grid.tile_rect(t);
+        // Trunks of far plants have no bodies yet, but nobody should plan a way through them.
+        let pad = Vec3::new(spec.radius, 0.0, spec.radius);
+        let trunks =
+            crate::instances::trunks(sets, scene, terrains, Vec3::new(x0, spec.min.y, z0) - pad, Vec3::new(x1, spec.max.y, z1) + pad);
+        let tile = spark_nav::bake_tile(
+            grid,
+            spec,
+            t,
+            |origin, max_dist| {
+                physics.raycast_with(origin, Vec3::NEG_Y, max_dist, &spec.query).map(|hit| (hit.point, hit.normal, hit.distance))
+            },
+            |radius, height, at| {
+                trunks.iter().all(|&(p, r, h)| {
+                    let apart = Vec3::new(p.x - at.x, 0.0, p.z - at.z).length() >= r + radius;
+                    apart || at.y - height * 0.5 >= p.y + h || at.y + height * 0.5 <= p.y
+                }) && physics.overlap(Shape::Capsule { radius, height }, at, Quat::IDENTITY, &spec.query).is_empty()
+            },
+        );
+        (t, tile)
+    })
+}
+
+/// Starts baking a large area tile by tile, the tiles near the camera and the agents first. `speed` is the number of
+/// tiles per fixed step; `wait` bakes everything now. Returns the number of tiles.
+pub fn bake_world(world: &mut World, spec: &NavSpec, speed: usize, wait: bool) -> Result<usize, String> {
+    if !world.physics.has_backend() {
+        return Err("nav: there is no physics".into());
+    }
+    let grid = NavGrid::unbaked(spec, MAX_WORLD_CELLS)?;
+    let count = grid.tile_count().0;
+    world.nav.set_grid(grid);
+    let ground = world.terrains.iter().map(|(id, t)| (id.0, t.stamp())).collect();
+    world.nav.baking = Some(Baking { spec: spec.clone(), speed: speed.max(1), waiting: (0..count).collect(), ground });
+    if wait {
+        crate::physics::sync(world).map_err(|e| format!("nav: {e}"))?;
+        while !world.nav.baking.as_ref().is_none_or(|b| b.waiting.is_empty()) {
+            bake_more(world, 256);
+        }
+        if world.nav.grid.is_empty() {
+            return Err(NO_FLOOR.into());
+        }
+    }
+    Ok(count)
+}
+
+/// Has the tiles that touch a box baked again: something was built or torn down there. Returns their number.
+pub fn refresh(world: &mut World, min: Vec3, max: Vec3) -> usize {
+    let tiles = world.nav.grid.tiles_in([min.x, min.z], [max.x, max.z]);
+    let Some(baking) = &mut world.nav.baking else { return 0 };
+    baking.waiting.extend(&tiles);
+    tiles.len()
+}
+
+/// Share of the tiles that are baked, 0..1.
+pub fn ready(world: &World) -> f32 {
+    match &world.nav.baking {
+        Some(b) => 1.0 - b.waiting.len() as f32 / world.nav.grid.tile_count().0.max(1) as f32,
+        None if world.nav.grid.is_empty() && world.nav.mesh.is_none() => 0.0,
+        None => 1.0,
+    }
+}
+
+/// Notices sculpted terrain and bakes the tiles whose turn it is.
+fn keep_baking(world: &mut World) {
+    if world.nav.baking.is_none() {
+        return;
+    }
+    let mut changed = Vec::new();
+    for (id, terrain) in world.terrains.iter() {
+        let known = world.nav.baking.as_ref().and_then(|b| b.ground.get(&id.0).copied());
+        if known == Some(terrain.stamp()) {
+            continue;
+        }
+        let half = terrain.size() * 0.5;
+        let (min, max) = known.and_then(|s| terrain.changes_since(s)).unwrap_or((-half, half));
+        let place = terrain.object().map_or(crate::Mat4::IDENTITY, |o| world.scene.world_matrix(o));
+        let corners =
+            [(min.x, min.y), (max.x, min.y), (min.x, max.y), (max.x, max.y)].map(|(x, z)| place.transform_point3(Vec3::new(x, 0.0, z)));
+        let (lo, hi) = corners.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+        changed.push((id.0, terrain.stamp(), lo, hi));
+    }
+    for (id, stamp, min, max) in changed {
+        refresh(world, min, max);
+        if let Some(b) = &mut world.nav.baking {
+            b.ground.insert(id, stamp);
+        }
+    }
+    let count = world.nav.baking.as_ref().map_or(0, |b| if b.waiting.is_empty() { 0 } else { b.speed });
+    if count > 0 {
+        bake_more(world, count);
+    }
+}
+
+/// Works out on every core how the changed tiles hang together, so that the next search need not.
+fn connect(grid: &NavGrid, tiles: &[usize]) {
+    crate::tasks::map(tiles, 1, |&t| grid.label_tile(t));
+    // A new tile also changes the steps out of the tiles around it.
+    let around: std::collections::BTreeSet<usize> = tiles
+        .iter()
+        .flat_map(|&t| {
+            let ([x0, z0], [x1, z1]) = grid.tile_rect(t);
+            grid.tiles_in([x0 - 0.01, z0 - 0.01], [x1 + 0.01, z1 + 0.01])
+        })
+        .collect();
+    crate::tasks::map(&Vec::from_iter(around), 1, |&t| grid.link_tile(t));
+}
+
+fn bake_more(world: &mut World, count: usize) {
+    let Some(mut baking) = world.nav.baking.take() else { return };
+    let grid = &world.nav.grid;
+    let mut eyes = vec![world.scene.camera.position];
+    eyes.extend(world.nav.agents.keys().take(64).map(|&id| world.scene.world_position(id)));
+    let far = |t: usize| {
+        let ([x0, z0], [x1, z1]) = grid.tile_rect(t);
+        eyes.iter().map(|e| (e.x - e.x.clamp(x0, x1)).hypot(e.z - e.z.clamp(z0, z1))).fold(f32::INFINITY, f32::min)
+    };
+    let mut next: Vec<(f32, usize)> = baking.waiting.iter().map(|&t| (far(t), t)).collect();
+    let count = count.min(next.len());
+    if count < next.len() {
+        next.select_nth_unstable_by(count, |a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
+    let next: Vec<usize> = next[..count].iter().map(|n| n.1).collect();
+    let made = bake_tiles(world, grid, &baking.spec, &next);
+    let regions = world.nav.carve_regions();
+    for (t, tile) in made {
+        baking.waiting.remove(&t);
+        world.nav.grid.put_tile(t, tile);
+        let ([x0, z0], [x1, z1]) = world.nav.grid.tile_rect(t);
+        world.nav.grid.apply_carves(&regions, (Vec3::new(x0, 0.0, z0), Vec3::new(x1, 0.0, z1)));
+    }
+    connect(&world.nav.grid, &next);
+    let last = baking.waiting.is_empty();
+    world.nav.baking = Some(baking);
+    for agent in world.nav.agents.values_mut() {
+        // The numbers of places in the rest of a way may be old, and one without a way may have one now.
+        if agent.rest.is_some() || (last && !agent.arrived() && !agent.walking()) {
+            agent.replan = true;
+        }
+    }
 }
 
 /// Bakes a polygon [`NavMesh`] from the world's static physics geometry.
@@ -65,8 +210,15 @@ fn refresh_carves(world: &mut World) {
     }
     let regions: Vec<(Vec3, Vec3)> = wanted.iter().map(|&(_, min, max)| (min, max)).collect();
     let span = union_span(carve_span(&regions), carve_span(&world.nav.carve_regions()));
-    world.nav.carves = wanted;
-    let grid_changed = world.nav.grid.apply_carves(&regions, span);
+    let before = std::mem::replace(&mut world.nav.carves, wanted);
+    // Only around what moved: two obstacles may stand at opposite ends of the world.
+    let now = &world.nav.carves;
+    let moved: Vec<(Vec3, Vec3)> =
+        before.iter().filter(|o| !now.contains(o)).chain(now.iter().filter(|o| !before.contains(o))).map(|o| (o.1, o.2)).collect();
+    let mut grid_changed = false;
+    for part in moved {
+        grid_changed |= world.nav.grid.apply_carves(&regions, part);
+    }
     let mesh_changed = world.nav.mesh.as_mut().is_some_and(|m| m.apply_carves(&regions, span));
     if grid_changed || mesh_changed {
         for agent in world.nav.agents.values_mut() {
@@ -98,8 +250,8 @@ pub fn go_on(
         return false;
     }
     let from = feet(world, id);
-    match world.nav.route(from, target, mode) {
-        Some((path, steps)) => {
+    match world.nav.plan(from, target, mode) {
+        Some(Route { path, steps, rest }) => {
             let arrived = path.is_empty();
             world.nav.agents.insert(
                 id,
@@ -112,6 +264,7 @@ pub fn go_on(
                     mode,
                     path,
                     steps,
+                    rest,
                     next: 0,
                     velocity: Vec3::ZERO,
                     target,
@@ -223,11 +376,11 @@ fn choose_velocity(preferred: Vec3, here: Vec3, agents: &[Body], horizon: f32) -
 /// A failed replan is a pause, not an arrival. Keep the target so opening a door or restoring a
 /// link can restart this agent, without searching for an impossible route on every fixed step.
 fn replan(nav: &Nav, agent: &mut Agent, here: Vec3) {
-    let route = nav.route(here, agent.target, agent.mode);
+    let route = nav.plan(here, agent.target, agent.mode);
     agent.replan = false;
     agent.next = 0;
-    agent.arrived = route.as_ref().is_some_and(|(path, _)| path.is_empty());
-    (agent.path, agent.steps) = route.unwrap_or_default();
+    agent.arrived = route.as_ref().is_some_and(|r| r.path.is_empty() && r.rest.is_none());
+    Route { path: agent.path, steps: agent.steps, rest: agent.rest } = route.unwrap_or_default();
     if !agent.walking() {
         agent.velocity = Vec3::ZERO;
     }
@@ -239,6 +392,7 @@ pub fn update(world: &mut World, dt: f32) {
         return;
     }
     world.nav.obstacles.retain(|id, _| world.scene.contains(*id));
+    keep_baking(world);
     // Re-cut the tiles a moved carving obstacle covers before the agents look at their routes.
     refresh_carves(world);
     if world.nav.agents.is_empty() {
@@ -279,6 +433,21 @@ pub fn update(world: &mut World, dt: f32) {
         let here = places[i].1;
         if a.replan {
             replan(&world.nav, a, here);
+        }
+        // Walk out the next part of a long way before the last corner of this one is reached.
+        while a.next + 1 >= a.path.len()
+            && let Some(rest) = a.rest.take()
+        {
+            let Some(more) = world.nav.extend(&rest, a.target) else {
+                replan(&world.nav, a, here);
+                break;
+            };
+            a.path.drain(..a.next);
+            a.steps.drain(..a.next);
+            a.next = 0;
+            a.path.extend(more.path);
+            a.steps.extend(more.steps);
+            a.rest = more.rest;
         }
         if !a.walking() {
             continue;

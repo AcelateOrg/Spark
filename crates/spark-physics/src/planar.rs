@@ -63,6 +63,7 @@ struct MotionSettings {
     damping: f32,
     angular_damping: f32,
     ccd: bool,
+    solver_iterations: u32,
 }
 
 impl From<&Body2d> for MotionSettings {
@@ -73,6 +74,7 @@ impl From<&Body2d> for MotionSettings {
             damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            solver_iterations: b.solver_iterations,
         }
     }
 }
@@ -84,6 +86,7 @@ impl MotionSettings {
         rb.set_linear_damping(self.damping);
         rb.set_angular_damping(self.angular_damping);
         rb.enable_ccd(self.ccd);
+        rb.set_additional_solver_iterations(self.solver_iterations.min(64) as usize);
     }
 }
 
@@ -369,6 +372,7 @@ impl RapierBackend2d {
 
 impl PhysicsBackend2d for RapierBackend2d {
     fn step(&mut self, world: &mut World, dt: f32) {
+        spark_core::tasks::threads();
         self.world.gravity = rv(world.physics2d().gravity);
         self.world.integration_parameters.dt = dt;
         if let Err(e) = self.sync_bodies(world, true) {

@@ -6,6 +6,11 @@
       "doc": "Keys accepted by input.down / pressed / released / repeated and sent by key_pressed / key_released\n(physical US-layout positions). Aliases: shift ctrl alt super esc return - = [ ] \\ ; ' , . / ` del ins pgup pgdn ..."
     },
     {
+      "name": "Layers",
+      "def": "number | { number } | \"all\" | \"none\"",
+      "doc": "Render layers: one number 1 to 32, a list of them, \"all\" or \"none\"."
+    },
+    {
       "name": "MouseButton",
       "def": "\"left\" | \"right\" | \"middle\" | \"back\" | \"forward\"",
       "doc": ""
@@ -84,7 +89,7 @@
     },
     {
       "name": "BodySpec",
-      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }",
+      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: vector?, }",
       "doc": "",
       "fields": [
         {
@@ -168,6 +173,11 @@
           "doc": "Continuous collision detection for fast objects (bullets).\nDefault false."
         },
         {
+          "name": "solver_iterations",
+          "ty": "number?",
+          "doc": "Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the\nbottom of a tall stack stays firm without making the whole world more expensive.\nRange 0 to 64. Default 0."
+        },
+        {
           "name": "velocity",
           "ty": "vector?",
           "doc": "World-space velocity (m/s). Written back by the simulation; set it to change it.\nUnit: m/s. Default vec3(0, 0, 0)."
@@ -218,7 +228,7 @@
     },
     {
       "name": "Body2dSpec",
-      "def": "{ type: BodyType?, shape: (\"box\" | \"circle\" | \"capsule\")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: number?, }",
+      "def": "{ type: BodyType?, shape: (\"box\" | \"circle\" | \"capsule\")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: number?, }",
       "doc": "",
       "fields": [
         {
@@ -302,6 +312,11 @@
           "doc": "Enables continuous collision detection for fast bodies.\nDefault false."
         },
         {
+          "name": "solver_iterations",
+          "ty": "number?",
+          "doc": "Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the\nbottom of a tall stack stays firm without making the whole world more expensive.\nRange 0 to 64. Default 0."
+        },
+        {
           "name": "velocity",
           "ty": "vector?",
           "doc": "Current linear velocity in world XY coordinates.\nDefault vec3(0, 0, 0)."
@@ -315,13 +330,13 @@
     },
     {
       "name": "LightOptions",
-      "def": "{ type: (\"point\" | \"spot\")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, }",
+      "def": "{ type: (\"point\" | \"spot\" | \"rect\")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, angle: number?, softness: number?, width: number?, height: number?, }",
       "doc": "",
       "fields": [
         {
           "name": "type",
-          "ty": "(\"point\" | \"spot\")?",
-          "doc": "Point or spot (Luau: `light.type`, `\"point\"` / `\"spot\"`).\nDefault \"point\"."
+          "ty": "(\"point\" | \"spot\" | \"rect\")?",
+          "doc": "Point, spot or rectangle (Luau: `light.type`, `\"point\"` / `\"spot\"` / `\"rect\"`).\nDefault \"point\"."
         },
         {
           "name": "color",
@@ -341,7 +356,22 @@
         {
           "name": "shadows",
           "ty": "boolean?",
-          "doc": "Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).\nDefault false."
+          "doc": "Casts shadows (see `RenderSettings::light_shadows`).\nDefault false."
+        },
+        {
+          "name": "layers",
+          "ty": "number?",
+          "doc": "Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a\nlayer with it (`Material::layers`).\nDefault 1048575."
+        },
+        {
+          "name": "cookie",
+          "ty": "Texture?",
+          "doc": "Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped\naround a point light (longitude / latitude), shown on the face of a rectangle light."
+        },
+        {
+          "name": "profile",
+          "ty": "Texture?",
+          "doc": "Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction."
         },
         {
           "name": "angle",
@@ -352,18 +382,28 @@
           "name": "softness",
           "ty": "number?",
           "doc": "0..1 = blurry edge.\nRange 0 to 1. Default 0.3.\nUsed by \"spot\"."
+        },
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "Side along the object's X in meters.\nRange 0.01 to 1000 m. Default 1.\nUsed by \"rect\"."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Side along the object's Y in meters.\nRange 0.01 to 1000 m. Default 1.\nUsed by \"rect\"."
         }
       ]
     },
     {
       "name": "LightSpec",
-      "def": "{ type: (\"point\" | \"spot\")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }",
+      "def": "{ type: (\"point\" | \"spot\" | \"rect\")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, angle: number?, softness: number?, width: number?, height: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }",
       "doc": "",
       "fields": [
         {
           "name": "type",
-          "ty": "(\"point\" | \"spot\")?",
-          "doc": "Point or spot (Luau: `light.type`, `\"point\"` / `\"spot\"`).\nDefault \"point\"."
+          "ty": "(\"point\" | \"spot\" | \"rect\")?",
+          "doc": "Point, spot or rectangle (Luau: `light.type`, `\"point\"` / `\"spot\"` / `\"rect\"`).\nDefault \"point\"."
         },
         {
           "name": "color",
@@ -383,7 +423,22 @@
         {
           "name": "shadows",
           "ty": "boolean?",
-          "doc": "Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).\nDefault false."
+          "doc": "Casts shadows (see `RenderSettings::light_shadows`).\nDefault false."
+        },
+        {
+          "name": "layers",
+          "ty": "number?",
+          "doc": "Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a\nlayer with it (`Material::layers`).\nDefault 1048575."
+        },
+        {
+          "name": "cookie",
+          "ty": "Texture?",
+          "doc": "Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped\naround a point light (longitude / latitude), shown on the face of a rectangle light."
+        },
+        {
+          "name": "profile",
+          "ty": "Texture?",
+          "doc": "Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction."
         },
         {
           "name": "angle",
@@ -394,6 +449,16 @@
           "name": "softness",
           "ty": "number?",
           "doc": "0..1 = blurry edge.\nRange 0 to 1. Default 0.3.\nUsed by \"spot\"."
+        },
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "Side along the object's X in meters.\nRange 0.01 to 1000 m. Default 1.\nUsed by \"rect\"."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Side along the object's Y in meters.\nRange 0.01 to 1000 m. Default 1.\nUsed by \"rect\"."
         },
         {
           "name": "position",
@@ -419,7 +484,7 @@
     },
     {
       "name": "SpawnProps",
-      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | \"point\" | \"spot\" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
+      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, render_layers: number?, anisotropy: number?, anisotropy_rotation: number?, height_scale: number?, detail_tiling: number?, detail_strength: number?, offset: vector?, billboard: (\"none\" | \"full\" | \"upright\")?, outline_width: number?, outline_color: ColorLike?, outline_through: boolean?, wind: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | \"point\" | \"spot\" | \"rect\" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, height_map: (Texture | string | false)?, detail_map: (Texture | string | false)?, detail_normal_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
       "doc": "",
       "fields": [
         {
@@ -498,6 +563,66 @@
           "doc": "Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.\nRange 0 to 1. Default 0.3."
         },
         {
+          "name": "render_layers",
+          "ty": "number?",
+          "doc": "Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.\nDefault 1048575."
+        },
+        {
+          "name": "anisotropy",
+          "ty": "number?",
+          "doc": "Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round\nhighlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.\nRange -1 to 1. Default 0."
+        },
+        {
+          "name": "anisotropy_rotation",
+          "ty": "number?",
+          "doc": "Turns the stretch direction counter-clockwise from the texture's U, radians."
+        },
+        {
+          "name": "height_scale",
+          "ty": "number?",
+          "doc": "Depth of the height map as a share of one texture repeat (0.05 = a 5 cm deep joint on a 1 m tile).\nRange 0 to 0.5. Default 0.05."
+        },
+        {
+          "name": "detail_tiling",
+          "ty": "number?",
+          "doc": "Repeats of the detail maps over one repeat of the base texture.\nRange 0.01 to 1000. Default 8."
+        },
+        {
+          "name": "detail_strength",
+          "ty": "number?",
+          "doc": "Strength of both detail maps, 0..1.\nRange 0 to 1. Default 1."
+        },
+        {
+          "name": "offset",
+          "ty": "vector?",
+          "doc": "Shifts the texture, in repeats: scrolling water, a frame of a sprite sheet. Only the part after the point counts.\nDefault vec3(0, 0, 0)."
+        },
+        {
+          "name": "billboard",
+          "ty": "(\"none\" | \"full\" | \"upright\")?",
+          "doc": "The object turns to the camera by itself.\nDefault \"none\"."
+        },
+        {
+          "name": "outline_width",
+          "ty": "number?",
+          "doc": "Width of the line around the object, in pixels of a 1080 pixels high screen (0 = no outline).\nRange 0 to 32. Default 0."
+        },
+        {
+          "name": "outline_color",
+          "ty": "ColorLike?",
+          "doc": "Color of the outline.\nDefault rgba(1, 0.8, 0.2, 1)."
+        },
+        {
+          "name": "outline_through",
+          "ty": "boolean?",
+          "doc": "The outline shows through whatever stands in front of the object.\nDefault false."
+        },
+        {
+          "name": "wind",
+          "ty": "number?",
+          "doc": "How much the wind of the scene bends the object: 0 = not at all, 1 = like grass. It bends more towards the top.\nRange 0 to 4. Default 0."
+        },
+        {
           "name": "parent",
           "ty": "Object?",
           "doc": "Parent object; position, rotation and scale are then relative to it."
@@ -514,8 +639,8 @@
         },
         {
           "name": "light",
-          "ty": "(true | \"point\" | \"spot\" | LightOptions)?",
-          "doc": "Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`."
+          "ty": "(true | \"point\" | \"spot\" | \"rect\" | LightOptions)?",
+          "doc": "Adds a point (`true`), spot or rect light. Set position, rotation, parent and name on the object, not inside `light`."
         },
         {
           "name": "shader",
@@ -536,6 +661,21 @@
           "name": "emissive_map",
           "ty": "(Texture | string | false)?",
           "doc": "Where the surface glows (times `emissive`): a texture or an image path; `false` removes it."
+        },
+        {
+          "name": "height_map",
+          "ty": "(Texture | string | false)?",
+          "doc": "Relief (parallax): a grey image, white = high; `false` removes it."
+        },
+        {
+          "name": "detail_map",
+          "ty": "(Texture | string | false)?",
+          "doc": "Fine color for close-ups, repeated `detail_tiling` times; `false` removes it."
+        },
+        {
+          "name": "detail_normal_map",
+          "ty": "(Texture | string | false)?",
+          "doc": "Fine relief for close-ups, repeated `detail_tiling` times; `false` removes it."
         },
         {
           "name": "node",
@@ -1060,7 +1200,7 @@
     },
     {
       "name": "WaterSpec",
-      "def": "{ min: vector, max: vector, level: number, density: number?, drag: number?, angular_drag: number?, flow: vector?, waves: WaveSpec?, }",
+      "def": "{ min: vector, max: vector, level: number, density: number?, drag: number?, angular_drag: number?, flow: vector?, waves: WaveSpec?, look: (boolean | WaterLook)?, }",
       "doc": "",
       "fields": [
         {
@@ -1102,6 +1242,43 @@
           "name": "waves",
           "ty": "WaveSpec?",
           "doc": "Waves on top of `level`; the surface is flat when this is absent."
+        },
+        {
+          "name": "look",
+          "ty": "(boolean | WaterLook)?",
+          "doc": "Draws the surface: true for the usual look, or a table. Without it the volume is invisible.\nDefault none."
+        }
+      ]
+    },
+    {
+      "name": "WaterLook",
+      "def": "{ color: ColorLike?, clarity: number?, foam: number?, ripples: number?, caustics: number?, }",
+      "doc": "How a water volume is drawn: reflections, depth color, shore foam, light on the floor and the view from below.",
+      "fields": [
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": "Color of deep water."
+        },
+        {
+          "name": "clarity",
+          "ty": "number?",
+          "doc": "How many metres one can see through it."
+        },
+        {
+          "name": "foam",
+          "ty": "number?",
+          "doc": "Foam at the shore and on steep waves, 0..1."
+        },
+        {
+          "name": "ripples",
+          "ty": "number?",
+          "doc": "Strength of the small ripples; 0 is a mirror."
+        },
+        {
+          "name": "caustics",
+          "ty": "number?",
+          "doc": "Strength of the moving light on the floor."
         }
       ]
     },
@@ -2365,11 +2542,58 @@
     {
       "name": "TerrainHeight",
       "def": "((x: number, z: number) -> number) | string",
-      "doc": "A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat."
+      "doc": "A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image (8 or 16 bit PNG) or raw `.r16` path, or nil for flat."
+    },
+    {
+      "name": "TerrainHills",
+      "def": "{ height: number?, scale: number?, octaves: number?, gain: number?, ridges: number?, warp: number?, power: number?, seed: number?, }",
+      "doc": "Rolling land for `terrain.create`. The same numbers always give the same land.",
+      "fields": [
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Highest point in metres. Default 40."
+        },
+        {
+          "name": "scale",
+          "ty": "number?",
+          "doc": "Width of the largest hills in metres. Default 300."
+        },
+        {
+          "name": "octaves",
+          "ty": "number?",
+          "doc": "Layers of ever smaller detail, 1..12. Default 7."
+        },
+        {
+          "name": "gain",
+          "ty": "number?",
+          "doc": "Strength of each layer relative to the one before. Default 0.5."
+        },
+        {
+          "name": "ridges",
+          "ty": "number?",
+          "doc": "0 = round hills, 1 = sharp ridges. Default 0."
+        },
+        {
+          "name": "warp",
+          "ty": "number?",
+          "doc": "Bends the shapes, 0..1. Default 0.3."
+        },
+        {
+          "name": "power",
+          "ty": "number?",
+          "doc": "Above 1 flattens the valleys. Default 1.5."
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "Default 1."
+        }
+      ]
     },
     {
       "name": "TerrainSpec",
-      "def": "{ size: vector?, resolution: number?, height: TerrainHeight?, max_height: number?, layers: { TerrainLayer }, splat: (Texture | string)?, }",
+      "def": "{ size: vector?, resolution: number?, height: TerrainHeight?, hills: TerrainHills?, max_height: number?, layers: { TerrainLayer }, splat: (Texture | string)?, }",
       "doc": "Options of `terrain.create`. Omitted keys use the defaults below.",
       "fields": [
         {
@@ -2380,12 +2604,17 @@
         {
           "name": "resolution",
           "ty": "number?",
-          "doc": "Height samples per side, 2..513. Default 129."
+          "doc": "Height samples per side, 2..8193. Above 513 the terrain is drawn from a tree of pieces and stays cheap at any size.\nDefault: the size of the height image, else 129."
         },
         {
           "name": "height",
           "ty": "TerrainHeight?",
           "doc": "Height source: a function (x, z) -> metres, a greyscale image path (red channel: 0 = 0 m, 255 = max_height), or nil for a flat grid. Default nil."
+        },
+        {
+          "name": "hills",
+          "ty": "TerrainHills?",
+          "doc": "Hills made of noise instead of `height`."
         },
         {
           "name": "max_height",
@@ -2403,6 +2632,214 @@
           "doc": "Optional RGBA splat (image path or Texture): R, G, B and A weight layers 1..4. Without it slope and height rules pick the layers."
         }
       ]
+    },
+    {
+      "name": "PlantKind",
+      "def": "\"grass\" | \"flowers\" | \"bush\" | \"tree\" | \"pine\"",
+      "doc": ""
+    },
+    {
+      "name": "PlantOptions",
+      "def": "{ height: number?, seed: number?, detail: number?, color: ColorLike?, accent: ColorLike?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Height in metres; default depends on the plant."
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "Another number, another plant."
+        },
+        {
+          "name": "detail",
+          "ty": "number?",
+          "doc": "1 = all triangles, 0 = the coarsest shape. Default 1."
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "accent",
+          "ty": "ColorLike?",
+          "doc": "Trunk of trees, blossoms of flowers."
+        }
+      ]
+    },
+    {
+      "name": "InstanceItem",
+      "def": "{ position: vector, rotation: (number | vector)?, scale: number?, color: ColorLike?, }",
+      "doc": "One copy for `instances:add`.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "(number | vector)?",
+          "doc": "Euler angles, or a turn around the vertical axis."
+        },
+        {
+          "name": "scale",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": "Multiplies the color of the material."
+        }
+      ]
+    },
+    {
+      "name": "InstanceOptions",
+      "def": "{ material: (Material | Texture | ColorLike)?, distance: number?, thin_from: number?, shadow_distance: number?, cell: number?, solid: (boolean | { radius: number, height: number })?, impostor: (boolean | number)?, height: number?, seed: number?, color: ColorLike?, accent: ColorLike?, wind: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "material",
+          "ty": "(Material | Texture | ColorLike)?",
+          "doc": "For a Mesh pattern."
+        },
+        {
+          "name": "distance",
+          "ty": "number?",
+          "doc": "Metres at which the last copies vanish. Default 600."
+        },
+        {
+          "name": "thin_from",
+          "ty": "number?",
+          "doc": "Copies thin out from this share of the distance on, 0..1 (1 = never)."
+        },
+        {
+          "name": "shadow_distance",
+          "ty": "number?",
+          "doc": "Metres up to which copies cast shadows."
+        },
+        {
+          "name": "cell",
+          "ty": "number?",
+          "doc": "Size of the squares the copies are kept and culled in, in metres."
+        },
+        {
+          "name": "solid",
+          "ty": "(boolean | { radius: number, height: number })?",
+          "doc": "Bodies run into the copies: true takes the size of the mesh or trunk."
+        },
+        {
+          "name": "impostor",
+          "ty": "(boolean | number)?",
+          "doc": ""
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "Far copies become pictures of the object: true, or the number of views (1..32).\nThe next five are for the built-in plants only."
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "accent",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "wind",
+          "ty": "number?",
+          "doc": "How far the plant bends in `graphics.wind`, 0..4."
+        }
+      ]
+    },
+    {
+      "name": "FoliageRule",
+      "def": "{ terrain: Terrain?, density: number?, seed: number?, size: (number | { number })?, slope: (number | { number })?, altitude: { number }?, layers: (number | { number })?, align: number?, sink: number?, tint: (ColorLike | { ColorLike })?, patches: { size: number?, strength: number? }?, area: { number }?, mask: (Texture | string)?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "terrain",
+          "ty": "Terrain?",
+          "doc": "The ground. Without it the plants stand on the plane y = 0."
+        },
+        {
+          "name": "density",
+          "ty": "number?",
+          "doc": "Plants per square metre, 0..400. Default 1."
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "(number | { number })?",
+          "doc": "Smallest and largest scale. Default { 0.8, 1.2 }."
+        },
+        {
+          "name": "slope",
+          "ty": "(number | { number })?",
+          "doc": "Steepest ground in degrees, or { from, to }. Default 45."
+        },
+        {
+          "name": "altitude",
+          "ty": "{ number }?",
+          "doc": "Lowest and highest ground in metres."
+        },
+        {
+          "name": "layers",
+          "ty": "(number | { number })?",
+          "doc": "Terrain layers they grow on, 1..4. Default all."
+        },
+        {
+          "name": "align",
+          "ty": "number?",
+          "doc": "Leans them with the ground: 0 upright, 1 along its normal. Default 0."
+        },
+        {
+          "name": "sink",
+          "ty": "number?",
+          "doc": "Metres every plant is lowered into the ground."
+        },
+        {
+          "name": "tint",
+          "ty": "(ColorLike | { ColorLike })?",
+          "doc": "Colors are picked between two."
+        },
+        {
+          "name": "patches",
+          "ty": "{ size: number?, strength: number? }?",
+          "doc": "Groups of this size with bare ground between them; strength 0..1."
+        },
+        {
+          "name": "area",
+          "ty": "{ number }?",
+          "doc": "Only inside this rectangle of the ground: { x, z, width, depth }."
+        },
+        {
+          "name": "mask",
+          "ty": "(Texture | string)?",
+          "doc": "Picture over the terrain: white grows everywhere, black nowhere."
+        }
+      ]
+    },
+    {
+      "name": "FoliageOptions",
+      "def": "InstanceOptions & FoliageRule",
+      "doc": ""
     },
     {
       "name": "TrailAlign",
@@ -2490,6 +2927,93 @@
           "name": "camera_facing",
           "ty": "boolean?",
           "doc": "The ribbon faces the camera; false lays it flat on the ground.\nDefault true."
+        }
+      ]
+    },
+    {
+      "name": "LabelOptions",
+      "def": "SpawnProps & { size: number?, font: Font?, width: number?, align: (\"left\" | \"center\" | \"right\")?, line_height: number?, outline: number?, outline_color: ColorLike?, pixels: number?, }",
+      "doc": "Text standing in the scene: a name above a head, a sign, damage numbers. The result is an ordinary object that turns to\nthe camera (`billboard = \"none\"` keeps it still); it can also take every key of SpawnProps."
+    },
+    {
+      "name": "CameraOptions",
+      "def": "{ position: vector?, rotation: vector?, fov: number?, near: number?, far: number?, ortho: (number | false)?, layers: Layers?, object: Object?, target: Texture?, rect: { number }?, enabled: boolean?, every: number?, effects: boolean?, background: ColorLike?, order: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": "pose in the world, or relative to `object`; rotation in radians like `object.rotation`"
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "fov",
+          "ty": "number?",
+          "doc": "degrees, vertical field of view"
+        },
+        {
+          "name": "near",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "far",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "ortho",
+          "ty": "(number | false)?",
+          "doc": ""
+        },
+        {
+          "name": "layers",
+          "ty": "Layers?",
+          "doc": ""
+        },
+        {
+          "name": "object",
+          "ty": "Object?",
+          "doc": "the camera moves with this object"
+        },
+        {
+          "name": "target",
+          "ty": "Texture?",
+          "doc": "draw into this `Texture.target(width, height)`"
+        },
+        {
+          "name": "rect",
+          "ty": "{ number }?",
+          "doc": "or over a part of the screen, `{ x, y, width, height }` as shares of it (default all of it)"
+        },
+        {
+          "name": "enabled",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "every",
+          "ty": "number?",
+          "doc": "draw every n-th frame only (default 1)"
+        },
+        {
+          "name": "effects",
+          "ty": "boolean?",
+          "doc": "run the post effects of `graphics` on this picture too (default false)"
+        },
+        {
+          "name": "background",
+          "ty": "ColorLike?",
+          "doc": "color behind the scene instead of the sky; a transparent one leaves a texture empty there"
+        },
+        {
+          "name": "order",
+          "ty": "number?",
+          "doc": "views over the screen are drawn from the lowest to the highest"
         }
       ]
     },
@@ -2650,9 +3174,163 @@
       "doc": ""
     },
     {
+      "name": "LutSettings",
+      "def": "Texture | string | { texture: (Texture | string), strength: number? } | boolean",
+      "doc": "A color table: a `.cube` file, or an image of N squares of N x N pixels in one row. strength 0..1 (default 1)."
+    },
+    {
+      "name": "LensFlareSettings",
+      "def": "{ strength: number?, threshold: number?, ghosts: number?, spacing: number?, halo: number?, dispersion: number?, tint: ColorLike?, } | boolean",
+      "doc": "Ghosts and a halo around bright lights. threshold is the brightness that starts one (default 2), ghosts 0..8."
+    },
+    {
+      "name": "DynamicResolutionSettings",
+      "def": "{ fps: number?, min: number?, max: number? } | boolean",
+      "doc": "Lowers and raises the size of the 3D image to hold a frame rate: fps to hold (default 60), scale between min and max."
+    },
+    {
       "name": "VignetteSettings",
       "def": "{ strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean",
       "doc": ""
+    },
+    {
+      "name": "PostZoneSpec",
+      "def": "{ position: vector?, rotation: vector?, size: (vector | number)?, blend: number?, priority: number?, weight: number?, bloom: BloomSettings?, auto_exposure: AutoExposureSettings?, ssao: SsaoSettings?, motion_blur: MotionBlurSettings?, dof: DofSettings?, color_grading: ColorGradingSettings?, vignette: VignetteSettings?, film_grain: FilmGrainSettings?, chromatic_aberration: ChromaticAberrationSettings?, lens_flare: LensFlareSettings?, lut: LutSettings?, }",
+      "doc": "Effects of a place: inside the box they replace those of `graphics`, `blend` meters around it they fade in.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "(vector | number)?",
+          "doc": "size of the box, or one number for a cube; nil = everywhere"
+        },
+        {
+          "name": "blend",
+          "ty": "number?",
+          "doc": "meters around the box over which the effects fade in (default 1)"
+        },
+        {
+          "name": "priority",
+          "ty": "number?",
+          "doc": "where zones overlap the higher one is applied last"
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": "0..1, for fading a zone by script"
+        },
+        {
+          "name": "bloom",
+          "ty": "BloomSettings?",
+          "doc": ""
+        },
+        {
+          "name": "auto_exposure",
+          "ty": "AutoExposureSettings?",
+          "doc": ""
+        },
+        {
+          "name": "ssao",
+          "ty": "SsaoSettings?",
+          "doc": ""
+        },
+        {
+          "name": "motion_blur",
+          "ty": "MotionBlurSettings?",
+          "doc": ""
+        },
+        {
+          "name": "dof",
+          "ty": "DofSettings?",
+          "doc": ""
+        },
+        {
+          "name": "color_grading",
+          "ty": "ColorGradingSettings?",
+          "doc": ""
+        },
+        {
+          "name": "vignette",
+          "ty": "VignetteSettings?",
+          "doc": ""
+        },
+        {
+          "name": "film_grain",
+          "ty": "FilmGrainSettings?",
+          "doc": ""
+        },
+        {
+          "name": "chromatic_aberration",
+          "ty": "ChromaticAberrationSettings?",
+          "doc": ""
+        },
+        {
+          "name": "lens_flare",
+          "ty": "LensFlareSettings?",
+          "doc": ""
+        },
+        {
+          "name": "lut",
+          "ty": "LutSettings?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "FogZoneSpec",
+      "def": "{ position: vector?, rotation: vector?, size: (vector | number)?, shape: (\"box\" | \"sphere\")?, color: ColorLike?, density: number?, softness: number?, falloff: number?, }",
+      "doc": "A cloud of fog in a box or a ball: mist in a valley, smoke in a room.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "(vector | number)?",
+          "doc": ""
+        },
+        {
+          "name": "shape",
+          "ty": "(\"box\" | \"sphere\")?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "density",
+          "ty": "number?",
+          "doc": "how thick it is, per meter (default 0.1)"
+        },
+        {
+          "name": "softness",
+          "ty": "number?",
+          "doc": "share of the size over which the border fades, 0..1"
+        },
+        {
+          "name": "falloff",
+          "ty": "number?",
+          "doc": "how fast it thins out upwards, per meter (0 = evenly)"
+        }
+      ]
     },
     {
       "name": "WorldCell",
@@ -3414,7 +4092,7 @@
     },
     {
       "name": "DecalSpec",
-      "def": "{ position: vector, texture: (Texture | string)?, normal: vector?, size: (vector | number)?, rotation: number?, color: ColorLike?, }",
+      "def": "{ position: vector, texture: (Texture | string)?, normal: vector?, size: (vector | number)?, rotation: number?, color: ColorLike?, layers: Layers?, }",
       "doc": "",
       "fields": [
         {
@@ -3446,6 +4124,11 @@
           "name": "color",
           "ty": "ColorLike?",
           "doc": "multiplied with the image; alpha fades the decal"
+        },
+        {
+          "name": "layers",
+          "ty": "Layers?",
+          "doc": "render layers of the surfaces it marks (default all)"
         }
       ]
     },
@@ -3615,7 +4298,18 @@
     },
     {
       "name": "Texture",
-      "fields": [],
+      "fields": [
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "height",
+          "ty": "number",
+          "doc": ""
+        }
+      ],
       "methods": [
         {
           "name": "free",
@@ -3889,6 +4583,81 @@
           "name": "subsurface_thickness",
           "ty": "number",
           "doc": ""
+        },
+        {
+          "name": "anisotropy",
+          "ty": "number",
+          "doc": "-1..1: highlights stretched along (or across) the brushing of metal or hair; `anisotropy_rotation` in radians"
+        },
+        {
+          "name": "anisotropy_rotation",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "height_map",
+          "ty": "Texture?",
+          "doc": "grey image, white = high; `height_scale` is the depth in repeats of the texture (0 to 0.5)"
+        },
+        {
+          "name": "height_scale",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "detail_map",
+          "ty": "Texture?",
+          "doc": "fine color and normal map repeated `detail_tiling` times, `detail_strength` 0..1"
+        },
+        {
+          "name": "detail_normal_map",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
+          "name": "detail_tiling",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "detail_strength",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "render_layers",
+          "ty": "Layers",
+          "doc": ""
+        },
+        {
+          "name": "offset",
+          "ty": "vector",
+          "doc": "shift of the texture in repeats (x and y)"
+        },
+        {
+          "name": "billboard",
+          "ty": "\"none\" | \"full\" | \"upright\"",
+          "doc": ""
+        },
+        {
+          "name": "outline_width",
+          "ty": "number",
+          "doc": "pixels of a 1080 pixels high screen, 0 = no outline"
+        },
+        {
+          "name": "outline_color",
+          "ty": "Color",
+          "doc": ""
+        },
+        {
+          "name": "outline_through",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "wind",
+          "ty": "number",
+          "doc": "how much the wind bends it: 0 = not at all, 1 = like grass (see graphics.wind)"
         }
       ],
       "methods": [
@@ -3974,6 +4743,168 @@
           ],
           "ret": "Material",
           "doc": ""
+        },
+        {
+          "name": "with_anisotropy",
+          "generics": "",
+          "params": [
+            {
+              "name": "amount",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "rotation",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "brushed metal, hair, satin: amount -1..1, rotation in radians; turns PBR on"
+        },
+        {
+          "name": "with_height_map",
+          "generics": "",
+          "params": [
+            {
+              "name": "map",
+              "ty": "(Texture | string)?",
+              "optional": true
+            },
+            {
+              "name": "depth",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "relief without more triangles (parallax): a grey image, white = high, depth in repeats of the texture (default 0.05)"
+        },
+        {
+          "name": "with_detail",
+          "generics": "",
+          "params": [
+            {
+              "name": "color",
+              "ty": "(Texture | string)?",
+              "optional": true
+            },
+            {
+              "name": "normal",
+              "ty": "(Texture | string)?",
+              "optional": true
+            },
+            {
+              "name": "tiling",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "fine color and relief for close-ups, repeated `tiling` times (default 8)"
+        },
+        {
+          "name": "with_render_layers",
+          "generics": "",
+          "params": [
+            {
+              "name": "layers",
+              "ty": "Layers",
+              "optional": false
+            }
+          ],
+          "ret": "Material",
+          "doc": "which lights, cameras and decals the object belongs to"
+        },
+        {
+          "name": "with_offset",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "shifts the texture by parts of a repeat: scrolling water, conveyor belts"
+        },
+        {
+          "name": "with_frame",
+          "generics": "",
+          "params": [
+            {
+              "name": "columns",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "rows",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "frame",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "Material",
+          "doc": "one frame of a sprite sheet of columns x rows, counted from 0 along the rows from the top left"
+        },
+        {
+          "name": "with_billboard",
+          "generics": "",
+          "params": [
+            {
+              "name": "mode",
+              "ty": "(\"none\" | \"full\" | \"upright\")?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "turns the object to the camera: \"full\" (default) from every side, \"upright\" around the vertical axis only"
+        },
+        {
+          "name": "with_outline",
+          "generics": "",
+          "params": [
+            {
+              "name": "color",
+              "ty": "ColorLike",
+              "optional": false
+            },
+            {
+              "name": "width",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "through",
+              "ty": "boolean?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "a line around the object: width in pixels of a 1080 pixels high screen (default 3, at most 32); through = seen behind walls"
+        },
+        {
+          "name": "with_wind",
+          "generics": "",
+          "params": [
+            {
+              "name": "amount",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "Material",
+          "doc": "bends with `graphics.wind`: 0 stands still, 1 is a plant (needs a mesh with its foot at y = 0)"
         },
         {
           "name": "with_metallic",
@@ -5137,6 +6068,16 @@
           "name": "alive",
           "ty": "boolean",
           "doc": "False after `remove()` or a world reset."
+        },
+        {
+          "name": "look",
+          "ty": "(boolean | WaterLook)?",
+          "doc": "Changes how the surface is drawn; false or nil hides it. Write only."
+        },
+        {
+          "name": "camera_inside",
+          "ty": "boolean",
+          "doc": "The camera is below the surface: a moment for a muffled sound or a breath meter. Read-only."
         }
       ],
       "methods": [
@@ -5156,7 +6097,7 @@
             }
           ],
           "ret": "number",
-          "doc": "Top surface height at (x, z) with waves, at the current fixed step: use it to move a water mesh."
+          "doc": "Top surface height at (x, z) with waves, at the current fixed step."
         },
         {
           "name": "remove",
@@ -5499,8 +6440,8 @@
       "fields": [
         {
           "name": "type",
-          "ty": "\"point\" | \"spot\"",
-          "doc": "Point or spot (Luau: `light.type`, `\"point\"` / `\"spot\"`)."
+          "ty": "\"point\" | \"spot\" | \"rect\"",
+          "doc": "Point, spot or rectangle (Luau: `light.type`, `\"point\"` / `\"spot\"` / `\"rect\"`)."
         },
         {
           "name": "color",
@@ -5520,7 +6461,22 @@
         {
           "name": "shadows",
           "ty": "boolean",
-          "doc": "Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`)."
+          "doc": "Casts shadows (see `RenderSettings::light_shadows`)."
+        },
+        {
+          "name": "layers",
+          "ty": "number",
+          "doc": "Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a\nlayer with it (`Material::layers`)."
+        },
+        {
+          "name": "cookie",
+          "ty": "Texture?",
+          "doc": "Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped\naround a point light (longitude / latitude), shown on the face of a rectangle light."
+        },
+        {
+          "name": "profile",
+          "ty": "Texture?",
+          "doc": "Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction."
         },
         {
           "name": "angle",
@@ -5531,6 +6487,16 @@
           "name": "softness",
           "ty": "number?",
           "doc": "0..1 = blurry edge.\nRange 0 to 1.\nUsed by \"spot\".\nReads `nil` on a point light."
+        },
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "Side along the object's X in meters.\nRange 0.01 to 1000 m.\nUsed by \"rect\".\nReads `nil` on a point light."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Side along the object's Y in meters.\nRange 0.01 to 1000 m.\nUsed by \"rect\".\nReads `nil` on a point light."
         }
       ],
       "methods": [],
@@ -5723,6 +6689,11 @@
           "doc": ""
         },
         {
+          "name": "text",
+          "ty": "string?",
+          "doc": "text of a label made by `label(...)`; nil for other objects"
+        },
+        {
           "name": "script",
           "ty": "string?",
           "doc": "path of the attached object script (nil = none); assigning a path attaches it, nil detaches it"
@@ -5843,6 +6814,81 @@
           "doc": "Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.\nRange 0 to 1. Default 0.3."
         },
         {
+          "name": "render_layers",
+          "ty": "number",
+          "doc": "Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.\nDefault 1048575."
+        },
+        {
+          "name": "anisotropy",
+          "ty": "number",
+          "doc": "Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round\nhighlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.\nRange -1 to 1. Default 0."
+        },
+        {
+          "name": "anisotropy_rotation",
+          "ty": "number",
+          "doc": "Turns the stretch direction counter-clockwise from the texture's U, radians."
+        },
+        {
+          "name": "height_map",
+          "ty": "Texture?",
+          "doc": "Relief of the surface (R, 1 = on the surface, 0 = deepest): bricks and cobbles that hide each other when seen from\nthe side, without more triangles. Its depth is `Self::height_scale`."
+        },
+        {
+          "name": "height_scale",
+          "ty": "number",
+          "doc": "Depth of the height map as a share of one texture repeat (0.05 = a 5 cm deep joint on a 1 m tile).\nRange 0 to 0.5. Default 0.05."
+        },
+        {
+          "name": "detail_map",
+          "ty": "Texture?",
+          "doc": "Fine color repeated `Self::detail_tiling` times over the surface, for what the base texture is too coarse to\nshow up close. Middle gray changes nothing, darker darkens, brighter brightens."
+        },
+        {
+          "name": "detail_normal_map",
+          "ty": "Texture?",
+          "doc": "Fine relief (a tangent-space normal map) at the same scale, added to the normal map."
+        },
+        {
+          "name": "detail_tiling",
+          "ty": "number",
+          "doc": "Repeats of the detail maps over one repeat of the base texture.\nRange 0.01 to 1000. Default 8."
+        },
+        {
+          "name": "detail_strength",
+          "ty": "number",
+          "doc": "Strength of both detail maps, 0..1.\nRange 0 to 1. Default 1."
+        },
+        {
+          "name": "offset",
+          "ty": "vector",
+          "doc": "Shifts the texture, in repeats: scrolling water, a frame of a sprite sheet. Only the part after the point counts.\nDefault vec3(0, 0, 0)."
+        },
+        {
+          "name": "billboard",
+          "ty": "\"none\" | \"full\" | \"upright\"",
+          "doc": "The object turns to the camera by itself.\nDefault \"none\"."
+        },
+        {
+          "name": "outline_width",
+          "ty": "number",
+          "doc": "Width of the line around the object, in pixels of a 1080 pixels high screen (0 = no outline).\nRange 0 to 32. Default 0."
+        },
+        {
+          "name": "outline_color",
+          "ty": "Color",
+          "doc": "Color of the outline.\nDefault rgba(1, 0.8, 0.2, 1)."
+        },
+        {
+          "name": "outline_through",
+          "ty": "boolean",
+          "doc": "The outline shows through whatever stands in front of the object.\nDefault false."
+        },
+        {
+          "name": "wind",
+          "ty": "number",
+          "doc": "How much the wind of the scene bends the object: 0 = not at all, 1 = like grass. It bends more towards the top.\nRange 0 to 4. Default 0."
+        },
+        {
           "name": "mass",
           "ty": "number?",
           "doc": "Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).\nGreater than 0.\nReads `nil` without a 3D body or when mass is automatic."
@@ -5861,6 +6907,11 @@
           "name": "gravity_scale",
           "ty": "number?",
           "doc": "Multiplier of the world gravity for this body (0 = floats, negative = rises).\nDefault 1.\nReads `nil` without a 3D body."
+        },
+        {
+          "name": "solver_iterations",
+          "ty": "number",
+          "doc": "Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the\nbottom of a tall stack stays firm without making the whole world more expensive.\nRange 0 to 64. Default 0."
         },
         {
           "name": "velocity",
@@ -5899,6 +6950,19 @@
         }
       ],
       "methods": [
+        {
+          "name": "set_label",
+          "generics": "",
+          "params": [
+            {
+              "name": "opts",
+              "ty": "{ [string]: any }",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "changes how a label looks: any key of LabelOptions, and `text`"
+        },
         {
           "name": "rotate_x",
           "generics": "",
@@ -6897,6 +7961,16 @@
       "name": "Camera",
       "fields": [
         {
+          "name": "rect",
+          "ty": "{ number }?",
+          "doc": "part of the screen the main camera draws to, `{ x, y, width, height }` as shares of it; nil = all of it (split screen)"
+        },
+        {
+          "name": "layers",
+          "ty": "Layers",
+          "doc": "render layers this camera shows: numbers 1 to 32, \"all\" or \"none\""
+        },
+        {
           "name": "position",
           "ty": "vector",
           "doc": ""
@@ -7316,9 +8390,225 @@
           ],
           "ret": "()",
           "doc": "Raises the surface by `delta` metres inside `radius` (smooth falloff) and rebuilds the touched chunks and the collider."
+        },
+        {
+          "name": "smooth",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "radius",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "strength",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Evens out bumps inside `radius`; strength 0..1 per call (default 0.5)."
+        },
+        {
+          "name": "flatten",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "radius",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "height",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "strength",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Pulls the ground to one height: a place for a house or a road. Strength 0..1 (default 1)."
+        },
+        {
+          "name": "paint",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "radius",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "layer",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "strength",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Paints layer 1..4 over the others, softly towards the edge; strength 0..1 per call (default 1)."
+        },
+        {
+          "name": "layers_at",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "{ number }",
+          "doc": "Share of every layer at a point, in the order of `layers`; the shares add up to 1."
         }
       ],
       "doc": "A terrain returned by `terrain.create`. Positions are world XZ metres."
+    },
+    {
+      "name": "Instances",
+      "fields": [
+        {
+          "name": "count",
+          "ty": "number",
+          "doc": "Copies that exist now. Read-only."
+        },
+        {
+          "name": "object",
+          "ty": "Object",
+          "doc": "The object that carries the set: move, hide or parent it. Read-only."
+        },
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "add",
+          "generics": "",
+          "params": [
+            {
+              "name": "at",
+              "ty": "vector | { vector | InstanceItem }",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "{ rotation: (number | vector)?, scale: number?, color: ColorLike? }?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Adds one copy at a point, or a list of points and items."
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [
+            {
+              "name": "at",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "radius",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "number",
+          "doc": "Takes the copies around a point away and returns their number. In foliage nothing grows there again."
+        },
+        {
+          "name": "near",
+          "generics": "",
+          "params": [
+            {
+              "name": "at",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "radius",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "{ { position: vector, rotation: vector, scale: number, color: Color } }",
+          "doc": "The copies around a point, nearest first."
+        },
+        {
+          "name": "clear",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "regrow",
+          "generics": "",
+          "params": [
+            {
+              "name": "rule",
+              "ty": "FoliageRule",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Gives foliage new rules; it changes around the camera cell by cell."
+        },
+        {
+          "name": "destroy",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "Many copies of one object in a few draw calls. They are not objects: no scripts, no names, no single handles."
     },
     {
       "name": "Trail",
@@ -7569,6 +8859,230 @@
       "doc": "A running `path.follow`. `distance` and `speed` are writable; an open path sets `finished` at its end."
     },
     {
+      "name": "ExtraCamera",
+      "fields": [
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "position",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "fov",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "near",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "far",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "ortho",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "layers",
+          "ty": "Layers",
+          "doc": ""
+        },
+        {
+          "name": "object",
+          "ty": "Object?",
+          "doc": ""
+        },
+        {
+          "name": "target",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
+          "name": "rect",
+          "ty": "{ number }?",
+          "doc": ""
+        },
+        {
+          "name": "enabled",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "every",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "effects",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "background",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "order",
+          "ty": "number",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "look_at",
+          "generics": "",
+          "params": [
+            {
+              "name": "target",
+              "ty": "vector | Object",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "world_to_screen",
+          "generics": "",
+          "params": [
+            {
+              "name": "pos",
+              "ty": "vector | Object",
+              "optional": false
+            }
+          ],
+          "ret": "(number?, number?, number?)",
+          "doc": "pixels of the screen, or of the texture the camera draws into; nothing behind the camera"
+        },
+        {
+          "name": "screen_to_ray",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "y",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "(vector?, vector?)",
+          "doc": ""
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "false when it was already gone"
+        }
+      ],
+      "doc": "A camera besides the main one. Its fields are those of CameraOptions and can be read and changed at any time."
+    },
+    {
+      "name": "PostZone",
+      "fields": [
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "[string]",
+          "ty": "any",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": ""
+        }
+      ],
+      "doc": "`alive`, `remove()` and the fields of PostZoneSpec; the effects are write only."
+    },
+    {
+      "name": "FogZone",
+      "fields": [
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "shape",
+          "ty": "(\"box\" | \"sphere\")?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "density",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "softness",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "falloff",
+          "ty": "number?",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": ""
+        }
+      ],
+      "doc": ""
+    },
+    {
       "name": "Decal",
       "fields": [
         {
@@ -7585,6 +9099,11 @@
           "name": "color",
           "ty": "ColorLike",
           "doc": "write only: multiplied with the image"
+        },
+        {
+          "name": "layers",
+          "ty": "Layers?",
+          "doc": ""
         }
       ],
       "methods": [
@@ -8230,6 +9749,26 @@
         },
         {
           "Function": {
+            "name": "plant",
+            "generics": "",
+            "params": [
+              {
+                "name": "kind",
+                "ty": "PlantKind",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "PlantOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Mesh",
+            "doc": "A built-in plant, ready for `material.wind`."
+          }
+        },
+        {
+          "Function": {
             "name": "triangles",
             "generics": "",
             "params": [
@@ -8311,7 +9850,7 @@
               }
             ],
             "ret": "Texture",
-            "doc": "Loads a PNG, JPEG, BMP or WebP as a single texture. Use Video for playback."
+            "doc": "Loads a PNG, JPEG, BMP, WebP, HDR or EXR as a single texture; HDR and EXR keep light brighter than white.\nUse Video for playback."
           }
         },
         {
@@ -8372,6 +9911,26 @@
             ],
             "ret": "Texture",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "target",
+            "generics": "",
+            "params": [
+              {
+                "name": "width",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "height",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "Texture",
+            "doc": "a picture a camera of `cameras` draws into: use it like any other texture. height defaults to width, at most 4096"
           }
         }
       ],
@@ -8829,6 +10388,45 @@
       "doc": ""
     },
     {
+      "name": "cameras",
+      "members": [
+        {
+          "Function": {
+            "name": "add",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "CameraOptions",
+                "optional": false
+              }
+            ],
+            "ret": "ExtraCamera",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "count",
+            "generics": "",
+            "params": [],
+            "ret": "number",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "More cameras: a security monitor, a mirror, a map, split screen. Each draws the scene once more. Removed on restart."
+    },
+    {
       "name": "scene",
       "members": [
         {
@@ -9101,6 +10699,27 @@
         },
         {
           "Field": {
+            "name": "wind",
+            "ty": "vector",
+            "doc": "the wind over the scene (x and z): how far, per meter of height, it bends what has material.wind"
+          }
+        },
+        {
+          "Field": {
+            "name": "lod_fade",
+            "ty": "number",
+            "doc": "how softly levels of detail swap: a share of the distance where the next one begins (default 0.1, 0 = hard)"
+          }
+        },
+        {
+          "Field": {
+            "name": "texture_budget",
+            "ty": "number",
+            "doc": "video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything\nis uploaded in full"
+          }
+        },
+        {
+          "Field": {
             "name": "debug_view",
             "ty": "string",
             "doc": "\"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"probe_coverage\" | \"light_complexity\" | \"wireframe\" | \"overdraw\"\nprobe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"
@@ -9223,6 +10842,112 @@
             "name": "vignette",
             "ty": "VignetteSettings?",
             "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "lut",
+            "ty": "LutSettings?",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "lens_flare",
+            "ty": "LensFlareSettings?",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "dynamic_resolution",
+            "ty": "DynamicResolutionSettings?",
+            "doc": "works in a window; screenshots and `spark bench` keep the full size"
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "post_zones",
+      "members": [
+        {
+          "Function": {
+            "name": "add",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "PostZoneSpec",
+                "optional": false
+              }
+            ],
+            "ret": "PostZone",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "count",
+            "generics": "",
+            "params": [],
+            "ret": "number",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "fog_zones",
+      "members": [
+        {
+          "Function": {
+            "name": "add",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "FogZoneSpec",
+                "optional": false
+              }
+            ],
+            "ret": "FogZone",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "count",
+            "generics": "",
+            "params": [],
+            "ret": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "max",
+            "ty": "number",
+            "doc": "read only: how many can exist at once (64)"
           }
         }
       ],
@@ -9515,6 +11240,60 @@
         },
         {
           "Function": {
+            "name": "shift",
+            "generics": "",
+            "params": [
+              {
+                "name": "to",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "vector",
+            "doc": "Asks to move the origin of the world to `to` (a position of today). It moves at the start of the next frame, in whole\nsteps of 1024 m; the answer is how far it will move."
+          }
+        },
+        {
+          "Function": {
+            "name": "auto_shift",
+            "generics": "",
+            "params": [
+              {
+                "name": "distance",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Moves the origin to the camera whenever it is farther away than `distance` metres (at least 1024). nil or 0 = off."
+          }
+        },
+        {
+          "Function": {
+            "name": "origin",
+            "generics": "",
+            "params": [],
+            "ret": "vector",
+            "doc": "Where the origin is on the map: add it to a position to get a place that never changes."
+          }
+        },
+        {
+          "Function": {
+            "name": "offset",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object | Camera",
+                "optional": false
+              }
+            ],
+            "ret": "vector",
+            "doc": "What to add to `obj.position` to get its place on the map; zero for an object that its parent carries."
+          }
+        },
+        {
+          "Function": {
             "name": "on",
             "generics": "",
             "params": [
@@ -9525,7 +11304,7 @@
               },
               {
                 "name": "fn",
-                "ty": "(cell: WorldCell) -> ()",
+                "ty": "((cell: WorldCell) -> ()) | ((by: vector) -> ())",
                 "optional": false
               },
               {
@@ -9535,7 +11314,7 @@
               }
             ],
             "ret": "Listener",
-            "doc": "Listens for \"cell_loaded\" / \"cell_unloaded\"; the handler gets a WorldCell. Other names are an error."
+            "doc": "Listens for \"cell_loaded\" / \"cell_unloaded\" (the handler gets a WorldCell) or \"origin_shifted\" (it gets the vector to\nadd to every position the script remembers). Other names are an error."
           }
         }
       ],
@@ -9833,6 +11612,58 @@
         }
       ],
       "doc": "CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider."
+    },
+    {
+      "name": "instances",
+      "members": [
+        {
+          "Function": {
+            "name": "create",
+            "generics": "",
+            "params": [
+              {
+                "name": "what",
+                "ty": "Mesh | Model | Object | PlantKind | string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "InstanceOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Instances",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Copies placed by hand: fences, stones, lamps, crowds of props."
+    },
+    {
+      "name": "foliage",
+      "members": [
+        {
+          "Function": {
+            "name": "create",
+            "generics": "",
+            "params": [
+              {
+                "name": "what",
+                "ty": "PlantKind | Mesh | Model | Object | string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "FoliageOptions",
+                "optional": false
+              }
+            ],
+            "ret": "Instances",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Plants that grow by a rule around the camera, in any number, always the same in the same place."
     },
     {
       "name": "sound",
@@ -13174,7 +15005,7 @@
           "Field": {
             "name": "max",
             "ty": "number",
-            "doc": "read only: the fixed limit of live decals (128); assigning to it is SPK-1007"
+            "doc": "read only: the fixed limit of live decals (4096); assigning to it is SPK-1007"
           }
         }
       ],
@@ -13196,6 +15027,50 @@
             ],
             "ret": "number",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "world",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, wait: boolean?, speed: number?, }",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "A grid for a large world, up to 400 million cells, baked tile by tile: near the camera and the agents first, `speed`\ntiles per fixed step (default 2), or everything now with `wait`. Returns the number of tiles."
+          }
+        },
+        {
+          "Function": {
+            "name": "ready",
+            "generics": "",
+            "params": [],
+            "ret": "number",
+            "doc": "Share of the surface that is baked, 0..1."
+          }
+        },
+        {
+          "Function": {
+            "name": "refresh",
+            "generics": "",
+            "params": [
+              {
+                "name": "min",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "max",
+                "ty": "vector | Object",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "Bakes the tiles of `nav.world` that touch a box again. Returns their number. Sculpted terrain is noticed by itself."
           }
         },
         {
@@ -14153,10 +16028,15 @@
                 "name": "input",
                 "ty": "any?",
                 "optional": true
+              },
+              {
+                "name": "options",
+                "ty": "{ time_limit: number?, memory_limit: number? }?",
+                "optional": true
               }
             ],
             "ret": "Loading",
-            "doc": "runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data"
+            "doc": "runs a Luau chunk in a fresh bounded VM on another core; the chunk receives input as ... and returns plain data.\ntime_limit in seconds (default 0.25, up to 60), memory_limit in MiB (default 16, up to 512)"
           }
         },
         {
@@ -14175,7 +16055,7 @@
           }
         }
       ],
-      "doc": "Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time)."
+      "doc": "Background jobs: the work runs on a worker thread, the frame only collects the result (one worker per CPU core less one, at least 4)."
     },
     {
       "name": "storage",
@@ -14719,6 +16599,24 @@
       "doc": "Creates a standalone light object; `light()` creates a point light with default settings."
     },
     {
+      "name": "label",
+      "generics": "",
+      "params": [
+        {
+          "name": "text",
+          "ty": "string | number",
+          "optional": false
+        },
+        {
+          "name": "opts",
+          "ty": "LabelOptions?",
+          "optional": true
+        }
+      ],
+      "ret": "Object",
+      "doc": ""
+    },
+    {
       "name": "find",
       "generics": "",
       "params": [
@@ -14807,6 +16705,11 @@
         {
           "name": "intensity",
           "ty": "number?",
+          "optional": true
+        },
+        {
+          "name": "layers",
+          "ty": "Layers?",
           "optional": true
         }
       ],
@@ -15901,6 +17804,235 @@
             "read_only": false,
             "hidden": false,
             "transient": false
+          },
+          {
+            "name": "layers",
+            "lua": "render_layers",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Render layers the object is on, one bit each ([`MAX_RENDER_LAYERS`] of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.",
+            "default": 1048575,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "anisotropy",
+            "lua": "anisotropy",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round\nhighlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.",
+            "default": 0.0,
+            "range": {
+              "min": -1.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "anisotropy_rotation",
+            "lua": "anisotropy_rotation",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Turns the stretch direction counter-clockwise from the texture's U, radians.",
+            "default": 0.0,
+            "step": 0.01,
+            "unit": "rad",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "height_map",
+            "lua": "height_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Relief of the surface (R, 1 = on the surface, 0 = deepest): bricks and cobbles that hide each other when seen from\nthe side, without more triangles. Its depth is [`Self::height_scale`].",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "height_scale",
+            "lua": "height_scale",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Depth of the height map as a share of one texture repeat (0.05 = a 5 cm deep joint on a 1 m tile).",
+            "default": 0.05,
+            "range": {
+              "min": 0.0,
+              "max": 0.5,
+              "clamp": true
+            },
+            "step": 0.005,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "detail_map",
+            "lua": "detail_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Fine color repeated [`Self::detail_tiling`] times over the surface, for what the base texture is too coarse to\nshow up close. Middle gray changes nothing, darker darkens, brighter brightens.",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "detail_normal_map",
+            "lua": "detail_normal_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Fine relief (a tangent-space normal map) at the same scale, added to the normal map.",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "detail_tiling",
+            "lua": "detail_tiling",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Repeats of the detail maps over one repeat of the base texture.",
+            "default": 8.0,
+            "range": {
+              "min": 0.01,
+              "max": 1000.0,
+              "clamp": true
+            },
+            "step": 0.5,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "detail_strength",
+            "lua": "detail_strength",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Strength of both detail maps, 0..1.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "offset",
+            "lua": "offset",
+            "kind": "vec2",
+            "luau_type": "vector",
+            "doc": "Shifts the texture, in repeats: scrolling water, a frame of a sprite sheet. Only the part after the point counts.",
+            "default": [
+              0.0,
+              0.0
+            ],
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "billboard",
+            "lua": "billboard",
+            "kind": "enum",
+            "luau_type": "\"none\" | \"full\" | \"upright\"",
+            "doc": "The object turns to the camera by itself.",
+            "default": "none",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "none",
+                "doc": "",
+                "fields": []
+              },
+              {
+                "name": "full",
+                "doc": "Faces the camera from every side: a glow, a name above a head.",
+                "fields": []
+              },
+              {
+                "name": "upright",
+                "doc": "Turns around the vertical axis only: a tree, a character sprite.",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "outline_width",
+            "lua": "outline_width",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Width of the line around the object, in pixels of a 1080 pixels high screen (0 = no outline).",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 32.0,
+              "clamp": true
+            },
+            "step": 0.5,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "outline_color",
+            "lua": "outline_color",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Color of the outline.",
+            "default": [
+              1.0,
+              0.8,
+              0.2,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "outline_through",
+            "lua": "outline_through",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "The outline shows through whatever stands in front of the object.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "wind",
+            "lua": "wind",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How much the wind of the scene bends the object: 0 = not at all, 1 = like grass. It bends more towards the top.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 4.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
           }
         ]
       },
@@ -16194,6 +18326,22 @@
             "luau_type": "boolean",
             "doc": "Continuous collision detection for fast objects (bullets).",
             "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "solver_iterations",
+            "lua": "solver_iterations",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the\nbottom of a tall stack stays firm without making the whole world more expensive.",
+            "default": 0,
+            "range": {
+              "min": 0.0,
+              "max": 64.0,
+              "clamp": false
+            },
             "read_only": false,
             "hidden": false,
             "transient": false
@@ -16554,6 +18702,21 @@
             "transient": false
           },
           {
+            "name": "solver_iterations",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the\nbottom of a tall stack stays firm without making the whole world more expensive.",
+            "default": 0,
+            "range": {
+              "min": 0.0,
+              "max": 64.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
             "name": "velocity",
             "kind": "vec2",
             "luau_type": "vector",
@@ -16860,7 +19023,7 @@
       },
       {
         "name": "light",
-        "doc": "Point or spot light attached to an object. Reaches exactly `range` meters (smooth falloff).\n\nThe `lua` names of its fields are members of the Luau `obj.light` handle (`obj.light.intensity`), not of the\nobject itself (`obj.color` is the material color).",
+        "doc": "Point, spot or rectangle light attached to an object. Reaches exactly `range` meters (smooth falloff).\n\nThe `lua` names of its fields are members of the Luau `obj.light` handle (`obj.light.intensity`), not of the\nobject itself (`obj.color` is the material color).",
         "required": false,
         "lua_scope": "handle:light",
         "fields": [
@@ -16868,8 +19031,8 @@
             "name": "kind",
             "lua": "type",
             "kind": "enum",
-            "luau_type": "\"point\" | \"spot\"",
-            "doc": "Point or spot (Luau: `light.type`, `\"point\"` / `\"spot\"`).",
+            "luau_type": "\"point\" | \"spot\" | \"rect\"",
+            "doc": "Point, spot or rectangle (Luau: `light.type`, `\"point\"` / `\"spot\"` / `\"rect\"`).",
             "default": "point",
             "read_only": false,
             "hidden": false,
@@ -16914,6 +19077,46 @@
                       "clamp": true
                     },
                     "step": 0.01,
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  }
+                ]
+              },
+              {
+                "name": "rect",
+                "doc": "Glowing rectangle in the object's XY plane that shines along its -Z: a window, a screen, a ceiling panel.",
+                "fields": [
+                  {
+                    "name": "width",
+                    "lua": "width",
+                    "kind": "float",
+                    "luau_type": "number",
+                    "doc": "Side along the object's X in meters.",
+                    "default": 1.0,
+                    "range": {
+                      "min": 0.01,
+                      "max": 1000.0,
+                      "clamp": true
+                    },
+                    "unit": "m",
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  },
+                  {
+                    "name": "height",
+                    "lua": "height",
+                    "kind": "float",
+                    "luau_type": "number",
+                    "doc": "Side along the object's Y in meters.",
+                    "default": 1.0,
+                    "range": {
+                      "min": 0.01,
+                      "max": 1000.0,
+                      "clamp": true
+                    },
+                    "unit": "m",
                     "read_only": false,
                     "hidden": false,
                     "transient": false
@@ -16975,11 +19178,44 @@
             "lua": "shadows",
             "kind": "bool",
             "luau_type": "boolean",
-            "doc": "Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).",
+            "doc": "Casts shadows (see `RenderSettings::light_shadows`).",
             "default": false,
             "read_only": false,
             "hidden": false,
             "transient": false
+          },
+          {
+            "name": "layers",
+            "lua": "layers",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a\nlayer with it (`Material::layers`).",
+            "default": 1048575,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "cookie",
+            "lua": "cookie",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped\naround a point light (longitude / latitude), shown on the face of a rectangle light.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "profile",
+            "lua": "profile",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": true
           }
         ]
       },
@@ -17048,6 +19284,16 @@
               "clamp": true
             },
             "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layers",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Render layers the camera draws, one bit each.",
+            "default": 1048575,
             "read_only": false,
             "hidden": false,
             "transient": false
@@ -17732,6 +19978,16 @@
             "read_only": false,
             "hidden": false,
             "transient": false
+          },
+          {
+            "name": "layers",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Render layers the decal marks, one bit each.",
+            "default": 1048575,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
           }
         ]
       },
@@ -17809,6 +20065,376 @@
               "max": 512.0,
               "clamp": false
             },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "water",
+        "doc": "Water in a box under the object: a pool, a lake, a sea. Its surface is at the object, bodies float in it.",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "size",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Width, depth below the surface and length in metres.",
+            "default": [
+              40.0,
+              6.0,
+              40.0
+            ],
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "The color deep water has.",
+            "default": [
+              0.09,
+              0.33,
+              0.38,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "clarity",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How far one can see through the water.",
+            "default": 9.0,
+            "range": {
+              "min": 0.05,
+              "max": 500.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "foam",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Foam at the shore and on steep waves.",
+            "default": 0.7,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "ripples",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Strength of the small ripples; 0 is a mirror.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 4.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "caustics",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Strength of the moving light on the floor.",
+            "default": 0.7,
+            "range": {
+              "min": 0.0,
+              "max": 2.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "wave_height",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Height of the waves; 0 is flat water. They run along the object's X axis.",
+            "default": 0.1,
+            "range": {
+              "min": 0.0,
+              "max": 50.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "wave_length",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Length of the main wave.",
+            "default": 8.0,
+            "range": {
+              "min": 0.1,
+              "max": 1000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "wave_speed",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Speed of the main wave.",
+            "default": 2.0,
+            "range": {
+              "min": 0.0,
+              "max": 100.0,
+              "clamp": false
+            },
+            "unit": "m/s",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "flow",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Velocity of the water itself; it carries floating bodies.",
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "unit": "m/s",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "density",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Mass of a cubic metre in kg; fresh water has 1000.",
+            "default": 1000.0,
+            "range": {
+              "min": 1.0,
+              "max": 20000.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "drag",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How quickly the water takes a body along (1/s).",
+            "default": 2.0,
+            "range": {
+              "min": 0.0,
+              "max": 100.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "foliage",
+        "doc": "Grass, trees or stones that grow by themselves on the terrain of the object or of the nearest object above it.",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "plant",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "`grass`, `flowers`, `bush`, `tree`, `pine`, or the path of a model.",
+            "default": "grass",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "density",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Plants per square metre.",
+            "default": 5.0,
+            "range": {
+              "min": 0.0,
+              "max": 400.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "distance",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How far from the camera they are drawn.",
+            "default": 90.0,
+            "range": {
+              "min": 1.0,
+              "max": 10000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "height",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Height of a built-in plant in metres; 0 keeps its usual height.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 200.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "size",
+            "kind": "vec2",
+            "luau_type": "vector",
+            "doc": "Size of the smallest and of the largest one.",
+            "default": [
+              0.8,
+              1.25
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "slope",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Steepest ground they grow on, in degrees.",
+            "default": 40.0,
+            "range": {
+              "min": 0.0,
+              "max": 90.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "altitude",
+            "kind": "vec2",
+            "luau_type": "vector",
+            "doc": "Lowest and highest ground they grow on.",
+            "default": [
+              -10000.0,
+              10000.0
+            ],
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layers",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Terrain layers they grow on, one bit each.",
+            "default": 15,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "patches",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Size of the groups they stand in; 0 spreads them evenly.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "align",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Leans them with the ground: 0 upright, 1 along its normal.",
+            "default": 0.3,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "mask",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Picture over the terrain that says where they grow: white is everywhere, black is nowhere.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "seed",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Another number, another arrangement.",
+            "default": 1,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "solid",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Bodies run into the trunks.",
+            "default": false,
             "read_only": false,
             "hidden": false,
             "transient": false
@@ -18121,7 +20747,73 @@
             "name": "heightmap",
             "kind": "string",
             "luau_type": "string",
-            "doc": "Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=513).",
+            "doc": "Project-relative image (red / 255 × height_scale), empty for flat terrain. The longer side determines grid resolution (2..=8193).",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layer1",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Texture of the ground. Empty = plain white.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layer2",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Texture of the second layer: steep ground, unless `splat` says otherwise. Empty = no such layer.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layer3",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Texture of the third layer: high ground, unless `splat` says otherwise.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layer4",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Texture of the fourth layer: ground below zero, unless `splat` says otherwise.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "tiling",
+            "kind": "vec4",
+            "luau_type": "vector",
+            "doc": "Metres one repeat of each layer's texture covers.",
+            "default": [
+              8.0,
+              8.0,
+              8.0,
+              8.0
+            ],
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "splat",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Picture whose red, green, blue and alpha say how much of layers 1 to 4 is where. Empty = slope and height decide.",
             "default": "",
             "read_only": false,
             "hidden": false,

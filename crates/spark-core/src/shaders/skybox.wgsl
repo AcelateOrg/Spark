@@ -29,5 +29,6 @@ fn sky_fs(o: SkyOut) -> @location(0) vec4<f32> {
     if (frame.fog.w > 0.0) {
         rgb = rgb + fog_lights(normalize(dir) * frame.fog.y) * frame.fog.w;
     }
-    return vec4<f32>(rgb, 1.0);
+    let ray = normalize(dir) * frame.camera.y;
+    return vec4<f32>(spark_under_water(local_fog(rgb, ray), ray), 1.0);
 }

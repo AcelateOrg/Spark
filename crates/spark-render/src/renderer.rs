@@ -11,10 +11,9 @@ use crate::init::*;
 use crate::limits::GpuProfile;
 use crate::resources::*;
 use crate::stats::*;
-use crate::uniforms::*;
 /// Draws a [`World`] to a window or to an image.
-/// Texture bind group key of materials with maps: (base texture, normal map, orm map, emissive map, nearest).
-pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, Option<usize>, bool);
+/// Texture bind group key of materials with maps: (base texture, normal map, orm map, emissive map, fine maps, nearest).
+pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, Option<usize>, FineMaps, bool);
 
 pub struct Renderer {
     pub(crate) instance: wgpu::Instance,
@@ -58,7 +57,29 @@ pub struct Renderer {
     pub(crate) ibl: crate::ibl::Ibl,
     /// Screen-space reflection history (group 0, bindings 11 and 12; see `ssr.rs`).
     pub(crate) ssr: crate::ssr::Ssr,
+    /// The post effects of this frame: the game's own with the zones around the camera over them.
+    pub(crate) postfx: spark_core::render::PostProcessing,
+    /// What is special about the picture being drawn (see `views.rs`).
+    pub(crate) shot: crate::views::Shot,
+    /// State of the cameras besides the main one, by view id.
+    pub(crate) views: HashMap<u64, crate::views::ViewState>,
+    /// The level changed since the main camera last drew.
+    pub(crate) level_fresh: bool,
+    /// Large textures are on the GPU only as fine as they are seen.
+    pub(crate) streaming: bool,
+    pub(crate) stream: crate::texture_stream::Stream,
+    pub(crate) outlines: Option<crate::outline::Outlines>,
+    /// View-projection of this picture without the shift of temporal antialiasing, and whether it is orthographic.
+    pub(crate) plain_view_proj: Mat4,
+    pub(crate) plain_ortho: bool,
+    /// Uid of the texture the color table effect is bound to.
+    pub(crate) lut_bound: Option<u64>,
+    pub(crate) resolution: crate::resolution::ResolutionControl,
     pub(crate) decals: crate::decals::Decals,
+    /// Pictures of decals, light cookies and light profiles.
+    pub(crate) images: crate::images::ImageLayers,
+    /// Lamp faces and decals the surface shader looks up by number.
+    pub(crate) records_buffer: wgpu::Buffer,
     pub(crate) ssgi: crate::ssgi::Ssgi,
     /// The opaque scene copy transmissive surfaces refract (group 0, binding 16; see `transmission.rs`).
     pub(crate) transmission: crate::transmission::Transmission,
@@ -72,18 +93,16 @@ pub struct Renderer {
     pub(crate) probe_frame_bind_group: wgpu::BindGroup,
     /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap,
     /// light shadow face size, IBL generation, SSR + GI generation, transmission generation.
-    pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64, u64, u64),
+    pub(crate) frame_group_key: FrameGroupKey,
     /// One-layer map bound when no light casts shadows.
-    pub(crate) light_shadow_dummy: LightShadowMap,
-    pub(crate) light_shadow: Option<LightShadowMap>,
-    pub(crate) light_slots: [Option<LightSlot>; MAX_SHADOWED],
-    /// Round robin over the slots (`RenderSettings::light_shadow_updates`).
-    pub(crate) light_shadow_cursor: usize,
-    /// SHADOW_FACES view-projections, `light_shadow_stride` bytes apart (dynamic offsets).
+    pub(crate) light_shadow_dummy: ShadowMap,
+    pub(crate) lamp_shadows: crate::lamp_shadows::LampShadows,
+    /// View-projections of the lamp tiles drawn this frame, `light_shadow_stride` bytes apart (dynamic offsets).
     pub(crate) light_shadow_buffer: wgpu::Buffer,
     pub(crate) light_shadow_stride: u64,
     pub(crate) light_shadow_bind_group: wgpu::BindGroup,
     pub(crate) light_shadow_pipeline: wgpu::RenderPipeline,
+    pub(crate) tile_clear_pipeline: wgpu::RenderPipeline,
     pub(crate) masked_shadow_pipeline: wgpu::RenderPipeline,
     pub(crate) light_batches: Vec<Batch3>,
     /// Which rendered light (index into this frame's render list) each of `light_batches` belongs to.
@@ -161,8 +180,8 @@ pub struct Renderer {
     pub(crate) cubemap_uids: Vec<u64>,
     /// Meshes, textures and cubemaps uploaded so far.
     pub(crate) uploads: u64,
-    /// The frame bind group must be rebuilt even if its key is the same.
-    pub(crate) frame_group_stale: bool,
+    /// Raised when every frame bind group must be rebuilt although the rest of its key is the same.
+    pub(crate) frame_group_epoch: u64,
     pub(crate) white: GpuTexture,
     /// Flat tangent-space normal (bound as `normal_texture` when a material has no normal map).
     pub(crate) flat_normal: crate::resources::FlatMaps,
@@ -185,6 +204,8 @@ pub struct Renderer {
     /// Which of `shadow_batches` belong to each cascade.
     pub(crate) cascade_batches: Vec<(usize, usize)>,
     pub(crate) object_slots: crate::residency::ObjectSlots,
+    pub(crate) instance_store: crate::instancing::InstanceStore,
+    pub(crate) set_batches: crate::instancing::SetBatches,
     pub(crate) object_mirror: Vec<u8>,
     pub(crate) index_mirror: Vec<u8>,
     /// Bytes at the start of the visible list the last GPU dispatch might have overwritten.
@@ -195,6 +216,8 @@ pub struct Renderer {
     /// Format of the 3D scene image and intermediate post images: HDR (Rgba16Float) when supported.
     pub(crate) scene_format: wgpu::TextureFormat,
     /// (frame number, view_proj) of the last drawn frame and the view_proj before it (motion blur).
+    /// Where the origin of the world was in the last frame.
+    pub(crate) origin: spark_core::Vec3,
     pub(crate) camera_history: Option<(u64, Mat4, Mat4)>,
     pub(crate) prev_view_proj: Mat4,
     /// The view-projection the previous frame's image and depth were rendered with (jitter included).
@@ -226,6 +249,9 @@ pub struct Renderer {
     /// The last `render*` call presented a frame (see [`Renderer::presented`]).
     pub(crate) presented: bool,
 }
+
+/// See [`Renderer::frame_group_key`]; the last number is [`Renderer::frame_group_epoch`].
+pub(crate) type FrameGroupKey = (Option<u32>, Option<usize>, u64, u64, u64, u64, u64);
 
 /// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
 /// device. Devices that are dropped leave the list when nothing else holds their flag.
@@ -375,7 +401,9 @@ impl Renderer {
             return Err("GPU device lost".into());
         }
         self.ensure_canvas_pipeline(format);
+        self.draw_texture_views(world)?;
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark view") });
+        let part = self.begin_main_part(world);
         let profiler = profiler.filter(|_| self.pass_timings_supported());
         self.pass_clock.profiling_view = profiler.is_some();
         let frame = self.draw_scene(&mut encoder, world, false).map(|mut stats| {
@@ -383,6 +411,7 @@ impl Renderer {
             stats
         });
         self.pass_clock.profiling_view = false;
+        self.end_main_part(part);
         let mut stats = frame?;
         self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
@@ -393,6 +422,7 @@ impl Renderer {
             self.queue.submit([encoder.finish()]);
             crate::ViewGpuSample::default()
         };
+        self.draw_screen_views(world, view, format)?;
         Ok((stats, sample))
     }
 
@@ -558,25 +588,58 @@ impl Renderer {
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
         self.ensure_canvas_pipeline(view_format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark frame") });
-        let mut stats = self.draw_scene(&mut encoder, world, false)?;
+        self.resolution.begin(&world.render, world.time.unscaled_dt);
+        self.draw_texture_views(world)?;
+        let part = self.begin_main_part(world);
+        let measure = self.resolution.wants_gpu_time() && self.pass_timings_supported() && !self.pass_timing && !capture;
+        self.pass_clock.profiling_view = measure;
+        let drawn = self.draw_scene(&mut encoder, world, false);
+        if drawn.is_err() {
+            self.pass_clock.profiling_view = false;
+            self.end_main_part(part);
+            return drawn.map(|stats| (stats, None));
+        }
+        let mut stats = drawn?;
         stats.post_passes = self.draw_post(&mut encoder, &view, view_format, world);
+        self.pass_clock.profiling_view = false;
         self.resolve_pass_timings(&mut encoder);
         self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
         if !capture {
-            self.queue.submit([encoder.finish()]);
+            self.end_main_part(part);
+            if measure {
+                let mut profiler = std::mem::take(&mut self.resolution.profiler);
+                let sample = profiler.submit(self, encoder);
+                self.resolution.profiler = profiler;
+                self.resolution.sample(sample.passes_ms);
+            } else {
+                self.queue.submit([encoder.finish()]);
+            }
+            self.draw_screen_views(world, &view, view_format)?;
             self.queue.present(frame);
             self.presented = true;
             return Ok((stats, None));
         }
+        let size = (self.width, self.height);
+        self.end_main_part(part);
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         // ensure_capture() was just called, so self.capture is Some.
         let target = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
+        let part = self.begin_main_part(world);
+        debug_assert_eq!(size, (self.width, self.height));
         // The picture is drawn again for the capture target: declare the post tail once, not twice.
         self.rewind_post_graph();
         self.draw_post(&mut encoder, &target.view, COLOR_FORMAT, world);
+        self.end_main_part(part);
+        self.queue.submit([encoder.finish()]);
+        let shot = self.shot.clone();
+        let drawn = self.draw_screen_views(world, &view, view_format);
+        self.shot = shot;
+        let drawn = drawn.and_then(|()| self.draw_screen_views(world, &target.view, COLOR_FORMAT));
         self.capture = Some(target);
+        drawn?;
+        let encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot") });
         let image = self.read_capture(encoder);
         self.queue.present(frame);
         self.presented = true;

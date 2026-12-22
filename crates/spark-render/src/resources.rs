@@ -16,6 +16,8 @@ pub(crate) struct GpuMesh {
     /// Built only for compatible terrain; invalidated on in-place mesh edits.
     pub(crate) grid: Option<Box<crate::meshlet_lod::Grid>>,
     pub(crate) vertex_count: usize,
+    /// See `texture_stream::uv_density`.
+    pub(crate) uv_density: f32,
     /// Whether an authored vertex can cut a hole in a caster. Updated on same-size edits too.
     pub(crate) has_alpha: bool,
     /// `Assets::mesh_version` when uploaded.
@@ -91,41 +93,25 @@ pub(crate) struct ShadowMap {
     pub(crate) layers: Vec<wgpu::TextureView>,
 }
 
-/// Shadow cubes of point / spot lights: a depth array, six layers per slot.
-pub(crate) struct LightShadowMap {
-    pub(crate) size: u32,
-    pub(crate) _texture: wgpu::Texture,
-    /// All layers (sampled by surface shaders).
-    pub(crate) view: wgpu::TextureView,
-    /// One view per layer (render targets).
-    pub(crate) layers: Vec<wgpu::TextureView>,
-}
-
-/// The light that owns a shadow slot. `fresh` = its cube was rendered for this position / range.
-#[derive(Clone, Copy)]
-pub(crate) struct LightSlot {
-    pub(crate) id: spark_core::ObjectId,
-    pub(crate) position: Vec3,
-    pub(crate) range: f32,
-    pub(crate) fresh: bool,
-}
-
-/// A light that asked for shadows this frame (`collect_lights`): its entry in the frame's light list.
-pub(crate) struct ShadowRequest {
-    pub(crate) distance: f32,
-    pub(crate) id: spark_core::ObjectId,
-    pub(crate) position: Vec3,
-    pub(crate) range: f32,
-    pub(crate) light: usize,
-}
-
 /// Only the built-in surface uses its two shader texture slots for fabric maps.
 pub(crate) type SheenMaps = [Option<TextureId>; 2];
+/// Height map, detail color, detail normal map.
+pub(crate) type FineMaps = [Option<usize>; 3];
 
 /// One object to draw this frame (before sorting / batching).
 pub(crate) struct Candidate {
+    /// Render layers of the object.
+    pub(crate) layers: u32,
+    /// On one of the camera's render layers.
+    pub(crate) shown: bool,
     pub(crate) masked_shadow: bool,
     pub(crate) id: spark_core::ObjectId,
+    /// Which record of the object this is (see `residency::SlotKey`).
+    pub(crate) sub: u8,
+    /// Cross-fade of its level of detail in the top byte, as the shaders read it.
+    pub(crate) fade: u32,
+    /// The look of an instance set: never drawn by itself.
+    pub(crate) set: bool,
     pub(crate) uniform: ObjectUniform,
     /// The batch ([`BatchKey`]) this object belongs to, assigned once per frame: the opaque order sorts on it.
     pub(crate) batch: u32,
@@ -138,13 +124,14 @@ pub(crate) struct Candidate {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
     /// Cascades of the sun shadow map it casts into (bit per cascade).
     pub(crate) caster: u8,
-    /// Casts into the shadow cube of a light rendered this frame.
+    /// Can cast into the shadow of a lamp.
     pub(crate) light_caster: bool,
     /// World bounding sphere.
     pub(crate) center: Vec3,
@@ -152,6 +139,9 @@ pub(crate) struct Candidate {
     /// Local-space bounds: the GPU cull pass tests these corners against the frame's view-projection.
     pub(crate) bounds: spark_core::Aabb,
     pub(crate) triangles: u64,
+    /// Linear color and width of the line around it (0 = none).
+    pub(crate) outline: [f32; 4],
+    pub(crate) outline_through: bool,
 }
 
 /// Identity of one instanced draw: everything that must match for two objects to share a draw call. The opaque
@@ -167,6 +157,7 @@ pub(crate) struct BatchKey {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
 }
 
@@ -191,6 +182,7 @@ impl Candidate {
             normal_map: None,
             orm_map: None,
             emissive_map: None,
+            fine_maps: [None; 3],
             sheen_maps: [None; 2],
         }
     }
@@ -207,6 +199,7 @@ pub(crate) struct Batch3 {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
+    pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
     /// Visible-list index of the batch's first draw (`first_instance`); not an object slot.
     pub(crate) first: u32,
@@ -214,6 +207,8 @@ pub(crate) struct Batch3 {
     /// Which five-word block of the frame's indirect arguments this batch draws from.
     pub(crate) arg: u32,
     pub(crate) meshlet: Option<crate::meshlet_lod::Draw>,
+    /// `first` addresses copies of an instance set: never drawn with indirect arguments.
+    pub(crate) direct: bool,
 }
 
 /// Adds one instance of `key` to `batches`, starting a new batch when the run breaks (`break_run`: a cascade or a
@@ -325,12 +320,33 @@ impl Candidate {
             normal_map: self.normal_map,
             orm_map: self.orm_map,
             emissive_map: self.emissive_map,
+            fine_maps: self.fine_maps,
             sheen_maps: self.sheen_maps,
         }
     }
 }
 
 impl Batch3 {
+    /// Every texture the batch reads and what it means there.
+    pub(crate) fn texture_roles(&self, mut each: impl FnMut(usize, Option<MapRole>)) {
+        let sheen = self.sheen_maps.map(|t| t.map(|t| t.0 as usize));
+        for (texture, role) in [
+            (self.texture, None),
+            (self.emissive_map, None),
+            (self.fine_maps[1], None),
+            (sheen[0], None),
+            (sheen[1], None),
+            (self.normal_map, Some(MapRole::Normal)),
+            (self.fine_maps[2], Some(MapRole::Normal)),
+            (self.orm_map, Some(MapRole::Data)),
+            (self.fine_maps[0], Some(MapRole::Data)),
+        ] {
+            if let Some(texture) = texture {
+                each(texture, role);
+            }
+        }
+    }
+
     /// A batch of one object that starts at instance `first` of the instance buffer.
     pub(crate) fn start(key: BatchKey, first: u32) -> Self {
         Self {
@@ -342,11 +358,13 @@ impl Batch3 {
             normal_map: key.normal_map,
             orm_map: key.orm_map,
             emissive_map: key.emissive_map,
+            fine_maps: key.fine_maps,
             sheen_maps: key.sheen_maps,
             first,
             count: 1,
             arg: 0,
             meshlet: None,
+            direct: false,
         }
     }
 
@@ -361,6 +379,7 @@ impl Batch3 {
             normal_map: self.normal_map,
             orm_map: self.orm_map,
             emissive_map: self.emissive_map,
+            fine_maps: self.fine_maps,
             sheen_maps: self.sheen_maps,
         }
     }
@@ -372,8 +391,8 @@ impl Batch3 {
 
     /// Key of the bind group for this batch's maps; `None` = the plain texture group is enough.
     pub(crate) fn maps(&self, nearest: bool) -> Option<crate::renderer::MaterialMapsKey> {
-        let any = self.normal_map.is_some() || self.orm_map.is_some() || self.emissive_map.is_some();
-        any.then_some((self.texture, self.normal_map, self.orm_map, self.emissive_map, nearest))
+        let any = self.normal_map.is_some() || self.orm_map.is_some() || self.emissive_map.is_some() || self.fine_maps != [None; 3];
+        any.then_some((self.texture, self.normal_map, self.orm_map, self.emissive_map, self.fine_maps, nearest))
     }
 }
 

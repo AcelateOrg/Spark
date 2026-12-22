@@ -37,6 +37,9 @@ const READ_TYPES: &[(&str, &str)] = &[
     ("normal_map", "Texture?"),
     ("orm_map", "Texture?"),
     ("emissive_map", "Texture?"),
+    ("height_map", "Texture?"),
+    ("detail_map", "Texture?"),
+    ("detail_normal_map", "Texture?"),
 ];
 
 /// Luau type of spawn-table keys that accept more than the registry type says.
@@ -50,8 +53,8 @@ const SPAWN_EXTRAS: &[(&str, &str, &str)] = &[
     ("body2d", "(BodyType | true | Body2dSpec)?", "Adds an XY rigid body. Cannot be used together with `body`."),
     (
         "light",
-        r#"(true | "point" | "spot" | LightOptions)?"#,
-        "Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`.",
+        r#"(true | "point" | "spot" | "rect" | LightOptions)?"#,
+        "Adds a point (`true`), spot or rect light. Set position, rotation, parent and name on the object, not inside `light`.",
     ),
     ("shader", "Shader?", "Custom surface shader."),
     ("normal_map", "(Texture | string | false)?", "Normal map: a texture or an image path; `false` removes it."),
@@ -61,6 +64,9 @@ const SPAWN_EXTRAS: &[(&str, &str, &str)] = &[
         "(Texture | string | false)?",
         "Where the surface glows (times `emissive`): a texture or an image path; `false` removes it.",
     ),
+    ("height_map", "(Texture | string | false)?", "Relief (parallax): a grey image, white = high; `false` removes it."),
+    ("detail_map", "(Texture | string | false)?", "Fine color for close-ups, repeated `detail_tiling` times; `false` removes it."),
+    ("detail_normal_map", "(Texture | string | false)?", "Fine relief for close-ups, repeated `detail_tiling` times; `false` removes it."),
     ("node", "string?", "spawn(model, { node = \"name\" }): only that node of a model (and its children), moved to the origin in X / Z"),
     ("lod", "{ LodLevel }?", "Level-of-detail meshes: `{ distance, mesh }` pairs."),
 ];

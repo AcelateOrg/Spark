@@ -5,9 +5,11 @@
 //! The grid has several floors: every column keeps all heights an agent can stand at. It is made by casting rays and
 //! testing the agent's capsule, so it needs a physics backend and bodies; bake it again when the level changes.
 
-use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::sync::OnceLock;
+
+use tiles::Leg;
 
 use glam::Vec3;
 
@@ -15,10 +17,16 @@ use spark_types::ObjectId;
 use spark_types::QueryOptions;
 
 pub mod mesh;
+mod tiles;
 pub use mesh::{NavArea, NavLink, NavMesh, NavPolygon, bake_mesh_with};
+pub use tiles::{Rest, TILE, Tile};
 
-/// Largest grid (cells in one floor).
+/// Largest grid (cells in one floor) that is baked at once and searched cell by cell.
 pub const MAX_CELLS: usize = 1_000_000;
+/// Largest grid that is baked tile by tile.
+pub const MAX_WORLD_CELLS: usize = 400_000_000;
+/// Crossings of a long way that are walked out at a time.
+const LEGS_AT_ONCE: usize = 4;
 
 /// Height above a floor that a carving obstacle has to reach into to cut it: a body stands through
 /// this much of a column, so a beam higher than an agent does not cut the floor under it (m).
@@ -105,16 +113,14 @@ pub struct NavGrid {
     cell: f32,
     step: f32,
     size: (usize, usize),
-    /// Heights of every column, lowest first.
-    columns: Vec<Vec<f32>>,
-    /// Parallel to `columns`: a place a dynamic obstacle carved out (see [`Nav::obstacle`]).
-    blocked: Vec<Vec<bool>>,
+    /// The places, tile by tile; a tile that is not baked has none.
+    tiles: Vec<Option<Box<Tile>>>,
     /// Painted volumes and their distance multipliers (see [`Nav::mark`]); later volumes win.
     areas: Vec<NavArea>,
-    /// The connected part ("island") of every place, same shape as `columns`; made on the first path search. A target on
-    /// another island is refused at once instead of searching the whole island of the start. Dropped when a carve
-    /// changes which places touch.
-    islands: OnceCell<Vec<Vec<u32>>>,
+    /// The connected part ("island") of every region: the number of each tile's first region and the part of every
+    /// region. Made on the first path search, dropped when a tile changes. A target on another island is refused at once
+    /// instead of searching the whole island of the start.
+    islands: OnceLock<(Vec<u32>, Vec<u32>)>,
 }
 
 /// A place: column x, z and floor.
@@ -149,8 +155,32 @@ struct Jump {
     both: bool,
 }
 
+/// Hashes places: the searches spend most of their time on it, and nobody can choose the keys to slow it down.
+#[derive(Clone, Copy, Default)]
+struct Quick(u64);
+
+impl std::hash::Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_usize(b as usize);
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write_usize(v as usize);
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.0 = (self.0.rotate_left(23) ^ v as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type Fast<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+type FastSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<Quick>>;
+
 /// A link the route takes into one place.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Taken {
     id: u32,
     entry: Vec3,
@@ -160,34 +190,62 @@ struct Taken {
 impl NavGrid {
     /// Builds a grid directly from column floor heights (used by tests and custom bakers).
     pub fn from_columns(min: Vec3, cell: f32, step: f32, size: (usize, usize), columns: Vec<Vec<f32>>) -> Self {
-        Self { min, cell, step, size, columns, blocked: Vec::new(), areas: Vec::new(), islands: Default::default() }
+        let mut grid = Self::blank(min, cell, step, size);
+        let row = grid.across().0;
+        let mut columns: Vec<Option<Vec<f32>>> = columns.into_iter().map(Some).collect();
+        for t in 0..grid.tiles.len() {
+            let (x0, z0) = (t % row * TILE, t / row * TILE);
+            let floors = (0..TILE * TILE).map(|c| {
+                let (x, z) = (x0 + c % TILE, z0 + c / TILE);
+                let inside = x < size.0 && z < size.1;
+                inside.then(|| columns.get_mut(z * size.0 + x)?.take()).flatten().unwrap_or_default()
+            });
+            grid.tiles[t] = Some(Box::new(Tile::new(floors)));
+        }
+        grid
     }
 
-    /// Number of places to stand (carved ones are not places).
-    pub fn len(&self) -> usize {
-        let width = self.size.0;
-        self.columns
+    fn blank(min: Vec3, cell: f32, step: f32, size: (usize, usize)) -> Self {
+        let tiles = vec![None; size.0.div_ceil(TILE) * size.1.div_ceil(TILE)];
+        Self { min, cell, step, size, tiles, areas: Vec::new(), islands: OnceLock::new() }
+    }
+
+    /// A grid of `max_cells` cells at most without a single place: its tiles are baked one by one.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        self.min += by;
+        for tile in self.tiles.iter_mut().flatten() {
+            tile.lift(by.y);
+        }
+        self.areas.iter_mut().for_each(|area| area.shift(by));
+    }
+
+    pub fn unbaked(spec: &NavSpec, max_cells: usize) -> Result<Self, String> {
+        let size = grid_size(spec, max_cells)?;
+        Ok(Self::blank(spec.min, spec.cell, spec.step, size))
+    }
+
+    /// Too large to be searched cell by cell.
+    fn is_big(&self) -> bool {
+        self.size.0.saturating_mul(self.size.1) > MAX_CELLS
+    }
+
+    /// The cheapest metre anywhere, so that an estimate never exceeds the real cost: plain ground costs 1, a painted
+    /// volume or a link may cost less. A link is measured between its two places, which can be further apart than its ends.
+    fn cheapest(&self, jumps: &[Jump]) -> f32 {
+        jumps
             .iter()
-            .enumerate()
-            .map(|(i, c)| c.iter().enumerate().filter(|(f, _)| !self.is_blocked(i % width, i / width, *f)).count())
-            .sum()
+            .map(|j| (j.from.distance(j.to) * j.cost) / self.at(j.a).distance(self.at(j.b)).max(f32::MIN_POSITIVE))
+            .chain(self.areas.iter().map(|a| a.cost))
+            .fold(1.0, f32::min)
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    fn column(&self, x: usize, z: usize) -> &[f32] {
-        &self.columns[z * self.size.0 + x]
-    }
-
     fn at(&self, s: Spot) -> Vec3 {
         let y = self.column(s.0, s.1)[s.2];
         Vec3::new(self.min.x + (s.0 as f32 + 0.5) * self.cell, y, self.min.z + (s.1 as f32 + 0.5) * self.cell)
-    }
-
-    fn is_blocked(&self, x: usize, z: usize, f: usize) -> bool {
-        self.blocked.get(z * self.size.0 + x).and_then(|b| b.get(f)).copied().unwrap_or(false)
     }
 
     /// The distance multiplier of a place: the last painted volume that contains it wins.
@@ -251,7 +309,7 @@ impl NavGrid {
             return None;
         }
         let goal = self.at(b);
-        let (spots, taken) = self.search(a, b, goal, &[])?;
+        let (spots, taken) = self.way(a, b, &[])?;
         Some(self.corners(&spots, &taken, goal, to))
     }
 
@@ -259,24 +317,97 @@ impl NavGrid {
     /// Returns the corners and, per corner, whether it is entered over a link and with which handle.
     pub fn path_with_links(&self, from: Vec3, to: Vec3, links: &[(u32, NavLink)]) -> Option<(Vec<Vec3>, Vec<Step>)> {
         let (a, b) = (self.spot(from, 2.0)?, self.spot(to, 2.0)?);
-        let jumps: Vec<Jump> = links
-            .iter()
-            .filter_map(|&(id, link)| {
-                let (x, y) = (self.spot(link.from, 2.0)?, self.spot(link.to, 2.0)?);
-                (x != y).then_some(Jump { id, a: x, b: y, from: link.from, to: link.to, cost: link.cost, both: link.bidirectional })
-            })
-            .collect();
+        let jumps = self.jumps(links);
         if jumps.is_empty() {
             return self.path(from, to).map(|path| {
                 let steps = vec![Step::Walk; path.len()];
                 (path, steps)
             });
         }
-        let goal = self.at(b);
-        let (spots, taken) = self.search(a, b, goal, &jumps)?;
+        let (spots, taken) = self.way(a, b, &jumps)?;
+        Some(self.trace(&spots, &taken, b, to))
+    }
+
+    fn jumps(&self, links: &[(u32, NavLink)]) -> Vec<Jump> {
+        links
+            .iter()
+            .filter_map(|&(id, link)| {
+                let (x, y) = (self.spot(link.from, 2.0)?, self.spot(link.to, 2.0)?);
+                (x != y).then_some(Jump { id, a: x, b: y, from: link.from, to: link.to, cost: link.cost, both: link.bidirectional })
+            })
+            .collect()
+    }
+
+    /// The places of a whole way.
+    fn way(&self, a: Spot, b: Spot, jumps: &[Jump]) -> Option<(Vec<Spot>, Vec<Option<Taken>>)> {
+        if self.is_big() { self.walk_out(a, &self.legs(a, b, jumps)?, Some(b)) } else { self.search(a, b, self.at(b), jumps, None) }
+    }
+
+    /// The places from `a` over the crossings `legs` and on to `end`.
+    fn walk_out(&self, a: Spot, legs: &[Leg], end: Option<Spot>) -> Option<(Vec<Spot>, Vec<Option<Taken>>)> {
+        let (mut spots, mut taken) = (vec![a], vec![None]);
+        let walk = |from: Spot, to: Spot, spots: &mut Vec<Spot>, taken: &mut Vec<Option<Taken>>| {
+            if from == to {
+                return Some(());
+            }
+            // Open ground needs no search.
+            let before = spots.len();
+            if self.areas.is_empty() && self.follow(from, to, |s| spots.push(s)) {
+                taken.resize(spots.len(), None);
+                return Some(());
+            }
+            spots.truncate(before);
+            // Places of one region are connected inside their tile. Only a corner that can be cut from one side and not
+            // from the other makes a step around the tile necessary.
+            let part = [0, 1, 3].into_iter().find_map(|margin| self.search(from, to, self.at(to), &[], Some(self.window(from, margin))))?;
+            spots.extend(&part.0[1..]);
+            taken.extend(&part.1[1..]);
+            Some(())
+        };
+        let mut at = a;
+        for leg in legs {
+            walk(at, leg.from, &mut spots, &mut taken)?;
+            spots.push(leg.to);
+            taken.push(leg.taken);
+            at = leg.to;
+        }
+        if let Some(end) = end {
+            walk(at, end, &mut spots, &mut taken)?;
+        }
+        Some((spots, taken))
+    }
+
+    /// The first part of a long way, and what is left of it. Short ways come whole.
+    fn begin(&self, from: Vec3, to: Vec3, links: &[(u32, NavLink)]) -> Option<Route> {
+        if !self.is_big() {
+            let (path, steps) = self.path_with_links(from, to, links)?;
+            return Some(Route { path, steps, rest: None });
+        }
+        let (a, b) = (self.spot(from, 2.0)?, self.spot(to, 2.0)?);
+        let legs = self.legs(a, b, &self.jumps(links))?;
+        self.go_on(&Rest { at: a, legs, goal: b }, to)
+    }
+
+    /// Walks out the next part of a long way.
+    fn go_on(&self, rest: &Rest, to: Vec3) -> Option<Route> {
+        // The place may be gone when the tile was baked again; then the whole way has to be searched anew.
+        if self.column(rest.at.0, rest.at.1).len() <= rest.at.2 {
+            return None;
+        }
+        let (now, later) = rest.legs.split_at(rest.legs.len().min(LEGS_AT_ONCE));
+        let whole = later.is_empty();
+        let (spots, taken) = self.walk_out(rest.at, now, whole.then_some(rest.goal))?;
+        let last = *spots.last()?;
+        let (path, steps) = self.trace(&spots, &taken, last, if whole { to } else { self.at(last) });
+        Some(Route { path, steps, rest: (!whole).then(|| Rest { at: last, legs: later.to_vec(), goal: rest.goal }) })
+    }
+
+    /// The corners of a way and how each is entered.
+    fn trace(&self, spots: &[Spot], taken: &[Option<Taken>], end: Spot, to: Vec3) -> (Vec<Vec3>, Vec<Step>) {
+        let goal = self.at(end);
         let mut points: Vec<Vec3> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();
-        for i in self.kept(&spots, &taken).into_iter().skip(1) {
+        for i in self.kept(spots, taken).into_iter().skip(1) {
             match taken[i] {
                 Some(jump) => {
                     // Walk to the authored start, then travel the link as one exact 3D segment.
@@ -304,27 +435,22 @@ impl NavGrid {
                 steps.push(Step::Walk);
             }
         }
-        Some((points, steps))
+        (points, steps)
     }
 
     /// A* over the places; link endpoints become extra edges. Returns the places along the route and,
     /// for each of them, the link (handle, authored start and exit point) it was entered over.
-    fn search(&self, a: Spot, b: Spot, goal: Vec3, jumps: &[Jump]) -> Option<(Vec<Spot>, Vec<Option<Taken>>)> {
+    /// `within` limits it to cells from (x, z) up to (x, z).
+    fn search(&self, a: Spot, b: Spot, goal: Vec3, jumps: &[Jump], within: Option<[usize; 4]>) -> Option<(Vec<Spot>, Vec<Option<Taken>>)> {
         // Cheap refusal first: a jump may join two islands, so only islands decide when there are none.
-        if jumps.is_empty() && a != b && self.island(a) != self.island(b) {
+        if within.is_none() && jumps.is_empty() && a != b && self.island(a) != self.island(b) {
             return None;
         }
-        // The cheapest metre anywhere, so the heuristic never overestimates: plain ground costs 1, a painted volume or a
-        // link may cost less. A link is measured between its two places, which can be further apart than its ends.
-        let min_cost = jumps
-            .iter()
-            .map(|j| (j.from.distance(j.to) * j.cost) / self.at(j.a).distance(self.at(j.b)).max(f32::MIN_POSITIVE))
-            .chain(self.areas.iter().map(|a| a.cost))
-            .fold(1.0, f32::min);
-        let mut cost: HashMap<Spot, f32> = HashMap::from([(a, 0.0)]);
-        let mut came: HashMap<Spot, (Spot, Option<Taken>)> = HashMap::new();
+        let min_cost = self.cheapest(jumps);
+        let mut cost: Fast<Spot, f32> = Fast::from_iter([(a, 0.0)]);
+        let mut came: Fast<Spot, (Spot, Option<Taken>)> = Fast::default();
         let mut open = BinaryHeap::from([Open(0.0, a)]);
-        let mut closed = std::collections::HashSet::new();
+        let mut closed = FastSet::default();
         while let Some(Open(f, s)) = open.pop() {
             if s == b {
                 break;
@@ -345,6 +471,9 @@ impl NavGrid {
             };
             for d in AROUND {
                 let Some(n) = self.next(s, d) else { continue };
+                if within.is_some_and(|w| n.0 < w[0] || n.1 < w[1] || n.0 >= w[2] || n.1 >= w[3]) {
+                    continue;
+                }
                 relax(n, base + self.at(s).distance(self.at(n)) * self.cost(self.at(n)), None);
             }
             // A link can be entered from its own endpoint place only: the walk to it is a normal path.
@@ -378,6 +507,9 @@ impl NavGrid {
     /// The places that survive corner smoothing. The ends of a link are always kept so the straight
     /// 3D segment is not smoothed away.
     fn kept(&self, spots: &[Spot], taken: &[Option<Taken>]) -> Vec<usize> {
+        if self.is_big() {
+            return self.kept_far(spots, taken);
+        }
         let mut keep = vec![0];
         let mut last = 0;
         for i in 1..spots.len() {
@@ -386,6 +518,31 @@ impl NavGrid {
                 keep.push(i);
                 last = i;
             }
+        }
+        keep
+    }
+
+    /// [`NavGrid::kept`] for a way of thousands of places: looks ahead in doubling steps instead of from every place.
+    fn kept_far(&self, spots: &[Spot], taken: &[Option<Taken>]) -> Vec<usize> {
+        let mut keep = vec![0];
+        let mut last = 0;
+        while last + 1 < spots.len() {
+            // Up to the next link, or the end.
+            let end = (last + 1..spots.len()).find(|&i| taken[i].is_some() || taken.get(i + 1).is_some_and(Option::is_some));
+            let end = end.unwrap_or(spots.len() - 1);
+            let sees = |i: usize| i == last + 1 || self.straight(spots[last], spots[i]);
+            let (mut good, mut step) = (last + 1, 1);
+            while good < end && sees((good + step).min(end)) {
+                good = (good + step).min(end);
+                step *= 2;
+            }
+            let mut bad = (good + step).min(end + 1);
+            while bad - good > 1 {
+                let middle = (good + bad) / 2;
+                if sees(middle) { good = middle } else { bad = middle }
+            }
+            keep.push(good);
+            last = good;
         }
         keep
     }
@@ -399,52 +556,6 @@ impl NavGrid {
             out.push(Vec3::new(to.x, goal.y, to.z));
         }
         out
-    }
-
-    fn island(&self, s: Spot) -> u32 {
-        let islands = self.islands.get_or_init(|| self.find_islands());
-        islands[s.1 * self.size.0 + s.0][s.2]
-    }
-
-    /// Labels every place with its connected part. A diagonal move may be allowed one way and not the other (corners are
-    /// checked from the side one starts on), so parts join over a move in either direction: places with different
-    /// labels can never reach each other, which is all `path` needs.
-    fn find_islands(&self) -> Vec<Vec<u32>> {
-        // Union-find over every place, numbered column by column.
-        let mut first = Vec::with_capacity(self.columns.len() + 1);
-        let mut n = 0u32;
-        for c in &self.columns {
-            first.push(n);
-            n += c.len() as u32;
-        }
-        let index = |s: Spot| first[s.1 * self.size.0 + s.0] + s.2 as u32;
-        let mut parent: Vec<u32> = (0..n).collect();
-        fn root(parent: &mut [u32], mut i: u32) -> u32 {
-            while parent[i as usize] != i {
-                parent[i as usize] = parent[parent[i as usize] as usize];
-                i = parent[i as usize];
-            }
-            i
-        }
-        for z in 0..self.size.1 {
-            for x in 0..self.size.0 {
-                for f in 0..self.column(x, z).len() {
-                    if self.is_blocked(x, z, f) {
-                        continue;
-                    }
-                    let s = (x, z, f);
-                    for d in AROUND {
-                        if let Some(m) = self.next(s, d) {
-                            let (a, b) = (root(&mut parent, index(s)), root(&mut parent, index(m)));
-                            if a != b {
-                                parent[a.max(b) as usize] = a.min(b);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.columns.iter().enumerate().map(|(ci, c)| (0..c.len()).map(|f| root(&mut parent, first[ci] + f as u32)).collect()).collect()
     }
 
     /// Paints a volume: places inside it cost `area.cost` times the walked distance.
@@ -471,35 +582,41 @@ impl NavGrid {
         if self.cell <= 0.0 || self.size.0 == 0 || self.size.1 == 0 || !dirty.0.is_finite() || !dirty.1.is_finite() {
             return false;
         }
-        self.blocked.resize_with(self.columns.len(), Vec::new);
-        for (b, c) in self.blocked.iter_mut().zip(&self.columns) {
-            b.resize(c.len(), false);
-        }
+        let carves: Vec<_> = carves
+            .iter()
+            .filter(|(min, max)| min.x <= dirty.1.x && max.x >= dirty.0.x && min.z <= dirty.1.z && max.z >= dirty.0.z)
+            .collect();
         let x0 = (((dirty.0.x - self.min.x) / self.cell).floor().max(0.0) as usize).min(self.size.0 - 1);
         let x1 = (((dirty.1.x - self.min.x) / self.cell).ceil().max(0.0) as usize).min(self.size.0 - 1);
         let z0 = (((dirty.0.z - self.min.z) / self.cell).floor().max(0.0) as usize).min(self.size.1 - 1);
         let z1 = (((dirty.1.z - self.min.z) / self.cell).ceil().max(0.0) as usize).min(self.size.1 - 1);
-        let mut changed = false;
+        let mut changed = std::collections::BTreeSet::new();
         for z in z0..=z1 {
             for x in x0..=x1 {
                 for f in 0..self.column(x, z).len() {
                     let at = self.at((x, z, f));
-                    let cut = carves.iter().any(|&(min, max)| {
+                    let cut = carves.iter().any(|&&(min, max)| {
                         at.x >= min.x && at.x < max.x && at.z >= min.z && at.z < max.z && at.y < max.y && at.y + CARVE_HEADROOM > min.y
                     });
-                    changed |= self.blocked[z * self.size.0 + x][f] != cut;
-                    self.blocked[z * self.size.0 + x][f] = cut;
+                    if self.block((x, z, f), cut) {
+                        changed.insert(z / TILE * self.across().0 + x / TILE);
+                    }
                 }
             }
         }
-        if changed {
-            self.islands.take();
+        for &t in &changed {
+            self.tile_changed(t);
         }
-        changed
+        !changed.is_empty()
     }
 
     /// One can walk straight from one spot to another.
     fn straight(&self, a: Spot, b: Spot) -> bool {
+        self.follow(a, b, |_| {})
+    }
+
+    /// [`NavGrid::straight`], naming every place after `a` on the line.
+    fn follow(&self, a: Spot, b: Spot, mut visit: impl FnMut(Spot)) -> bool {
         let (p, q) = (self.at(a), self.at(b));
         // Do not smooth a detour around an expensive area back through it.
         let cheap = self.cost(p).min(self.cost(q)) + 1e-4;
@@ -517,7 +634,10 @@ impl NavGrid {
                 continue;
             }
             match self.next(s, (d.0.clamp(-1, 1), d.1.clamp(-1, 1))) {
-                Some(n) => s = n,
+                Some(n) => {
+                    s = n;
+                    visit(n);
+                }
                 None => return false,
             }
         }
@@ -525,12 +645,8 @@ impl NavGrid {
     }
 }
 
-/// Validates `spec` and bakes a [`NavGrid`] using caller-supplied raycast and capsule-overlap queries.
-pub fn bake_with(
-    spec: &NavSpec,
-    raycast_down: impl Fn(Vec3, f32) -> Option<(Vec3, Vec3, f32)>,
-    capsule_clear: impl Fn(f32, f32, Vec3) -> bool,
-) -> Result<NavGrid, String> {
+/// Checks `spec` and returns the cells it asks for.
+fn grid_size(spec: &NavSpec, max_cells: usize) -> Result<(usize, usize), String> {
     if ![spec.cell, spec.radius, spec.height, spec.step, spec.slope].iter().all(|v| v.is_finite())
         || !spec.min.is_finite()
         || !spec.max.is_finite()
@@ -544,54 +660,95 @@ pub fn bake_with(
         return Err("nav: needs finite min < max, cell >= 0.05, radius > 0, height > 2 * radius and step >= 0".into());
     }
     let size = (((spec.max.x - spec.min.x) / spec.cell).ceil() as usize, ((spec.max.z - spec.min.z) / spec.cell).ceil() as usize);
-    if size.0.saturating_mul(size.1) > MAX_CELLS {
-        return Err(format!("nav: {} x {} cells are too many (at most {MAX_CELLS}); use larger cells or a smaller area", size.0, size.1));
+    if size.0.saturating_mul(size.1) > max_cells {
+        return Err(format!("nav: {} x {} cells are too many (at most {max_cells}); use larger cells or a smaller area", size.0, size.1));
     }
+    Ok(size)
+}
+
+/// Nothing to stand on in the whole area.
+pub const NO_FLOOR: &str = "SPK-1009: nav.bake found 0 walkable cells in the requested bounds; ensure floor/ground objects have a static physics collider (`body = \"static\"`) and lie inside min..max";
+
+/// Validates `spec` and bakes a [`NavGrid`] using caller-supplied raycast and capsule-overlap queries.
+pub fn bake_with(
+    spec: &NavSpec,
+    raycast_down: impl Fn(Vec3, f32) -> Option<(Vec3, Vec3, f32)>,
+    capsule_clear: impl Fn(f32, f32, Vec3) -> bool,
+) -> Result<NavGrid, String> {
+    let mut grid = NavGrid::unbaked(spec, MAX_CELLS)?;
+    for t in 0..grid.tiles.len() {
+        let tile = bake_tile(&grid, spec, t, &raycast_down, &capsule_clear);
+        grid.tiles[t] = Some(Box::new(tile));
+    }
+    if grid.tiles.iter().flatten().all(|t| t.is_empty()) {
+        return Err(NO_FLOOR.into());
+    }
+    Ok(grid)
+}
+
+/// Finds the places of one tile of `grid`.
+pub fn bake_tile(
+    grid: &NavGrid,
+    spec: &NavSpec,
+    index: usize,
+    raycast_down: impl Fn(Vec3, f32) -> Option<(Vec3, Vec3, f32)>,
+    capsule_clear: impl Fn(f32, f32, Vec3) -> bool,
+) -> Tile {
     let flat = spec.slope.clamp(0.0, 1.57).cos();
     let cap_height = (spec.height - spec.step).max(spec.radius * 2.0);
     let lift = spec.step + cap_height * 0.5 + 0.02;
-    let mut columns = Vec::with_capacity(size.0 * size.1);
-    for z in 0..size.1 {
-        for x in 0..size.0 {
-            let (px, pz) = (spec.min.x + (x as f32 + 0.5) * spec.cell, spec.min.z + (z as f32 + 0.5) * spec.cell);
-            let mut floors = Vec::new();
-            let mut y = spec.max.y;
-            for _ in 0..256 {
-                if y <= spec.min.y {
-                    break;
-                }
-                let Some((hit_point, hit_normal, hit_distance)) = raycast_down(Vec3::new(px, y, pz), y - spec.min.y) else { break };
-                if hit_distance <= 1e-4 {
-                    y -= 0.1;
-                    continue;
-                }
-                if hit_normal.y >= flat {
-                    let at = hit_point + Vec3::Y * lift;
-                    if capsule_clear(spec.radius, cap_height, at) {
-                        floors.push(hit_point.y);
-                    }
-                }
-                y = hit_point.y - 0.01;
-            }
-            floors.reverse();
-            columns.push(floors);
+    let row = grid.across().0.max(1);
+    let (x0, z0) = (index % row * TILE, index / row * TILE);
+    Tile::new((0..TILE * TILE).map(|c| {
+        let (x, z) = (x0 + c % TILE, z0 + c / TILE);
+        let mut floors = Vec::new();
+        if x >= grid.size.0 || z >= grid.size.1 {
+            return floors;
         }
-    }
-    if columns.iter().all(Vec::is_empty) {
-        return Err(
-            "SPK-1009: nav.bake found 0 walkable cells in the requested bounds; ensure floor/ground objects have a static physics collider (`body = \"static\"`) and lie inside min..max".into(),
-        );
-    }
-    Ok(NavGrid {
-        min: spec.min,
-        cell: spec.cell,
-        step: spec.step,
-        size,
-        columns,
-        blocked: Vec::new(),
-        areas: Vec::new(),
-        islands: Default::default(),
-    })
+        let (px, pz) = (spec.min.x + (x as f32 + 0.5) * spec.cell, spec.min.z + (z as f32 + 0.5) * spec.cell);
+        let mut y = spec.max.y;
+        for _ in 0..256 {
+            if y <= spec.min.y {
+                break;
+            }
+            let Some((hit_point, hit_normal, hit_distance)) = raycast_down(Vec3::new(px, y, pz), y - spec.min.y) else { break };
+            if hit_distance <= 1e-4 {
+                y -= 0.1;
+                continue;
+            }
+            if hit_normal.y >= flat {
+                let at = hit_point + Vec3::Y * lift;
+                if capsule_clear(spec.radius, cap_height, at) {
+                    floors.push(hit_point.y);
+                }
+            }
+            y = hit_point.y - 0.01;
+        }
+        floors.reverse();
+        floors
+    }))
+}
+
+/// A way for an agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Route {
+    pub path: Vec<Vec3>,
+    /// One entry per corner: how it is entered.
+    pub steps: Vec<Step>,
+    /// What comes after the last corner of a long way.
+    pub rest: Option<Rest>,
+}
+
+/// Baking of a large grid, tile by tile while the game runs.
+#[derive(Clone, Debug)]
+pub struct Baking {
+    pub spec: NavSpec,
+    /// Tiles baked per fixed step.
+    pub speed: usize,
+    /// Tiles that wait for their turn.
+    pub waiting: std::collections::BTreeSet<usize>,
+    /// The state of the ground each terrain was baked with.
+    pub ground: BTreeMap<u32, u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -617,6 +774,8 @@ pub struct Agent {
     pub path: Vec<Vec3>,
     /// One entry per corner: how it is entered (walking or over a link).
     pub steps: Vec<Step>,
+    /// What comes after the last corner of a long way.
+    pub rest: Option<Rest>,
     pub next: usize,
     /// Planar velocity of the last step, what local avoidance reasons about.
     pub velocity: Vec3,
@@ -665,6 +824,8 @@ pub struct Obstacle {
 pub struct Nav {
     pub grid: NavGrid,
     pub mesh: Option<NavMesh>,
+    /// Set while the grid is one that is baked tile by tile.
+    pub baking: Option<Baking>,
     pub mode: NavMode,
     pub agents: BTreeMap<ObjectId, Agent>,
     pub obstacles: BTreeMap<ObjectId, Obstacle>,
@@ -694,6 +855,7 @@ impl Nav {
 
     pub fn set_grid(&mut self, grid: NavGrid) {
         self.grid = grid;
+        self.baking = None;
         self.mode = NavMode::Grid;
         self.agents.retain(|_, a| a.mode != NavMode::Grid);
         let regions = self.carve_regions();
@@ -729,6 +891,19 @@ impl Nav {
             NavMode::Grid => self.grid.nearest(p, reach),
             NavMode::Mesh => self.mesh.as_ref()?.nearest(p, reach),
         }
+    }
+
+    /// Like [`Nav::route`], but a way across a large grid comes in parts: see [`Nav::extend`].
+    pub fn plan(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<Route> {
+        if mode == NavMode::Grid {
+            return self.grid.begin(from, to, &self.links);
+        }
+        self.route(from, to, mode).map(|(path, steps)| Route { path, steps, rest: None })
+    }
+
+    /// The part of a way that follows `rest`. `None`: the ground changed, search anew.
+    pub fn extend(&self, rest: &Rest, to: Vec3) -> Option<Route> {
+        self.grid.go_on(rest, to)
     }
 
     pub fn route(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<(Vec<Vec3>, Vec<Step>)> {
@@ -866,6 +1041,27 @@ impl Nav {
     /// The carve volumes as AABBs, for the surfaces.
     pub fn carve_regions(&self) -> Vec<(Vec3, Vec3)> {
         self.carves.iter().map(|&(_, min, max)| (min, max)).collect()
+    }
+
+    /// Moves the surfaces and everyone on them with the whole world.
+    pub fn shift(&mut self, by: Vec3) {
+        self.grid.shift(by);
+        if let Some(mesh) = &mut self.mesh {
+            mesh.shift(by);
+        }
+        if let Some(baking) = &mut self.baking {
+            baking.spec.min += by;
+            baking.spec.max += by;
+        }
+        for agent in self.agents.values_mut() {
+            agent.path.iter_mut().for_each(|p| *p += by);
+            agent.target += by;
+        }
+        for (_, min, max) in &mut self.carves {
+            *min += by;
+            *max += by;
+        }
+        self.links.iter_mut().for_each(|(_, link)| link.shift(by));
     }
 
     pub fn clear(&mut self) {

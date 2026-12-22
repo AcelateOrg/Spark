@@ -164,6 +164,11 @@ impl Exposure {
         Self { meter_supported, ..Self::default() }
     }
 
+    /// The same meter for another camera, nothing measured yet.
+    pub(crate) fn fresh(&self) -> Self {
+        Self { meter_supported: self.meter_supported, ..Self::default() }
+    }
+
     /// The multiplier `draw_scene` writes into the frame block: `2^EV`, or 1 when auto exposure is off.
     pub(crate) fn multiplier(&self) -> f32 {
         AutoExposure::multiplier(self.ev)

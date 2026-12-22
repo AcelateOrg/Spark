@@ -21,10 +21,12 @@ pub const BUILTIN_EVENTS: &[&str] = &[
     "collision2d",
     "collision2d_end",
     "animation_event",
+    "sequence_finished",
     "broken",
     "video_ended",
     "cell_loaded",
     "cell_unloaded",
+    "origin_shifted",
 ];
 
 /// Other spellings of a callback that other engines use.

@@ -46,6 +46,7 @@ pub enum Unit {
     Radians,
     Degrees,
     MetersPerSecond,
+    MetersPerSecondSquared,
     RadiansPerSecond,
     Hertz,
     Percent,
@@ -61,6 +62,7 @@ impl Unit {
             "rad" => Unit::Radians,
             "deg" => Unit::Degrees,
             "m/s" => Unit::MetersPerSecond,
+            "m/s2" => Unit::MetersPerSecondSquared,
             "rad/s" => Unit::RadiansPerSecond,
             "Hz" => Unit::Hertz,
             "%" => Unit::Percent,
@@ -76,6 +78,7 @@ impl Unit {
             Unit::Radians => "rad",
             Unit::Degrees => "deg",
             Unit::MetersPerSecond => "m/s",
+            Unit::MetersPerSecondSquared => "m/s2",
             Unit::RadiansPerSecond => "rad/s",
             Unit::Hertz => "Hz",
             Unit::Percent => "%",
@@ -300,6 +303,21 @@ fn check_type(info: &FieldInfo, ty: &FieldType, path: &str, v: &Value) -> Result
             let c = comps(a)?;
             Value::Vec3([c[0], c[1], c[2]])
         }
+        // Scripts and JSON have no vectors of two or four numbers, only lists.
+        (FieldType::Vec2 | FieldType::Vec3 | FieldType::Vec4 | FieldType::Color, Value::List(items)) => {
+            let numbers = items.iter().map(|i| match i {
+                Value::Int(n) => Some(*n as f32),
+                Value::Float(n) => Some(*n as f32),
+                _ => None,
+            });
+            let vector = match numbers.collect::<Option<Vec<f32>>>().as_deref() {
+                Some(&[x, y]) => Value::Vec2([x, y]),
+                Some(&[x, y, z]) => Value::Vec3([x, y, z]),
+                Some(&[x, y, z, w]) => Value::Vec4([x, y, z, w]),
+                _ => return Err(wrong(path, ty, v)),
+            };
+            check_type(info, ty, path, &vector)?
+        }
         // The forms a `.scene` file and a person write: `"#d8a45a"` (also `#rgb` and `#rrggbbaa`) and `[r, g, b]`.
         (FieldType::Color, Value::Str(s)) => match hex_color(s) {
             Some(c) => Value::Color(comps(&c)?.try_into().expect("four components")),
@@ -322,6 +340,16 @@ fn check_type(info: &FieldInfo, ty: &FieldType, path: &str, v: &Value) -> Result
             Value::None => Value::unit(&pairs[0].0),
             _ => return Err(not_an_enum(e(), path, v)),
         },
+        // `{ type = "box", size = [1, 1, 1] }`, the form of a scene file.
+        (FieldType::Enum(e), Value::Map(pairs))
+            if pairs.iter().any(|(k, v)| k == "type" && matches!(v, Value::Str(s) if e().variant(s).is_some())) =>
+        {
+            let (kind, fields): (Vec<_>, Vec<_>) = pairs.iter().cloned().partition(|(k, _)| k == "type");
+            match kind.into_iter().next() {
+                Some((_, Value::Str(variant))) => Value::Enum { variant, fields },
+                _ => return Err(not_an_enum(e(), path, v)),
+            }
+        }
         (FieldType::Enum(e), other) => return Err(not_an_enum(e(), path, other)),
         (FieldType::Struct(_), Value::Map(_)) => v.clone(),
         (FieldType::Option(_), Value::None) => Value::None,

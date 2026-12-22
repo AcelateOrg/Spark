@@ -144,6 +144,10 @@ pub struct Body {
     pub angular_damping: f32,
     /// Continuous collision detection for fast objects (bullets).
     pub ccd: bool,
+    /// Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the
+    /// bottom of a tall stack stays firm without making the whole world more expensive.
+    #[reflect(range = 0..=64, lua = "solver_iterations")]
+    pub solver_iterations: u32,
     /// World-space velocity (m/s). Written back by the simulation; set it to change it.
     #[reflect(unit = "m/s", transient, lua = "velocity")]
     pub velocity: Vec3,
@@ -186,6 +190,7 @@ impl Body {
             linear_damping: 0.0,
             angular_damping: 0.05,
             ccd: false,
+            solver_iterations: 0,
             velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
             impulse: Vec3::ZERO,
@@ -283,19 +288,34 @@ pub struct Water {
     pub flow: Vec3,
     /// Wave sum on top of `level`, or `None` for a flat surface.
     pub waves: Option<Waves>,
+    /// How the surface is drawn; `None` leaves the volume invisible, for a game that draws its own.
+    pub look: Option<crate::water::WaterLook>,
+    /// Added to a point before the waves are read there: keeps the pattern in place when the origin of the world
+    /// moves ([`crate::origin`]).
+    pub pattern: Vec3,
 }
 
 impl Water {
-    /// Top surface height at `(x, z)` and simulation time `time` (s). A flat volume returns `level`.
-    pub fn height(&self, x: f32, z: f32, time: f32) -> f32 {
-        let Some(waves) = self.waves else { return self.level };
-        if !x.is_finite() || !z.is_finite() || !time.is_finite() {
-            return self.level;
-        }
+    /// Amplitude, length, speed and unit heading of the main wave, with unusable numbers replaced.
+    pub(crate) fn wave_shape(&self) -> (f32, f32, f32, Vec3) {
+        let Some(waves) = self.waves else { return (0.0, 1.0, 0.0, Vec3::X) };
         let length = if waves.length.is_finite() && waves.length > MIN_WAVE_LENGTH { waves.length } else { MIN_WAVE_LENGTH };
         let heading = Vec3::new(waves.direction.x, 0.0, waves.direction.z);
         let heading = if heading.length_squared() > MIN_DIRECTION { heading.normalize() } else { Vec3::X };
         let speed = if waves.speed.is_finite() { waves.speed } else { 0.0 };
+        (waves.amplitude, length, speed, heading)
+    }
+
+    /// Top surface height at `(x, z)` and simulation time `time` (s). A flat volume returns `level`.
+    pub fn height(&self, x: f32, z: f32, time: f32) -> f32 {
+        if self.waves.is_none() {
+            return self.level;
+        }
+        if !x.is_finite() || !z.is_finite() || !time.is_finite() {
+            return self.level;
+        }
+        let (amplitude, length, speed, heading) = self.wave_shape();
+        let (x, z) = (x + self.pattern.x, z + self.pattern.z);
         let mut height = self.level;
         for i in 0..WAVE_COUNT {
             let (sin, cos) = WAVE_TURNS[i].sin_cos();
@@ -303,7 +323,7 @@ impl Water {
             let harmonic = length * WAVE_LENGTHS[i];
             let k = std::f32::consts::TAU / harmonic;
             let phase = k * (dir.x * x + dir.z * z - speed * WAVE_SPEEDS[i] * time);
-            height += waves.amplitude * WAVE_AMPLITUDES[i] * phase.sin();
+            height += amplitude * WAVE_AMPLITUDES[i] * phase.sin();
         }
         height
     }
@@ -478,7 +498,7 @@ impl Joint {
 /// A physics engine plugged into the world (see `spark-physics`).
 /// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
 /// the UI thread).
-pub trait PhysicsBackend: Send {
+pub trait PhysicsBackend: Send + Sync {
     /// Syncs bodies from the scene, simulates `dt` seconds, writes transforms/velocities back and
     /// queues collision events with [`Physics::push_event`].
     fn step(&mut self, world: &mut World, dt: f32);
@@ -510,6 +530,9 @@ pub trait PhysicsBackend: Send {
     }
     /// Drops every body (scene reset / hot reload).
     fn clear(&mut self);
+    /// Adds `by` to the place of every body, because the whole world moved: nothing wakes up, starts or stops
+    /// touching. A backend without it gets the new places at the next [`PhysicsBackend::sync`].
+    fn shift(&mut self, _by: Vec3) {}
     /// Collide-and-slide for the body of `id` placed at `position` / `rotation` (world space).
     /// `None` if the object has no simulated body yet.
     fn move_character(&self, _id: ObjectId, _position: Vec3, _rotation: Quat, _desired: Vec3, _dt: f32) -> Option<CharacterMove> {
@@ -1023,6 +1046,19 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for water in self.waters.values_mut() {
+            water.min += by;
+            water.max += by;
+            water.level += by.y;
+            water.pattern -= by;
+        }
+        if let Some(backend) = &mut self.backend {
+            backend.shift(by);
+        }
+        self.synced_at = None;
+    }
+
     pub(crate) fn prune_joints(&mut self, scene: &crate::scene::Scene) {
         self.joints.retain(|_, j| scene.contains(j.a) && scene.contains(j.b));
     }

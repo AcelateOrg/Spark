@@ -121,7 +121,7 @@ fn load(doc: &SceneDocument) -> Result<(Target, World, engine::ModelId), Blocked
 
 /// Poses the model at `time` seconds of `clip`: deterministic (the same time always gives the same pose).
 pub fn sample_at(world: &mut World, root: ObjectId, clip: &str, time: f32) -> Result<Pose, Blocked> {
-    let params = AnimParams { looping: false, speed: 0.0, fade: 0.0, restart: true };
+    let params = AnimParams { looping: false, speed: 0.0, fade: 0.0, restart: true, inertial: false };
     animation::play(world, root, clip, params).map_err(Blocked::Unreadable)?;
     // `seek` clamps to the clip duration, so a time past the end holds the last frame.
     animation::seek(world, root, time).map_err(Blocked::Unreadable)?;
@@ -370,7 +370,13 @@ impl AnimationPreview {
         if !range.contains(self.time) || self.time >= range.end {
             self.time = range.start;
         }
-        let params = AnimParams { looping: self.grid.looping && self.track.window.range.is_none(), speed: 1.0, fade: 0.0, restart: false };
+        let params = AnimParams {
+            looping: self.grid.looping && self.track.window.range.is_none(),
+            speed: 1.0,
+            fade: 0.0,
+            restart: false,
+            inertial: false,
+        };
         animation::play(world, root, &clip.name, params)?;
         animation::seek(world, root, self.time)?;
         // Scale the delta once, before splitting it at a preview range boundary.

@@ -30,7 +30,7 @@ use rapier3d::prelude::{
 use spark_core::physics::{BallLimits, BallMotor, MAX_LAYERS};
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
-    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Water, WaterEvent, World, layer_name,
+    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec2, Vec3, Water, WaterEvent, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
@@ -262,11 +262,15 @@ struct ColliderSettings {
     friction: f32,
     bounciness: f32,
     sensor: bool,
+    /// A solid body that never moves. Two of them have nothing to tell each other, and a level has thousands that touch.
+    still: bool,
     groups: InteractionGroups,
 }
 
 impl ColliderSettings {
     fn apply(self, c: &mut rp::Collider) {
+        let all = ActiveCollisionTypes::all();
+        c.set_active_collision_types(if self.still { all - ActiveCollisionTypes::FIXED_FIXED } else { all });
         c.set_friction(self.friction);
         c.set_restitution(self.bounciness);
         c.set_sensor(self.sensor);
@@ -302,6 +306,7 @@ struct BodyConfig {
     linear_damping: f32,
     angular_damping: f32,
     ccd: bool,
+    solver_iterations: u32,
 }
 
 impl BodyConfig {
@@ -312,6 +317,7 @@ impl BodyConfig {
             linear_damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            solver_iterations: b.solver_iterations,
         }
     }
 }
@@ -353,6 +359,8 @@ pub struct RapierBackend {
     joints: BTreeMap<u64, MadeJoint>,
     /// The heights of each terrain at its last build, so a sculpt can lift the bodies the old surface held.
     terrain_heights: BTreeMap<u32, Vec<f32>>,
+    /// The version of each big terrain at the last sync.
+    big_terrains: BTreeMap<u32, u64>,
     /// Authored object -> internal heightfield body. Queries see/ignore the owner,
     /// even if that object has a separate ordinary body of its own.
     terrain_colliders: BTreeMap<ObjectId, ObjectId>,
@@ -400,6 +408,7 @@ impl RapierBackend {
             layers: vec!["default".into()],
             joints: BTreeMap::new(),
             terrain_heights: BTreeMap::new(),
+            big_terrains: BTreeMap::new(),
             terrain_colliders: BTreeMap::new(),
             error: None,
         }
@@ -582,6 +591,7 @@ impl RapierBackend {
             .linear_damping(body.linear_damping)
             .angular_damping(body.angular_damping)
             .ccd_enabled(body.ccd)
+            .additional_solver_iterations(body.solver_iterations.min(64) as usize)
             .user_data(id.to_bits() as u128);
         if body.lock_rotation {
             builder = builder.lock_rotations();
@@ -613,7 +623,8 @@ impl RapierBackend {
         if let Some(tid) = o.terrain()
             && let Some(terrain) = world.terrains.get(tid)
         {
-            self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
+            // A big terrain remembers its own past.
+            self.terrain_heights.insert(tid.0, if terrain.is_big() { Vec::new() } else { terrain.heights().to_vec() });
             if let Some(owner) = o.parent().filter(|&p| world.terrain_for_object(p) == Some(tid)) {
                 self.terrain_colliders.insert(owner, id);
             }
@@ -627,15 +638,12 @@ impl RapierBackend {
     fn lift_bodies_on_raised_terrain(
         &self,
         scene: &mut Scene,
-        old: &[f32],
+        before: impl Fn(f32, f32) -> f32,
         terrain: &spark_core::Terrain,
         lifted: &mut BTreeSet<ObjectId>,
     ) {
-        if old.len() != terrain.heights().len() {
-            return;
-        }
         let size = terrain.size();
-        let Some(collider) = terrain.collider_object() else { return };
+        let Some(collider) = terrain.object() else { return };
         let frame = scene.world_matrix(collider);
         if frame.determinant() == 0.0 {
             return;
@@ -653,7 +661,7 @@ impl RapierBackend {
             let mut lift = false;
             let local = inverse.transform_point3(target);
             if local.x.abs() <= size.x * 0.5 && local.z.abs() <= size.y * 0.5 {
-                let before = terrain_height_at(old, size.x, size.y, terrain.resolution(), local.x, local.z);
+                let before = before(local.x, local.z);
                 let after = terrain.height(local.x, local.z);
                 if after > before + EPS && local.y >= before - 0.05 && local.y < after {
                     target += frame.transform_vector3(Vec3::Y * (after - before));
@@ -708,13 +716,23 @@ impl RapierBackend {
         // the terrain in object order. The normal pose sync then preserves velocities and joints.
         let mut lifted = BTreeSet::new();
         for (tid, terrain) in world.terrains.iter() {
+            if terrain.is_big() {
+                let seen = self.big_terrains.insert(tid.0, terrain.version()).unwrap_or(terrain.version());
+                if seen != terrain.version() {
+                    let before = |x, z| terrain.height_at_version(seen, x, z);
+                    self.lift_bodies_on_raised_terrain(&mut world.scene, before, terrain, &mut lifted);
+                }
+                continue;
+            }
             let Some(id) = terrain.collider_object() else { continue };
             if let Some((old_id, version)) = self.entries.get(&id).and_then(|e| e.key.terrain)
                 && old_id == tid.0
                 && version != terrain.version()
             {
-                if let Some(old) = self.terrain_heights.get(&tid.0) {
-                    self.lift_bodies_on_raised_terrain(&mut world.scene, old, terrain, &mut lifted);
+                if let Some(old) = self.terrain_heights.get(&tid.0).filter(|old| old.len() == terrain.heights().len()) {
+                    let size = terrain.size();
+                    let before = |x, z| terrain_height_at(old, size.x, size.y, terrain.resolution(), x, z);
+                    self.lift_bodies_on_raised_terrain(&mut world.scene, before, terrain, &mut lifted);
                 }
                 self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
             }
@@ -749,7 +767,10 @@ impl RapierBackend {
                 }
                 _ => scale,
             };
-            let terrain = o.terrain().and_then(|id| world.terrains.version(id).map(|version| (id.0, version)));
+            let terrain = o.terrain().and_then(|id| {
+                let t = world.terrains.get(id)?;
+                Some((id.0, o.terrain_tile().map_or_else(|| t.version(), |tile| t.tile_version(tile))))
+            });
             let key = ColliderKey {
                 shape: if basis.is_some() { Shape::Auto } else { body.shape },
                 mesh: if basis.is_none() && body.shape == Shape::Auto { o.mesh } else { None },
@@ -761,6 +782,7 @@ impl RapierBackend {
                     friction: body.friction,
                     bounciness: body.bounciness,
                     sensor: body.sensor,
+                    still: body.kind == BodyKind::Static && !body.sensor,
                     groups: InteractionGroups::new(
                         Group::from_bits_retain(bit),
                         Group::from_bits_retain(filters[bit.trailing_zeros() as usize]),
@@ -811,6 +833,7 @@ impl RapierBackend {
                     rb.set_linear_damping(config.linear_damping);
                     rb.set_angular_damping(config.angular_damping);
                     rb.enable_ccd(config.ccd);
+                    rb.set_additional_solver_iterations(config.solver_iterations.min(64) as usize);
                     e.config = config;
                 }
                 let moved = pos.distance(sv(rb.translation())) > EPS || turned(rot, sq(*rb.rotation()));
@@ -1135,6 +1158,8 @@ impl RapierBackend {
 
 impl PhysicsBackend for RapierBackend {
     fn step(&mut self, world: &mut World, dt: f32) {
+        // Rapier uses the shared worker threads; its results do not depend on how many there are.
+        spark_core::tasks::threads();
         self.world.gravity = rv(world.physics().gravity);
         self.world.integration_parameters.dt = dt;
         // Rapier 0.36 counts `num_solver_iterations` as substeps per step (default four), and it freezes the external
@@ -1276,6 +1301,27 @@ impl PhysicsBackend for RapierBackend {
         Some(RayHit { object, point: sv(hit.witness1), normal: sv(hit.normal1), distance: hit.time_of_impact })
     }
 
+    fn shift(&mut self, by: Vec3) {
+        let world = &mut self.world;
+        for (_, rb) in world.bodies.iter_mut() {
+            let mut at = *rb.position();
+            at.translation += rv(by);
+            rb.set_position(at, false);
+        }
+        // A chain keeps the place of its root by itself.
+        for joint in self.joints.values() {
+            if let JointHandle::Multibody(handle) = joint.handle
+                && let Some((multibody, 1)) = world.multibody_joints.get_mut(handle)
+            {
+                multibody.forward_kinematics(&world.bodies, true);
+            }
+        }
+        world.bodies.propagate_modified_body_positions_to_colliders(&mut world.colliders);
+        for (handle, collider) in world.colliders.iter() {
+            world.broad_phase.set_aabb(&world.integration_parameters, handle, collider.compute_aabb());
+        }
+    }
+
     fn clear(&mut self) {
         self.world = PhysicsWorld::new();
         self.layers = vec!["default".into()];
@@ -1283,6 +1329,7 @@ impl PhysicsBackend for RapierBackend {
         self.error = None;
         self.entries.clear();
         self.terrain_heights.clear();
+        self.big_terrains.clear();
         self.terrain_colliders.clear();
     }
 
@@ -1469,7 +1516,8 @@ fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis:
     if body.colliders.is_empty()
         && let Some(terrain) = o.terrain().and_then(|id| world.terrains.get(id))
     {
-        return terrain_geometry(terrain, basis.unwrap_or_else(|| Mat3::from_diagonal(s)));
+        let tile = o.terrain_tile().map(|i| terrain.tile(i).0);
+        return terrain_geometry(terrain, tile, basis.unwrap_or_else(|| Mat3::from_diagonal(s)));
     }
     if let Some(basis) = basis {
         compound::collider(basis, &body.colliders)
@@ -1490,16 +1538,21 @@ fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis:
 /// Rapier's native heightfield has a positive diagonal scale. A rotation under a
 /// non-uniformly scaled parent can shear the grid; a mirror can flip a single axis.
 /// In those cases bake the actual LOD-0 surface into the rigid frame, never the skirts.
-fn terrain_geometry(terrain: &spark_core::Terrain, basis: Mat3) -> ColliderBuilder {
-    let n = terrain.resolution();
-    let size = terrain.size();
+fn terrain_geometry(terrain: &spark_core::Terrain, tile: Option<spark_core::terrain::TerrainTile>, basis: Mat3) -> ColliderBuilder {
+    let side = terrain.resolution();
+    let whole = spark_core::terrain::TerrainTile { x0: 0, z0: 0, cells_x: side - 1, cells_z: side - 1 };
+    let part = tile.unwrap_or(whole);
+    let (nx, nz) = (part.cells_x + 1, part.cells_z + 1);
+    let step = terrain.size() / (side - 1) as f32;
+    let size = if tile.is_some() { step * Vec2::new(part.cells_x as f32, part.cells_z as f32) } else { terrain.size() };
+    let height = |x: usize, z: usize| terrain.heights()[(part.z0 + z) * side + part.x0 + x];
     let scale = Vec3::new(basis.x_axis.x, basis.y_axis.y, basis.z_axis.z);
     let aligned = (basis - Mat3::from_diagonal(scale)).to_cols_array().into_iter().all(|v| v.abs() < scale.min_element() * 1e-5);
     if aligned {
-        let heights = rapier3d::parry::utils::Array2::from_fn(n, n, |row, col| terrain.heights()[row * n + col]);
+        let heights = rapier3d::parry::utils::Array2::from_fn(nz, nx, |row, col| height(col, row));
         let extent = rv(Vec3::new(size.x * scale.x, scale.y, size.y * scale.z));
         // Script-created terrain has a separate collider and retains its original collision surface.
-        if terrain.object() != terrain.collider_object() {
+        if tile.is_none() && terrain.object() != terrain.collider_object() {
             return ColliderBuilder::heightfield(heights, extent);
         }
         // LOD 0 and the affine fallback split p00 -> p11. Parry defaults to the other
@@ -1509,18 +1562,17 @@ fn terrain_geometry(terrain: &spark_core::Terrain, basis: Mat3) -> ColliderBuild
         field.cells_statuses_mut().data_mut().fill(HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
         return ColliderBuilder::new(SharedShape::new(field));
     }
-    let step = size / (n - 1) as f32;
-    let mut points = Vec::with_capacity(n * n);
-    let mut triangles = Vec::with_capacity(2 * (n - 1) * (n - 1));
+    let mut points = Vec::with_capacity(nx * nz);
+    let mut triangles = Vec::with_capacity(2 * part.cells_x * part.cells_z);
     let reflected = basis.determinant() < 0.0;
-    for z in 0..n {
-        for x in 0..n {
-            let i = z * n + x;
-            let p = Vec3::new(x as f32 * step.x - size.x * 0.5, terrain.heights()[i], z as f32 * step.y - size.y * 0.5);
+    for z in 0..nz {
+        for x in 0..nx {
+            let i = z * nx + x;
+            let p = Vec3::new(x as f32 * step.x - size.x * 0.5, height(x, z), z as f32 * step.y - size.y * 0.5);
             points.push(rv(basis * p));
-            if x + 1 < n && z + 1 < n {
+            if x + 1 < nx && z + 1 < nz {
                 let a = i as u32;
-                let b = a + n as u32;
+                let b = a + nx as u32;
                 if reflected {
                     triangles.extend([[a, a + 1, b + 1], [a, b + 1, b]]);
                 } else {
@@ -1534,10 +1586,11 @@ fn terrain_geometry(terrain: &spark_core::Terrain, basis: Mat3) -> ColliderBuild
 
 /// Adds contact and material properties to the collider's geometry.
 fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> rp::Collider {
-    let reported = o.parent().filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain()).unwrap_or(id);
+    // A tile hangs under the terrain's helper, which hangs under the authored object.
+    let above = if o.terrain_tile().is_some() { o.parent().and_then(|root| world.scene.get(root)?.parent()) } else { o.parent() };
+    let reported = above.filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain()).unwrap_or(id);
     let mut collider = collider_geometry(world, o, body, key.scale, key.basis)
         .active_events(ActiveEvents::COLLISION_EVENTS)
-        .active_collision_types(ActiveCollisionTypes::all())
         .user_data(reported.to_bits() as u128)
         .build();
     key.settings.apply(&mut collider);

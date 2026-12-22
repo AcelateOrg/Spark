@@ -247,6 +247,10 @@ const RENDER_KEYS: &[&str] = &[
     "contact_shadow_length",
     "fog_falloff",
     "fog_height",
+    "wind",
+    "lod_fade",
+    "texture_budget",
+    "animation_lod",
     "ssr_distance",
     "light_shadow_soft",
     "light_shadow_size",
@@ -270,6 +274,9 @@ const RENDER_KEYS: &[&str] = &[
     "vignette",
     "film_grain",
     "chromatic_aberration",
+    "lut",
+    "lens_flare",
+    "dynamic_resolution",
 ];
 
 impl UserData for LuaRender {
@@ -504,6 +511,36 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("wind", |lua, _| with(lua, |w| Ok(mlua::Vector::new(w.render.wind.x, 0.0, w.render.wind.y))));
+        f.add_field_method_set("wind", |lua, _, v: Value| {
+            let v = to_vec3(&v, "graphics.wind")?;
+            with(lua, |w| {
+                let v = spark_core::Vec2::new(v.x, v.z);
+                w.render.wind = if v.is_finite() { v.clamp_length_max(2.0) } else { spark_core::Vec2::ZERO };
+                Ok(())
+            })
+        });
+        f.add_field_method_get("lod_fade", |lua, _| with(lua, |w| Ok(w.render.lod_fade)));
+        f.add_field_method_set("lod_fade", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.lod_fade = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("animation_lod", |lua, _| with(lua, |w| Ok(w.render.animation_lod)));
+        f.add_field_method_set("animation_lod", |lua, _, on: bool| {
+            with(lua, |w| {
+                w.render.animation_lod = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("texture_budget", |lua, _| with(lua, |w| Ok(w.render.texture_budget)));
+        f.add_field_method_set("texture_budget", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.texture_budget = v.clamp(0.0, 65536.0) as u32;
+                Ok(())
+            })
+        });
         f.add_field_method_get("fog_height", |lua, _| with(lua, |w| Ok(w.render.fog_height)));
         f.add_field_method_set("fog_height", |lua, _, Num(v): Num| {
             with(lua, |w| {
@@ -679,6 +716,23 @@ impl UserData for LuaRender {
         fx_field!("vignette", vignette);
         fx_field!("film_grain", film_grain);
         fx_field!("chromatic_aberration", chromatic_aberration);
+        fx_field!("lens_flare", lens_flare);
+        f.add_field_method_get("lut", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.postfx.lut)));
+        f.add_field_method_set("lut", |lua, _, v: Value| {
+            let lut = lut_from_lua(lua, &v, "graphics.lut")?;
+            with(lua, |w| {
+                w.render.postfx.lut = lut;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("dynamic_resolution", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.dynamic_resolution)));
+        f.add_field_method_set("dynamic_resolution", |lua, _, v: Value| {
+            let settings = fx_from_lua(&v)?;
+            with(lua, |w| {
+                w.render.dynamic_resolution = settings;
+                Ok(())
+            })
+        });
     }
 }
 
@@ -773,7 +827,8 @@ macro_rules! fx_settings {
 }
 
 use spark_core::render::{
-    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, GiVolumes, MotionBlur, Ssao, Vignette,
+    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, DynamicResolution, FilmGrain, GiProbes, GiVolumes, LensFlare,
+    Lut, MotionBlur, PostProcessing, Ssao, Vignette,
 };
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
 fx_settings!(AutoExposure, "auto_exposure", {
@@ -788,6 +843,77 @@ fx_settings!(ColorGrading, "color_grading", {
 fx_settings!(Vignette, "vignette", { strength: num, inner: num, outer: num, color: color });
 fx_settings!(FilmGrain, "film_grain", { strength: num, size: num });
 fx_settings!(ChromaticAberration, "chromatic_aberration", { amount: num, radial: flag });
+
+fx_settings!(DynamicResolution, "dynamic_resolution", { fps: num, min: num, max: num });
+fx_settings!(LensFlare, "lens_flare", {
+    strength: num, threshold: num, ghosts: count, spacing: num, halo: num, dispersion: num, tint: color,
+});
+
+impl FxSettings for Lut {
+    const NAME: &'static str = "lut";
+    const KEYS: &'static [&'static str] = &["texture", "strength"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        match key {
+            // `lut_from_lua` reads it: a path needs the world.
+            "texture" => {}
+            _ => self.strength = to_num(v, what)?.clamp(0.0, 1.0),
+        }
+        Ok(())
+    }
+
+    fn write(&self, lua: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("texture", self.texture.map(|id| lua.create_userdata(LuaTexture(id))).transpose()?)?;
+        t.set("strength", self.strength)
+    }
+}
+
+/// A color table: an image or its path, or `{ texture, strength }`.
+fn lut_from_lua(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<Lut>> {
+    let (mut lut, texture) = match v {
+        Value::Nil | Value::Boolean(false) => return Ok(None),
+        Value::Table(t) => (fx_from_lua::<Lut>(v)?.unwrap_or_default(), t.get::<Value>("texture")?),
+        other => (Lut::default(), other.clone()),
+    };
+    let texture = texture_arg(lua, &texture, what)?
+        .ok_or_else(|| rt(format!("{what}: expected a color table (a .cube file or a strip of N slices of N x N pixels)")))?;
+    with(lua, |w| {
+        let Some(image) = w.assets.texture(texture) else { return Err(rt(format!("{what}: the texture was unloaded"))) };
+        let n = image.height;
+        if n < 2 || image.width != n * n {
+            return Err(rt(format!(
+                "{what}: a color table is a strip of N slices of N x N pixels (such as 1024x32), got {}x{}",
+                image.width, image.height
+            )));
+        }
+        Ok(())
+    })?;
+    lut.texture = Some(texture);
+    Ok(Some(lut))
+}
+
+/// The effects of a post zone: the same tables `graphics` takes. `false` when `key` is not one of them.
+pub(crate) fn zone_effect(lua: &Lua, fx: &mut PostProcessing, key: &str, v: &Value) -> LuaResult<bool> {
+    match key {
+        "bloom" => fx.bloom = fx_from_lua(v)?,
+        "auto_exposure" => fx.auto_exposure = fx_from_lua(v)?,
+        "ssao" => fx.ssao = fx_from_lua(v)?,
+        "motion_blur" => fx.motion_blur = fx_from_lua(v)?,
+        "dof" => fx.dof = fx_from_lua(v)?,
+        "color_grading" => fx.color_grading = fx_from_lua(v)?,
+        "vignette" => fx.vignette = fx_from_lua(v)?,
+        "film_grain" => fx.film_grain = fx_from_lua(v)?,
+        "chromatic_aberration" => fx.chromatic_aberration = fx_from_lua(v)?,
+        "lens_flare" => fx.lens_flare = fx_from_lua(v)?,
+        "lut" => fx.lut = lut_from_lua(lua, v, "post_zones: lut")?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Names [`zone_effect`] knows.
+pub(crate) const ZONE_EFFECTS: &str =
+    "bloom, auto_exposure, ssao, motion_blur, dof, color_grading, vignette, film_grain, chromatic_aberration, lens_flare, lut";
 
 impl FxSettings for GiProbes {
     const NAME: &'static str = "gi_probes";

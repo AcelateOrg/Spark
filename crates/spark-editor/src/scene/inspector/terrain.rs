@@ -19,6 +19,12 @@ pub(super) fn label(field: &str) -> Option<&'static str> {
         "height_scale" => t("terrain_slot.height"),
         "chunk_size" => t("terrain_slot.chunk"),
         "heightmap" => t("terrain_slot.map"),
+        "layer1" => t("terrain_slot.layer1"),
+        "layer2" => t("terrain_slot.layer2"),
+        "layer3" => t("terrain_slot.layer3"),
+        "layer4" => t("terrain_slot.layer4"),
+        "tiling" => t("terrain_slot.tiling"),
+        "splat" => t("terrain_slot.splat"),
         _ => return None,
     })
 }

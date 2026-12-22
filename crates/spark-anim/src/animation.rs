@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::anim_graph::{AnimMachine, EventArg, Ik, Machine};
+use crate::anim_graph::{AnimMachine, EventArg, Ik, Machine, Step};
+use crate::bones::{BoundConstraint, Inertia, SpringChain};
 use crate::motion::{MotionDatabase, MotionTarget};
 use spark_import::model::{ModelData, ModelId};
 use spark_types::MeshId;
@@ -21,11 +22,13 @@ pub struct AnimParams {
     pub fade: f32,
     /// Start from the beginning even if this clip is already playing.
     pub restart: bool,
+    /// Keeps the speed of the body and flows into the clip at once, instead of mixing both clips during the fade.
+    pub inertial: bool,
 }
 
 impl Default for AnimParams {
     fn default() -> Self {
-        Self { looping: true, speed: 1.0, fade: 0.2, restart: false }
+        Self { looping: true, speed: 1.0, fade: 0.2, restart: false, inertial: false }
     }
 }
 
@@ -195,6 +198,15 @@ pub struct Instance {
     pub previous_pose: BTreeMap<usize, (Vec3, Quat, Vec3)>,
     /// Seconds between [`Instance::previous_pose`] and the pose in the scene (0 = they do not describe motion).
     pub pose_dt: f32,
+    /// State the overlays of [`Instance::state_layers`] belong to.
+    pub entered: Option<usize>,
+    /// What is left of the pose before a cut.
+    pub inertia: Option<Inertia>,
+    /// Bones that follow bones and objects.
+    pub constraints: Vec<BoundConstraint>,
+    pub springs: Vec<SpringChain>,
+    /// Time since the pose was last computed, for characters that are too far away to pose every frame.
+    pub waited: f32,
 }
 
 /// A named event at a time in a clip (seconds from its start), with the values it carries.
@@ -345,6 +357,11 @@ impl Instance {
             authored: None,
             previous_pose: BTreeMap::new(),
             pose_dt: 0.0,
+            entered: None,
+            inertia: None,
+            constraints: Vec::new(),
+            springs: Vec::new(),
+            waited: 0.0,
         }
     }
 
@@ -416,13 +433,13 @@ impl Instance {
     }
 
     /// Takes the state machine one step and sets what plays.
-    pub fn run_machine(&mut self, model: &ModelData, dt: f32) -> Option<usize> {
+    pub fn run_machine(&mut self, model: &ModelData, dt: f32) -> Option<Step> {
         let mut m = self.machine.take()?;
         let weights = m.weights(m.current);
         let of_state = |t: &&Track| t.target > 0.0 && weights.iter().any(|w| w.0 == t.clip);
         let progress = self.tracks.iter().filter(of_state).map(|t| t.played).fold(0.0, f32::max);
         let step = m.step(progress);
-        let fade = step.map(|s| s.1);
+        let fade = step.map(|s| if s.inertial { 0.0 } else { s.fade });
         let state = &m.states[m.current];
         let weights = m.weights(m.current);
         // Clips of a blend run in step: the same share of every clip is played at any time.
@@ -470,6 +487,6 @@ impl Instance {
             });
         }
         self.machine = Some(m);
-        step.map(|(state, _)| state)
+        step
     }
 }

@@ -65,6 +65,21 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "normal_map" => t("inspect_ui.normal_map"),
         "orm_map" => t("inspect_ui.orm_map"),
         "emissive_map" => t("inspect_ui.emissive_map"),
+        "height_map" => t("inspect_ui.height_map"),
+        "height_scale" => t("inspect_ui.height_scale"),
+        "detail_map" => t("inspect_ui.detail_map"),
+        "detail_normal_map" => t("inspect_ui.detail_normal_map"),
+        "detail_tiling" => t("inspect_ui.detail_tiling"),
+        "detail_strength" => t("inspect_ui.detail_strength"),
+        "anisotropy" => t("inspect_ui.anisotropy"),
+        "anisotropy_rotation" => t("inspect_ui.anisotropy_rotation"),
+        "layers" => t("inspect_ui.layers"),
+        "offset" => t("inspect_ui.offset"),
+        "billboard" => t("inspect_ui.billboard"),
+        "outline_width" => t("inspect_ui.outline_width"),
+        "outline_color" => t("inspect_ui.outline_color"),
+        "outline_through" => t("inspect_ui.outline_through"),
+        "wind" => t("inspect_ui.wind"),
         _ => return None,
     })
 }
@@ -78,7 +93,7 @@ pub(super) fn matches(name: &str, needle: &str) -> bool {
 fn group(name: &str) -> usize {
     match name {
         "blend" | "cast_shadow" | "double_sided" | "alpha_cutoff" => 1,
-        "clearcoat" | "clearcoat_roughness" | "sheen" | "sheen_color" | "sheen_roughness" => 2,
+        "clearcoat" | "clearcoat_roughness" | "sheen" | "sheen_color" | "sheen_roughness" | "anisotropy" | "anisotropy_rotation" => 2,
         "transmission"
         | "ior"
         | "thickness"
@@ -113,6 +128,9 @@ impl Lighting {
         // materials. Keep its active values accessible after changing mode.
         match field {
             "normal_map" => self.glass || matches!(self.mode, Some(Shading::Lit | Shading::Pbr)),
+            "height_map" | "height_scale" | "detail_map" | "detail_normal_map" | "detail_tiling" | "detail_strength" => {
+                self.mode != Some(Shading::Unlit)
+            }
             "roughness" | "orm_map" | "transmission" | "ior" | "thickness" | "transmission_tint" => self.glass || pbr,
             "metallic" | "sheen_color_map" | "sheen_roughness_map" => pbr,
             _ if matches!(group(field), 2 | 3) => pbr,

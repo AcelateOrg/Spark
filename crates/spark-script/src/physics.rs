@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::physics::BallLimits;
+use spark_core::water::WaterLook;
 use spark_core::{
     Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3, Water, Waves,
 };
@@ -31,6 +32,7 @@ pub(crate) const BODY_KEYS: &[&str] = &[
     "damping",
     "angular_damping",
     "ccd",
+    "solver_iterations",
     "velocity",
     "angular_velocity",
 ];
@@ -174,6 +176,7 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
             "damping" => body.linear_damping = to_num(&v, &w)?,
             "angular_damping" => body.angular_damping = to_num(&v, &w)?,
             "ccd" => body.ccd = to_bool(&v, &w)?,
+            "solver_iterations" => body.solver_iterations = to_iterations(&v, &w)?,
             "velocity" => {
                 velocity_set = true;
                 body.velocity = to_vec3(&v, &w)?;
@@ -599,7 +602,9 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
 }
 
 /// `physics.water(spec)`: every key the volume accepts.
-const WATER_KEYS: &[&str] = &["min", "max", "level", "density", "drag", "angular_drag", "flow", "waves"];
+const WATER_KEYS: &[&str] = &["min", "max", "level", "density", "drag", "angular_drag", "flow", "waves", "look"];
+/// Keys of the optional `look` table.
+const LOOK_KEYS: &[&str] = &["color", "clarity", "foam", "ripples", "caustics"];
 /// Keys of the optional `waves` table.
 const WAVE_KEYS: &[&str] = &["amplitude", "length", "speed", "direction"];
 /// Fresh water weighs 1000 kg per cubic meter; a different density makes heavier or lighter liquids.
@@ -624,6 +629,7 @@ fn water(lua: &Lua, spec: Option<Table>) -> LuaResult<LuaWater> {
     let (mut density, mut drag, mut angular_drag) = (WATER_DENSITY, WATER_DRAG, WATER_ANGULAR_DRAG);
     let mut flow = Vec3::ZERO;
     let mut waves = None;
+    let mut look = None;
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let w = format!("physics.water: {k}");
@@ -636,6 +642,7 @@ fn water(lua: &Lua, spec: Option<Table>) -> LuaResult<LuaWater> {
             "angular_drag" => angular_drag = non_negative(to_num(&v, &w)?, &w)?,
             "flow" => flow = to_vec3(&v, &w)?,
             "waves" => waves = Some(waves_from(&v, &w)?),
+            "look" => look = look_from(&v, &w)?,
             _ => {
                 return Err(rt(format!(
                     "physics.water: unknown key '{k}'{} (allowed: {})",
@@ -662,9 +669,39 @@ fn water(lua: &Lua, spec: Option<Table>) -> LuaResult<LuaWater> {
     if !(level.is_finite() && min.is_finite() && max.is_finite()) {
         return Err(rt("physics.water: min, max and level must be finite numbers"));
     }
-    let water = Water { min, max, level, density, drag, angular_drag, flow, waves };
+    let water = Water { min, max, level, density, drag, angular_drag, flow, waves, look, pattern: with(lua, |w| Ok(w.origin.at()))? };
     let id = with(lua, |w| Ok(w.physics_mut().add_water(water)))?;
     Ok(LuaWater(id))
+}
+
+/// The optional `look`: `true` for the default water, or a table of what differs from it.
+fn look_from(v: &Value, what: &str) -> LuaResult<Option<WaterLook>> {
+    let t = match v {
+        Value::Nil | Value::Boolean(false) => return Ok(None),
+        Value::Boolean(true) => return Ok(Some(WaterLook::default())),
+        Value::Table(t) => t,
+        _ => return Err(rt(format!("{what}: expected true or a table: {{ {} }}", LOOK_KEYS.join(", ")))),
+    };
+    let mut out = WaterLook::default();
+    for pair in t.pairs::<String, Value>() {
+        let (k, value) = pair?;
+        let field = format!("{what}.{k}");
+        match k.as_str() {
+            "color" => out.color = to_color(&value, &field)?,
+            "clarity" => out.clarity = positive(to_num(&value, &field)?, &field)?,
+            "foam" => out.foam = non_negative(to_num(&value, &field)?, &field)?,
+            "ripples" => out.ripples = non_negative(to_num(&value, &field)?, &field)?,
+            "caustics" => out.caustics = non_negative(to_num(&value, &field)?, &field)?,
+            _ => {
+                return Err(rt(format!(
+                    "{what}: unknown key '{k}'{} (allowed: {})",
+                    names::suggestion(&k, LOOK_KEYS.iter().copied()),
+                    LOOK_KEYS.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(Some(out))
 }
 
 /// The optional `waves = { amplitude, length, speed, direction }` sum.
@@ -717,6 +754,22 @@ impl UserData for LuaWater {
             with(lua, |w| {
                 w.physics_mut().water_mut(this.0).ok_or_else(water_gone)?.flow = flow;
                 Ok(())
+            })
+        });
+        f.add_field_method_set("look", |lua, this, v: Value| {
+            let look = look_from(&v, "water.look")?;
+            with(lua, |w| {
+                w.physics_mut().water_mut(this.0).ok_or_else(water_gone)?.look = look;
+                Ok(())
+            })
+        });
+        // The camera is below the surface: a game dulls its sounds and starts to count the breath.
+        f.add_field_method_get("camera_inside", |lua, this| {
+            with(lua, |w| {
+                let eye = w.scene.camera.position;
+                let water = w.physics().water(this.0).ok_or_else(water_gone)?;
+                let top = water.height(eye.x, eye.z, w.physics().water_time());
+                Ok(eye.cmpge(water.min).all() && eye.x <= water.max.x && eye.z <= water.max.z && eye.y < top)
             })
         });
     }

@@ -74,6 +74,15 @@ impl Default for GiProbes {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GiVolumes(Vec<GiProbes>);
 
+impl RenderSettings {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for b in self.gi_volumes.0.iter_mut().chain(&mut self.gi_probes) {
+            b.min += by;
+            b.max += by;
+        }
+    }
+}
+
 impl GiVolumes {
     /// Simultaneously resident boxes, also the shader's uniform array length.
     pub const MAX_VOLUMES: usize = 4;
@@ -125,6 +134,10 @@ pub struct RenderSettings {
     pub height: Option<u32>,
     /// Internal resolution relative to the window when `height` is `None` (1 = native).
     pub scale: f32,
+    /// Part of the screen the main camera draws to (`None` = all of it): split screen.
+    pub viewport: Option<crate::view::ScreenRect>,
+    /// Follow the GPU's load with the internal resolution (`None` = always `scale`). Not used with a fixed `height`.
+    pub dynamic_resolution: Option<DynamicResolution>,
     /// How the internal image is sampled when it is stretched to the window (and by post passes).
     pub upscale: TextureFilter,
     /// How mesh textures are sampled.
@@ -190,6 +203,17 @@ pub struct RenderSettings {
     pub fog_falloff: f32,
     /// The height (m) below which the fog has its full `fog(...)` strength.
     pub fog_height: f32,
+    /// The wind over the scene, along x and z: how far it bends what gives way to it, per metre of height
+    /// (`Material::wind` = 1).
+    pub wind: crate::Vec2,
+    /// How softly levels of detail swap: both are drawn, dithered, over this share of the distance where the next one
+    /// begins (0 = a hard swap).
+    pub lod_fade: f32,
+    /// Megabytes of GPU memory for textures. Large ones are there only as fine as they are seen, and levels nobody needs
+    /// go when the budget is full. 0 = every texture is always whole.
+    pub texture_budget: u32,
+    /// Characters that are small on the screen change their pose every second to fourth frame.
+    pub animation_lod: bool,
     /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
     pub debug_view: DebugView,
 }
@@ -261,6 +285,8 @@ impl Default for RenderSettings {
         Self {
             height: None,
             scale: 1.0,
+            viewport: None,
+            dynamic_resolution: None,
             upscale: TextureFilter::Linear,
             filter: TextureFilter::Linear,
             shader: None,
@@ -272,7 +298,7 @@ impl Default for RenderSettings {
             shadow_distance: 40.0,
             shadow_size: 2048,
             shadow_cascades: 1,
-            light_shadows: 8,
+            light_shadows: 32,
             light_shadow_size: 512,
             light_shadow_updates: 0,
             light_shadow_soft: true,
@@ -289,6 +315,10 @@ impl Default for RenderSettings {
             contact_shadow_length: 0.4,
             fog_falloff: 0.0,
             fog_height: 0.0,
+            wind: crate::Vec2::new(0.16, 0.07),
+            lod_fade: 0.1,
+            texture_budget: 1024,
+            animation_lod: true,
             debug_view: DebugView::Off,
         }
     }
@@ -310,6 +340,11 @@ impl RenderSettings {
 
     /// Internal render size for an output of `width` x `height`.
     pub fn internal_size(&self, width: u32, height: u32) -> (u32, u32) {
+        self.internal_size_at(width, height, self.scale)
+    }
+
+    /// [`Self::internal_size`] with another scale (dynamic resolution).
+    pub fn internal_size_at(&self, width: u32, height: u32, scale: f32) -> (u32, u32) {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
         let (iw, ih) = match self.height {
             Some(ph) => {
@@ -317,7 +352,7 @@ impl RenderSettings {
                 (w * ih / h, ih)
             }
             None => {
-                let s = self.scale.clamp(0.05, 2.0);
+                let s = scale.clamp(0.05, 2.0);
                 (w * s, h * s)
             }
         };
@@ -578,8 +613,87 @@ impl AutoExposure {
     }
 }
 
+/// A color table (LUT): the look an artist made in an image editor or a grading tool, applied after tonemapping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lut {
+    /// A strip of N slices of N x N pixels (`.cube` files are loaded as one). `None` = no table.
+    pub texture: Option<crate::TextureId>,
+    /// 0 = no effect, 1 = the table's colors.
+    pub strength: f32,
+}
+
+impl Default for Lut {
+    fn default() -> Self {
+        Self { texture: None, strength: 1.0 }
+    }
+}
+
+/// Lens flare settings: ghosts and a ring that bright spots leave in a camera lens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LensFlare {
+    /// Brightness of the flare.
+    pub strength: f32,
+    /// Brightness where it starts (linear; the HDR scene can go above 1).
+    pub threshold: f32,
+    /// Number of ghosts (0 to 12).
+    pub ghosts: u32,
+    /// Distance between the ghosts, as a part of the way to the middle of the screen.
+    pub spacing: f32,
+    /// Radius of the ring as a part of the screen height (0 = no ring).
+    pub halo: f32,
+    /// How far the colors split (0 = not).
+    pub dispersion: f32,
+    /// Color of the glass coating.
+    pub tint: crate::Color,
+}
+
+impl Default for LensFlare {
+    fn default() -> Self {
+        Self { strength: 0.15, threshold: 2.0, ghosts: 5, spacing: 0.35, halo: 0.45, dispersion: 1.0, tint: crate::Color::WHITE }
+    }
+}
+
+/// Lets the renderer lower the internal resolution while the GPU is too slow and raise it again when it has time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynamicResolution {
+    /// Frames per second to hold.
+    pub fps: f32,
+    /// Lowest part of [`RenderSettings::scale`] it may go to.
+    pub min: f32,
+    /// Highest part.
+    pub max: f32,
+}
+
+impl Default for DynamicResolution {
+    fn default() -> Self {
+        Self { fps: 60.0, min: 0.5, max: 1.0 }
+    }
+}
+
+impl DynamicResolution {
+    /// Steps of the scale: a new size means new images on the GPU, so it does not follow every millisecond.
+    const STEP: f32 = 0.05;
+
+    /// The next scale after frames that took `gpu_ms` at `scale`. The cost follows the number of pixels.
+    pub fn next(&self, scale: f32, gpu_ms: f32) -> f32 {
+        let (min, max) = (self.min.clamp(0.1, 1.0), self.max.clamp(0.1, 2.0));
+        let (min, max) = (min.min(max), max.max(min));
+        let budget = 1000.0 / self.fps.max(1.0);
+        if !gpu_ms.is_finite() || gpu_ms <= 0.0 {
+            return scale.clamp(min, max);
+        }
+        // Aim at 85% of the budget and leave everything between 70% and 95% alone, so it does not swing.
+        let load = gpu_ms / budget;
+        if (0.7..=0.95).contains(&load) {
+            return scale.clamp(min, max);
+        }
+        let wanted = scale * (0.85 / load).sqrt().clamp(0.7, 1.15);
+        ((wanted / Self::STEP).floor() * Self::STEP).clamp(min, max)
+    }
+}
+
 /// All built-in post-processing effects. Effects run in this order:
-/// TAA → SSAO → Motion blur → DoF → Bloom → Auto exposure → Color grading → Tonemap → FXAA →
+/// TAA → SSAO → Motion blur → DoF → Lens flare → Bloom → Auto exposure → Color grading → Tonemap → LUT → FXAA →
 /// Chromatic aberration → Film grain → Vignette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PostProcessing {
@@ -602,6 +716,8 @@ pub struct PostProcessing {
     pub chromatic_aberration: Option<ChromaticAberration>,
     pub film_grain: Option<FilmGrain>,
     pub vignette: Option<Vignette>,
+    pub lut: Option<Lut>,
+    pub lens_flare: Option<LensFlare>,
 }
 
 impl Default for PostProcessing {
@@ -621,6 +737,8 @@ impl Default for PostProcessing {
             chromatic_aberration: None,
             film_grain: None,
             vignette: None,
+            lut: None,
+            lens_flare: None,
         }
     }
 }
@@ -662,6 +780,20 @@ impl PostProcessing {
                 ],
             ));
         }
+        if let Some(f) = self.lens_flare.as_ref().filter(|f| f.strength > 0.0) {
+            out.push((
+                PostFxKind::LensFlare,
+                vec![
+                    ("strength", vec![f.strength]),
+                    ("threshold", vec![f.threshold]),
+                    ("ghosts", vec![f.ghosts as f32]),
+                    ("spacing", vec![f.spacing]),
+                    ("halo", vec![f.halo]),
+                    ("dispersion", vec![f.dispersion]),
+                    ("tint", f.tint.to_linear()[..3].to_vec()),
+                ],
+            ));
+        }
         if let Some(b) = &self.bloom {
             out.push((
                 PostFxKind::Bloom,
@@ -695,6 +827,9 @@ impl PostProcessing {
         };
         if let Some(mode) = mode {
             out.push((PostFxKind::Tonemap, vec![("mode", vec![mode])]));
+        }
+        if let Some(l) = self.lut.as_ref().filter(|l| l.texture.is_some() && l.strength > 0.0) {
+            out.push((PostFxKind::Lut, vec![("strength", vec![l.strength.min(1.0)])]));
         }
         if self.fxaa {
             out.push((PostFxKind::Fxaa, Vec::new()));

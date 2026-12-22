@@ -33,6 +33,20 @@ pub struct NavLink {
     pub cost: f32,
 }
 
+impl NavArea {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        self.min += by;
+        self.max += by;
+    }
+}
+
+impl NavLink {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        self.from += by;
+        self.to += by;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct NavPolygon {
     pub min: Vec3,
@@ -169,6 +183,20 @@ pub fn bake_mesh_with(
 }
 
 impl NavMesh {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for polygon in self.polygons.iter_mut().chain(self.index.iter_mut().map(|region| &mut region.bounds)) {
+            polygon.min += by;
+            polygon.max += by;
+        }
+        for edge in self.edges.iter_mut().flatten() {
+            edge.portal.iter_mut().for_each(|p| *p += by);
+            edge.exit += by;
+        }
+        self.grid.shift(by);
+        self.samples.iter_mut().for_each(|s| s.point += by);
+        self.authored.iter_mut().chain(self.runtime.iter_mut().map(|(_, link)| link)).for_each(|link| link.shift(by));
+    }
+
     pub fn from_grid(grid: &NavGrid, areas: &[NavArea], links: &[NavLink], clear: impl Fn(Vec3, Vec3) -> bool) -> Result<Self, String> {
         const MAX_SAMPLES: usize = 1_000_000;
         let count = grid.len();
@@ -510,9 +538,9 @@ struct OnMesh {
 /// Every place of the grid as a sample, with the painted area it falls in (later volumes win).
 fn samples_of(grid: &NavGrid, areas: &[NavArea]) -> (Vec<usize>, Vec<Sample>) {
     let (width, _) = grid.size;
-    let mut starts = Vec::with_capacity(grid.columns.len() + 1);
+    let mut starts = Vec::with_capacity(grid.size.0 * grid.size.1 + 1);
     let mut samples = Vec::with_capacity(grid.len());
-    for (column, floors) in grid.columns.iter().enumerate() {
+    for (column, floors) in grid.columns().enumerate() {
         starts.push(samples.len());
         for f in 0..floors.len() {
             let s = (column % width, column / width, f);
@@ -527,8 +555,8 @@ fn samples_of(grid: &NavGrid, areas: &[NavArea]) -> (Vec<usize>, Vec<Sample>) {
 /// The sampled place each cell has along +x and +z, when a body fits through (`NONE` otherwise).
 fn clearance(grid: &NavGrid, _starts: &[usize], samples: &[Sample], clear: impl Fn(Vec3, Vec3) -> bool) -> Vec<[usize; 2]> {
     let (width, depth) = grid.size;
-    let mut starts = vec![0; grid.columns.len() + 1];
-    for (column, floors) in grid.columns.iter().enumerate() {
+    let mut starts = vec![0; grid.size.0 * grid.size.1 + 1];
+    for (column, floors) in grid.columns().enumerate() {
         starts[column + 1] = starts[column] + floors.len();
     }
     let sample_id = |(x, z, f): Spot| starts[z * width + x] + f;

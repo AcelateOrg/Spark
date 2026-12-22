@@ -1,0 +1,129 @@
+// The object a vertex belongs to. Shared by the surface shader and the shadow pass (crates/spark-render/src/uniforms.rs,
+// `ObjectUniform`, field for field).
+struct Object {
+    model: mat4x4<f32>,
+    normal_matrix: mat4x4<f32>,
+    color: vec4<f32>,  // material color, linear
+    data: vec4<f32>,   // material.data: free for your shader
+    info: vec4<f32>,   // tiling x, tiling y, unlit (0 / 1), pbr (0 / 1)
+    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), flags: 1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen color/roughness maps, 64 transformed sheen UVs
+    emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
+    coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness, sheen amount (0 = none), sheen roughness
+    glass: vec4<f32>,    // transmission amount (0 = opaque), index of refraction, thickness (m), linear sheen red
+    glass_tint: vec4<f32>, // Beer-Lambert absorption per metre (rgb), a = linear sheen green
+    subsurface: vec4<f32>,      // subsurface amount (0 = none), mean free path in metres, thickness in metres, linear sheen blue
+    subsurface_tint: vec4<f32>, // rgb of the light that scatters through, linear; a = texture offset, see `spark_texture_offset`
+    terrain: vec4<f32>,         // layer count (0 = not terrain), max height, has splat, has normal atlas
+    relief: vec4<f32>,          // depth of the height map (0 = none), anisotropy (-1..1), its rotation (radians), render layers
+    detail: vec4<f32>,          // detail maps: tiling, strength of the color (0 = none), strength of the relief (0 = none), two-channel normals
+    extra: vec4<f32>,           // sway of the wind along x and z per metre of height, its clock, views of an impostor (0 = none)
+};
+
+// One resident record per drawable object. `object` is the record used by this invocation.
+@group(1) @binding(0) var<storage, read> spark_objects: array<Object>;
+// CPU draw order or GPU-compacted slots per batch. Resolve the slot once per vertex and pass
+// it flat to the fragment shader; the latter does not need a fourth storage binding.
+@group(1) @binding(1) var<storage, read> spark_visible: array<u32>;
+var<private> object: Object;
+// Copies of one object (crates/spark-core/src/instances.rs). Copies of a cell lie side by side; `header` leads to one
+// record per level of detail: position = (near, far, band), rotation = (object slot, where thinning begins), tint = where it
+// ends. An instance_index with the top bit set addresses this list directly: bits 29-30 = level, the rest = place.
+struct SparkInstance {
+    position: vec3<f32>,
+    scale: f32,
+    rotation: vec2<u32>,
+    tint: u32,
+    header: u32,
+};
+@group(1) @binding(2) var<storage, read> spark_instances: array<SparkInstance>;
+var<private> spark_tint: vec3<f32> = vec3<f32>(1.0);
+
+const SPARK_SLOT: u32 = 0xffffffu;
+
+// Loads `object` for a drawn instance. The result is the object slot with the cross-fade of its level of detail in the
+// top byte: 0 = none, else the share 0..127, plus 128 when it fades out. `eye` is only used with `by_distance`.
+fn spark_load_object(index: u32, eye: vec3<f32>, by_distance: bool) -> u32 {
+    if ((index & 0x80000000u) == 0u) {
+        let word = spark_visible[index];
+        object = spark_objects[word & SPARK_SLOT];
+        return word;
+    }
+    let i = spark_instances[index & 0x1fffffffu];
+    let h = spark_instances[i.header + ((index >> 29u) & 3u)];
+    var word = h.rotation.x;
+    object = spark_objects[word];
+    let c = unpack4x8unorm(i.tint);
+    spark_tint = c.rgb * c.rgb;
+    var size = i.scale;
+    if (by_distance) {
+        let d = distance((object.model * vec4<f32>(i.position, 1.0)).xyz, eye);
+        // Copies vanish one by one by their place in the cell, each shrinking over the last tenth.
+        let share = 1.0 - smoothstep(bitcast<f32>(h.rotation.y), bitcast<f32>(h.tint), d);
+        size = size * clamp((share * 1.1 - c.a) * 10.0, 0.0, 1.0);
+        let near = h.position.x;
+        let far = h.position.y;
+        let band = h.position.z;
+        if (d < near || d >= far * (1.0 + band)) {
+            size = 0.0;
+        } else if (d >= far) {
+            word = word | (128u + u32(127.0 * (d - far) / (far * band))) << 24u;
+        } else if (d < near * (1.0 + band)) {
+            word = word | u32(1.0 + 126.0 * (d - near) / (near * band)) << 24u;
+        }
+    }
+    let q = vec4<f32>(unpack2x16snorm(i.rotation.x), unpack2x16snorm(i.rotation.y));
+    let q2 = q.xyz * 2.0;
+    let r = mat3x3<f32>(
+        vec3<f32>(1.0 - q.y * q2.y - q.z * q2.z, q.x * q2.y + q.w * q2.z, q.x * q2.z - q.w * q2.y),
+        vec3<f32>(q.x * q2.y - q.w * q2.z, 1.0 - q.x * q2.x - q.z * q2.z, q.y * q2.z + q.w * q2.x),
+        vec3<f32>(q.x * q2.z + q.w * q2.y, q.y * q2.z - q.w * q2.x, 1.0 - q.x * q2.x - q.y * q2.y),
+    );
+    let n = object.normal_matrix;
+    let turned = mat3x3<f32>(n[0].xyz, n[1].xyz, n[2].xyz) * r;
+    object.model = object.model * mat4x4<f32>(
+        vec4<f32>(r[0] * size, 0.0), vec4<f32>(r[1] * size, 0.0), vec4<f32>(r[2] * size, 0.0), vec4<f32>(i.position, 1.0),
+    );
+    object.normal_matrix = mat4x4<f32>(vec4<f32>(turned[0], n[0].w), vec4<f32>(turned[1], n[1].w), vec4<f32>(turned[2], n[2].w), n[3]);
+    return word;
+}
+
+// Where the wind pushes a point: plants bend from their root, a wave of gusts running over the field.
+fn spark_sway(world: vec3<f32>) -> vec3<f32> {
+    let wind = object.extra.xy;
+    let force = length(wind);
+    let root = object.model[3].xyz;
+    let height = world.y - root.y;
+    if (force <= 0.0 || height <= 0.0) {
+        return world;
+    }
+    let t = object.extra.z;
+    // Whole waves in 1024 m, a step of the world's origin: the field does not twitch when the origin moves.
+    let step = 6.2831853 / 1024.0;
+    let slow = dot(root.xz, vec2<f32>(34.0, 28.0) * step);
+    let fast = dot(root.xz, vec2<f32>(79.0, 64.0) * step) - dot(world.xz, vec2<f32>(277.0, 212.0) * step);
+    let gust = 0.6 + 0.4 * sin(t * 1.3 - slow) + 0.15 * sin(t * 3.7 - fast);
+    let bend = height * clamp(force * gust, -0.8, 0.8);
+    let side = wind / force * bend;
+    return world + vec3<f32>(side.x, -bend * bend / (2.0 * height), side.y);
+}
+
+struct SparkImpostor {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec3<f32>,
+    uv: vec2<f32>,
+};
+
+// A flat picture of a distant object that turns to `eye` around its own upright axis and shows the closest view.
+fn spark_impostor(position: vec3<f32>, uv: vec2<f32>, eye: vec3<f32>) -> SparkImpostor {
+    let to = eye - object.model[3].xyz;
+    let local = vec2<f32>(dot(object.model[0].xyz, to), dot(object.model[2].xyz, to));
+    let dir = local / max(length(local), 1e-6);
+    let views = object.extra.w;
+    let turn = atan2(dir.x, dir.y) / 6.2831853;
+    let view = floor(fract(turn + 1.0 + 0.5 / views) * views);
+    let right = vec3<f32>(dir.y, 0.0, -dir.x);
+    return SparkImpostor(
+        right * position.x + vec3<f32>(0.0, position.y, 0.0), vec3<f32>(dir.x, 0.0, dir.y), right, vec2<f32>((uv.x + view) / views, uv.y),
+    );
+}

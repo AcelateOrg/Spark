@@ -4,7 +4,7 @@
 //! would consume part of the next component. Freeze the original record here; only files with
 //! independent fabric parameters add a sparse table. Ordinary serde and scene files keep all fields.
 
-use super::{BlendMode, Color, Material, ShaderId, TextureId, TextureTransform, Vec2};
+use super::{ALL_LAYERS, Billboard, BlendMode, Color, Material, ShaderId, TextureId, TextureTransform, Vec2};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +51,82 @@ struct Base {
     sheen_color_uv: TextureTransform,
     #[serde(skip)]
     sheen_roughness_uv: TextureTransform,
+    // Newer than the frozen record: see [`Extra`].
+    #[serde(skip, default = "super::all_layers")]
+    layers: u32,
+    #[serde(skip)]
+    anisotropy: f32,
+    #[serde(skip)]
+    anisotropy_rotation: f32,
+    #[serde(skip)]
+    height_map: Option<TextureId>,
+    #[serde(skip, default = "super::default_height_scale")]
+    height_scale: f32,
+    #[serde(skip)]
+    detail_map: Option<TextureId>,
+    #[serde(skip)]
+    detail_normal_map: Option<TextureId>,
+    #[serde(skip, default = "super::default_detail_tiling")]
+    detail_tiling: f32,
+    #[serde(skip, default = "super::default_detail_strength")]
+    detail_strength: f32,
+    #[serde(skip)]
+    offset: Vec2,
+    #[serde(skip)]
+    billboard: Billboard,
+    #[serde(skip)]
+    outline_width: f32,
+    #[serde(skip, default = "super::default_outline_color")]
+    outline_color: Color,
+    #[serde(skip)]
+    outline_through: bool,
+    #[serde(skip)]
+    wind: f32,
+}
+
+/// The fields added after the positional record was frozen. A checkpoint of this build stores them next to the record;
+/// `None` = all of them have their defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Extra {
+    layers: u32,
+    anisotropy: [f32; 2],
+    maps: [Option<TextureId>; 3],
+    height_scale: f32,
+    detail: [f32; 2],
+    offset: Vec2,
+    billboard: Billboard,
+    outline: (f32, Color, bool),
+    wind: f32,
+}
+
+impl Extra {
+    pub fn capture(m: &Material) -> Option<Self> {
+        let of = |m: &Material| Self {
+            layers: m.layers,
+            anisotropy: [m.anisotropy, m.anisotropy_rotation],
+            maps: [m.height_map, m.detail_map, m.detail_normal_map],
+            height_scale: m.height_scale,
+            detail: [m.detail_tiling, m.detail_strength],
+            offset: m.offset,
+            billboard: m.billboard,
+            outline: (m.outline_width, m.outline_color, m.outline_through),
+            wind: m.wind,
+        };
+        let extra = of(m);
+        (extra != of(&Material::default())).then_some(extra)
+    }
+
+    pub fn restore(self, m: &mut Material) {
+        m.layers = self.layers & ALL_LAYERS;
+        [m.anisotropy, m.anisotropy_rotation] = self.anisotropy;
+        [m.height_map, m.detail_map, m.detail_normal_map] = self.maps;
+        m.height_scale = self.height_scale;
+        [m.detail_tiling, m.detail_strength] = self.detail;
+        m.offset = self.offset;
+        m.billboard = self.billboard;
+        (m.outline_width, m.outline_color, m.outline_through) = self.outline;
+        m.wind = self.wind;
+    }
 }
 
 pub fn serialize<S: Serializer>(m: &Material, serializer: S) -> Result<S::Ok, S::Error> {

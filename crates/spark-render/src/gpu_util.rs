@@ -97,6 +97,7 @@ pub(crate) fn object_bind_group(
     layout: &wgpu::BindGroupLayout,
     objects: &wgpu::Buffer,
     visible: &wgpu::Buffer,
+    instances: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark objects"),
@@ -104,6 +105,7 @@ pub(crate) fn object_bind_group(
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: objects.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: visible.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: instances.as_entire_binding() },
         ],
     })
 }
@@ -124,10 +126,11 @@ pub(crate) fn frame_bind_group(
     ibl_specular: &wgpu::TextureView,
     ibl_lut: &wgpu::TextureView,
     ssr: (&wgpu::TextureView, &wgpu::TextureView),
-    decals: (&wgpu::Buffer, &wgpu::TextureView),
+    records: &wgpu::Buffer,
+    images: &wgpu::TextureView,
     probes: (&wgpu::Buffer, &wgpu::TextureView),
     gi: &wgpu::TextureView,
-    transmission: &wgpu::TextureView,
+    transmission: (&wgpu::TextureView, &wgpu::TextureView),
     gi_probes: (&wgpu::TextureView, &wgpu::Buffer),
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -147,14 +150,18 @@ pub(crate) fn frame_bind_group(
             wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(ibl_lut) },
             wgpu::BindGroupEntry { binding: crate::ssr::SSR_COLOR_BINDING, resource: wgpu::BindingResource::TextureView(ssr.0) },
             wgpu::BindGroupEntry { binding: crate::ssr::SSR_DEPTH_BINDING, resource: wgpu::BindingResource::TextureView(ssr.1) },
-            wgpu::BindGroupEntry { binding: crate::decals::DECAL_BUFFER_BINDING, resource: decals.0.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: crate::decals::DECAL_TEXTURE_BINDING, resource: wgpu::BindingResource::TextureView(decals.1) },
+            wgpu::BindGroupEntry { binding: RECORDS_BINDING, resource: records.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: IMAGES_BINDING, resource: wgpu::BindingResource::TextureView(images) },
             wgpu::BindGroupEntry { binding: crate::probes::PROBE_BUFFER_BINDING, resource: probes.0.as_entire_binding() },
             wgpu::BindGroupEntry { binding: crate::probes::PROBE_CUBE_BINDING, resource: wgpu::BindingResource::TextureView(probes.1) },
             wgpu::BindGroupEntry { binding: crate::ssgi::GI_BINDING, resource: wgpu::BindingResource::TextureView(gi) },
             wgpu::BindGroupEntry {
                 binding: crate::transmission::TRANSMISSION_BINDING,
-                resource: wgpu::BindingResource::TextureView(transmission),
+                resource: wgpu::BindingResource::TextureView(transmission.0),
+            },
+            wgpu::BindGroupEntry {
+                binding: crate::transmission::OPAQUE_DEPTH_BINDING,
+                resource: wgpu::BindingResource::TextureView(transmission.1),
             },
             wgpu::BindGroupEntry { binding: crate::gi_probes::PROBES_BINDING, resource: wgpu::BindingResource::TextureView(gi_probes.0) },
             wgpu::BindGroupEntry { binding: crate::gi_probes::GI_BOXES_BINDING, resource: gi_probes.1.as_entire_binding() },

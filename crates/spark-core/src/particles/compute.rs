@@ -134,15 +134,16 @@ impl ComputeFrame {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         self.previous = self.revision;
         self.revision = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.spec = spec;
         self.local_to_world = if spec.local { Mat4::from(*place) } else { Mat4::IDENTITY };
         self.dt = dt;
-        self.keep = (-spec.drag * dt).exp();
+        self.spec = spec;
+        let gravity = self.spec.gravity;
+        self.keep = (-self.spec.drag * dt).exp();
         self.births.clear();
         let old = self.groups.len();
         self.adopt(pending);
         for (i, group) in self.groups.iter_mut().enumerate() {
-            group.advance(dt, spec.gravity, self.keep, &mut self.free);
+            group.advance(dt, gravity, self.keep, &mut self.free);
             if i >= old {
                 // A short-lived burst can die and its slot be reused by the rate emitter
                 // in the very same tick. Only scatter survivors, never two writers per slot.
@@ -241,7 +242,7 @@ impl ComputeFrame {
         }
         // The owner scales the centres, not the camera-facing quads. Pad after the transform.
         let bounds = bounds.transform(&self.local_to_world);
-        let radius = self.spec.size[0].max(self.spec.size[1]).max(0.0) * std::f32::consts::FRAC_1_SQRT_2;
+        let radius = self.spec.largest() * std::f32::consts::FRAC_1_SQRT_2;
         let margin = Vec3::splat(radius + 0.0001) + bounds.min.abs().max(bounds.max.abs()) * 0.00001;
         object.local_bounds = Aabb::new(bounds.min - margin, bounds.max + margin);
         object.visible = shown;

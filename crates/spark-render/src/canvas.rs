@@ -190,6 +190,34 @@ impl Renderer {
         }
     }
 
+    /// The 2D "ui" layer over a finished picture, in a pass of its own.
+    pub(crate) fn draw_ui_layer(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        world: &World,
+    ) {
+        let batches = &world.canvas.layer_data(Layer::Ui).batches;
+        if batches.is_empty() {
+            return;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("spark canvas ui"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.draw_canvas_batches(&mut pass, format, batches, self.canvas_ui_base);
+    }
+
     pub(crate) fn ensure_canvas_pipeline(&mut self, format: wgpu::TextureFormat) {
         if !self.canvas_pipelines.contains_key(&format) {
             let p = canvas_pipeline(&self.device, &self.canvas_pipeline_layout, &self.canvas_shader, format);

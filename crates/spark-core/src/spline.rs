@@ -437,6 +437,12 @@ impl PathFollowers {
         self.next
     }
 
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for (_, follow) in &mut self.list {
+            follow.spline.points.iter_mut().for_each(|p| *p += by);
+        }
+    }
+
     pub fn get(&self, id: u64) -> Option<&PathFollow> {
         self.list.iter().find(|(i, _)| *i == id).map(|(_, f)| f)
     }

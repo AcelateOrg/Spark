@@ -2,11 +2,10 @@
 // Keep UV0 intact for base, normal, ORM and emissive maps. VertexInput is unchanged.
 @vertex
 fn spark_sheen_vs(v: VertexInput, @location(5) coords: vec4<f32>, @builtin(instance_index) index: u32) -> Fragment {
-    let slot = spark_visible[index];
-    object = spark_objects[slot];
+    let word = spark_load_object(index, frame.camera_pos.xyz, true);
     var f = default_vertex(v);
-    f.vertex_color = v.color;
-    f.spark_instance = slot;
+    f.vertex_color = vec4<f32>(v.color.rgb * spark_tint, v.color.a);
+    f.spark_instance = word;
     let m = object.normal_matrix;
     let rough = vec4<f32>(m[0].w, m[1].w, m[2].w, object.terrain.y);
     let uv = coords * object.info.xyxy;

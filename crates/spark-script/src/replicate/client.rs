@@ -39,7 +39,13 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 spark_core::doc::instantiate(&file.file, w).map_err(|e| rt(format!("net: a replicated object from the host: {e}")))?;
                 let oid = w.find_node(&node).ok_or_else(|| rt("net: a replicated object without its root"))?;
                 if let Some(p) = parent.as_ref().and_then(|p| w.find_node(p)) {
+                    let was = spark_core::origin::offset(w, oid);
                     let _ = w.scene.set_parent(oid, Some(p));
+                    // Without its parent it was taken for something that moves with the origin.
+                    let gone = was - spark_core::origin::offset(w, oid);
+                    if let Some(o) = w.scene.get_mut(oid) {
+                        o.transform.position += gone;
+                    }
                 }
                 // The host simulates: here the bodies only follow.
                 let mut stack = vec![oid];
@@ -95,12 +101,17 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
     let correction = tag == CORRECTION_TAG;
     let acknowledgement = tag == ACK_TAG;
     let snap = rep.snap_distance as f32;
+    rep.follow_origin(lua)?;
     for StateEntry { index, incarnation, pos, rot, scale, fields, ack } in entries {
         let Some(obj) = rep.received.get_mut(&index) else { continue };
         let expected = if acknowledgement || correction { obj.owner_epoch } else { obj.incarnation };
         if expected != incarnation {
             continue;
         }
+        let pos = match pos {
+            Some(pos) => Some(near(pos, offset_of(lua, obj.oid)?)),
+            None => None,
+        };
         if acknowledgement {
             // Only the body this client owns; an acknowledgement of anything else is not ours.
             if !obj.owned {
@@ -323,6 +334,7 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
         return Ok(());
     }
     rep.last_own_send = Some(now);
+    rep.follow_origin(lua)?;
     let tick = net.tick();
     // Move numbers start at 1: the host's acknowledgement uses 0 for "no move applied yet".
     rep.next_sequence = rep.next_sequence.wrapping_add(1);
@@ -340,7 +352,13 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
                 count = 0;
             }
             encode_entry_header(&mut m, index, incarnation, POS | ROT);
-            encode_transform(&mut m, POS | ROT, mm(o.transform.position), quat16(o.transform.rotation), Vec3::ONE);
+            encode_transform(
+                &mut m,
+                POS | ROT,
+                mm(o.transform.position, spark_core::origin::offset(w, oid)),
+                quat16(o.transform.rotation),
+                Vec3::ONE,
+            );
             predicted.push((index, Pose { pos: o.transform.position, rot: o.transform.rotation, scale: o.transform.scale }));
             count += 1;
         }
@@ -365,6 +383,7 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
 
 /// Smooth owner corrections locally and sample the other objects on the delayed host clock.
 pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rate: f64) -> LuaResult<()> {
+    rep.follow_origin(lua)?;
     let at = host_tick - rep.interpolation * rate;
     let interval = rate / rep.send_rate.max(0.5);
     let speed = rep.correction_speed as f32;

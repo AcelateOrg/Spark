@@ -46,6 +46,11 @@ table.sort(ease_names)
 
 local OPTS = { ease = true, delay = true, loop = true, yoyo = true, unscaled = true, done = true, owner = true }
 
+local offset, none = world.offset, vector.create(0, 0, 0)
+local function place_offset(x)
+    return if type(x) == "userdata" then offset(x) else none
+end
+
 local function alive(x)
     if type(x) ~= "userdata" then return true end
     local ok, exists = pcall(function() return x.exists end)
@@ -88,13 +93,25 @@ function tween(target, goals, duration, opts)
             if stopped() then return end
         end
         local from = {}
-        for k in goals do from[k] = target[k] end
+        local to = {}
+        for k, goal in goals do from[k], to[k] = target[k], goal end
+        local at = place_offset(target)
         local t, forward = 0, true
         while not stopped() do
+            local now = place_offset(target)
+            if now ~= at then
+                -- The origin of the world moved, and the way with it.
+                local by = at - now
+                at = now
+                for k in to do
+                    local step = if k == "position" then by elseif k == "x" then by.x elseif k == "y" then by.y elseif k == "z" then by.z else nil
+                    if step then from[k] += step; to[k] += step end
+                end
+            end
             t += if opts.unscaled then time.unscaled_dt else time.dt
             local k = if duration > 0 then math.min(1, t / duration) else 1
             local e = ease(if forward then k else 1 - k)
-            for key, goal in goals do target[key] = lerp(from[key], goal, e) end
+            for key, goal in to do target[key] = lerp(from[key], goal, e) end
             if k >= 1 then
                 if opts.yoyo and forward then forward, t = false, 0
                 elseif opts.loop then forward, t = true, 0

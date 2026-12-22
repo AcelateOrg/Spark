@@ -37,7 +37,7 @@ pub(crate) fn set_parent(w: &mut World, id: ObjectId, parent: Option<ObjectId>) 
 }
 
 /// `nil` / `false` -> none, else a Texture or an image path.
-fn to_normal_map(w: &mut World, v: &Value, what: &str) -> LuaResult<Option<TextureId>> {
+pub(crate) fn to_normal_map(w: &mut World, v: &Value, what: &str) -> LuaResult<Option<TextureId>> {
     match v {
         Value::Nil | Value::Boolean(false) => Ok(None),
         _ => crate::draw::texture_of(w, v, what).map(Some),
@@ -162,17 +162,15 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
             // set_parent needs &mut World, so handle it before borrowing the object.
             "parent" => set_parent(w, id, to_parent(&v, &what)?)?,
             // may load a texture: needs the whole world too
-            "normal_map" => {
+            "normal_map" | "orm_map" | "emissive_map" | "height_map" | "detail_map" | "detail_normal_map" => {
                 let t = to_normal_map(w, &v, &what)?;
-                w.scene.get_mut(id).ok_or_else(dead)?.material.normal_map = t;
+                if let Some(slot) = w.scene.get_mut(id).ok_or_else(dead)?.material.texture_slot_mut(&k) {
+                    *slot = t;
+                }
             }
-            "orm_map" => {
-                let t = to_normal_map(w, &v, &what)?;
-                w.scene.get_mut(id).ok_or_else(dead)?.material.orm_map = t;
-            }
-            "emissive_map" => {
-                let t = to_normal_map(w, &v, &what)?;
-                w.scene.get_mut(id).ok_or_else(dead)?.material.emissive_map = t;
+            "light" => {
+                let light = crate::light::to_light(w, &v, &what)?;
+                w.scene.get_mut(id).ok_or_else(dead)?.light = Some(light);
             }
             "body" => {
                 let body = crate::physics::to_body(&v, &what)?;
@@ -195,7 +193,6 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 match k.as_str() {
                     "shader" => o.material.shader = crate::shader::to_shader(&v, &what)?,
                     "lod" => o.lod = to_lod(&v, &what)?,
-                    "light" => o.light = Some(crate::light::to_light(&v, &what)?),
                     _ => return Err(unknown_property(&k)),
                 }
             }
@@ -208,11 +205,27 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
 }
 
 /// Object members that are not registry fields: the id, the `x`/`y`/`z` shortcuts, the component handles and the hierarchy.
-const OBJ_EXTRA_FIELDS: &[&str] =
-    &["id", "x", "y", "z", "material", "parent", "body", "body2d", "velocity2d", "angular_velocity2d", "light", "script", "tags", "bones"];
+const OBJ_EXTRA_FIELDS: &[&str] = &[
+    "id",
+    "x",
+    "y",
+    "z",
+    "material",
+    "parent",
+    "body",
+    "body2d",
+    "velocity2d",
+    "angular_velocity2d",
+    "light",
+    "script",
+    "tags",
+    "bones",
+    "text",
+];
 
 /// Methods of an object (suggestions for "unknown field"; the real lookup is mlua's).
 const OBJ_METHODS: &[&str] = &[
+    "set_label",
     "on",
     "once",
     "emit",
@@ -258,6 +271,9 @@ const OBJ_METHODS: &[&str] = &[
     "set_animation_speed",
     "animate",
     "animation_state",
+    "constrain_bones",
+    "in_animation_state",
+    "spring_bones",
     "animations",
     "ik",
     "full_body_ik",
@@ -265,6 +281,7 @@ const OBJ_METHODS: &[&str] = &[
     "motion_matching",
     "motion_target",
     "particles",
+    "sequence",
     "attach_skeleton2d",
     "play_skeleton2d",
     "stop_skeleton2d",
@@ -320,33 +337,19 @@ impl UserData for Obj {
         f.add_field_method_get("material", |lua, this| read(lua, this.0, |_, o| LuaMaterial(o.material)));
         // The world-space bones of the attached 2D skeleton (empty when the object has none).
         f.add_field_method_get("bones", |lua, this| crate::skeleton2d::bones_of(lua, this.0));
-        f.add_field_method_get("normal_map", |lua, this| read(lua, this.0, |_, o| o.material.normal_map.map(LuaTexture)));
-        f.add_field_method_set("normal_map", |lua, this, v: Value| {
-            let id = this.0;
-            with(lua, |w| {
-                let t = to_normal_map(w, &v, "normal_map")?;
-                w.scene.get_mut(id).ok_or_else(dead)?.material.normal_map = t;
-                Ok(())
-            })
-        });
-        f.add_field_method_get("orm_map", |lua, this| read(lua, this.0, |_, o| o.material.orm_map.map(LuaTexture)));
-        f.add_field_method_set("orm_map", |lua, this, v: Value| {
-            let id = this.0;
-            with(lua, |w| {
-                let t = to_normal_map(w, &v, "orm_map")?;
-                w.scene.get_mut(id).ok_or_else(dead)?.material.orm_map = t;
-                Ok(())
-            })
-        });
-        f.add_field_method_get("emissive_map", |lua, this| read(lua, this.0, |_, o| o.material.emissive_map.map(LuaTexture)));
-        f.add_field_method_set("emissive_map", |lua, this, v: Value| {
-            let id = this.0;
-            with(lua, |w| {
-                let t = to_normal_map(w, &v, "emissive_map")?;
-                w.scene.get_mut(id).ok_or_else(dead)?.material.emissive_map = t;
-                Ok(())
-            })
-        });
+        for field in ["normal_map", "orm_map", "emissive_map", "height_map", "detail_map", "detail_normal_map"] {
+            f.add_field_method_get(field, move |lua, this| read(lua, this.0, |_, o| o.material.texture_slot(field).map(LuaTexture)));
+            f.add_field_method_set(field, move |lua, this, v: Value| {
+                let id = this.0;
+                with(lua, |w| {
+                    let t = to_normal_map(w, &v, field)?;
+                    if let Some(slot) = w.scene.get_mut(id).ok_or_else(dead)?.material.texture_slot_mut(field) {
+                        *slot = t;
+                    }
+                    Ok(())
+                })
+            });
+        }
         f.add_field_method_get("lod", |lua, this| {
             let lod = read(lua, this.0, |w, o| o.lod.iter().map(|&(d, m)| (d, LuaMesh::retained(w, m))).collect())?;
             lod_table(lua, lod)
@@ -391,6 +394,9 @@ impl UserData for Obj {
         crate::physics2d::add_object_fields(f);
         crate::light::add_object_fields(f);
         // Tags (ADR 0005): reading gives a new list, assigning replaces them (nil = none).
+        // Text of a label, nil for other objects.
+        f.add_field_method_get("text", |lua, this| with(lua, |w| Ok(w.labels.get(this.0).map(|(text, _)| text.to_string()))));
+        f.add_field_method_set("text", |lua, this, v: Value| crate::label::set_text(lua, *this, &v));
         f.add_field_method_get("tags", |lua, this| {
             let tags = read(lua, this.0, |_, o| o.tags().to_vec())?;
             lua.create_sequence_from(tags)
@@ -415,6 +421,7 @@ impl UserData for Obj {
         crate::destruction::add_object_methods(m);
         crate::model::add_object_methods(m);
         crate::particles::add_object_methods(m);
+        crate::sequence::add_object_methods(m);
         crate::trail::add_object_methods(m);
         crate::skeleton2d::add_object_methods(m);
         m.add_method("exists", |lua, this, ()| with(lua, |w| Ok(w.scene.contains(this.0))));
@@ -450,6 +457,7 @@ impl UserData for Obj {
                 Ok(())
             })
         });
+        m.add_method("set_label", |lua, this, opts: Table| crate::label::restyle(lua, *this, opts));
         m.add_method("place_on", |lua, this, other: UserDataRef<Obj>| with(lua, |w| w.scene.place_on(this.0, other.0).map_err(rt)));
         m.add_method("set_parent", |lua, this, v: Value| {
             let p = to_parent(&v, "set_parent")?;
@@ -610,6 +618,21 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("normal_map", |_, this| Ok(this.0.normal_map.map(LuaTexture)));
         f.add_field_method_get("orm_map", |_, this| Ok(this.0.orm_map.map(LuaTexture)));
         f.add_field_method_get("emissive_map", |_, this| Ok(this.0.emissive_map.map(LuaTexture)));
+        for field in ["height_map", "detail_map", "detail_normal_map"] {
+            f.add_field_method_get(field, move |_, this| Ok(this.0.texture_slot(field).map(LuaTexture)));
+        }
+        f.add_field_method_get("height_scale", |_, this| Ok(this.0.height_scale));
+        f.add_field_method_get("detail_tiling", |_, this| Ok(this.0.detail_tiling));
+        f.add_field_method_get("detail_strength", |_, this| Ok(this.0.detail_strength));
+        f.add_field_method_get("anisotropy", |_, this| Ok(this.0.anisotropy));
+        f.add_field_method_get("anisotropy_rotation", |_, this| Ok(this.0.anisotropy_rotation));
+        f.add_field_method_get("render_layers", |lua, this| layers_table(lua, this.0.layers));
+        f.add_field_method_get("offset", |_, this| Ok(mlua::Vector::new(this.0.offset.x, this.0.offset.y, 0.0)));
+        f.add_field_method_get("billboard", |_, this| Ok(this.0.billboard.name()));
+        f.add_field_method_get("outline_width", |_, this| Ok(this.0.outline_width));
+        f.add_field_method_get("outline_color", |_, this| Ok(LuaColor(this.0.outline_color)));
+        f.add_field_method_get("outline_through", |_, this| Ok(this.0.outline_through));
+        f.add_field_method_get("wind", |_, this| Ok(this.0.wind));
         f.add_field_method_get("alpha_cutoff", |_, this| Ok(this.0.alpha_cutoff));
         f.add_field_method_get("clearcoat", |_, this| Ok(this.0.clearcoat));
         f.add_field_method_get("clearcoat_roughness", |_, this| Ok(this.0.clearcoat_roughness));
@@ -665,6 +688,43 @@ impl UserData for LuaMaterial {
                 let rough = to_normal_map(w, &roughness, "with_sheen_maps roughness")?;
                 Ok(LuaMaterial(this.0.with_sheen_maps(tint, rough)))
             })
+        });
+        m.add_method("with_anisotropy", |_, this, (Num(amount), ONum(rotation)): (Num, ONum)| {
+            Ok(LuaMaterial(this.0.with_anisotropy(amount, rotation.unwrap_or(0.0))))
+        });
+        m.add_method("with_height_map", |lua, this, (map, ONum(depth)): (Value, ONum)| {
+            let t = with(lua, |w| to_normal_map(w, &map, "with_height_map"))?;
+            Ok(LuaMaterial(this.0.with_height_map(t, depth.unwrap_or(0.05))))
+        });
+        m.add_method("with_detail", |lua, this, (color, normal, ONum(tiling)): (Value, Value, ONum)| {
+            with(lua, |w| {
+                let color = to_normal_map(w, &color, "with_detail color")?;
+                let normal = to_normal_map(w, &normal, "with_detail normal")?;
+                Ok(LuaMaterial(this.0.with_detail(color, normal, tiling.unwrap_or(8.0))))
+            })
+        });
+        m.add_method("with_offset", |_, this, (Num(x), ONum(y)): (Num, ONum)| {
+            let mut m = this.0;
+            m.offset = spark_core::Vec2::new(x, y.unwrap_or(0.0));
+            Ok(LuaMaterial(m))
+        });
+        m.add_method("with_frame", |_, this, (columns, rows, frame): (u32, u32, u32)| {
+            Ok(LuaMaterial(this.0.with_frame(columns, rows, frame)))
+        });
+        m.add_method("with_billboard", |_, this, v: Value| {
+            let mut m = this.0;
+            m.billboard = if v.is_nil() { spark_core::material::Billboard::Full } else { to_billboard(&v, "with_billboard")? };
+            Ok(LuaMaterial(m))
+        });
+        m.add_method("with_outline", |_, this, (color, ONum(width), through): (Value, ONum, Option<bool>)| {
+            let color = to_color(&color, "with_outline")?;
+            Ok(LuaMaterial(this.0.with_outline(color, width.unwrap_or(3.0), through.unwrap_or(false))))
+        });
+        m.add_method("with_wind", |_, this, Num(v): Num| Ok(LuaMaterial(this.0.with_wind(v))));
+        m.add_method("with_render_layers", |_, this, v: Value| {
+            let mut m = this.0;
+            m.layers = to_layers(&v, "with_render_layers")?;
+            Ok(LuaMaterial(m))
         });
         m.add_method("with_clearcoat", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_clearcoat(amount, rough.unwrap_or(0.05))))
@@ -786,6 +846,29 @@ impl UserData for Cam {
                 Ok(())
             })
         });
+        f.add_field_method_get("rect", |lua, _| {
+            let rect = with(lua, |w| Ok(w.render.viewport))?;
+            crate::cameras::rect_value(lua, rect)
+        });
+        f.add_field_method_set("rect", |lua, _, v: Value| {
+            let rect = crate::cameras::to_rect(&v, "camera.rect")?;
+            with(lua, |w| {
+                w.render.viewport = rect;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("layers", |lua, _| {
+            let mask = with(lua, |w| Ok(w.scene.camera.layers))?;
+            layers_table(lua, mask)
+        });
+        f.add_field_method_set("layers", |lua, _, v: Value| {
+            let layers = to_layers(&v, "camera.layers")?;
+            with(lua, |w| {
+                w.scene.camera.layers = layers;
+                w.scene.sync_camera_to_node();
+                Ok(())
+            })
+        });
         // nil / false = perspective, a number = orthographic with that many meters visible vertically.
         f.add_field_method_get("ortho", |lua, _| with(lua, |w| Ok(w.scene.camera.ortho)));
         f.add_field_method_set("ortho", |lua, _, v: Value| {
@@ -822,21 +905,21 @@ impl UserData for Cam {
         m.add_method("world_to_screen", |lua, _, p: Value| {
             with(lua, |w| {
                 let p = to_point(w, &p, "camera:world_to_screen")?;
-                let (sw, sh) = w.canvas.output_size();
+                let (shift, size) = spark_core::view::local(w.render.viewport, spark_core::Vec2::ZERO, w.canvas.output_size());
                 Ok(w.scene
                     .camera
-                    .world_to_screen(p, spark_core::Vec2::new(sw as f32, sh as f32))
-                    .map(|(px, d)| mlua::Variadic::from_iter([px.x, px.y, d]))
+                    .world_to_screen(p, size)
+                    .map(|(px, d)| mlua::Variadic::from_iter([px.x - shift.x, px.y - shift.y, d]))
                     .unwrap_or_default())
             })
         });
         // Screen pixel (default: the mouse) -> origin, direction of a world ray.
         m.add_method("screen_to_ray", |lua, _, (ONum(x), ONum(y)): (ONum, ONum)| {
             with(lua, |w| {
-                let (sw, sh) = w.canvas.output_size();
                 let m = w.input.mouse_position;
                 let px = spark_core::Vec2::new(x.unwrap_or(m.x), y.unwrap_or(m.y));
-                let (o, d) = w.scene.camera.screen_to_ray(px, spark_core::Vec2::new(sw as f32, sh as f32));
+                let (px, size) = spark_core::view::local(w.render.viewport, px, w.canvas.output_size());
+                let (o, d) = w.scene.camera.screen_to_ray(px, size);
                 Ok((vv(o), vv(d)))
             })
         });

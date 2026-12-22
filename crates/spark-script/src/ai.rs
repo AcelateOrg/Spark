@@ -375,8 +375,15 @@ local function memory_of(section)
     return section.memory or PERCEPTION_MEMORY
 end
 
+local origin_now = world.origin
+
+-- A remembered point after the origin of the world has moved.
+local function place_of(record)
+    return place_of(record) + (record.origin - origin_now())
+end
+
 local function remember(self, target, position)
-    self.memory:set(target, { position = position, at = time.elapsed })
+    self.memory:set(target, { position = position, origin = origin_now(), at = time.elapsed })
 end
 
 function Perception:sees(target)
@@ -425,7 +432,7 @@ function Perception:last_known(target)
         self.memory:set(target, nil)
         return nil
     end
-    return record.position
+    return place_of(record)
 end
 
 function Perception:heard()
@@ -437,7 +444,7 @@ function Perception:heard()
         if time.elapsed - noise.at > memory then
             table.remove(self.noises, i)
         else
-            out[#out + 1] = { position = noise.position, loudness = noise.loudness }
+            out[#out + 1] = { position = place_of(noise), loudness = noise.loudness }
             i = i + 1
         end
     end
@@ -506,7 +513,7 @@ function ai.noise(position, loudness)
         if alive(perception.obj) then
             local hearing = perception.hearing
             if hearing ~= nil and distance(perception.obj:world_position(), position) <= hearing.range * loudness then
-                perception.noises[#perception.noises + 1] = { position = position, loudness = loudness, at = time.elapsed }
+                perception.noises[#perception.noises + 1] = { position = position, origin = origin_now(), loudness = loudness, at = time.elapsed }
                 heard = heard + 1
             end
         else

@@ -2,7 +2,7 @@
 
 > Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -17,6 +17,13 @@ nav.go(enemy, player, { speed = 3 })
   `min`..`max` (defaults: 20 m around the origin), several floors included. `cell` 0.5 m, `step` 0.4 m, `slope` 50 degrees (in radians).
   `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned, moved or
   destroyed in the same frame count. Bake again when the level changes.
+- `nav.world(opts)` is `nav.bake` for a large world, up to 400 million cells. It returns at once and bakes tiles of 64 x 64
+  cells while the game runs, near the camera and the agents first; `speed` is the number of tiles per fixed step (2).
+  `wait = true` bakes everything before it returns, for a loading screen: 4 million cells take about a second. `nav.ready()`
+  is the baked share, 0 to 1; places in tiles that are not baked cannot be reached yet. Long ways are searched over
+  tiles first and walked out in detail as the agent goes, so they may be a little longer than the shortest. Trees and other
+  solid instances count even far from the camera. Sculpted terrain is baked again by itself; after other
+  changes call `nav.refresh(min, max)`.
 - `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
 - `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true, avoidance_priority = 0.5 })` -> false when
   there is no way. `max_speed` is another name for `speed`. The object walks in `fixed_update`, keeps away from other
@@ -69,6 +76,9 @@ Walkable places of the level (made from its physics bodies), paths and walking o
 
 ```luau
 nav.bake(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, }) -> number
+nav.world(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, wait: boolean?, speed: number?, }) -> number
+nav.ready() -> number
+nav.refresh(min: vector | Object, max: vector | Object) -> number
 nav.bake_mesh(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, areas: { NavArea }?, links: { NavLink }?, }) -> number
 nav.polygons(first: number?, count: number?) -> { { vertices: { vector }, area: string } }
 nav.path(from: vector | Object, to: vector | Object, mode: NavMode?) -> { vector }?
@@ -86,6 +96,9 @@ nav.area(name: string, cost: number) -> boolean
 nav.mark(name: string, min: vector, max: vector) -> boolean
 ```
 
+- `world`: A grid for a large world, up to 400 million cells, baked tile by tile: near the camera and the agents first, `speed` tiles per fixed step (default 2), or everything now with `wait`. Returns the number of tiles.
+- `ready`: Share of the surface that is baked, 0..1.
+- `refresh`: Bakes the tiles of `nav.world` that touch a box again. Returns their number. Sculpted terrain is noticed by itself.
 - `bake_mesh`: Bake merged polygons, clearance-tested portals and authored traversals. Does not overwrite the grid.
 - `polygons`: Inspect up to 4096 baked polygons by 1-based index, for debug drawing.
 - `route`: Remaining world-space waypoints of the object's trip; nil if it has no agent.

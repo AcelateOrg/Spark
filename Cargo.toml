@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/licenses"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 rust-version = "1.89"
 license = "MPL-2.0"
@@ -48,11 +48,12 @@ env_logger = "0.11"
 wgpu = "30"
 winit = "0.30"
 pollster = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
-mlua = { version = "0.12", features = ["luau"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp", "hdr", "exr"] }
+mlua = { version = "0.12", features = ["luau-jit"] }
 rapier2d = "0.36"
 rapier3d = "0.36"
 kira = "0.12"
+rayon = "1"
 gilrs = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

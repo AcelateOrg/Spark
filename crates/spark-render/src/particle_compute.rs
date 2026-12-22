@@ -26,11 +26,13 @@ struct Frame {
     gravity_dt: [f32; 4],
     controls: [f32; 4],
     draw: [u32; 4],
+    colors: [[f32; 4]; 33],
+    sizes: [[f32; 4]; 9],
 }
 
 // Match the storage and uniform strides in particle_compute.wgsl, including the exact
 // packed mesh vertex layout. A format change must update both sides of the binding.
-const _: () = assert!(size_of::<Vertex>() == 64 && size_of::<ComputeParticle>() == 48 && size_of::<Frame>() == 176);
+const _: () = assert!(size_of::<Vertex>() == 64 && size_of::<ComputeParticle>() == 48 && size_of::<Frame>() == 848);
 
 struct Draw {
     vertices: wgpu::Buffer,
@@ -134,9 +136,22 @@ impl Draw {
         self.sorted = sorted;
         self.new_particles = incoming.len() as u32;
         self.slots = packet.slots;
-        let spec = packet.spec;
+        let spec = &packet.spec;
         let [cols, rows] = spec.grid.map(|n| n.max(1) as f32);
         let [start, finish] = spec.color.map(|c| [c.r, c.g, c.b, c.a]);
+        let curved = !spec.colors.is_empty() || !spec.size_curve.is_empty();
+        let mut colors = [[0.0; 4]; 33];
+        let mut sizes = [[1.0; 4]; 9];
+        if curved {
+            for (i, color) in colors.iter_mut().enumerate() {
+                let k = i as f32 / 32.0;
+                let c = spec.color_at(k);
+                *color = [c.r, c.g, c.b, c.a];
+                if !spec.size_curve.is_empty() {
+                    sizes[i / 4][i % 4] = spec.size_curve.at(k);
+                }
+            }
+        }
         let frame = Frame {
             local_to_world: packet.local_to_world.to_cols_array_2d(),
             right_size: camera.right().extend(spec.size[0]).to_array(),
@@ -145,7 +160,9 @@ impl Draw {
             finish,
             gravity_dt: spec.gravity.extend(if repeat || restore { 0.0 } else { packet.dt }).to_array(),
             controls: [packet.keep, cols, rows, self.new_particles as f32],
-            draw: [packet.slots, u32::from(sorted), 0, 0],
+            draw: [packet.slots, u32::from(sorted), u32::from(curved), 0],
+            colors,
+            sizes,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
     }

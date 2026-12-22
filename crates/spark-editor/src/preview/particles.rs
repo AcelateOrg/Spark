@@ -40,7 +40,7 @@ pub struct Simulation {
 pub fn resolve(doc: &SceneDocument) -> Result<ParticleSpec, Blocked> {
     let node = doc.primary().ok_or(Blocked::NoSelection)?;
     let object = doc.object(node).ok_or(Blocked::NoParticles)?;
-    doc.world.scene[object].emitter.ok_or(Blocked::NoParticles)
+    doc.world.scene[object].emitter.clone().ok_or(Blocked::NoParticles)
 }
 
 /// Plays the emitter of `spec` for `seconds` in a world of its own, in fixed 1/60 s steps: the same spec
@@ -210,7 +210,7 @@ impl ParticlePreview {
 
     /// Re-use the local image and mesh allocations when restarting the seed.
     fn restart(&mut self) {
-        let (Some(stage), Some(spec)) = (&mut self.stage, self.spec) else { return };
+        let (Some(stage), Some(spec)) = (&mut self.stage, self.spec.clone()) else { return };
         self.orbit.apply(&mut stage.world);
         particles::attach(&mut stage.world, stage.owner, ParticleSpec { texture: stage.sprite, ..spec });
         self.elapsed = 0.0;
@@ -231,19 +231,19 @@ impl ParticlePreview {
     }
 
     fn follow(&mut self, spec: ParticleSpec, doc: &SceneDocument) -> Result<(), String> {
-        let key = AssetsKey::of(doc, spec);
+        let key = AssetsKey::of(doc, spec.clone());
         let target = doc.primary().and_then(|node| doc.object(node));
         let refresh = self.stage.as_ref().is_none_or(|s| s.key != key);
         if refresh {
             self.stage = None;
-            self.stage = Some(Stage::new(doc, spec, key)?);
+            self.stage = Some(Stage::new(doc, spec.clone(), key)?);
         }
         if let Some(stage) = &mut self.stage {
             stage.set_environment(doc, self.backdrop);
         }
-        if refresh || self.target != target || self.spec != Some(spec) {
+        if refresh || self.target != target || self.spec.as_ref() != Some(&spec) {
             self.target = target;
-            self.spec = Some(spec);
+            self.spec = Some(spec.clone());
             self.orbit = Orbit::framed(Vec3::ZERO, reach(&spec));
             self.restart();
         }
@@ -303,7 +303,7 @@ impl ParticlePreview {
     /// the editor selection never receives a live emitter or transient mesh.
     pub(crate) fn prepare_shot(&mut self, doc: &SceneDocument) {
         let Ok(spec) = resolve(doc) else { return };
-        if self.follow(spec, doc).is_ok() {
+        if self.follow(spec.clone(), doc).is_ok() {
             self.restart();
             self.burst();
             for _ in 0..18 {
@@ -503,18 +503,18 @@ impl ParticlePreview {
             }
         });
         let Ok(spec) = resolve(doc) else { return };
-        if let Err(error) = self.follow(spec, doc) {
+        if let Err(error) = self.follow(spec.clone(), doc) {
             self.clear();
             ui.colored_label(theme::ERROR, error);
             return;
         }
         egui::Frame::new().fill(theme::INPUT_BG).inner_margin(egui::Margin::symmetric(5, 2)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            self.transport(ui, spec);
+            self.transport(ui, spec.clone());
         });
         egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            self.counters(ui, spec);
+            self.counters(ui, spec.clone());
         });
         if spec.rate <= 0.0 && self.alive() == 0 {
             ui.weak(t("vfx_slice.still"));
@@ -529,7 +529,7 @@ impl ParticlePreview {
             // Keep the headless one-second estimate separate from the live preview controls.
             ui.label(Blocked::NoGpu.text());
             if self.offline.as_ref().is_none_or(|(cached, _)| *cached != spec) {
-                self.offline = Some((spec, simulate(spec, 1.0)));
+                self.offline = Some((spec.clone(), simulate(spec.clone(), 1.0)));
             }
             if self.elapsed == 0.0
                 && self.alive() == 0

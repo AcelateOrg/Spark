@@ -6,9 +6,21 @@ use spark_core::{NodeId, ObjectId};
 use super::*;
 use crate::types::Obj;
 
-pub(super) fn mm(v: Vec3) -> [i32; 3] {
-    let q = |x: f32| (f64::from(x) * 1000.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-    [q(v.x), q(v.y), q(v.z)]
+/// The wire keeps absolute places, so players whose worlds have moved apart ([`spark_core::origin`]) understand each
+/// other. `offset` is [`spark_core::origin::offset`] of the object.
+pub(super) fn mm(v: Vec3, offset: Vec3) -> [i32; 3] {
+    let q = |x: f32, o: f32| ((f64::from(x) + f64::from(o)) * 1000.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    [q(v.x, offset.x), q(v.y, offset.y), q(v.z, offset.z)]
+}
+
+/// The opposite of [`mm`].
+pub(super) fn near(mm: [i32; 3], offset: Vec3) -> Vec3 {
+    let p = |i: usize| (f64::from(mm[i]) / 1000.0 - f64::from(offset[i])) as f32;
+    Vec3::new(p(0), p(1), p(2))
+}
+
+pub(super) fn offset_of(lua: &Lua, oid: ObjectId) -> LuaResult<Vec3> {
+    with(lua, |w| Ok(spark_core::origin::offset(w, oid)))
 }
 
 /// Rotation as four 16-bit numbers, the sign chosen so that `w` is not negative.
@@ -154,7 +166,8 @@ impl Reader<'_> {
 pub(super) struct StateEntry {
     pub(super) index: u16,
     pub(super) incarnation: u32,
-    pub(super) pos: Option<Vec3>,
+    /// Absolute, in millimetres: see [`near`].
+    pub(super) pos: Option<[i32; 3]>,
     pub(super) rot: Option<Quat>,
     pub(super) scale: Option<Vec3>,
     pub(super) fields: Option<serde_json::Map<String, Json>>,
@@ -201,8 +214,7 @@ pub(super) fn read_state(bytes: &[u8]) -> Option<StateChunk> {
         let mut scale = None;
         let mut fields = None;
         if mask & POS != 0 {
-            let f = |b: [u8; 4]| i32::from_le_bytes(b) as f32 / 1000.0;
-            pos = Some(Vec3::new(f(r.take()?), f(r.take()?), f(r.take()?)));
+            pos = Some([i32::from_le_bytes(r.take()?), i32::from_le_bytes(r.take()?), i32::from_le_bytes(r.take()?)]);
         }
         if mask & ROT != 0 {
             let mut q = [0f32; 4];

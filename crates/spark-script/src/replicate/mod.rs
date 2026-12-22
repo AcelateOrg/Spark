@@ -238,6 +238,8 @@ impl Client {
 }
 
 pub(crate) struct Replication {
+    /// Client: the origin of the world the poses in `received` were written for.
+    pub(super) origin: Vec3,
     /// Host: in replication order (parents before children).
     pub(super) sent: Vec<Sent>,
     pub(super) next_index: u16,
@@ -271,6 +273,26 @@ impl Default for Replication {
 }
 
 impl Replication {
+    /// Client: the origin of the world may have moved since the poses came in.
+    pub(super) fn follow_origin(&mut self, lua: &Lua) -> LuaResult<()> {
+        with(lua, |w| {
+            let by = self.origin - w.origin.at();
+            if by == Vec3::ZERO {
+                return Ok(());
+            }
+            self.origin = w.origin.at();
+            for r in self.received.values_mut().filter(|r| spark_core::origin::carries(&w.scene, r.oid)) {
+                r.last.pos += by;
+                r.history.iter_mut().for_each(|(_, pose)| pose.pos += by);
+                r.pending.iter_mut().for_each(|(_, pose)| pose.pos += by);
+                if let Some((_, pose)) = &mut r.last_ack {
+                    pose.pos += by;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// How many objects are replicated (host: sent, client: received).
     pub(crate) fn len(&self) -> usize {
         self.sent.len().max(self.received.len())
@@ -316,6 +338,7 @@ impl Replication {
 
     pub(crate) fn new() -> Self {
         Self {
+            origin: Vec3::ZERO,
             sent: Vec::new(),
             next_index: 0,
             next_incarnation: 0,

@@ -66,6 +66,8 @@ pub struct ServeSettings {
 #[derive(Debug, Default)]
 pub struct World {
     pub scene: Scene,
+    /// How far the world was moved to stay near zero (see [`crate::origin`]).
+    pub origin: crate::origin::Origin,
     pub assets: Assets,
     pub input: Input,
     pub time: Time,
@@ -95,6 +97,7 @@ pub struct World {
     pub(crate) particles: crate::particles::Particles,
     /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
     pub trails: crate::trail::Trails,
+    pub sequences: crate::sequence::Sequences,
     /// World-space polyline ribbons made by scripts (see [`crate::trail`]).
     pub lines: crate::trail::Lines,
     /// `path.follow` runners (see [`crate::spline`]).
@@ -107,6 +110,20 @@ pub struct World {
     pub camera_rigs: crate::camera_rig::CameraRigs,
     /// Images projected onto surfaces (see [`crate::decal`]).
     pub decals: crate::decal::Decals,
+    /// Boxes with post effects of their own (see [`crate::zones`]).
+    pub post_zones: crate::zones::Zones<crate::zones::PostZone>,
+    /// Cameras besides the main one (see [`crate::view`]).
+    pub views: crate::zones::Zones<crate::view::CameraView>,
+    /// Texts standing in the scene (see [`crate::label`]).
+    pub labels: crate::label::Labels,
+    /// Objects drawn as thousands of copies (see [`crate::instances`]).
+    pub instances: crate::instances::Instances,
+    /// The drawn surfaces of water volumes (see [`crate::water`]).
+    pub waters: crate::water::Surfaces,
+    /// What `water` and `foliage` components made (see [`crate::scenery`]).
+    pub scenery: crate::scenery::Scenery,
+    /// Clouds of local fog (see [`crate::zones`]).
+    pub fog_zones: crate::zones::Zones<crate::zones::FogZone>,
     /// Box-shaped scene captures reflected on the surfaces inside them (see [`crate::reflection_probe`]).
     pub reflection_probes: crate::reflection_probe::ReflectionProbes,
     /// Destructible objects, their debris and pending `broken` events (see [`crate::destruction`]).
@@ -314,6 +331,7 @@ impl World {
             // do not hold a borrow or dispatch its cleanup a second time.
             let oid = self.scene.retired()[index];
             self.animator.remove_object(oid);
+            self.sequences.remove_object(oid);
             self.destruction.remove_object(oid);
             self.nav.remove_object(oid);
             self.physics.remove_object(oid);
@@ -545,6 +563,7 @@ impl World {
         self.input.actions.clear();
         self.window.title = None;
         self.scene.reset();
+        crate::origin::clear(self);
         self.nodes.clear();
         self.prefabs.clear();
         self.script_failures.clear();
@@ -565,11 +584,19 @@ impl World {
         self.animator.clear();
         crate::particles::clear(self);
         crate::trail::clear(self);
+        self.sequences.clear();
         self.path_followers.clear();
         crate::particles2d::clear(self);
         crate::skeleton2d::clear(self);
         self.camera_rigs.clear();
         self.decals.clear();
+        self.post_zones.clear();
+        self.fog_zones.clear();
+        self.views.clear();
+        self.labels.clear();
+        self.instances.clear();
+        self.waters.clear();
+        self.scenery.clear();
         self.reflection_probes.clear();
         self.destruction.clear();
         self.terrains.clear();

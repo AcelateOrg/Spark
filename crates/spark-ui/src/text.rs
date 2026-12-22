@@ -398,6 +398,96 @@ impl Fonts {
     }
 }
 
+/// A text drawn into a picture of its own (see [`Fonts::image`]).
+#[derive(Clone, Copy, Debug)]
+pub struct TextImage {
+    pub font: FontId,
+    /// Font size in pixels.
+    pub px: u16,
+    /// Wraps lines longer than this many pixels.
+    pub width: Option<f32>,
+    /// 0 = left, 0.5 = centered, 1 = right.
+    pub align: f32,
+    pub line_height: f32,
+    pub color: spark_types::Color,
+    /// Width of the rim around the letters (pixels).
+    pub rim: u32,
+    pub rim_color: spark_types::Color,
+}
+
+/// Largest side of a text picture.
+const MAX_TEXT_IMAGE: usize = 4096;
+
+impl Fonts {
+    /// Draws a text into a new image just large enough for it. The color of the letters fills their surroundings too, so
+    /// the edges stay clean when the image is made smaller.
+    pub fn image(&mut self, text: &str, spec: &TextImage) -> ImageData {
+        let font = if self.contains(spec.font) { spec.font } else { FontId::DEFAULT };
+        let px = spec.px;
+        let metrics = self.line_metrics(font, px);
+        let step = metrics.line_height * spec.line_height;
+        let lines = wrap_lines(text, spec.width, |s| self.shape(s, font, px).width);
+        let shaped: Vec<ShapedLine> = lines.iter().map(|line| self.shape(line, font, px)).collect();
+        let wide = shaped.iter().map(|l| l.width).fold(1.0, f32::max);
+        // Two pixels of air: neighbouring texels of the border must stay empty in the smaller mips.
+        let margin = spec.rim as usize + 2;
+        let width = (wide.ceil() as usize + margin * 2).min(MAX_TEXT_IMAGE);
+        let height = ((step * (shaped.len().max(1) - 1) as f32 + metrics.line_height).ceil() as usize + margin * 2).min(MAX_TEXT_IMAGE);
+        let mut cover = vec![0u8; width * height];
+        for (n, line) in shaped.iter().enumerate() {
+            let left = margin as f32 + (wide - line.width) * spec.align;
+            let base = margin as f32 + step * n as f32 + metrics.ascent;
+            for glyph in &line.glyphs {
+                let (m, bitmap) = self.font(glyph.font).rasterize_indexed(glyph.index, f32::from(px));
+                let x = (left + glyph.origin.x).round() as i64 + m.xmin as i64;
+                let y = (base + glyph.origin.y).round() as i64 - (m.ymin as i64 + m.height as i64);
+                for (i, &c) in bitmap.iter().enumerate() {
+                    let (px, py) = (x + (i % m.width) as i64, y + (i / m.width) as i64);
+                    if c > 0 && (0..width as i64).contains(&px) && (0..height as i64).contains(&py) {
+                        let at = py as usize * width + px as usize;
+                        cover[at] = cover[at].max(c);
+                    }
+                }
+            }
+        }
+        let rim = if spec.rim > 0 { grow(&cover, width, height, spec.rim as usize) } else { Vec::new() };
+        let (ink, edge) = (spec.color, spec.rim_color);
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for (i, &c) in cover.iter().enumerate() {
+            let letter = f32::from(c) / 255.0 * ink.a;
+            let around = rim.get(i).map_or(0.0, |&r| f32::from(r) / 255.0 * edge.a);
+            let alpha = letter + around * (1.0 - letter);
+            let share = if alpha > 0.0 { letter / alpha } else { f32::from(u8::from(rim.is_empty())) };
+            let mix = |a: f32, b: f32| byte(b + (a - b) * share);
+            pixels.extend_from_slice(&[mix(ink.r, edge.r), mix(ink.g, edge.g), mix(ink.b, edge.b), byte(alpha)]);
+        }
+        ImageData::new(width as u32, height as u32, pixels)
+    }
+}
+
+/// Coverage spread `radius` pixels outwards, with a soft border.
+fn grow(cover: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
+    let reach = radius as i64;
+    let disk: Vec<(i64, i64, f32)> = (-reach..=reach)
+        .flat_map(|y| (-reach..=reach).map(move |x| (x, y)))
+        .map(|(x, y)| (x, y, (radius as f32 + 0.5 - ((x * x + y * y) as f32).sqrt()).clamp(0.0, 1.0)))
+        .filter(|d| d.2 > 0.0)
+        .collect();
+    let mut out = vec![0u8; cover.len()];
+    for (i, &c) in cover.iter().enumerate().filter(|(_, c)| **c > 0) {
+        let (x, y) = ((i % width) as i64, (i / width) as i64);
+        for &(dx, dy, w) in &disk {
+            let (px, py) = (x + dx, y + dy);
+            if (0..width as i64).contains(&px) && (0..height as i64).contains(&py) {
+                let at = py as usize * width + px as usize;
+                out[at] = out[at].max((f32::from(c) * w) as u8);
+            }
+        }
+    }
+    out
+}
+
 /// Splits `text` into lines at `\n` and, if `max_width` is set, wraps words so no line is wider.
 /// `width_of` measures a string.
 pub fn wrap_lines(text: &str, max_width: Option<f32>, mut width_of: impl FnMut(&str) -> f32) -> Vec<String> {

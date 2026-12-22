@@ -148,6 +148,8 @@ pub struct Assets {
     mesh_versions: Vec<u64>,
     mesh_edits: u64,
     texture_edits: u64,
+    /// Textures a camera draws into (see [`Assets::add_render_target`]).
+    render_targets: std::collections::HashSet<TextureId>,
     /// One recipe per mesh (see [`MeshSource`]).
     mesh_sources: Vec<MeshSource>,
     /// First mesh per recipe (by its `Debug` text), built on demand: a scene with many meshes loads in linear time.
@@ -171,6 +173,8 @@ pub struct Assets {
     /// An identity per entry that survives [`Assets::reload`] (ids do not): the renderer keeps its GPU copy by it.
     mesh_uids: Vec<u64>,
     texture_uids: Vec<u64>,
+    /// Pictures of card meshes, by the `uid` of the mesh.
+    impostors: HashMap<u64, crate::impostor::Impostor>,
     cubemap_uids: Vec<u64>,
     next_uid: u64,
     shaders: Vec<ShaderData>,
@@ -236,6 +240,22 @@ impl Assets {
     /// Adds a mesh with no recipe ([`MeshSource::RuntimeOnly`]); use [`Assets::add_mesh_with_source`] when it has one.
     pub fn add_mesh(&mut self, mesh: MeshData) -> MeshId {
         self.add_mesh_with_source(mesh, MeshSource::RuntimeOnly)
+    }
+
+    /// Adds a card with the pictures of a distant object. They are freed with the mesh.
+    pub fn add_impostor_mesh(&mut self, baked: crate::impostor::Baked, views: u32) -> MeshId {
+        let card = crate::impostor::Impostor { views, color: self.add_texture(baked.color), normal: self.add_texture(baked.normal) };
+        let mesh = self.add_mesh(baked.mesh);
+        self.impostors.insert(self.mesh_uids[mesh.0 as usize], card);
+        mesh
+    }
+
+    /// The pictures of a mesh made by [`Assets::add_impostor_mesh`].
+    pub fn impostor(&self, mesh: MeshId) -> Option<crate::impostor::Impostor> {
+        if self.impostors.is_empty() {
+            return None;
+        }
+        self.impostors.get(self.mesh_uids.get(mesh.0 as usize)?).copied()
     }
 
     /// Adds a mesh and remembers how it was made (the caller guarantees the recipe rebuilds the same vertices).
@@ -422,6 +442,10 @@ impl Assets {
     /// the growing free list again for each member.
     fn recycle_live_mesh(&mut self, id: MeshId) {
         let i = id.0 as usize;
+        if let Some(card) = self.impostors.remove(&self.mesh_uids[i]) {
+            self.free_texture(card.color);
+            self.free_texture(card.normal);
+        }
         self.meshes[i] = MeshSlot::default();
         // Nobody finds the empty mesh by its recipe.
         self.mesh_sources[i] = MeshSource::RuntimeOnly;
@@ -445,6 +469,7 @@ impl Assets {
     fn drop_texture(&mut self, id: TextureId) {
         let i = id.0 as usize;
         self.pinned.textures.remove(&id);
+        self.render_targets.remove(&id);
         self.level.textures.remove(&id);
         // An on_destroy callback can free and refill this slot before the old level is swept.
         if let Some(old) = &mut self.retiring {
@@ -921,6 +946,18 @@ impl Assets {
         }
     }
 
+    /// A texture a camera draws into (see [`crate::view`]): black until it does. Its pixels live on the GPU only.
+    pub fn add_render_target(&mut self, width: u32, height: u32) -> TextureId {
+        let pixels = [0, 0, 0, 255].repeat(width as usize * height as usize);
+        let id = self.add_texture(ImageData::new(width, height, pixels));
+        self.render_targets.insert(id);
+        id
+    }
+
+    pub fn is_render_target(&self, id: TextureId) -> bool {
+        self.render_targets.contains(&id)
+    }
+
     /// Adds a runtime image with a caller-made mip tail. A tiled atlas uses this to generate every
     /// level per tile, so a lower mip never averages a neighbouring tile's colour.
     pub fn add_texture_with_mips(&mut self, image: ImageData, mips: TextureMips) -> TextureId {
@@ -1124,8 +1161,8 @@ impl Assets {
         Ok(())
     }
 
-    /// Loads a cubemap once from a horizontal strip image (6 square faces side by side, in
-    /// +X, -X, +Y, -Y, +Z, -Z order, so the image is 6 times wider than tall).
+    /// Loads a cubemap once from a panorama (twice as wide as tall, the usual form of .hdr and .exr skies) or from a
+    /// horizontal strip image (6 square faces side by side, in +X, -X, +Y, -Y, +Z, -Z order).
     /// A `guid:<hex>` reference is resolved through the import cache first (see [`Assets::load_texture`]).
     pub fn load_cubemap(&mut self, path: &str) -> Result<CubemapId, String> {
         if is_guid_reference(path) {
@@ -1136,9 +1173,10 @@ impl Assets {
         if let Some(&id) = self.cubemap_paths.get(&full) {
             return Ok(id);
         }
-        let strip = ImageData::load(&full)?;
-        self.check_budget(&full, strip.pixels.len() as u64)?;
-        let id = self.add_cubemap(split_strip(&strip).map_err(|e| format!("{path}: {e}"))?)?;
+        let image = ImageData::load_hdr(&full)?;
+        self.check_budget(&full, image.pixels.len() as u64)?;
+        let faces = if image.width == image.height * 2 { Ok(image.panorama_faces()) } else { split_strip(&image) };
+        let id = self.add_cubemap(faces.map_err(|e| format!("{path}: {e}"))?)?;
         self.stamp(&full);
         self.cubemap_paths.insert(full, id);
         Ok(id)
@@ -1169,10 +1207,46 @@ impl Assets {
         if let Some(&id) = self.shader_paths.get(&full) {
             return Ok(id);
         }
-        let code = crate::vfs::read_string(&full).map_err(|e| format!("cannot read shader: {e}"))?;
+        let (code, includes) = self.read_shader(&full)?;
         let id = self.add_shader(path, &code)?;
+        self.shaders[id.0 as usize].includes = includes;
         self.shader_paths.insert(full, id);
         Ok(id)
+    }
+
+    /// The code of a shader file with its `#include`s (a path next to the file, or from the project folder) and the
+    /// files they name.
+    pub fn read_shader(&self, full: &Path) -> Result<(String, Vec<PathBuf>), String> {
+        let code = crate::vfs::read_string(full).map_err(|e| format!("cannot read shader: {e}"))?;
+        let mut read = |name: &str, from: &Path| {
+            let beside = from.parent().map(|dir| self.relative(&dir.join(name)));
+            let mut found = Err(format!("no file '{name}'"));
+            for candidate in beside.iter().map(String::as_str).chain([name]) {
+                found = self.resolve(candidate).and_then(|full| crate::vfs::read_string(&full).map(|text| (full, text)));
+                if found.is_ok() {
+                    break;
+                }
+            }
+            found
+        };
+        crate::shader::join_includes(full, &code, &mut read, &|path| self.relative(path))
+    }
+
+    /// Whether the text of a shader file is a complete shader, not a piece other files include.
+    pub fn is_shader_entry(code: &str) -> bool {
+        code.lines().any(|line| {
+            let mut words = line.trim_start().strip_prefix("fn ").unwrap_or("").split('(');
+            matches!(words.next().map(str::trim), Some("fragment" | "vertex" | "post"))
+        })
+    }
+
+    /// Compiles a shader file again after it or a file it includes changed.
+    pub fn reload_shader(&mut self, id: ShaderId, full: &Path) -> Result<(), String> {
+        let (code, includes) = self.read_shader(full)?;
+        let shader = self.shaders.get_mut(id.0 as usize).ok_or_else(|| "shader was unloaded".to_string())?;
+        shader.recompile(&code)?;
+        shader.includes = includes;
+        Ok(())
     }
 
     pub fn shader(&self, id: ShaderId) -> Option<&ShaderData> {
@@ -1199,6 +1273,7 @@ impl Assets {
             || self.cubemap_paths.contains_key(path)
             || self.model_paths.contains_key(path)
             || self.shader_paths.contains_key(path)
+            || self.shaders.iter().any(|s| s.includes.iter().any(|file| file == path))
     }
 
     /// Resolves a path relative to [`Assets::root`]. With [`Assets::confine`] the path must stay inside the root.
@@ -1668,17 +1743,17 @@ fn split_strip(strip: &ImageData) -> Result<[ImageData; 6], String> {
     let size = strip.height;
     if size == 0 || strip.width != size * 6 {
         return Err(format!(
-            "a cubemap strip must be 6 square faces side by side (width = 6 x height), got {}x{}",
+            "a sky must be a panorama (width = 2 x height) or 6 square faces side by side (width = 6 x height), got {}x{}",
             strip.width, strip.height
         ));
     }
     strip.validate()?;
-    let (side, width) = (size as usize, strip.width as usize);
+    let (side, width, texel) = (size as usize, strip.width as usize, strip.bytes_per_pixel());
     Ok(std::array::from_fn(|face| {
-        let mut pixels = Vec::with_capacity(side * side * 4);
+        let mut pixels = Vec::with_capacity(side * side * texel);
         for y in 0..side {
-            let start = (y * width + face * side) * 4;
-            pixels.extend_from_slice(&strip.pixels[start..start + side * 4]);
+            let start = (y * width + face * side) * texel;
+            pixels.extend_from_slice(&strip.pixels[start..start + side * texel]);
         }
         ImageData::new(size, size, pixels)
     }))

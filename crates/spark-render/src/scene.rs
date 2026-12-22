@@ -1,6 +1,7 @@
 //! The 3D scene pass: culling, batching, shadow passes and the main color pass.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use spark_core::material::BlendMode;
 use spark_core::{Mat4, ObjectId, ShaderKind, TextureFilter, Vec3, World};
@@ -10,6 +11,8 @@ use crate::consts::*;
 use crate::culling::*;
 use crate::gi_probes::voxel_objects;
 use crate::gpu_util::*;
+use crate::instancing::{Level, MAX_LEVELS, SetDraw, SetView, shadow_draw, visible_cells};
+use crate::lamp_shadows::LampCaster;
 use crate::lighting::*;
 use crate::pass_graph::{FrameGraph, ScenePassKind, ScenePasses};
 use crate::renderer::*;
@@ -21,6 +24,16 @@ use crate::uniforms::*;
 /// A camera that moves farther than this in one frame (metres) or turns more than about 45 degrees has cut to another shot.
 const CAMERA_CUT_DISTANCE: f32 = 10.0;
 const CAMERA_CUT_COS: f32 = 0.7;
+
+/// A mesh to draw for an object: one normally, two while levels of detail swap, one per level for an instance set.
+#[derive(Clone, Copy)]
+struct Pick {
+    mesh: usize,
+    /// Cross-fade in the top byte (`spark_load_object`).
+    fade: u32,
+    /// Distance where the level of a set begins.
+    near: f32,
+}
 
 /// Glass and temporal antialiasing of blended surfaces share the split before transparency.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,7 +71,7 @@ impl Renderer {
     ) -> Result<(), String> {
         use std::collections::hash_map::Entry;
         let mut selected = HashMap::new();
-        for c in candidates.iter_mut().filter(|c| c.in_view || gpu || capturing) {
+        for c in candidates.iter_mut().filter(|c| c.in_view || c.set || gpu || capturing) {
             // The skinning pass writes slot 0 in bind-pose order. Slot 1 is
             // immutable fabric data on the same per-instance mesh.
             let alternate = c.sheen_maps != [None; 2]
@@ -99,6 +112,49 @@ impl Renderer {
         Ok(())
     }
 
+    /// A new level or a restart: what is shared by all cameras shows the old one. Called before anything is drawn.
+    pub(crate) fn begin_level(&mut self, world: &World) {
+        let level = crate::probes::level_key(world);
+        if level == self.seen_level {
+            self.follow_origin(world.origin.at());
+            return;
+        }
+        if self.seen_level.0 != 0 && self.seen_level.0 != level.0 {
+            self.forget_world_assets();
+        }
+        self.seen_level = level;
+        self.origin = world.origin.at();
+        self.level_fresh = true;
+        self.views.clear();
+        self.object_slots = Default::default();
+        self.object_mirror.clear();
+        self.instance_store.clear();
+        self.lamp_shadows.clear();
+        self.probes.level_changed();
+        self.gi_probes.level_changed();
+    }
+
+    /// The world moved to keep the camera near zero ([`spark_core::origin`]): the pictures of the last frame stay true
+    /// once the places they were taken from have moved along.
+    fn follow_origin(&mut self, origin: Vec3) {
+        let by = self.origin - origin;
+        if by == Vec3::ZERO {
+            return;
+        }
+        self.origin = origin;
+        shift_history(&mut self.camera_history, &mut self.last_camera, by);
+        for view in self.views.values_mut() {
+            view.shift(by);
+        }
+        if let Some(taa) = &mut self.taa {
+            taa.motion.shift(by);
+        }
+        // The depth it was made from cannot be moved; one frame draws without its help.
+        self.forget_occlusion();
+        self.probes.shift(by);
+        self.gi_probes.shift(by);
+    }
+
     /// Draws the scene. `Err` when the frame cannot be drawn safely (see `check_instance_budget`), instead of
     /// recording an invalid draw.
     pub(crate) fn draw_scene(
@@ -107,13 +163,15 @@ impl Renderer {
         world: &World,
         wait_for_probes: bool,
     ) -> Result<FrameStats, String> {
-        let level = crate::probes::level_key(world);
-        let level_changed = level != self.seen_level;
-        self.probes.begin_frame();
-        if self.seen_level.0 != 0 && self.seen_level.0 != level.0 {
-            self.forget_world_assets();
+        self.begin_level(world);
+        let extra = self.shot.extra;
+        let level_changed = !extra && std::mem::take(&mut self.level_fresh);
+        if !extra {
+            self.probes.begin_frame();
         }
+        self.streaming = world.render.texture_budget > 0;
         self.sync_assets(&world.assets, world.time.frame);
+        self.whole_textures(world);
         self.sync_shaders(&world.assets);
         let rs = &world.render;
         let diagnostic = geometry_variant(rs.debug_view);
@@ -123,9 +181,24 @@ impl Renderer {
         if level_changed {
             self.exposure.forget();
         }
-        self.exposure_begin(rs.postfx.auto_exposure.as_ref(), world.time.dt);
+        let camera = self.shot.camera.unwrap_or(world.scene.camera);
+        self.postfx = spark_core::zones::effects_at(&rs.postfx, &world.post_zones, camera.position);
+        if let Some(table) = self.postfx.lut.and_then(|l| l.texture) {
+            self.whole_texture(&world.assets, table);
+        }
+        if extra {
+            // The history of moving objects is kept for the main camera only.
+            self.postfx.fxaa |= std::mem::take(&mut self.postfx.taa);
+            if self.shot.no_effects {
+                self.postfx = Default::default();
+            }
+        }
+        self.exposure_begin(self.postfx.auto_exposure.clone().as_ref(), world.time.dt);
         let samples = self.supported_samples(rs.msaa.max(1));
-        self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
+        self.ensure_scene_target(
+            self.shot.internal.unwrap_or_else(|| rs.internal_size_at(self.width, self.height, self.scale(rs))),
+            samples,
+        );
         let Some(internal) = self.scene_target.as_ref().map(|t| t.size) else { return Err("scene target not initialized".into()) };
         self.taa_output_size = self.preflight_taa(world, internal);
         let taa = self.taa_output_size.is_some();
@@ -139,7 +212,9 @@ impl Renderer {
             log::warn!("occlusion readback failed, drawing without phase 2 this frame: {err}");
         }
         // The GPU cull pass reads its two counters a frame later: poll them without waiting, then build this frame.
-        self.gpu_cull.begin_frame(&self.device);
+        if !extra {
+            self.gpu_cull.begin_frame(&self.device);
+        }
         if geometry {
             // Count hidden layers too. Neither the old depth pyramid nor a compacted indirect draw
             // may reject them. The diagnostic has no valid depth to leave for a subsequent lit frame.
@@ -148,24 +223,18 @@ impl Renderer {
         }
 
         let scene = &world.scene;
-        let cam = &scene.camera;
+        let cam = &camera;
         let aspect = self.width as f32 / self.height as f32;
         let (view, plain_proj) = (cam.view(), cam.render_projection(aspect));
         // A new level or a restart: shadow cubes and the temporal history show the old one. A camera cut: the history.
         let forward = view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or_zero();
         let cut = self.last_camera.is_some_and(|(p, f)| p.distance(cam.position) > CAMERA_CUT_DISTANCE || f.dot(forward) < CAMERA_CUT_COS);
         if level_changed {
-            self.seen_level = level;
-            self.object_slots = Default::default();
-            self.object_mirror.clear();
-            self.light_slots = [None; MAX_SHADOWED];
             self.forget_history();
             // The depth in hand was rendered for another level's camera: nothing is culled until one is recorded.
             self.forget_occlusion();
             self.ssr.forget();
             self.ssgi.forget();
-            self.probes.level_changed();
-            self.gi_probes.level_changed();
         } else if cut {
             self.forget_history();
             self.forget_occlusion();
@@ -177,11 +246,16 @@ impl Renderer {
         let mut mats = std::mem::take(&mut self.world_matrices);
         let mut vis = std::mem::take(&mut self.world_visible);
         scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
-        self.probes.prepare(world, &mats, &vis);
-        self.probes.advance(&self.device, &self.queue, world, wait_for_probes);
-        let mut due_probes = self.probes.due(world).peekable();
-        let capturing = due_probes.peek().is_some();
-        self.skin_models(encoder, world, capturing);
+        let mut due_probes = Vec::new();
+        if !extra {
+            self.probes.prepare(world, &mats, &vis);
+            self.probes.advance(&self.device, &self.queue, world, wait_for_probes);
+            due_probes.extend(self.probes.due(world));
+        }
+        let capturing = !due_probes.is_empty();
+        if !extra {
+            self.skin_models(encoder, world, capturing);
+        }
         // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
         let shift = if taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
         let proj = shift * plain_proj;
@@ -197,23 +271,28 @@ impl Renderer {
         // Compare the opaque scene with the final composite for TAA. Reuse the glass copy, but never
         // allocate or build a refraction mip chain for ordinary alpha/additive effects.
         let mut glass = false;
+        let mut water = false;
         let mut blended = false;
         for (id, obj) in scene.iter() {
             if obj.mesh.is_some() && vis[id.index() as usize] && obj.material.is_transparent() {
                 blended = true;
                 if obj.material.transmission > 0.0 {
                     glass = true;
-                    break;
+                    water |= obj.material.shader.is_some();
                 }
             }
         }
         let transmission_on = !geometry && (glass || (taa && blended));
-        self.transmission.sync(&self.device, transmission_on, glass, internal, self.scene_format);
-        let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests } = collect_lights(scene, &mats, &vis, &planes);
+        self.transmission.sync(&self.device, transmission_on, glass, water, internal, self.scene_format);
+        let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests, pictures } =
+            collect_lights(scene, cam.position, &mats, &vis, &planes);
         let light_count = lights.len();
         // Diffuse probes: the bounce light of the whole scene, including geometry past the screen edge. Only opaque
         // meshes are solid to a probe ray; a transparent one lets light through and is left out.
-        let diffuse_gi = if rs.gi_probes.is_some() || !rs.gi_volumes.as_slice().is_empty() {
+        let diffuse_gi = if extra {
+            // The probes follow the main camera; the others read what it left.
+            Default::default()
+        } else if rs.gi_probes.is_some() || !rs.gi_volumes.as_slice().is_empty() {
             let started = spark_core::clock::Instant::now();
             let objects = voxel_objects(scene, &mats, &vis);
             let mut work = self.gi_probes.sync(
@@ -231,40 +310,29 @@ impl Renderer {
             self.gi_probes.off();
             Default::default()
         };
-        self.decals.sync(&self.queue, world);
-        // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
-        let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
-        let light_size = rs.light_shadow_size.clamp(64, self.device.limits().max_texture_dimension_2d.min(2048));
-        let want_light_shadows = light_max > 0 && !shadow_requests.is_empty();
-        let layers = (light_max * 6) as u32;
-        if want_light_shadows && self.light_shadow.as_ref().is_none_or(|m| m.size != light_size || m.layers.len() as u32 != layers) {
-            self.light_shadow = Some(light_shadow_map(&self.device, light_size, layers));
-            for s in self.light_slots.iter_mut().flatten() {
-                s.fresh = false;
-            }
-        } else if !want_light_shadows {
-            self.light_shadow = None;
-            self.light_slots = [None; MAX_SHADOWED];
+        let stale_images = self.images.begin(&world.assets);
+        for (light, cookie, profile) in pictures {
+            let mut layer = |t: Option<spark_core::TextureId>| {
+                t.and_then(|t| self.images.layer(&self.device, &self.queue, &world.assets, t)).map_or(0, |l| l + 1)
+            };
+            let layers = [layer(cookie), layer(profile)];
+            lights[light].extra[1..3].copy_from_slice(&layers);
         }
-        let light_render = if want_light_shadows {
-            assign_light_shadows(
-                &mut self.light_slots,
-                &mut self.light_shadow_cursor,
-                shadow_requests,
-                light_max,
-                rs.light_shadow_updates as usize,
-                &mut lights,
-            )
-        } else {
-            Vec::new()
-        };
-        let mut light_vps = [[[0.0f32; 4]; 4]; SHADOW_FACES];
-        for (i, s) in self.light_slots.iter().enumerate() {
-            if let Some(s) = s {
-                for face in 0..6 {
-                    light_vps[i * 6 + face] = light_face_view_proj(s.position, s.range, face).to_cols_array_2d();
-                }
-            }
+        if self.decals.sync(&self.device, &self.queue, &mut self.images, stale_images, world) && !self.decals.records.is_empty() {
+            self.queue.write_buffer(&self.records_buffer, LAMP_FACE_BYTES, bytemuck::cast_slice(&self.decals.records));
+        }
+        let fog_zones = crate::decals::fog_records(world, cam.position);
+        if !fog_zones.is_empty() {
+            self.queue.write_buffer(&self.records_buffer, LAMP_FACE_BYTES + crate::decals::DECAL_BYTES, bytemuck::cast_slice(&fog_zones));
+        }
+        // Shadow maps of lamps (light.shadows = true), the closest `light_shadows` of them.
+        let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
+        let max_texture = self.device.limits().max_texture_dimension_2d;
+        let light_size = rs.light_shadow_size.clamp(64, max_texture.min(2048));
+        self.lamp_shadows.assign(shadow_requests, light_max, light_size, max_texture, &mut lights);
+        self.lamp_shadows.prepare(&self.device, encoder);
+        if !self.lamp_shadows.faces.is_empty() {
+            self.queue.write_buffer(&self.records_buffer, 0, bytemuck::cast_slice(&self.lamp_shadows.faces));
         }
 
         // Sun shadow map.
@@ -274,11 +342,11 @@ impl Renderer {
         let cascade_count = if shadows { rs.shadow_cascades.clamp(1, MAX_CASCADES as u32) } else { 1 };
         if shadows && self.shadow.as_ref().is_none_or(|m| m.size != shadow_size || m.layers.len() as u32 != cascade_count) {
             self.shadow = Some(shadow_map(&self.device, shadow_size, cascade_count));
-            self.frame_group_stale = true;
+            self.frame_group_epoch += 1;
         } else if !shadows {
             self.shadow = None;
         }
-        let sky = scene.sky;
+        let sky = scene.sky.filter(|_| self.shot.background.is_none());
         let sky_cube = sky.and_then(|s| s.cubemap).map(|c| c.0 as usize).filter(|&c| c < self.cubemaps.len());
         let sky_cube_id = sky.and_then(|s| s.cubemap).filter(|c| (c.0 as usize) < self.cubemaps.len());
         // The prefiltered sky (irradiance / specular cubes) is regenerated when the sky changes;
@@ -287,15 +355,16 @@ impl Renderer {
         let key = (
             self.shadow.as_ref().map(|m| m.size * 8 + m.layers.len() as u32),
             sky_cube,
-            self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32),
+            (self.lamp_shadows.generation << 32) | self.images.generation,
             self.ibl.generation,
             (self.ssr.generation << 32) | (self.ssgi.generation & 0xffff_ffff),
             self.transmission.generation,
+            self.frame_group_epoch,
         );
-        if key != self.frame_group_key || std::mem::take(&mut self.frame_group_stale) {
+        if key != self.frame_group_key {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
             let sky_view = sky_cube.map_or(&self.sky_dummy.view, |c| &self.cubemaps[c].view);
-            let light_shadow_view = self.light_shadow.as_ref().map_or(&self.light_shadow_dummy.view, |m| &m.view);
+            let light_shadow_view = self.lamp_shadows.view().unwrap_or(&self.light_shadow_dummy.view);
             self.frame_bind_group = frame_bind_group(
                 &self.device,
                 &self.frame_layout,
@@ -311,10 +380,11 @@ impl Renderer {
                 &self.ibl.specular.view,
                 &self.ibl.lut,
                 self.ssr.views(),
-                (&self.decals.buffer, &self.decals.view),
+                &self.records_buffer,
+                &self.images.view,
                 (&self.probes.buffer, &self.probes.view),
                 self.ssgi.view(),
-                self.transmission.view(),
+                (self.transmission.view(), self.transmission.depth_view()),
                 self.gi_probes.bindings(),
             );
             // A capture has its own camera and light list, including lamps behind the main camera.
@@ -333,10 +403,11 @@ impl Renderer {
                 &self.ibl.specular.view,
                 &self.ibl.lut,
                 self.ssr.views(),
-                (&self.decals.buffer, &self.decals.view),
+                &self.records_buffer,
+                &self.images.view,
                 (&self.probes.buffer, &self.probes.view),
                 self.ssgi.view(),
-                self.transmission.view(),
+                (self.transmission.view(), self.transmission.depth_view()),
                 self.gi_probes.bindings(),
             );
             self.frame_group_key = key;
@@ -352,9 +423,12 @@ impl Renderer {
 
         let t = &world.time;
         let (probes, probes_info) = self.gi_probes.frame_params();
+        let water = spark_core::water::nearest(world, cam.position);
         // Only a new frame moves the read side of history. An editor redraw of the same frame stores its latest
         // camera for the next one, just as the temporal color, depth and object transforms do.
         let plain = plain_proj * view;
+        self.plain_view_proj = plain;
+        self.plain_ortho = plain_proj.w_axis.w > 0.5;
         if self.camera_history.is_none_or(|(f, _, _)| f != t.frame) {
             self.prev_view_proj = self.camera_history.map_or(plain, |(_, vp, _)| vp);
             // The image and depth copied for SSR / SSGI / contact shadows were drawn with the frame's own jitter.
@@ -375,12 +449,12 @@ impl Renderer {
             camera: [cam.near.max(0.0001), cam.far, cam.fov.clamp(1.0, 179.0).to_radians(), aspect],
             screen: [internal.0 as f32, internal.1 as f32, self.width as f32, self.height as f32],
             time: [t.elapsed as f32, t.dt, t.unscaled_elapsed as f32, t.frame as f32],
-            sun_dir: scene.sun.direction.normalize_or(Vec3::NEG_Y).extend(0.0).to_array(),
+            sun_dir: scene.sun.direction.normalize_or(Vec3::NEG_Y).extend(scene.sun.layers as f32).to_array(),
             sun_color: [sun[0] * si, sun[1] * si, sun[2] * si, 1.0],
             ambient: scene.ambient.to_linear(),
             fog_color,
             fog,
-            light_count: [light_count as u32, self.decals.count, 0, self.gi_probes.box_count],
+            light_count: [light_count as u32, self.decals.records.len() as u32, 0, self.gi_probes.box_count],
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             // With the shift of this frame: the difference to `view_proj` is the motion alone.
@@ -398,8 +472,7 @@ impl Renderer {
                 ],
                 None => [0.0; 4],
             },
-            light_shadow_view_proj: light_vps,
-            light_shadow: [flag(self.light_shadow.is_some()), 1.0 / light_size as f32, flag(rs.light_shadow_soft), 0.0],
+            light_shadow: [flag(self.lamp_shadows.active()), 0.0, flag(rs.light_shadow_soft), 0.0],
             shadow_cascades: std::array::from_fn(|i| cascade(i).0.to_cols_array_2d()),
             shadow_splits: std::array::from_fn(|i| cascade(i).1),
             shadow_offsets: std::array::from_fn(|i| cascade(i).2 * 1.5),
@@ -418,27 +491,26 @@ impl Renderer {
                 if self.ssr.ready() { rs.contact_shadows.clamp(0.0, 1.0) } else { 0.0 },
                 rs.contact_shadow_length.max(0.01),
             ],
-            fog_height: [rs.fog_falloff.max(0.0), rs.fog_height, self.exposure.multiplier(), 0.0],
+            fog_height: [rs.fog_falloff.max(0.0), rs.fog_height, self.exposure.multiplier(), fog_zones.len() as f32],
             probes,
             probes_info,
+            water_min: water.map_or([0.0; 4], |w| w.min.extend(flag(w.under)).to_array()),
+            water_max: water.map_or([0.0; 4], |w| w.max.extend(w.time).to_array()),
+            water_color: water.map_or([0.0; 4], |w| {
+                let c = w.look.color.to_linear();
+                [c[0], c[1], c[2], w.look.caustics.max(0.0)]
+            }),
+            water_absorb: water.map_or([0.0; 4], |w| w.look.absorption().extend(1.0).to_array()),
         };
-        // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots
+        // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow faces
         // were written into `params.y`.
         if !lights.is_empty() {
             self.queue.write_buffer(&self.lights_buffer, 0, bytemuck::cast_slice(&lights));
         }
         // The cluster grid of this frame: which lights each cell of the view can see (see `clusters.rs`). Its header
         // carries the grid size, so it is uploaded every frame, empty scene included.
-        let grid = build_clusters(&lights, cam, &view, aspect);
-        self.queue.write_buffer(&self.clusters_buffer, 0, bytemuck::cast_slice(&grid.words[..grid.upload_words]));
-        if !light_render.is_empty() {
-            let stride = self.light_shadow_stride as usize;
-            let mut views = vec![0u8; stride * SHADOW_FACES];
-            for (i, vp) in light_vps.iter().enumerate() {
-                views[i * stride..i * stride + 64].copy_from_slice(bytemuck::bytes_of(vp));
-            }
-            self.queue.write_buffer(&self.light_shadow_buffer, 0, &views);
-        }
+        let grid = build_clusters(&lights, &self.decals.spheres, cam, &view, aspect);
+        self.queue.write_buffer(&self.clusters_buffer, 0, bytemuck::cast_slice(&grid.words));
         if shadows {
             let stride = self.light_shadow_stride as usize;
             let mut views = vec![0u8; stride * MAX_CASCADES];
@@ -451,6 +523,11 @@ impl Renderer {
         // Candidates: everything visible in the camera or casting into the shadow map.
         let mut cands = std::mem::take(&mut self.candidates);
         cands.clear();
+        let mut lamp_casters = Vec::new();
+        let mut sets: Vec<SetDraw> = Vec::new();
+        let pixels_per_metre = plain_proj.y_axis.y * internal.1.max(self.taa_output_size.map_or(0, |s| s.1)) as f32 * 0.5;
+        let lod_band = if rs.lod_fade.is_finite() { rs.lod_fade.clamp(0.0, 1.0) } else { 0.0 };
+        let t_wind = world.time.elapsed;
         // The lights a cluster could not list join the ones the budget left out: a light is only "dropped" when it
         // reached no cluster at all; the pairs cut from a full cluster are the separate overflow counter.
         let (gpu_culled, gpu_visible) = self.gpu_cull.stats();
@@ -468,7 +545,7 @@ impl Renderer {
         };
         // GPU culling keeps every drawable object in the color order and lets the compute pass reject it, so the
         // stats above stay the CPU's decision while `gpu_*` report what the GPU actually did.
-        let gpu = self.gpu_cull.is_effective() && !geometry && self.gpu_cull.dispatchable(scene.len());
+        let gpu = !extra && self.gpu_cull.is_effective() && !geometry && self.gpu_cull.dispatchable(scene.len());
         let fallback = self.asset_shader(rs.shader, ShaderKind::Surface).unwrap_or(ShaderRef::Default);
         for (id, obj) in scene.iter() {
             if obj.mesh.is_none() {
@@ -478,8 +555,8 @@ impl Renderer {
             if !vis[i] {
                 continue;
             }
-            let model = mats[i];
             let m = &obj.material;
+            let model = face_camera(mats[i], m.billboard, cam);
             let bounds = obj.local_bounds();
             let center = model.transform_point3(if bounds.is_empty() { Vec3::ZERO } else { (bounds.min + bounds.max) * 0.5 });
             // Level of detail by camera distance; a missing / empty LOD mesh falls back to the base mesh.
@@ -488,13 +565,45 @@ impl Renderer {
             // Keep the full-detail primitive, without dropping any saved LOD handles.
             let fixed_uvs =
                 !obj.lod.is_empty() && uploaded(obj.mesh).is_some_and(|id| self.meshes[id].as_ref().is_some_and(|m| m.sheen_uvs.is_some()));
-            let selected = if fixed_uvs { obj.mesh } else { obj.mesh_at(center.distance(cam.position)) };
-            let Some(mesh) = uploaded(selected).or_else(|| uploaded(obj.mesh)) else { continue };
-            let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
-            let in_view = !outside_frustum(&(view_proj * model), &bounds);
+            let set = world.instances.get(id);
+            let mut picks: [Option<Pick>; MAX_LEVELS] = [None; MAX_LEVELS];
+            if set.is_some() {
+                picks[0] = uploaded(obj.mesh).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
+                let mut lods: Vec<(f32, usize)> = obj
+                    .lod
+                    .iter()
+                    .filter(|_| !fixed_uvs)
+                    .filter_map(|&(d, m)| Some((d, uploaded(Some(m))?)))
+                    .filter(|l| l.0 > 0.0)
+                    .collect();
+                lods.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (pick, (near, mesh)) in picks[1..].iter_mut().zip(lods) {
+                    *pick = Some(Pick { mesh, fade: 0, near });
+                }
+            } else {
+                let distance = center.distance(cam.position);
+                let selected = if fixed_uvs { obj.mesh } else { obj.mesh_at(distance) };
+                picks[0] = uploaded(selected).or_else(|| uploaded(obj.mesh)).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
+                // Just past the distance of a level the one before is still there and gives way pixel by pixel.
+                if lod_band > 0.0
+                    && !fixed_uvs
+                    && let Some(near) = obj.lod_start(distance).filter(|n| distance < n * (1.0 + lod_band))
+                {
+                    let before = obj.lod.iter().filter(|l| l.0 < near).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(obj.mesh, |l| Some(l.1));
+                    if let (Some(before), Some(now)) = (uploaded(before), picks[0].filter(|p| Some(p.mesh) != uploaded(before))) {
+                        let done = (distance - near) / (near * lod_band);
+                        picks[0] = Some(Pick { mesh: before, fade: (128 + (127.0 * done) as u32) << 24, near: 0.0 });
+                        picks[1] = Some(Pick { fade: (1 + (126.0 * done) as u32) << 24, ..now });
+                    }
+                }
+            }
+            if picks[0].is_none() {
+                continue;
+            }
+            let in_view = m.layers & cam.layers != 0 && !outside_frustum(&(view_proj * model), &bounds);
             let transparent = m.is_transparent();
             let mut caster = 0u8;
-            if shadows && m.cast_shadow && !transparent {
+            if shadows && m.cast_shadow && !transparent && scene.sun.layers & m.layers != 0 {
                 for (i, c) in cascades.iter().enumerate() {
                     if !outside_frustum(&(c.0 * model), &bounds) {
                         caster |= 1 << i;
@@ -503,13 +612,44 @@ impl Renderer {
             }
             let scale = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
             let radius = if bounds.is_empty() { 0.0 } else { (bounds.max - bounds.min).length() * 0.5 * scale };
-            let light_caster = m.cast_shadow
-                && !transparent
-                && light_render.iter().any(|&(_, p, r)| center.distance_squared(p) < (r + radius) * (r + radius));
+            let light_caster = m.cast_shadow && !transparent && self.lamp_shadows.reaches(center, radius, m.layers);
+            // Before anything is culled: turning around must not show blurred textures.
+            if self.streaming
+                && let Some(mesh) = picks[0].and_then(|p| self.meshes[p.mesh].as_ref())
+            {
+                let near = (center.distance(cam.position) - radius).max(0.0);
+                let flat = m.shader.is_none() && rs.shader.is_none() && obj.terrain().is_none() && set.is_none();
+                let seen = crate::texture_stream::OnScreen {
+                    pixels: pixels_per_metre / if cam.ortho.is_some() { 1.0 } else { near },
+                    density: if flat { mesh.uv_density / scale.max(1e-6) } else { 0.0 },
+                };
+                let tiling = m.tiling.abs();
+                let fine = tiling * m.detail_tiling;
+                for (texture, role, tiling) in [
+                    (m.texture, None, tiling),
+                    (m.emissive_map, None, tiling),
+                    (m.detail_map, None, fine),
+                    (m.normal_map, Some(MapRole::Normal), tiling),
+                    (m.detail_normal_map, Some(MapRole::Normal), fine),
+                    (m.orm_map, Some(MapRole::Data), tiling),
+                    (m.height_map, Some(MapRole::Data), tiling),
+                ] {
+                    if let Some(t) = texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len()) {
+                        self.stream.want(t, role, seen.level(&world.assets, t, tiling));
+                    }
+                }
+            }
+            // On none of the camera's render layers: not drawn, but still casting shadows.
+            let shown = m.layers & cam.layers != 0;
             // Culling phase 2: the previous frame's depth can prove an in-view opaque object fully hidden. It leaves
             // the color pass exactly like a frustum-culled object would, so it still casts into the sun cascades and
             // the light cubes; only a drawable one is dropped here.
-            let hidden = !geometry && in_view && !transparent && self.occluded(&bounds, &model, center, radius);
+            let hidden = !geometry
+                && set.is_none()
+                && in_view
+                && !transparent
+                && !(m.outline_through && m.outline_width > 0.0)
+                && self.occluded(&bounds, &model, center, radius);
             if !in_view {
                 stats.culled += 1;
             }
@@ -519,105 +659,236 @@ impl Renderer {
             // The CPU drops a rejected object only on the fallback path. With GPU culling every drawable object
             // keeps a record, so the pass can reject it from the same bounds and pyramid the CPU just used.
             let visible = in_view && !hidden;
-            if !gpu && !visible && caster == 0 && !light_caster && (!capturing || transparent) {
+            if set.is_none() && !(gpu && shown) && !visible && caster == 0 && !light_caster && (!capturing || transparent || !shown) {
                 continue;
             }
             let in_view = visible;
-            let variant = match m.effective_blend() {
-                BlendMode::Alpha => VARIANT_ALPHA,
-                BlendMode::Additive => VARIANT_ADDITIVE,
-                _ => 0,
-                // Cloth is seen from both sides whatever its material says: a flag has no inside.
-            } | if m.double_sided || obj.cloth.is_some() { VARIANT_DOUBLE_SIDED } else { 0 };
-            let normal_map = m.normal_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-            let normal_two_channel = self.normal_map_is_two_channel(&world.assets, normal_map);
-            let orm_map = m.orm_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-            let emissive_map = m.emissive_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-            let emissive = m.emissive.to_linear();
-            // The spare components keep the instance stride, object.data and group layouts stable.
-            let sheen = m.sheen_color.map_or([0.0; 4], |c| c.to_linear());
-            let sheen_maps = if m.pbr && !m.unlit && m.sheen > 0.0 {
-                [m.sheen_color_map, m.sheen_roughness_map].map(|id| id.filter(|t| (t.0 as usize) < self.textures.len()))
-            } else {
-                [None; 2]
-            };
-            // A terrain chunk reads its shared layer atlas (base), splat (ORM slot) and normal atlas from the
-            // material; the uniforms carry the layer count, height range and per-layer tiling.
-            let terrain = obj.terrain().and_then(|id| world.terrains.get(id));
-            let (data, info, terrain_info) = match terrain {
-                Some(t) => {
-                    let size = t.size();
-                    (
-                        t.layer_tilings(),
-                        [1.0 / size.x, 1.0 / size.y, flag(m.unlit), flag(m.pbr)],
-                        [t.layers().len() as f32, t.max_height(), flag(t.splat_texture().is_some()), flag(t.normal_atlas().is_some())],
-                    )
+            let mut cells = Vec::new();
+            if let Some(set) = set {
+                let casts = m.cast_shadow && !transparent;
+                let sun_views: Vec<Mat4> =
+                    if shadows && casts && scene.sun.layers & m.layers != 0 { cascades.iter().map(|c| c.0).collect() } else { Vec::new() };
+                let mesh = obj.mesh.map_or(spark_core::Aabb::EMPTY, |mesh| world.assets.mesh_bounds(mesh));
+                let set_view = SetView { eye: cam.position, view_proj, shown, cascades: &sun_views, mesh };
+                cells = visible_cells(
+                    set,
+                    &model,
+                    &set_view,
+                    |bounds, center, radius| !geometry && !transparent && self.occluded(bounds, &model, center, radius),
+                    |center, radius| casts && self.lamp_shadows.reaches(center, radius, m.layers),
+                );
+                if cells.is_empty() {
+                    continue;
                 }
-                None => (m.data, [m.tiling.x, m.tiling.y, flag(m.unlit), flag(m.pbr)], [0.0; 4]),
-            };
-            // Blended pixels are only skipped when invisible; opaque ones are cut out below the material's cutoff.
-            let cutoff = if transparent { 0.004 } else { m.alpha_cutoff };
-            // A skinned instance is drawn from its own deformed vertices, which only exist for the mesh
-            // its own skin deforms (an LOD swap would need another pose and is left to the base mesh).
-            let skin = (world.animator.gpu_job(id).is_some_and(|job| job.mesh.0 as usize == mesh)
-                && self.skinning.as_ref().is_some_and(|skinning| skinning.draw(id).is_some()))
-            .then_some(id);
-            let texture = m.texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-            let masked_shadow = (caster != 0 || light_caster)
-                && terrain.is_none()
-                && cutoff > 0.0
-                && (gpu_mesh.has_alpha || m.color.a < cutoff || texture.is_some_and(|t| self.textures[t].has_alpha));
-            cands.push(Candidate {
-                masked_shadow,
-                id,
-                batch: 0,
-                uniform: ObjectUniform {
-                    model: model.to_cols_array_2d(),
-                    normal_matrix: normal_matrix(&model).to_cols_array_2d(),
-                    color: m.color.to_linear(),
-                    data,
-                    info,
-                    pbr: [
-                        m.metallic,
-                        m.roughness,
-                        flag(normal_map.is_some()),
-                        flag(orm_map.is_some())
-                            + 2.0 * flag(emissive_map.is_some())
-                            + 4.0 * flag(normal_two_channel)
-                            + 8.0 * flag(m.sheen_color.is_some()),
-                    ],
-                    emissive: [emissive[0], emissive[1], emissive[2], cutoff],
-                    coat: [m.clearcoat, m.clearcoat_roughness, m.sheen, m.sheen_roughness],
-                    glass: [m.transmission.clamp(0.0, 1.0), m.ior.clamp(1.0, 3.0), m.thickness.max(0.0), sheen[0]],
-                    glass_tint: {
-                        let a = m.transmission_absorption();
-                        [a[0], a[1], a[2], sheen[1]]
+            }
+            let (in_view, caster, light_caster) = if set.is_some() { (false, 0, false) } else { (in_view, caster, light_caster) };
+            let first_candidate = cands.len() as u32;
+            for (sub, pick) in picks.iter().flatten().enumerate() {
+                let mesh = pick.mesh;
+                let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
+                // A far picture brings its own textures, one per side it was taken from.
+                let impostor = world.assets.impostor(spark_core::MeshId(mesh as u32));
+                // While two levels swap, the shadow belongs to the one that leaves.
+                let entering = pick.fade != 0 && pick.fade >> 31 == 0;
+                let (caster, light_caster) = if entering { (0, false) } else { (caster, light_caster) };
+                let variant = match m.effective_blend() {
+                    BlendMode::Alpha => VARIANT_ALPHA,
+                    BlendMode::Additive => VARIANT_ADDITIVE,
+                    _ => 0,
+                    // Cloth is seen from both sides whatever its material says: a flag has no inside.
+                } | if m.double_sided || obj.cloth.is_some() { VARIANT_DOUBLE_SIDED } else { 0 };
+                let normal_map =
+                    impostor.map_or(m.normal_map, |i| Some(i.normal)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                let normal_two_channel = self.normal_map_is_two_channel(&world.assets, normal_map);
+                let map = |t: Option<spark_core::TextureId>| t.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                let on_terrain = obj.terrain().is_some();
+                let fine_maps =
+                    if on_terrain || impostor.is_some() { [None; 3] } else { [m.height_map, m.detail_map, m.detail_normal_map].map(map) };
+                let orm_map = m.orm_map.filter(|_| impostor.is_none()).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                let emissive_map = m.emissive_map.filter(|_| impostor.is_none()).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                let emissive = m.emissive.to_linear();
+                // The spare components keep the instance stride, object.data and group layouts stable.
+                let sheen = m.sheen_color.map_or([0.0; 4], |c| c.to_linear());
+                let sheen_maps = if m.pbr && !m.unlit && m.sheen > 0.0 {
+                    [m.sheen_color_map, m.sheen_roughness_map].map(|id| id.filter(|t| (t.0 as usize) < self.textures.len()))
+                } else {
+                    [None; 2]
+                };
+                // A terrain chunk reads its shared layer atlas (base), splat (ORM slot) and normal atlas from the
+                // material; the uniforms carry the layer count, height range and per-layer tiling.
+                let terrain = obj.terrain().and_then(|id| world.terrains.get(id));
+                let (data, info, terrain_info) = match terrain {
+                    Some(t) => {
+                        let size = t.size();
+                        (
+                            t.layer_tilings(),
+                            [1.0 / size.x, 1.0 / size.y, flag(m.unlit), flag(m.pbr)],
+                            [t.layers().len() as f32, t.max_height(), flag(t.splat_texture().is_some()), flag(t.normal_atlas().is_some())],
+                        )
+                    }
+                    None => (m.data, [m.tiling.x, m.tiling.y, flag(m.unlit), flag(m.pbr)], [0.0; 4]),
+                };
+                // Blended pixels are only skipped when invisible; opaque ones are cut out below the material's cutoff.
+                let cutoff = if transparent { 0.004 } else { m.alpha_cutoff };
+                // A skinned instance is drawn from its own deformed vertices, which only exist for the mesh
+                // its own skin deforms (an LOD swap would need another pose and is left to the base mesh).
+                let skin = (world.animator.gpu_job(id).is_some_and(|job| job.mesh.0 as usize == mesh)
+                    && self.skinning.as_ref().is_some_and(|skinning| skinning.draw(id).is_some()))
+                .then_some(id);
+                let texture = impostor.map_or(m.texture, |i| Some(i.color)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                let masked_shadow = (caster != 0 || light_caster || (set.is_some() && m.cast_shadow))
+                    && terrain.is_none()
+                    && cutoff > 0.0
+                    && (gpu_mesh.has_alpha || m.color.a < cutoff || texture.is_some_and(|t| self.textures[t].has_alpha));
+                if light_caster {
+                    lamp_casters.push(LampCaster {
+                        id,
+                        center,
+                        radius,
+                        layers: m.layers,
+                        hash: {
+                            let mut h = std::hash::DefaultHasher::new();
+                            (id, mesh, gpu_mesh.version, skin.map(|_| world.time.frame), masked_shadow).hash(&mut h);
+                            bytemuck::bytes_of(&model.to_cols_array()).hash(&mut h);
+                            if masked_shadow {
+                                (texture.map(|t| self.texture_uids[t]), cutoff.to_bits(), m.color.a.to_bits()).hash(&mut h);
+                                (m.tiling.x.to_bits(), m.tiling.y.to_bits(), pack_offset(m.offset).to_bits()).hash(&mut h);
+                            }
+                            h.finish()
+                        },
+                    });
+                }
+                cands.push(Candidate {
+                    masked_shadow,
+                    outline: {
+                        let c = m.outline_color.to_linear();
+                        [c[0], c[1], c[2], m.outline_width]
                     },
-                    subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, sheen[2]],
-                    subsurface_tint: m.subsurface_color.to_linear(),
-                    terrain: terrain_info,
-                },
-                shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
-                variant,
-                mesh,
-                skin,
-                texture,
-                normal_map,
-                orm_map,
-                emissive_map,
-                sheen_maps,
-                depth: -view.transform_point3(center).z,
-                in_view,
-                caster,
-                light_caster,
-                center,
-                radius,
-                bounds,
-                triangles: (gpu_mesh.index_count / 3) as u64,
-            });
+                    outline_through: m.outline_through,
+                    layers: m.layers,
+                    shown,
+                    id,
+                    sub: sub as u8,
+                    fade: pick.fade,
+                    set: set.is_some(),
+                    batch: 0,
+                    uniform: ObjectUniform {
+                        model: model.to_cols_array_2d(),
+                        normal_matrix: {
+                            let mut n = normal_matrix(&model).to_cols_array_2d();
+                            // The shader finds its layers by the place on the terrain, wherever the terrain is.
+                            if let Some(root) = terrain.and_then(|t| t.object()) {
+                                let at = mats[root.index() as usize].w_axis;
+                                (n[0][3], n[1][3], n[2][3]) = (at.x, at.y, at.z);
+                            }
+                            n
+                        },
+                        color: m.color.to_linear(),
+                        data,
+                        info,
+                        pbr: [
+                            m.metallic,
+                            m.roughness,
+                            flag(normal_map.is_some() || fine_maps[2].is_some()),
+                            flag(orm_map.is_some())
+                                + 2.0 * flag(emissive_map.is_some())
+                                + 4.0 * flag(normal_two_channel)
+                                + 8.0 * flag(m.sheen_color.is_some())
+                                + 128.0 * flag(m.wind > 0.0),
+                        ],
+                        emissive: [emissive[0], emissive[1], emissive[2], cutoff],
+                        coat: [m.clearcoat, m.clearcoat_roughness, m.sheen, m.sheen_roughness],
+                        glass: [m.transmission.clamp(0.0, 1.0), m.ior.clamp(1.0, 3.0), m.thickness.max(0.0), sheen[0]],
+                        glass_tint: {
+                            let a = m.transmission_absorption();
+                            [a[0], a[1], a[2], sheen[1]]
+                        },
+                        subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, sheen[2]],
+                        subsurface_tint: {
+                            let c = m.subsurface_color.to_linear();
+                            [c[0], c[1], c[2], pack_offset(m.offset)]
+                        },
+                        terrain: terrain_info,
+                        relief: [
+                            if fine_maps[0].is_some() { m.height_scale } else { 0.0 },
+                            m.anisotropy,
+                            m.anisotropy_rotation,
+                            m.layers as f32,
+                        ],
+                        detail: [
+                            m.detail_tiling,
+                            if fine_maps[1].is_some() { m.detail_strength } else { 0.0 },
+                            if fine_maps[2].is_some() { m.detail_strength } else { 0.0 },
+                            flag(self.normal_map_is_two_channel(&world.assets, fine_maps[2])),
+                        ],
+                        extra: [rs.wind.x * m.wind, rs.wind.y * m.wind, (t_wind % 6000.0) as f32, impostor.map_or(0.0, |i| i.views as f32)],
+                    },
+                    shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
+                    variant,
+                    mesh,
+                    skin,
+                    texture,
+                    normal_map,
+                    orm_map,
+                    emissive_map,
+                    fine_maps,
+                    sheen_maps,
+                    depth: -view.transform_point3(center).z,
+                    in_view,
+                    caster,
+                    light_caster,
+                    center,
+                    radius,
+                    bounds,
+                    triangles: (gpu_mesh.index_count / 3) as u64,
+                });
+            }
+            let Some(options) = set.map(|s| s.options()) else { continue };
+            let made = &cands[first_candidate as usize..];
+            let starts: Vec<f32> = picks.iter().flatten().map(|p| p.near).collect();
+            let draw = SetDraw {
+                id,
+                levels: (0..made.len())
+                    .map(|i| Level {
+                        candidate: first_candidate + i as u32,
+                        near: starts[i],
+                        far: starts.get(i + 1).copied().unwrap_or(f32::MAX * 0.25),
+                    })
+                    .collect(),
+                band: lod_band,
+                fade: (options.distance * options.thin_from.clamp(0.0, 0.92), options.distance),
+                layers: m.layers,
+                cells,
+            };
+            for cell in draw.cells.iter().filter(|c| c.lamps) {
+                let look = (made[0].masked_shadow, made[0].texture.map(|t| self.texture_uids[t]), m.alpha_cutoff.to_bits());
+                let mut h = std::hash::DefaultHasher::new();
+                look.hash(&mut h);
+                let hash = cell.shadow_hash(&draw, &model, h.finish());
+                lamp_casters.push(LampCaster { id, center: cell.center, radius: cell.radius, layers: m.layers, hash });
+            }
+            sets.push(draw);
         }
         self.world_matrices = mats;
         self.world_visible = vis;
+        // Which lamp tiles change this frame. An object that is only here for a lamp whose picture stays needs no draw.
+        let light_plan = self.lamp_shadows.plan(&lamp_casters, rs.light_shadow_updates as usize);
+        if !gpu && !capturing {
+            // Set levels are addressed by their place in the list, so they stay and so does everything before them.
+            let fixed = cands.iter().rposition(|c| c.set).map_or(0, |i| i + 1);
+            let mut at = 0;
+            cands.retain(|c| {
+                at += 1;
+                at <= fixed
+                    || c.in_view
+                    || c.caster != 0
+                    || light_plan.iter().any(|r| {
+                        let lamp = &self.lamp_shadows.lamps[r.lamp];
+                        lamp.casts(c.id, c.center, c.radius, c.layers) && lamp.face_mask(c.center, c.radius) & r.faces != 0
+                    })
+            });
+        }
+        let light_tiles = self.lamp_tiles(&light_plan);
 
         if let Err(err) = self
             .prepare_edges(world, &cands, diagnostic == VARIANT_WIREFRAME)
@@ -625,6 +896,7 @@ impl Renderer {
         {
             // The caller discards the encoder. Its skinning and motion history cannot be reused.
             self.skinning = None;
+            self.lamp_shadows.clear();
             self.forget_history();
             self.candidates = cands;
             return Err(err);
@@ -640,7 +912,7 @@ impl Renderer {
             c.batch = *ids.entry(c.key()).or_insert(next);
         }
         if gpu {
-            order.extend(0..cands.len() as u32);
+            order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].shown && !cands[i as usize].set));
         } else {
             order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].in_view));
         }
@@ -659,7 +931,7 @@ impl Renderer {
         if capturing && !gpu {
             order.extend((0..cands.len() as u32).filter(|&i| {
                 let c = &cands[i as usize];
-                !c.in_view && !transparent(c)
+                !c.in_view && c.shown && !c.set && !transparent(c)
             }));
             order[color_count..].sort_by_key(|&i| cands[i as usize].batch);
         }
@@ -676,17 +948,21 @@ impl Renderer {
             cascade_ends.push(order.len());
         }
         let sun_end = order.len();
-        // One run of casters per light cube to render (objects whose bounding sphere reaches the light). The object
-        // carrying the light (a bulb mesh around it) would black the whole cube out, so it never casts for its own.
-        let mut light_ends = Vec::with_capacity(light_render.len());
-        for &(slot, p, r) in &light_render {
-            let owner = self.light_slots[slot].map(|s| s.id);
-            let start = order.len();
-            order.extend((0..cands.len() as u32).filter(|&i| {
-                let c = &cands[i as usize];
-                c.light_caster && Some(c.id) != owner && c.center.distance_squared(p) < (r + c.radius) * (r + c.radius)
-            }));
-            order[start..].sort_by_key(|&i| cands[i as usize].shadow_order());
+        // One run of casters per lamp with tiles to draw.
+        let mut light_ends = Vec::with_capacity(light_plan.len());
+        let mut light_runs: Vec<Vec<u32>> = spark_core::tasks::map(&light_plan, 1, |r| {
+            let lamp = &self.lamp_shadows.lamps[r.lamp];
+            let mut run: Vec<u32> = (0..cands.len() as u32)
+                .filter(|&i| {
+                    let c = &cands[i as usize];
+                    c.light_caster && lamp.casts(c.id, c.center, c.radius, c.layers) && lamp.face_mask(c.center, c.radius) & r.faces != 0
+                })
+                .collect();
+            run.sort_by_key(|&i| cands[i as usize].shadow_order());
+            run
+        });
+        for run in &mut light_runs {
+            order.append(run);
             light_ends.push(order.len());
         }
 
@@ -698,13 +974,16 @@ impl Renderer {
             // The caller discards the encoder, including any skinning writes. Never reuse an unsubmitted
             // pose or the rejected frame's camera and motion buffers on a retry.
             self.skinning = None;
+            self.lamp_shadows.clear();
             self.forget_history();
             self.candidates = cands;
             self.order = order;
             return Err(err);
         }
 
-        self.object_slots.sync(cands.iter().map(|c| c.id));
+        self.object_slots.sync(cands.iter().map(|c| (c.id, c.sub)));
+        let slots = &self.object_slots;
+        let (copy_bytes, copies_moved) = self.instance_store.sync(&self.device, &self.queue, &sets, |c| slots.slot(c));
         let needed = self.object_slots.high_water() * size_of::<ObjectUniform>();
         let index_bytes = frame_records * size_of::<u32>();
         let current = self.object_buffer.size() as usize;
@@ -735,8 +1014,14 @@ impl Renderer {
             self.object_visible_buffer = object_storage(&self.device, "spark visible instances", bytes);
             self.index_mirror.clear();
         }
-        if objects.is_some() || indices.is_some() {
-            self.object_bind_group = object_bind_group(&self.device, &self.object_layout, &self.object_buffer, &self.object_visible_buffer);
+        if objects.is_some() || indices.is_some() || copies_moved {
+            self.object_bind_group = object_bind_group(
+                &self.device,
+                &self.object_layout,
+                &self.object_buffer,
+                &self.object_visible_buffer,
+                &self.instance_store.buffer,
+            );
         }
         let mut writes = InstanceWrites::new(&mut self.object_mirror, needed);
         for (i, c) in cands.iter().enumerate() {
@@ -791,7 +1076,7 @@ impl Renderer {
                 || (sun_part && cascade_batches[sun_owner].1 == 0)
                 || (light_part && light_owner.last() != Some(&owner));
             let key = if shadow_part { c.shadow_key() } else { c.key() };
-            let faces = if light_part { cube_face_mask(c.center - light_render[owner].1, c.radius) } else { 0 };
+            let faces = if light_part { self.lamp_shadows.lamps[light_plan[owner].lamp].face_mask(c.center, c.radius) } else { 0 };
             if push_instance(list, key, slot as u32, capacity, break_run) {
                 if light_part {
                     light_owner.push(owner);
@@ -808,7 +1093,27 @@ impl Renderer {
         }
         let color_batches =
             if color_count == scene_count { batches.len() } else { batches.partition_point(|b| (b.first as usize) < color_count) };
-        stats.draw_calls = color_batches as u32;
+        // Copies of instance sets: their own draws, after the ordinary ones of the same kind.
+        let mut set_batches = std::mem::take(&mut self.set_batches);
+        set_batches.build(&self.instance_store, &sets, &cands, if shadows { cascades.len() } else { 0 });
+        for (owner, r) in light_plan.iter().enumerate() {
+            let lamp = &self.lamp_shadows.lamps[r.lamp];
+            for set in &sets {
+                for cell in set.cells.iter().filter(|c| c.lamps && lamp.casts(set.id, c.center, c.radius, set.layers)) {
+                    let faces = lamp.face_mask(cell.center, cell.radius);
+                    if faces & r.faces != 0 && shadow_draw(&mut light_batches, &self.instance_store, set, cell, &cands, true) {
+                        light_owner.push(owner);
+                        light_faces.push(faces);
+                    }
+                }
+            }
+        }
+        stats.instances += set_batches.copies;
+        stats.triangles += set_batches.triangles;
+        stats.residency.copies_upload_bytes = copy_bytes;
+        stats.residency.copies_buffer_bytes = self.instance_store.bytes();
+        stats.draw_calls = (color_batches + set_batches.color.len()) as u32;
+        self.set_batches = set_batches;
         self.candidates = cands;
         self.order = order;
 
@@ -860,7 +1165,7 @@ impl Renderer {
                     GpuCullRecord {
                         min: c.bounds.min.extend(0.0).to_array(),
                         max: c.bounds.max.extend(0.0).to_array(),
-                        info: [batch as u32, u32::from(opaque), slots.slot(ci), address],
+                        info: [batch as u32, u32::from(opaque), slots.slot(ci) | c.fade, address],
                     }
                 })
             });
@@ -891,7 +1196,7 @@ impl Renderer {
         let mut indices = InstanceWrites::new(&mut self.index_mirror, index_bytes);
         indices.invalidate_prefix(self.compacted_bytes);
         for (i, &ci) in self.order.iter().enumerate().skip(skip) {
-            indices.stage(i, bytemuck::bytes_of(&self.object_slots.slot(ci)));
+            indices.stage(i, bytemuck::bytes_of(&(self.object_slots.slot(ci) | self.candidates[ci as usize].fade)));
         }
         stats.residency.index_upload_bytes =
             indices.upload(|at, bytes| self.queue.write_buffer(&self.object_visible_buffer, at as u64, bytes));
@@ -900,8 +1205,12 @@ impl Renderer {
         // The frame's material bind groups and its probe captures are part of preparing the frame, not of drawing it:
         // both read the batches above, and the capture passes need the same bind groups the color pass will bind.
         let nearest = rs.filter == TextureFilter::Nearest;
+        for b in self.batches.iter().chain(&self.set_batches.color).chain(&self.set_batches.sun) {
+            b.texture_roles(|texture, role| self.stream.want_unknown(texture, role));
+        }
+        self.stream_textures(world, wait_for_probes);
         self.ensure_batch_materials(world, nearest);
-        self.capture_due_probes(world, &frame, due_probes, wait_for_probes);
+        self.capture_due_probes(world, &frame, due_probes.into_iter(), wait_for_probes);
         stats.probe_refresh = self.probes.refresh();
         self.batches.truncate(color_batches);
         self.probes.sync(&self.queue, world);
@@ -911,21 +1220,24 @@ impl Renderer {
 
         // After all fallible scene checks: a rejected encoder must never consume a simulation tick.
         // Particle draws are transparent, so the opaque-only probe captures above do not need them.
-        self.compute_particles(encoder, world);
+        if !extra {
+            self.compute_particles(encoder, world);
+        }
 
         // The frame's passes as data, in the order they run (the post stages are appended to this same list by
         // `draw_post`). These facts mirror exactly the passes decided above.
         self.begin_frame_graph();
         self.graph = FrameGraph::scene(ScenePasses {
             shadows,
-            light_shadows: self.light_shadow.is_some(),
+            light_shadows: self.lamp_shadows.active(),
             msaa: samples > 1,
             depth_wanted: !world.render.post.is_empty()
-                || world.render.postfx.is_active()
+                || self.postfx.is_active()
                 || self.occlusion_enabled()
                 || world.render.ssr > 0.0
                 || world.render.ssgi > 0.0
-                || world.render.contact_shadows > 0.0,
+                || world.render.contact_shadows > 0.0
+                || self.has_outlines(),
             taa,
             occlusion: !geometry && self.occlusion_enabled(),
             transmission: transmission_on,
@@ -934,25 +1246,29 @@ impl Renderer {
         // The 2D canvas vertices are uploaded once per frame here: the "scene" layer pass draws them inside the 3D
         // phase, and with temporal antialiasing that layer is drawn by the post chain instead (see `draw_scene_canvas`).
         // Its counters are reported apart from the 3D pass, so a 2D game never looks like it drew nothing.
-        let canvas = self.prepare_canvas(&world.canvas, encoder);
-        stats.canvas_draw_calls = canvas.draw_calls;
-        stats.canvas_quads = canvas.quads;
+        if !extra {
+            let canvas = self.prepare_canvas(&world.canvas, encoder);
+            stats.canvas_draw_calls = canvas.draw_calls;
+            stats.canvas_quads = canvas.quads;
+        }
 
         // Execute the declared 3D passes in order: typed as `ScenePassKind`, so post passes are excluded at compile time.
         for (index, name, kind) in self.graph.scene_passes() {
             self.graph_pass_begin(encoder, index);
             match kind {
-                ScenePassKind::SunShadow => self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches, nearest),
+                ScenePassKind::SunShadow => {
+                    self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches, &self.set_batches, nearest)
+                }
                 ScenePassKind::LightShadow => self.draw_light_shadows(
                     encoder,
-                    &light_render,
+                    &light_tiles,
                     &self.light_batches,
                     &self.light_batch_owner,
                     &self.light_batch_faces,
                     nearest,
                 ),
                 ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, transmission_on),
-                ScenePassKind::Transmission => self.encode_transmission(encoder),
+                ScenePassKind::Transmission => self.encode_transmission(encoder, samples),
                 ScenePassKind::SceneTransparent => self.encode_scene_color(encoder, world, ScenePhase::Transparent, true),
                 ScenePassKind::DepthResolve => self.resolve_depth(encoder, world, samples),
                 ScenePassKind::OcclusionRecord => {
@@ -970,7 +1286,7 @@ impl Renderer {
         // Meter this frame's resolved scene for the next frame's exposure. The readback never blocks (see
         // `exposure.rs`); the pass reads the single-sample color, which the scene pass resolved above.
         if !geometry {
-            self.exposure_record(encoder, rs.postfx.auto_exposure.as_ref());
+            self.exposure_record(encoder, self.postfx.auto_exposure.clone().as_ref());
         }
         // The resolved image and depth of this frame become the next frame's reflection history.
         if let Some(target) = self.scene_target.as_ref() {
@@ -1008,12 +1324,14 @@ impl Renderer {
         };
         let samples = target.samples;
         let diagnostic = geometry_variant(world.render.debug_view);
-        let sky = world.scene.sky.filter(|_| diagnostic == 0);
+        let sky = world.scene.sky.filter(|_| diagnostic == 0 && self.shot.background.is_none());
         let nearest = world.render.filter == TextureFilter::Nearest;
-        let bg = if diagnostic == 0 { world.scene.background.to_linear() } else { [0.0; 4] };
+        let bg = if diagnostic == 0 { self.shot.background.unwrap_or(world.scene.background).to_linear() } else { [0.0; 4] };
+        let bg_alpha = self.shot.background.map_or(1.0, |c| f64::from(c.a));
         // The material bind groups were ensured with the frame's batches (see `ensure_batch_materials`), so the pass
         // only looks them up. The list is borrowed out because the draws read `self` while iterating it.
         let batches = std::mem::take(&mut self.batches);
+        let set_batches = std::mem::take(&mut self.set_batches);
 
         let opaque = phase == ScenePhase::Opaque;
         if sky.is_some() && opaque {
@@ -1031,7 +1349,7 @@ impl Renderer {
             let store = if resolve.is_some() && !(opaque && split) { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
             let color_ops = wgpu::Operations {
                 load: if opaque {
-                    wgpu::LoadOp::Clear(wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: 1.0 })
+                    wgpu::LoadOp::Clear(wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg_alpha })
                 } else {
                     wgpu::LoadOp::Load
                 },
@@ -1064,7 +1382,14 @@ impl Renderer {
             let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
             let mut last_skin: Option<ObjectId> = None;
             // Without a split this one pass draws both halves; with one, each phase draws only its own.
-            for b in batches.iter().filter(|b| !split || blended(b) != opaque) {
+            // Copies of a set join the ordinary objects of their kind: solid ones before anything blended.
+            let solid = batches.partition_point(|b| !blended(b));
+            let list = batches[..solid]
+                .iter()
+                .chain(set_batches.color.iter().filter(|b| !blended(b)))
+                .chain(&batches[solid..])
+                .chain(set_batches.color.iter().filter(|b| blended(b)));
+            for b in list.filter(|b| !split || blended(b) != opaque) {
                 let pipe_key = (self.scene_format, b.variant | diagnostic, samples);
                 if last_pipe != Some((b.shader, b.variant)) {
                     let Some(pipe) = self.try_pipeline(b.shader, pipe_key).or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key))
@@ -1083,7 +1408,7 @@ impl Renderer {
                 let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
                     continue;
                 };
-                let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
+                let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, nearest);
                 if last_texture != Some(textures) {
                     let group = match b.maps(nearest) {
                         Some(key) => &self.normal_mapped_groups[&key], // created above
@@ -1122,7 +1447,7 @@ impl Renderer {
                     last_mesh = b.mesh;
                     last_skin = b.skin;
                 }
-                if self.gpu_cull.active() {
+                if self.gpu_cull.active() && !b.direct {
                     // Instance count and first instance come from the cull pass's compacted list.
                     pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
                 } else {
@@ -1131,6 +1456,7 @@ impl Renderer {
             }
         }
         self.batches = batches;
+        self.set_batches = set_batches;
     }
 
     /// Creates the texture bind group of every normal / ORM / emissive-mapped batch once per frame. The color pass and
@@ -1138,7 +1464,8 @@ impl Renderer {
     /// while it draws with it.
     fn ensure_batch_materials(&mut self, world: &World, nearest: bool) {
         let batches = std::mem::take(&mut self.batches);
-        for b in &batches {
+        let set_batches = std::mem::take(&mut self.set_batches);
+        for b in batches.iter().chain(&set_batches.color) {
             if b.sheen_maps != [None; 2] && !self.sheen_groups.contains_key(&b.sheen_maps) {
                 let [color, roughness] = b.sheen_maps.map(|id| id.map(|id| id.0 as usize));
                 // Ordinary color mips weight RGB by opacity. A packed sheen texture has
@@ -1167,6 +1494,8 @@ impl Renderer {
             }
             self.ensure_data_texture(&world.assets, b.normal_map, MapRole::Normal);
             self.ensure_data_texture(&world.assets, b.orm_map, MapRole::Data);
+            self.ensure_data_texture(&world.assets, b.fine_maps[0], MapRole::Data);
+            self.ensure_data_texture(&world.assets, b.fine_maps[2], MapRole::Normal);
             let data = |t: Option<usize>, role: MapRole| t.and_then(|t| self.data_textures.get(&(self.texture_uids[t], role)));
             let base = b.texture.map_or(&self.white.view, |t| &self.textures[t].view);
             let view = wgpu::BindingResource::TextureView;
@@ -1188,11 +1517,24 @@ impl Renderer {
                         binding: 4,
                         resource: view(b.emissive_map.map_or(&self.flat_normal.white, |t| &self.textures[t].view)),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: view(data(b.fine_maps[0], MapRole::Data).unwrap_or(&self.flat_normal.white)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: view(b.fine_maps[1].map_or(&self.flat_normal.white, |t| &self.textures[t].view)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: view(data(b.fine_maps[2], MapRole::Normal).unwrap_or(&self.flat_normal.normal)),
+                    },
                 ],
             });
             self.normal_mapped_groups.insert(key, group);
         }
         self.batches = batches;
+        self.set_batches = set_batches;
     }
 
     fn surface_resources(&self, batch: &Batch3) -> &wgpu::BindGroup {
@@ -1276,6 +1618,7 @@ impl Renderer {
             pf.probes_info = [0.0; 4];
             pf.fog = [0.0; 4];
             pf.fog_height = [0.0; 4];
+            pf.water_min[3] = 0.0;
             self.queue.write_buffer(&self.probe_frame_buffer, 0, bytemuck::bytes_of(&pf));
 
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark probe capture") });
@@ -1352,7 +1695,7 @@ impl Renderer {
             let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
                 continue;
             };
-            let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
+            let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, nearest);
             if last_texture != Some(textures) {
                 let group = match b.maps(nearest) {
                     Some(key) => &self.normal_mapped_groups[&key], // created above
@@ -1380,7 +1723,11 @@ impl Renderer {
     }
 
     /// Copy opaque colour before blending for refraction and the TAA mask. Only glass needs mips.
-    fn encode_transmission(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    fn encode_transmission(&mut self, encoder: &mut wgpu::CommandEncoder, samples: u32) {
+        // Water also asks how deep the scene behind it is.
+        if self.transmission.target().is_some_and(|t| t.depth.is_some()) {
+            self.resolve_depth_now(encoder, samples);
+        }
         let Some(target) = self.scene_target.as_ref() else {
             log::error!("transmission: the frame has no scene target; skipping the copy");
             return;
@@ -1405,9 +1752,42 @@ impl Renderer {
             },
             wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
         );
+        if let Some((depth, _)) = &transmission.depth {
+            encoder.copy_texture_to_texture(target._depth.as_image_copy(), depth.as_image_copy(), extent(size));
+        }
         // Roughness picks a level of this chain; a sharp pane still samples level 0 (see `transmission_shade`).
         if transmission.texture.mip_level_count() > 1 {
             self.mip_gen.generate_in(&self.device, encoder, &transmission.texture, crate::mips::MipMode::Data);
         }
+    }
+}
+
+/// The matrix of an object that turns to the camera: its own place and scale, its axes taken from the camera.
+fn face_camera(m: Mat4, billboard: spark_core::material::Billboard, cam: &spark_core::Camera) -> Mat4 {
+    use spark_core::material::Billboard;
+    let at = m.w_axis.truncate();
+    let (x, y, z) = match billboard {
+        Billboard::None => return m,
+        Billboard::Full => (cam.right(), cam.up(), -cam.forward()),
+        Billboard::Upright => {
+            // An orthographic camera sees every object from the same side.
+            let to = if cam.ortho.is_some() { -cam.forward() } else { cam.position - at };
+            let z = Vec3::new(to.x, 0.0, to.z).normalize_or(Vec3::Z);
+            (Vec3::Y.cross(z), Vec3::Y, z)
+        }
+    };
+    let scale = |axis: spark_core::Vec4| axis.truncate().length();
+    Mat4::from_cols((x * scale(m.x_axis)).extend(0.0), (y * scale(m.y_axis)).extend(0.0), (z * scale(m.z_axis)).extend(0.0), m.w_axis)
+}
+
+/// The matrices and the place of the last frame's camera, after every position grew by `by`.
+pub(crate) fn shift_history(history: &mut Option<(u64, Mat4, Mat4)>, camera: &mut Option<(Vec3, Vec3)>, by: Vec3) {
+    let back = Mat4::from_translation(-by);
+    if let Some((_, plain, drawn)) = history {
+        *plain *= back;
+        *drawn *= back;
+    }
+    if let Some((position, _)) = camera {
+        *position += by;
     }
 }

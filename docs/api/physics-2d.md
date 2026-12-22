@@ -2,7 +2,7 @@
 
 > The XY solver: Y-down gravity, bodies, joints and queries.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -26,7 +26,7 @@ end
   `obj.body2d` for the type or `nil`; assign a new spec to replace it or `false`/`nil` to remove it. Methods:
   `add_body2d(spec?)`, `remove_body2d()`. Specs accept `type`, `shape`, `size`, `radius`, `height`, `colliders`,
   `mass`, `friction`, `bounciness`, `layer`, `sensor`, `lock_rotation`, `gravity_scale`, `damping`, `angular_damping`,
-  `ccd`, and initial `velocity` and `angular_velocity` for dynamic bodies.
+  `ccd`, `solver_iterations`, and initial `velocity` and `angular_velocity` for dynamic bodies.
 - Shapes: `box` (the default, full `size`), `circle` (`radius`), and `capsule` (`radius`, full `height` along Y,
   including both caps). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
   `position` and Z `rotation` in radians; mass, material and collision settings apply to the entire body.
@@ -97,7 +97,7 @@ type ColliderPart2d = { shape: ("box" | "circle" | "capsule")?, size: vector?, r
 ### `Body2dSpec` (type)
 
 ```luau
-type Body2dSpec = { type: BodyType?, shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: number?, }
+type Body2dSpec = { type: BodyType?, shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: number?, }
 ```
 
 - `type`: `BodyType?` - Static, kinematic or dynamic body. Default "dynamic".
@@ -116,6 +116,7 @@ type Body2dSpec = { type: BodyType?, shape: ("box" | "circle" | "capsule")?, siz
 - `damping`: `number?` - Rate at which linear movement slows down. At least 0. Default 0.
 - `angular_damping`: `number?` - Rate at which angular movement slows down. At least 0. Default 0.05.
 - `ccd`: `boolean?` - Enables continuous collision detection for fast bodies. Default false.
+- `solver_iterations`: `number?` - Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the bottom of a tall stack stays firm without making the whole world more expensive. Range 0 to 64. Default 0.
 - `velocity`: `vector?` - Current linear velocity in world XY coordinates. Default vec3(0, 0, 0).
 - `angular_velocity`: `number?` - Current angular velocity around Z. Unit: rad/s. Default 0.
 

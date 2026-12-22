@@ -77,7 +77,7 @@ struct ReflectionProbe {
     extents: vec4<f32>,  // xyz = box half extents (m), w = blend (0 = the probe does not apply)
     box_from_capture: vec4<f32>, // xyz = live box centre minus the origin of the published cube
 };
-@group(0) @binding(18) var<uniform> spark_reflection_probes: array<ReflectionProbe, 8>;
+@group(0) @binding(18) var<uniform> spark_reflection_probes: array<ReflectionProbe, 32>;
 @group(0) @binding(19) var spark_probe_cube: texture_cube_array<f32>;
 
 // Last mip of a 32x32 probe cube: 6 levels (32, 16, 8, 4, 2, 1).
@@ -99,7 +99,7 @@ fn probe_box_direction(local: vec3<f32>, half: vec3<f32>, dir: vec3<f32>, box_fr
 // reflection probes whose box contains the point blended over it, in slot order.
 fn probe_specular(world_pos: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
     var env = ambient_reflection(r, roughness);
-    let count = min(frame.light_count.z, 8u);
+    let count = min(frame.light_count.z, 32u);
     let lod = clamp(roughness, 0.0, 1.0) * SPARK_PROBE_MIPS;
     for (var i = 0u; i < count; i = i + 1u) {
         let probe = spark_reflection_probes[i];
@@ -496,29 +496,197 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, ray_
 // Visible point / spot lights of this frame (a storage buffer): the first `frame.light_count.x` entries are valid,
 // closest first. Kept out of the frame uniform so moving one light does not re-upload the whole block.
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
-// The same cube faces are used for surface illumination and scattering in front of geometry or sky.
+// The same shadow maps are used for surface illumination and scattering in front of geometry or sky.
 @group(0) @binding(2) var spark_shadow_sampler: sampler_comparison;
+// Shadow atlas of the lamps (crates/spark-render/src/lamp_shadows.rs): pages of tiles, one tile per spot light and six
+// per point or rectangle light.
 @group(0) @binding(5) var spark_light_shadow_map: texture_depth_2d_array;
+// Pictures of decals, light cookies and light profiles, one per layer.
+@group(0) @binding(14) var spark_images: texture_2d_array<f32>;
+// Lamp faces (six vectors each), then decals (see `spark_decal` in surface.wgsl).
+@group(0) @binding(21) var<storage, read> spark_records: array<vec4<f32>>;
 
-fn spark_lamp_layer(li: Light, p: vec3<f32>) -> u32 {
+struct SparkLampFace {
+    view_proj: mat4x4<f32>,
+    tile: vec4<f32>,  // corner u, v and side in the page (0..1), page
+    info: vec4<f32>,  // one pixel in tile units, tangent of the half opening
+};
+
+fn spark_lamp_face(index: u32) -> SparkLampFace {
+    let at = index * 6u;
+    return SparkLampFace(
+        mat4x4<f32>(spark_records[at], spark_records[at + 1u], spark_records[at + 2u], spark_records[at + 3u]),
+        spark_records[at + 4u],
+        spark_records[at + 5u],
+    );
+}
+
+// The shadow face of lamp `li` that sees `p`. Only for lights with a shadow map (params.y > 0).
+fn spark_lamp_face_index(li: Light, p: vec3<f32>) -> u32 {
+    let first = u32(li.params.y + 0.5) - 1u;
+    if (li.params.z < 0.5) {
+        return first;
+    }
     let d = p - li.position.xyz;
     let a = abs(d);
-    var face = 0u;
     if (a.x >= a.y && a.x >= a.z) {
-        face = select(1u, 0u, d.x > 0.0);
-    } else if (a.y >= a.z) {
-        face = select(3u, 2u, d.y > 0.0);
-    } else {
-        face = select(5u, 4u, d.z > 0.0);
+        return first + select(1u, 0u, d.x > 0.0);
     }
-    return (u32(li.params.y + 0.5) - 1u) * 6u + face;
+    if (a.y >= a.z) {
+        return first + select(3u, 2u, d.y > 0.0);
+    }
+    return first + select(5u, 4u, d.z > 0.0);
+}
+
+// Color the light's cookie and profile let through in direction `d` (unit length, from the lamp to the point).
+fn spark_lamp_picture(li: Light, d: vec3<f32>) -> vec3<f32> {
+    if (li.extra.y + li.extra.z == 0u) {
+        return vec3<f32>(1.0);
+    }
+    let axis = li.direction.xyz;
+    let local = vec3<f32>(dot(d, li.right.xyz), dot(d, cross(li.right.xyz, axis)), dot(d, axis));
+    var rgb = vec3<f32>(1.0);
+    if (li.extra.y > 0u) {
+        var uv: vec2<f32>;
+        if (li.color.w > 0.5 && li.color.w < 1.5) {
+            // A spot throws the picture across its cone like a projector.
+            let c = max(li.direction.w, 0.05);
+            let open = sqrt(max(1.0 - c * c, 1e-6)) / c;
+            uv = vec2<f32>(local.x, -local.y) / (max(local.z, 1e-3) * open) * 0.5 + 0.5;
+        } else {
+            // Other lights are wrapped in it like a lampshade: a panorama whose middle is the light's direction.
+            uv = vec2<f32>(atan2(local.x, local.z) * 0.15915494 + 0.5, acos(clamp(local.y, -1.0, 1.0)) * 0.31830989);
+        }
+        let texel = textureSampleLevel(spark_images, spark_sky_sampler, uv, i32(li.extra.y) - 1, 0.0);
+        rgb = texel.rgb * texel.a;
+    }
+    if (li.extra.z > 0u) {
+        let uv = vec2<f32>(fract(atan2(local.y, local.x) * 0.15915494), acos(clamp(local.z, -1.0, 1.0)) * 0.31830989);
+        rgb = rgb * textureSampleLevel(spark_images, spark_sky_sampler, uv, i32(li.extra.z) - 1, 0.0).rgb;
+    }
+    return rgb;
+}
+
+// ─── Water around the camera and light on its floor (crates/spark-core/src/water.rs) ───
+
+// This frame's opaque depth, copied for the water surface (reversed: 0 = far).
+@group(0) @binding(22) var spark_opaque_depth: texture_depth_2d;
+
+// The light a body of water of this color sends back.
+fn spark_water_glow(color: vec3<f32>) -> vec3<f32> {
+    let sun = max(-normalize(frame.sun_dir.xyz).y, 0.0);
+    return color * (ambient_light(vec3<f32>(0.0, 1.0, 0.0)) + frame.sun_color.rgb * sun * 0.3);
+}
+
+// What is left of a color seen from inside the water, `ray` away from the camera.
+fn spark_under_water(rgb: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
+    if (frame.water_min.w < 0.5) {
+        return rgb;
+    }
+    let eye = frame.camera_pos.xyz;
+    let d = select(ray, vec3<f32>(1e-6), abs(ray) < vec3<f32>(1e-6));
+    let out = max((frame.water_min.xyz - eye) / d, (frame.water_max.xyz - eye) / d);
+    let path = clamp(min(out.x, min(out.y, out.z)), 0.0, 1.0) * length(ray);
+    let keep = exp(-frame.water_absorb.rgb * path);
+    return rgb * keep + spark_water_glow(frame.water_color.rgb) * (1.0 - keep);
+}
+
+// Sunlight at a point under water: dimmed on its way down and gathered into moving lines.
+fn spark_sun_in_water(p: vec3<f32>) -> vec3<f32> {
+    if (frame.water_absorb.w < 0.5 || any(p < frame.water_min.xyz) || any(p > frame.water_max.xyz)) {
+        return vec3<f32>(1.0);
+    }
+    let l = normalize(-frame.sun_dir.xyz);
+    let down = frame.water_max.y - p.y;
+    var light = exp(-frame.water_absorb.rgb * down * 0.6);
+    let strength = frame.water_color.w * smoothstep(0.0, 0.4, down) * exp(-down * 0.12);
+    let away = distance(p, frame.camera_pos.xyz);
+    if (strength > 0.001 && away < 120.0) {
+        // Along the sun, so the lines run over walls too. Folding the coordinates a few times gives the closed cells.
+        // The pattern repeats after 1024 m, a step of the world's origin.
+        let at = (p.xz + l.xz * (down / max(l.y, 0.25))) * (147.0 * 6.2831853 / 1024.0);
+        let t = frame.water_max.w * 0.7;
+        var q = at;
+        var c = 0.0;
+        for (var i = 0; i < 4; i = i + 1) {
+            let s = t * (1.0 - 0.3 * f32(i));
+            q = at + vec2<f32>(cos(s - q.x) + sin(s + q.y), sin(s - q.y) + cos(s + q.x));
+            c = c + 1.0 / max(length(vec2<f32>(sin(q.x + s), cos(q.y + s))), 0.12);
+        }
+        let lines = pow(clamp(c * 0.25 / 2.6, 0.0, 2.2), 3.0);
+        light = light * mix(1.0, 0.65 + lines, strength * (1.0 - smoothstep(60.0, 120.0, away)));
+    }
+    return light;
+}
+
+// ─── Local fog (crates/spark-core/src/zones.rs) ───
+
+// Four Gauss points: exact for the density polynomials below.
+const SPARK_GAUSS_X: array<f32, 4> = array<f32, 4>(-0.8611363, -0.3399810, 0.3399810, 0.8611363);
+const SPARK_GAUSS_W: array<f32, 4> = array<f32, 4>(0.1739274, 0.3260726, 0.3260726, 0.1739274);
+
+// The clouds of fog between the camera and the point `ray` away from it, farthest first, over `rgb`.
+fn local_fog(rgb: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
+    let count = min(u32(frame.fog_height.w), 64u);
+    if (count == 0u) {
+        return rgb;
+    }
+    var out = rgb;
+    let len = length(ray);
+    let eye = vec4<f32>(frame.camera_pos.xyz, 1.0);
+    for (var i = 0u; i < count; i = i + 1u) {
+        // Behind the lamp faces and the decals: three rows to the unit box, color and density, shape.
+        let at = 27648u + i * 5u;
+        let x = spark_records[at];
+        let y = spark_records[at + 1u];
+        let z = spark_records[at + 2u];
+        let color = spark_records[at + 3u];
+        let shape = spark_records[at + 4u];
+        let o = vec3<f32>(dot(x, eye), dot(y, eye), dot(z, eye));
+        let d = vec3<f32>(dot(x.xyz, ray), dot(y.xyz, ray), dot(z.xyz, ray));
+        var t0 = 0.0;
+        var t1 = 1.0;
+        if (shape.x > 0.5) {
+            let a = max(dot(d, d), 1e-12);
+            let b = dot(o, d);
+            let h = b * b - a * (dot(o, o) - 1.0);
+            if (h <= 0.0) {
+                continue;
+            }
+            t0 = max(t0, (-b - sqrt(h)) / a);
+            t1 = min(t1, (-b + sqrt(h)) / a);
+        } else {
+            let inv = 1.0 / select(d, vec3<f32>(1e-9), abs(d) < vec3<f32>(1e-9));
+            let p = (vec3<f32>(-1.0) - o) * inv;
+            let q = (vec3<f32>(1.0) - o) * inv;
+            let near = min(p, q);
+            let far = max(p, q);
+            t0 = max(t0, max(near.x, max(near.y, near.z)));
+            t1 = min(t1, min(far.x, min(far.y, far.z)));
+        }
+        if (t1 <= t0) {
+            continue;
+        }
+        var sum = 0.0;
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            var gauss = SPARK_GAUSS_X;
+            var weight = SPARK_GAUSS_W;
+            let p = o + d * mix(t0, t1, gauss[k] * 0.5 + 0.5);
+            let q = max(vec3<f32>(1.0) - p * p, vec3<f32>(0.0));
+            let soft = select(q.x * q.y * q.z, max(1.0 - dot(p, p), 0.0), shape.x > 0.5);
+            sum = sum + weight[k] * mix(1.0, soft, shape.y) * exp(-shape.z * (p.y + 1.0));
+        }
+        let hidden = 1.0 - exp(-color.a * sum * (t1 - t0) * len);
+        out = mix(out, color.rgb, hidden);
+    }
+    return out;
 }
 
 // Equal intervals in atan((t - t0) / h) integrate equal amounts of inverse-square light.
 // Concentrate the shadow taps around the lamp, not on metres of nearly unlit foreground.
 const SPARK_FOG_SHADOW_TAPS: u32 = 8u;
-fn spark_fog_visibility(li: Light, dir: vec3<f32>, t0: f32, h: f32, angles: vec2<f32>) -> f32 {
-    var light = 0.0;
+fn spark_fog_visibility(li: Light, dir: vec3<f32>, t0: f32, h: f32, angles: vec2<f32>) -> vec3<f32> {
+    var light = vec3<f32>(0.0);
     for (var k = 0u; k < SPARK_FOG_SHADOW_TAPS; k = k + 1u) {
         let u = (f32(k) + 0.5) / f32(SPARK_FOG_SHADOW_TAPS);
         let t = t0 + h * tan(mix(angles.x, angles.y, u));
@@ -529,15 +697,20 @@ fn spark_fog_visibility(li: Light, dir: vec3<f32>, t0: f32, h: f32, angles: vec2
             let cosine = dot(d, li.direction.xyz) / max(length(d), 1e-5);
             weight = smoothstep(li.direction.w, max(li.params.x, li.direction.w + 1e-6), cosine);
         }
-        let layer = spark_lamp_layer(li, p);
-        let clip = frame.light_shadow_view_proj[layer] * vec4<f32>(p, 1.0);
+        if (weight <= 0.0) {
+            continue;
+        }
+        let face = spark_lamp_face(spark_lamp_face_index(li, p));
+        let clip = face.view_proj * vec4<f32>(p, 1.0);
         // The small gap inside the shadow camera's near plane is unoccluded.
         if (clip.z > 0.0 && clip.w > 1e-5) {
             let q = clip.xyz / clip.w;
-            let uv = q.xy * vec2<f32>(0.5, -0.5) + 0.5;
-            weight *= textureSampleCompareLevel(spark_light_shadow_map, spark_shadow_sampler, uv, layer, q.z - 0.00015);
+            let edge = face.info.x * 0.5;
+            let uv = clamp(q.xy * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(edge), vec2<f32>(1.0 - edge));
+            let at = face.tile.xy + uv * face.tile.z;
+            weight *= textureSampleCompareLevel(spark_light_shadow_map, spark_shadow_sampler, at, i32(face.tile.w), q.z - 0.00015);
         }
-        light += weight;
+        light += spark_lamp_picture(li, normalize(p - li.position.xyz)) * weight;
     }
     return light / f32(SPARK_FOG_SHADOW_TAPS);
 }
@@ -551,7 +724,7 @@ const SPARK_FOG_LIGHTS: u32 = 64u;
 
 // Light of point and spot lamps scattered by the fog towards the camera along `ray` (camera -> end point): halos round
 // street lamps, the cone of a searchlight in the mist. The inverse-square in-scattering of a point light along a
-// straight ray has a closed form. Only lamps with an assigned shadow cube take the additional visibility taps.
+// straight ray has a closed form. Only lamps with an assigned shadow map take the additional visibility taps.
 fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
     let ray_length = length(ray);
     let count = min(frame.light_count.x, SPARK_FOG_LIGHTS);
@@ -582,7 +755,7 @@ fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
         let integral = (angles.y - angles.x) / h;
         let x = miss / range;
         let window = (1.0 - x * x) * (1.0 - x * x);
-        var cone = 1.0;
+        var cone = vec3<f32>(1.0);
         if (frame.light_shadow.x > 0.5 && li.params.y > 0.5) {
             cone = spark_fog_visibility(li, dir, t0, h, angles);
         } else if (li.color.w > 0.5) {
@@ -598,7 +771,7 @@ fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
             let far_align = dot(normalize(far - li.position.xyz + vec3<f32>(1e-5)), axis);
             let foot_align = dot(normalize(foot - li.position.xyz + vec3<f32>(1e-5)), axis);
             let best = max(far_align, max(near_align, foot_align));
-            cone = smoothstep(li.direction.w, max(li.params.x, li.direction.w + 1e-6), best);
+            cone = vec3<f32>(smoothstep(li.direction.w, max(li.params.x, li.direction.w + 1e-6), best));
         }
         sum = sum + li.color.rgb * (integral * window * cone);
     }

@@ -171,7 +171,7 @@ fn downlevel_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
         && adapter.max_compute_invocations_per_workgroup >= 64
         && adapter.max_compute_workgroup_size_x >= 64
     {
-        limits.max_storage_buffers_per_shader_stage = 4;
+        limits.max_storage_buffers_per_shader_stage = adapter.max_storage_buffers_per_shader_stage.min(8);
         limits.max_storage_buffer_binding_size = adapter.max_storage_buffer_binding_size.min(128 * 1024 * 1024);
         limits.max_compute_workgroup_size_x = 64;
         limits.max_compute_workgroup_size_y = 1;
@@ -233,13 +233,16 @@ pub(crate) const GRID_Y: u32 = 9;
 pub(crate) const GRID_Z: u32 = 24;
 pub(crate) const CLUSTER_COUNT: usize = (GRID_X * GRID_Y) as usize * GRID_Z as usize;
 pub(crate) const MAX_CLUSTER_LIGHTS: usize = 128;
+/// Most decals one cluster lists; the newest win.
+pub(crate) const MAX_CLUSTER_DECALS: usize = 64;
 /// A probe uses one conservative cluster for all six faces. Bound the direct-light work per captured fragment.
 pub(crate) const MAX_CAPTURE_LIGHTS: usize = 16;
 const _: () = assert!(MAX_CAPTURE_LIGHTS > 0 && MAX_CAPTURE_LIGHTS <= MAX_LIGHTS && MAX_CAPTURE_LIGHTS <= MAX_CLUSTER_LIGHTS);
 pub(crate) const HEADER_WORDS: usize = 8;
-pub(crate) const RANGE_WORDS: usize = 2;
+/// Offset and count of the lights, then of the decals.
+pub(crate) const RANGE_WORDS: usize = 4;
 pub(crate) const INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS * CLUSTER_COUNT;
-pub(crate) const INDEX_WORDS: usize = CLUSTER_COUNT * MAX_CLUSTER_LIGHTS;
+pub(crate) const INDEX_WORDS: usize = CLUSTER_COUNT * (MAX_CLUSTER_LIGHTS + MAX_CLUSTER_DECALS);
 pub(crate) const CLUSTER_BUFFER_WORDS: usize = INDEX_BASE + INDEX_WORDS;
 pub(crate) const CLUSTER_BUFFER_SIZE: u64 = CLUSTER_BUFFER_WORDS as u64 * 4;
 
@@ -269,7 +272,12 @@ pub(crate) const MAX_CASCADES: usize = 4;
 pub(crate) const MAX_LIGHTS: usize = spark_core::Light::MAX_VISIBLE;
 pub(crate) const LIGHT_BINDING: u32 = 6;
 pub(crate) const MAX_SHADOWED: usize = spark_core::Light::MAX_SHADOWED;
-pub(crate) const SHADOW_FACES: usize = MAX_SHADOWED * 6;
+/// Shadow map tiles of all lamps of a frame: one per spot light, six per point or rectangle light.
+pub(crate) const MAX_LAMP_FACES: usize = 512;
+/// Records the shaders look up by number (`spark_records` in `sky.wgsl`): the lamp faces, then the decals.
+pub(crate) const RECORDS_BINDING: u32 = 21;
+/// Pictures of decals and lights ([`crate::images`]).
+pub(crate) const IMAGES_BINDING: u32 = 14;
 pub(crate) const LIGHT_SHADOW_NEAR: f32 = 0.05;
 pub(crate) const CLUSTER_BINDING: u32 = 10;
 pub(crate) const INDIRECT_ARGS_WORDS: usize = 5;

@@ -26,6 +26,7 @@ pub(crate) const BODY2D_KEYS: &[&str] = &[
     "damping",
     "angular_damping",
     "ccd",
+    "solver_iterations",
     "velocity",
     "angular_velocity",
 ];
@@ -144,6 +145,7 @@ pub(crate) fn to_body(v: &Value, what: &str) -> LuaResult<Body2d> {
             "damping" => b.linear_damping = non_negative(to_num(&v, &field)?, &field)?,
             "angular_damping" => b.angular_damping = non_negative(to_num(&v, &field)?, &field)?,
             "ccd" => b.ccd = to_bool(&v, &field)?,
+            "solver_iterations" => b.solver_iterations = to_iterations(&v, &field)?,
             "velocity" => {
                 b.velocity = xy(&v, &field)?;
                 has_velocity = true;

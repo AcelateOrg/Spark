@@ -1,6 +1,6 @@
 # Spark game API guide
 
-Spark 1.0.1. This is the router, not the guide: open the page for the system you need. Every page is under
+Spark 1.0.2. This is the router, not the guide: open the page for the system you need. Every page is under
 `docs/api/`. `spark api search <word>` finds a name; `spark api show <name>` prints its signature, field
 defaults and units. `spark check . --json` after an edit, `spark test . --json` for a scenario. Start with the
 [short game guide](AI_GUIDE.md); the [API index](API_REFERENCE.md) lists every global, table, class and type.
@@ -40,7 +40,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Video playback](api/video.md) - Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
 - [Networking and Discord](api/networking.md) - Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](api/assets.md) - Asset ids, texture import profiles, scenes and prefabs, localization and loading.
-- [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+- [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events, stats and a moving origin for huge maps.
 - [Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 - [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
@@ -202,6 +202,18 @@ Camera fields and methods, sun and ambient light, point/spot lights and shadows.
 
 [Read Meshes, materials, camera and lights](api/rendering.md#camera-lights).
 
+## Several cameras
+
+`cameras.add` draws the scene again: monitors, mirrors, minimaps and split screen.
+
+[Read Camera and camera rigs](api/camera-rigs.md#several-cameras).
+
+## Labels, sprites and outlines
+
+Text in the world, pictures that face the camera and lines around objects.
+
+[Read Meshes, materials, camera and lights](api/rendering.md#labels-sprites-and-outlines).
+
 ## Render settings and shaders
 
 Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL.
@@ -237,6 +249,12 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, layered ground.
 
 [Read Terrain](api/terrain.md#terrain).
+
+## Instances and foliage
+
+Thousands of copies in a few draw calls: placed by hand, or grass and forests grown by a rule.
+
+[Read Terrain](api/terrain.md#instances-and-foliage).
 
 ## Vehicles
 

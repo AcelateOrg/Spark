@@ -508,6 +508,11 @@ fn literal_context(prefix: &str, luau: bool) -> LiteralContext {
             | "normal_map"
             | "orm_map"
             | "emissive_map"
+            | "height_map"
+            | "detail_map"
+            | "detail_normal_map"
+            | "cookie"
+            | "profile"
             | "sheen_color_map"
             | "sheen_roughness_map"
             | "cubemap" => return Path,
@@ -609,7 +614,7 @@ fn luau_table_paths(text: &str, strings: Vec<std::ops::Range<usize>>) -> BTreeSe
                 (scope, key(&text[start..span.start])),
                 (Texture | Layer, "texture")
                     | (Maps | Layer, "normal_map")
-                    | (Maps, "orm_map" | "emissive_map")
+                    | (Maps, "orm_map" | "emissive_map" | "height_map" | "detail_map" | "detail_normal_map")
                     | (Terrain, "height" | "splat")
             )
         {

@@ -212,6 +212,8 @@ pub struct SceneDocument {
     disk: Option<Revision>,
     /// The file changed on disk and the user has not decided yet which version to keep.
     pub conflict: bool,
+    /// The moment of a sequence the scene view shows instead of the scene as it is.
+    pub(crate) moment: Option<crate::workspace::Moment>,
     /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
     member_of: std::cell::RefCell<(Option<u64>, HashMap<NodeId, NodeId>)>,
     creation_names: CreationNames,
@@ -266,6 +268,7 @@ impl SceneDocument {
             saved_state: 0,
             disk: None,
             conflict: false,
+            moment: None,
             member_of: Default::default(),
             creation_names: Default::default(),
             selection: Vec::new(),
@@ -889,7 +892,7 @@ impl SceneDocument {
     /// Import static geometry as authored nodes. Construct the complete subtree before
     /// spawning so a failed load cannot leave a partial model in the document.
     pub(crate) fn place_asset(&mut self, path: &str, position: Vec3, model: bool) -> Result<NodeId, String> {
-        let file = super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "png", "jpg", "jpeg", "webp"])
+        let file = super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "png", "jpg", "jpeg", "webp", "hdr", "exr"])
             .ok_or_else(|| crate::i18n::t("studio.drop_file").to_owned())?;
         let stem = Path::new(&file).file_stem().and_then(|n| n.to_str()).unwrap_or("Asset");
         let name = self.unique_name(stem);

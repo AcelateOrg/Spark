@@ -18,7 +18,8 @@ struct CullParams {
 };
 
 // One instance record the pass may draw. `min` / `max` are the object's local bounds; the model matrix comes from the
-// object buffer at `info.z`. `info`: x = batch index, y = flags (1 = opaque), z = object slot,
+// object buffer at `info.z`. `info`: x = batch index, y = flags (1 = opaque), z = object slot (the top byte
+// is the cross-fade of its level of detail and passes through),
 // w = opaque list base or depth-ordered blended destination (0xffffffff when clipped).
 struct CullRecord {
     min: vec4<f32>,
@@ -26,7 +27,7 @@ struct CullRecord {
     info: vec4<u32>,
 };
 
-// Matches `ObjectUniform` (and `struct Object` in surface.wgsl and shadow.wgsl): 304 bytes, so `objects[i]` lands on
+// Matches `ObjectUniform` (and `struct Object` in spark-core's object.wgsl): 352 bytes, so `objects[i]` lands on
 // record i.
 struct Object {
     model: mat4x4<f32>,
@@ -42,6 +43,9 @@ struct Object {
     subsurface: vec4<f32>,
     subsurface_tint: vec4<f32>,
     terrain: vec4<f32>,
+    relief: vec4<f32>,
+    detail: vec4<f32>,
+    extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: CullParams;
@@ -190,7 +194,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
         atomicAdd(&counts[params.counters.y], 1u);
         return;
     }
-    let model = objects[r.info.z].model;
+    let model = objects[r.info.z & 0xffffffu].model;
     if outside_frustum(params.view_proj, model, r) || hidden(params, model, r) {
         atomicAdd(&counts[params.counters.y + 1u], 1u);
         return;

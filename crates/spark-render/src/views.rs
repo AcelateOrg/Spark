@@ -1,0 +1,291 @@
+//! Cameras besides the main one (`spark_core::view`): pictures in textures and over parts of the screen.
+//!
+//! Every view keeps what belongs to its own camera (targets, history, exposure) in a [`ViewState`]; everything else of
+//! the renderer is shared. To draw a view its state is swapped into the renderer, one frame is recorded with the ordinary
+//! code and submitted, and the state is swapped out again. The buffers of a frame are written through the queue, so each
+//! view is submitted before the next one is prepared.
+//!
+//! Views into textures are drawn before the main picture, which shows them; views over the screen after it. Work that
+//! happens once per frame (skinning, particles on the GPU, reflection and light probes) stays with the main camera.
+
+use spark_core::view::{CameraView, ViewTarget, pixels};
+use spark_core::{Camera, World};
+
+use crate::consts::*;
+use crate::renderer::Renderer;
+use crate::resources::*;
+
+/// What is special about the picture being drawn.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shot {
+    /// Not the main camera.
+    pub(crate) extra: bool,
+    /// `None` = the scene's camera.
+    pub(crate) camera: Option<Camera>,
+    /// The part of the output drawn to, in pixels (`None` = all of it).
+    pub(crate) region: Option<[u32; 4]>,
+    /// Keep what is already in the output outside the region.
+    pub(crate) keep: bool,
+    /// The 2D "ui" layer comes later, over all views.
+    pub(crate) defer_ui: bool,
+    pub(crate) no_effects: bool,
+    pub(crate) background: Option<spark_core::Color>,
+    /// Size of the 3D image (`None` = from the render settings).
+    pub(crate) internal: Option<(u32, u32)>,
+}
+
+/// What belongs to one camera.
+pub(crate) struct ViewState {
+    scene_target: Option<SceneTarget>,
+    taa: Option<TaaHistory>,
+    taa_output_size: Option<(u32, u32)>,
+    camera_history: Option<(u64, spark_core::Mat4, spark_core::Mat4)>,
+    prev_view_proj: spark_core::Mat4,
+    history_view_proj: spark_core::Mat4,
+    last_camera: Option<(spark_core::Vec3, spark_core::Vec3)>,
+    occlusion: crate::occlusion::Occlusion,
+    ssr: crate::ssr::Ssr,
+    ssgi: crate::ssgi::Ssgi,
+    transmission: crate::transmission::Transmission,
+    exposure: crate::exposure::Exposure,
+    post_targets: Vec<PostTarget>,
+    frame_bind_group: wgpu::BindGroup,
+    probe_frame_bind_group: wgpu::BindGroup,
+    frame_group_key: crate::renderer::FrameGroupKey,
+    graph: crate::pass_graph::FrameGraph,
+    executed: Vec<&'static str>,
+    last_pass_names: Vec<&'static str>,
+    last_pass_ms: Vec<f32>,
+    postfx: spark_core::render::PostProcessing,
+    /// Frame it was last drawn in.
+    drawn: Option<u64>,
+}
+
+impl ViewState {
+    fn new(r: &Renderer) -> Self {
+        let mut occlusion = crate::occlusion::Occlusion::default();
+        // A picture that is not drawn every frame would hide objects by an old depth.
+        occlusion.set_enabled(false);
+        Self {
+            scene_target: None,
+            taa: None,
+            taa_output_size: None,
+            camera_history: None,
+            prev_view_proj: spark_core::Mat4::IDENTITY,
+            history_view_proj: spark_core::Mat4::IDENTITY,
+            last_camera: None,
+            occlusion,
+            ssr: crate::ssr::Ssr::new(&r.device, r.scene_format),
+            ssgi: crate::ssgi::Ssgi::new(&r.device),
+            transmission: crate::transmission::Transmission::new(&r.device, r.scene_format),
+            exposure: r.exposure.fresh(),
+            post_targets: Vec::new(),
+            frame_bind_group: r.frame_bind_group.clone(),
+            probe_frame_bind_group: r.probe_frame_bind_group.clone(),
+            frame_group_key: Default::default(),
+            graph: crate::pass_graph::FrameGraph::new(),
+            executed: Vec::new(),
+            last_pass_names: Vec::new(),
+            last_pass_ms: Vec::new(),
+            postfx: Default::default(),
+            drawn: None,
+        }
+    }
+
+    pub(crate) fn shift(&mut self, by: spark_core::Vec3) {
+        crate::scene::shift_history(&mut self.camera_history, &mut self.last_camera, by);
+        self.occlusion.forget();
+    }
+
+    fn swap(&mut self, r: &mut Renderer) {
+        macro_rules! swap {
+            ($($field:ident),* $(,)?) => { $(std::mem::swap(&mut self.$field, &mut r.$field);)* };
+        }
+        swap!(
+            scene_target,
+            taa,
+            taa_output_size,
+            camera_history,
+            prev_view_proj,
+            history_view_proj,
+            last_camera,
+            occlusion,
+            ssr,
+            ssgi,
+            transmission,
+            exposure,
+            post_targets,
+            frame_bind_group,
+            probe_frame_bind_group,
+            frame_group_key,
+            graph,
+            executed,
+            last_pass_names,
+            last_pass_ms,
+            postfx,
+        );
+    }
+}
+
+/// Sizes of the output while the main camera draws to a part of it.
+pub(crate) struct MainPart {
+    full: (u32, u32),
+}
+
+impl Renderer {
+    /// Views over the screen in drawing order.
+    fn screen_views(world: &World) -> Vec<(u64, &CameraView)> {
+        let mut list: Vec<_> = world.views.entries().filter(|(_, v)| v.enabled && matches!(v.target, ViewTarget::Screen(_))).collect();
+        list.sort_by(|a, b| a.1.order.total_cmp(&b.1.order));
+        list
+    }
+
+    /// Draws the views into textures. Call before the main picture of the frame is recorded.
+    pub(crate) fn draw_texture_views(&mut self, world: &World) -> Result<(), String> {
+        if world.views.is_empty() {
+            self.views.clear();
+            return Ok(());
+        }
+        self.begin_level(world);
+        self.views.retain(|id, _| world.views.get(*id).is_some());
+        let frame = world.time.frame;
+        let due: Vec<(u64, &CameraView, spark_core::TextureId)> = world
+            .views
+            .entries()
+            .filter(|(id, v)| {
+                let drawn = self.views.get(id).and_then(|s| s.drawn);
+                v.enabled && drawn.is_none_or(|d| frame.saturating_sub(d) >= u64::from(v.every.max(1)))
+            })
+            .filter_map(|(id, v)| match v.target {
+                ViewTarget::Texture(t) if world.assets.is_render_target(t) => Some((id, v, t)),
+                _ => None,
+            })
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        // The motion of deformed meshes belongs to the main camera: they are uploaded and posed under its state.
+        self.streaming = world.render.texture_budget > 0;
+        self.sync_assets(&world.assets, frame);
+        self.sync_shaders(&world.assets);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark skinning") });
+        self.skin_models(&mut encoder, world, false);
+        self.queue.submit([encoder.finish()]);
+        for (id, view, texture) in due {
+            let Some(target) = self.textures.get(texture.0 as usize).map(|t| t.texture.clone()) else { continue };
+            let size = (target.width(), target.height());
+            let surface = target.create_view(&wgpu::TextureViewDescriptor { mip_level_count: Some(1), ..Default::default() });
+            let shot = Shot {
+                extra: true,
+                camera: view.world_camera(&world.scene, world.time.alpha()),
+                no_effects: !view.effects,
+                background: view.background,
+                internal: Some(size),
+                defer_ui: true,
+                ..Default::default()
+            };
+            if shot.camera.is_some() {
+                self.draw_view(world, id, shot, size, &surface, target.format())?;
+                self.mip_gen.generate(&self.device, &self.queue, &target, crate::mips::MipMode::Color);
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_view(
+        &mut self,
+        world: &World,
+        id: u64,
+        shot: Shot,
+        size: (u32, u32),
+        output: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), String> {
+        let mut state = self.views.remove(&id).unwrap_or_else(|| ViewState::new(self));
+        let main = (std::mem::replace(&mut self.shot, shot), self.width, self.height);
+        let clock = (std::mem::take(&mut self.pass_timing), std::mem::take(&mut self.pass_clock.profiling_view));
+        (self.width, self.height) = size;
+        state.swap(self);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark extra view") });
+        let drawn = self.draw_scene(&mut encoder, world, false);
+        if drawn.is_ok() {
+            self.draw_post(&mut encoder, output, format, world);
+            self.queue.submit([encoder.finish()]);
+        }
+        state.swap(self);
+        state.drawn = Some(world.time.frame);
+        (self.shot, self.width, self.height) = main;
+        (self.pass_timing, self.pass_clock.profiling_view) = clock;
+        self.views.insert(id, state);
+        drawn.map(|_| ())
+    }
+
+    /// Before the main picture is recorded: limits it to its part of the screen.
+    pub(crate) fn begin_main_part(&mut self, world: &World) -> MainPart {
+        let full = (self.width, self.height);
+        let region = world.render.viewport.map(|rect| pixels(rect, full.0, full.1));
+        let views = !Self::screen_views(world).is_empty();
+        self.shot = Shot { region, defer_ui: views || region.is_some(), ..Default::default() };
+        if let Some([_, _, w, h]) = region {
+            (self.width, self.height) = (w, h);
+            let whole = world.render.internal_size_at(full.0, full.1, self.scale(&world.render));
+            let part = |all: u32, part: u32, of: u32| (f64::from(all) * f64::from(part) / f64::from(of.max(1))).round().max(1.0) as u32;
+            self.shot.internal = Some((part(whole.0, w, full.0), part(whole.1, h, full.1)));
+        }
+        MainPart { full }
+    }
+
+    pub(crate) fn end_main_part(&mut self, part: MainPart) {
+        (self.width, self.height) = part.full;
+    }
+
+    /// Draws the views over the screen and then the 2D "ui" layer. Call after the main picture was submitted.
+    pub(crate) fn draw_screen_views(
+        &mut self,
+        world: &World,
+        output: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), String> {
+        if !std::mem::take(&mut self.shot).defer_ui {
+            return Ok(());
+        }
+        let full = (self.width, self.height);
+        for (id, view) in Self::screen_views(world) {
+            let ViewTarget::Screen(rect) = view.target else { continue };
+            let region = pixels(rect, full.0, full.1);
+            let whole = world.render.internal_size_at(full.0, full.1, self.scale(&world.render));
+            let part = |all: u32, part: u32, of: u32| (f64::from(all) * f64::from(part) / f64::from(of.max(1))).round().max(1.0) as u32;
+            let shot = Shot {
+                extra: true,
+                camera: view.world_camera(&world.scene, world.time.alpha()),
+                region: Some(region),
+                keep: true,
+                defer_ui: true,
+                no_effects: !view.effects,
+                background: view.background,
+                internal: Some((part(whole.0, region[2], full.0), part(whole.1, region[3], full.1))),
+            };
+            if shot.camera.is_some() {
+                self.draw_view(world, id, shot, (region[2], region[3]), output, format)?;
+            }
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark ui") });
+        self.draw_ui_layer(&mut encoder, output, format, world);
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+}
+
+/// A texture a camera draws into, with room for its smaller mips.
+pub(crate) fn target_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("spark render target"),
+        size: crate::gpu_util::extent((width, height)),
+        mip_level_count: crate::mips::mip_levels(width, height),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: COLOR_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    })
+}

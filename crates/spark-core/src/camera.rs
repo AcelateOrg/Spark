@@ -26,6 +26,9 @@ pub struct Camera {
     /// editors); `fov` is then ignored.
     #[reflect(range = 0.001..=f32::MAX, clamp, unit = "m", lua = "ortho")]
     pub ortho: Option<f32>,
+    /// Render layers the camera draws, one bit each: objects on none of them are left out (they still cast shadows).
+    #[reflect(lua = "layers")]
+    pub layers: u32,
 }
 
 /// The `camera` component of an object (ADR 0005, section 5): a camera that sits at the object's place. Position and
@@ -56,6 +59,8 @@ pub struct CameraNode {
     /// `Some(height)` = orthographic camera showing `height` meters vertically; `fov` is then ignored.
     #[reflect(range = 0.001..=f32::MAX, clamp, unit = "m")]
     pub ortho: Option<f32>,
+    /// Render layers the camera draws, one bit each.
+    pub layers: u32,
     /// Whether this camera can be the one the scene renders with. The first active camera node (in the order the
     /// camera components were added) is used; turn it off to hand over to the next one.
     pub active: bool,
@@ -71,7 +76,7 @@ impl Default for CameraNode {
 impl CameraNode {
     /// The lens of a camera (active).
     pub fn of(cam: &Camera) -> Self {
-        Self { fov: cam.fov, near: cam.near, far: cam.far, ortho: cam.ortho, active: true }
+        Self { fov: cam.fov, near: cam.near, far: cam.far, ortho: cam.ortho, layers: cam.layers, active: true }
     }
 
     /// Copies the lens into a camera (position and rotation are not touched).
@@ -80,12 +85,21 @@ impl CameraNode {
         cam.near = self.near;
         cam.far = self.far;
         cam.ortho = self.ortho;
+        cam.layers = self.layers;
     }
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        let mut cam = Self { position: Vec3::new(0.0, 3.0, 8.0), rotation: Quat::IDENTITY, fov: 60.0, near: 0.1, far: 500.0, ortho: None };
+        let mut cam = Self {
+            position: Vec3::new(0.0, 3.0, 8.0),
+            rotation: Quat::IDENTITY,
+            fov: 60.0,
+            near: 0.1,
+            far: 500.0,
+            ortho: None,
+            layers: crate::material::ALL_LAYERS,
+        };
         cam.look_at(Vec3::ZERO);
         cam
     }

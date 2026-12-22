@@ -38,6 +38,44 @@ impl Renderer {
             }
             self.queue.write_buffer(&self.shaders[i].params, 0, &data.values);
         }
+        self.warm_shaders();
+    }
+
+    /// Builds the pipelines of shaders that were loaded but not drawn yet, in the variants the game already draws with.
+    /// The driver takes tens of milliseconds for one: better while a level loads than when its first explosion appears.
+    fn warm_shaders(&mut self) {
+        const MOST: usize = 8;
+        for kind in [ShaderKind::Surface, ShaderKind::Post] {
+            if !self.shaders.iter().any(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
+                continue;
+            }
+            let base = if kind == ShaderKind::Surface { &self.default_surface } else { &self.copy_post };
+            let mut keys: Vec<PipelineKey> = Vec::new();
+            for shader in std::iter::once(base).chain(self.shaders.iter().filter(|s| s.kind == kind)) {
+                for (key, pipeline) in &shader.pipelines {
+                    // The debug views are looked at on purpose: no game waits for them.
+                    let debug = key.1 & (VARIANT_WIREFRAME | VARIANT_OVERDRAW) != 0;
+                    if pipeline.is_some() && !debug && !keys.contains(key) {
+                        keys.push(*key);
+                    }
+                }
+            }
+            // Plain variants first: the numbers grow with the rarer features.
+            keys.sort_unstable_by_key(|key| (key.1, key.2));
+            keys.truncate(MOST);
+            if keys.is_empty() {
+                continue; // nothing was drawn yet: the next frame knows the format
+            }
+            let layout = if kind == ShaderKind::Surface { &self.mesh_pipeline_layout } else { &self.post_pipeline_layout };
+            let device = &self.device;
+            spark_core::tasks::for_each_chunk(&mut self.shaders, 1, |_, shaders| {
+                for shader in shaders.iter_mut().filter(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
+                    for key in &keys {
+                        ensure_pipeline(device, layout, shader, *key);
+                    }
+                }
+            });
+        }
     }
 
     /// Uploads the parameters of the enabled built-in effects. A name mismatch is an engine bug

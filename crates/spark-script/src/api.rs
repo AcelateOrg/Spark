@@ -502,6 +502,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             with(lua, |w| w.assets.add_mesh_from(&MeshSource::Triangles { points: pts }).map(LuaMesh::new).map_err(rt))
         })?,
     )?;
+    mesh.set("plant", lua.create_function(crate::foliage::plant_mesh)?)?;
     mesh.set(
         "custom",
         lua.create_function(|lua, (positions, indices, uvs, normals): CustomMeshArgs| {
@@ -575,6 +576,14 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, c: Value| {
             let c = to_color(&c, "Texture.solid")?;
             cached_texture(lua, format!("solid {c:?}"), || ImageData::solid(c)).map(LuaTexture)
+        })?,
+    )?;
+    texture.set(
+        "target",
+        lua.create_function(|lua, (width, height): (u32, Option<u32>)| {
+            let width = whole_in_range(width, 1, 4096, "Texture.target: width")?;
+            let height = whole_in_range(height.unwrap_or(width), 1, 4096, "Texture.target: height")?;
+            with(lua, |w| Ok(LuaTexture(w.assets.add_render_target(width, height))))
         })?,
     )?;
     g.set("Texture", texture)?;
@@ -678,15 +687,11 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("find", lua.create_function(|lua, name: String| with(lua, |w| Ok(w.scene.find(&name).map(Obj))))?)?;
     g.set(
         "find_all",
-        lua.create_function(|lua, name: String| {
-            with(lua, |w| Ok(w.scene.objects().filter(|(_, o)| o.name == name).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
-        })?,
+        lua.create_function(|lua, name: String| with(lua, |w| Ok(w.scene.find_all(&name).into_iter().map(Obj).collect::<Vec<_>>())))?,
     )?;
     g.set(
         "find_all_tagged",
-        lua.create_function(|lua, tag: String| {
-            with(lua, |w| Ok(w.scene.objects().filter(|(_, o)| o.has_tag(&tag)).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
-        })?,
+        lua.create_function(|lua, tag: String| with(lua, |w| Ok(w.scene.find_all_tagged(&tag).into_iter().map(Obj).collect::<Vec<_>>())))?,
     )?;
     g.set(
         "destroy",
@@ -700,7 +705,7 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("camera", lua.create_userdata(Cam)?)?;
     g.set(
         "sun",
-        lua.create_function(|lua, (dir, c, ONum(intensity)): (Value, Value, ONum)| {
+        lua.create_function(|lua, (dir, c, ONum(intensity), layers): (Value, Value, ONum, Value)| {
             let dir = to_vec3(&dir, "sun direction")?;
             // A zero vector has no direction: an error, not a call that quietly keeps the old one.
             if dir.length_squared() < 1e-12 {
@@ -708,6 +713,7 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
             }
             let intensity = intensity.map(|i| non_negative(i, "sun intensity")).transpose()?;
             let c = if c.is_nil() { None } else { Some(to_color(&c, "sun color")?) };
+            let layers = if layers.is_nil() { None } else { Some(to_layers(&layers, "sun layers")?) };
             with(lua, |w| {
                 let sun = &mut w.scene.sun;
                 sun.direction = dir;
@@ -716,6 +722,9 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
                 }
                 if let Some(i) = intensity {
                     sun.intensity = i;
+                }
+                if let Some(l) = layers {
+                    sun.layers = l;
                 }
                 Ok(())
             })
@@ -960,12 +969,16 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::locale::install(lua, &g)?;
     crate::net::install(lua, &g)?;
     crate::nav::install(lua, &g)?;
+    crate::world_stream::install(lua, &g)?;
     crate::ai::install(lua)?;
     crate::decal::install(lua, &g)?;
+    crate::zones::install(lua, &g)?;
+    crate::label::install(lua, &g)?;
     crate::reflection_probe::install(lua, &g)?;
     crate::video::install(lua, &g)?;
     crate::tilemap::install(lua, &g)?;
     crate::terrain::install(lua, &g)?;
+    crate::foliage::install(lua, &g)?;
     crate::particles2d::install(lua, &g)?;
     crate::skeleton2d::install(lua, &g)?;
     crate::scene_api::install(lua, &g)?;
@@ -975,7 +988,6 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::timeline::install(lua)?;
     crate::debug_api::install(lua)?;
     crate::ui_api::install(lua)?;
-    crate::world_stream::install(lua, &g)?;
     g.set("window", lua.create_userdata(LuaWindow)?)?;
     Ok(())
 }

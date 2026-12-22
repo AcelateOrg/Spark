@@ -311,6 +311,21 @@ pub(crate) fn to_filter(v: &Value, what: &str) -> LuaResult<TextureFilter> {
     }
 }
 
+pub(crate) fn to_billboard(v: &Value, what: &str) -> LuaResult<spark_core::material::Billboard> {
+    if matches!(v, Value::Nil | Value::Boolean(false)) {
+        return Ok(spark_core::material::Billboard::None);
+    }
+    let name = to_str(v, what)?;
+    spark_core::material::Billboard::parse(&name)
+        .ok_or_else(|| rt(format!("{what}: unknown '{name}' (use \"full\", \"upright\" or \"none\")")))
+}
+
+/// A texture offset: a `vec3` whose x and y count.
+pub(crate) fn to_offset(v: &Value, what: &str) -> LuaResult<(f32, f32)> {
+    let o = to_vec3(v, what)?;
+    Ok((o.x, o.y))
+}
+
 /// Quaternion -> (pitch, yaw, roll) radians.
 pub(crate) fn euler(q: Quat) -> Vec3 {
     let (y, x, z) = q.to_euler(EulerRot::YXZ);
@@ -326,4 +341,34 @@ pub(crate) fn from_euler(v: Vec3) -> Quat {
 #[inline]
 pub(crate) fn try_mut<'a, T>(cell: &'a std::cell::RefCell<T>, what: &str) -> LuaResult<std::cell::RefMut<'a, T>> {
     cell.try_borrow_mut().map_err(|_| rt(format!("SPK-1000: {what} is already mutably borrowed (re-entrant Luau callback)")))
+}
+
+/// Extra solver passes of a body: a whole number from 0 to 64.
+/// Render layers: one number or a list of numbers, 1 to 20. The result has one bit per layer.
+pub(crate) fn to_layers(v: &Value, what: &str) -> LuaResult<u32> {
+    let one = |v: &Value| -> LuaResult<u32> {
+        let max = spark_core::material::MAX_RENDER_LAYERS;
+        let n = to_num64(v, what)?;
+        if n.fract() != 0.0 || !(1.0..=f64::from(max)).contains(&n) {
+            return Err(rt(format!("{what}: a render layer is a whole number from 1 to {max}, got {n}")));
+        }
+        Ok(1 << (n as u32 - 1))
+    };
+    match v {
+        Value::Table(t) => t.sequence_values::<Value>().try_fold(0, |mask, v| Ok(mask | one(&v?)?)),
+        v => one(v),
+    }
+}
+
+/// The list form of [`to_layers`].
+pub(crate) fn layers_table(lua: &Lua, mask: u32) -> LuaResult<Value> {
+    lua.create_sequence_from((0..spark_core::material::MAX_RENDER_LAYERS).filter(|b| mask & (1 << b) != 0).map(|b| b + 1)).map(Value::Table)
+}
+
+pub(crate) fn to_iterations(v: &Value, what: &str) -> LuaResult<u32> {
+    let n = to_num(v, what)?;
+    if n.fract() != 0.0 || !(0.0..=64.0).contains(&n) {
+        return Err(rt(format!("{what}: expected a whole number from 0 to 64, got {n}")));
+    }
+    Ok(n as u32)
 }

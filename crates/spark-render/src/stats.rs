@@ -92,6 +92,9 @@ pub struct SceneResidency {
     pub index_upload_bytes: u64,
     pub cull_upload_bytes: u64,
     pub indirect_upload_bytes: u64,
+    /// Copies of instance sets.
+    pub copies_buffer_bytes: u64,
+    pub copies_upload_bytes: u64,
 }
 
 /// Compute-selected terrain tiles and static glTF patches. The gpu_* counters share the asynchronous visibility readback

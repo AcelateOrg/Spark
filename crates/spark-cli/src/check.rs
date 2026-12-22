@@ -635,9 +635,17 @@ fn check_assets(dir: &Path, report: &mut Report) {
         let full = dir.join(&rel);
         let ext = rel.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let result = match ext.as_str() {
-            "wgsl" => std::fs::read_to_string(&full)
-                .map_err(|e| format!("cannot read: {e}"))
-                .and_then(|code| engine::shader::ShaderData::compile(&name, &code).map(|_| ())),
+            "wgsl" => {
+                let mut assets = engine::Assets::new();
+                assets.root = dir.to_path_buf();
+                assets.read_shader(&full).and_then(|(code, _)| {
+                    // A file without an entry function is a piece for `#include`: the shaders that use it are checked with it.
+                    if !engine::Assets::is_shader_entry(&code) {
+                        return Ok(());
+                    }
+                    engine::shader::ShaderData::compile(&name, &code).map(|_| ())
+                })
+            }
             ext if engine::ImageData::SOURCE_EXTENSIONS.contains(&ext) => engine::ImageData::load(&full).map(|_| ()),
             _ => engine::model::ModelData::load(&full, &mut engine::Assets::new()).map(|_| ()),
         };

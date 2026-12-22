@@ -38,7 +38,7 @@ use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
 use crate::particles::ParticleSpec;
 use crate::registry::registry;
-use crate::scene::{Fog, Object, ObjectId, Scene, ScriptComponent, Sky, Sun};
+use crate::scene::{Fog, Light, Object, ObjectId, Scene, ScriptComponent, Sky, Sun};
 use crate::world::World;
 
 /// Registry components whose file form is a plain map instead of a table of declared fields: `script` (free-form
@@ -479,12 +479,17 @@ fn take_asset_path(v: &mut Value, field: &str) -> Option<String> {
 /// Only these components keep a texture handle at runtime. Authored fields
 /// such as decal.texture are plain strings and must survive normalization
 /// directly, not reappear as a duplicate field after the default value.
-fn take_texture_path(component: &str, value: &mut Value) -> Option<String> {
-    match component {
-        "particles" | "trail" => take_asset_path(value, "texture"),
-        _ => None,
-    }
+fn take_texture_paths(component: &str, value: &mut Value) -> Vec<(&'static str, String)> {
+    let fields: &[&'static str] = match component {
+        "particles" | "trail" => &["texture"],
+        "light" => &LIGHT_ASSETS,
+        _ => &[],
+    };
+    fields.iter().filter_map(|field| take_asset_path(value, field).map(|path| (*field, path))).collect()
 }
+
+/// The fields of a [`Light`] that hold assets: project paths in scene files and commands.
+pub const LIGHT_ASSETS: [&str; 2] = ["cookie", "profile"];
 
 /// Takes the assets given as paths ([`MATERIAL_ASSETS`]) out of a material value: the typed [`Material`] holds handles.
 /// A plain string counts as a path.
@@ -514,15 +519,8 @@ impl World {
             return Ok(());
         }
         let texture = path.map(|p| self.assets.load_texture_ref(p)).transpose()?;
-        match field {
-            "texture" => material.texture = texture,
-            "normal_map" => material.normal_map = texture,
-            "orm_map" => material.orm_map = texture,
-            "emissive_map" => material.emissive_map = texture,
-            "sheen_color_map" => material.sheen_color_map = texture,
-            "sheen_roughness_map" => material.sheen_roughness_map = texture,
-            other => return Err(format!("a material has no asset field '{other}'")),
-        }
+        let slot = material.texture_slot_mut(field).ok_or_else(|| format!("a material has no asset field '{field}'"))?;
+        *slot = texture;
         Ok(())
     }
 
@@ -530,13 +528,7 @@ impl World {
     pub fn material_asset(&self, material: &Material, field: &str) -> Option<String> {
         match field {
             "shader" => material.shader.and_then(|s| self.assets.shader_path(s)),
-            "texture" => material.texture.and_then(|t| self.assets.texture_path(t)),
-            "normal_map" => material.normal_map.and_then(|t| self.assets.texture_path(t)),
-            "orm_map" => material.orm_map.and_then(|t| self.assets.texture_path(t)),
-            "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_path(t)),
-            "sheen_color_map" => material.sheen_color_map.and_then(|t| self.assets.texture_path(t)),
-            "sheen_roughness_map" => material.sheen_roughness_map.and_then(|t| self.assets.texture_path(t)),
-            _ => None,
+            _ => material.texture_slot(field).and_then(|t| self.assets.texture_path(t)),
         }
     }
 
@@ -546,13 +538,7 @@ impl World {
     pub fn material_asset_ref(&self, material: &Material, field: &str) -> Option<String> {
         match field {
             "shader" => material.shader.and_then(|s| self.assets.shader_ref(s)),
-            "texture" => material.texture.and_then(|t| self.assets.texture_ref(t)),
-            "normal_map" => material.normal_map.and_then(|t| self.assets.texture_ref(t)),
-            "orm_map" => material.orm_map.and_then(|t| self.assets.texture_ref(t)),
-            "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_ref(t)),
-            "sheen_color_map" => material.sheen_color_map.and_then(|t| self.assets.texture_ref(t)),
-            "sheen_roughness_map" => material.sheen_roughness_map.and_then(|t| self.assets.texture_ref(t)),
-            _ => None,
+            _ => material.texture_slot(field).and_then(|t| self.assets.texture_ref(t)),
         }
     }
 
@@ -589,6 +575,43 @@ impl World {
         if let Value::Map(pairs) = &mut v {
             for (k, val) in pairs.iter_mut().filter(|(k, _)| *k == "texture") {
                 if let Some(p) = self.emitter_asset(spec, k) {
+                    *val = Value::Asset(p);
+                }
+            }
+        }
+        v
+    }
+
+    /// Sets the `cookie` or `profile` of a light from a project path, loading the file. `None` clears it.
+    pub fn set_light_asset(&mut self, light: &mut Light, field: &str, path: Option<&str>) -> Result<(), String> {
+        if !LIGHT_ASSETS.contains(&field) {
+            return Err(format!("a light has no asset field '{field}'"));
+        }
+        let texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        if field == "cookie" {
+            light.cookie = texture
+        } else {
+            light.profile = texture
+        }
+        Ok(())
+    }
+
+    /// The project path of the `cookie` or `profile` of a light; `None` when it has none or it was made by code.
+    pub fn light_asset(&self, light: &Light, field: &str) -> Option<String> {
+        let texture = match field {
+            "cookie" => light.cookie,
+            "profile" => light.profile,
+            _ => None,
+        };
+        texture.and_then(|t| self.assets.texture_path(t))
+    }
+
+    /// A light as a document holds it: its pictures as their project paths where they have one.
+    pub fn light_value(&self, light: &Light) -> Value {
+        let mut v = light.to_value();
+        if let Value::Map(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut() {
+                if let Some(p) = self.light_asset(light, k) {
                     *val = Value::Asset(p);
                 }
             }
@@ -776,9 +799,7 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
     if name == "material" {
         paths.extend(take_material_paths(&mut v).into_iter().map(|(f, p)| (f.to_string(), p)));
     }
-    if let Some(p) = take_texture_path(name, &mut v) {
-        paths.push(("texture".to_string(), p));
-    }
+    paths.extend(take_texture_paths(name, &mut v).into_iter().map(|(f, p)| (f.to_string(), p)));
     let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
     res.map_err(ComponentError::Invalid)?;
     let Some(full) = (info.get)(&o) else {
@@ -833,7 +854,9 @@ fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
     let mut stack: Vec<ObjectId> = roots.iter().rev().copied().filter(|r| world.scene.get(*r).is_some_and(|o| !o.transient)).collect();
     while let Some(oid) = stack.pop() {
         let Some(id) = world.node_id(oid) else { continue };
-        let obj = world.scene[oid].clone();
+        let mut obj = world.scene[oid].clone();
+        // Files do not know where the origin is now.
+        obj.transform.position += crate::origin::offset(world, oid);
         let parent = obj.parent().and_then(|p| world.node_id(p));
         // What the engine made for this run is not part of the file, at any depth (with its own children).
         stack.extend(obj.child_ids().iter().rev().copied().filter(|c| !world.scene[*c].transient));
@@ -862,7 +885,8 @@ fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
             } else if let Some(v) = (c.get)(&obj) {
                 let v = match c.name {
                     "material" => world.material_value(&obj.material),
-                    "particles" => obj.emitter.map_or(v, |spec| world.emitter_value(&spec)),
+                    "light" => obj.light.map_or(v, |light| world.light_value(&light)),
+                    "particles" => obj.emitter.as_ref().map_or(v, |spec| world.emitter_value(spec)),
                     "trail" => obj.trail.map_or(v, |spec| world.trail_value(&spec)),
                     _ => v,
                 };
@@ -1025,7 +1049,12 @@ pub fn textures_in_use(scene: &Scene) -> HashSet<crate::assets::TextureId> {
 }
 
 pub(crate) fn object_textures(object: &Object) -> impl Iterator<Item = crate::assets::TextureId> {
-    object.material.textures().chain(object.emitter.and_then(|e| e.texture)).chain(object.trail.and_then(|t| t.texture))
+    object
+        .material
+        .textures()
+        .chain(object.emitter.as_ref().and_then(|e| e.texture))
+        .chain(object.trail.and_then(|t| t.texture))
+        .chain(object.light.into_iter().flat_map(|l| [l.cookie, l.profile]).flatten())
 }
 
 /// After a level was replaced: the textures, models and cubemaps its file loaded that nothing uses any more (and game
@@ -1138,6 +1167,7 @@ fn build_staged(
     // stay (with their handles and state) until the new ones exist. No capture is made, so hierarchies of any depth can
     // be replaced, and a document that fails while being built gives the old objects back exactly as they were.
     let old_roots: Vec<ObjectId> = replace.iter().filter_map(|n| world.find_node(n)).collect();
+    let in_place = matches!(placement, RootPlacement::InPlace);
     let steps = match placement {
         RootPlacement::At { parent, first_index } => root_docs
             .into_iter()
@@ -1164,6 +1194,10 @@ fn build_staged(
     // reused by an additive load. Keep the saved table untouched until the batch commits.
     prefabs.forget_many(released.iter().map(|(_, id)| id).chain(&applied.changed));
     world.prefabs = prefabs;
+    if doc.kind == FileKind::Scene || in_place {
+        let made = root_ids.iter().filter_map(|id| world.find_node(id)).collect();
+        crate::origin::settle(world, made);
+    }
     // The document loaded: its layer names now belong to the world, where they stay after its bodies die.
     world.physics.claim_layers(&names3d);
     world.physics2d.claim_layers(&names2d);
@@ -1294,11 +1328,18 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
         }
         let mut v = v.clone();
         let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
-        let texture = take_texture_path(name, &mut v);
+        let textures = take_texture_paths(name, &mut v);
         let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
         res.map_err(|e| fail(name, ComponentError::Invalid(e)))?;
-        if let Some(path) = texture {
+        for (field, path) in textures {
             match name.as_str() {
+                "light" => {
+                    let mut light = o.light.unwrap_or_default();
+                    world
+                        .set_light_asset(&mut light, field, Some(&path))
+                        .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', light.{field}: {e}", n.id))))?;
+                    o.light = Some(light);
+                }
                 "trail" => {
                     let mut spec = o.trail.ok_or_else(|| {
                         fail(
@@ -1312,7 +1353,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
                     o.trail = Some(spec);
                 }
                 _ => {
-                    let mut spec = o.emitter.ok_or_else(|| {
+                    let mut spec = o.emitter.clone().ok_or_else(|| {
                         fail(
                             name,
                             ComponentError::Invalid(ReflectError::WrongType {
@@ -1345,15 +1386,18 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.cloth = o.cloth;
     d.light = o.light;
     d.camera = o.camera;
-    d.emitter = o.emitter;
+    d.emitter = o.emitter.clone();
     d.trail = o.trail;
     d.spline = o.spline;
     d.decal = o.decal;
     d.reflection_probe = o.reflection_probe;
+    d.water = o.water;
+    d.foliage = o.foliage;
     d.camera_rig = o.camera_rig;
     d.destructible = o.destructible;
     d.terrain_spec = o.terrain_spec;
     d.nav_agent = o.nav_agent;
+    d.sequence = o.sequence;
     d.nav_obstacle = o.nav_obstacle;
     // The animator is plain data of the object (no handles), so a level with one keeps it on the way in; capture reads it
     // back through the registry like every other component, which is what makes a save after a load write it again.

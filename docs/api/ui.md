@@ -2,7 +2,7 @@
 
 > Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -118,8 +118,10 @@ end
 
 **Application services.** These calls return a `Loading` handle. Check `ready` and `failed` before calling `:get()`.
 
-- `jobs.compute(source, input?)` runs a Luau chunk in a fresh VM with a 16 MiB memory limit and a 250 ms execution budget.
-  The chunk receives plain data as `...` and returns plain data. It shares no game globals.
+- `jobs.compute(source, input?, options?)` runs a Luau chunk in a fresh VM on another core. The chunk receives plain data as
+  `...` and returns plain data (up to 16 MiB each way). It shares no game globals. It may run for 0.25 s and use 16 MiB of
+  memory; `{ time_limit = 5, memory_limit = 128 }` raises that, up to 60 s and 512 MiB. Start several jobs to use several
+  cores: there is one worker per core, less the one that draws the game.
 - `jobs.fetch(url)` gets UTF-8 from an HTTPS host declared in `http_hosts` in `game.toml`, returning `{ status, text }`.
   It uses port 443, public DNS addresses, TLS verification, a 1 MiB body limit and a ten-second request budget.
 - `storage.read_text(name)`, `storage.write_text(name, text)`, `storage.list()` and `storage.remove(name)` use the game's
@@ -212,16 +214,16 @@ ui.hovered() -> boolean
 
 ### `jobs` (table)
 
-Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+Background jobs: the work runs on a worker thread, the frame only collects the result (one worker per CPU core less one, at least 4).
 
 ```luau
 jobs.read_text(path: string) -> Loading
-jobs.compute(source: string, input: any?) -> Loading
+jobs.compute(source: string, input: any?, options: { time_limit: number?, memory_limit: number? }?) -> Loading
 jobs.fetch(url: string) -> Loading
 ```
 
 - `read_text`: a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
-- `compute`: runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data
+- `compute`: runs a Luau chunk in a fresh bounded VM on another core; the chunk receives input as ... and returns plain data. time_limit in seconds (default 0.25, up to 60), memory_limit in MiB (default 16, up to 512)
 - `fetch`: UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
 
 ### `dialogs` (table)

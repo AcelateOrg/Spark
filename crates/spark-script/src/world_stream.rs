@@ -313,7 +313,8 @@ impl WorldStream {
             Some(target) => world.scene.get(target).map(|_| world.scene.world_position(target)),
             None => Some(world.scene.camera.position),
         };
-        config.grid.cell_of(position.unwrap_or(world.scene.camera.position))
+        // Cells are numbered from where the origin of the world was at first.
+        config.grid.cell_of(position.unwrap_or(world.scene.camera.position) + world.origin.at())
     }
 
     /// Cells that should be loaded now, nearest first (distance, then X, then Z: deterministic).
@@ -809,8 +810,8 @@ fn stats_call(lua: &Lua) -> LuaResult<Table> {
 }
 
 fn on_call(lua: &Lua, (event, f, opts): (String, Function, Option<Table>)) -> LuaResult<crate::flow::LuaListener> {
-    if event != "cell_loaded" && event != "cell_unloaded" {
-        return Err(rt(format!("world.on: unknown event '{event}' (allowed: cell_loaded, cell_unloaded)")));
+    if !matches!(event.as_str(), "cell_loaded" | "cell_unloaded" | "origin_shifted") {
+        return Err(rt(format!("world.on: unknown event '{event}' (allowed: cell_loaded, cell_unloaded, origin_shifted)")));
     }
     let opts = opts.map(Value::Table).unwrap_or(Value::Nil);
     crate::flow::listen(lua, &event, f, &opts, false, None)
@@ -824,7 +825,45 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     ns.set("cells", lua.create_function(|lua, ()| cells_call(lua))?)?;
     ns.set("stats", lua.create_function(|lua, ()| stats_call(lua))?)?;
     ns.set("on", lua.create_function(on_call)?)?;
+    ns.set(
+        "shift",
+        lua.create_function(|lua, to: Value| {
+            let to = to_vec3(&to, "world.shift")?;
+            with(lua, |w| Ok(vv(w.shift_origin(to))))
+        })?,
+    )?;
+    ns.set(
+        "auto_shift",
+        lua.create_function(|lua, distance: Option<Num>| {
+            let distance = distance.map_or(0.0, |d| d.0);
+            if !(distance == 0.0 || (distance.is_finite() && distance >= spark_core::origin::STEP)) {
+                return Err(rt(format!(
+                    "world.auto_shift: the distance is 0 (off) or at least {} m, got {distance}",
+                    spark_core::origin::STEP
+                )));
+            }
+            with(lua, |w| {
+                w.origin.distance = distance;
+                Ok(())
+            })
+        })?,
+    )?;
+    ns.set("origin", lua.create_function(|lua, ()| with(lua, |w| Ok(vv(w.origin.at()))))?)?;
+    ns.set(
+        "offset",
+        lua.create_function(|lua, of: mlua::AnyUserData| {
+            let id = of.borrow::<crate::types::Obj>().map(|o| o.0).ok();
+            with(lua, |w| Ok(vv(id.map_or(w.origin.at(), |id| spark_core::origin::offset(w, id)))))
+        })?,
+    )?;
     g.set("world", ns)?;
+    Ok(())
+}
+
+/// Before anything else a frame runs: the game hears that every position has changed.
+pub(crate) fn tell_shift(lua: &Lua) -> LuaResult<()> {
+    let Some(by) = with(lua, |w| Ok(w.origin.take_moved()))? else { return Ok(()) };
+    crate::runtime::emit(lua, "origin_shifted", mlua::MultiValue::from_vec(vec![Value::Vector(vv(by))]))?;
     Ok(())
 }
 

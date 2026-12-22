@@ -6,12 +6,15 @@ use std::ops::Range;
 
 use spark_core::ObjectId;
 
+/// An object and which of its records: a second one while levels of detail swap, one per level for an instance set.
+pub(crate) type SlotKey = (ObjectId, u8);
+
 /// In Scene::iter order (strictly increasing object index), also the order of the candidate array.
 /// The free list and the live rows together always cover 0..high_water with no gaps or duplicates.
 #[derive(Default)]
 pub(crate) struct ObjectSlots {
-    rows: Vec<(ObjectId, u32)>,
-    next: Vec<(ObjectId, u32)>,
+    rows: Vec<(SlotKey, u32)>,
+    next: Vec<(SlotKey, u32)>,
     free: Vec<u32>,
 }
 
@@ -26,7 +29,7 @@ impl ObjectSlots {
 
     /// Keep surviving generations in place. Retire *all* old rows before assigning new ones:
     /// replacing a high-index node with a low-index node must not temporarily double the allocation.
-    pub(crate) fn sync(&mut self, ids: impl ExactSizeIterator<Item = ObjectId> + Clone) {
+    pub(crate) fn sync(&mut self, ids: impl ExactSizeIterator<Item = SlotKey> + Clone) {
         if self.rows.len() == ids.len() && self.rows.iter().map(|r| r.0).eq(ids.clone()) {
             return;
         }
@@ -34,9 +37,10 @@ impl ObjectSlots {
         let mut old = self.rows.iter().copied().peekable();
         self.next.clear();
         self.next.reserve(ids.len());
+        let place = |k: SlotKey| (k.0.index(), k.1);
         for id in ids {
-            debug_assert!(self.next.last().is_none_or(|r| r.0.index() < id.index()));
-            while old.peek().is_some_and(|r| r.0.index() < id.index()) {
+            debug_assert!(self.next.last().is_none_or(|r| place(r.0) < place(id)));
+            while old.peek().is_some_and(|r| place(r.0) < place(id)) {
                 if let Some((_, slot)) = old.next() {
                     self.free.push(slot);
                 }

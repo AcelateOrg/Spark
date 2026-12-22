@@ -137,9 +137,16 @@ fn load_impl(
         && let Ok(encoded) = spark_types::vfs::read(&cache)
         && let Some(model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| read_dependency(&path, file))
     {
-        return Ok(model);
+        return Ok(refined(model, &path));
     }
-    PreparedModelWithStreams::read(path, stamp, bytes, cancelled, with_streams)
+    let source = path.clone();
+    PreparedModelWithStreams::read(path, stamp, bytes, cancelled, with_streams).map(|model| refined(model, &source))
+}
+
+/// The clips as the settings file next to the model wants them. A cache holds them as the source has them.
+pub fn refined(mut model: PreparedModelWithStreams, path: &Path) -> PreparedModelWithStreams {
+    crate::clips::refine(&mut model.prepared.model, path);
+    model
 }
 
 pub fn is_current(path: &Path, source: &[u8], cache: &[u8], lod: bool) -> bool {

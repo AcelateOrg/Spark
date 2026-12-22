@@ -393,6 +393,19 @@ impl Cloth {
         }
     }
 
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for p in &mut self.particles {
+            p.position += by;
+            p.previous += by;
+        }
+        self.node_pins.values_mut().for_each(|pin| pin.position += by);
+        for collider in &mut self.colliders {
+            if let ClothCollider::Sphere { center, .. } = collider {
+                *center += by;
+            }
+        }
+    }
+
     fn resolve_pins(&mut self, scene: &Scene) {
         if self.node_pins.is_empty() {
             return;

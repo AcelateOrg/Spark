@@ -86,6 +86,7 @@ pub(super) struct Viewer<'a> {
     pub(super) failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     pub(super) scene_events: Vec<SceneEvent>,
     pub(super) history: &'a mut super::history::HistoryPanel,
+    pub(super) sequencer: &'a mut super::sequencer::TimelinePanel,
     pub(super) pinned_tabs: &'a [String],
     /// The panel under the pointer.
     pub(super) hovered: Option<Tab>,
@@ -302,6 +303,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Debug => plain(icon::BUG, t("tab.debug")),
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
+            Tab::Timeline => plain(icon::FIRST_FRAME, t("tab.timeline")),
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
             Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
             Tab::Hierarchy if self.play_panels => plain(icon::RUN, t("studio.runtime")),
@@ -412,6 +414,10 @@ impl TabViewer for Viewer<'_> {
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::History => match self.scene.as_mut() {
                 Some(doc) => self.history.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
+            Tab::Timeline => match self.scene.as_mut() {
+                Some(doc) => self.sequencer.ui(ui, doc, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::Problems => self.problems.ui(
@@ -576,11 +582,12 @@ impl TabViewer for Viewer<'_> {
             }
         };
         match active {
-            Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
+            Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Timeline | Tab::Scene => {
                 for (glyph, label, tab) in [
                     (icon::UNDO, t("tab.history"), Tab::History),
                     (icon::BUG, t("tab.debug"), Tab::Debug),
                     (icon::PROFILER, t("tab.profiler"), Tab::Profiler),
+                    (icon::FIRST_FRAME, t("tab.timeline"), Tab::Timeline),
                     (icon::LIVE, t("tab.scene"), Tab::Scene),
                 ] {
                     open(ui, glyph, label, Action::ShowTab(tab));

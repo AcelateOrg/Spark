@@ -385,10 +385,13 @@ pub(crate) fn stage_pass_name(stage: &Stage) -> &'static str {
         StageEntry::BloomBlur => "fx:bloom:blur",
         StageEntry::SsaoAo => "fx:ssao:ao",
         StageEntry::TaaSharpen => "fx:taa:sharpen",
+        StageEntry::FlareBright => "fx:lens_flare:bright",
+        StageEntry::FlareGhosts => "fx:lens_flare:ghosts",
         StageEntry::Spark => match stage.shader {
             ShaderRef::Fx(PostFxKind::Bloom) => "fx:bloom:composite",
             ShaderRef::Fx(PostFxKind::Ssao) => "fx:ssao:composite",
             ShaderRef::Fx(PostFxKind::Taa) => "fx:taa:resolve",
+            ShaderRef::Fx(PostFxKind::LensFlare) => "fx:lens_flare:composite",
             ShaderRef::Fx(kind) => fx_prefix(kind),
             ShaderRef::Copy => "post:copy",
             _ => "post:shader",
@@ -412,6 +415,8 @@ pub(crate) fn fx_prefix(kind: PostFxKind) -> &'static str {
         PostFxKind::Vignette => "fx:vignette",
         PostFxKind::Taa => "fx:taa",
         PostFxKind::AutoExposure => "fx:auto_exposure",
+        PostFxKind::Lut => "fx:lut",
+        PostFxKind::LensFlare => "fx:lens_flare",
     }
 }
 

@@ -51,10 +51,24 @@ fn link(t: Table) -> LuaResult<NavLink> {
     })
 }
 
-fn bake_surface(lua: &Lua, opts: Table, mesh: bool) -> LuaResult<usize> {
+#[derive(Clone, Copy, PartialEq)]
+enum Surface {
+    Grid,
+    Mesh,
+    /// A large grid, tile by tile.
+    World,
+}
+
+fn bake_surface(lua: &Lua, opts: Table, kind: Surface) -> LuaResult<usize> {
+    let mesh = kind == Surface::Mesh;
+    let (mut wait, mut speed) = (false, 2);
     let mut s = NavSpec::default();
     let (mut areas, mut links) = (Vec::new(), Vec::new());
-    let name = if mesh { "nav.bake_mesh" } else { "nav.bake" };
+    let name = match kind {
+        Surface::Grid => "nav.bake",
+        Surface::Mesh => "nav.bake_mesh",
+        Surface::World => "nav.world",
+    };
     for pair in opts.pairs::<String, Value>() {
         let (k, v) = pair?;
         let at = format!("{name}: {k}");
@@ -71,6 +85,8 @@ fn bake_surface(lua: &Lua, opts: Table, mesh: bool) -> LuaResult<usize> {
                 Value::Table(l) => s.query.layers = l.clone().sequence_values::<String>().collect::<LuaResult<_>>()?,
                 v => s.query.layers = vec![to_str(v, &at)?],
             },
+            "wait" if kind == Surface::World => wait = to_bool(&v, &at)?,
+            "speed" if kind == Surface::World => speed = whole_in_range(positive(to_num(&v, &at)?, &at)? as u32, 1, 256, &at)? as usize,
             "areas" | "links" if mesh => {
                 let Value::Table(t) = v else { return Err(rt(format!("{at}: expected a list"))) };
                 let max = if k == "areas" { 128 } else { 4096 };
@@ -86,7 +102,11 @@ fn bake_surface(lua: &Lua, opts: Table, mesh: bool) -> LuaResult<usize> {
                 }
             }
             _ => {
-                let extra = if mesh { ", areas, links" } else { "" };
+                let extra = match kind {
+                    Surface::Grid => "",
+                    Surface::Mesh => ", areas, links",
+                    Surface::World => ", wait, speed",
+                };
                 return Err(rt(format!(
                     "{name}: unknown option '{k}' (allowed: min, max, cell, radius, height, step, slope, ignore, layers{extra})"
                 )));
@@ -95,7 +115,9 @@ fn bake_surface(lua: &Lua, opts: Table, mesh: bool) -> LuaResult<usize> {
     }
     with(lua, |w| {
         // Large bakes are engine work, not a script that hangs.
-        if mesh {
+        if kind == Surface::World {
+            crate::untimed(|| nav::bake_world(w, &s, speed, wait)).map_err(rt)
+        } else if mesh {
             let mesh = crate::untimed(|| nav::bake_mesh(w, &s, &areas, &links)).map_err(rt)?;
             let n = mesh.polygons().len();
             w.nav_mut().set_mesh(mesh);
@@ -190,8 +212,19 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     lua.set_named_registry_value(LINK_CALLBACKS, lua.create_table()?)?;
     let t = lua.create_table()?;
-    t.set("bake", lua.create_function(|lua, opts: Table| bake_surface(lua, opts, false))?)?;
-    t.set("bake_mesh", lua.create_function(|lua, opts: Table| bake_surface(lua, opts, true))?)?;
+    t.set("bake", lua.create_function(|lua, opts: Table| bake_surface(lua, opts, Surface::Grid))?)?;
+    t.set("bake_mesh", lua.create_function(|lua, opts: Table| bake_surface(lua, opts, Surface::Mesh))?)?;
+    t.set("world", lua.create_function(|lua, opts: Table| bake_surface(lua, opts, Surface::World))?)?;
+    t.set("ready", lua.create_function(|lua, ()| with(lua, |w| Ok(nav::ready(w))))?)?;
+    t.set(
+        "refresh",
+        lua.create_function(|lua, (min, max): (Value, Value)| {
+            with(lua, |w| {
+                let (a, b) = (to_point(w, &min, "nav.refresh: min")?, to_point(w, &max, "nav.refresh: max")?);
+                Ok(nav::refresh(w, a.min(b), a.max(b)))
+            })
+        })?,
+    )?;
     t.set(
         "polygons",
         lua.create_function(|lua, (first, count): (Option<usize>, Option<usize>)| {

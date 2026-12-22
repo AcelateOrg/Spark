@@ -25,7 +25,7 @@ impl Renderer {
             return Ok(());
         }
         let mut visible = HashSet::new();
-        for mesh in candidates.iter().filter(|c| c.in_view).map(|c| c.mesh) {
+        for mesh in candidates.iter().filter(|c| c.in_view || c.set).map(|c| c.mesh) {
             if !visible.insert(mesh) {
                 continue;
             }

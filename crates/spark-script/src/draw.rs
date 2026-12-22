@@ -36,7 +36,7 @@ fn to_vec2(v: &Value, what: &str) -> LuaResult<Vec2> {
 }
 
 /// Text accepts strings and numbers (`draw.text(score, ...)`).
-fn to_text(v: &Value, what: &str) -> LuaResult<String> {
+pub(crate) fn to_text(v: &Value, what: &str) -> LuaResult<String> {
     match v {
         Value::String(s) => Ok(s.to_string_lossy()),
         Value::Integer(i) => Ok(i.to_string()),

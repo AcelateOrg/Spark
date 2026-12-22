@@ -1224,7 +1224,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Mod
                     joints.push(j);
                     weights.push(w);
                 }
-                Some(SkinWeights { joints, weights })
+                Some(SkinWeights::new(joints, weights))
             } else {
                 None
             };

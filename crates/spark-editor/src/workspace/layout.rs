@@ -165,6 +165,9 @@ impl Workspace {
         crate::scene::set_finish_edit(&ctx, false);
         let rejected = actions.iter().any(|a| matches!(a, Action::Toast(true, _)));
         let mut result = self.dialogs(&ctx, settings, &mut actions);
+        if close {
+            self.finish_paint(toasts);
+        }
         for action in actions {
             if action.needs_scene_input()
                 && (rejected || self.editing_scene())
@@ -626,6 +629,7 @@ impl Workspace {
                     (Tab::Problems, t("tab.problems"), ""),
                     (Tab::Debug, t("tab.debug"), ""),
                     (Tab::Profiler, t("tab.profiler"), ""),
+                    (Tab::Timeline, t("tab.timeline"), ""),
                     (Tab::Scene, t("tab.scene"), ""),
                 ] {
                     let keys = match tab {
@@ -788,6 +792,7 @@ impl Workspace {
             failed_nodes: &self.failed_nodes,
             scene_events: Vec::new(),
             history: &mut self.history,
+            sequencer: &mut self.sequencer,
             pinned_tabs: &self.local.state.pinned_tabs,
             hovered: None,
             clicked_scene: None,

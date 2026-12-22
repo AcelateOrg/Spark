@@ -77,6 +77,14 @@ pub(crate) fn layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
 }
 
 impl Motion {
+    pub(crate) fn shift(&mut self, by: spark_core::Vec3) {
+        for pose in self.previous.values_mut().chain(self.current.values_mut()) {
+            for (at, by) in pose.model[3].iter_mut().zip(by.to_array()) {
+                *at += by;
+            }
+        }
+    }
+
     /// Swap before a CPU upload or a skinning dispatch; no readback and no buffer-to-buffer copy. If the scene is
     /// encoded again for the same frame the writer reuses its destination and the read side stays immutable.
     pub(crate) fn before_write(&mut self, device: &wgpu::Device, key: Source, vertices: &mut wgpu::Buffer, frame: u64) {
@@ -195,7 +203,7 @@ impl Motion {
     }
 }
 
-fn vertex_source<'a>(renderer: &'a Renderer, batch: &Batch3) -> Option<(Source, &'a wgpu::Buffer)> {
+pub(crate) fn vertex_source<'a>(renderer: &'a Renderer, batch: &Batch3) -> Option<(Source, &'a wgpu::Buffer)> {
     if let Some(id) = batch.skin {
         let draw = renderer.skinning.as_ref()?.draw(id)?;
         return Some((Source::Skin(id, draw.source), &draw.vertices));

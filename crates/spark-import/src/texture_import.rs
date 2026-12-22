@@ -179,7 +179,7 @@ pub fn load(root: &Path, path: &Path, source: &[u8]) -> Result<(ImageData, Optio
     {
         return Ok((image, Some(mips)));
     }
-    ImageData::decode(source).map(|image| (image, None)).map_err(|error| format!("cannot load image '{}': {error}", path.display()))
+    ImageData::decode_hdr(source).map(|image| (image, None)).map_err(|error| format!("cannot load image '{}': {error}", path.display()))
 }
 
 /// Encodes one RGBA8 level into the output vector, as the codec of the requested Format (BC3, BC5 or BC7).

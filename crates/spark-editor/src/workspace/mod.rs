@@ -28,6 +28,8 @@ mod problems;
 mod profiler;
 mod project_options;
 mod search;
+mod sequencer;
+pub(crate) use sequencer::Moment;
 mod terrain_brush;
 mod tilemap;
 mod transfer;
@@ -246,6 +248,8 @@ pub enum Tab {
     Debug,
     /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
     Profiler,
+    /// The `sequence` of an object: keys, clips, sounds, events and cameras over time.
+    Timeline,
     Scene,
     /// The game drawn inside the editor: fly camera + Play mode.
     Viewport,
@@ -395,6 +399,7 @@ pub struct Workspace {
     palette: Palette,
     search: search::TextSearch,
     history: history::HistoryPanel,
+    sequencer: sequencer::TimelinePanel,
     /// What the editor remembers about this project outside of it.
     local: crate::project_state::Store,
     marks_due: bool,
@@ -506,6 +511,7 @@ impl Workspace {
             palette: Palette::default(),
             search: Default::default(),
             history: Default::default(),
+            sequencer: Default::default(),
             local: crate::project_state::Store::load(&project.root),
             marks_due: false,
             clipboard: None,
@@ -655,6 +661,7 @@ impl Workspace {
                 self.profiler.profile_gpu = step == "profiler_gpu";
                 self.show_tab(Tab::Profiler);
             }
+            "timeline" => self.show_tab(Tab::Timeline),
             step if step.starts_with("tilemap:") || step.starts_with("asset:") => {
                 let Some((kind, relative)) = step.split_once(':') else { return };
                 let path = self.project.root.join(relative);
@@ -710,6 +717,18 @@ impl Workspace {
                     && let Err(error) = self.open_terrain_brush(target)
                 {
                     log::warn!("terrain preview unavailable: {error}");
+                }
+            }
+            // `paint:<object>:<tool>[:done]`
+            step if step.starts_with("paint:") => {
+                let mut parts = step.split(':').skip(1);
+                let (name, tool, done) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().is_some());
+                let Some(doc) = &mut self.scene else { return };
+                let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                let Some(row) = rows.iter().find(|r| doc.display_name(&r.id) == name) else { return };
+                doc.select(row.id.clone());
+                if let Err(e) = self.scene_view.paint_for_shot(doc, tool, done) {
+                    log::warn!("paint: {e}");
                 }
             }
             step if step.starts_with("import:") => {
@@ -838,6 +857,18 @@ impl Workspace {
         matches!(&self.dialog, Some(Dialog::TerrainBrush(brush)) if brush.pending())
     }
 
+    /// Puts brush strokes of the scene view into the document. `false` when they could not be stored.
+    pub(super) fn finish_paint(&mut self, toasts: &mut Toasts) -> bool {
+        let Some(doc) = &mut self.scene else { return true };
+        match self.scene_view.finish_paint(doc) {
+            Ok(()) => true,
+            Err(e) => {
+                toasts.error(e);
+                false
+            }
+        }
+    }
+
     pub(super) fn editing_scene(&self) -> bool {
         self.inspector.editing() || self.hierarchy.editing()
     }
@@ -846,7 +877,11 @@ impl Workspace {
     /// be committed even if the scene's saved revision is still current.
     fn pending_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<_> = self.docs.iter().filter(|d| d.is_dirty()).map(|d| d.path.clone()).collect();
-        if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty() || self.editing_scene() || self.material_preview.pending()) {
+        if let Some(scene) = self
+            .scene
+            .as_ref()
+            .filter(|s| s.is_dirty() || self.editing_scene() || self.scene_view.paint_pending() || self.material_preview.pending())
+        {
             files.push(scene.path().to_owned());
         }
         files.sort();
@@ -870,6 +905,7 @@ impl Workspace {
         self.editing_scene()
             || self.pending_brush()
             || self.material_preview.pending()
+            || self.scene_view.paint_pending()
             || self.docs.any_dirty()
             || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
     }

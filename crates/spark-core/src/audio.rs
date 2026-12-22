@@ -555,6 +555,22 @@ impl std::fmt::Debug for Audio {
 }
 
 impl Audio {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for sound in &mut self.spatial {
+            sound.last_pos += by;
+            if let SoundSource::Point(p) = &mut sound.source {
+                *p += by;
+            }
+        }
+        for zone in &mut self.reverb_zones {
+            zone.min += by;
+            zone.max += by;
+        }
+        if let Some(camera) = &mut self.last_camera {
+            *camera += by;
+        }
+    }
+
     pub fn set_backend(&mut self, backend: Box<dyn AudioBackend>) {
         // A speaker connected after a silent start has epoch zero too. It has never received
         // the game's mixer, even though its epoch can match the old backend's.

@@ -39,6 +39,24 @@ pub struct ModelNode {
 pub struct SkinWeights {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
+    #[serde(skip)]
+    normalized: std::sync::OnceLock<bool>,
+}
+
+impl SkinWeights {
+    pub fn new(joints: Vec<[u16; 4]>, weights: Vec<[f32; 4]>) -> Self {
+        Self { joints, weights, normalized: std::sync::OnceLock::new() }
+    }
+
+    /// Every vertex has finite, non-negative weights that sum to one. Checked once and remembered: the renderer asks for
+    /// every skinned part in every frame. Build new weights instead of editing the ones that were asked about.
+    pub fn normalized(&self) -> bool {
+        *self.normalized.get_or_init(|| {
+            self.weights.iter().all(|weights| {
+                weights.iter().all(|weight| weight.is_finite() && *weight >= 0.0) && (weights.iter().sum::<f32>() - 1.0).abs() < 1e-4
+            })
+        })
+    }
 }
 
 /// Part of a mesh with one material.
@@ -701,7 +719,7 @@ impl ModelData {
                                 if s > 0.0 { w.map(|x| x / s) } else { [1.0, 0.0, 0.0, 0.0] }
                             })
                             .collect();
-                        (joints.len() == positions.len() && weights.len() == positions.len()).then_some(SkinWeights { joints, weights })
+                        (joints.len() == positions.len() && weights.len() == positions.len()).then(|| SkinWeights::new(joints, weights))
                     }
                     _ => None,
                 };

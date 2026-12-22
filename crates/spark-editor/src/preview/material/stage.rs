@@ -91,6 +91,9 @@ impl Stage {
         material.normal_map = transfer.map(material.normal_map, true)?;
         material.orm_map = transfer.map(material.orm_map, true)?;
         material.emissive_map = transfer.map(material.emissive_map, false)?;
+        material.height_map = transfer.map(material.height_map, true)?;
+        material.detail_map = transfer.map(material.detail_map, false)?;
+        material.detail_normal_map = transfer.map(material.detail_normal_map, true)?;
         // KHR_materials_sheen: RGB is color, the roughness alpha is linear data.
         material.sheen_color_map = transfer.map(material.sheen_color_map, false)?;
         material.sheen_roughness_map = transfer.map(material.sheen_roughness_map, true)?;
@@ -119,6 +122,9 @@ impl Stage {
             normal_map: local.normal_map,
             orm_map: local.orm_map,
             emissive_map: local.emissive_map,
+            height_map: local.height_map,
+            detail_map: local.detail_map,
+            detail_normal_map: local.detail_normal_map,
             sheen_color_map: local.sheen_color_map,
             sheen_roughness_map: local.sheen_roughness_map,
             shader: local.shader,

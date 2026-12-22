@@ -33,6 +33,11 @@ impl Assets {
                 paths.insert(path.clone());
             }
         }
+        for (path, &id) in &self.shader_paths {
+            if self.shader(id).is_some_and(|s| s.includes.iter().any(|file| changes.contains(file))) {
+                paths.insert(path.clone());
+            }
+        }
         let mut meshes = HashSet::new();
         let mut errors = Vec::new();
         for path in paths {
@@ -50,8 +55,7 @@ impl Assets {
         let texture = self.texture_paths.get(path).copied().map(|id| fresh.load_texture(&relative).map(|_| id)).transpose()?;
         let cube = self.cubemap_paths.get(path).copied().map(|id| fresh.load_cubemap(&relative).map(|_| id)).transpose()?;
         if let Some(&id) = self.shader_paths.get(path) {
-            let code = crate::vfs::read_string(&self.resolve(&relative)?)?;
-            self.shaders[id.0 as usize].recompile(&code)?;
+            self.reload_shader(id, &self.resolve(&relative)?)?;
         }
         // Models are a different file type. Decode in their own asset arrays before remapping any handles.
         let meshes =

@@ -21,7 +21,37 @@ use crate::{loading, save};
 const FILE_LIMIT: usize = 1024 * 1024;
 const STORAGE_QUOTA: u64 = 32 * FILE_LIMIT as u64;
 const STORAGE_COUNT: usize = 256;
-const COMPUTE_LIMIT: Duration = Duration::from_millis(250);
+/// Plain data a computation takes and returns, each way.
+const COMPUTE_DATA: usize = 16 * FILE_LIMIT;
+const COMPUTE_SOURCE: usize = FILE_LIMIT;
+
+/// What one `jobs.compute` may use.
+#[derive(Clone, Copy)]
+struct ComputeLimits {
+    time: Duration,
+    memory: usize,
+}
+
+impl ComputeLimits {
+    /// `{ time_limit = seconds, memory_limit = MiB }`.
+    fn read(options: Option<mlua::Table>) -> mlua::Result<Self> {
+        let mut limits = Self { time: Duration::from_millis(250), memory: 16 * FILE_LIMIT };
+        let Some(options) = options else { return Ok(limits) };
+        for pair in options.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            let what = format!("jobs.compute: {key}");
+            let number = crate::convert::to_num(&value, &what)?;
+            match key.as_str() {
+                "time_limit" if (0.001..=60.0).contains(&number) => limits.time = Duration::from_secs_f32(number),
+                "time_limit" => return Err(rt("jobs.compute: time_limit must be 0.001 to 60 seconds")),
+                "memory_limit" if (1.0..=512.0).contains(&number) => limits.memory = (number * FILE_LIMIT as f32) as usize,
+                "memory_limit" => return Err(rt("jobs.compute: memory_limit must be 1 to 512 MiB")),
+                _ => return Err(rt(format!("jobs.compute: unknown option '{key}' (expected time_limit or memory_limit)"))),
+            }
+        }
+        Ok(limits)
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Settings {
@@ -34,15 +64,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let jobs: mlua::Table = globals.get("jobs")?;
     jobs.set(
         "compute",
-        lua.create_function(|lua, (source, input): (String, Value)| {
-            if source.len() > 64 * 1024 {
-                return Err(rt("jobs.compute: source is larger than 64 KiB"));
+        lua.create_function(|lua, (source, input, options): (String, Value, Option<mlua::Table>)| {
+            let limits = ComputeLimits::read(options)?;
+            if source.len() > COMPUTE_SOURCE {
+                return Err(rt("jobs.compute: source is larger than 1 MiB"));
             }
             let input = save::to_json_for(&input, "jobs.compute input", "send")?;
-            if serde_json::to_vec(&input).map_err(|error| rt(error.to_string()))?.len() > FILE_LIMIT {
-                return Err(rt("jobs.compute: input is larger than 1 MiB"));
+            if serde_json::to_vec(&input).map_err(|error| rt(error.to_string()))?.len() > COMPUTE_DATA {
+                return Err(rt("jobs.compute: input is larger than 16 MiB"));
             }
-            loading::service(lua, "compute", move |cancel| compute(&source, &input, cancel).map_err(|error| error.to_string()))
+            loading::service(lua, "compute", move |cancel| compute(&source, &input, limits, cancel).map_err(|error| error.to_string()))
         })?,
     )?;
     jobs.set(
@@ -158,15 +189,15 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     globals.set("dialogs", dialogs)
 }
 
-fn compute(source: &str, input: &Json, cancel: Arc<AtomicBool>) -> mlua::Result<Json> {
+fn compute(source: &str, input: &Json, limits: ComputeLimits, cancel: Arc<AtomicBool>) -> mlua::Result<Json> {
     let lua = Lua::new();
-    lua.set_memory_limit(16 * FILE_LIMIT)?;
+    lua.set_memory_limit(limits.memory)?;
     let globals = lua.globals();
     for name in ["os", "debug", "require", "loadstring", "print"] {
         globals.set(name, Value::Nil)?;
     }
     lua.sandbox(true)?;
-    let deadline = Instant::now() + COMPUTE_LIMIT;
+    let deadline = Instant::now() + limits.time;
     lua.set_interrupt(move |_| {
         if cancel.load(Ordering::Relaxed) {
             Err(rt("jobs.compute: cancelled"))
@@ -179,8 +210,8 @@ fn compute(source: &str, input: &Json, cancel: Arc<AtomicBool>) -> mlua::Result<
     let input = save::json_to_lua(&lua, input)?;
     let result = lua.load(source).set_name("=jobs.compute").call::<Value>(input)?;
     let result = save::to_json_for(&result, "jobs.compute output", "return")?;
-    if serde_json::to_vec(&result).map_err(|error| rt(error.to_string()))?.len() > FILE_LIMIT {
-        return Err(rt("jobs.compute: output is larger than 1 MiB"));
+    if serde_json::to_vec(&result).map_err(|error| rt(error.to_string()))?.len() > COMPUTE_DATA {
+        return Err(rt("jobs.compute: output is larger than 16 MiB"));
     }
     Ok(result)
 }

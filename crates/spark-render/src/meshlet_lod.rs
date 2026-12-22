@@ -44,13 +44,13 @@ impl Grid {
     fn new(data: &MeshData) -> Option<Self> {
         let row = *data.indices.get(4)?;
         let width = row.checked_sub(1)?;
-        if width < SIDE || width > spark_core::terrain::MAX_RESOLUTION as u32 || !width.is_multiple_of(SIDE) {
+        if width < SIDE || width > spark_core::terrain::WHOLE_RESOLUTION as u32 || !width.is_multiple_of(SIDE) {
             return None;
         }
         // (w+1)(h+1) grid vertices + 2(w+h) skirt vertices.
         let vertices = data.vertices.len();
         let height = ((vertices + 8) / (width as usize + 3)).checked_sub(3)?;
-        if height < SIDE as usize || height > spark_core::terrain::MAX_RESOLUTION || !height.is_multiple_of(SIDE as usize) {
+        if height < SIDE as usize || height > spark_core::terrain::WHOLE_RESOLUTION || !height.is_multiple_of(SIDE as usize) {
             return None;
         }
         let height = height as u32;
@@ -284,7 +284,7 @@ impl Renderer {
             }
             let ci = self.order[b.first as usize];
             let c = &self.candidates[ci as usize];
-            if !c.in_view {
+            if !c.in_view || c.fade != 0 {
                 continue;
             }
             let Some(obj) = world.scene.get(c.id) else { continue };

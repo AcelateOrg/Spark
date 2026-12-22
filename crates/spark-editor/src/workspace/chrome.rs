@@ -534,6 +534,7 @@ impl Workspace {
             (icon::WARN, Tab::Problems, "tab.problems"),
             (icon::BUG, Tab::Debug, "tab.debug"),
             (icon::PROFILER, Tab::Profiler, "tab.profiler"),
+            (icon::FIRST_FRAME, Tab::Timeline, "tab.timeline"),
             (icon::LIVE, Tab::Scene, "tab.scene"),
             (icon::MATERIAL, Tab::MaterialPreview, "tab.material_preview"),
             (icon::ANIMATOR, Tab::AnimationPreview, "tab.animation_preview"),

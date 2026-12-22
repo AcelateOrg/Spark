@@ -165,6 +165,7 @@ impl Rig {
             direction: turn * Vec3::new(0.68, if sunset { -0.4 } else { -1. }, -0.86).normalize(),
             color: if sunset { Color::hex(0xffbb81) } else { Color::WHITE },
             intensity: key,
+            ..Default::default()
         };
         for (id, pos, tint, power) in [
             (self.fill, Vec3::new(1.7, 0.24, 1.3), Color::hex(0xe9efff), fill),

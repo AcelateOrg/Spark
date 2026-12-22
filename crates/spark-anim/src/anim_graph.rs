@@ -89,6 +89,96 @@ pub enum Motion {
         y: String,
         points: Vec<(f32, f32, usize)>,
     },
+    /// A blend of blends, across one parameter (sorted by x) or two.
+    Tree {
+        x: String,
+        y: Option<String>,
+        points: Vec<(f32, f32, Motion)>,
+    },
+    /// The state is a group: entering it enters one of its states.
+    Group {
+        start: usize,
+        /// Goes back to the state it was left in.
+        remember: bool,
+    },
+}
+
+impl Motion {
+    fn params(&self, out: &mut BTreeMap<String, f32>) {
+        let (x, y) = match self {
+            Motion::Blend { param, .. } => (param, None),
+            Motion::Blend2D { x, y, .. } => (x, Some(y)),
+            Motion::Tree { x, y, points } => {
+                points.iter().for_each(|p| p.2.params(out));
+                (x, y.as_ref())
+            }
+            Motion::Clip(_) | Motion::Group { .. } => return,
+        };
+        for name in std::iter::once(x).chain(y) {
+            out.insert(name.clone(), 0.0);
+        }
+    }
+
+    /// Adds the clips with their share of `share`.
+    fn weigh(&self, params: &BTreeMap<String, f32>, share: f32, out: &mut Vec<(usize, f32)>) {
+        let value = |name: &String| params.get(name).copied().unwrap_or(0.0);
+        let mut add = |clip: usize, weight: f32| match out.iter_mut().find(|w| w.0 == clip) {
+            Some(w) => w.1 += weight * share,
+            None => out.push((clip, weight * share)),
+        };
+        match self {
+            Motion::Clip(c) => add(*c, 1.0),
+            Motion::Blend { param, points } => {
+                along_line(value(param), points.iter().map(|p| p.0)).for_each(|(i, w)| add(points[i].1, w));
+            }
+            Motion::Blend2D { x, y, points } => {
+                on_plane((value(x), value(y)), points.iter().map(|p| (p.0, p.1))).into_iter().for_each(|(i, w)| add(points[i].2, w));
+            }
+            Motion::Tree { x, y, points } => {
+                let shares: Vec<(usize, f32)> = match y {
+                    None => along_line(value(x), points.iter().map(|p| p.0)).collect(),
+                    Some(y) => on_plane((value(x), value(y)), points.iter().map(|p| (p.0, p.1))),
+                };
+                for (i, w) in shares {
+                    points[i].2.weigh(params, share * w, out);
+                }
+            }
+            Motion::Group { .. } => {}
+        }
+    }
+}
+
+/// The two neighbours of `v` on a sorted axis, with their weights.
+fn along_line(v: f32, points: impl ExactSizeIterator<Item = f32> + Clone) -> impl Iterator<Item = (usize, f32)> {
+    let last = points.len().saturating_sub(1);
+    let (a, b) = match points.clone().position(|p| p >= v) {
+        None => ((last, 1.0), None),
+        Some(next) => {
+            let mut near = points.skip(next.saturating_sub(1));
+            let (before, at) = (near.next().unwrap_or(v), near.next().unwrap_or(v));
+            if next == 0 || at == v {
+                ((next, 1.0), None)
+            } else {
+                let k = (v - before) / (at - before);
+                ((next - 1, 1.0 - k), Some((next, k)))
+            }
+        }
+    };
+    std::iter::once(a).chain(b)
+}
+
+/// Samples of a plane weighted by the inverse square of their distance (sum 1).
+fn on_plane((x, y): (f32, f32), points: impl Iterator<Item = (f32, f32)>) -> Vec<(usize, f32)> {
+    let mut weights = Vec::new();
+    for (i, (px, py)) in points.enumerate() {
+        let distance = (f64::from(x) - f64::from(px)).powi(2) + (f64::from(y) - f64::from(py)).powi(2);
+        if distance < 1e-12 {
+            return vec![(i, 1.0)];
+        }
+        weights.push((i, 1.0 / distance));
+    }
+    let total: f64 = weights.iter().map(|w| w.1).sum();
+    weights.into_iter().map(|(i, w)| (i, (w / total) as f32)).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +187,8 @@ pub struct State {
     pub motion: Motion,
     pub speed: f32,
     pub looping: bool,
+    /// The group it is in.
+    pub parent: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +201,16 @@ pub struct Transition {
     pub after: Option<f32>,
     /// Cross-fade (seconds).
     pub fade: f32,
+    /// Keeps the speed of the body instead of playing both clips during the fade.
+    pub inertial: bool,
+}
+
+/// A transition a machine took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    pub to: usize,
+    pub fade: f32,
+    pub inertial: bool,
 }
 
 /// A state machine of one model instance.
@@ -119,83 +221,77 @@ pub struct Machine {
     pub params: BTreeMap<String, f32>,
     /// Parameters that fall back to 0 when a transition uses them.
     pub triggers: Vec<String>,
+    /// Never a group.
     pub current: usize,
+    /// State each group was in last.
+    pub last: BTreeMap<usize, usize>,
 }
 
 impl Machine {
     /// Every parameter named by a blend or a condition exists (0 at first).
     pub fn new(states: Vec<State>, transitions: Vec<Transition>, triggers: Vec<String>, initial: usize) -> Self {
         let mut params: BTreeMap<String, f32> = triggers.iter().map(|t| (t.clone(), 0.0)).collect();
-        for s in &states {
-            match &s.motion {
-                Motion::Blend { param, .. } => {
-                    params.insert(param.clone(), 0.0);
-                }
-                Motion::Blend2D { x, y, .. } => {
-                    params.insert(x.clone(), 0.0);
-                    params.insert(y.clone(), 0.0);
-                }
-                Motion::Clip(_) => {}
-            }
-        }
+        states.iter().for_each(|s| s.motion.params(&mut params));
         for c in transitions.iter().flat_map(|t| &t.when) {
             params.insert(c.param.clone(), 0.0);
         }
-        Self { states, transitions, params, triggers, current: initial }
+        let mut machine = Self { states, transitions, params, triggers, current: initial, last: BTreeMap::new() };
+        machine.current = machine.inside(initial);
+        machine
+    }
+
+    /// The state that entering `state` ends in: itself, or one inside a group.
+    fn inside(&self, mut state: usize) -> usize {
+        for _ in 0..=self.states.len() {
+            let Motion::Group { start, remember } = self.states[state].motion else { break };
+            state = self.last.get(&state).copied().filter(|_| remember).unwrap_or(start);
+        }
+        state
+    }
+
+    /// The state and the groups it is in, inside out.
+    pub fn around(&self, state: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(state), |&s| self.states[s].parent).take(self.states.len())
+    }
+
+    /// The machine is in the state or in the group of that name.
+    pub fn is_in(&self, name: &str) -> bool {
+        self.around(self.current).any(|s| self.states[s].name == name)
     }
 
     /// The transition to take now; `progress` is how much of the current state has played (0..1, 1 = done once).
-    pub fn step(&mut self, progress: f32) -> Option<(usize, f32)> {
+    pub fn step(&mut self, progress: f32) -> Option<Step> {
+        let within = |state: usize| self.around(self.current).any(|s| s == state);
         let t = self.transitions.iter().find(|t| {
-            t.from.is_none_or(|f| f == self.current)
-                && (t.to != self.current || t.from.is_some())
+            t.from.is_none_or(within)
+                && (t.from.is_some() || !within(t.to))
                 && t.after.is_none_or(|a| progress >= a)
                 && t.when.iter().all(|c| c.holds(self.params.get(&c.param).copied().unwrap_or(0.0)))
         })?;
-        let (to, fade) = (t.to, t.fade);
+        let (to, fade, inertial) = (t.to, t.fade, t.inertial);
         for c in &t.when {
             if self.triggers.contains(&c.param) {
                 self.params.insert(c.param.clone(), 0.0);
             }
         }
-        self.current = to;
-        Some((to, fade))
+        let left: Vec<usize> = self.around(self.current).collect();
+        self.last.extend(left.windows(2).map(|w| (w[1], w[0])));
+        self.current = self.inside(to);
+        Some(Step { to: self.current, fade, inertial })
     }
 
     /// The clips of a state with their weights (sum 1).
     pub fn weights(&self, state: usize) -> Vec<(usize, f32)> {
-        match &self.states[state].motion {
-            Motion::Clip(c) => vec![(*c, 1.0)],
-            Motion::Blend { param, points } => {
-                let v = self.params.get(param).copied().unwrap_or(0.0);
-                let Some(next) = points.iter().position(|p| p.0 >= v) else { return vec![(points[points.len() - 1].1, 1.0)] };
-                if next == 0 || points[next].0 == v {
-                    return vec![(points[next].1, 1.0)];
-                }
-                let (a, b) = (points[next - 1], points[next]);
-                let k = (v - a.0) / (b.0 - a.0);
-                vec![(a.1, 1.0 - k), (b.1, k)]
-            }
-            Motion::Blend2D { x, y, points } => {
-                let (x, y) = (self.params.get(x).copied().unwrap_or(0.0), self.params.get(y).copied().unwrap_or(0.0));
-                let mut weights = BTreeMap::<usize, f64>::new();
-                for &(px, py, clip) in points {
-                    let distance = (f64::from(x) - f64::from(px)).powi(2) + (f64::from(y) - f64::from(py)).powi(2);
-                    if distance < 1e-12 {
-                        return vec![(clip, 1.0)];
-                    }
-                    *weights.entry(clip).or_default() += 1.0 / distance;
-                }
-                let total: f64 = weights.values().sum();
-                weights.into_iter().map(|(clip, weight)| (clip, (weight / total) as f32)).collect()
-            }
-        }
+        let mut out = Vec::new();
+        self.states[state].motion.weigh(&self.params, 1.0, &mut out);
+        out
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // The authored form: a state machine, blend spaces and event markers as data of an object
 
+use crate::bones::{BoneConstraint, SpringBones};
 use spark_reflect::Reflect;
 
 /// Most states of one machine.
@@ -218,11 +314,13 @@ pub struct BlendSample {
     pub y: f32,
     /// Clip played here, by the animation's name.
     pub clip: String,
+    /// A state whose clip or blend plays here instead: a blend inside a blend.
+    pub state: Option<String>,
 }
 
 impl Default for BlendSample {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, clip: String::new() }
+        Self { x: 0.0, y: 0.0, clip: String::new(), state: None }
     }
 }
 
@@ -270,7 +368,7 @@ impl Default for StateLayer {
     }
 }
 
-/// One state of the machine: a clip, or a blend space.
+/// One state of the machine: a clip, a blend space, or a group of other states (the ones that name it as `parent`).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct MachineState {
     /// Name the transitions and `initial` use.
@@ -286,11 +384,30 @@ pub struct MachineState {
     pub looping: bool,
     /// Overlays started on entering this state and removed on exit.
     pub layers: Vec<StateLayer>,
+    /// The group it is in: a state that plays nothing itself. Transitions from a group leave from all its states.
+    pub parent: Option<String>,
+    /// Of a group: the state it starts in (absent = its first one).
+    pub start: Option<String>,
+    /// Of a group: entering it again goes on in the state it was left in.
+    pub remember: bool,
+    /// Where the editor draws it.
+    pub place: Option<glam::Vec2>,
 }
 
 impl Default for MachineState {
     fn default() -> Self {
-        Self { name: String::new(), clip: None, blend_space: None, speed: 1.0, looping: true, layers: Vec::new() }
+        Self {
+            name: String::new(),
+            clip: None,
+            blend_space: None,
+            speed: 1.0,
+            looping: true,
+            layers: Vec::new(),
+            parent: None,
+            start: None,
+            remember: false,
+            place: None,
+        }
     }
 }
 
@@ -308,11 +425,13 @@ pub struct MachineTransition {
     /// Cross-fade, in seconds.
     #[reflect(range = 0.0..=100.0, clamp, unit = "s", step = 0.05)]
     pub fade: f32,
+    /// The body keeps its speed and flows into the new clip at once, instead of mixing both clips during the fade.
+    pub inertial: bool,
 }
 
 impl Default for MachineTransition {
     fn default() -> Self {
-        Self { from: None, to: String::new(), when: Vec::new(), after: None, fade: 0.2 }
+        Self { from: None, to: String::new(), when: Vec::new(), after: None, fade: 0.2, inertial: false }
     }
 }
 
@@ -365,6 +484,10 @@ pub struct AnimMachine {
     pub triggers: Vec<String>,
     /// Event markers, per clip.
     pub events: Vec<AnimMarker>,
+    /// Bones that follow other bones or objects. They work without states too.
+    pub constraints: Vec<BoneConstraint>,
+    /// Bones that swing: tails, hair, straps. They work without states too.
+    pub springs: Vec<SpringBones>,
 }
 
 /// A machine with its clips resolved to the indices of the model that plays it.
@@ -430,7 +553,29 @@ impl AnimMachine {
             if let Some(b) = &s.blend_space {
                 b.check(i)?;
             }
+            let at = |field: &str| format!("states[{i}].{field}");
+            if let Some(parent) = &s.parent {
+                let Some(group) = self.state(parent) else {
+                    return Err(bad(&at("parent"), format!("'{parent}' is not a state (states: {})", self.state_names())));
+                };
+                if group.clip.is_some() || group.blend_space.is_some() {
+                    return Err(bad(&at("parent"), format!("'{parent}' plays something itself, so it cannot be a group")));
+                }
+                let mut up = Some(group);
+                for _ in 0..self.states.len() {
+                    up = up.and_then(|g| self.state(g.parent.as_ref()?));
+                }
+                if up.is_some() {
+                    return Err(bad(&at("parent"), "the groups are inside each other in a circle".into()));
+                }
+            }
+            if let Some(start) = &s.start
+                && self.state(start).is_none_or(|c| c.parent.as_ref() != Some(&s.name))
+            {
+                return Err(bad(&at("start"), format!("'{start}' is not a state of this group")));
+            }
         }
+        crate::bones::check(&self.springs, &self.constraints)?;
         if !self.initial.is_empty() && !self.states.iter().any(|s| s.name == self.initial) {
             return Err(bad("initial", format!("'{}' is not a state (states: {})", self.initial, self.state_names())));
         }
@@ -501,6 +646,15 @@ impl AnimMachine {
         Ok(())
     }
 
+    fn state(&self, name: &str) -> Option<&MachineState> {
+        self.states.iter().find(|s| s.name == name)
+    }
+
+    /// Has bones to move but no clips to play: scripts do that.
+    pub fn only_bones(&self) -> bool {
+        self.states.is_empty() && !(self.springs.is_empty() && self.constraints.is_empty())
+    }
+
     fn state_names(&self) -> String {
         if self.states.is_empty() {
             return "none".into();
@@ -541,11 +695,13 @@ impl AnimMachine {
             }
             clip(name).ok_or_else(|| bad(field, format!("the model has no animation '{name}'")))
         };
+        let index_of = |name: &str| self.states.iter().position(|s| s.name == name).expect("a state the machine checked");
         let mut states = Vec::with_capacity(self.states.len());
         for (i, s) in self.states.iter().enumerate() {
             let at = format!("states[{i}]");
             let motion = match (&s.clip, &s.blend_space) {
                 (Some(name), None) => Motion::Clip(resolve(name, &format!("{at}.clip"))?),
+                (None, Some(b)) if b.samples.iter().any(|x| x.state.is_some()) => self.tree(b, &at, &resolve, 0)?,
                 (None, Some(b)) => {
                     if let Some(y) = &b.y {
                         let mut points = Vec::with_capacity(b.samples.len());
@@ -562,17 +718,20 @@ impl AnimMachine {
                     }
                 }
                 (Some(_), Some(_)) => return Err(bad(&at, "plays a clip and a blend space; set one of them".into())),
-                (None, None) => return Err(bad(&at, "plays nothing: set `clip` or `blend_space`".into())),
+                (None, None) => match self.states.iter().position(|c| c.parent.as_ref() == Some(&s.name)) {
+                    Some(first) => Motion::Group { start: s.start.as_deref().map_or(first, index_of), remember: s.remember },
+                    None => return Err(bad(&at, "plays nothing: set `clip` or `blend_space`".into())),
+                },
             };
             for (j, layer) in s.layers.iter().enumerate() {
                 resolve(&layer.clip, &format!("{at}.layers[{j}].clip"))?;
             }
-            states.push(State { name: s.name.clone(), motion, speed: s.speed, looping: s.looping });
+            let parent = s.parent.as_deref().map(index_of);
+            states.push(State { name: s.name.clone(), motion, speed: s.speed, looping: s.looping, parent });
         }
         if states.is_empty() {
             return Err("the animator has no states".into());
         }
-        let index_of = |name: &str| states.iter().position(|s| s.name == name).expect("a state the machine checked");
         let mut transitions = Vec::with_capacity(self.transitions.len());
         for (i, t) in self.transitions.iter().enumerate() {
             let when = t
@@ -581,7 +740,8 @@ impl AnimMachine {
                 .enumerate()
                 .map(|(j, c)| Condition::parse(c).map_err(|e| bad(&format!("transitions[{i}].when[{j}]"), e)))
                 .collect::<Result<Vec<_>, _>>()?;
-            transitions.push(Transition { from: t.from.as_deref().map(index_of), to: index_of(&t.to), when, after: t.after, fade: t.fade });
+            let from = t.from.as_deref().map(index_of);
+            transitions.push(Transition { from, to: index_of(&t.to), when, after: t.after, fade: t.fade, inertial: t.inertial });
         }
         if self.initial.is_empty() {
             return Err("the animator needs `initial`: the state it starts in".into());
@@ -593,6 +753,40 @@ impl AnimMachine {
         }
         markers.sort_by(|a, b| a.1.time.total_cmp(&b.1.time));
         Ok(BuiltMachine { states, transitions, triggers: self.triggers.clone(), initial, markers })
+    }
+
+    /// A blend with other states in it.
+    fn tree(
+        &self,
+        b: &BlendSpace,
+        at: &str,
+        resolve: &dyn Fn(&str, &str) -> Result<usize, String>,
+        depth: usize,
+    ) -> Result<Motion, String> {
+        let at = format!("{at}.blend_space.samples");
+        if depth > 8 {
+            return Err(bad(&at, "blends inside blends go more than 8 deep, or in a circle".into()));
+        }
+        let mut points = Vec::with_capacity(b.samples.len());
+        for sample in &b.samples {
+            let motion = match &sample.state {
+                None => Motion::Clip(resolve(&sample.clip, &at)?),
+                Some(name) => {
+                    let s =
+                        self.state(name).ok_or_else(|| bad(&at, format!("'{name}' is not a state (states: {})", self.state_names())))?;
+                    match (&s.clip, &s.blend_space) {
+                        (Some(clip), _) => Motion::Clip(resolve(clip, &at)?),
+                        (None, Some(inner)) => self.tree(inner, &at, resolve, depth + 1)?,
+                        (None, None) => return Err(bad(&at, format!("'{name}' plays nothing itself"))),
+                    }
+                }
+            };
+            points.push((sample.x, sample.y, motion));
+        }
+        if b.y.is_none() {
+            points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        Ok(Motion::Tree { x: b.x.clone(), y: b.y.clone(), points })
     }
 }
 
@@ -620,7 +814,7 @@ impl BlendSpace {
             if !s.x.is_finite() || !s.y.is_finite() {
                 return Err(bad(&at, "the coordinates must be finite numbers".into()));
             }
-            if s.clip.is_empty() {
+            if s.clip.is_empty() && s.state.is_none() {
                 return Err(bad(&format!("{at}.clip"), "a sample names the clip it plays".into()));
             }
             if self.samples.iter().take(i).any(|o| o.x == s.x && o.y == s.y) {

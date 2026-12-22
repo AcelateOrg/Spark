@@ -86,6 +86,8 @@ pub struct Param {
 pub const MAX_PARAMS_SIZE: usize = 256;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
+/// The object record, its copies and what moves them: surface shaders and the shadow passes.
+pub const OBJECT: &str = include_str!("shaders/object.wgsl");
 const SURFACE: &str = include_str!("shaders/surface.wgsl");
 const POST: &str = include_str!("shaders/post.wgsl");
 /// Sky bindings and helpers (`sky_color`, `ambient_light`): surface shaders and the skybox pass.
@@ -107,6 +109,8 @@ pub struct ShaderData {
     pub values: Vec<u8>,
     /// `texture1` / `texture2` (white when `None`).
     pub textures: [Option<TextureId>; 2],
+    /// Files the code took in with `#include`, to reload the shader when one of them changes.
+    pub includes: Vec<std::path::PathBuf>,
     /// Bumped when the code changes (hot reload); the renderer rebuilds its pipeline.
     pub version: u64,
     /// Whether the code's own `fn vertex` is used (`set_vertex`). Off = the engine's vertex stage and
@@ -213,8 +217,10 @@ pub fn compose_with(code: &str, kind: ShaderKind, vertex: bool) -> String {
             let vs = if vertex && defines_fn(code, "vertex") { "vertex" } else { "default_vertex" };
             let fs = if defines_fn(code, "fragment") { "fragment" } else { "default_fragment" };
             s.push_str(SKY);
+            s.push_str(OBJECT);
             let mut surface = SURFACE.replace("SPARK_VERTEX", vs).replace("SPARK_FRAGMENT", fs);
-            if vs == "vertex" {
+            // A shader whose vertices really are where they are drawn keeps the plain depth, and with it early depth tests.
+            if vs == "vertex" && !code.contains("spark_plain_depth") {
                 surface = surface.replace("fn spark_fs(", "fn spark_fs_raster(").replace("fn spark_fs_stable(", "fn spark_fs(");
             }
             s.push_str(&surface);
@@ -236,10 +242,16 @@ impl ShaderData {
         }
         let kind = if post { ShaderKind::Post } else { ShaderKind::Surface };
         let source = compose(code, kind);
-        let module = naga::front::wgsl::parse_str(&source).map_err(|e| ascii(e.emit_to_string_with_path(&source, name)))?;
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
-            .validate(&module)
-            .map_err(|e| ascii(e.emit_to_string_with_path(&source, name)))?;
+        let module = naga::front::wgsl::parse_str(&source).map_err(|e| {
+            let line = e.location(&source).map(|l| l.line_number);
+            in_included_file(ascii(e.emit_to_string_with_path(&source, name)), &source, name, line)
+        })?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default()).validate(&module).map_err(
+            |e| {
+                let line = e.location(&source).map(|l| l.line_number);
+                in_included_file(ascii(e.emit_to_string_with_path(&source, name)), &source, name, line)
+            },
+        )?;
         let (params, size) = params_layout(&module).map_err(|e| format!("{name}: {e}"))?;
         Ok(Self {
             name: name.to_string(),
@@ -249,6 +261,7 @@ impl ShaderData {
             params,
             values: vec![0; size.max(16)],
             textures: [None, None],
+            includes: Vec::new(),
             version: 0,
             vertex: true,
         })
@@ -337,6 +350,61 @@ impl ShaderData {
     }
 }
 
+/// First words of the line that starts an included file in the joined code.
+const FILE_MARK: &str = "// spark include: ";
+
+/// Finds a file named in another one: where it is and its text.
+pub type ReadInclude<'a> = &'a mut dyn FnMut(&str, &std::path::Path) -> Result<(std::path::PathBuf, String), String>;
+
+/// Joins a shader with the files its `#include "other.wgsl"` lines name. Every file is taken once, however often it is
+/// named, and goes behind the code: declarations in WGSL need no order, and the lines of the shader keep their numbers.
+/// `read(name, from)` finds a file named in the file `from` and returns where it is and its text; `show` is how
+/// messages name a file.
+pub fn join_includes(
+    path: &std::path::Path,
+    code: &str,
+    read: ReadInclude<'_>,
+    show: &dyn Fn(&std::path::Path) -> String,
+) -> Result<(String, Vec<std::path::PathBuf>), String> {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut out = String::with_capacity(code.len());
+    let mut queue = std::collections::VecDeque::from([(path.to_path_buf(), code.to_string())]);
+    while let Some((from, text)) = queue.pop_front() {
+        for (n, line) in text.lines().enumerate() {
+            let Some(rest) = line.trim_start().strip_prefix("#include") else {
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            };
+            let name = rest.trim().strip_prefix('"').and_then(|r| r.split_once('"')).map(|(name, _)| name).filter(|n| !n.is_empty());
+            let at = || format!("{}:{}", show(&from), n + 1);
+            let Some(name) = name else {
+                return Err(format!("{}: write #include \"file.wgsl\"", at()));
+            };
+            let (full, text) = read(name, &from).map_err(|e| format!("{}: #include \"{name}\": {e}", at()))?;
+            // The line stays, empty, so the ones after it keep their numbers.
+            out.push('\n');
+            if full != path && !files.contains(&full) {
+                files.push(full.clone());
+                queue.push_back((full, text));
+            }
+        }
+        if let Some((next, _)) = queue.front() {
+            out.push_str(&format!("{FILE_MARK}{}\n", show(next)));
+        }
+    }
+    Ok((out, files))
+}
+
+/// Points a compiler message at the included file and its own line numbers when the error is in one.
+fn in_included_file(message: String, source: &str, name: &str, line: Option<u32>) -> String {
+    let Some(line) = line else { return message };
+    let mark = source.lines().take(line as usize).enumerate().filter_map(|(i, l)| Some((i as u32 + 1, l.strip_prefix(FILE_MARK)?))).last();
+    let Some((start, file)) = mark else { return message };
+    let own = line - start;
+    message.replacen(&format!("{name}:{line}:"), &format!("{file}:{own}:"), 1).replacen(&format!("{line} |"), &format!("{own} |"), 1)
+}
+
 /// Compiler messages use box-drawing characters; game fonts may not have them.
 fn ascii(msg: String) -> String {
     msg.replace("┌─", "-->").replace('│', "|").replace(['─', '·'], "-").trim_end().to_string()
@@ -414,8 +482,13 @@ pub const VIGNETTE_POST: &str = include_str!("shaders/postfx/vignette.wgsl");
 /// Temporal antialiasing (needs the renderer's history image as `texture1`).
 pub const TAA_POST: &str = include_str!("shaders/postfx/taa.wgsl");
 
+/// Color table (`texture1`).
+pub const LUT_POST: &str = include_str!("shaders/postfx/lut.wgsl");
+/// Lens flare: ghosts and halo of the bright parts.
+pub const LENS_FLARE_POST: &str = include_str!("shaders/postfx/lens_flare.wgsl");
+
 /// All built-in post effect shader sources, indexed by [`PostFxKind`].
-pub const ALL_POSTFX: [(&str, &str); 12] = [
+pub const ALL_POSTFX: [(&str, &str); PostFxKind::COUNT] = [
     ("spark tonemap", TONEMAP_POST),
     ("spark bloom", BLOOM_POST),
     ("spark ssao", SSAO_POST),
@@ -428,6 +501,8 @@ pub const ALL_POSTFX: [(&str, &str); 12] = [
     ("spark vignette", VIGNETTE_POST),
     ("spark taa", TAA_POST),
     ("spark auto exposure", AUTO_EXPOSURE_POST),
+    ("spark lut", LUT_POST),
+    ("spark lens flare", LENS_FLARE_POST),
 ];
 
 /// Identifies a built-in post-processing effect.
@@ -445,11 +520,13 @@ pub enum PostFxKind {
     Vignette = 9,
     Taa = 10,
     AutoExposure = 11,
+    Lut = 12,
+    LensFlare = 13,
 }
 
 impl PostFxKind {
-    pub const COUNT: usize = 12;
-    pub const ALL: [Self; 12] = [
+    pub const COUNT: usize = 14;
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Tonemap,
         Self::Bloom,
         Self::Ssao,
@@ -462,6 +539,8 @@ impl PostFxKind {
         Self::Vignette,
         Self::Taa,
         Self::AutoExposure,
+        Self::Lut,
+        Self::LensFlare,
     ];
 
     pub fn shader_source(self) -> &'static str {

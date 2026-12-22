@@ -117,6 +117,10 @@ pub struct Body2d {
     pub angular_damping: f32,
     /// Enables continuous collision detection for fast bodies.
     pub ccd: bool,
+    /// Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the
+    /// bottom of a tall stack stays firm without making the whole world more expensive.
+    #[reflect(range = 0..=64)]
+    pub solver_iterations: u32,
     /// Current linear velocity in world XY coordinates.
     #[reflect(transient)]
     pub velocity: Vec2,
@@ -156,6 +160,7 @@ impl Body2d {
             linear_damping: 0.0,
             angular_damping: 0.05,
             ccd: false,
+            solver_iterations: 0,
             velocity: Vec2::ZERO,
             angular_velocity: 0.0,
             impulse: Vec2::ZERO,

@@ -2,7 +2,7 @@
 
 > Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -27,6 +27,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 ```
 
 - `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
+- `graphics.texture_budget` (megabytes, default 1024): video memory for textures. What does not fit is kept at a lower
+  resolution, far textures first; details arrive as the camera comes closer. 0 uploads everything in full. Only video memory
+  is saved: the images themselves stay in main memory.
 - `graphics.render_scale` (0.5..1, default 1): temporal upscaling. With `graphics.taa` on, the 3D scene renders at this
   fraction of the window and TAA reconstructs it at full size (Catmull-Rom history + a light sharpen). 0.67 renders about
   45% of the pixels and looks close to native; 0.5 is the softest usable setting. It is the same knob as `graphics.scale`
@@ -49,7 +52,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
   ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
-- `graphics.light_shadows` (0..8, default 8: how many `shadows = true` lights get a shadow cube, the nearest first; 0 = off),
+- `graphics.light_shadows` (0..256, default 32: how many `shadows = true` lights get a shadow map, the nearest first; 0 = off),
   `graphics.light_shadow_size` (pixels per cube face, 64..2048, default 512), `graphics.light_shadow_updates` (how many cubes of
   lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn
   at once; with a small number, objects moving through a still light's shadow lag by a few frames.
@@ -168,6 +171,13 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   - A light must emit color and the point must be inside its range and, for a spot, inside its outer cone. The map
     ignores the sun, ambient light, surface orientation, materials and shadow visibility. It measures overlap,
     not brightness or GPU time. The view adds no shadow samples, but the renderer still prepares normal shadow maps.
+- `graphics.lut` = `"look.cube"`, an image strip or `{ texture = ..., strength = 0.7 }`: color grading by a table made in a
+  photo or video editor. `graphics.lens_flare` = true or a table: ghosts and a halo around bright lights
+- `graphics.dynamic_resolution = { fps = 60, min = 0.6, max = 1 }`: lowers the size of the 3D image while the GPU is too slow
+  for that frame rate and raises it again after
+- `post_zones.add({ position = ..., size = ..., blend = 2, vignette = {...}, lut = "cave.cube" })`: effects of a place. The
+  effects named there fade in as the camera comes closer than `blend` meters and replace those of `graphics` inside
+- `fog_zones.add({ position = ..., size = ..., shape = "sphere", color = ..., density = 0.4 })`: a cloud of fog of its own
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
@@ -175,6 +185,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   `graphics.post` gives the same form back (a scene-size pass as a table), so `graphics.post = graphics.post` keeps it.
 - `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
   `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
+- `#include "common.wgsl"` on a line of its own takes another file into a shader: beside the shader first, then from the game folder.
+  Each file is taken once; saving it reloads every shader that uses it
 - `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
   Colors are converted to linear. `shader:set({ a = 1, b = vec3(...) })` sets many. Unknown names error with the list of params.
 - `shader.texture1`, `shader.texture2` = Texture / image path / nil (bound as `texture1` / `texture2` in WGSL)
@@ -260,6 +272,9 @@ graphics.contact_shadows: number
 graphics.contact_shadow_length: number
 graphics.fog_falloff: number
 graphics.fog_height: number
+graphics.wind: vector
+graphics.lod_fade: number
+graphics.texture_budget: number
 graphics.debug_view: string
 graphics.scene_width: number
 graphics.scene_height: number
@@ -278,6 +293,9 @@ graphics.color_grading: ColorGradingSettings?
 graphics.chromatic_aberration: ChromaticAberrationSettings?
 graphics.film_grain: FilmGrainSettings?
 graphics.vignette: VignetteSettings?
+graphics.lut: LutSettings?
+graphics.lens_flare: LensFlareSettings?
+graphics.dynamic_resolution: DynamicResolutionSettings?
 ```
 
 - `render_scale`: temporal upscale ratio 0.5..1: TAA reconstructs a smaller 3D image at window resolution (same knob as scale)
@@ -296,11 +314,15 @@ graphics.vignette: VignetteSettings?
 - `contact_shadow_length`: maximum contact ray length in meters (default 0.4); local rays stop at the light
 - `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
 - `fog_height`: the height (meters) below which the fog has its full strength (default 0)
+- `wind`: the wind over the scene (x and z): how far, per meter of height, it bends what has material.wind
+- `lod_fade`: how softly levels of detail swap: a share of the distance where the next one begins (default 0.1, 0 = hard)
+- `texture_budget`: video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything is uploaded in full
 - `debug_view`: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw" probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
 - `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)
 - `taa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
+- `dynamic_resolution`: works in a window; screenshots and `spark bench` keep the full size
 
 ### `SkySpec` (type)
 
@@ -408,4 +430,115 @@ type FilmGrainSettings = { strength: number?, size: number? } | boolean
 ```luau
 type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
 ```
+
+### `LutSettings` (type)
+
+```luau
+type LutSettings = Texture | string | { texture: (Texture | string), strength: number? } | boolean
+```
+
+A color table: a `.cube` file, or an image of N squares of N x N pixels in one row. strength 0..1 (default 1).
+
+### `LensFlareSettings` (type)
+
+```luau
+type LensFlareSettings = { strength: number?, threshold: number?, ghosts: number?, spacing: number?, halo: number?, dispersion: number?, tint: ColorLike?, } | boolean
+```
+
+Ghosts and a halo around bright lights. threshold is the brightness that starts one (default 2), ghosts 0..8.
+
+### `DynamicResolutionSettings` (type)
+
+```luau
+type DynamicResolutionSettings = { fps: number?, min: number?, max: number? } | boolean
+```
+
+Lowers and raises the size of the 3D image to hold a frame rate: fps to hold (default 60), scale between min and max.
+
+### `fog_zones` (table)
+
+```luau
+fog_zones.add(opts: FogZoneSpec) -> FogZone
+fog_zones.clear()
+fog_zones.count() -> number
+fog_zones.max: number
+```
+
+- `max`: read only: how many can exist at once (64)
+
+### `FogZone` (class)
+
+```luau
+fogZone.alive: boolean
+fogZone.position: vector?
+fogZone.rotation: vector?
+fogZone.size: vector?
+fogZone.shape: ("box" | "sphere")?
+fogZone.color: ColorLike?
+fogZone.density: number?
+fogZone.softness: number?
+fogZone.falloff: number?
+fogZone:remove() -> boolean
+```
+
+### `FogZoneSpec` (type)
+
+```luau
+type FogZoneSpec = { position: vector?, rotation: vector?, size: (vector | number)?, shape: ("box" | "sphere")?, color: ColorLike?, density: number?, softness: number?, falloff: number?, }
+```
+
+A cloud of fog in a box or a ball: mist in a valley, smoke in a room.
+
+- `position`: `vector?`
+- `rotation`: `vector?`
+- `size`: `(vector | number)?`
+- `shape`: `("box" | "sphere")?`
+- `color`: `ColorLike?`
+- `density`: `number?` - how thick it is, per meter (default 0.1)
+- `softness`: `number?` - share of the size over which the border fades, 0..1
+- `falloff`: `number?` - how fast it thins out upwards, per meter (0 = evenly)
+
+### `post_zones` (table)
+
+```luau
+post_zones.add(opts: PostZoneSpec) -> PostZone
+post_zones.clear()
+post_zones.count() -> number
+```
+
+### `PostZone` (class)
+
+`alive`, `remove()` and the fields of PostZoneSpec; the effects are write only.
+
+```luau
+postZone.alive: boolean
+postZone.[string]: any
+postZone:remove() -> boolean
+```
+
+### `PostZoneSpec` (type)
+
+```luau
+type PostZoneSpec = { position: vector?, rotation: vector?, size: (vector | number)?, blend: number?, priority: number?, weight: number?, bloom: BloomSettings?, auto_exposure: AutoExposureSettings?, ssao: SsaoSettings?, motion_blur: MotionBlurSettings?, dof: DofSettings?, color_grading: ColorGradingSettings?, vignette: VignetteSettings?, film_grain: FilmGrainSettings?, chromatic_aberration: ChromaticAberrationSettings?, lens_flare: LensFlareSettings?, lut: LutSettings?, }
+```
+
+Effects of a place: inside the box they replace those of `graphics`, `blend` meters around it they fade in.
+
+- `position`: `vector?`
+- `rotation`: `vector?`
+- `size`: `(vector | number)?` - size of the box, or one number for a cube; nil = everywhere
+- `blend`: `number?` - meters around the box over which the effects fade in (default 1)
+- `priority`: `number?` - where zones overlap the higher one is applied last
+- `weight`: `number?` - 0..1, for fading a zone by script
+- `bloom`: `BloomSettings?`
+- `auto_exposure`: `AutoExposureSettings?`
+- `ssao`: `SsaoSettings?`
+- `motion_blur`: `MotionBlurSettings?`
+- `dof`: `DofSettings?`
+- `color_grading`: `ColorGradingSettings?`
+- `vignette`: `VignetteSettings?`
+- `film_grain`: `FilmGrainSettings?`
+- `chromatic_aberration`: `ChromaticAberrationSettings?`
+- `lens_flare`: `LensFlareSettings?`
+- `lut`: `LutSettings?`
 

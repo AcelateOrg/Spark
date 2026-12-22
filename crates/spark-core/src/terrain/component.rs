@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::{CHUNK_LODS, MAX_RESOLUTION, Terrain, TerrainComponent, TerrainId, TerrainLayer, TerrainSpec};
-use crate::assets::{Assets, ImageData, is_guid_reference};
+use crate::assets::{Assets, ImageData, TextureId, is_guid_reference};
 use crate::scene::{ObjectId, Scene};
 use crate::{Color, CommandError, Vec2, World};
 
@@ -58,10 +58,8 @@ impl TerrainComponent {
             let path = if is_guid_reference(&self.heightmap) { assets.resolve_reference(&self.heightmap)? } else { self.heightmap.clone() };
             // Project-relative even in an editor world. ImageData::load also sees packed games.
             let full = crate::vfs::jail(&assets.root, &path)?;
-            let image = ImageData::load(&full)?;
-            assets.check_budget(&full, image.pixels.len() as u64)?;
-            let resolution = (image.width.max(image.height) as usize).clamp(2, MAX_RESOLUTION);
-            let heights = sample_heightmap(&image, resolution, self.height_scale)?;
+            let (resolution, heights) = super::load_heights(&full, None, self.height_scale)?;
+            assets.check_budget(&full, (heights.len() * size_of::<f32>()) as u64)?;
             Ok(Grid { resolution, heights })
         };
         load(assets).map_err(|e| format!("terrain.heightmap '{}': {e}", self.heightmap))
@@ -74,6 +72,8 @@ impl TerrainComponent {
 pub(super) struct Mounted {
     pub(super) id: TerrainId,
     atlas_uid: u64,
+    splat: Option<(TextureId, u64)>,
+    spec: TerrainComponent,
     mesh_uids: Vec<[u64; CHUNK_LODS]>,
 }
 
@@ -89,6 +89,18 @@ impl World {
     /// Runtime handle for an authored terrain. Re-query after changing its component.
     pub fn terrain_for_object(&self, owner: ObjectId) -> Option<TerrainId> {
         self.terrains.authored.get(&owner).map(|live| live.id)
+    }
+
+    /// Builds an authored terrain again from its component: forgets every change made to the live one.
+    pub fn reload_terrain(&mut self, owner: ObjectId) -> Result<(), String> {
+        let spec = self.scene.get(owner).and_then(|o| o.terrain_spec.clone()).ok_or("the object has no terrain")?;
+        self.stage_terrain(owner, Some(spec)).map_err(|e| e.to_string())?;
+        if let Some(live) = self.terrains.authored.get_mut(&owner) {
+            // Painted weights are not among the staged heights, so the terrain must not pass for unchanged.
+            live.spec.chunk_size = 0;
+        }
+        self.sync_terrain_components();
+        Ok(())
     }
 
     pub(crate) fn stage_terrain(&mut self, owner: ObjectId, spec: Option<TerrainComponent>) -> Result<(), CommandError> {
@@ -131,12 +143,21 @@ impl World {
             object.parent = parent;
             Some(self.scene.add(object))
         };
-        for terrain in self.terrains.entries.values_mut() {
+        let mut trees = Vec::new();
+        for (&id, terrain) in &mut self.terrains.entries {
             terrain.root = attach(terrain.root, None);
             terrain.collider = attach(terrain.collider, None);
+            // A big terrain grows its pieces and tiles again in the new scene.
+            if let Some(tree) = terrain.tree.take() {
+                trees.push((id, tree));
+            }
             for chunk in &mut terrain.chunks {
                 chunk.object = terrain.root.and_then(|root| attach(chunk.object, Some(root)));
             }
+        }
+        for (id, tree) in trees {
+            self.release_terrain_tree(tree);
+            self.plant_terrain_tree(id);
         }
         // Only release slots after ordinary objects and runtime helpers can protect shared assets.
         for (terrain, live) in retired {
@@ -155,30 +176,52 @@ impl World {
             let size = Vec2::new(spec.width, spec.depth);
             let max_height = spec.height_scale;
             let chunk_cells = spec.chunk_size as usize;
-            if let Some(live) = self.terrain_for_object(owner).and_then(|id| self.terrains.get(id))
+            if self.terrains.authored.get(&owner).is_some_and(|m| m.spec == *spec)
+                && let Some(live) = self.terrain_for_object(owner).and_then(|id| self.terrains.get(id))
                 && live.matches_component(spec)
                 && live.heights == grid.heights
             {
                 continue;
             }
+            let authored = spec.clone();
             self.drop_terrain_component(owner);
+            let (layers, splat) = self.component_layers(&authored);
             // Without authored texture layers a single white texel covers the entire atlas.
-            let white = self.assets.add_texture(ImageData::solid(Color::WHITE));
-            let spec = TerrainSpec {
-                size,
-                max_height,
-                resolution: grid.resolution,
-                heights: grid.heights,
-                layers: vec![TerrainLayer::new(white)],
-                splat: None,
+            let atlas = match &layers[..] {
+                [] => self.assets.add_texture(ImageData::solid(Color::WHITE)),
+                layers => self.layer_atlas(layers),
             };
-            let mut terrain = Terrain::new(spec, white, None, None);
+            let splat_texture = splat.clone().map(|s| self.assets.add_texture(s));
+            let layers = if layers.is_empty() { vec![TerrainLayer::new(atlas)] } else { layers };
+            let spec = TerrainSpec { size, max_height, resolution: grid.resolution, heights: grid.heights, layers, splat };
+            let mut terrain = Terrain::new(spec, atlas, None, splat_texture);
             terrain.chunk_cells = chunk_cells;
             let id = self.install_terrain(terrain, Some(owner));
             let chunks = &self.terrains.get(id).expect("just installed").chunks;
             let mesh_uids = chunks.iter().map(|chunk| chunk.meshes.map(|m| self.assets.mesh_uid(m))).collect();
-            self.terrains.authored.insert(owner, Mounted { id, atlas_uid: self.assets.texture_uid(white), mesh_uids });
+            let atlas_uid = self.assets.texture_uid(atlas);
+            let splat = splat_texture.map(|t| (t, self.assets.texture_uid(t)));
+            self.terrains.authored.insert(owner, Mounted { id, atlas_uid, splat, spec: authored, mesh_uids });
         }
+    }
+
+    /// The layers a component names. A missing picture is reported and drawn white: the ground itself must not vanish.
+    fn component_layers(&mut self, spec: &TerrainComponent) -> (Vec<TerrainLayer>, Option<ImageData>) {
+        let mut layers = Vec::new();
+        for (i, path) in spec.layer_paths().into_iter().enumerate() {
+            let texture = if path.is_empty() { Err("no texture".into()) } else { self.assets.load_texture(path) };
+            let texture = texture.unwrap_or_else(|e| {
+                log::error!("terrain.layer{} '{path}': {e}", i + 1);
+                self.assets.add_texture(ImageData::solid(Color::WHITE))
+            });
+            let tiling = spec.tiling[i];
+            layers.push(TerrainLayer { texture, normal_map: None, tiling: if tiling.is_finite() { tiling.max(0.01) } else { 1.0 } });
+        }
+        let splat = (!spec.splat.is_empty() && layers.len() > 1).then(|| {
+            let image = crate::vfs::jail(&self.assets.root, &spec.splat).and_then(|p| ImageData::load(&p));
+            image.and_then(|i| i.validate().map(|()| i)).map_err(|e| log::error!("terrain.splat '{}': {e}", spec.splat)).ok()
+        });
+        (layers, splat.flatten())
     }
 
     pub(crate) fn drop_terrain_component(&mut self, owner: ObjectId) {
@@ -193,7 +236,10 @@ impl World {
         self.release_terrain_assets(terrain, live);
     }
 
-    fn release_terrain_assets(&mut self, terrain: Terrain, live: Mounted) {
+    fn release_terrain_assets(&mut self, mut terrain: Terrain, live: Mounted) {
+        if let Some(tree) = terrain.tree.take() {
+            self.release_terrain_tree(tree);
+        }
         let used: HashSet<_> = self.scene.iter().flat_map(|(_, o)| o.mesh.into_iter().chain(o.lod.iter().map(|&(_, m)| m))).collect();
         for (chunk, uids) in terrain.chunks.into_iter().zip(live.mesh_uids) {
             for (mesh, uid) in chunk.meshes.into_iter().zip(uids) {
@@ -210,6 +256,13 @@ impl World {
             && !self.terrains.iter().any(|(_, t)| t.layers.iter().any(|l| l.texture == atlas || l.normal_map == Some(atlas)))
         {
             self.assets.free_texture(atlas);
+        }
+        if let Some((splat, uid)) = live.splat
+            && self.assets.texture_uid(splat) == uid
+            && !self.assets.texture_is_pinned(splat)
+            && !self.scene.iter().any(|(_, o)| crate::doc::object_textures(o).any(|t| t == splat))
+        {
+            self.assets.free_texture(splat);
         }
     }
 }

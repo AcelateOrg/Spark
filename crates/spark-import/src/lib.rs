@@ -1,6 +1,7 @@
 //! 3D model (glTF/GLB/FBX) and texture import/caching pipeline for Spark Engine.
 #![forbid(unsafe_code)]
 
+pub mod clips;
 pub mod fbx;
 pub mod model;
 pub mod model_import;

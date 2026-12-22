@@ -53,7 +53,19 @@ pub fn kind_icon(doc: &SceneDocument, id: &NodeId) -> (&'static str, Color32) {
             };
             (glyph, theme::component_color("mesh"))
         }
-        NodeKind::Empty => (icon::EMPTY, theme::TEXT_DIM),
+        NodeKind::Empty => object()
+            .and_then(|node| {
+                Some(if node.water.is_some() {
+                    (icon::WATER, theme::component_color("water"))
+                } else if node.foliage.is_some() {
+                    (icon::FOLIAGE, theme::component_color("foliage"))
+                } else if node.terrain_spec.is_some() {
+                    (icon::TERRAIN, theme::component_color("terrain"))
+                } else {
+                    return None;
+                })
+            })
+            .unwrap_or((icon::EMPTY, theme::TEXT_DIM)),
     }
 }
 

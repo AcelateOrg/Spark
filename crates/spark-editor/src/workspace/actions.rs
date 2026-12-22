@@ -40,6 +40,13 @@ impl Workspace {
             toasts.info(t("hierarchy.edit_scene"));
             return None;
         }
+        let looks_only = matches!(
+            &action,
+            Action::SceneUndo | Action::SceneRedo | Action::Cmd(_) | Action::Toast(..) | Action::Bookmark(..) | Action::ShowTab(_)
+        );
+        if !looks_only && !self.finish_paint(toasts) {
+            return None;
+        }
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {
             Action::Cmd(cmd) => return self.run_command(cmd, settings, toasts),
@@ -476,6 +483,9 @@ impl Workspace {
             }
             Action::SceneUndo | Action::SceneRedo => {
                 if let Some(doc) = &mut self.scene {
+                    if self.scene_view.paint_history(doc, !matches!(action_kind, ActionKind::Undo)) {
+                        return None;
+                    }
                     let result = if matches!(action_kind, ActionKind::Undo) { doc.undo() } else { doc.redo() };
                     if let Err(e) = result {
                         toasts.error(e);
@@ -946,8 +956,8 @@ impl Workspace {
                 }
             }
             None => match &tab {
-                Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
-                    let near = [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]
+                Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Timeline | Tab::Scene => {
+                    let near = [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Timeline, Tab::Scene]
                         .iter()
                         .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);

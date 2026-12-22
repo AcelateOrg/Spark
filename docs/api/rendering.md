@@ -2,7 +2,7 @@
 
 > Meshes, textures, materials, colors, the camera, lights and graphics settings.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -80,11 +80,16 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
   sun moves. `clouds` (coverage) and `stars` (brightness) are clamped to 0..1 and default to 0; `moon` defaults to
   false. Setting any of these options, even to 0 or false, selects the procedural sky. Omit all three when using
   an image `cubemap`. With `lighting` enabled, the same sky appears in PBR reflections and lights the scene.
-- Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; 8 of them can cast shadows):
+- Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; up to 256 of them can cast shadows):
   - `light()` creates a point light with default settings. To place and tune it, use e.g.
     `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
   - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
-  - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
+  - `light({ type = "rect", width = 2, height = 1, ... })` - a glowing panel: windows, lamps, screens. It shines along -Z, and
+    PBR surfaces reflect its shape
+  - `layers = 2` or `{ 1, 3 }`: the light only reaches objects with one of these `render_layers`
+  - `cookie = "window.png"`: a picture in front of a spot light (blinds, leaves); `profile = "lamp.ies"`: how a real lamp spreads its
+    light, from the file of its maker
+  - `shadows = true` (also `obj.light.shadows`): the light casts shadows (PCF). Only the `graphics.light_shadows`
     nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out. The object the light is attached to
     (a bulb mesh around it) never shadows its own light; a *separate* mesh spawned at the same position does, and hides
     the whole light, so attach the bulb with `spawn(..., { light = ... })` or put the light on the bulb object
@@ -95,6 +100,22 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
     `obj.light = {...}` or remove it with `obj.light = nil`. Range defaults to 10 m for point lights, 15 m for spots.
     Only spots accept `.angle` (degrees) and `.softness`; both read as `nil` on point lights.
   - Flicker: change `obj.light.intensity` in `update`; flashlight: spot light that follows `camera.position/rotation`
+
+## Labels, sprites and outlines
+
+```lua
+local name = label("Guard", { position = vec3(0, 2.2, 0), parent = guard, size = 0.3, outline = 0.08 })
+name.text = "Guard (sleeping)"
+name:set_label({ color = "red" })
+
+spawn(Mesh.quad(2, 3), Material.texture("tree.png"):with_billboard("upright"))       -- turns to the camera
+flame.material = Material.texture("fire.png"):with_unlit():with_frame(8, 4, frame)      -- one frame of a sprite sheet
+chest.material = chest.material:with_outline("gold", 4)                                  -- seen where the chest is
+enemy.material = enemy.material:with_outline("red", 3, true)                             -- also through walls
+```
+
+A label is an object: move, parent, hide and destroy it like any other. `billboard = "none"` in its options makes a sign that stays where it
+is. The width of an outline is in pixels of a 1080 pixels high screen, so it looks the same at every resolution.
 
 ## API reference
 
@@ -110,11 +131,13 @@ Mesh.plane(w: number?, d: number?, opts: MeshOptions?) -> Mesh
 Mesh.quad(w: number?, h: number?, opts: MeshOptions?) -> Mesh
 Mesh.sphere(radius: number?, segments: number?) -> Mesh
 Mesh.cylinder(radius: number?, height: number?, segments: number?) -> Mesh
+Mesh.plant(kind: PlantKind, opts: PlantOptions?) -> Mesh
 Mesh.triangles(points: { vector }) -> Mesh
 Mesh.custom(positions: { vector }, indices: { number }, uvs: { number }?, normals: { vector }?) -> Mesh
 Mesh.extrude(spline: Spline, profile: { vector }) -> Mesh
 ```
 
+- `plant`: A built-in plant, ready for `material.wind`.
 - `extrude`: Sweeps a 2D profile along a spline. Two profile points make a flat strip (a road); three or more make a closed cross-section (a pipe). Profile X is the curve's side and Y its up.
 
 ### `Texture` (table)
@@ -124,10 +147,12 @@ Texture.load(path: string) -> Texture
 Texture.load_async(path: string) -> Loading
 Texture.checker(a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture
 Texture.solid(color: ColorLike) -> Texture
+Texture.target(width: number, height: number?) -> Texture
 ```
 
-- `load`: Loads a PNG, JPEG, BMP or WebP as a single texture. Use Video for playback.
+- `load`: Loads a PNG, JPEG, BMP, WebP, HDR or EXR as a single texture; HDR and EXR keep light brighter than white. Use Video for playback.
 - `load_async`: reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
+- `target`: a picture a camera of `cameras` draws into: use it like any other texture. height defaults to width, at most 4096
 
 ### `Material` (table)
 
@@ -181,7 +206,7 @@ Font.load(path: string) -> Font
 ### `sun` (function)
 
 ```luau
-sun(direction: vector, color: ColorLike?, intensity: number?)
+sun(direction: vector, color: ColorLike?, intensity: number?, layers: Layers?)
 ```
 
 ### `ambient` (function)
@@ -210,6 +235,29 @@ sky(spec: (SkySpec | boolean)?)
 
 Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
 
+### `label` (function)
+
+```luau
+label(text: string | number, opts: LabelOptions?) -> Object
+```
+
+### `LabelOptions` (type)
+
+```luau
+type LabelOptions = SpawnProps & { size: number?, font: Font?, width: number?, align: ("left" | "center" | "right")?, line_height: number?, outline: number?, outline_color: ColorLike?, pixels: number?, }
+```
+
+Text standing in the scene: a name above a head, a sign, damage numbers. The result is an ordinary object that turns to
+the camera (`billboard = "none"` keeps it still); it can also take every key of SpawnProps.
+
+### `Layers` (type)
+
+```luau
+type Layers = number | { number } | "all" | "none"
+```
+
+Render layers: one number 1 to 32, a list of them, "all" or "none".
+
 ### `Color` (class)
 
 ```luau
@@ -232,6 +280,8 @@ mesh:free()
 ### `Texture` (class)
 
 ```luau
+texture.width: number
+texture.height: number
 texture:free()
 ```
 
@@ -266,12 +316,36 @@ material.subsurface: number
 material.subsurface_color: Color
 material.subsurface_radius: number
 material.subsurface_thickness: number
+material.anisotropy: number
+material.anisotropy_rotation: number
+material.height_map: Texture?
+material.height_scale: number
+material.detail_map: Texture?
+material.detail_normal_map: Texture?
+material.detail_tiling: number
+material.detail_strength: number
+material.render_layers: Layers
+material.offset: vector
+material.billboard: "none" | "full" | "upright"
+material.outline_width: number
+material.outline_color: Color
+material.outline_through: boolean
+material.wind: number
 material:tiling(x: number, y: number?) -> Material
 material:with_color(color: ColorLike) -> Material
 material:with_unlit(on: boolean?) -> Material
 material:with_blend(mode: BlendMode) -> Material
 material:with_double_sided(on: boolean?) -> Material
 material:with_cast_shadow(on: boolean?) -> Material
+material:with_anisotropy(amount: number, rotation: number?) -> Material
+material:with_height_map(map: (Texture | string)?, depth: number?) -> Material
+material:with_detail(color: (Texture | string)?, normal: (Texture | string)?, tiling: number?) -> Material
+material:with_render_layers(layers: Layers) -> Material
+material:with_offset(x: number, y: number?) -> Material
+material:with_frame(columns: number, rows: number, frame: number) -> Material
+material:with_billboard(mode: ("none" | "full" | "upright")?) -> Material
+material:with_outline(color: ColorLike, width: number?, through: boolean?) -> Material
+material:with_wind(amount: number) -> Material
 material:with_metallic(metallic: number) -> Material
 material:with_roughness(roughness: number) -> Material
 material:with_emissive(color: ColorLike) -> Material
@@ -294,6 +368,21 @@ material:with_data(a: number, b: number?, c: number?, d: number?) -> Material
 - `ior`: index of refraction that bends the scene behind: 1.33 water, 1.5 glass, 2.4 diamond
 - `thickness`: metres of the volume the refracted light crosses (Beer-Lambert tint over this distance)
 - `transmission_tint`: color the volume keeps after 5 cm (the tint of `with_transmission`)
+- `anisotropy`: -1..1: highlights stretched along (or across) the brushing of metal or hair; `anisotropy_rotation` in radians
+- `height_map`: grey image, white = high; `height_scale` is the depth in repeats of the texture (0 to 0.5)
+- `detail_map`: fine color and normal map repeated `detail_tiling` times, `detail_strength` 0..1
+- `offset`: shift of the texture in repeats (x and y)
+- `outline_width`: pixels of a 1080 pixels high screen, 0 = no outline
+- `wind`: how much the wind bends it: 0 = not at all, 1 = like grass (see graphics.wind)
+- `with_anisotropy`: brushed metal, hair, satin: amount -1..1, rotation in radians; turns PBR on
+- `with_height_map`: relief without more triangles (parallax): a grey image, white = high, depth in repeats of the texture (default 0.05)
+- `with_detail`: fine color and relief for close-ups, repeated `tiling` times (default 8)
+- `with_render_layers`: which lights, cameras and decals the object belongs to
+- `with_offset`: shifts the texture by parts of a repeat: scrolling water, conveyor belts
+- `with_frame`: one frame of a sprite sheet of columns x rows, counted from 0 along the rows from the top left
+- `with_billboard`: turns the object to the camera: "full" (default) from every side, "upright" around the vertical axis only
+- `with_outline`: a line around the object: width in pixels of a 1080 pixels high screen (default 3, at most 32); through = seen behind walls
+- `with_wind`: bends with `graphics.wind`: 0 stands still, 1 is a plant (needs a mesh with its foot at y = 0)
 - `with_clearcoat`: clear lacquer over the surface (car paint, varnish): amount 0..1, roughness of the coat (default 0.05); turns PBR on
 - `with_sheen`: soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on
 - `with_sheen_color`: independent fabric tint at full strength; roughness defaults to 0 as in glTF, turns PBR on
@@ -326,22 +415,32 @@ shader:set(values: { [string]: any })
 ### `LightRef` (class)
 
 ```luau
-lightRef.type: "point" | "spot"
+lightRef.type: "point" | "spot" | "rect"
 lightRef.color: Color
 lightRef.intensity: number
 lightRef.range: number
 lightRef.shadows: boolean
+lightRef.layers: number
+lightRef.cookie: Texture?
+lightRef.profile: Texture?
 lightRef.angle: number?
 lightRef.softness: number?
+lightRef.width: number?
+lightRef.height: number?
 ```
 
-- `type`: Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+- `type`: Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`).
 - `color`: Light color.
 - `intensity`: Brightness multiplier (0 = off). Must be 0 or more. At least 0.
 - `range`: Distance in meters where the light has faded out completely. Must be 0.01 m or more. At least 0.01 m.
-- `shadows`: Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+- `shadows`: Casts shadows (see `RenderSettings::light_shadows`).
+- `layers`: Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a layer with it (`Material::layers`).
+- `cookie`: Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped around a point light (longitude / latitude), shown on the face of a rectangle light.
+- `profile`: Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
 - `angle`: Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot". Reads `nil` on a point light.
 - `softness`: 0..1 = blurry edge. Range 0 to 1. Used by "spot". Reads `nil` on a point light.
+- `width`: Side along the object's X in meters. Range 0.01 to 1000 m. Used by "rect". Reads `nil` on a point light.
+- `height`: Side along the object's Y in meters. Range 0.01 to 1000 m. Used by "rect". Reads `nil` on a point light.
 
 ### `ColorLike` (type)
 
@@ -369,30 +468,40 @@ type MeshOptions = { tile: number?, cell: number? }
 ### `LightOptions` (type)
 
 ```luau
-type LightOptions = { type: ("point" | "spot")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, }
+type LightOptions = { type: ("point" | "spot" | "rect")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, angle: number?, softness: number?, width: number?, height: number?, }
 ```
 
-- `type`: `("point" | "spot")?` - Point or spot (Luau: `light.type`, `"point"` / `"spot"`). Default "point".
+- `type`: `("point" | "spot" | "rect")?` - Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`). Default "point".
 - `color`: `ColorLike?` - Light color. Default rgba(1, 1, 1, 1).
 - `intensity`: `number?` - Brightness multiplier (0 = off). Must be 0 or more. At least 0. Default 1.
 - `range`: `number?` - Distance in meters where the light has faded out completely. Must be 0.01 m or more. At least 0.01 m. Defaults to 10 m for point lights and 15 m for spot lights.
-- `shadows`: `boolean?` - Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`). Default false.
+- `shadows`: `boolean?` - Casts shadows (see `RenderSettings::light_shadows`). Default false.
+- `layers`: `number?` - Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a layer with it (`Material::layers`). Default 1048575.
+- `cookie`: `Texture?` - Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped around a point light (longitude / latitude), shown on the face of a rectangle light.
+- `profile`: `Texture?` - Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
 - `angle`: `number?` - Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: `number?` - 0..1 = blurry edge. Range 0 to 1. Default 0.3. Used by "spot".
+- `width`: `number?` - Side along the object's X in meters. Range 0.01 to 1000 m. Default 1. Used by "rect".
+- `height`: `number?` - Side along the object's Y in meters. Range 0.01 to 1000 m. Default 1. Used by "rect".
 
 ### `LightSpec` (type)
 
 ```luau
-type LightSpec = { type: ("point" | "spot")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }
+type LightSpec = { type: ("point" | "spot" | "rect")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, angle: number?, softness: number?, width: number?, height: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }
 ```
 
-- `type`: `("point" | "spot")?` - Point or spot (Luau: `light.type`, `"point"` / `"spot"`). Default "point".
+- `type`: `("point" | "spot" | "rect")?` - Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`). Default "point".
 - `color`: `ColorLike?` - Light color. Default rgba(1, 1, 1, 1).
 - `intensity`: `number?` - Brightness multiplier (0 = off). Must be 0 or more. At least 0. Default 1.
 - `range`: `number?` - Distance in meters where the light has faded out completely. Must be 0.01 m or more. At least 0.01 m. Defaults to 10 m for point lights and 15 m for spot lights.
-- `shadows`: `boolean?` - Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`). Default false.
+- `shadows`: `boolean?` - Casts shadows (see `RenderSettings::light_shadows`). Default false.
+- `layers`: `number?` - Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a layer with it (`Material::layers`). Default 1048575.
+- `cookie`: `Texture?` - Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped around a point light (longitude / latitude), shown on the face of a rectangle light.
+- `profile`: `Texture?` - Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
 - `angle`: `number?` - Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: `number?` - 0..1 = blurry edge. Range 0 to 1. Default 0.3. Used by "spot".
+- `width`: `number?` - Side along the object's X in meters. Range 0.01 to 1000 m. Default 1. Used by "rect".
+- `height`: `number?` - Side along the object's Y in meters. Range 0.01 to 1000 m. Default 1. Used by "rect".
 - `position`: `vector?` - Position of the light object.
 - `rotation`: `vector?` - Rotation of the light object (spot lights shine along -Z).
 - `parent`: `Object?` - Parent object.
