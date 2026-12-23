@@ -518,6 +518,9 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `ConsoleCommandOptions` (type)
 - `ConsoleSettingOptions` (type)
 - `window` (table)
+- `WindowOptions` (type)
+- `MonitorInfo` (type)
+- `GameWindow` (class) - One more window of the system. It shows its texture: give the window to a camera as `target` or to `ui.surface`.
 - `storage` (table)
 - `crashes` (table) - Reports of crashes of the engine on this computer. Nothing is sent by itself: ask the player, then use http.post.
 - `recording` (table) - A video (.avi) of what the game shows and plays, in the folder of its files on this computer. Not in the browser.

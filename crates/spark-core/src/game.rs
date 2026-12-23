@@ -93,6 +93,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let internal = world.render.internal_size(w, h);
     world.canvas.begin_frame(internal);
     world.branding.begin_frame();
+    crate::windows::begin_frame(world);
     world.profile.record(Phase::Other, t);
     crate::origin::update(world);
     // `time.frame` still counts the frame that ended: the events belong to it.
@@ -205,6 +206,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Cleanup);
     world.input.show();
     world.input.end_frame();
+    crate::windows::end_frame(world);
     if paused {
         world.input.drop_carried();
     }

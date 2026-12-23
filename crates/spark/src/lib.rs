@@ -26,6 +26,7 @@ pub mod bench;
 mod crash_window;
 mod debug_host;
 mod devtools;
+mod extra_windows;
 pub mod input_script;
 mod recorder;
 

@@ -271,6 +271,11 @@ test.pad_motion(gyro: vector, acceleration: vector?)
 test.click(x: number?, y: number?, button: string?)
 test.text(s: string)
 test.type(s: string)
+test.window_mouse(window: GameWindow, x: number?, y: number?)
+test.window_button(window: GameWindow, button: MouseButton, down: boolean)
+test.window_wheel(window: GameWindow, amount: number)
+test.window_resize(window: GameWindow, width: number, height: number)
+test.window_close(window: GameWindow)
 test.speak(samples: buffer | { number })
 test.widgets() -> { TestWidget }
 test.widget(id: WidgetId) -> TestWidget
@@ -299,6 +304,7 @@ test.sync(name: string, timeout: number?)
 ```
 
 - `pad_motion`: what input.motion gives from the next frame on; acceleration defaults to a pad held flat
+- `window_mouse`: what the player does to a window of window:open: the mouse in its pixels (nil = leaves it), the wheel, its size, the close button
 - `speak`: The microphone hears this from now on, and then silence: samples as `sound.from_samples` takes them, at 48000.
 - `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
 - `click_widget`: clicks the middle of the widget

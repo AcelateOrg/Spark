@@ -1443,6 +1443,8 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         splash,
         world,
         window: None,
+        windows: Default::default(),
+        icon: None,
         access_proxy: event_loop.create_proxy(),
         accessibility: None,
         renderer: None,
@@ -1522,6 +1524,9 @@ struct Runner<G: Game> {
     game: Option<G>,
     world: World,
     window: Option<Arc<Window>>,
+    /// The other windows of the game.
+    windows: crate::extra_windows::ExtraWindows,
+    icon: Option<Icon>,
     access_proxy: winit::event_loop::EventLoopProxy<accesskit_winit::Event>,
     accessibility: Option<accesskit_winit::Adapter>,
     renderer: Option<Renderer>,
@@ -1617,7 +1622,8 @@ impl<G: Game> Runner<G> {
 
     fn sync_window_input(&mut self, minimized: bool) {
         let paused = self.devtools.as_ref().is_some_and(Devtools::paused);
-        if set_input_activity(&mut self.world.input, self.focused, minimized, paused, |input| self.gamepads.poll(input)) {
+        let focused = self.focused || self.windows.focused(&self.world);
+        if set_input_activity(&mut self.world.input, focused, minimized, paused, |input| self.gamepads.poll(input)) {
             self.apply_cursor_lock();
         }
     }
@@ -1696,7 +1702,7 @@ impl<G: Game> Runner<G> {
 
     /// Hides + captures the cursor while the game asks for it (`input.lock_mouse`) and the window has focus.
     fn apply_cursor_lock(&mut self) {
-        let want = self.world.input.lock_mouse && !self.world.input.suspended() && !self.world.console.open;
+        let want = self.world.input.lock_mouse && self.focused && !self.world.input.suspended() && !self.world.console.open;
         if want == self.cursor_locked {
             return;
         }
@@ -1907,6 +1913,9 @@ impl<G: Game> Runner<G> {
         self.apply_cursor(event_loop);
         self.apply_window();
         self.sync_recording();
+        if let Some(renderer) = self.renderer.as_mut() {
+            self.windows.sync(event_loop, &mut self.world, renderer, self.icon.as_ref());
+        }
         let Some(renderer) = self.renderer.as_mut() else { return };
         let to_file = std::mem::take(&mut self.screenshot_requested);
         let capture = to_file || self.devtools.as_ref().is_some_and(Devtools::wants_screenshot);
@@ -2016,6 +2025,7 @@ impl<G: Game> Runner<G> {
             return;
         }
         self.stop_recording();
+        self.windows.close();
         // A minimized or occluded window can meet --frames without drawing. Expose both
         // counters so an automated capture can reject skipped presentations.
         if self.app.args.frames.is_some() {
@@ -2046,7 +2056,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
             return;
         }
         let (w, h) = output_size(&self.app);
-        let icon = self.app.icon.as_ref().and_then(|i| Icon::from_rgba(i.pixels.clone(), i.width, i.height).ok());
+        self.icon = self.app.icon.as_ref().and_then(|i| Icon::from_rgba(i.pixels.clone(), i.width, i.height).ok());
         let fullscreen = self.world.window.fullscreen;
         self.applied_fullscreen = fullscreen;
         self.applied_borderless = self.world.window.borderless;
@@ -2055,7 +2065,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
             .with_visible(false)
             // Logical size: the same window size on 100 % and 200 % (HiDPI / Retina) displays.
             .with_inner_size(winit::dpi::LogicalSize::new(w, h))
-            .with_window_icon(icon)
+            .with_window_icon(self.icon.clone())
             .with_decorations(!self.world.window.borderless)
             .with_theme(self.app.dialog.then_some(winit::window::Theme::Dark))
             .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -2112,13 +2122,21 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         window.request_redraw();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.window.as_ref().is_some_and(|w| w.id() != id) {
+            if self.windows.event(id, &event, &mut self.world, self.renderer.as_mut()) && matches!(event, WindowEvent::Focused(_)) {
+                self.sync_window_input(self.window_minimized());
+                self.apply_cursor_lock();
+            }
+            return;
+        }
         if let (Some(adapter), Some(window)) = (&mut self.accessibility, &self.window) {
             adapter.process_event(window, &event);
         }
         if let WindowEvent::Focused(focused) = &event {
             self.focused = *focused;
             self.sync_window_input(self.window_minimized());
+            self.apply_cursor_lock();
             return;
         }
         if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = &event

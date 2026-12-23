@@ -120,7 +120,7 @@ fn keys(w: &World, name: &str, action: Option<&str>) -> LuaResult<Vec<Key>> {
     })
 }
 
-fn button(name: Option<String>) -> LuaResult<MouseButton> {
+pub(crate) fn button(name: Option<String>) -> LuaResult<MouseButton> {
     let name = name.unwrap_or_else(|| "left".into());
     MouseButton::from_name(&name)
         .ok_or_else(|| rt(format!("unknown mouse button '{name}' (use \"left\", \"right\", \"middle\", \"back\", \"forward\")")))
@@ -1109,6 +1109,7 @@ impl mlua::UserData for LuaWindow {
     }
 
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        crate::windows::add_functions(methods);
         methods.add_method("min_size", |lua, _, (ONum(width), ONum(height)): (ONum, ONum)| {
             let size = match (width, height) {
                 (None, None) => None,
@@ -1149,7 +1150,7 @@ impl mlua::UserData for LuaWindow {
     }
 }
 
-fn window_size(width: f32, height: f32, what: &str) -> LuaResult<(u32, u32)> {
+pub(crate) fn window_size(width: f32, height: f32, what: &str) -> LuaResult<(u32, u32)> {
     let valid = |d: f32| (1.0..=65535.0).contains(&d) && d.fract() == 0.0;
     if !valid(width) || !valid(height) {
         return Err(rt(format!("{what}: width and height must be integers in 1..65535")));

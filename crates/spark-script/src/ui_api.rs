@@ -251,8 +251,24 @@ fn surface(lua: &Lua, (texture, opts, body): (Value, Option<Table>, Function)) -
             k => return Err(rt(format!("{what}: unknown option '{k}' (allowed: width, height, background, object, reach)"))),
         }
     }
-    let (saved, pointed) = with(lua, |w| {
-        let texture = crate::draw::texture_of(w, &texture, what)?;
+    let window = match &texture {
+        Value::UserData(ud) => ud.borrow::<crate::windows::LuaGameWindow>().ok().map(|w| w.0),
+        _ => None,
+    };
+    if window.is_some() && object.is_some() {
+        return Err(rt(format!("{what}: a window has its own mouse, it needs no object")));
+    }
+    // A window that was closed draws nothing.
+    let Some((saved, pointed)) = with(lua, |w| {
+        let shown = match window.map(|id| w.windows.get(id).cloned()) {
+            Some(None) => return Ok(None),
+            Some(shown) => shown,
+            None => None,
+        };
+        let texture = match &shown {
+            Some(window) => window.texture,
+            None => crate::draw::texture_of(w, &texture, what)?,
+        };
         if !w.assets.is_render_target(texture) {
             return Err(rt(format!("{what}: the texture is not one to draw into: make it with Texture.target(width, height)")));
         }
@@ -260,7 +276,7 @@ fn surface(lua: &Lua, (texture, opts, body): (Value, Option<Table>, Function)) -
         let (pw, ph) = (pixels.0 as f32, pixels.1 as f32);
         // One side given: the other follows the texture.
         let size = match (width, height) {
-            (None, None) => Vec2::new(pw, ph),
+            (None, None) => shown.as_ref().map_or(Vec2::new(pw, ph), |w| w.logical_size()),
             (Some(w), None) => Vec2::new(w, w * ph / pw),
             (None, Some(h)) => Vec2::new(h * pw / ph, h),
             (Some(w), Some(h)) => Vec2::new(w, h),
@@ -270,8 +286,21 @@ fn surface(lua: &Lua, (texture, opts, body): (Value, Option<Table>, Function)) -
         if !w.canvas.begin_surface(texture, pixels, size, background) {
             return Err(rt(format!("{what}: already drawing into a texture")));
         }
-        Ok((w.ui.begin_surface(size, pointer.map(|uv| uv * size)), pointer.is_some()))
-    })?;
+        if let Some(window) = shown {
+            let left = spark_core::MouseButton::Left;
+            let mouse = spark_core::ui::WindowMouse {
+                pointer: window.pointer().map(|p| p / Vec2::new(pw, ph) * size),
+                down: window.input.mouse_down(left),
+                pressed: window.input.mouse_pressed(left),
+                wheel: window.input.wheel,
+            };
+            return Ok(Some((w.ui.begin_window(size, mouse), mouse.pointer.is_some())));
+        }
+        Ok(Some((w.ui.begin_surface(size, pointer.map(|uv| uv * size)), pointer.is_some())))
+    })?
+    else {
+        return Ok(false);
+    };
     let drawn = crate::debugger::call::<()>(lua, &body, ());
     with(lua, |w| {
         w.ui.end_surface(saved);

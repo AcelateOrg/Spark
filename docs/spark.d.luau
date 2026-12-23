@@ -4193,7 +4193,7 @@ export type UiViewChange = {
     spans: { UiSpan }?, options: { string }?, tooltip: string?,
 }
 export type UiSurfaceOptions = {
-    -- size of the screen the function draws on, in its own pixels; default that of the texture
+    -- size of the screen the function draws on, in its own pixels; default that of the texture, or of the window in logical pixels
     width: number?, height: number?,
     background: ColorLike?,
     -- the object that shows the texture: the player points at it with the mouse, or with the middle of the view while the mouse is locked
@@ -4244,8 +4244,8 @@ declare ui: {
     view_rect: (id: WidgetId, node: string) -> UiRect?,
     -- a number or a color on its way to `target`, which it reaches in `seconds` (default 0.15); call it every frame
     animate: ((id: WidgetId, target: number, seconds: number?) -> number) & ((id: WidgetId, target: ColorLike, seconds: number?) -> Color),
-    -- draws an interface into a Texture.target; true while the player points at it
-    surface: (texture: Texture, options: UiSurfaceOptions?, body: () -> ()) -> boolean,
+    -- draws an interface into a Texture.target or a window of window:open; true while the player points at it
+    surface: (texture: Texture | GameWindow, options: UiSurfaceOptions?, body: () -> ()) -> boolean,
     -- something to pick up and carry; preview(x, y, payload) draws the copy under the mouse. "drop" on the frame it is let go
     drag: (id: WidgetId, x: number, y: number, w: number, h: number, payload: any, preview: ((x: number, y: number, payload: any) -> ())?) -> ("click" | "start" | "drag" | "drop")?,
     -- a place to drop things on: what was dropped here this frame, and what hangs over it now
@@ -4460,6 +4460,12 @@ declare test: {
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),
+    -- what the player does to a window of window:open: the mouse in its pixels (nil = leaves it), the wheel, its size, the close button
+    window_mouse: (window: GameWindow, x: number?, y: number?) -> (),
+    window_button: (window: GameWindow, button: MouseButton, down: boolean) -> (),
+    window_wheel: (window: GameWindow, amount: number) -> (),
+    window_resize: (window: GameWindow, width: number, height: number) -> (),
+    window_close: (window: GameWindow) -> (),
     -- The microphone hears this from now on, and then silence: samples as `sound.from_samples` takes them, at 48000.
     speak: (samples: buffer | { number }) -> (),
     -- the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
@@ -5136,7 +5142,61 @@ declare clipboard: {
     set: (text: string) -> (),
 }
 
+export type WindowOptions = {
+    title: string?,
+    -- content size in logical pixels, default 640 x 480
+    width: number?, height: number?,
+    -- top left corner in pixels of the desktop; default: the system chooses, or the middle of `monitor`
+    x: number?, y: number?,
+    resizable: boolean?, borderless: boolean?,
+    -- stays above other windows
+    on_top: boolean?,
+    -- covers `monitor`, a number in window:monitors(), or the one it is on
+    fullscreen: boolean?, monitor: number?,
+    -- the close button sets `close_asked` and the game decides; without it the window closes
+    ask_close: boolean?,
+}
+export type MonitorInfo = { name: string, x: number, y: number, width: number, height: number, scale: number, primary: boolean }
+
+-- One more window of the system. It shows its texture: give the window to a camera as `target` or to `ui.surface`.
+-- Once it is closed, changes to it do nothing. Keys come through `input`, whichever window of the game has the focus.
+declare extern type GameWindow with
+    read open: boolean
+    -- always as large as the content
+    read texture: Texture?
+    -- pixels; `scale` of them make a logical pixel
+    read width: number
+    read height: number
+    read scale: number
+    read focused: boolean
+    -- true for one frame after a click on the close button
+    read close_asked: boolean
+    read wheel: number
+    title: string
+    ask_close: boolean
+    borderless: boolean
+    on_top: boolean
+    fullscreen: boolean
+    monitor: number?
+    -- false when it was already closed
+    function close(self): boolean
+    -- content size in logical pixels
+    function resize(self, width: number, height: number): ()
+    -- pixels of the desktop
+    function move(self, x: number, y: number): ()
+    function focus(self): ()
+    -- pixels of the content; nothing while the mouse is not over this window
+    function mouse(self): (number?, number?)
+    function mouse_down(self, button: MouseButton?): boolean
+    function mouse_pressed(self, button: MouseButton?): boolean
+    function mouse_released(self, button: MouseButton?): boolean
+end
+
 declare window: {
+    -- one more window, at most 16; not in the browser. In headless runs nothing is shown, the rest works
+    open: (self: any, options: WindowOptions?) -> GameWindow,
+    -- empty in headless runs
+    monitors: (self: any) -> { MonitorInfo },
     fullscreen: boolean,
     -- no title bar and frame of the system, for a program that draws its own
     borderless: boolean,

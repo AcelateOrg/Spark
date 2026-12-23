@@ -4655,6 +4655,33 @@ desktop-only.
 - For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
 - `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
 
+More windows, for a map on the second monitor, a control panel or a tool:
+
+```lua
+local map = window:open({ title = "Map", width = 480, height = 480, monitor = 2 })
+cameras.add({ target = map, position = vector.create(0, 200, 0), rotation = vector.create(-math.pi / 2, 0, 0), ortho = 150 })
+
+local panel = window:open({ title = "Panel", width = 320, height = 200, on_top = true })
+function render()
+    ui.surface(panel, { background = "#202028" }, function()
+        if ui.button("gate", 16, 16, 140, 32, "Open the gate") then open_gate() end
+    end)
+end
+```
+
+- A window shows its texture, which always has the size of its content. Draw into it with a camera (`target = map`) or with
+  `ui.surface(panel, ...)`, not both. `ui.surface` counts in logical pixels, takes the mouse of that window and does nothing
+  once the window is closed.
+- `map.open` turns false when the player closes it. With `ask_close = true` the button only sets `map.close_asked` for a
+  frame: save the work first, then `map:close()`.
+- `map:mouse()`, `map:mouse_pressed("left")`, `map.wheel` are the mouse over that window; `input.mouse()` stays with the main
+  one. Keys come through `input` whichever window has the focus.
+- `window:monitors()` lists the monitors: `{ name, x, y, width, height, scale, primary }`.
+- Closing the main window ends the game. While it is minimized the others keep their last picture. A game that starts again
+  (a changed script, `restart()`) and opens windows with the same titles gets the ones on the screen, in their places.
+- Screenshots and recordings show the main window. In a test: `test.window_mouse(map, 20, 30)`, `test.window_button`,
+  `test.window_wheel`, `test.window_resize`, `test.window_close`.
+
 ## Achievements and leaderboards
 
 ```lua

@@ -826,6 +826,7 @@ impl Renderer {
             gpu_profile,
             surface: None,
             surface_factory: None,
+            windows: Default::default(),
             hdr: hdr_output,
             width: width.max(1),
             height: height.max(1),

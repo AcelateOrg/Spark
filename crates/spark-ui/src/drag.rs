@@ -103,7 +103,7 @@ impl Ui {
 
     /// The end of a frame: a dropped item is gone.
     pub(crate) fn end_drag(&mut self) {
-        if self.carried.is_some_and(|c| c.done || (!c.by_button && !self.mouse_down)) {
+        if self.carried.is_some_and(|c| c.done || (!c.by_button && !self.mouse_down && !self.held_elsewhere)) {
             self.carried = None;
         }
     }

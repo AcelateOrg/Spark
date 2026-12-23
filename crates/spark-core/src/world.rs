@@ -193,6 +193,8 @@ pub struct World {
     pub post_zones: crate::zones::Zones<crate::zones::PostZone>,
     /// Cameras besides the main one (see [`crate::view`]).
     pub views: crate::zones::Zones<crate::view::CameraView>,
+    /// More windows of the system (see [`crate::windows`]).
+    pub windows: crate::windows::Windows,
     /// Texts standing in the scene (see [`crate::label`]).
     pub labels: crate::label::Labels,
     /// Objects drawn as thousands of copies (see [`crate::instances`]).
@@ -683,6 +685,7 @@ impl World {
         self.post_zones.clear();
         self.fog_zones.clear();
         self.views.clear();
+        self.windows.clear();
         self.labels.clear();
         self.instances.clear();
         self.crowds.clear();

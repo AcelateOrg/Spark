@@ -441,6 +441,8 @@ pub struct Ui {
     pub mouse_down: bool,
     /// Left mouse button pressed this frame.
     pub mouse_pressed: bool,
+    /// The button is held in another window than the one of the screen.
+    pub(crate) held_elsewhere: bool,
     /// Canvas size in virtual pixels.
     pub screen_size: Vec2,
     /// Widget that gets the keyboard: the text field being edited, or the one picked with arrows / d-pad.
@@ -519,6 +521,17 @@ pub struct SurfacePointer {
     screen: Vec2,
     over: (bool, bool),
     scrolling: Vec<ScrollArea>,
+    button: (bool, bool),
+    wheel: Option<f32>,
+}
+
+/// The mouse of another window, for [`Ui::begin_window`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowMouse {
+    pub pointer: Option<Vec2>,
+    pub down: bool,
+    pub pressed: bool,
+    pub wheel: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -592,6 +605,7 @@ impl Ui {
         self.mouse_pos = canvas.to_virtual(input.mouse_position);
         self.mouse_down = input.mouse_down(MouseButton::Left);
         self.mouse_pressed = input.mouse_pressed(MouseButton::Left);
+        self.held_elsewhere = false;
         self.keys = Keys::read(input);
         self.modal_blocked = std::mem::take(&mut self.modal_seen);
         self.modal_depth = 0;
@@ -647,7 +661,7 @@ impl Ui {
     /// Ends the frame. Called by the frame runner after `draw`. Releases the active widget when
     /// the mouse button is up, even if that widget was not drawn this frame.
     pub fn end(&mut self) {
-        if !self.mouse_down {
+        if !self.mouse_down && !self.held_elsewhere {
             self.active = None;
         }
         self.end_drag();
@@ -1506,7 +1520,21 @@ impl Ui {
             screen: std::mem::replace(&mut self.screen_size, size),
             over: (self.over, self.over_prev),
             scrolling: std::mem::take(&mut self.scrolling),
+            button: (self.mouse_down, self.mouse_pressed),
+            wheel: None,
         }
+    }
+
+    /// [`Ui::begin_surface`] for the content of another window, which has a mouse of its own.
+    pub fn begin_window(&mut self, size: Vec2, mouse: WindowMouse) -> SurfacePointer {
+        let mut saved = self.begin_surface(size, mouse.pointer);
+        (self.mouse_down, self.mouse_pressed) = (mouse.down, mouse.pressed);
+        saved.wheel = Some(std::mem::replace(&mut self.wheel, mouse.wheel));
+        self.held_elsewhere |= mouse.down;
+        if mouse.pressed {
+            self.focus = None;
+        }
+        saved
     }
 
     pub fn end_surface(&mut self, saved: SurfacePointer) {
@@ -1515,6 +1543,10 @@ impl Ui {
         // A click on a screen in the world is still a click in the world.
         (self.over, self.over_prev) = saved.over;
         self.scrolling = saved.scrolling;
+        (self.mouse_down, self.mouse_pressed) = saved.button;
+        if let Some(wheel) = saved.wheel {
+            self.wheel = wheel;
+        }
     }
 
     /// Starts an area of `rect` that shows a part of `content` pixels of height. Draw its widgets at

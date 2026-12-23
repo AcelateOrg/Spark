@@ -25,6 +25,8 @@ pub struct Renderer {
     pub(crate) gpu_profile: GpuProfile,
     pub(crate) surface: Option<SurfaceState>,
     pub(crate) surface_factory: Option<SurfaceFactory>,
+    /// The other windows of the game.
+    pub(crate) windows: crate::windows::WindowSurfaces,
     pub(crate) hdr: crate::hdr::Output,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -574,6 +576,7 @@ impl Renderer {
         let mut new = Self::build(&self.instance, &adapter, device, queue, width, height)?;
         new.surface = self.surface.take();
         new.surface_factory = self.surface_factory.take();
+        new.windows = self.windows.take_surfaces(&new.device);
 
         if let Some(s) = &mut new.surface {
             s.adapter = adapter;
@@ -677,6 +680,7 @@ impl Renderer {
             }
             self.draw_screen_views(world, &view, view_format)?;
             self.finish_hdr(&window);
+            self.present_windows(world);
             self.queue.present(frame);
             self.presented = true;
             return Ok((stats, None));
@@ -709,6 +713,7 @@ impl Renderer {
             _ => self.read_capture(encoder).map(Some),
         };
         self.finish_hdr(&window);
+        self.present_windows(world);
         self.queue.present(frame);
         self.presented = true;
         Ok((stats, image?))

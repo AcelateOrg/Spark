@@ -76,6 +76,11 @@ impl Zone for CameraView {
             "target" => {
                 self.target = match v {
                     Value::Nil => ViewTarget::Screen(FULL_SCREEN),
+                    Value::UserData(ud) if ud.is::<crate::windows::LuaGameWindow>() => {
+                        let id = ud.borrow::<crate::windows::LuaGameWindow>()?.0;
+                        let texture = with(lua, |w| Ok(w.windows.get(id).map(|w| w.texture)))?;
+                        ViewTarget::Texture(texture.ok_or_else(|| rt(format!("{what}: this window is closed")))?)
+                    }
                     Value::UserData(ud) => {
                         let id = ud.borrow::<LuaTexture>().map_err(|_| rt(format!("{what}: expected Texture.target(width, height)")))?.0;
                         if !with(lua, |w| Ok(w.assets.is_render_target(id)))? {

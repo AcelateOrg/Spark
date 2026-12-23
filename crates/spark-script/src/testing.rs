@@ -33,6 +33,8 @@ pub enum TestInput {
     PadMotion(spark_core::pad_motion::Motion),
     Move(f32, f32),
     Text(String),
+    /// Something the player does to another window of the game.
+    Window(u64, crate::windows::WindowInput),
 }
 
 impl TestInput {
@@ -56,6 +58,7 @@ impl TestInput {
             }
             TestInput::Move(x, y) => i.mouse_moved(spark_core::Vec2::new(*x, *y)),
             TestInput::Text(t) => i.text_event(t),
+            TestInput::Window(id, input) => input.apply(world, *id),
         }
     }
 }
@@ -216,7 +219,7 @@ fn state(lua: &Lua) -> LuaResult<SharedTest> {
     Ok(lua.app_data_ref::<SharedTest>().ok_or_else(|| rt("test: not a test run"))?.clone())
 }
 
-fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
+pub(crate) fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
     crate::convert::try_mut(&*state(lua)?, "test harness")?.input.push(i);
     Ok(())
 }
@@ -274,6 +277,7 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
         })?,
     )?;
     t.set("text", lua.create_function(|lua, s: String| push(lua, TestInput::Text(s)))?)?;
+    crate::windows::add_test_functions(lua, &t)?;
     // The named widgets of the last frame: { id, kind, x, y, w, h, text }.
     t.set(
         "widgets",

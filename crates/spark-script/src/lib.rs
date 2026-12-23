@@ -88,6 +88,7 @@ mod values;
 mod vehicle;
 mod video;
 mod voice;
+mod windows;
 mod world_stream;
 mod zones;
 

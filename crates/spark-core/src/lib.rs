@@ -112,6 +112,7 @@ pub use spark_types::vfs;
 pub mod video;
 pub mod view;
 pub mod water;
+pub mod windows;
 pub mod world;
 pub mod zones;
 

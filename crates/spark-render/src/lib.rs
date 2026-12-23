@@ -81,6 +81,7 @@ mod texture_stream;
 mod transmission;
 mod uniforms;
 mod views;
+mod windows;
 
 pub use gi_probes::{bake_gi, bake_gi_room};
 pub use limits::GpuProfile;

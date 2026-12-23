@@ -246,7 +246,7 @@ ui.view_value(id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?
 ui.view_set(id: WidgetId, node: string, fields: UiViewChange)
 ui.view_rect(id: WidgetId, node: string) -> UiRect?
 ui.animate: ((id: WidgetId, target: number, seconds: number?) -> number) & ((id: WidgetId, target: ColorLike, seconds: number?) -> Color)
-ui.surface(texture: Texture, options: UiSurfaceOptions?, body: () -> ()) -> boolean
+ui.surface(texture: Texture | GameWindow, options: UiSurfaceOptions?, body: () -> ()) -> boolean
 ui.drag(id: WidgetId, x: number, y: number, w: number, h: number, payload: any, preview: ((x: number, y: number, payload: any) -> ())?) -> ("click" | "start" | "drag" | "drop")?
 ui.drop(id: WidgetId, x: number, y: number, w: number, h: number, accepts: ((payload: any) -> boolean)?) -> (any, any)
 ui.dragging() -> any
@@ -300,7 +300,7 @@ ui.hovered() -> boolean
 - `view_set`: changes a mounted node: its text, picture, options, whether it is there
 - `view_rect`: where a node was drawn last; nil when it was not
 - `animate`: a number or a color on its way to `target`, which it reaches in `seconds` (default 0.15); call it every frame
-- `surface`: draws an interface into a Texture.target; true while the player points at it
+- `surface`: draws an interface into a Texture.target or a window of window:open; true while the player points at it
 - `drag`: something to pick up and carry; preview(x, y, payload) draws the copy under the mouse. "drop" on the frame it is let go
 - `drop`: a place to drop things on: what was dropped here this frame, and what hangs over it now
 - `dragging`: what is being carried
@@ -548,7 +548,7 @@ What ui.view_set changes.
 type UiSurfaceOptions = { width: number?, height: number?, background: ColorLike?, object: Object?, reach: number?, }
 ```
 
-- `width`: `number?` - size of the screen the function draws on, in its own pixels; default that of the texture
+- `width`: `number?` - size of the screen the function draws on, in its own pixels; default that of the texture, or of the window in logical pixels
 - `height`: `number?`
 - `background`: `ColorLike?`
 - `object`: `Object?` - the object that shows the texture: the player points at it with the mouse, or with the middle of the view while the mouse is locked

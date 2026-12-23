@@ -5891,7 +5891,7 @@
         {
           "name": "width",
           "ty": "number?",
-          "doc": "size of the screen the function draws on, in its own pixels; default that of the texture"
+          "doc": "size of the screen the function draws on, in its own pixels; default that of the texture, or of the window in logical pixels"
         },
         {
           "name": "height",
@@ -6707,6 +6707,110 @@
         {
           "name": "data",
           "ty": "any?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "WindowOptions",
+      "def": "{ title: string?, width: number?, height: number?, x: number?, y: number?, resizable: boolean?, borderless: boolean?, on_top: boolean?, fullscreen: boolean?, monitor: number?, ask_close: boolean?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "title",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "content size in logical pixels, default 640 x 480"
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "x",
+          "ty": "number?",
+          "doc": "top left corner in pixels of the desktop; default: the system chooses, or the middle of `monitor`"
+        },
+        {
+          "name": "y",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "resizable",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "borderless",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "on_top",
+          "ty": "boolean?",
+          "doc": "stays above other windows"
+        },
+        {
+          "name": "fullscreen",
+          "ty": "boolean?",
+          "doc": "covers `monitor`, a number in window:monitors(), or the one it is on"
+        },
+        {
+          "name": "monitor",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "ask_close",
+          "ty": "boolean?",
+          "doc": "the close button sets `close_asked` and the game decides; without it the window closes"
+        }
+      ]
+    },
+    {
+      "name": "MonitorInfo",
+      "def": "{ name: string, x: number, y: number, width: number, height: number, scale: number, primary: boolean }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "y",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "height",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "scale",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "primary",
+          "ty": "boolean",
           "doc": ""
         }
       ]
@@ -14180,6 +14284,180 @@
         }
       ],
       "doc": "Perception for one object: what it sees now and what it remembers."
+    },
+    {
+      "name": "GameWindow",
+      "fields": [
+        {
+          "name": "read open",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "read texture",
+          "ty": "Texture?",
+          "doc": "always as large as the content"
+        },
+        {
+          "name": "read width",
+          "ty": "number",
+          "doc": "pixels; `scale` of them make a logical pixel"
+        },
+        {
+          "name": "read height",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "read scale",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "read focused",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "read close_asked",
+          "ty": "boolean",
+          "doc": "true for one frame after a click on the close button"
+        },
+        {
+          "name": "read wheel",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "title",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "ask_close",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "borderless",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "on_top",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "fullscreen",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "monitor",
+          "ty": "number?",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "close",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "false when it was already closed"
+        },
+        {
+          "name": "resize",
+          "generics": "",
+          "params": [
+            {
+              "name": "width",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "height",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "content size in logical pixels"
+        },
+        {
+          "name": "move",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "pixels of the desktop"
+        },
+        {
+          "name": "focus",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "mouse",
+          "generics": "",
+          "params": [],
+          "ret": "(number?, number?)",
+          "doc": "pixels of the content; nothing while the mouse is not over this window"
+        },
+        {
+          "name": "mouse_down",
+          "generics": "",
+          "params": [
+            {
+              "name": "button",
+              "ty": "MouseButton?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "mouse_pressed",
+          "generics": "",
+          "params": [
+            {
+              "name": "button",
+              "ty": "MouseButton?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "mouse_released",
+          "generics": "",
+          "params": [
+            {
+              "name": "button",
+              "ty": "MouseButton?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": ""
+        }
+      ],
+      "doc": "One more window of the system. It shows its texture: give the window to a camera as `target` or to `ui.surface`.\nOnce it is closed, changes to it do nothing. Keys come through `input`, whichever window of the game has the focus."
     }
   ],
   "namespaces": [
@@ -18400,7 +18678,7 @@
             "params": [
               {
                 "name": "texture",
-                "ty": "Texture",
+                "ty": "Texture | GameWindow",
                 "optional": false
               },
               {
@@ -18415,7 +18693,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "draws an interface into a Texture.target; true while the player points at it"
+            "doc": "draws an interface into a Texture.target or a window of window:open; true while the player points at it"
           }
         },
         {
@@ -20729,6 +21007,116 @@
               {
                 "name": "s",
                 "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "window_mouse",
+            "generics": "",
+            "params": [
+              {
+                "name": "window",
+                "ty": "GameWindow",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "y",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "what the player does to a window of window:open: the mouse in its pixels (nil = leaves it), the wheel, its size, the close button"
+          }
+        },
+        {
+          "Function": {
+            "name": "window_button",
+            "generics": "",
+            "params": [
+              {
+                "name": "window",
+                "ty": "GameWindow",
+                "optional": false
+              },
+              {
+                "name": "button",
+                "ty": "MouseButton",
+                "optional": false
+              },
+              {
+                "name": "down",
+                "ty": "boolean",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "window_wheel",
+            "generics": "",
+            "params": [
+              {
+                "name": "window",
+                "ty": "GameWindow",
+                "optional": false
+              },
+              {
+                "name": "amount",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "window_resize",
+            "generics": "",
+            "params": [
+              {
+                "name": "window",
+                "ty": "GameWindow",
+                "optional": false
+              },
+              {
+                "name": "width",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "height",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "window_close",
+            "generics": "",
+            "params": [
+              {
+                "name": "window",
+                "ty": "GameWindow",
                 "optional": false
               }
             ],
@@ -23354,6 +23742,41 @@
     {
       "name": "window",
       "members": [
+        {
+          "Function": {
+            "name": "open",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "WindowOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "GameWindow",
+            "doc": "one more window, at most 16; not in the browser. In headless runs nothing is shown, the rest works"
+          }
+        },
+        {
+          "Function": {
+            "name": "monitors",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              }
+            ],
+            "ret": "{ MonitorInfo }",
+            "doc": "empty in headless runs"
+          }
+        },
         {
           "Field": {
             "name": "fullscreen",

@@ -106,6 +106,33 @@ desktop-only.
 - For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
 - `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
 
+More windows, for a map on the second monitor, a control panel or a tool:
+
+```lua
+local map = window:open({ title = "Map", width = 480, height = 480, monitor = 2 })
+cameras.add({ target = map, position = vector.create(0, 200, 0), rotation = vector.create(-math.pi / 2, 0, 0), ortho = 150 })
+
+local panel = window:open({ title = "Panel", width = 320, height = 200, on_top = true })
+function render()
+    ui.surface(panel, { background = "#202028" }, function()
+        if ui.button("gate", 16, 16, 140, 32, "Open the gate") then open_gate() end
+    end)
+end
+```
+
+- A window shows its texture, which always has the size of its content. Draw into it with a camera (`target = map`) or with
+  `ui.surface(panel, ...)`, not both. `ui.surface` counts in logical pixels, takes the mouse of that window and does nothing
+  once the window is closed.
+- `map.open` turns false when the player closes it. With `ask_close = true` the button only sets `map.close_asked` for a
+  frame: save the work first, then `map:close()`.
+- `map:mouse()`, `map:mouse_pressed("left")`, `map.wheel` are the mouse over that window; `input.mouse()` stays with the main
+  one. Keys come through `input` whichever window has the focus.
+- `window:monitors()` lists the monitors: `{ name, x, y, width, height, scale, primary }`.
+- Closing the main window ends the game. While it is minimized the others keep their last picture. A game that starts again
+  (a changed script, `restart()`) and opens windows with the same titles gets the ones on the screen, in their places.
+- Screenshots and recordings show the main window. In a test: `test.window_mouse(map, 20, 30)`, `test.window_button`,
+  `test.window_wheel`, `test.window_resize`, `test.window_close`.
+
 ## Data files
 
 The weapons, items and enemies of a game go in `*.data.toml` files: a table with typed columns. Spark Editor shows one as a table
@@ -372,6 +399,8 @@ type ConsoleSettingOptions = { help: string?, min: number?, max: number?, option
 ### `window` (table)
 
 ```luau
+window.open(self: any, options: WindowOptions?) -> GameWindow
+window.monitors(self: any) -> { MonitorInfo }
 window.fullscreen: boolean
 window.borderless: boolean
 window.drag(self: any)
@@ -386,6 +415,8 @@ window.cursor: string
 window.cursor_image(self: any, image: Texture | string, size: number?, x: number?, y: number?)
 ```
 
+- `open`: one more window, at most 16; not in the browser. In headless runs nothing is shown, the rest works
+- `monitors`: empty in headless runs
 - `borderless`: no title bar and frame of the system, for a program that draws its own
 - `drag`: call it while the left mouse button goes down: the window follows the mouse
 - `resize`: request a content size in logical pixels (the window manager may adjust it)
@@ -394,6 +425,76 @@ window.cursor_image(self: any, image: Texture | string, size: number?, x: number
 - `max_fps`: most frames per second, nil = no limit; `--max-fps` wins
 - `cursor`: the mouse cursor: "default", "none" (hidden), "pointer", "text", "move", "grab", "grabbing", "crosshair", "wait", "progress", "help", "not-allowed", "all-scroll", "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "zoom-in", "zoom-out", "copy"
 - `cursor_image`: a picture as the cursor, `size` logical pixels high (default 32, at most 128); x and y are the point that clicks, 0..1
+
+### `WindowOptions` (type)
+
+```luau
+type WindowOptions = { title: string?, width: number?, height: number?, x: number?, y: number?, resizable: boolean?, borderless: boolean?, on_top: boolean?, fullscreen: boolean?, monitor: number?, ask_close: boolean?, }
+```
+
+- `title`: `string?`
+- `width`: `number?` - content size in logical pixels, default 640 x 480
+- `height`: `number?`
+- `x`: `number?` - top left corner in pixels of the desktop; default: the system chooses, or the middle of `monitor`
+- `y`: `number?`
+- `resizable`: `boolean?`
+- `borderless`: `boolean?`
+- `on_top`: `boolean?` - stays above other windows
+- `fullscreen`: `boolean?` - covers `monitor`, a number in window:monitors(), or the one it is on
+- `monitor`: `number?`
+- `ask_close`: `boolean?` - the close button sets `close_asked` and the game decides; without it the window closes
+
+### `MonitorInfo` (type)
+
+```luau
+type MonitorInfo = { name: string, x: number, y: number, width: number, height: number, scale: number, primary: boolean }
+```
+
+- `name`: `string`
+- `x`: `number`
+- `y`: `number`
+- `width`: `number`
+- `height`: `number`
+- `scale`: `number`
+- `primary`: `boolean`
+
+### `GameWindow` (class)
+
+One more window of the system. It shows its texture: give the window to a camera as `target` or to `ui.surface`.
+Once it is closed, changes to it do nothing. Keys come through `input`, whichever window of the game has the focus.
+
+```luau
+gameWindow.read open: boolean
+gameWindow.read texture: Texture?
+gameWindow.read width: number
+gameWindow.read height: number
+gameWindow.read scale: number
+gameWindow.read focused: boolean
+gameWindow.read close_asked: boolean
+gameWindow.read wheel: number
+gameWindow.title: string
+gameWindow.ask_close: boolean
+gameWindow.borderless: boolean
+gameWindow.on_top: boolean
+gameWindow.fullscreen: boolean
+gameWindow.monitor: number?
+gameWindow:close() -> boolean
+gameWindow:resize(width: number, height: number)
+gameWindow:move(x: number, y: number)
+gameWindow:focus()
+gameWindow:mouse() -> (number?, number?)
+gameWindow:mouse_down(button: MouseButton?) -> boolean
+gameWindow:mouse_pressed(button: MouseButton?) -> boolean
+gameWindow:mouse_released(button: MouseButton?) -> boolean
+```
+
+- `read texture`: always as large as the content
+- `read width`: pixels; `scale` of them make a logical pixel
+- `read close_asked`: true for one frame after a click on the close button
+- `close`: false when it was already closed
+- `resize`: content size in logical pixels
+- `move`: pixels of the desktop
+- `mouse`: pixels of the content; nothing while the mouse is not over this window
 
 ### `storage` (table)
 
