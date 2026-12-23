@@ -499,14 +499,26 @@ impl Renderer {
         let mut picture = |t: Option<usize>| t.map_or(0, |t| pictures.slot(&self.textures[t].view));
         let base = picture(texture(m.texture));
         let glow = picture(texture(m.emissive_map));
+        let sharp = |slot: u32| sharpness(&pictures.views[slot as usize]);
         Thing {
             color: [color[0] * tint[0], color[1] * tint[1], color[2] * tint[2], color[3]],
             glow: [emissive[0], emissive[1], emissive[2], m.alpha_cutoff],
             uv: if ground { [1e3, 1e3, 0.0, 0.0] } else { [m.tiling.x, m.tiling.y, m.offset.x, m.offset.y] },
             surface: if m.pbr { [m.metallic, m.roughness, 0.0, 0.0] } else { [0.0, 1.0, 0.0, 0.0] },
-            info: [(shape.at / 4) as u32, (shape.index_at / 4) as u32, base | glow << 10 | orm << 20, flags],
+            info: [
+                (shape.at / 4) as u32,
+                (shape.index_at / 4) as u32,
+                base | glow << 10 | orm << 20,
+                flags | sharp(base) << 8 | sharp(glow) << 14 | sharp(orm) << 20,
+            ],
         }
     }
+}
+
+/// Half the logarithm of the number of texels, in quarters: six bits.
+fn sharpness(view: &wgpu::TextureView) -> u32 {
+    let size = view.texture().size();
+    ((size.width * size.height) as f32).log2().mul_add(2.0, 0.5).clamp(0.0, 63.0) as u32
 }
 
 /// The pictures of a frame's materials in the order they are asked for. The first is white: no picture.

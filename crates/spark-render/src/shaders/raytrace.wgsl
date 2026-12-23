@@ -15,7 +15,7 @@ struct Thing {
     glow: vec4<f32>,     // rgb, alpha below which there is a hole
     uv: vec4<f32>,       // tiling, offset
     surface: vec4<f32>,  // metallic, roughness
-    info: vec4<u32>,     // first word of the vertices, of the indices, pictures (10 bits each), flags
+    info: vec4<u32>,     // first word of the vertices, of the indices, pictures (10 bits each), flags and from bit 8 the sharpness of the pictures
 };
 
 @group(1) @binding(0) var<uniform> trace: Trace;
@@ -147,10 +147,11 @@ struct Found {
     light: vec3<f32>,
 };
 
-fn picture_level(id: u32, uv_area: f32, area: f32, width: f32, slant: f32) -> f32 {
-    let size = vec2<f32>(textureDimensions(pictures[id]));
-    let texels = uv_area * size.x * size.y / max(area, 1e-10);
-    return clamp(0.5 * log2(max(texels, 1e-10)) + log2(max(width / max(slant, 0.1), 1e-6)), 0.0, 14.0);
+// The level of a picture that fits the ray. `bits` = how sharp it is, a quarter of a level each (`sharpness` in raytrace/scene.rs):
+// asking the picture itself for its size costs more, and the software device of Windows breaks on it.
+fn picture_level(bits: u32, uv_area: f32, area: f32, width: f32, slant: f32) -> f32 {
+    let detail = f32(bits & 63u) * 0.25;
+    return clamp(detail + 0.5 * log2(max(uv_area / max(area, 1e-10), 1e-10)) + log2(max(width / max(slant, 0.1), 1e-6)), 0.0, 14.0);
 }
 
 // The lamps of a place no pixel knows. One of them, chosen by its brightness, gets a ray and stands for all.
@@ -251,10 +252,10 @@ fn look(start: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, sal
     let base_id = thing.info.z & 1023u;
     let glow_id = (thing.info.z >> 10u) & 1023u;
     let orm_id = (thing.info.z >> 20u) & 1023u;
-    let level = picture_level(base_id, uv_area, area, width, slant);
+    let level = picture_level(thing.info.w >> 8u, uv_area, area, width, slant);
     let own = word3(c.x + 12u) * w.x + word3(c.y + 12u) * w.y + word3(c.z + 12u) * w.z;
     let base = thing.color.rgb * own * textureSampleLevel(pictures[base_id], picture_sampler, uv, level).rgb;
-    let glow_level = picture_level(glow_id, uv_area, area, width, slant);
+    let glow_level = picture_level(thing.info.w >> 14u, uv_area, area, width, slant);
     let glow = thing.glow.rgb * textureSampleLevel(pictures[glow_id], picture_sampler, uv, glow_level).rgb;
     if ((thing.info.w & UNLIT) != 0u) {
         found.light = base + glow;
@@ -262,7 +263,7 @@ fn look(start: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, sal
     }
     var orm = vec3<f32>(1.0);
     if (orm_id != 0u) {
-        orm = textureSampleLevel(pictures[orm_id], picture_sampler, uv, picture_level(orm_id, uv_area, area, width, slant)).rgb;
+        orm = textureSampleLevel(pictures[orm_id], picture_sampler, uv, picture_level(thing.info.w >> 20u, uv_area, area, width, slant)).rgb;
         if ((thing.info.w & RAW_ORM) != 0u) {
             orm = linear_to_srgb(orm); // read through a color texture, but these are numbers
         }
@@ -280,16 +281,19 @@ fn look(start: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, sal
             diffuse = diffuse + frame.sun_color.rgb * sun * cloud_shadow(p);
         }
     }
-    // The sky does not shine into a closed room: one ray asks whether this place sees it.
+    // The sky does not shine into a closed room: one ray asks whether this place sees it. A metal shows one direction only.
+    let bent = reflect(dir, n);
+    let ask = select(around(n, random(pixel, salt + 1u)), bent, metal > 0.5);
     var open = 1.0;
-    if (frame.sky.z > 0.0 && is_blocked(p, around(n, random(pixel, salt + 1u)), trace.reach.x, SEEN)) {
+    if (frame.sky.z > 0.0 && is_blocked(p, ask, trace.reach.x, SEEN)) {
         open = 0.0;
     }
     let sky = select(ambient_light(n), ibl_diffuse(n) * frame.sky.z, frame.sky.z > 0.0 && frame.ibl.x > 0.0);
     let bounced = probe_irradiance(p, n);
     diffuse = diffuse + (sky * open + bounced.rgb * bounced.a) * orm.r;
     // A metal has no light of its own: what it would mirror is taken from the sky and the lamps around it.
-    let mirrored = ambient_reflection(reflect(dir, n), max(rough, 0.3)) * open + diffuse * 0.5;
+    // Where something stands in front of the sky, a dim even light takes the place of a third bounce.
+    let mirrored = mix(sky * 0.4, ambient_reflection(bent, max(rough, 0.3)), open) + diffuse * 0.5;
     found.light = min(base * mix(diffuse, mirrored, metal) + glow, vec3<f32>(BRIGHTEST));
     return found;
 }
