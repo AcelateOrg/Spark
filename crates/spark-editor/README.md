@@ -31,6 +31,16 @@ first. **Extensions** shows the data-only `spark.import.toml` rules, not executa
   shows the references it will update, and the ones it cannot, before it happens.
 - **Ctrl+P** opens a file, **Ctrl+Shift+P** any command. Change every key in **Editor Preferences → Keyboard**.
 
+## Work with Git
+
+**View → Git** (Ctrl+Alt+G) shows what changed since the last commit. Tick the files, write a message and commit. Scenes and
+prefabs are compared object by object, scripts line by line. The branch button switches, creates and merges branches; **Pull**,
+**Push** and **Check** talk to the server with the sign-in Git already has. The project tree marks new and changed files with a
+dot, the status bar shows the branch.
+
+When both sides changed the same thing, the panel lists every such place with both values. Everything else is already joined.
+Open documents are saved before Git touches the files and reload after it.
+
 ## Choose a panel layout
 
 Move the panels into place, then use **View → Panel layouts → Save layout as…**. Choose the

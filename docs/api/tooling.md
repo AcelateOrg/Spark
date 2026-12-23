@@ -248,6 +248,23 @@ file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.0
 Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
 `--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
 
+## Merging scenes (spark merge)
+
+```sh
+spark merge --install                     # once per repository: Git merges .scene and .prefab files with Spark
+spark merge BASE OURS THEIRS [--out FILE] [--side ours|theirs] [--json]
+spark diff before.scene after.scene [--json]
+```
+
+A scene is merged node by node and field by field, so two people who work on different objects of one level never get a
+conflict. New games are set up for it. Exit code 0 means a clean merge and 1 means that both sides gave the same field
+different values: the file is still a valid scene with the values of `--side` (yours by default), and the Git panel of
+the editor shows every such place with both values to choose from. With `--json` the report lists them:
+
+```json
+{"command":"merge","ok":false,"file":"level.scene","conflicts":[{"node":"d1","name":"D","what":"material.color","base":"#00ff00","ours":"#0000ff","theirs":"#ffffff","chosen":"ours"}]}
+```
+
 ## API reference
 
 Signatures, field names, defaults and units for the items on this page. The full declarations are in

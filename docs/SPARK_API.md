@@ -426,6 +426,12 @@ Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in 
 
 [Read Editor extensions](api/editor-extensions.md#editor-extensions).
 
+## Merging scenes (spark merge)
+
+Git merges scenes and prefabs object by object; what is left as a conflict and how to choose.
+
+[Read Diagnosis and scenario tests](api/tooling.md#merging-scenes-spark-merge).
+
 ## Lint (spark lint)
 
 The warning-only static scan and its stable `SPK-11xx` codes, run by `spark lint` and printed by `spark check`.

@@ -50,6 +50,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 use eframe::egui;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MERGE_FLAG: &str = "--merge-scene";
 
 fn main() -> eframe::Result {
     logcap::init("info,wgpu_core=warn,wgpu_hal=error,naga=warn,egui_wgpu=warn");
@@ -70,6 +71,20 @@ fn main() -> eframe::Result {
             println!("spark-editor {VERSION}");
         }
         return Ok(());
+    }
+    // Git calls the editor to join two versions of a scene, see `workspace::git`.
+    if let [flag, base, ours, theirs] = args.as_slice()
+        && flag == MERGE_FLAG
+    {
+        let [base, ours, theirs] = [base, ours, theirs].map(std::path::Path::new);
+        let merged = spark_scene::merge::merge_files(base, ours, theirs, ours, spark_scene::merge::Side::Ours);
+        std::process::exit(match merged {
+            Ok(merged) => i32::from(!merged.conflicts.is_empty()),
+            Err(e) => {
+                eprintln!("spark-editor: {e}");
+                2
+            }
+        });
     }
     let smoke = args.first().is_some_and(|a| a == "--smoke").then(|| Rc::new(Cell::new(false)));
     let target = args.into_iter().find(|a| !a.starts_with("--")).map(PathBuf::from);

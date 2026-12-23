@@ -4042,6 +4042,23 @@ the extensions at once. A call that takes longer than five seconds is stopped.
 The editor asks once before it runs the extensions of a project, because they can change its scenes and files. They reach nothing
 else: there is no access to other folders, to programs or to the network.
 
+## Merging scenes (spark merge)
+
+```sh
+spark merge --install                     # once per repository: Git merges .scene and .prefab files with Spark
+spark merge BASE OURS THEIRS [--out FILE] [--side ours|theirs] [--json]
+spark diff before.scene after.scene [--json]
+```
+
+A scene is merged node by node and field by field, so two people who work on different objects of one level never get a
+conflict. New games are set up for it. Exit code 0 means a clean merge and 1 means that both sides gave the same field
+different values: the file is still a valid scene with the values of `--side` (yours by default), and the Git panel of
+the editor shows every such place with both values to choose from. With `--json` the report lists them:
+
+```json
+{"command":"merge","ok":false,"file":"level.scene","conflicts":[{"node":"d1","name":"D","what":"material.color","base":"#00ff00","ours":"#0000ff","theirs":"#ffffff","chosen":"ours"}]}
+```
+
 ## Lint (spark lint)
 
 ```

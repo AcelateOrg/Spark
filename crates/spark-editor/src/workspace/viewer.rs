@@ -71,6 +71,7 @@ pub(super) struct Viewer<'a> {
     pub(super) problems: &'a mut Problems,
     pub(super) profiler: &'a mut ProfilerPanel,
     pub(super) game: &'a mut GameSession,
+    pub(super) git: &'a mut super::git::GitPanel,
     pub(super) debugger: &'a mut super::debugger::ScriptDebugger,
     pub(super) viewport: &'a mut Viewport,
     pub(super) assets: &'a mut AssetPreviews,
@@ -315,6 +316,10 @@ impl TabViewer for Viewer<'_> {
             Tab::Debugger if self.debugger.paused() => {
                 RichText::new(format!("{}  {}", icon::PAUSE, t("debugger.title"))).color(theme::WARN).into()
             }
+            Tab::Git => {
+                let n = self.git.status().map_or(0, |s| s.files.len());
+                if n > 0 { plain(icon::GIT, &format!("{} ({n})", t("git.title"))) } else { plain(icon::GIT, t("git.title")) }
+            }
             Tab::Debugger => plain(icon::BREAKPOINT, t("debugger.title")),
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
             Tab::Timeline => plain(icon::FIRST_FRAME, t("tab.timeline")),
@@ -457,6 +462,7 @@ impl TabViewer for Viewer<'_> {
                 });
             }
             Tab::Debugger => self.debugger.ui(ui, self.actions),
+            Tab::Git => self.git.ui(ui, self.actions),
             Tab::Profiler => {
                 let run = if self.viewport.is_edit() {
                     GameRun::Stopped
@@ -618,6 +624,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::Problems
             | Tab::Debug
             | Tab::Debugger
+            | Tab::Git
             | Tab::Profiler
             | Tab::Timeline
             | Tab::Scene => {
@@ -625,6 +632,7 @@ impl TabViewer for Viewer<'_> {
                     (icon::UNDO, t("tab.history"), Tab::History),
                     (icon::BUG, t("tab.debug"), Tab::Debug),
                     (icon::BREAKPOINT, t("debugger.title"), Tab::Debugger),
+                    (icon::GIT, t("git.title"), Tab::Git),
                     (icon::PROFILER, t("tab.profiler"), Tab::Profiler),
                     (icon::FIRST_FRAME, t("tab.timeline"), Tab::Timeline),
                     (icon::LIVE, t("tab.scene"), Tab::Scene),

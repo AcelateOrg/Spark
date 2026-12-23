@@ -206,6 +206,12 @@ impl Workspace {
                     self.save(&path, settings, toasts);
                 }
             }
+            Action::Git(task) => self.git_task(task, toasts),
+            Action::GitOpen(path) => {
+                if let Some(file) = self.git.file(&self.project.root, &path) {
+                    return self.handle(Action::OpenFile(file), settings, toasts);
+                }
+            }
             Action::SaveAll => {
                 let script = self.docs.iter().any(|d| d.is_dirty() && matches!(d.lang, crate::syntax::Lang::Luau));
                 if self.save_all(toasts) && script && settings.check_on_save && !self.game.is_running() {
@@ -981,13 +987,23 @@ impl Workspace {
                 | Tab::Problems
                 | Tab::Debug
                 | Tab::Debugger
+                | Tab::Git
                 | Tab::Profiler
                 | Tab::Timeline
                 | Tab::Scene => {
-                    let near =
-                        [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Debugger, Tab::Profiler, Tab::Timeline, Tab::Scene]
-                            .iter()
-                            .find_map(|t| self.dock.find_tab(t));
+                    let near = [
+                        Tab::Explorer,
+                        Tab::Console,
+                        Tab::Problems,
+                        Tab::Git,
+                        Tab::Debug,
+                        Tab::Debugger,
+                        Tab::Profiler,
+                        Tab::Timeline,
+                        Tab::Scene,
+                    ]
+                    .iter()
+                    .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Inspector => {

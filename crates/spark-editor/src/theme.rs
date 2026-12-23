@@ -79,6 +79,7 @@ pub mod icon {
     pub const STEP_OVER: &str = p::ARROW_ARC_RIGHT;
     pub const STEP_INTO: &str = p::ARROW_LINE_DOWN;
     pub const STEP_OUT: &str = p::ARROW_LINE_UP;
+    pub const GIT: &str = p::GIT_BRANCH;
     pub const RELOAD: &str = p::ARROWS_CLOCKWISE;
     pub const RESTART: &str = p::ARROW_COUNTER_CLOCKWISE;
     pub const CHECK: &str = p::CHECK_CIRCLE;
@@ -128,6 +129,8 @@ pub mod icon {
     pub const EXTERNAL: &str = p::ARROW_SQUARE_OUT;
     pub const KEYBOARD: &str = p::KEYBOARD;
     pub const LAYOUT: &str = p::LAYOUT;
+    pub const ARROW_UP: &str = p::ARROW_UP;
+    pub const ARROW_DOWN: &str = p::ARROW_DOWN;
     pub const ARROW_LEFT: &str = p::ARROW_LEFT;
     pub const ARROW_RIGHT: &str = p::ARROW_RIGHT;
     pub const LOCK: &str = p::LOCK;

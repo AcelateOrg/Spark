@@ -30,7 +30,7 @@ exclude = {EXCLUDE}
 const CLAUDE: &str = "# CLAUDE.md\n\nRead AGENTS.md for the game workflow.\n";
 
 const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-packages.marker-tmp\n.spark-install-*/\n.spark-package-scratch-*/\n.spark-registry/\n.spark-write.guard\n.spark-write-*.tmp\n";
-const GITATTRIBUTES: &str = "# Spark's package lock records exact bytes.\n/packages/** -text\n/spark.lock -text\n";
+const GITATTRIBUTES: &str = "# Spark's package lock records exact bytes.\n/packages/** -text\n/spark.lock -text\n# Scenes are merged node by node: run `spark merge --install` once.\n*.scene merge=spark\n*.prefab merge=spark\n";
 
 const AGENTS: &str = r#"# Working on this Spark game
 

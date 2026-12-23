@@ -31,6 +31,7 @@
 #![allow(clippy::result_large_err)]
 
 mod error;
+pub mod merge;
 pub mod migrate;
 mod prefab;
 mod read;

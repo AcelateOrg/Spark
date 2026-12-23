@@ -1087,6 +1087,12 @@ pub fn diff(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, DIFF_USAGE) {
         return code;
     }
+    if let Some([a, b]) = args.iter().filter(|a| !a.starts_with("--")).collect::<Vec<_>>().first_chunk()
+        && crate::merge_cmd::is_scene(a)
+        && crate::merge_cmd::is_scene(b)
+    {
+        return crate::merge_cmd::compare(a, b, args.iter().any(|a| a == "--json"));
+    }
     let output = Output::cli(&mut args);
     let opts = (|| -> Result<(f64, f64, Option<String>), String> {
         let t = fraction(&mut args, "--tolerance", 0.01)?;

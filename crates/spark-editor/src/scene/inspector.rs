@@ -1043,6 +1043,18 @@ fn transform_label(field: &str) -> Option<&'static str> {
     }
 }
 
+/// A property path as people read it: the component and the field.
+pub(crate) fn place_label(path: &str) -> String {
+    let (owner, field) = path.split_once('.').unwrap_or((path, ""));
+    let title = registry().components.iter().find(|c| c.name == owner).map(|c| picker::describe(c.name).title);
+    let field = if field.is_empty() { "" } else { field_label(path, owner == "environment").unwrap_or(field) };
+    match (title, field) {
+        (Some(title), "") => title.to_string(),
+        (Some(title), field) => format!("{title}: {field}"),
+        (None, _) => path.to_string(),
+    }
+}
+
 /// Display-only translations. Keep the reflection path in the tooltip and in every edit.
 fn field_label(path: &str, environment: bool) -> Option<&'static str> {
     if !environment {

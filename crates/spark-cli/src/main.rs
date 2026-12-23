@@ -43,6 +43,7 @@ mod map_cmd;
 mod mcp;
 mod mcp_lock;
 mod mcp_scene;
+mod merge_cmd;
 mod migrate;
 mod names_check;
 mod native_cmd;
@@ -118,6 +119,9 @@ const USAGE: &str = "Usage:
   spark golden path/to/game               compare a render with tests/golden.png
                           [--update] [--frames N] [--size WxH] [--tolerance T] [--max-bad F] [--golden FILE] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
+  spark diff a.scene b.scene              what changed between two scenes or prefabs, node by node [--json]
+  spark merge BASE OURS THEIRS            merge two versions of a .scene or .prefab file [--out FILE] [--side ours|theirs] [--json]
+                          --install [DIR]  let Git do that for a repository
   spark state-diff a.json b.json          what changed between two `spark inspect --json` reports
                           [--json]        added / removed / changed fields; exit 1 when they differ
   spark replay record path/to/game --out FILE   record a headless run: seed, input, viewport, frames + the hashes it made
@@ -252,6 +256,7 @@ fn main() {
         Some("scores") => std::process::exit(scores_cmd::run(rest)),
         Some("logs") => std::process::exit(logs_cmd::run(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),
+        Some("merge") => std::process::exit(merge_cmd::run(rest)),
         Some("state-diff") => std::process::exit(state_diff::run(rest)),
         Some("replay") => std::process::exit(replay::run(&rest)),
         Some("bench") => std::process::exit(visual::bench(rest)),

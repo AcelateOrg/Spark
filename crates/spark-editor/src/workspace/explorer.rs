@@ -1,6 +1,6 @@
 //! The project file tree. Scanned once and re-scanned when the file watcher reports changes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -197,6 +197,8 @@ fn project_path(root: &Path, path: &Path) -> String {
 }
 
 pub struct Explorer {
+    /// Files Git sees as new or changed, with the color of the mark.
+    pub(super) marks: HashMap<PathBuf, Color32>,
     root: PathBuf,
     title: String,
     nodes: Vec<Node>,
@@ -238,6 +240,7 @@ impl Explorer {
         let mut expanded = HashSet::new();
         expanded.insert(root.join("src"));
         Self {
+            marks: HashMap::new(),
             root: root.to_path_buf(),
             title: title.to_string(),
             nodes: Vec::new(),

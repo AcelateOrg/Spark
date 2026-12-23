@@ -650,6 +650,9 @@ impl Explorer {
                         if pinned {
                             theme::symbol(&painter, egui::pos2(rect.right() - 11., rect.top() + 11.), icon::MARKER, 15., theme::ACCENT);
                         }
+                        if let Some(color) = self.marks.get(&node.path) {
+                            painter.circle_filled(rect.left_top() + vec2(5., 5.), 3., *color);
+                        }
                         if active {
                             theme::focus_ring(ui, rect);
                         }

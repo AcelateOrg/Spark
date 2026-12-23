@@ -761,6 +761,10 @@ pub const PAGES: &[Page] = &[
                 "Scenario tests (spark test)",
                 "Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in headless scenarios.",
             ),
+            section(
+                "Merging scenes (spark merge)",
+                "Git merges scenes and prefabs object by object; what is left as a conflict and how to choose.",
+            ),
         ],
         items: &["table:test", "type:TestWidget"],
     },

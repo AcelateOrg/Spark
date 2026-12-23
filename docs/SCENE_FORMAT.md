@@ -529,7 +529,27 @@ Version history:
 | 1 | First released format. (Version 0 was the draft: data-carrying enum tables named their variant with `kind` instead of `type`.) |
 | 2 | Nested prefabs (see "Prefabs"). An asset reference may also be written as `guid:<hex>`; that needs no version of its own, because a path stays an alias of the same asset (see "Asset ids and renames"). |
 
+## Git
+
+Two people can change the same scene. `spark merge` joins the versions node by node and field by field instead of line by line,
+so moving one object and painting another never collide, and neither does changing two fields of the same object. New games
+come with the `.gitattributes` lines for it; for an older one run `spark merge --install` once in the repository. The Git
+panel of the editor needs no setup.
+
+```text
+*.scene merge=spark
+*.prefab merge=spark
+```
+
+A conflict is left only where both sides gave the same field different values, or one side deleted a node the other changed.
+The file stays a valid scene with your values, and Git marks it as unmerged. Choose the values in the Git panel of the editor,
+or take one side whole: `spark merge BASE OURS THEIRS --side theirs`.
+
+`spark diff a.scene b.scene` lists the objects and fields that differ.
+
 ## For tools
+
+`spark_scene::merge` has the three-way merge (`merge`, `merge_files`) and the comparison (`diff`).
 
 The document model (`SceneFile`, `FileNode`, `capture`, `instantiate`) is in `spark-core` (`spark_core::doc`) and has no
 parser; the `spark-scene` crate reads and writes the text (`spark_scene::parse`, `spark_scene::to_string`).

@@ -99,6 +99,7 @@ impl Workspace {
         self.poll(toasts);
         let mut actions = self.run_extensions(&ctx, toasts);
         self.poll_debugger(&ctx, toasts);
+        self.poll_git(&ctx, toasts);
         if !self.viewport.play_active() && self.before_play.is_some() {
             self.return_from_play();
         }
@@ -318,6 +319,7 @@ impl Workspace {
             self.viewport.files_changed(&changes);
             self.assets.files_changed(&changes);
             self.explorer.invalidate();
+            self.git.touch();
             for doc in self.docs.iter_mut() {
                 if changes.contains(&doc.path) && !doc.on_disk_change() {
                     log::info!("{} was removed on disk", doc.path.display());
@@ -632,6 +634,7 @@ impl Workspace {
                     (Tab::Problems, t("tab.problems"), ""),
                     (Tab::Debug, t("tab.debug"), ""),
                     (Tab::Debugger, t("debugger.title"), ""),
+                    (Tab::Git, t("git.title"), ""),
                     (Tab::Profiler, t("tab.profiler"), ""),
                     (Tab::Timeline, t("tab.timeline"), ""),
                     (Tab::Scene, t("tab.scene"), ""),
@@ -640,6 +643,7 @@ impl Workspace {
                         Tab::Assistant => Cmd::Assistant.keys(),
                         Tab::History => Cmd::History.keys(),
                         Tab::Debugger => Cmd::Debugger.keys(),
+                        Tab::Git => Cmd::Git.keys(),
                         _ => shortcut.to_owned(),
                     };
                     if item(ui, label, &keys, true) {
@@ -786,6 +790,7 @@ impl Workspace {
             problems: &mut self.problems,
             profiler: &mut self.profiler,
             game: &mut self.game,
+            git: &mut self.git,
             debugger: &mut self.debugger,
             viewport: &mut self.viewport,
             assets: &mut self.assets,

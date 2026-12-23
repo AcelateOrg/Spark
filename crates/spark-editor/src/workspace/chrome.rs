@@ -458,6 +458,22 @@ impl Workspace {
             if clickable(ui, small(format!("{} {log}", icon::CONSOLE), theme::TEXT_DIM)).on_hover_text(summary).clicked() {
                 actions.push(Action::ShowTab(Tab::Console));
             }
+            if let Some(status) = self.git.status()
+                && ui.available_width() > 300.0
+            {
+                let name = if status.branch.is_empty() { t("git.detached") } else { &status.branch };
+                let mut text = format!("{} {name}", icon::GIT);
+                for (sign, n) in [(icon::ARROW_UP, status.ahead), (icon::ARROW_DOWN, status.behind)] {
+                    if n > 0 {
+                        text.push_str(&format!(" {sign}{n}"));
+                    }
+                }
+                let color = if status.merging.is_some() { theme::WARN } else { theme::TEXT_DIM };
+                let hint = tf("git.status", &[("count", &status.files.len())]);
+                if clickable(ui, small(text, color)).on_hover_text(hint).clicked() {
+                    actions.push(Action::ShowTab(Tab::Git));
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.available_width() > 355.0 {
                     ui.label(small(format!("{} {}", t("app.name"), crate::VERSION), theme::TEXT_FAINT));
@@ -556,6 +572,7 @@ impl Workspace {
             (icon::WARN, Tab::Problems, "tab.problems"),
             (icon::BUG, Tab::Debug, "tab.debug"),
             (icon::BREAKPOINT, Tab::Debugger, "debugger.title"),
+            (icon::GIT, Tab::Git, "git.title"),
             (icon::PROFILER, Tab::Profiler, "tab.profiler"),
             (icon::FIRST_FRAME, Tab::Timeline, "tab.timeline"),
             (icon::LIVE, Tab::Scene, "tab.scene"),

@@ -116,6 +116,8 @@ impl ShotMouse {
                     self.held.command = self.held.ctrl;
                 }
                 "wait" => {}
+                // `_` stands for a space.
+                step if step.starts_with("text:") => events.push(egui::Event::Text(step[5..].replace('_', " "))),
                 step => match step.strip_prefix("key:").and_then(egui::Key::from_name) {
                     Some(key) => events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }),
                     None => log::warn!("unknown mouse step: {step}"),

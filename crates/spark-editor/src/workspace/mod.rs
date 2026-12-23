@@ -20,6 +20,7 @@ mod extension_host;
 pub(crate) use explorer::file_kind;
 mod export_plan;
 mod game;
+mod git;
 mod history;
 mod intake;
 mod launch;
@@ -88,6 +89,10 @@ pub enum ImportPin {
 /// Every command of the workspace.
 #[derive(Clone, Debug)]
 pub enum Action {
+    /// Something for Git to do.
+    Git(git::run::Task),
+    /// Opens a file by its path in the repository.
+    GitOpen(String),
     OpenFile(PathBuf),
     /// A command of the shared registry.
     Cmd(crate::keys::Cmd),
@@ -264,6 +269,8 @@ pub enum Tab {
     Console,
     Problems,
     Debug,
+    /// Changes, commits, branches and conflicts of the project.
+    Git,
     /// The script debugger: call stack, values, watches and breakpoints.
     Debugger,
     /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
@@ -394,6 +401,7 @@ pub struct Workspace {
     console: Console,
     problems: Problems,
     profiler: ProfilerPanel,
+    git: git::GitPanel,
     debugger: debugger::ScriptDebugger,
     /// Continuing goes back to the Game tab that was visible before the pause.
     debug_return: bool,
@@ -552,6 +560,7 @@ impl Workspace {
             state_graph: Default::default(),
             extensions,
             extensions_asked: false,
+            git: git::GitPanel::default(),
             debugger: debugger::ScriptDebugger::new(&local.state.debugger),
             debug_return: false,
             local,
@@ -775,6 +784,17 @@ impl Workspace {
                 self.extension_step(step);
             }
             "debugger" => self.show_tab(Tab::Debugger),
+            "git" => self.show_tab(Tab::Git),
+            step if step.starts_with("git:") => {
+                self.show_tab(Tab::Git);
+                let mut actions = Vec::new();
+                self.git.show_for_shot(&step[4..], &mut actions);
+                for action in actions {
+                    if let Action::Git(task) = action {
+                        self.git_task(task, toasts);
+                    }
+                }
+            }
             // `debug:break:<file>:<line>` and others, see `ScriptDebugger::prepare_shot`.
             step if step.starts_with("debug:") => self.debugger.prepare_shot(&step["debug:".len()..]),
             "problems" => self.show_tab(Tab::Problems),

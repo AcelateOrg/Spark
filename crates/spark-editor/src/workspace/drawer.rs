@@ -29,6 +29,7 @@ pub(super) fn is_panel(tab: &Tab) -> bool {
             | Tab::Problems
             | Tab::Debug
             | Tab::Debugger
+            | Tab::Git
             | Tab::Profiler
             | Tab::Timeline
             | Tab::Scene
