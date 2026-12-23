@@ -125,6 +125,7 @@ impl Renderer {
         self.seen_level = level;
         self.origin = world.origin.at();
         self.level_fresh = true;
+        self.mirrors.known = None;
         self.views.clear();
         self.object_slots = Default::default();
         self.object_mirror.clear();
@@ -205,7 +206,12 @@ impl Renderer {
         if !taa {
             self.taa = None;
         }
-        self.ssr.sync(&self.device, !geometry && (rs.ssr > 0.0 || rs.ssgi > 0.0 || rs.contact_shadows > 0.0), internal, self.scene_format);
+        self.ssr.sync(
+            &self.device,
+            !geometry && self.shot.mirror.is_none() && (rs.ssr > 0.0 || rs.ssgi > 0.0 || rs.contact_shadows > 0.0),
+            internal,
+            self.scene_format,
+        );
         // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
         // against below. A failed readback only costs this frame's occlusion, never the frame.
         if let Err(err) = self.occlusion_begin() {
@@ -225,7 +231,14 @@ impl Renderer {
         let scene = &world.scene;
         let cam = &camera;
         let aspect = self.width as f32 / self.height as f32;
-        let (view, plain_proj) = (cam.view(), cam.render_projection(aspect));
+        let (view, mut plain_proj) = (cam.view(), cam.render_projection(aspect));
+        let mirror = self.shot.mirror;
+        if let Some(plane) = mirror.and_then(|m| self.mirrors.planes.get(m as usize)) {
+            plain_proj = crate::mirrors::clipped(plain_proj, view, plane);
+        }
+        if !extra {
+            self.mirrors.known.get_or_insert_default().clear();
+        }
         // A new level or a restart: shadow cubes and the temporal history show the old one. A camera cut: the history.
         let forward = view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or_zero();
         let cut = self.last_camera.is_some_and(|(p, f)| p.distance(cam.position) > CAMERA_CUT_DISTANCE || f.dot(forward) < CAMERA_CUT_COS);
@@ -403,6 +416,7 @@ impl Renderer {
                     self.ssgi.view(),
                     (self.transmission.view(), self.transmission.depth_view()),
                     self.gi_probes.bindings(),
+                    self.mirrors.view(),
                     layers,
                 )
             };
@@ -431,6 +445,7 @@ impl Renderer {
                 self.ssgi.view(),
                 (self.transmission.view(), self.transmission.depth_view()),
                 self.gi_probes.bindings(),
+                self.mirrors.view(),
                 None,
             );
             self.frame_group_key = key;
@@ -446,7 +461,7 @@ impl Renderer {
 
         let t = &world.time;
         let (probes, probes_info) = self.gi_probes.frame_params();
-        let water = spark_core::water::nearest(world, cam.position);
+        let water = spark_core::water::nearest(world, cam.position).filter(|_| mirror.is_none());
         // Only a new frame moves the read side of history. An editor redraw of the same frame stores its latest
         // camera for the next one, just as the temporal color, depth and object transforms do.
         let plain = plain_proj * view;
@@ -624,6 +639,18 @@ impl Renderer {
                 continue;
             }
             let in_view = m.layers & cam.layers != 0 && !outside_frustum(&(view_proj * model), &bounds);
+            // A mirror is not in its own picture. In the others it shows probes and the sky.
+            let mut shows = 0.0;
+            if m.mirror {
+                let slot = self.mirrors.slot(id);
+                if mirror.is_some() && slot.map(|s| s.0) == mirror {
+                    continue;
+                }
+                if !extra {
+                    self.mirrors.known.get_or_insert_default().push(id);
+                    shows = slot.map_or(0.0, |(picture, axis)| (picture + 1 + axis * 8) as f32);
+                }
+            }
             let transparent = m.is_transparent();
             let mut caster = 0u8;
             if shadows && m.cast_shadow && !transparent && scene.sun.layers & m.layers != 0 {
@@ -860,7 +887,7 @@ impl Renderer {
                             flag(self.normal_map_is_two_channel(&world.assets, fine_maps[2])),
                         ],
                         extra: [rs.wind.x * m.wind, rs.wind.y * m.wind, (t_wind % 6000.0) as f32, impostor.map_or(0.0, |i| i.views as f32)],
-                        film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior, 0.0],
+                        film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior, shows],
                     },
                     shader,
                     variant,

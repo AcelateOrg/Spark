@@ -17,6 +17,7 @@
 //! - `lighting`     - light collection, sun and point-light shadow maps
 //! - `scene_target` - scene color / depth targets, MSAA, sky pipeline
 //! - `layers`       - see-through surfaces sorted for every pixel
+//! - `mirrors`      - the scene seen in flat mirrors
 //! - `ibl`          - the scene sky prefiltered into irradiance / specular cubes and the BRDF LUT
 //! - `gi_probes`    - diffuse irradiance probe grid (`graphics.gi_probes`): off-screen light bounce
 //! - `probes`       - reflection probes: captures of the scene prefiltered into cube-array layers
@@ -53,6 +54,7 @@ mod lighting;
 mod limits;
 mod meshlet_lod;
 mod mips;
+mod mirrors;
 mod motion;
 mod occlusion;
 mod outline;

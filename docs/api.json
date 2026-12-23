@@ -529,7 +529,7 @@
     },
     {
       "name": "SpawnProps",
-      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, render_layers: number?, iridescence: number?, iridescence_thickness: number?, iridescence_ior: number?, anisotropy: number?, anisotropy_rotation: number?, height_scale: number?, detail_tiling: number?, detail_strength: number?, offset: vector?, billboard: (\"none\" | \"full\" | \"upright\")?, outline_width: number?, outline_color: ColorLike?, outline_through: boolean?, wind: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | \"point\" | \"spot\" | \"rect\" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, height_map: (Texture | string | false)?, detail_map: (Texture | string | false)?, detail_normal_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
+      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, render_layers: number?, mirror: boolean?, iridescence: number?, iridescence_thickness: number?, iridescence_ior: number?, anisotropy: number?, anisotropy_rotation: number?, height_scale: number?, detail_tiling: number?, detail_strength: number?, offset: vector?, billboard: (\"none\" | \"full\" | \"upright\")?, outline_width: number?, outline_color: ColorLike?, outline_through: boolean?, wind: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | \"point\" | \"spot\" | \"rect\" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, height_map: (Texture | string | false)?, detail_map: (Texture | string | false)?, detail_normal_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
       "doc": "",
       "fields": [
         {
@@ -611,6 +611,11 @@
           "name": "render_layers",
           "ty": "number?",
           "doc": "Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.\nDefault 1048575."
+        },
+        {
+          "name": "mirror",
+          "ty": "boolean?",
+          "doc": "A flat surface that shows the scene exactly: a mirror, a polished floor, still water. The scene is drawn once more\nfor it (see `RenderSettings::mirrors`). Only on flat meshes with a low roughness, when `pbr` is on.\nDefault false."
         },
         {
           "name": "iridescence",
@@ -1399,7 +1404,7 @@
     },
     {
       "name": "WaterLook",
-      "def": "{ color: ColorLike?, clarity: number?, foam: number?, ripples: number?, caustics: number?, }",
+      "def": "{ color: ColorLike?, clarity: number?, foam: number?, ripples: number?, caustics: number?, mirror: boolean?, }",
       "doc": "How a water volume is drawn: reflections, depth color, shore foam, light on the floor and the view from below.",
       "fields": [
         {
@@ -1426,6 +1431,11 @@
           "name": "caustics",
           "ty": "number?",
           "doc": "Strength of the moving light on the floor."
+        },
+        {
+          "name": "mirror",
+          "ty": "boolean?",
+          "doc": "Reflect the shore and what floats exactly: the scene is drawn once more for it (see graphics.mirrors). Default false."
         }
       ]
     },
@@ -7125,6 +7135,11 @@
           "doc": ""
         },
         {
+          "name": "mirror",
+          "ty": "boolean",
+          "doc": "a flat mirror (see with_mirror)"
+        },
+        {
           "name": "iridescence",
           "ty": "number",
           "doc": "thin film: amount 0..1, thickness in nanometres (0 to 2000), index of refraction"
@@ -7298,6 +7313,13 @@
           ],
           "ret": "Material",
           "doc": ""
+        },
+        {
+          "name": "with_mirror",
+          "generics": "",
+          "params": [],
+          "ret": "Material",
+          "doc": "a flat surface that shows the scene exactly; graphics.mirrors says how many are drawn. A material without PBR\nbecomes polished metal, one with it keeps its look (a wet floor, a parquet)"
         },
         {
           "name": "with_iridescence",
@@ -10333,6 +10355,11 @@
           "name": "render_layers",
           "ty": "number",
           "doc": "Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.\nDefault 1048575."
+        },
+        {
+          "name": "mirror",
+          "ty": "boolean",
+          "doc": "A flat surface that shows the scene exactly: a mirror, a polished floor, still water. The scene is drawn once more\nfor it (see `RenderSettings::mirrors`). Only on flat meshes with a low roughness, when `pbr` is on.\nDefault false."
         },
         {
           "name": "iridescence",
@@ -14984,6 +15011,20 @@
             "name": "transparent_layers",
             "ty": "number",
             "doc": "see-through surfaces put in the right order for every pixel, on average (default 0 = whole objects are sorted\nby distance; 0..16, 4 suits most scenes); each takes 16 bytes of GPU memory per pixel"
+          }
+        },
+        {
+          "Field": {
+            "name": "mirrors",
+            "ty": "number",
+            "doc": "flat mirrors drawn per frame, 0 to 4 (default 2); each draws the scene once more"
+          }
+        },
+        {
+          "Field": {
+            "name": "mirror_resolution",
+            "ty": "number",
+            "doc": "size of the picture in a mirror as a share of the 3D image, 0.1 to 1 (default 0.5)"
           }
         },
         {
@@ -23638,6 +23679,17 @@
             "transient": false
           },
           {
+            "name": "mirror",
+            "lua": "mirror",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "A flat surface that shows the scene exactly: a mirror, a polished floor, still water. The scene is drawn once more\nfor it (see `RenderSettings::mirrors`). Only on flat meshes with a low roughness, when `pbr` is on.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
             "name": "iridescence",
             "lua": "iridescence",
             "kind": "float",
@@ -26341,6 +26393,16 @@
               "max": 2.0,
               "clamp": false
             },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "mirror",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Reflect the shore and what floats exactly: the scene is drawn once more for it.",
+            "default": false,
             "read_only": false,
             "hidden": false,
             "transient": false

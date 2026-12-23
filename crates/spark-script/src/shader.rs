@@ -254,6 +254,8 @@ const RENDER_KEYS: &[&str] = &[
     "texture_budget",
     "animation_lod",
     "transparent_layers",
+    "mirrors",
+    "mirror_resolution",
     "ssr_distance",
     "light_shadow_soft",
     "light_shadow_size",
@@ -550,6 +552,20 @@ impl UserData for LuaRender {
         f.add_field_method_set("transparent_layers", |lua, _, Num(v): Num| {
             with(lua, |w| {
                 w.render.transparent_layers = v.clamp(0.0, 16.0) as u32;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("mirrors", |lua, _| with(lua, |w| Ok(w.render.mirrors)));
+        f.add_field_method_set("mirrors", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.mirrors = v.clamp(0.0, 4.0) as u32;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("mirror_resolution", |lua, _| with(lua, |w| Ok(w.render.mirror_resolution)));
+        f.add_field_method_set("mirror_resolution", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.mirror_resolution = v.clamp(0.1, 1.0);
                 Ok(())
             })
         });

@@ -128,6 +128,7 @@ pub(super) fn caption(name: &str) -> Option<&'static str> {
         "foam" => "property.foam",
         "ripples" => "property.ripples",
         "caustics" => "property.caustics",
+        "mirror" => "property.mirror",
         "wave_height" => "property.wave_height",
         "wave_length" => "property.wave_length",
         "wave_speed" => "property.wave_speed",

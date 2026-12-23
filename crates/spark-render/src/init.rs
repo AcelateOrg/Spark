@@ -203,6 +203,16 @@ impl Renderer {
             // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
             uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
             wgpu::BindGroupLayoutEntry {
+                binding: crate::mirrors::MIRRORS_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
                 binding: crate::probes::PROBE_CUBE_BINDING,
                 visibility: fs,
                 ty: wgpu::BindingType::Texture {
@@ -337,6 +347,7 @@ impl Renderer {
         let ssgi = crate::ssgi::Ssgi::new(&device);
         let transmission = crate::transmission::Transmission::new(&device, scene_format);
         let gi_probes = crate::gi_probes::GiProbes::new(&device);
+        let mirrors = crate::mirrors::Mirrors::new(&device, scene_format);
         let probes = crate::probes::Probes::new(&device, ibl.format, scene_format);
         // Uniform block of a probe capture pass: the same layout as the frame, written per cube face while the scene
         // is captured (see `capture_probe` in `scene.rs`).
@@ -362,6 +373,7 @@ impl Renderer {
             ssgi.view(),
             (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
+            mirrors.view(),
             None,
         );
         let probe_frame_bind_group = frame_bind_group(
@@ -385,6 +397,7 @@ impl Renderer {
             ssgi.view(),
             (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
+            mirrors.view(),
             None,
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -842,6 +855,7 @@ impl Renderer {
             shader_layout,
             mesh_pipeline_layout,
             layers,
+            mirrors,
             layered_bind_group: None,
             post_layout,
             post_pipeline_layout,
@@ -1050,7 +1064,7 @@ pub(crate) const STORAGE_BUFFERS: u32 = 4;
 /// reflection probe cubes), the 7 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
 /// default limit is 16, which a host that opens its own device (the editor through eframe) gets unless it asks for the
 /// adapter's limits.
-pub(crate) const SAMPLED_TEXTURES: u32 = 23;
+pub(crate) const SAMPLED_TEXTURES: u32 = 24;
 
 /// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
 /// light list and one 256-byte instance record.

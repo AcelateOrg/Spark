@@ -410,6 +410,7 @@ impl Workbench {
                     if m.clearcoat > 0. {
                         level(ui, t("inspect_ui.clearcoat_roughness"), &mut m.clearcoat_roughness);
                     }
+                    ui.checkbox(&mut m.mirror, t("inspect_ui.mirror"));
                     level(ui, t("inspect_ui.iridescence"), &mut m.iridescence);
                     if m.iridescence > 0. {
                         let film = [

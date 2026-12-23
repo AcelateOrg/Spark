@@ -388,6 +388,10 @@ export type SpawnProps = {
     -- decal marks only objects that share a layer with it.
     -- Default 1048575.
     render_layers: number?,
+    -- A flat surface that shows the scene exactly: a mirror, a polished floor, still water. The scene is drawn once more
+    -- for it (see `RenderSettings::mirrors`). Only on flat meshes with a low roughness, when `pbr` is on.
+    -- Default false.
+    mirror: boolean?,
     -- A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,
     -- tempered steel. 0 = none, 1 = full. Used when `pbr` is on.
     -- Range 0 to 1. Default 0.
@@ -688,6 +692,8 @@ export type WaterLook = {
     ripples: number?,
     -- Strength of the moving light on the floor.
     caustics: number?,
+    -- Reflect the shore and what floats exactly: the scene is drawn once more for it (see graphics.mirrors). Default false.
+    mirror: boolean?,
 }
 export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
 export type TweenOptions = {
@@ -1155,6 +1161,8 @@ declare extern type Material with
     subsurface_color: Color
     subsurface_radius: number
     subsurface_thickness: number
+    -- a flat mirror (see with_mirror)
+    mirror: boolean
     -- thin film: amount 0..1, thickness in nanometres (0 to 2000), index of refraction
     iridescence: number
     iridescence_thickness: number
@@ -1180,6 +1188,9 @@ declare extern type Material with
     outline_through: boolean
     -- how much the wind bends it: 0 = not at all, 1 = like grass (see graphics.wind)
     wind: number
+    -- a flat surface that shows the scene exactly; graphics.mirrors says how many are drawn. A material without PBR
+    -- becomes polished metal, one with it keeps its look (a wet floor, a parquet)
+    function with_mirror(self): Material
     -- soap bubbles, petrol, beetles: the reflection changes color with the angle; thickness in nanometres (default 400)
     -- sets the colors, ior default 1.33; turns PBR on
     function with_iridescence(self, amount: number, thickness: number?, ior: number?): Material
@@ -2068,6 +2079,10 @@ declare extern type Object with
     -- decal marks only objects that share a layer with it.
     -- Default 1048575.
     render_layers: number
+    -- A flat surface that shows the scene exactly: a mirror, a polished floor, still water. The scene is drawn once more
+    -- for it (see `RenderSettings::mirrors`). Only on flat meshes with a low roughness, when `pbr` is on.
+    -- Default false.
+    mirror: boolean
     -- A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,
     -- tempered steel. 0 = none, 1 = full. Used when `pbr` is on.
     -- Range 0 to 1. Default 0.
@@ -3445,6 +3460,10 @@ declare graphics: {
     -- see-through surfaces put in the right order for every pixel, on average (default 0 = whole objects are sorted
     -- by distance; 0..16, 4 suits most scenes); each takes 16 bytes of GPU memory per pixel
     transparent_layers: number,
+    -- flat mirrors drawn per frame, 0 to 4 (default 2); each draws the scene once more
+    mirrors: number,
+    -- size of the picture in a mirror as a share of the 3D image, 0.1 to 1 (default 0.5)
+    mirror_resolution: number,
     -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
     -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
     -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red

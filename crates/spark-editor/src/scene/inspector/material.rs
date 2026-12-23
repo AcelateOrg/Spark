@@ -71,6 +71,7 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "detail_normal_map" => t("inspect_ui.detail_normal_map"),
         "detail_tiling" => t("inspect_ui.detail_tiling"),
         "detail_strength" => t("inspect_ui.detail_strength"),
+        "mirror" => t("inspect_ui.mirror"),
         "iridescence" => t("inspect_ui.iridescence"),
         "iridescence_thickness" => t("inspect_ui.iridescence_thickness"),
         "iridescence_ior" => t("inspect_ui.iridescence_ior"),
@@ -101,6 +102,7 @@ fn group(name: &str) -> usize {
         | "sheen"
         | "sheen_color"
         | "sheen_roughness"
+        | "mirror"
         | "iridescence"
         | "iridescence_thickness"
         | "iridescence_ior"

@@ -34,6 +34,9 @@ pub struct WaterComponent {
     /// Strength of the moving light on the floor.
     #[reflect(range = 0.0..=2.0)]
     pub caustics: f32,
+    /// Reflect the shore and what floats exactly: the scene is drawn once more for it.
+    #[reflect(default = false)]
+    pub mirror: bool,
     /// Height of the waves; 0 is flat water. They run along the object's X axis.
     #[reflect(unit = "m", range = 0.0..=50.0)]
     pub wave_height: f32,
@@ -64,6 +67,7 @@ impl Default for WaterComponent {
             foam: look.foam,
             ripples: look.ripples,
             caustics: look.caustics,
+            mirror: look.mirror,
             wave_height: 0.1,
             wave_length: 8.0,
             wave_speed: 2.0,
@@ -103,6 +107,7 @@ impl WaterComponent {
                 foam: self.foam,
                 ripples: self.ripples,
                 caustics: self.caustics,
+                mirror: self.mirror,
             }),
         }
     }

@@ -201,6 +201,12 @@ const ACCESSORS: &[Accessor] = &[
         set: store!(o, Staged::Layers(l) => o.material.layers = l),
     },
     Accessor {
+        path: "material.mirror",
+        get: |_, o| Ok(Value::Boolean(o.material.mirror)),
+        stage: |v, c| flag(v, c).map(Staged::Bool),
+        set: store!(o, Staged::Bool(b) => o.material.mirror = b),
+    },
+    Accessor {
         path: "material.iridescence",
         get: |_, o| Ok(Value::Number(o.material.iridescence as f64)),
         stage: |v, c| number(v, c).map(Staged::Num),

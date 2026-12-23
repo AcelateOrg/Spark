@@ -36,11 +36,13 @@ pub struct WaterLook {
     pub ripples: f32,
     /// Strength of the moving light on the floor (0 = off).
     pub caustics: f32,
+    /// Show the shore and what floats exactly, also what the camera does not see (see `RenderSettings::mirrors`).
+    pub mirror: bool,
 }
 
 impl Default for WaterLook {
     fn default() -> Self {
-        Self { color: Color::rgb(0.09, 0.33, 0.38), clarity: 9.0, foam: 0.7, ripples: 1.0, caustics: 0.7 }
+        Self { color: Color::rgb(0.09, 0.33, 0.38), clarity: 9.0, foam: 0.7, ripples: 1.0, caustics: 0.7, mirror: false }
     }
 }
 
@@ -163,6 +165,7 @@ pub(crate) fn update(world: &mut World) {
         if let Some(o) = world.scene.get_mut(surface.object) {
             let level = Vec3::Y * water.level;
             let flat = Vec3::new(1.0, 0.0, 1.0);
+            o.material.mirror = look.mirror;
             o.local_bounds =
                 Aabb::new(water.min * flat + level - Vec3::Y * (rise + 0.01), water.max * flat + level + Vec3::Y * (rise + 0.01));
         }

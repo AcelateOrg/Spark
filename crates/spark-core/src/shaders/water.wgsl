@@ -164,7 +164,7 @@ fn fragment(f: Fragment) -> vec4<f32> {
     var r = reflect(-v, up);
     r.y = abs(r.y);
     var mirror = probe_specular(p, r, rough);
-    let ssr = ssr_trace(p, up, r, rough);
+    let ssr = spark_seen_reflection(p, up, r, rough);
     mirror = mix(mirror, ssr.rgb, ssr.a);
     var rgb = mix(body, mirror, spark_schlick(cos_v, WATER_IOR));
 

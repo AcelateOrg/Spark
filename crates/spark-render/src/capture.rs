@@ -57,6 +57,7 @@ impl Renderer {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
+        self.mirrors.known = None;
         self.draw_texture_views(world)?;
         self.ensure_capture();
         let part = self.begin_main_part(world);

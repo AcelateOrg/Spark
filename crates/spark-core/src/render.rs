@@ -212,6 +212,11 @@ pub struct RenderSettings {
     /// How many see-through surfaces over each pixel are put in the right order, on average (0 = whole objects are
     /// sorted by distance instead). Each takes 16 bytes per pixel.
     pub transparent_layers: u32,
+    /// How many flat mirrors (`Material::mirror`) are drawn per frame, 0 to 4. Each draws the scene once more; mirrors in
+    /// one plane share a picture, and the largest on the screen come first.
+    pub mirrors: u32,
+    /// Size of the picture in a mirror as a share of the 3D image, 0.1 to 1.
+    pub mirror_resolution: f32,
     /// Megabytes of GPU memory for textures. Large ones are there only as fine as they are seen, and levels nobody needs
     /// go when the budget is full. 0 = every texture is always whole.
     pub texture_budget: u32,
@@ -325,6 +330,8 @@ impl Default for RenderSettings {
             texture_budget: 1024,
             animation_lod: true,
             transparent_layers: 0,
+            mirrors: 2,
+            mirror_resolution: 0.5,
             debug_view: DebugView::Off,
             quality: Default::default(),
         }

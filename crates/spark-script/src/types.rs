@@ -636,6 +636,7 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("height_scale", |_, this| Ok(this.0.height_scale));
         f.add_field_method_get("detail_tiling", |_, this| Ok(this.0.detail_tiling));
         f.add_field_method_get("detail_strength", |_, this| Ok(this.0.detail_strength));
+        f.add_field_method_get("mirror", |_, this| Ok(this.0.mirror));
         f.add_field_method_get("iridescence", |_, this| Ok(this.0.iridescence));
         f.add_field_method_get("iridescence_thickness", |_, this| Ok(this.0.iridescence_thickness));
         f.add_field_method_get("iridescence_ior", |_, this| Ok(this.0.iridescence_ior));
@@ -704,6 +705,7 @@ impl UserData for LuaMaterial {
                 Ok(LuaMaterial(this.0.with_sheen_maps(tint, rough)))
             })
         });
+        m.add_method("with_mirror", |_, this, ()| Ok(LuaMaterial(this.0.with_mirror())));
         m.add_method("with_iridescence", |_, this, (Num(amount), ONum(thickness), ONum(ior)): (Num, ONum, ONum)| {
             Ok(LuaMaterial(this.0.with_iridescence(amount, thickness.unwrap_or(400.0), ior.unwrap_or(1.33))))
         });

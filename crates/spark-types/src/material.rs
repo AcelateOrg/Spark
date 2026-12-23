@@ -259,6 +259,11 @@ pub struct Material {
     #[serde(default = "all_layers")]
     #[reflect(lua = "render_layers")]
     pub layers: u32,
+    /// A flat surface that shows the scene exactly: a mirror, a polished floor, still water. The scene is drawn once more
+    /// for it (see `RenderSettings::mirrors`). Only on flat meshes with a low roughness, when `pbr` is on.
+    #[serde(default)]
+    #[reflect(lua = "mirror")]
+    pub mirror: bool,
     /// A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,
     /// tempered steel. 0 = none, 1 = full. Used when `pbr` is on.
     #[serde(default)]
@@ -474,6 +479,7 @@ impl Default for Material {
             subsurface_radius: DEFAULT_SUBSURFACE_RADIUS,
             subsurface_thickness: DEFAULT_SUBSURFACE_THICKNESS,
             layers: ALL_LAYERS,
+            mirror: false,
             iridescence: 0.0,
             iridescence_thickness: default_film_thickness(),
             iridescence_ior: default_film_ior(),
@@ -711,6 +717,16 @@ impl Material {
     /// [`DEFAULT_SUBSURFACE_THICKNESS`].
     pub fn with_subsurface_thickness(mut self, thickness: f32) -> Self {
         self.subsurface_thickness = if thickness.is_nan() { 0.0 } else { thickness.clamp(0.0, MAX_SUBSURFACE_THICKNESS) };
+        self
+    }
+
+    /// A flat mirror. A material that was not PBR becomes polished metal in its color; one that was keeps its look and
+    /// reflects as much as its roughness and metalness allow.
+    pub fn with_mirror(mut self) -> Self {
+        self.mirror = true;
+        if !self.pbr {
+            (self.pbr, self.metallic, self.roughness) = (true, 1.0, 0.0);
+        }
         self
     }
 

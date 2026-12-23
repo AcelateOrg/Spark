@@ -510,6 +510,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Material.pbr(c="white", metallic=0, roughness=0.5)` (pixels with alpha < 0.3 are cut out of opaque materials: foliage, fences) | physically based (Cook-Torrance GGX): metals reflect the ambient light and have tinted highlights |
 | `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
 | `mat:with_clearcoat(amount, roughness=0.05)`, `mat.clearcoat`, `mat.clearcoat_roughness` | clear lacquer layer over the material (car paint, varnished wood, glazed tiles): its own sharp highlight and reflection on top; 0..1, turns PBR on |
+| `mat:with_mirror()`, `mat.mirror` | a flat mirror: the scene is drawn once more for it, so it also shows what is behind the camera. Walls, polished floors, still water; the mesh must be flat (a plane, a thin box) and the roughness low (blurred up to 0.35, gone at 0.7). A plain material becomes polished metal, a PBR one keeps its look: `Material.pbr("#302820", 0, 0.1):with_mirror()` is a wet floor. On an object: `obj.mirror = true` |
 | `mat:with_iridescence(amount, thickness=400, ior=1.33)`, `mat.iridescence`, `mat.iridescence_thickness`, `mat.iridescence_ior` | a thin film whose reflection changes color with the angle: soap bubbles, petrol on a puddle, beetles, tempered steel. The thickness in nanometres sets the colors. Turns PBR on. On an object: `obj.iridescence` and the others |
 | `mat:with_sheen(amount, roughness=0.5)`, `mat.sheen`, `mat.sheen_roughness` | fabric sheen: a soft glow at grazing angles tinted by the color (velvet, cotton, felt, dust); 0..1, turns PBR on |
 | `mat:with_sheen_color(c, roughness=0)`, `mat.sheen_color` | independent fabric tint (sRGB like other colors); sets amount to 1 and enables PBR. With no tint, sheen follows the base color. Use `with_sheen` to adjust its strength. |
@@ -1527,6 +1528,11 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   around a window or the far side of the same mesh. The number is how many surfaces cover a pixel on average, and so
   how much memory they get (16 bytes each: 4 layers at 1920x1080 take 135 MB); 4 suits most scenes. What does not fit is
   blended the usual way. Glass with `transmission` still shows only the solid scene behind it.
+- `graphics.mirrors` (0..4, default 2) and `graphics.mirror_resolution` (0.1..1, default 0.5): how many flat mirrors
+  (`mat:with_mirror()`) are drawn per frame and how large their picture is compared to the 3D image. Every mirror draws
+  the scene again, with its shadows. Mirrors that lie in one plane share a picture, the largest on the screen come
+  first, and the rest reflect probes and the sky. Only the main camera sees them. In a shader of your own
+  `mirror_color(world_pos, normal, roughness)` returns the picture (rgb) and how much of it there is (a).
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
@@ -1920,7 +1926,7 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
   step (move a water mesh with it), and `w:remove()` drops the volume. Waves are a deterministic sum of three sine
   waves driven by the fixed-step clock, so a replay shows the same surface.
 - `look = true` draws the surface: waves and ripples, reflections, the color of the depth, foam at the shore, moving light
-  on the floor and the view from below. `look = { color, clarity, foam, ripples, caustics }` changes it, also later with
+  on the floor and the view from below. `look = { color, clarity, foam, ripples, caustics, mirror }` changes it, also later with
   `w.look = {...}`. `clarity` is how many metres one can see through the water. `w.camera_inside` tells when the camera is
   under the surface.
 - In a scene, add a `water` component. Its surface is at the object, `size` is width, depth and length, and the waves run

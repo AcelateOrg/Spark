@@ -712,7 +712,7 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
 /// `physics.water(spec)`: every key the volume accepts.
 const WATER_KEYS: &[&str] = &["min", "max", "level", "density", "drag", "angular_drag", "flow", "waves", "look"];
 /// Keys of the optional `look` table.
-const LOOK_KEYS: &[&str] = &["color", "clarity", "foam", "ripples", "caustics"];
+const LOOK_KEYS: &[&str] = &["color", "clarity", "foam", "ripples", "caustics", "mirror"];
 /// Keys of the optional `waves` table.
 const WAVE_KEYS: &[&str] = &["amplitude", "length", "speed", "direction"];
 /// Fresh water weighs 1000 kg per cubic meter; a different density makes heavier or lighter liquids.
@@ -799,6 +799,9 @@ fn look_from(v: &Value, what: &str) -> LuaResult<Option<WaterLook>> {
             "clarity" => out.clarity = positive(to_num(&value, &field)?, &field)?,
             "foam" => out.foam = non_negative(to_num(&value, &field)?, &field)?,
             "ripples" => out.ripples = non_negative(to_num(&value, &field)?, &field)?,
+            "mirror" => {
+                out.mirror = value.as_boolean().ok_or_else(|| rt(format!("{field}: expected true or false, got {}", value.type_name())))?
+            }
             "caustics" => out.caustics = non_negative(to_num(&value, &field)?, &field)?,
             _ => {
                 return Err(rt(format!(

@@ -628,6 +628,49 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
 // Reflected light for one light direction `l` with irradiance `radiance` (light color * attenuation).
 // Light colors use the same convention as the classic shader: a white light at normal incidence
 // lights a white diffuse surface to its full color (the BRDF is scaled by PI).
+// ─── Flat mirrors (crates/spark-render/src/mirrors.rs) ───
+
+@group(0) @binding(24) var spark_mirrors: texture_2d_array<f32>;
+
+// What a flat mirror (`mat:with_mirror()`) shows at this point: rgb = color, a = how much of it (0 = no mirror here). `n`
+// may ripple: the picture is bent along.
+fn mirror_color(world_pos: vec3<f32>, n: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let code = u32(object.film.w + 0.5);
+    if (code == 0u) {
+        return vec4<f32>(0.0);
+    }
+    let away = frame.camera_pos.xyz - world_pos;
+    let v = normalize(away);
+    let axis = code >> 3u;
+    var plane = normalize(object.normal_matrix[axis].xyz);
+    if (dot(plane, v) < 0.0) {
+        plane = -plane;
+    }
+    // The point a little along the reflected ray, seen through the mirror.
+    let r = reflect(-v, n);
+    let q = world_pos + (r - 2.0 * dot(r, plane) * plane) * (0.5 + 0.1 * length(away));
+    let clip = frame.view_proj * vec4<f32>(q, 1.0);
+    let share = smoothstep(0.3, 0.7, dot(n, plane)) * (1.0 - smoothstep(0.35, 0.7, roughness));
+    if (clip.w <= 1e-4 || share <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let ndc = clip.xy / clip.w;
+    // Left and right are swapped in the picture.
+    let uv = clamp(vec2<f32>(0.5 - ndc.x * 0.5, 0.5 - ndc.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+    let level = max(roughness - 0.05, 0.0) * 2.2 * f32(textureNumLevels(spark_mirrors) - 1u);
+    return vec4<f32>(textureSampleLevel(spark_mirrors, spark_sky_sampler, uv, i32(code & 7u) - 1, level).rgb, share);
+}
+
+// The scene itself where the reflection is known: in a flat mirror, or found on the screen. a = how much of it.
+fn spark_seen_reflection(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let mirror = mirror_color(world_pos, n, roughness);
+    if (mirror.a >= 1.0) {
+        return mirror;
+    }
+    let ssr = ssr_trace(world_pos, n, r, roughness);
+    return vec4<f32>(mix(ssr.rgb, mirror.rgb, mirror.a), mix(ssr.a, 1.0, mirror.a));
+}
+
 // ─── Thin film: soap, petrol, beetles ───
 // Belcour and Barla, "A Practical Extension to Microfacet Theory for the Modeling of Varying Iridescence" (2017), as the
 // glTF extension KHR_materials_iridescence describes it.
@@ -836,7 +879,7 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
     }
     // Screen-space reflection: what is on screen replaces the sky in the reflected light, where the trace hits.
     let mirrored = spark_reflection(n, v, r);
-    let ssr = ssr_trace(world_pos, n, mirrored, r);
+    let ssr = spark_seen_reflection(world_pos, n, mirrored, r);
     if (ssr.a > 0.0) {
         let n_dot_v = max(dot(n, v), 1e-4);
         let f0 = spark_base_reflectance(base, m);
@@ -993,7 +1036,7 @@ fn clearcoat_layer(base_rgb: vec3<f32>, coat_direct: vec3<f32>, world_pos: vec3<
     let r = reflect(-v, n);
     let ab = ibl_brdf(n_dot_v, rough);
     var env = probe_specular(world_pos, r, rough);
-    let ssr = ssr_trace(world_pos, n, r, rough);
+    let ssr = spark_seen_reflection(world_pos, n, r, rough);
     env = mix(env, ssr.rgb, ssr.a);
     let coat_env = env * (0.04 * ab.x + ab.y) * amount;
     return base_rgb * (1.0 - fc) + coat_env + coat_direct;
@@ -1236,7 +1279,7 @@ fn transmission_shade(screen_uv: vec2<f32>, world_pos: vec3<f32>, normal: vec3<f
     let volume = refracted * keep + base * ambient_light(n) * keep;
     let r = reflect(-v, n);
     let sky = probe_specular(world_pos, r, clamp(roughness, 0.0, 1.0));
-    let ssr = ssr_trace(world_pos, n, r, roughness);
+    let ssr = spark_seen_reflection(world_pos, n, r, roughness);
     let reflection = mix(sky, ssr.rgb, ssr.a);
     // The share of light the surface reflects rather than transmits (Fresnel): stronger at grazing angles.
     let facing = clamp(dot(n, v), 0.0, 1.0);

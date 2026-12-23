@@ -57,6 +57,8 @@ struct Base {
     #[serde(skip, default = "super::all_layers")]
     layers: u32,
     #[serde(skip)]
+    mirror: bool,
+    #[serde(skip)]
     iridescence: f32,
     #[serde(skip, default = "super::default_film_thickness")]
     iridescence_thickness: f32,
@@ -97,6 +99,7 @@ struct Base {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extra {
     layers: u32,
+    mirror: bool,
     film: [f32; 3],
     anisotropy: [f32; 2],
     maps: [Option<TextureId>; 3],
@@ -113,6 +116,7 @@ impl Extra {
     pub fn capture(m: &Material) -> Option<Self> {
         let of = |m: &Material| Self {
             layers: m.layers,
+            mirror: m.mirror,
             film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior],
             anisotropy: [m.anisotropy, m.anisotropy_rotation],
             maps: [m.height_map, m.detail_map, m.detail_normal_map],
@@ -130,6 +134,7 @@ impl Extra {
 
     pub fn restore(self, m: &mut Material) {
         m.layers = self.layers & ALL_LAYERS;
+        m.mirror = self.mirror;
         [m.iridescence, m.iridescence_thickness, m.iridescence_ior] = self.film;
         [m.anisotropy, m.anisotropy_rotation] = self.anisotropy;
         [m.height_map, m.detail_map, m.detail_normal_map] = self.maps;

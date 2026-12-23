@@ -40,7 +40,7 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
   step (move a water mesh with it), and `w:remove()` drops the volume. Waves are a deterministic sum of three sine
   waves driven by the fixed-step clock, so a replay shows the same surface.
 - `look = true` draws the surface: waves and ripples, reflections, the color of the depth, foam at the shore, moving light
-  on the floor and the view from below. `look = { color, clarity, foam, ripples, caustics }` changes it, also later with
+  on the floor and the view from below. `look = { color, clarity, foam, ripples, caustics, mirror }` changes it, also later with
   `w.look = {...}`. `clarity` is how many metres one can see through the water. `w.camera_inside` tells when the camera is
   under the surface.
 - In a scene, add a `water` component. Its surface is at the object, `size` is width, depth and length, and the waves run
@@ -102,7 +102,7 @@ type WaterSpec = { min: vector, max: vector, level: number, density: number?, dr
 ### `WaterLook` (type)
 
 ```luau
-type WaterLook = { color: ColorLike?, clarity: number?, foam: number?, ripples: number?, caustics: number?, }
+type WaterLook = { color: ColorLike?, clarity: number?, foam: number?, ripples: number?, caustics: number?, mirror: boolean?, }
 ```
 
 How a water volume is drawn: reflections, depth color, shore foam, light on the floor and the view from below.
@@ -112,6 +112,7 @@ How a water volume is drawn: reflections, depth color, shore foam, light on the 
 - `foam`: `number?` - Foam at the shore and on steep waves, 0..1.
 - `ripples`: `number?` - Strength of the small ripples; 0 is a mirror.
 - `caustics`: `number?` - Strength of the moving light on the floor.
+- `mirror`: `boolean?` - Reflect the shore and what floats exactly: the scene is drawn once more for it (see graphics.mirrors). Default false.
 
 ### `WaveSpec` (type)
 

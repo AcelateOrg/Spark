@@ -32,6 +32,18 @@ pub(crate) struct Shot {
     pub(crate) background: Option<spark_core::Color>,
     /// Size of the 3D image (`None` = from the render settings).
     pub(crate) internal: Option<(u32, u32)>,
+    /// The scene in this mirror of the frame.
+    pub(crate) mirror: Option<u32>,
+}
+
+/// Mirrors keep their state under numbers of their own.
+const MIRROR_VIEWS: u64 = 1 << 63;
+
+/// Where the picture of a view goes.
+enum Output<'a> {
+    Picture(&'a wgpu::TextureView, wgpu::TextureFormat),
+    /// Before the post effects, to this layer of the mirrors.
+    Mirror(u32),
 }
 
 /// What belongs to one camera.
@@ -145,12 +157,13 @@ impl Renderer {
 
     /// Draws the views into textures. Call before the main picture of the frame is recorded.
     pub(crate) fn draw_texture_views(&mut self, world: &World) -> Result<(), String> {
+        self.begin_level(world);
+        self.draw_mirrors(world)?;
+        let mirrors = self.mirrors.planes.len() as u64;
+        self.views.retain(|id, _| if *id >= MIRROR_VIEWS { *id - MIRROR_VIEWS < mirrors } else { world.views.get(*id).is_some() });
         if world.views.is_empty() {
-            self.views.clear();
             return Ok(());
         }
-        self.begin_level(world);
-        self.views.retain(|id, _| world.views.get(*id).is_some());
         let frame = world.time.frame;
         let due: Vec<(u64, &CameraView, spark_core::TextureId)> = world
             .views
@@ -188,22 +201,14 @@ impl Renderer {
                 ..Default::default()
             };
             if shot.camera.is_some() {
-                self.draw_view(world, id, shot, size, &surface, target.format())?;
+                self.draw_view(world, id, shot, size, Output::Picture(&surface, target.format()))?;
                 self.mip_gen.generate(&self.device, &self.queue, &target, crate::mips::MipMode::Color);
             }
         }
         Ok(())
     }
 
-    fn draw_view(
-        &mut self,
-        world: &World,
-        id: u64,
-        shot: Shot,
-        size: (u32, u32),
-        output: &wgpu::TextureView,
-        format: wgpu::TextureFormat,
-    ) -> Result<(), String> {
+    fn draw_view(&mut self, world: &World, id: u64, shot: Shot, size: (u32, u32), output: Output) -> Result<(), String> {
         let mut state = self.views.remove(&id).unwrap_or_else(|| ViewState::new(self));
         let main = (std::mem::replace(&mut self.shot, shot), self.width, self.height);
         let clock = (std::mem::take(&mut self.pass_timing), std::mem::take(&mut self.pass_clock.profiling_view));
@@ -212,7 +217,18 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark extra view") });
         let drawn = self.draw_scene(&mut encoder, world, false);
         if drawn.is_ok() {
-            self.draw_post(&mut encoder, output, format, world);
+            match output {
+                Output::Picture(view, format) => {
+                    self.draw_post(&mut encoder, view, format, world);
+                }
+                Output::Mirror(layer) => {
+                    if let (Some(from), Some(to)) = (&self.scene_target, self.mirrors.texture()) {
+                        let mut at = to.as_image_copy();
+                        at.origin.z = layer;
+                        encoder.copy_texture_to_texture(from._color.as_image_copy(), at, crate::gpu_util::extent(from.size));
+                    }
+                }
+            }
             self.queue.submit([encoder.finish()]);
         }
         state.swap(self);
@@ -221,6 +237,50 @@ impl Renderer {
         (self.pass_timing, self.pass_clock.profiling_view) = clock;
         self.views.insert(id, state);
         drawn.map(|_| ())
+    }
+
+    /// Draws what the mirrors of the main picture show.
+    fn draw_mirrors(&mut self, world: &World) -> Result<(), String> {
+        let rs = &world.render;
+        let full = (self.width, self.height);
+        let part = rs.viewport.map_or([0, 0, full.0, full.1], |rect| pixels(rect, full.0, full.1));
+        let camera = &world.scene.camera;
+        let seen = camera.render_projection(part[2] as f32 / part[3] as f32) * camera.view();
+        let most = if rs.debug_view == spark_core::render::DebugView::Off { rs.mirrors } else { 0 };
+        self.mirrors.plan(world, camera, seen, most);
+        let whole = rs.internal_size_at(full.0, full.1, self.scale(rs));
+        let share = rs.mirror_resolution.clamp(0.1, 1.0);
+        let side = |all: u32, part: u32, of: u32| (all as f32 * part as f32 / of.max(1) as f32 * share).round().max(1.0) as u32;
+        let size = (side(whole.0, part[2], full.0), side(whole.1, part[3], full.1));
+        if self.mirrors.reserve(&self.device, self.scene_format, size) {
+            self.frame_group_epoch += 1;
+        }
+        if self.mirrors.planes.is_empty() {
+            return Ok(());
+        }
+        self.streaming = rs.texture_budget > 0;
+        self.sync_assets(&world.assets, world.time.frame);
+        self.sync_shaders(&world.assets);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark skinning") });
+        self.skin_models(&mut encoder, world, false);
+        self.queue.submit([encoder.finish()]);
+        for i in 0..self.mirrors.planes.len() as u32 {
+            let shot = Shot {
+                extra: true,
+                camera: Some(crate::mirrors::reflected(&world.scene.camera, &self.mirrors.planes[i as usize])),
+                no_effects: true,
+                internal: Some(size),
+                defer_ui: true,
+                mirror: Some(i),
+                ..Default::default()
+            };
+            self.draw_view(world, MIRROR_VIEWS + u64::from(i), shot, (part[2], part[3]), Output::Mirror(i))?;
+        }
+        if let Some(texture) = self.mirrors.texture() {
+            // Rougher mirrors look at a smaller level.
+            self.mip_gen.generate(&self.device, &self.queue, texture, crate::mips::MipMode::Data);
+        }
+        Ok(())
     }
 
     /// Before the main picture is recorded: limits it to its part of the screen.
@@ -267,9 +327,10 @@ impl Renderer {
                 no_effects: !view.effects,
                 background: view.background,
                 internal: Some((part(whole.0, region[2], full.0), part(whole.1, region[3], full.1))),
+                mirror: None,
             };
             if shot.camera.is_some() {
-                self.draw_view(world, id, shot, (region[2], region[3]), output, format)?;
+                self.draw_view(world, id, shot, (region[2], region[3]), Output::Picture(output, format))?;
             }
         }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark ui") });
