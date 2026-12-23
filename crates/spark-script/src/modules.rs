@@ -44,7 +44,7 @@ pub(crate) fn install(lua: &Lua, g: &Table, modules: SharedModules) -> LuaResult
 }
 
 /// Game-relative file of the Luau code that called `require` (chunk names are `@relative/path.luau`).
-fn caller(lua: &Lua) -> String {
+pub(crate) fn caller(lua: &Lua) -> String {
     for level in 0..10 {
         let src = lua.inspect_stack(level, |d| d.source().source.map(|s| s.into_owned()));
         match src {
@@ -157,6 +157,9 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaR
     let root = modules.borrow().root.clone();
     let rel = path.strip_prefix(&root).unwrap_or(path).to_string_lossy().replace('\\', "/");
     let cache: Table = lua.named_registry_value(CACHE)?;
+    if path.extension().is_none_or(|e| e != "luau") {
+        return Ok(Reload::NeedsRestart(format!("{rel} was built again")));
+    }
     let old: Value = cache.raw_get(rel.as_str())?;
     let mtime = spark_core::vfs::modified(path);
     if let Ok(mut m) = modules.try_borrow_mut()

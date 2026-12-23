@@ -51,6 +51,8 @@ mod mods;
 mod modules;
 mod music;
 mod names;
+#[cfg_attr(target_arch = "wasm32", path = "native_web.rs")]
+mod native;
 mod nav;
 mod net;
 mod object_scripts;

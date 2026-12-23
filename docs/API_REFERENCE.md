@@ -532,6 +532,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `Leaderboard` (class) - A table of results on this computer (`leaderboard.open`).
 - `OnlineLeaderboard` (class) - A table of results on a server (`leaderboard.online`). Every method returns a Loading: `:get()` gives the answer.
 - `mods` (table) - Mods the player added (mods = true in game.toml).
+- `native` (table) - Functions of the game written in C, C++ or Rust (see "Native code" in the guide).
 - `ModInfo` (type)
 - `debug` (table) - Spark's debug overlay merged with the standard Luau debug library.
 - `quit()` - global function

@@ -1024,6 +1024,9 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
     if is_dir && m.mods && rel == Path::new("mods") {
         return true;
     }
+    if engine::native::left_out(&rel.to_string_lossy().replace('\\', "/"), is_dir) {
+        return true;
+    }
     if is_dir && rel.components().count() == 1 && SKIP_DIRS.contains(&name.as_str()) {
         return true;
     }

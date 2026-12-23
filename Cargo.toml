@@ -38,6 +38,7 @@ spark-reflect = { path = "crates/spark-reflect" }
 spark-reflect-derive = { path = "crates/spark-reflect-derive" }
 spark-scene = { path = "crates/spark-scene" }
 spark-net = { path = "crates/spark-net" }
+spark-native = { path = "crates/spark-native" }
 spark-web = { path = "crates/spark-web" }
 
 glam = { version = "0.34", features = ["bytemuck", "serde"] }

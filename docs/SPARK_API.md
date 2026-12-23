@@ -498,6 +498,12 @@ What players add to a finished game: folders and `.sparkmod` files.
 
 [Read Saving, window and platform](api/save-misc.md#mods).
 
+## Native code
+
+Modules of a game in C, C++ or Rust.
+
+[Read Saving, window and platform](api/save-misc.md#native-code).
+
 ## Console
 
 Commands and settings to type into the running game.

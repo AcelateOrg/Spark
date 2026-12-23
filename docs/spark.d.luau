@@ -5220,6 +5220,15 @@ declare window: {
     cursor_image: (self: any, image: Texture | string, size: number?, x: number?, y: number?) -> (),
 }
 
+-- Functions of the game written in C, C++ or Rust (see "Native code" in the guide).
+declare native: {
+    -- the functions of native/bin/<platform>/<name>.dll (.so, .dylib); an error when it is missing, was not built on this
+    -- computer and not allowed with `spark native trust`, or in the browser
+    load: (name: string) -> { [string]: (...any) -> ...any },
+    -- "windows-x86_64", "linux-x86_64", "macos-aarch64", "web", ...
+    platform: string,
+}
+
 -- Spark's debug overlay merged with the standard Luau debug library.
 declare debug: {
     enabled: boolean,

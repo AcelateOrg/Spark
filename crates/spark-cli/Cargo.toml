@@ -40,6 +40,10 @@ texpresso = "2"
 meshopt = "0.6"
 bytemuck.workspace = true
 ring = "0.17"
+# The files a native module is written with.
+spark-native.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# `spark native build`: where Visual Studio keeps its compiler.
+find-msvc-tools = "0.1.13"
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation"] }

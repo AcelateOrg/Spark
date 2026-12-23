@@ -26,6 +26,7 @@ spark-luau-debug.workspace = true
 spark-devtools.workspace = true
 spark-api.workspace = true
 spark-discord = { workspace = true, optional = true }
+spark-native.workspace = true
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rfd = "0.17"

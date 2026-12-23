@@ -4506,6 +4506,7 @@ name = "spark-cli"
 version = "1.0.2"
 dependencies = [
  "bytemuck",
+ "find-msvc-tools",
  "flate2",
  "image",
  "meshopt",
@@ -4515,6 +4516,7 @@ dependencies = [
  "spark",
  "spark-api",
  "spark-devtools",
+ "spark-native",
  "spark-project",
  "spark-scene",
  "tar",
@@ -4628,6 +4630,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-native"
+version = "1.0.2"
+dependencies = [
+ "libloading",
+ "log",
+]
+
+[[package]]
 name = "spark-nav"
 version = "1.0.2"
 dependencies = [
@@ -4723,6 +4733,7 @@ dependencies = [
  "spark-devtools",
  "spark-discord",
  "spark-luau-debug",
+ "spark-native",
  "spark-net",
  "spark-reflect",
  "spark-scene",

@@ -23937,6 +23937,34 @@
       "doc": ""
     },
     {
+      "name": "native",
+      "members": [
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "{ [string]: (...any) -> ...any }",
+            "doc": "the functions of native/bin/<platform>/<name>.dll (.so, .dylib); an error when it is missing, was not built on this\ncomputer and not allowed with `spark native trust`, or in the browser"
+          }
+        },
+        {
+          "Field": {
+            "name": "platform",
+            "ty": "string",
+            "doc": "\"windows-x86_64\", \"linux-x86_64\", \"macos-aarch64\", \"web\", ..."
+          }
+        }
+      ],
+      "doc": "Functions of the game written in C, C++ or Rust (see \"Native code\" in the guide)."
+    },
+    {
       "name": "debug",
       "members": [
         {

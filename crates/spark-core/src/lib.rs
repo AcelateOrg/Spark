@@ -58,6 +58,7 @@ pub use spark_import::model;
 pub use spark_import::model_import;
 pub mod mods;
 pub mod names;
+pub mod native;
 pub mod nav;
 pub mod node_id;
 pub mod noise;

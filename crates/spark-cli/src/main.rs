@@ -45,6 +45,7 @@ mod mcp_lock;
 mod mcp_scene;
 mod migrate;
 mod names_check;
+mod native_cmd;
 mod new;
 mod pack_cmd;
 mod packages;
@@ -130,6 +131,7 @@ const USAGE: &str = "Usage:
   spark import [path/to/game]             offline texture and glTF preparation [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
+  spark native new|build|trust|list       modules of the game in C, C++ or Rust (`spark native` for more)
   spark pack <folder> [--out FILE] [--json]  pack a mod (a folder with mod.toml) into one .sparkmod file
   spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
                 [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
@@ -230,6 +232,7 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("native") => std::process::exit(native_cmd::run(&rest)),
         Some("pack") => std::process::exit(pack_cmd::run(&rest)),
         Some("world") => std::process::exit(world_cmd::run(rest)),
         Some("assets") => std::process::exit(assets_cmd::run(rest)),

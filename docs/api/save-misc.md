@@ -262,6 +262,49 @@ trust. A broken mod is written to the log and left out. Files in a mod folder re
 own do; `spark build` leaves the `mods/` folder out. In a network game compare `id` and `version` of the lists when a
 player joins. Checks and tests run without mods. Not in the browser.
 
+## Native code
+
+For the few places where Luau is too slow, or for a library that exists only in C, a game can have modules in C, C++ or Rust:
+
+```sh
+spark native new crowd          # native/crowd/ with a Rust project (--cpp or --c for the others)
+spark native build              # makes native/bin/windows-x86_64/crowd.dll (or .so, .dylib)
+```
+
+```rust
+fn add(call: &mut Call) -> Result<(), String> {
+    let sum = call.number(0) + call.number(1);
+    call.give(sum);
+    Ok(())
+}
+spark_native::module!(|m: &mut Module| {
+    m.add("add", "nn", add);        // takes two numbers
+});
+```
+
+```lua
+local crowd = native.load("crowd")
+print(crowd.add(2, 3))
+```
+
+- **What passes:** nil, booleans, numbers, vectors, strings, buffers, Objects and functions; not tables. A buffer is the way
+  to give many values at once: what the module writes into it is there for the script afterwards. The same call can read
+  and move objects, cast rays and call the functions it was given. `spark_native.h` and `spark_native.rs` in the folder of
+  the module describe all of it.
+- **Mistakes:** wrong arguments never reach the module, an `Err`, a panic or `spark->fail` is an error in the script. A bad
+  pointer ends the whole game, as in any program; the crash report names the modules that were loaded.
+- Functions run on the thread of the game: a long one stops the picture. Start a thread of your own and ask for the result
+  with a second function.
+- A module that was built again starts the game again. Its memory stays for as long as the same file is used.
+- C and C++ files of the folder are compiled together (Visual Studio Build Tools on Windows, `c++` elsewhere; `CC` and `CXX`
+  change it). A larger project keeps its own build and puts its library into `native/bin/<platform>/`, with the libraries
+  it needs next to it.
+- **Safety:** native code can do anything a program can. A project from somebody else does not run its libraries until you
+  allow them with `spark native trust`, and again when they change. Mods can neither bring native code nor replace yours.
+- `spark build` packs the libraries of the system it runs on, without the sources. A game for three systems is built on
+  each of them, native code included. A signed macOS app refuses libraries that are not signed by you: sign them before
+  the build. Not in the browser.
+
 ## Console
 
 Press the key left of 1 for the console: it shows what the game prints and takes commands. `help` lists them, Tab completes, up and
@@ -650,6 +693,18 @@ mods.folder() -> string?
 - `list`: in the order they were loaded
 - `enable`: turns a mod on or off from the next start; false when there is no such mod
 - `folder`: where the player puts mods on this computer
+
+### `native` (table)
+
+Functions of the game written in C, C++ or Rust (see "Native code" in the guide).
+
+```luau
+native.load(name: string) -> { [string]: (...any) -> ...any }
+native.platform: string
+```
+
+- `load`: the functions of native/bin/<platform>/<name>.dll (.so, .dylib); an error when it is missing, was not built on this computer and not allowed with `spark native trust`, or in the browser
+- `platform`: "windows-x86_64", "linux-x86_64", "macos-aarch64", "web", ...
 
 ### `ModInfo` (type)
 

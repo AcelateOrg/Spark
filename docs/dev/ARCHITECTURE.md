@@ -13,7 +13,7 @@ import the runner under the name `engine`. The experimental web host wires up it
 ```
 spark-cli, spark-editor ──→ spark ─────────┐
 spark-web ────────────────────────────────┴─→ spark-render, spark-window, spark-audio, spark-physics
-                                          └─→ spark-script → spark-scene, spark-net, spark-discord (optional)
+                                          └─→ spark-script → spark-scene, spark-net, spark-native, spark-discord (optional)
 
 device backends, spark-script, spark-scene, spark-devtools, spark-project, spark-api → spark-core
 spark-core → spark-types, spark-ui, spark-nav, spark-anim, spark-import, spark-video, spark-codecs, spark-reflect
@@ -34,6 +34,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark` | application runner and the single windowed/headless frame path |
 | `spark-script` | Luau VM, bindings, scheduler, modules, object scripts and scenario-test runtime |
 | `spark-luau-debug` | the only access to the debugger hooks of the Luau VM: a small safe API over `mlua::ffi`, used by `spark-script/src/debugger.rs` |
+| `spark-native` | the only place that loads native libraries of a game: the C interface of `sdk/spark_native.h` behind a safe API, used by `spark-script/src/native.rs` |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
 | `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |
 | `spark-editor` | egui scene/code/project editor and live link |
