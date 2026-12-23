@@ -14,9 +14,9 @@
 //! collision = "mesh"
 //! ```
 
+use crate::clock::SystemTime;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use spark_reflect::{Reflect, Value};
 

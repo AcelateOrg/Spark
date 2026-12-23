@@ -34,11 +34,62 @@ struct Worker {
     requests: Option<Sender<Request>>,
     replies: Receiver<Reply>,
     thread: Option<JoinHandle<()>>,
+    /// Without a thread (a browser), the ends the thread would hold: frames are decoded when they are asked for.
+    inline: Option<(Receiver<Request>, Sender<Reply>)>,
+}
+
+impl Worker {
+    fn start(decoder: Decoder) -> Result<Self, VideoError> {
+        let (requests, asked) = mpsc::channel();
+        let (answer, replies) = mpsc::channel();
+        let decoder = Arc::new(decoder);
+        if cfg!(target_arch = "wasm32") {
+            return Ok(Self { decoder, requests: Some(requests), replies, thread: None, inline: Some((asked, answer)) });
+        }
+        let own = Arc::clone(&decoder);
+        let thread = thread::Builder::new()
+            .name("spark-video".into())
+            .spawn(move || worker_loop(&own, asked, answer))
+            .map_err(|e| VideoError::new(format!("cannot start the video decoder: {e}")))?;
+        Ok(Self { decoder, requests: Some(requests), replies, thread: Some(thread), inline: None })
+    }
+
+    /// Hands over a request; without a thread it is answered before this returns.
+    fn ask(&self, index: u32, generation: u64) -> Result<(), VideoError> {
+        let requests = self.requests.as_ref().ok_or_else(|| VideoError::new("the video decoder is not running"))?;
+        requests.send(Request::Frame { index, generation }).map_err(|_| VideoError::new("the video decoder stopped"))?;
+        if let Some((asked, answer)) = &self.inline {
+            while let Ok(Request::Frame { index, generation }) = asked.try_recv() {
+                let _ = answer.send(decode(&self.decoder, index, generation));
+            }
+        }
+        Ok(())
+    }
+
+    /// The next reply; waits for the thread until `limit`.
+    fn wait(&self, limit: &mut Option<Instant>) -> Result<Reply, RecvTimeoutError> {
+        match self.replies.try_recv() {
+            Ok(reply) => return Ok(reply),
+            Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+            // Nobody else will answer, and a browser cannot wait.
+            Err(TryRecvError::Empty) if self.inline.is_some() => return Err(RecvTimeoutError::Timeout),
+            Err(TryRecvError::Empty) => {}
+        }
+        let end = *limit.get_or_insert_with(|| Instant::now() + SEEK_TIMEOUT);
+        self.replies.recv_timeout(end.saturating_duration_since(Instant::now()))
+    }
+}
+
+fn decode(decoder: &Decoder, index: u32, generation: u64) -> Reply {
+    match decoder.frame(index) {
+        Ok(frame) => Reply::Frame { generation, index, frame },
+        Err(e) => Reply::Error { generation, message: e.to_string() },
+    }
 }
 
 impl std::fmt::Debug for Worker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Worker").field("alive", &self.thread.is_some()).finish()
+        f.debug_struct("Worker").field("alive", &(self.thread.is_some() || self.inline.is_some())).finish()
     }
 }
 
@@ -67,11 +118,7 @@ fn worker_loop(decoder: &Decoder, requests: Receiver<Request>, replies: Sender<R
             }
         }
         let Request::Frame { index, generation } = request else { break };
-        let reply = match decoder.frame(index) {
-            Ok(frame) => Reply::Frame { generation, index, frame },
-            Err(e) => Reply::Error { generation, message: e.to_string() },
-        };
-        if replies.send(reply).is_err() {
+        if replies.send(decode(decoder, index, generation)).is_err() {
             break;
         }
     }
@@ -102,17 +149,9 @@ impl Player {
     /// Starts the decoder worker for `decoder`. The worker decodes frames on demand.
     pub fn new(decoder: Decoder) -> Result<Self, VideoError> {
         let info = decoder.info();
-        let (request_tx, request_rx) = mpsc::channel();
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let decoder = Arc::new(decoder);
-        let worker_decoder = Arc::clone(&decoder);
-        let thread = thread::Builder::new()
-            .name("spark-video".into())
-            .spawn(move || worker_loop(&worker_decoder, request_rx, reply_tx))
-            .map_err(|e| VideoError::new(format!("cannot start the video decoder: {e}")))?;
         Ok(Self {
             info,
-            worker: Some(Worker { decoder, requests: Some(request_tx), replies: reply_rx, thread: Some(thread) }),
+            worker: Some(Worker::start(decoder)?),
             time: 0.0,
             playing: false,
             looping: false,
@@ -232,15 +271,12 @@ impl Player {
 
     fn decode_exact(&mut self, index: u32) -> Result<(), VideoError> {
         let generation = self.request(index)?;
-        let deadline = Instant::now() + SEEK_TIMEOUT;
+        let mut limit = None;
         loop {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return Err(VideoError::new(format!("timed out waiting for video frame {index}")));
-            };
             let Some(worker) = &self.worker else {
                 return Err(VideoError::new("the video decoder is not running"));
             };
-            let reply = match worker.replies.recv_timeout(left) {
+            let reply = match worker.wait(&mut limit) {
                 Ok(reply) => reply,
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(VideoError::new(format!("timed out waiting for video frame {index}")));
@@ -313,10 +349,7 @@ impl Player {
         let Some(worker) = &self.worker else {
             return Err(VideoError::new("the video decoder is not running"));
         };
-        let Some(tx) = &worker.requests else {
-            return Err(VideoError::new("the video decoder is not running"));
-        };
-        tx.send(Request::Frame { index, generation }).map_err(|_| VideoError::new("the video decoder stopped"))?;
+        worker.ask(index, generation)?;
         self.requested = Some(index);
         Ok(generation)
     }

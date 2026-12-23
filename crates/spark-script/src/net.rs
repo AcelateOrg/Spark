@@ -154,10 +154,18 @@ impl UserData for NetRef {
         m.add_function("rewind", rewind);
         m.add_function("host", |lua, opts: Option<Table>| {
             check_allowed(lua, "net.host")?;
-            let mut cfg =
-                HostConfig { port: 7777, max_players: 8, public: false, game: String::new(), password: None, secret: None, migrate: false };
+            let mut cfg = HostConfig {
+                port: 7777,
+                max_players: 8,
+                public: false,
+                game: String::new(),
+                password: None,
+                secret: None,
+                migrate: false,
+                web: false,
+            };
             if let Some(t) = &opts {
-                check_keys(t, "net.host", &["port", "max_players", "public", "password", "secret", "migrate"])?;
+                check_keys(t, "net.host", &["port", "max_players", "public", "password", "secret", "migrate", "web"])?;
                 if let Some(p) = t.get::<Option<f64>>("port")? {
                     cfg.port = whole(p, 0, 65535, "net.host: port")? as u16;
                 }
@@ -165,6 +173,7 @@ impl UserData for NetRef {
                     cfg.max_players = whole(n, 1, spark_net::MAX_PLAYERS, "net.host: max_players")?;
                 }
                 cfg.migrate = t.get::<Option<bool>>("migrate")?.unwrap_or(false);
+                cfg.web = t.get::<Option<bool>>("web")?.unwrap_or(false);
                 cfg.public = t.get::<Option<bool>>("public")?.unwrap_or(false);
                 cfg.password = t.get::<Option<String>>("password")?;
                 cfg.secret = t.get::<Option<String>>("secret")?;
@@ -364,7 +373,6 @@ impl UserData for NetRef {
             }
             previous.clear_received(lua)
         });
-        #[cfg(not(target_arch = "wasm32"))]
         m.add_function("new_secret", |_, ()| Ok(spark_net::new_secret()));
         m.add_function("stats", |lua, peer: f64| {
             let peer = whole(peer, 1, u32::MAX, "net.stats: peer")?;
@@ -518,12 +526,6 @@ pub(crate) fn configure(lua: &Lua, on: bool, lab: Option<spark_net::NetLab>) {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn check_allowed(_lua: &Lua, what: &str) -> LuaResult<()> {
-    Err(rt(format!("{what}: networking is not available in the browser build (experimental web target)")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn check_allowed(lua: &Lua, what: &str) -> LuaResult<()> {
     if state(lua)?.borrow().allowed {
         Ok(())

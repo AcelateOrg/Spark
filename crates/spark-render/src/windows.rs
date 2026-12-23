@@ -157,10 +157,7 @@ impl Renderer {
 }
 
 fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("spark window"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/window.wgsl").into()),
-    });
+    let module = crate::gpu_util::wgsl(device, "spark window", include_str!("shaders/window.wgsl"));
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("spark window"),
         layout: None,

@@ -96,12 +96,24 @@ impl Owned {
 struct Worker {
     jobs: Arc<Mutex<VecDeque<Task>>>,
     wake: SyncSender<()>,
+    /// A browser has no threads: the queue is worked off by [`Worker::turn`].
+    inline: Option<Receiver<()>>,
 }
 
 impl Worker {
     fn mailbox() -> (Self, Receiver<()>) {
         let (wake, rx) = mpsc::sync_channel(1);
-        (Self { jobs: Arc::default(), wake }, rx)
+        (Self { jobs: Arc::default(), wake, inline: None }, rx)
+    }
+
+    /// Without a thread, one cell per frame is read here.
+    fn turn(&self) {
+        let Some(wake) = &self.inline else { return };
+        let _ = wake.try_recv();
+        let task = self.jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front();
+        if let Some(task) = task {
+            task.run();
+        }
     }
 }
 
@@ -216,11 +228,8 @@ impl WorldStream {
         let folder = folder.to_string();
         let root = &world.assets.root;
         let dir = vfs::jail(root, &folder).map_err(|e| format!("world.stream: {e}"))?;
-        if cfg!(target_arch = "wasm32") {
-            return Err("world.stream: background cell loading requires a desktop player".into());
-        }
         let packed = vfs::mounted_pack(root);
-        if !vfs::mod_has_dir(&folder) && !packed.map_or_else(|| dir.is_dir(), |pack| pack.contains_dir(&folder)) {
+        if !vfs::mod_has_dir(&folder) && !packed.map_or_else(|| dir.is_dir() || vfs::web_has_dir(&dir), |pack| pack.contains_dir(&folder)) {
             return Err(format!("world.stream: '{folder}' is not a folder in the game"));
         }
         let manifest = if packed.is_some() && !has_stream_file(root, &format!("{folder}/{}", spark_scene::WORLD_MANIFEST_FILE)) {
@@ -367,6 +376,9 @@ impl WorldStream {
     }
 
     fn pump(&mut self, world: &mut World, events: &mut Vec<(String, (i32, i32))>) {
+        if let Some(worker) = &self.worker {
+            worker.turn();
+        }
         // This runs even after world.stop(). A final sweep releases the old image once
         // its last tail is gone; still shared assets pass to the level on shutdown.
         if self.fading.iter().any(|id| world.particles().get(*id).is_none_or(|e| e.count() == 0)) {
@@ -562,7 +574,11 @@ impl WorldStream {
 }
 
 fn spawn_worker() -> Result<Worker, String> {
-    let (worker, wake) = Worker::mailbox();
+    let (mut worker, wake) = Worker::mailbox();
+    if cfg!(target_arch = "wasm32") {
+        worker.inline = Some(wake);
+        return Ok(worker);
+    }
     let jobs = Arc::clone(&worker.jobs);
     let spawned = std::thread::Builder::new().name("spark-world-stream".into()).spawn(move || {
         // Dropping the last sender wakes the idle worker on shutdown. No join on the frame thread.

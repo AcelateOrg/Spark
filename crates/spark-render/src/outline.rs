@@ -47,10 +47,7 @@ pub(crate) struct Outlines {
 
 impl Outlines {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark outline"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/outline.wgsl").into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark outline", include_str!("shaders/outline.wgsl"));
         let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,

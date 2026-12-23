@@ -63,7 +63,7 @@ pub trait Game {
 /// `world.phases`: the declaration and the run are the same frame (the tests assert it for every frame kind, and a
 /// debug build re-checks it at the end of the frame).
 ///
-/// `world.profile` is off by default; when a caller enables it, every phase is timed with [`std::time::Instant`].
+/// `world.profile` is off by default; when a caller enables it, every phase is timed with [`crate::clock::Instant`].
 /// Profiling adds no allocation per frame and reads no clock when it is disabled.
 pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32) {
     world.time.advance(real_dt);

@@ -1,17 +1,24 @@
-//! Bounded desktop services that run in the asset loader's worker pool.
+//! Bounded services of a game: calculations, `storage`, file dialogs. They run in the asset loader's worker pool, or in
+//! a browser, which has none, right where they are asked for.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use mlua::{Lua, Value, VmState};
 use serde_json::{Value as Json, json};
+use spark_core::clock::Instant;
 
 use crate::convert::{rt, with};
 use crate::{loading, save};
+
+/// The files of `storage` and the file dialogs of this platform.
+#[cfg_attr(target_arch = "wasm32", path = "application_web.rs")]
+#[cfg_attr(not(target_arch = "wasm32"), path = "application_desktop.rs")]
+mod platform;
+
+use platform::{entries, file_len, locked, read_text, remove_file, write_text};
 
 const FILE_LIMIT: usize = 1024 * 1024;
 const STORAGE_QUOTA: u64 = 32 * FILE_LIMIT as u64;
@@ -104,7 +111,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 locked(&root, || {
                     let path = root.join(&name);
                     let previous = file_len(&path)?;
-                    let entries = storage_entries(&root)?;
+                    let entries = entries(&root)?;
                     let total: u64 = entries.iter().map(|(_, size)| size).sum();
                     if total.saturating_sub(previous.unwrap_or(0)) + text.len() as u64 > STORAGE_QUOTA
                         || (previous.is_none() && entries.len() >= STORAGE_COUNT)
@@ -130,7 +137,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     if cancel.load(Ordering::Relaxed) {
                         return Err("cancelled".into());
                     }
-                    std::fs::remove_file(path).map_err(|error| error.to_string())?;
+                    remove_file(&path)?;
                     Ok(Json::Bool(true))
                 })
             })
@@ -141,7 +148,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let root = storage_root(lua)?;
             loading::service(lua, "storage", move |_| {
-                locked(&root, || Ok(json!(storage_entries(&root)?.into_iter().map(|(name, _)| name).collect::<Vec<_>>())))
+                locked(&root, || Ok(json!(entries(&root)?.into_iter().map(|(name, _)| name).collect::<Vec<_>>())))
             })
         })?,
     )?;
@@ -151,16 +158,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     dialogs.set(
         "open_text",
         lua.create_function(|lua, title: Option<String>| {
-            let permit = begin_dialog(lua)?;
-            let dialog = dialog(title, "Open text")?;
-            loading::service(lua, "dialog", move |cancel| {
-                let _permit = permit;
-                let Some(path) = dialog.pick_file() else { return Ok(Json::Null) };
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(Json::Null);
-                }
-                Ok(json!({"name": path.file_name().unwrap_or_default().to_string_lossy(), "text": read_text(&path)?}))
-            })
+            begin_dialog(lua)?;
+            platform::open_dialog(lua, dialog_title(title, "Open text")?)
         })?,
     )?;
     dialogs.set(
@@ -169,14 +168,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             if text.len() > FILE_LIMIT {
                 return Err(rt("dialogs.save_text: text is larger than 1 MiB"));
             }
-            let permit = begin_dialog(lua)?;
-            let dialog = dialog(title, "Save text")?;
-            loading::service(lua, "dialog", move |cancel| {
-                let _permit = permit;
-                let Some(path) = dialog.save_file() else { return Ok(Json::Bool(false)) };
-                write_text(&path, &text, &cancel)?;
-                Ok(Json::Bool(true))
-            })
+            begin_dialog(lua)?;
+            platform::save_dialog(lua, text, dialog_title(title, "Save text")?)
         })?,
     )?;
     globals.set("dialogs", dialogs)
@@ -228,83 +221,10 @@ fn storage_name(name: &str) -> mlua::Result<String> {
     Ok(format!("item-{}", name.to_ascii_lowercase()))
 }
 
-fn locked(root: &Path, operation: impl FnOnce() -> Result<Json, String>) -> Result<Json, String> {
-    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
-    if !root.symlink_metadata().map_err(|error| error.to_string())?.is_dir() {
-        return Err("storage folder is not a real directory".into());
-    }
-    let path = root.join("storage.lock");
-    file_len(&path)?;
-    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|error| error.to_string())?;
-    lock.lock().map_err(|error| error.to_string())?;
-    operation()
-}
-
-fn storage_entries(root: &Path) -> Result<Vec<(String, u64)>, String> {
-    let mut list = Vec::new();
-    for item in root.read_dir().map_err(|error| error.to_string())? {
-        let item = item.map_err(|error| error.to_string())?;
-        let file_name = item.file_name();
-        if let Some(name) = file_name.to_str().and_then(|name| name.strip_prefix("item-"))
-            && let Some(size) = file_len(&item.path())?
-        {
-            list.push((name.to_owned(), size));
-        }
-    }
-    list.sort();
-    Ok(list)
-}
-
-fn file_len(path: &Path) -> Result<Option<u64>, String> {
-    match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() => Ok(Some(metadata.len())),
-        Ok(_) => Err("expected a regular file".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-fn read_text(path: &Path) -> Result<String, String> {
-    if file_len(path)?.is_some_and(|size| size > FILE_LIMIT as u64) {
-        return Err("file is larger than 1 MiB".into());
-    }
-    let mut data = Vec::new();
-    File::open(path).and_then(|file| file.take(FILE_LIMIT as u64 + 1).read_to_end(&mut data)).map_err(|error| error.to_string())?;
-    if data.len() > FILE_LIMIT {
-        return Err("file is larger than 1 MiB".into());
-    }
-    String::from_utf8(data).map_err(|_| "file is not UTF-8".into())
-}
-
-fn write_text(path: &Path, text: &str, cancel: &AtomicBool) -> Result<(), String> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    file_len(path)?;
-    let parent = path.parent().ok_or("missing output folder")?;
-    let temp = parent.join(format!(".spark-write-{}-{}.tmp", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|error| error.to_string())?;
-    let result = file.write_all(text.as_bytes()).and_then(|_| file.sync_all());
-    drop(file);
-    let result = result
-        .and_then(|_| if cancel.load(Ordering::Relaxed) { Err(std::io::Error::other("cancelled")) } else { std::fs::rename(&temp, path) });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.map_err(|error| error.to_string())
-}
-
-static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
-
-struct DialogPermit;
-
-impl Drop for DialogPermit {
-    fn drop(&mut self) {
-        DIALOG_OPEN.store(false, Ordering::Release);
-    }
-}
-
-fn begin_dialog(lua: &Lua) -> mlua::Result<DialogPermit> {
+/// A dialog follows an act of the player. A browser insists on it too.
+fn begin_dialog(lua: &Lua) -> mlua::Result<()> {
     if !lua.app_data_ref::<Settings>().is_some_and(|settings| settings.native_dialogs) {
-        return Err(rt("dialogs require the native windowed runner"));
+        return Err(rt("dialogs require the windowed player"));
     }
     let active = with(lua, |world| {
         let input = &world.input;
@@ -315,16 +235,13 @@ fn begin_dialog(lua: &Lua) -> mlua::Result<DialogPermit> {
     if !active {
         return Err(rt("open the file dialog from a click or an Enter/Space press"));
     }
-    if DIALOG_OPEN.swap(true, Ordering::AcqRel) {
-        return Err(rt("a file dialog is already open"));
-    }
-    Ok(DialogPermit)
+    Ok(())
 }
 
-fn dialog(title: Option<String>, default: &str) -> mlua::Result<rfd::FileDialog> {
-    let title = title.as_deref().unwrap_or(default);
+fn dialog_title(title: Option<String>, default: &str) -> mlua::Result<String> {
+    let title = title.unwrap_or_else(|| default.into());
     if title.len() > 120 || title.chars().any(char::is_control) {
         return Err(rt("dialog title must be at most 120 bytes with no control characters"));
     }
-    Ok(rfd::FileDialog::new().set_title(title).add_filter("Text", &["txt", "csv", "json", "md"]))
+    Ok(title)
 }

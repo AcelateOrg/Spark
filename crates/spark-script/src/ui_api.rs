@@ -931,7 +931,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 .ok()
                 .filter(|_| !spark_core::vfs::is_packed())
                 .and_then(|p| crate::modified(&p))
-                .map(|t| t.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())))
+                .map(|t| t.duration_since(spark_core::clock::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())))
         })?,
     )?;
     lua.load(include_str!("ui_view.luau")).set_name("=ui_view").call::<()>((&ui, files))?;

@@ -72,9 +72,9 @@ fn spark_load_object(index: u32, eye: vec3<f32>, by_distance: bool) -> u32 {
         if (d < near || d >= far * (1.0 + band)) {
             size = 0.0;
         } else if (d >= far) {
-            word = word | (128u + u32(127.0 * (d - far) / (far * band))) << 24u;
+            word = word | ((128u + u32(127.0 * (d - far) / (far * band))) << 24u);
         } else if (d < near * (1.0 + band)) {
-            word = word | u32(1.0 + 126.0 * (d - near) / (near * band)) << 24u;
+            word = word | (u32(1.0 + 126.0 * (d - near) / (near * band)) << 24u);
         }
     }
     var q = vec4<f32>(unpack2x16snorm(i.rotation.x), unpack2x16snorm(i.rotation.y));

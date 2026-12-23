@@ -7,10 +7,10 @@
 //!
 //! While a game is made, a saved file changes the tables a script already holds.
 
+use spark_core::clock::SystemTime;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 use spark_core::Color;

@@ -41,10 +41,7 @@ impl Layers {
     ) -> Self {
         let group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("spark layers"), entries: &[entry(true)] });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark layers"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/layers.wgsl").into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark layers", include_str!("shaders/layers.wgsl"));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark layers"),
             bind_group_layouts: &[Some(&group_layout)],

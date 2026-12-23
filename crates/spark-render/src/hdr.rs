@@ -6,8 +6,9 @@
 
 use crate::renderer::Renderer;
 use crate::resources::SurfaceState;
+use spark_core::clock::Instant;
 use spark_core::render::Hdr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The value 1 of the Windows format for HDR means this many nits.
@@ -205,10 +206,7 @@ impl Renderer {
 }
 
 fn pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("spark hdr output"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/hdr.wgsl").into()),
-    });
+    let module = crate::gpu_util::wgsl(device, "spark hdr output", include_str!("shaders/hdr.wgsl"));
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("spark hdr output"),
         bind_group_layouts: &[Some(layout)],

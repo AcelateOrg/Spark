@@ -203,7 +203,7 @@ pub enum Action {
     Check,
     /// Save this Luau buffer only, then check the on-disk project.
     CheckDocument(PathBuf),
-    Build,
+    Build(game::Platform),
     ShowTab(Tab),
     /// Focus the warning/error records linked to one Check or Build.
     ShowRun(u64),

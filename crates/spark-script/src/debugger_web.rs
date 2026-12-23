@@ -35,6 +35,9 @@ pub(crate) fn compiler(_lua: &Lua, compiler: mlua::chunk::Compiler) -> mlua::chu
 pub(crate) fn install(_lua: &Lua, _debugger: Option<&Rc<Debugger>>) -> LuaResult<()> {
     Ok(())
 }
-pub(crate) fn enter(_lua: &Lua, _debugger: Option<&Rc<Debugger>>) -> Option<()> {
+/// What a debugger holds while scripts run.
+pub(crate) struct Entered;
+
+pub(crate) fn enter(_lua: &Lua, _debugger: Option<&Rc<Debugger>>) -> Option<Entered> {
     None
 }

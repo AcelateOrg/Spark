@@ -4,8 +4,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendErr
 use std::time::Duration;
 
 use kira::backend::cpal::cpal;
-use spark_core::audio::microphone::{Microphone, RATE};
+use spark_core::audio::microphone::Microphone;
 
+use crate::resample::Resample;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 
@@ -127,40 +128,4 @@ where
             None,
         )
         .map_err(|e| e.to_string())
-}
-
-/// To [`RATE`], in a straight line between samples; from a higher rate the average of what falls together.
-struct Resample {
-    step: f64,
-    at: f64,
-    last: f32,
-    sum: f32,
-    count: u32,
-}
-
-impl Resample {
-    fn new(rate: u32) -> Self {
-        Self { step: f64::from(rate) / f64::from(RATE), at: 0.0, last: 0.0, sum: 0.0, count: 0 }
-    }
-
-    fn push(&mut self, input: impl Iterator<Item = f32>, out: &mut Vec<f32>) {
-        for x in input {
-            if self.step > 1.0 {
-                (self.sum, self.count) = (self.sum + x, self.count + 1);
-                self.at += 1.0;
-                if self.at >= self.step {
-                    self.at -= self.step;
-                    out.push(self.sum / self.count as f32);
-                    (self.sum, self.count) = (0.0, 0);
-                }
-            } else {
-                while self.at < 1.0 {
-                    out.push(self.last + (x - self.last) * self.at as f32);
-                    self.at += self.step;
-                }
-                self.at -= 1.0;
-                self.last = x;
-            }
-        }
-    }
 }

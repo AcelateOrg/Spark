@@ -393,7 +393,7 @@ impl Workspace {
                 }
                 self.check(settings, toasts, None);
             }
-            Action::Build => {
+            Action::Build(platform) => {
                 // A palette command or another action in this frame can bypass
                 // the disabled toolbar. Refuse before Build's implicit Save All.
                 if let Some(reason) = self.game.write_blocker() {
@@ -405,7 +405,7 @@ impl Workspace {
                         return None;
                     }
                     self.console.focus_run(None);
-                    match self.game.build(&spark, &self.clock) {
+                    match self.game.build(&spark, platform, &self.clock) {
                         Ok(mut line) => {
                             self.problems.begin(&mut line);
                             self.console.push(line);

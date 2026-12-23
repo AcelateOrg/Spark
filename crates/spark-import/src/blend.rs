@@ -296,9 +296,10 @@ fn version_of(program: &Path) -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod run {
+    use spark_types::clock::Instant;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitStatus, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::Blender;
 

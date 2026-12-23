@@ -26,7 +26,8 @@ fn collect(root: &Path, path: &Path, entries: &mut Vec<Entry>) -> io::Result<()>
 }
 
 impl Entry {
-    fn mode(&self) -> u32 {
+    /// `program` runs on the player's system, also when the system that packs it has no such right.
+    fn mode(&self, program: &Path) -> u32 {
         #[cfg(unix)]
         let executable = {
             use std::os::unix::fs::PermissionsExt;
@@ -34,11 +35,11 @@ impl Entry {
         };
         #[cfg(not(unix))]
         let executable = self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
-        if self.metadata.is_dir() || executable { 0o755 } else { 0o644 }
+        if self.metadata.is_dir() || executable || self.path == program { 0o755 } else { 0o644 }
     }
 }
 
-pub fn write(root: &Path, output: &str, names: &[&str], gzip_tar: bool) -> Result<(), String> {
+pub fn write(root: &Path, output: &str, names: &[&str], program: &Path) -> Result<(), String> {
     let mut entries = Vec::new();
     for name in names {
         collect(root, Path::new(name), &mut entries).map_err(|e| format!("cannot collect '{name}': {e}"))?;
@@ -46,16 +47,16 @@ pub fn write(root: &Path, output: &str, names: &[&str], gzip_tar: bool) -> Resul
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     let file = File::create(root.join(output)).map_err(|e| e.to_string())?;
     let writer = BufWriter::new(file);
-    if gzip_tar { write_tar(root, writer, entries) } else { write_zip(root, writer, entries) }
+    if output.ends_with(".tar.gz") { write_tar(root, writer, entries, program) } else { write_zip(root, writer, entries, program) }
 }
 
-fn write_zip<W: io::Write + io::Seek>(root: &Path, writer: W, entries: Vec<Entry>) -> Result<(), String> {
+fn write_zip<W: io::Write + io::Seek>(root: &Path, writer: W, entries: Vec<Entry>, program: &Path) -> Result<(), String> {
     let mut archive = zip::ZipWriter::new(writer);
     let result = (|| -> Result<(), zip::result::ZipError> {
         for entry in entries {
             let name = entry.path.to_str().ok_or_else(|| io::Error::other("ZIP requires UTF-8 filenames"))?.replace('\\', "/");
             let options =
-                zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default()).unix_permissions(entry.mode());
+                zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default()).unix_permissions(entry.mode(program));
             if entry.metadata.is_dir() {
                 archive.add_directory(name, options)?;
             } else {
@@ -73,13 +74,13 @@ fn write_zip<W: io::Write + io::Seek>(root: &Path, writer: W, entries: Vec<Entry
     result.map_err(|e| e.to_string())
 }
 
-fn write_tar<W: io::Write>(root: &Path, writer: W, entries: Vec<Entry>) -> Result<(), String> {
+fn write_tar<W: io::Write>(root: &Path, writer: W, entries: Vec<Entry>, program: &Path) -> Result<(), String> {
     let gzip = flate2::GzBuilder::new().mtime(0).operating_system(255).write(writer, flate2::Compression::default());
     let mut archive = tar::Builder::new(gzip);
     let result = (|| -> io::Result<()> {
         for entry in entries {
             let mut header = tar::Header::new_gnu();
-            header.set_mode(entry.mode());
+            header.set_mode(entry.mode(program));
             header.set_uid(0);
             header.set_gid(0);
             header.set_mtime(946684800);

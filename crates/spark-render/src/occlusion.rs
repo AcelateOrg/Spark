@@ -151,10 +151,7 @@ struct ReducePipeline {
 
 impl ReducePipeline {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark occlusion reduce"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/occlusion.wgsl").into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark occlusion reduce", include_str!("shaders/occlusion.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("spark occlusion depth"),
             entries: &[wgpu::BindGroupLayoutEntry {

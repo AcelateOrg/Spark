@@ -10,4 +10,4 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
-mlua.workspace = true
+mlua = { workspace = true, features = ["luau-jit"] }

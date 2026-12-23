@@ -28,11 +28,11 @@
 //! disappears from the file unless it belongs to an explicit whole-component replacement. Changes that a file cannot
 //! hold (a prefab node moved out of its instance, a mesh made by code) are reported as warnings.
 
+use spark_core::clock::SystemTime;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 use spark_core::doc::{
     FileKind, FileNode, MAX_DEPTH, PrefabMember, RESERVED_COMPONENTS, SceneFile, asset_path, mesh_from_value, normalize_component,
@@ -299,8 +299,8 @@ impl FsLoader {
         if spark_core::vfs::is_packed() {
             return None;
         }
-        let meta = std::fs::metadata(self.resolve(path).ok()?).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+        let full = self.resolve(path).ok()?;
+        Some((spark_core::vfs::modified(&full)?, spark_core::vfs::size(&full)?))
     }
 
     /// A watcher saw a write: reread this cached file even if the timestamp and size did not change.

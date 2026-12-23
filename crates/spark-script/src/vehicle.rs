@@ -441,7 +441,7 @@ impl UserData for LuaVehicle {
             // `1.6` used to fail as "converting Lua number to i64" (mlua's type error), which sends the reader looking
             // for an integer type instead of saying a gear is a whole number.
             let gear = match gear {
-                Value::Integer(n) => n,
+                whole @ Value::Integer(_) => whole.as_i64().unwrap_or(0),
                 Value::Number(f) if f.fract() == 0.0 && f.is_finite() => f as i64,
                 Value::Number(f) => {
                     return Err(rt(format!("vehicle.shift: gear must be a whole number, got {f} (the gearbox clamps to -99 .. 99)")));

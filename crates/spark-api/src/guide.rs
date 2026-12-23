@@ -705,7 +705,7 @@ pub const PAGES: &[Page] = &[
         sections: &[
             section("Saving", "Persistent key/value storage: isolated slots, migration, backups and flushing."),
             section("Platforms and versions", "The same API on Windows, Linux and macOS, and what `spark build` produces."),
-            section("Web (experimental)", "Run a game in a browser with WebGPU: what works, what does not, and how to build it."),
+            section("Web", "A game in the browser: how to build it, put it on a site, and what differs."),
             section("Window", "Fullscreen, title, size, resize and minimum size."),
             section("Data files", "Weapons, items and levels as tables with typed columns: `data.load`."),
             section(

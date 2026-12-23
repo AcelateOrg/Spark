@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spark_core::branding::{SPARK_URL, Splash, splash_frame};
-use spark_core::{Cursor, Game, ImageData, Snapshot, SnapshotRing, VERSION, World, run_frame, run_frame_fixed};
+use spark_core::{Game, ImageData, Snapshot, SnapshotRing, VERSION, World, run_frame, run_frame_fixed};
 use spark_render::Renderer;
+use spark_window::pointer::{Pointer, set_input_activity};
 use spark_window::winit;
 
 use crate::bench::Bench;
@@ -17,7 +18,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 /// Flags every Spark game understands.
 pub const HELP: &str = "\
@@ -1020,53 +1021,6 @@ fn numbered(path: &std::path::Path, frame: u64) -> PathBuf {
     path.with_file_name(format!("{stem}-{frame:05}.png"))
 }
 
-/// Draws the debug overlay (FPS, GPU, scene stats, custom lines) on the canvas when it is on.
-/// Called after `game.draw()` so the overlay sits on top of everything. `stats` are the numbers
-/// of the previous rendered frame. Custom lines are cleared every frame, also while hidden.
-fn draw_debug_overlay(world: &mut World, gpu_name: &str, stats: spark_render::FrameStats) {
-    if !world.debug.enabled() {
-        world.debug.clear_lines();
-        return;
-    }
-    let object_count = world.scene.len();
-    let physics_active = world.scene.iter().filter(|(_, o)| o.body.is_some()).count();
-    let lines = world.debug.build_lines(gpu_name, object_count, stats.draw_calls, stats.triangles, physics_active);
-
-    {
-        let c = &mut world.canvas;
-        let prev = c.layer();
-        c.set_layer(spark_core::Layer::Ui);
-        let size = c.size();
-        let pad = (size.y * 0.02).max(10.0);
-        let text_size = 15.0;
-        let line_height = text_size * 1.2;
-
-        // Semi-transparent background for readability.
-        let bg_height = pad + lines.len() as f32 * line_height + pad * 0.5;
-        c.rect(
-            spark_core::Vec2::ZERO,
-            spark_core::Vec2::new(size.x, bg_height),
-            spark_core::Color::rgba(0.0, 0.0, 0.0, 0.6),
-            spark_core::Align::TOP_LEFT,
-        );
-
-        for (i, line) in lines.iter().enumerate() {
-            let y = pad + i as f32 * line_height;
-            let params = spark_core::TextParams {
-                size: text_size,
-                color: line.color,
-                align: spark_core::Align { x: 0.0, y: 0.0 },
-                ..Default::default()
-            };
-            c.text(&line.text, spark_core::Vec2::new(pad, y), &params);
-        }
-
-        c.set_layer(prev);
-    }
-
-    world.debug.clear_lines();
-}
-
 /// Ends the process when a `--timeout` run is stuck inside one call (a long `start()`, a frame that never returns),
 /// where the checks between frames cannot see it. Dropped (cancelled) when the run ends normally.
 struct Watchdog(Option<std::sync::mpsc::Sender<()>>);
@@ -1319,7 +1273,8 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         world.debug.record_frame(fixed_dt);
         let r = renderer.as_ref().expect("renderer");
         let gpu_name = r.info().name.clone();
-        draw_debug_overlay(&mut world, &gpu_name, r.last_stats());
+        let stats = r.last_stats();
+        spark_core::debug::draw_overlay(&mut world, &gpu_name, stats.draw_calls, stats.triangles);
         if let Some(recorder) = &mut recorder
             && let Some(index) = recorder.wants()
         {
@@ -1462,9 +1417,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         minimized: false,
         next_frame: now,
         focused: true,
-        cursor_locked: false,
-        cursor: Cursor::Arrow,
-        cursor_visible: true,
+        pointer: Pointer::default(),
         gamepads: spark_window::Gamepads::new(),
         clipboard: arboard::Clipboard::new().ok(),
         devtools: None,
@@ -1481,40 +1434,6 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         Err(e) => runner.end_run(None, EndReason::Error(e)),
     }
     runner.result
-}
-
-/// A picture scaled to `height` pixels as a cursor; averaged when it gets smaller.
-fn cursor_picture(image: &spark_core::ImageData, height: u32, hot: [f32; 2]) -> Option<winit::window::CustomCursorSource> {
-    let (w, h) = (image.width as usize, image.height as usize);
-    if w == 0 || h == 0 || image.pixels.len() < w * h * 4 {
-        return None;
-    }
-    let width = ((height as f32 * w as f32 / h as f32).round() as u32).clamp(1, 256);
-    let mut out = Vec::with_capacity((width * height * 4) as usize);
-    let span = |i: u32, of: u32, size: usize| {
-        let from = (i as usize * size / of as usize).min(size - 1);
-        from..((i as usize + 1) * size).div_ceil(of as usize).clamp(from + 1, size)
-    };
-    for y in 0..height {
-        for x in 0..width {
-            let (mut sum, mut count) = ([0.0f32; 4], 0.0);
-            for sy in span(y, height, h) {
-                for sx in span(x, width, w) {
-                    let p = &image.pixels[(sy * w + sx) * 4..][..4];
-                    let a = f32::from(p[3]);
-                    for (s, v) in sum.iter_mut().zip(&p[..3]) {
-                        *s += f32::from(*v) * a;
-                    }
-                    sum[3] += a;
-                    count += 1.0;
-                }
-            }
-            let alpha = sum[3].max(1.0);
-            out.extend([sum[0] / alpha, sum[1] / alpha, sum[2] / alpha, sum[3] / count].map(|v| v.round() as u8));
-        }
-    }
-    let at = |hot: f32, size: u32| ((hot * size as f32) as u32).min(size - 1) as u16;
-    CustomCursor::from_rgba(out, width as u16, height as u16, at(hot[0], width), at(hot[1], height)).ok()
 }
 
 struct Runner<G: Game> {
@@ -1550,11 +1469,8 @@ struct Runner<G: Game> {
     /// Earliest time of the next frame (frame limiter).
     next_frame: Instant,
     focused: bool,
-    /// Cursor grab state currently applied to the window.
-    cursor_locked: bool,
-    /// Cursor and its visibility last given to the window.
-    cursor: Cursor,
-    cursor_visible: bool,
+    /// The cursor as it was last given to the window.
+    pointer: Pointer,
     gamepads: spark_window::Gamepads,
     clipboard: Option<arboard::Clipboard>,
     /// Live link to Spark Editor (`--devtools`).
@@ -1565,26 +1481,6 @@ struct Runner<G: Game> {
     launched: Instant,
     /// Time in the debugger that the clocks here have been corrected for.
     time_paused: Duration,
-}
-
-/// Suspend controls, not simulation: music, timers and networking keep ticking. On
-/// resume drain the last queued device events while controls are still muted.
-fn set_input_activity(
-    input: &mut spark_core::Input,
-    focused: bool,
-    minimized: bool,
-    paused: bool,
-    drain: impl FnOnce(&mut spark_core::Input),
-) -> bool {
-    let suspend = !focused || minimized || paused;
-    if input.suspended() == suspend {
-        return false;
-    }
-    if !suspend {
-        drain(input);
-    }
-    input.set_suspended(suspend);
-    true
 }
 
 /// Retry a lost device immediately, then after each backoff. Never block the event loop after the last failure.
@@ -1610,8 +1506,7 @@ impl<G: Game> Runner<G> {
         self.last += lost;
         self.launched += lost;
         self.fps_timer += lost;
-        self.cursor_locked = false;
-        self.cursor_visible = true;
+        self.pointer.released();
         self.applied_title = None;
         self.apply_cursor_lock();
     }
@@ -1702,54 +1597,19 @@ impl<G: Game> Runner<G> {
 
     /// Hides + captures the cursor while the game asks for it (`input.lock_mouse`) and the window has focus.
     fn apply_cursor_lock(&mut self) {
-        let want = self.world.input.lock_mouse && self.focused && !self.world.input.suspended() && !self.world.console.open;
-        if want == self.cursor_locked {
-            return;
+        if let Some(window) = &self.window {
+            self.pointer.sync_lock(window, &self.world, self.focused);
         }
-        let Some(window) = &self.window else { return };
-        if want {
-            let grabbed = window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-            if let Err(e) = grabbed {
-                log::warn!("cannot capture the mouse: {e}");
-            }
-        } else {
-            let _ = window.set_cursor_grab(CursorGrabMode::None);
-        }
-        self.cursor_locked = want;
     }
 
-    /// The cursor the game asked for, or a hand over the Spark badge; opens the link of the badge when it was clicked.
+    /// The cursor the game asked for; opens the link of the Spark badge when it was clicked.
     fn apply_cursor(&mut self, event_loop: &ActiveEventLoop) {
         if self.world.branding.take_open_request() {
             open_url(SPARK_URL);
         }
-        let Some(window) = &self.window else { return };
-        let want = if self.world.branding.badge_hovered && !self.cursor_locked {
-            Cursor::Shape("pointer".into())
-        } else {
-            self.world.window.cursor.clone()
-        };
-        let visible = !self.cursor_locked && want != Cursor::Hidden;
-        if visible != self.cursor_visible {
-            window.set_cursor_visible(visible);
-            self.cursor_visible = visible;
+        if let Some(window) = &self.window {
+            self.pointer.show(window, event_loop, &self.world);
         }
-        if want == self.cursor {
-            return;
-        }
-        match &want {
-            Cursor::Arrow => window.set_cursor(CursorIcon::Default),
-            Cursor::Shape(name) => window.set_cursor(name.parse::<CursorIcon>().unwrap_or_default()),
-            Cursor::Image { texture, size, hot } => {
-                let height = (f64::from(*size) * window.scale_factor()).round().clamp(1.0, 256.0) as u32;
-                match self.world.assets.texture(*texture).and_then(|image| cursor_picture(image, height, *hot)) {
-                    Some(source) => window.set_cursor(event_loop.create_custom_cursor(source)),
-                    None => log::warn!("window.cursor: the picture cannot be a cursor"),
-                }
-            }
-            Cursor::Hidden => {}
-        }
-        self.cursor = want;
     }
 
     /// Starts and stops the video the game (or `--record`) asked for.
@@ -1907,7 +1767,7 @@ impl<G: Game> Runner<G> {
         let (gpu_name, stats) = self.renderer.as_ref().map(|r| (r.info().name.clone(), r.last_stats())).unwrap_or_default();
         if ran_logic {
             self.update_accessibility(false);
-            draw_debug_overlay(&mut self.world, &gpu_name, stats);
+            spark_core::debug::draw_overlay(&mut self.world, &gpu_name, stats.draw_calls, stats.triangles);
         }
         self.apply_cursor_lock();
         self.apply_cursor(event_loop);
@@ -2204,7 +2064,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event
-            && self.cursor_locked
+            && self.pointer.locked()
         {
             self.world.input.mouse_motion(spark_core::Vec2::new(delta.0 as f32, delta.1 as f32));
         }

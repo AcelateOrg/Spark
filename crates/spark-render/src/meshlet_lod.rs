@@ -196,10 +196,7 @@ struct Gpu {
 
 impl Gpu {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark meshlets"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/meshlet_lod.wgsl").into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark meshlets", include_str!("shaders/meshlet_lod.wgsl"));
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("spark meshlets"),
             layout: None,

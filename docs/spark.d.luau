@@ -5000,9 +5000,12 @@ declare net: {
     -- refused. max_players counts clients (default 8); the host is always player 1 and is not counted.
     -- max_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on("migrate")
     -- secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
-    host: (options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean? }?) -> number,
+    -- web: players in a browser can join too: the host also listens on the TCP port of the same number. A game in a
+    -- browser cannot be the host
+    host: (options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean?, web: boolean? }?) -> number,
     -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
     -- key: only the host with this `host_key` is accepted, whoever answers at the address
+    -- In a browser the host needs `web = true`, and the address may also be "wss://..." (see "Web" in the guide)
     join: (address: string, options: { password: string?, key: string? }?) -> (),
     -- A new secret for `host`
     new_secret: () -> string,

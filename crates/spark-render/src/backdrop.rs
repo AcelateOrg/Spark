@@ -67,10 +67,7 @@ impl Backdrop {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark backdrop"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/backdrop.wgsl").into()),
-        });
+        let shader = crate::gpu_util::wgsl(device, "spark backdrop", include_str!("shaders/backdrop.wgsl"));
         Self { layout, sampler, shader, pipelines: None, images: None, warned: false }
     }
 

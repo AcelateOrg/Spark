@@ -475,6 +475,9 @@ impl Snapshot {
 
     /// Reads the snapshot in `path`. Too small a file is a corrupt snapshot, not an empty one.
     pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
+        if let Some(bytes) = crate::web_disk::read(path) {
+            return Snapshot::from_bytes(&bytes);
+        }
         let metadata = std::fs::symlink_metadata(path)
             .map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
         if !metadata.is_file() {

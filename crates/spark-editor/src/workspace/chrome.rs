@@ -7,7 +7,7 @@ use super::{Action, Tab, Workspace, explorer, game, insert_presets, tab_visible}
 use crate::i18n::{t, tf};
 use crate::keys::{Cmd, Scope, with_keys};
 use crate::theme::{self, icon};
-use game::GameState;
+use game::{GameState, Platform};
 
 /// The work areas of the middle of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,7 +293,7 @@ impl Workspace {
                 !checking,
                 Action::Check,
             ),
-            (icon::BUILD, write.unwrap_or_else(|| t("game.build_hint")).to_string(), write.is_none(), Action::Build),
+            (icon::BUILD, write.unwrap_or_else(|| t("game.build_hint")).to_string(), write.is_none(), Action::Build(Platform::Desktop)),
             (icon::ASSISTANT, with_keys(hint, Cmd::Assistant), true, Action::ShowTab(Tab::Assistant)),
             (icon::SETTINGS, with_keys(t("menu.settings"), Cmd::Settings), true, Action::Settings),
         ];
@@ -552,7 +552,8 @@ impl Workspace {
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }
         out.push(command(icon::LIST, t("export.menu"), String::new(), Action::PreviewExport));
-        out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build));
+        out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build(Platform::Desktop)));
+        out.push(command(icon::BUILD, t("game.build_web"), String::new(), Action::Build(Platform::Browser)));
         if self.can_add_component() {
             out.push(command(icon::COMPONENT, t("inspector.add_component"), String::new(), Action::AddComponent));
         }

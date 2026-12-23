@@ -97,7 +97,7 @@ impl Links for LabLinks {
         Ok(())
     }
 
-    fn listen(&mut self, _: u32) -> Result<(Box<dyn Transport>, u16), String> {
+    fn listen(&mut self, _: u32, _: bool) -> Result<(Box<dyn Transport>, u16), String> {
         let mut hosts = self.lab.hosts.lock().unwrap_or_else(|e| e.into_inner());
         hosts.retain(|_, id| self.lab.net.is_open(*id));
         let port = (49152..=u16::MAX).find(|p| !hosts.contains_key(p)).ok_or("no free port")?;

@@ -50,6 +50,7 @@ mod native_cmd;
 mod new;
 mod pack_cmd;
 mod packages;
+mod platform;
 mod profile;
 mod replay;
 mod report;
@@ -158,16 +159,16 @@ const USAGE: &str = "Usage:
                            [--loose]      exe + game files in a folder instead
                            [--no-zip]     [--json] (the artifacts that were made, and the validation report)
                            [--app]        macOS: also wrap it in a <Name>.app bundle
+                           [--for OS]     windows, linux or macos (default: this one). Another system needs its Spark archive
                            [--sign ID]    sign it: certificate name, thumbprint or .pfx file (Windows), identity (macOS)
                            [--notarize PROFILE] macOS: have Apple check the signed .app
                            [--skip-check] package without validating
                            [--allow-broken] package even if validation fails (reported as a warning)
                            [--check-frames N] validate by running N frames of the game (default 0: start only)
-  spark build --web path/to/game [--out DIR]   experimental WebGPU export: a folder served over HTTP
-                           [--json]       one machine-readable object: the folder, file count, wasm size
+  spark build --web path/to/game [--out DIR]   a game for the browser (WebGPU): a folder to put on a site
+                           [--json]       one machine-readable object: the folder, file count, size of the engine
                            [--skip-check] export without running `spark check` first
-                           needs the Spark sources, an Emscripten SDK (SPARK_EMSDK) and wasm-bindgen 0.2.129
-                           (SPARK_WASM_BINDGEN); `python -m http.server 8791 --directory <folder>` then open it in Chrome";
+  spark web path/to/game [--port N] [--no-open]  export the game for the browser and run it there, on this computer";
 
 fn is_self_update(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--self" || manifest::parse_version(arg).is_some() && (arg.starts_with('v') || arg.contains('.')))
@@ -215,6 +216,7 @@ fn main() {
             std::process::exit(util::envelope(cmd, &args, serde_json::json!({ "path": path })));
         }
         Some("build") => std::process::exit(dist::run(&raw[1..])),
+        Some("web") => std::process::exit(web::serve::run(&rest)),
         Some("editor") => std::process::exit(editor::run(&raw[1..])),
         Some("new") => std::process::exit(new::run(&raw[1..])),
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),

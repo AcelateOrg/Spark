@@ -15,13 +15,14 @@
 //! ```
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(target_arch = "wasm32", path = "capture_web.rs")]
 mod capture;
 mod delay;
 mod device;
 mod effects;
 mod feed;
 mod hrtf;
+mod resample;
 pub mod tap;
 
 pub use device::{
@@ -29,9 +30,10 @@ pub use device::{
     SilentBackend, SilentControl, SilentDevice, SilentSettings,
 };
 
+use spark_core::clock::Instant;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kira::clock::{ClockHandle, ClockSpeed, ClockTime};
 use kira::effect::compressor::{CompressorBuilder, CompressorHandle};
@@ -66,7 +68,6 @@ fn streams(len: u64) -> bool {
 pub fn install(world: &mut spark_core::World) {
     world.audio_mut().set_track_length(track_length);
     world.speakers.set_decoder(samples_of);
-    #[cfg(not(target_arch = "wasm32"))]
     world.audio_mut().hearing.set_device(Box::new(capture::Capture::default()));
 }
 
@@ -338,7 +339,7 @@ pub struct KiraBackend<H: DeviceHost = CpalHost> {
     /// Earliest instant of the next reopen attempt.
     retry_at: Option<Instant>,
     /// Decoded sounds by path, with the file's modification time when decoded.
-    cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<StaticSoundData>)>,
+    cache: HashMap<PathBuf, (Option<spark_core::clock::SystemTime>, Option<StaticSoundData>)>,
     sounds: HashMap<SoundId, (Handle, Option<BusId>)>,
     /// Per-sound sub-tracks: binaural and/or occluded sounds.
     custom: HashMap<SoundId, CustomTrack>,
@@ -532,7 +533,7 @@ impl<H: DeviceHost> KiraBackend<H> {
 
     fn load(&mut self, path: &Path) -> Option<StaticSoundData> {
         // A changed file (edited while the game runs) is decoded again; packed games have no mtime.
-        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let mtime = spark_core::vfs::modified(path);
         if let Some((t, data)) = self.cache.get(path)
             && *t == mtime
         {

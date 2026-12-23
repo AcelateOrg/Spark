@@ -22,7 +22,7 @@ engine = { package = "spark", path = "../spark" }
 # game.toml, project detection, the `spark new` template (shared with Spark Editor).
 spark-project.workspace = true
 # `spark check`: compiles every .luau module (syntax check without running it).
-mlua.workspace = true
+mlua = { workspace = true, features = ["luau-jit"] }
 # JSON output of every command, the MCP server.
 serde_json.workspace = true
 # `spark migrate`: .scene / .prefab files (ADR 0003).
@@ -35,6 +35,7 @@ spark-api.workspace = true
 image.workspace = true
 flate2 = "1"
 tar = "0.4"
+memchr = "2"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 texpresso = "2"
 meshopt = "0.6"

@@ -341,7 +341,6 @@ fn open(_: &Lua, (name, opts): (String, Option<Table>)) -> LuaResult<Board> {
 
 // ---- boards on a server --------------------------------------------------------------------
 
-#[cfg(not(target_arch = "wasm32"))]
 mod online {
     use super::*;
     use crate::http;
@@ -417,13 +416,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     install_achievements(lua, g)?;
     let t = lua.create_table()?;
     t.set("open", lua.create_function(open)?)?;
-    #[cfg(not(target_arch = "wasm32"))]
     t.set("online", lua.create_function(|_, (url, name): (String, String)| online::Online::new(&url, &name))?)?;
-    #[cfg(target_arch = "wasm32")]
-    t.set(
-        "online",
-        lua.create_function(|_, _: mlua::MultiValue| -> LuaResult<()> { Err(rt("leaderboard.online is not available in the browser")) })?,
-    )?;
     g.set("leaderboard", t)
 }
 

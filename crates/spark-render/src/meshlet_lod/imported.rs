@@ -280,7 +280,7 @@ impl Cache {
                 stats.budget_fallbacks += 1;
                 return None;
             }
-            if still {
+            if still || cfg!(target_arch = "wasm32") {
                 self.insert(id, uid, version, prepare(mesh), atlas);
             } else {
                 if self.pending.is_none() && self.snapshot.strong_count() == 0 {

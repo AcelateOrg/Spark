@@ -26,7 +26,9 @@ pub fn log_dir_in(base: &Path, game: &str) -> PathBuf {
 
 /// The per-user data folder of this platform (`None` when the environment does not say).
 pub fn user_data_base() -> Option<PathBuf> {
-    if cfg!(windows) {
+    if cfg!(target_arch = "wasm32") {
+        Some(PathBuf::from(crate::web_disk::USER_DIR))
+    } else if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| Path::new(&h).join("Library/Application Support"))

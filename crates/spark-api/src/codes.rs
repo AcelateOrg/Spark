@@ -16,7 +16,7 @@
 //! | `SPK-11xx` | static analysis | `spark check` (syntax, `--types`, asset references and unknown API names) and `spark lint` |
 //! | `SPK-12xx` | scene load | `spark check` while loading every `.scene` / `.prefab` |
 //! | `SPK-13xx` | packages | `spark check` and `spark test` (package health and `spark.lock`) |
-//! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`), `spark map` (`1403`) and `spark build --web` (`1406`-`1408`) |
+//! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`), `spark map` (`1403`), `spark build --web` (`1406`-`1408`) and `spark build --for` (`1409`) |
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
 //! | `SPK-1404`/`1405` | snapshot | `spark state-diff --restore` (a snapshot from another build, an unreadable file) |
 //! | `SPK-16xx` | assets | `spark assets --validate`, `spark import` and `spark build` (cache, GUID, registry, shipping and profile errors) |
@@ -290,9 +290,9 @@ define_codes! {
         "Point `state-diff --restore` at a snapshot this build wrote; `--snapshot-out` writes a fresh one.";
 
     WebSourcesMissing => "SPK-1406", Cli,
-        "Spark sources not found for `spark build --web`",
-        "`spark build --web` compiles the engine from a checkout, so it needs the repository; it was not next to the binary or in `SPARK_SOURCE_DIR`.",
-        "Run it from a Spark source checkout, or set `SPARK_SOURCE_DIR` to the repository root.";
+        "No engine for browsers",
+        "`spark build --web` found no `web` folder of the same Spark version next to the program (a release has one), and no Spark sources to compile it from.",
+        "Install a release of Spark, or set `SPARK_SOURCE_DIR` to a checkout of the sources.";
 
     WebEmscriptenMissing => "SPK-1407", Cli,
         "Emscripten SDK not found for `spark build --web`",
@@ -303,6 +303,11 @@ define_codes! {
         "wasm-bindgen 0.2.129 not found for `spark build --web`",
         "The web export needs the wasm-bindgen CLI that matches the engine's crate; it was not on `PATH`, in `SPARK_WASM_BINDGEN` or in `target/tmp/wbg`.",
         "Install it with `cargo install wasm-bindgen-cli --version 0.2.129`, or set `SPARK_WASM_BINDGEN` to the executable.";
+
+    PlayerMissing => "SPK-1409", Cli,
+        "No Spark program for the system of the build",
+        "`spark build --for` packs the game behind the `spark` program of the other system, and neither that program nor its release archive was found.",
+        "Download the archive the message names from the release of the same Spark version and put it into one of the folders it lists.";
 
     DeviceRefused => "SPK-1501", Render,
         "GPU cannot run Spark",

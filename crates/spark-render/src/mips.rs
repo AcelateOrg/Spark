@@ -1,7 +1,7 @@
 //! Mip chains made on the GPU: level 0 is uploaded, every smaller level is drawn from the one above it. The frame thread
 //! only records a few draws instead of filtering the whole image on the CPU (a large texture used to stall the load).
 
-use crate::consts::{COLOR_FORMAT, DATA_FORMAT};
+use crate::consts::{COLOR_FORMAT, DATA_FORMAT, HDR_FORMAT};
 
 /// How four texels become one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +71,8 @@ fn fs_normal(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 pub(crate) struct MipGen {
     layout: wgpu::BindGroupLayout,
     color: wgpu::RenderPipeline,
+    /// [`MipMode::Color`] of pictures with light above white.
+    color_hdr: wgpu::RenderPipeline,
     data: wgpu::RenderPipeline,
     data_srgb: wgpu::RenderPipeline,
     normal: wgpu::RenderPipeline,
@@ -88,10 +90,7 @@ pub(crate) fn mip_levels(width: u32, height: u32) -> u32 {
 impl MipGen {
     /// `scene_format`: the color format of the 3D scene image, for the transmission mip chain.
     pub(crate) fn new(device: &wgpu::Device, scene_format: wgpu::TextureFormat) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark mips"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark mips", SHADER);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("spark mips"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -135,6 +134,7 @@ impl MipGen {
         };
         Self {
             color: pipeline("fs_color", COLOR_FORMAT),
+            color_hdr: pipeline("fs_color", HDR_FORMAT),
             data: pipeline("fs_data", DATA_FORMAT),
             data_srgb: pipeline("fs_data", COLOR_FORMAT),
             normal: pipeline("fs_normal", DATA_FORMAT),
@@ -164,6 +164,7 @@ impl MipGen {
             return;
         }
         let pipeline = match mode {
+            MipMode::Color if texture.format() == HDR_FORMAT => &self.color_hdr,
             MipMode::Color => &self.color,
             MipMode::Data if texture.format() == self.scene_format => &self.data_scene,
             MipMode::Data if texture.format() == COLOR_FORMAT => &self.data_srgb,

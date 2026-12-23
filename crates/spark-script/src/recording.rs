@@ -6,7 +6,7 @@
 //! end
 //! ```
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use spark_core::clock::{SystemTime, UNIX_EPOCH};
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
 use spark_core::paths;

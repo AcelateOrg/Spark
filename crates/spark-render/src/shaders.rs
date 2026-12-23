@@ -71,14 +71,19 @@ impl Renderer {
             let plain = if kind == ShaderKind::Surface { &self.mesh_pipeline_layout } else { &self.post_pipeline_layout };
             let layered = self.layers.as_ref().map_or(plain, |l| &l.mesh_layout);
             let device = &self.device;
-            spark_core::tasks::for_each_chunk(&mut self.shaders, 1, |_, shaders| {
+            let warm = |_, shaders: &mut [GpuShader]| {
                 for shader in shaders.iter_mut().filter(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
                     for key in &keys {
                         let layout = if key.1 & VARIANT_LAYERED != 0 { layered } else { plain };
                         ensure_pipeline(device, layout, shader, *key);
                     }
                 }
-            });
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            spark_core::tasks::for_each_chunk(&mut self.shaders, 1, warm);
+            // The objects of WebGPU belong to one thread; the browser compiles beside it by itself.
+            #[cfg(target_arch = "wasm32")]
+            warm(0, &mut self.shaders);
         }
     }
 
@@ -170,8 +175,7 @@ pub(crate) fn gpu_shader(
     if data.kind == ShaderKind::Surface && crate::layers::supported(&device.limits()) {
         source.to_mut().push_str(crate::layers::SURFACE);
     }
-    let module =
-        device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(&data.name), source: wgpu::ShaderSource::Wgsl(source) });
+    let module = crate::gpu_util::wgsl(device, &data.name, source);
     let mut errors = Vec::new();
     let module = match crate::gpu_util::scope_error(scope) {
         None => Some(module),

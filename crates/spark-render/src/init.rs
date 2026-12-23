@@ -432,10 +432,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&frame_layout)],
             immediate_size: 0,
         });
-        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark sky"),
-            source: wgpu::ShaderSource::Wgsl(spark_core::shader::skybox_source().into()),
-        });
+        let sky_shader = crate::gpu_util::wgsl(&device, "spark sky", spark_core::shader::skybox_source());
 
         // Per-object records live independently of the visible list addressed by first_instance.
         // The initial buffer starts at 64 KiB, but never larger than one whole-buffer binding can address (the bind
@@ -449,10 +446,11 @@ impl Renderer {
         let object_bind_group = object_bind_group(&device, &object_layout, &object_buffer, &object_visible_buffer, &instance_store.buffer);
         let gpu_cull = crate::gpu_cull::GpuCull::new(&device, gpu_profile);
 
-        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark shadow shader"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}{}", spark_core::shader::OBJECT, include_str!("shaders/shadow.wgsl")).into()),
-        });
+        let shadow_shader = crate::gpu_util::wgsl(
+            &device,
+            "spark shadow shader",
+            format!("{}{}", spark_core::shader::OBJECT, include_str!("shaders/shadow.wgsl")),
+        );
         // Depth-only pipeline shared by the sun map and the light cubes (they differ in the view binding).
         let depth_only = |label: &str, layout: &wgpu::PipelineLayout, masked: bool| {
             let coverage = [VERTEX_ATTRIBUTES[0], VERTEX_ATTRIBUTES[2], VERTEX_ATTRIBUTES[4]];
@@ -568,10 +566,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&depth_resolve_layout)],
             immediate_size: 0,
         });
-        let depth_resolve_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark depth resolve"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/depth_resolve.wgsl").into()),
-        });
+        let depth_resolve_shader = crate::gpu_util::wgsl(&device, "spark depth resolve", include_str!("shaders/depth_resolve.wgsl"));
 
         let sampler = |filter: wgpu::FilterMode, address: wgpu::AddressMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -796,10 +791,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&canvas_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let canvas_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark canvas shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/canvas.wgsl").into()),
-        });
+        let canvas_shader = crate::gpu_util::wgsl(&device, "spark canvas shader", include_str!("shaders/canvas.wgsl"));
         let canvas_shadow_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("spark canvas shadows"),
             layout: Some(&canvas_shadow_pipeline_layout),
@@ -993,14 +985,29 @@ impl Renderer {
     }
 }
 
+/// Errors of the GPU remembered to say each of them once.
+const MOST_ERRORS: usize = 32;
+
 /// Installs the error and device-lost callbacks of a device and returns the flag they set. Once per device: a second
 /// call would replace the first one's callbacks.
 pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
     // GPU error handling: log uncaptured errors instead of panicking.
-    device.on_uncaptured_error(Arc::new(|e| match e {
-        wgpu::Error::Validation { description, .. } => log::error!("GPU validation error: {description}"),
-        wgpu::Error::OutOfMemory { source, .. } => log::error!("GPU out of memory: {source}"),
-        wgpu::Error::Internal { description, .. } => log::error!("GPU internal error: {description}"),
+    // A mistake in a frame is made again in every frame: said once is enough.
+    let said = std::sync::Mutex::new(Vec::<String>::new());
+    device.on_uncaptured_error(Arc::new(move |e| {
+        let text = match e {
+            wgpu::Error::Validation { description, .. } => format!("GPU validation error: {description}"),
+            wgpu::Error::OutOfMemory { source, .. } => format!("GPU out of memory: {source}"),
+            wgpu::Error::Internal { description, .. } => format!("GPU internal error: {description}"),
+        };
+        let mut said = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !said.contains(&text) {
+            log::error!("{text}");
+            if said.len() == MOST_ERRORS {
+                said.remove(0);
+            }
+            said.push(text);
+        }
     }));
     let device_lost = Arc::new(AtomicBool::new(false));
     device.set_device_lost_callback({

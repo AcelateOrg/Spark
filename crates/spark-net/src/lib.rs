@@ -4,11 +4,12 @@
 //! [`Channel`]. Nothing runs in the background: the game calls [`Net::poll`] once per frame, which reads the network,
 //! resends what was lost and returns what happened, so handlers run on the game thread in arrival order.
 //!
-//! Layers: [`transport`] moves packets ([`udp::Udp`] by default, [`transport::Loopback`] in tests); this module is the
+//! Layers: [`transport`] moves packets ([`udp::Udp`] by default, [`web`] for browsers, [`transport::Loopback`] in tests); this module is the
 //! session: handshake (game name, protocol, password), player numbers that survive a reconnect, the host's tick clock,
 //! limits, and the messages.
 #![forbid(unsafe_code)]
 
+mod keys;
 mod lab;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod secure;
@@ -16,11 +17,14 @@ pub mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
 pub mod voice;
+pub mod web;
 
 pub use lab::NetLab;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use serde_json::{Value, json};
 
@@ -108,6 +112,8 @@ pub struct HostConfig {
     pub secret: Option<String>,
     /// When the host is gone, a client goes on with the session ([`Event::Migrate`]).
     pub migrate: bool,
+    /// Players in a browser can join too ([`web`]): the host also listens on the TCP port of the same number.
+    pub web: bool,
 }
 
 /// To whom [`Net::send`] sends.
@@ -124,8 +130,8 @@ pub trait Links: Send {
     fn dial(&mut self) -> Result<(Box<dyn Transport>, PeerId), String>;
     /// From now on [`Links::dial`] goes to this address.
     fn aim(&mut self, addr: &str, key: Option<&str>) -> Result<(), String>;
-    /// A transport that accepts up to `players` players, and its port.
-    fn listen(&mut self, players: u32) -> Result<(Box<dyn Transport>, u16), String>;
+    /// A transport that accepts up to `players` players, with `web` also those in browsers, and its port.
+    fn listen(&mut self, players: u32, web: bool) -> Result<(Box<dyn Transport>, u16), String>;
 }
 
 /// A client the session can go on with when the host is gone.
@@ -163,6 +169,8 @@ struct Succession {
     /// What this client shows to the next host.
     pass: Option<u64>,
     will: Option<Will>,
+    /// Players in browsers can join, here and with the next host.
+    web: bool,
     /// Waits for the others in case this client hosts next.
     door: Option<(Box<dyn Transport>, u16)>,
     /// The former number of the player this client is trying to reach as the new host.
@@ -257,6 +265,8 @@ enum Side {
         last_clock: Option<Instant>,
         /// The session goes on without the host.
         migrate: bool,
+        /// Players in browsers can join.
+        web: bool,
         /// The players changed since the heirs were last told.
         news: bool,
     },
@@ -361,34 +371,32 @@ fn encode(v: &Value) -> Vec<u8> {
 }
 
 /// A new [`HostConfig::secret`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn new_secret() -> String {
-    secure::HostKey(secure::random()).to_string()
+    keys::HostKey(keys::random()).to_string()
 }
 
 /// A token a player shows to come back after a lost link. Nobody else can guess it.
-#[cfg(not(target_arch = "wasm32"))]
 fn token() -> u64 {
-    u64::from_le_bytes(secure::random()) | 1
-}
-
-#[cfg(target_arch = "wasm32")]
-fn token() -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
-    h.finish() | 1
+    u64::from_le_bytes(keys::random()) | 1
 }
 
 impl Net {
+    /// A page cannot listen: nobody can reach it.
     #[cfg(target_arch = "wasm32")]
     pub fn host(_: HostConfig) -> Result<Self, String> {
-        Err("a browser has no UDP".into())
+        Err("a game in a browser cannot be the host; host on a computer with web = true and join it from here".into())
     }
 
+    /// Starts joining the host at `addr` over a WebSocket: `"192.168.1.5:7777"` of a host with [`HostConfig::web`], or the
+    /// `"wss://..."` URL of a proxy in front of it. The certificate of the proxy says who the host is, not the `key`.
     #[cfg(target_arch = "wasm32")]
-    pub fn join(_: &str, _: &str, _: Option<&str>, _: Option<&str>) -> Result<Self, String> {
-        Err("a browser has no UDP".into())
+    pub fn join(addr: &str, game: &str, password: Option<&str>, key: Option<&str>) -> Result<Self, String> {
+        if key.is_some() && !web::url_of(addr).starts_with("wss://") {
+            log::warn!("net.join: a browser cannot check the key of a host; a wss:// address is safe");
+        }
+        let client = web::WebClient::connect(addr).map_err(|e| e.to_string())?;
+        let links = web::Links { addr: addr.to_string() };
+        Ok(Self::join_on(Box::new(client), 1, game, password, 0, Some(Box::new(links))))
     }
 
     /// Starts hosting on UDP. The host is player [`HOST`]; clients get 2, 3, ...
@@ -407,6 +415,10 @@ impl Net {
         let room = cfg.max_players as usize * 2 + 4;
         let udp = udp::Udp::host_as(&format!("{ip}:{}", cfg.port), room, secret).map_err(|e| e.to_string())?;
         let port = udp.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
+        if cfg.web {
+            let both = web::Both::new(udp, room).map_err(|e| e.to_string())?;
+            return Self::host_on(Box::new(both), cfg, port);
+        }
         Self::host_on(Box::new(udp), cfg, port)
     }
 
@@ -427,6 +439,7 @@ impl Net {
                 next_player: HOST + 1,
                 last_clock: None,
                 migrate: cfg.migrate,
+                web: cfg.web,
                 news: false,
             },
             id: HOST,
@@ -872,7 +885,8 @@ impl Net {
     /// The host's answer to a `hello` (a new player, or one coming back with its token).
     fn handshake(&mut self, link: PeerId, bytes: &[u8], out: &mut Vec<Event>) {
         let (tick, rate) = (self.tick, self.tick_rate);
-        let Side::Host { game, password, max_players, pending, players, links, next_player, migrate, news, .. } = &mut self.side else {
+        let Side::Host { game, password, max_players, pending, players, links, next_player, migrate, web, news, .. } = &mut self.side
+        else {
             return;
         };
         if pending.remove(&link).is_none() {
@@ -929,6 +943,7 @@ impl Net {
         let mut welcome = json!({ "t": "welcome", "id": id, "token": token, "tick": tick, "rate": rate });
         if *migrate {
             welcome["migrate"] = json!(*max_players);
+            welcome["web"] = json!(*web);
         }
         // Never announce a join or release queued messages ahead of a refused welcome.
         if self.transport.send(link, Channel::Reliable, &encode(&welcome)).is_err() {
@@ -1059,10 +1074,11 @@ impl Net {
         }
         // Where this client would host, should the host be gone.
         let Some(players) = v.get("migrate").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else { return };
+        next.web = v.get("web").and_then(Value::as_bool).unwrap_or(false);
         if next.door.is_none()
             && let Some(links) = dial
         {
-            match links.listen(players.clamp(1, MAX_PLAYERS)) {
+            match links.listen(players.clamp(1, MAX_PLAYERS), next.web) {
                 Ok(door) => next.door = Some(door),
                 Err(e) => log::warn!("net: this player cannot take the session over from the host: {e}"),
             }
@@ -1190,6 +1206,7 @@ impl Net {
                 return;
             }
             let (Some(will), Some((door, port))) = (next.will.take(), next.door.take()) else { continue };
+            let web = next.web;
             let text = |k: &str| hello.get(k).and_then(Value::as_str).map(str::to_string);
             // Some of them may knock at another door first.
             let since = now + (HEIR_WAIT - RECONNECT);
@@ -1223,6 +1240,7 @@ impl Net {
                 next_player: will.free,
                 last_clock: None,
                 migrate: true,
+                web,
                 news: true,
             };
             self.transport = door;

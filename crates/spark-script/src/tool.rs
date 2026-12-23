@@ -2,10 +2,11 @@
 //! (`vec3`, `vec2`, `Quat`, `Color`, `Curve`, `Gradient`, `Noise`, `data`) and nothing of the game: no objects, input,
 //! sound or network. The host adds its own globals, seals the state and runs chunks in it.
 
+use spark_core::clock::Instant;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mlua::{Lua, MultiValue, Value};
 use spark_core::{Color, Quat, Vec3, World};

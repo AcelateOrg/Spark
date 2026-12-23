@@ -166,12 +166,7 @@ impl Kit {
         };
         // The shadow map is itself part of the frame group, so its pass stays clear of that group.
         let (shadow_layout, layout) = (layout(&first), layout(&all));
-        let module = |source: String| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("spark clouds"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            })
-        };
+        let module = |source: String| crate::gpu_util::wgsl(device, "spark clouds", source);
         let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("spark clouds"),

@@ -43,10 +43,7 @@ struct MeterPipeline {
 
 impl MeterPipeline {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark exposure meter"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/exposure.wgsl").into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark exposure meter", include_str!("shaders/exposure.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("spark exposure scene"),
             entries: &[wgpu::BindGroupLayoutEntry {

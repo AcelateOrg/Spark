@@ -16,7 +16,7 @@ use crate::settings::Settings;
 use crate::theme::{self, icon};
 use crate::toasts::Toasts;
 
-use super::game::{GameState, SessionEvent};
+use super::game::{GameState, Platform, SessionEvent};
 use super::palette;
 use super::viewer::{Viewer, insert_presets};
 use super::viewport::ViewportEvent;
@@ -57,7 +57,7 @@ impl Action {
                 | Self::Reload
                 | Self::ReloadViewport
                 | Self::Check
-                | Self::Build
+                | Self::Build(_)
                 | Self::ConfirmLaunch(_)
         )
     }
@@ -245,9 +245,11 @@ impl Workspace {
                         self.failed_nodes.insert(id);
                     }
                 }
-                SessionEvent::BuildDone(ok) => {
+                SessionEvent::BuildDone { ok, platform } => {
                     self.problems.finish_build(ok);
-                    if ok {
+                    if ok && platform == Platform::Browser {
+                        toasts.success(t("game.web_ok"));
+                    } else if ok {
                         toasts.success(tf("game.build_ok_path", &[("path", &self.project.root.join("dist").display())]));
                     } else {
                         toasts.error(t("game.build_failed_toast"));
@@ -598,7 +600,10 @@ impl Workspace {
                     actions.push(Action::Check);
                 }
                 if item(ui, &format!("{} {}", icon::BUILD, t("game.build")), "", self.game.write_blocker().is_none()) {
-                    actions.push(Action::Build);
+                    actions.push(Action::Build(Platform::Desktop));
+                }
+                if item(ui, &format!("{} {}", icon::BUILD, t("game.build_web")), "", self.game.write_blocker().is_none()) {
+                    actions.push(Action::Build(Platform::Browser));
                 }
                 if item(ui, &format!("{}   {}", icon::FOLDER, t("menu.open_dist")), "", root.join("dist").is_dir()) {
                     actions.push(Action::Reveal(root.join("dist")));

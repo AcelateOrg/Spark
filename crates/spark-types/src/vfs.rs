@@ -62,13 +62,26 @@ pub fn web_file_count() -> usize {
 }
 
 fn from_web(path: &Path) -> Option<Vec<u8>> {
+    if let Some(written) = crate::web_disk::read(path) {
+        return Some(written);
+    }
     let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
     files.as_ref().and_then(|f| f.get(&key_of(path)).cloned())
 }
 
 fn web_contains(path: &Path) -> bool {
+    if crate::web_disk::size(path).is_some() {
+        return true;
+    }
     let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
     files.as_ref().is_some_and(|f| f.contains_key(&key_of(path)))
+}
+
+/// Whether the page fetched a file below this folder.
+pub fn web_has_dir(path: &Path) -> bool {
+    let prefix = format!("{}/", key_of(path).trim_end_matches('/'));
+    let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+    files.as_ref().is_some_and(|f| f.keys().any(|key| key.starts_with(&prefix)))
 }
 
 /// The files of a mod: a folder on disk or one packed file.
@@ -524,7 +537,7 @@ pub fn mounted_pack(root: &Path) -> Option<&'static Pack> {
 }
 
 /// Lowercase, '/' separated, `.` / `..` resolved.
-fn key_of(path: &Path) -> String {
+pub(crate) fn key_of(path: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut prefix = String::new();
     for c in path.components() {
@@ -798,6 +811,9 @@ pub fn modified(path: &Path) -> Option<SystemTime> {
 
 /// Size in bytes of a game file as stored (browser overlay, pack, then disk); `None` when there is no such file.
 pub fn size(path: &Path) -> Option<u64> {
+    if let Some(written) = crate::web_disk::size(path) {
+        return Some(written);
+    }
     {
         let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(n) = files.as_ref().and_then(|f| f.get(&key_of(path))) {

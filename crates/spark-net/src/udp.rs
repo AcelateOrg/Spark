@@ -21,7 +21,9 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use crate::secure::{COOKIE, Exchange, Greeting, HostKey, Identity, OVERHEAD, PUBLIC, SIGNATURE, Seal, random, same};
 use crate::transport::{Channel, LinkConditioner, LinkStats, MAX_PAYLOAD, NetError, PeerId, Transport, TransportEvent};
@@ -1001,12 +1003,25 @@ impl crate::Links for Links {
         Ok(())
     }
 
-    fn listen(&mut self, players: u32) -> Result<(Box<dyn Transport>, u16), String> {
+    fn listen(&mut self, players: u32, web: bool) -> Result<(Box<dyn Transport>, u16), String> {
         // A match on one machine stays on it.
         let local = self.addr.to_socket_addrs().ok().and_then(|mut a| a.next()).is_some_and(|a| a.ip().is_loopback());
-        let udp = Udp::host(if local { "127.0.0.1:0" } else { "0.0.0.0:0" }, players as usize * 2 + 4).map_err(|e| e.to_string())?;
-        let port = udp.local_addr().ok_or("no port")?.port();
-        Ok((Box::new(udp), port))
+        let room = players as usize * 2 + 4;
+        // The TCP port of the same number may be taken: another number is as good.
+        let mut tries = 0;
+        loop {
+            let udp = Udp::host(if local { "127.0.0.1:0" } else { "0.0.0.0:0" }, room).map_err(|e| e.to_string())?;
+            let port = udp.local_addr().ok_or("no port")?.port();
+            if !web {
+                return Ok((Box::new(udp), port));
+            }
+            tries += 1;
+            match crate::web::Both::new(udp, room) {
+                Ok(both) => return Ok((Box::new(both), port)),
+                Err(e) if tries >= 8 => return Err(e.to_string()),
+                Err(_) => {}
+            }
+        }
     }
 }
 

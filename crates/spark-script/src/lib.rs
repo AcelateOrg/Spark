@@ -16,7 +16,6 @@
 
 mod ai;
 mod api;
-#[cfg_attr(target_arch = "wasm32", path = "application_web.rs")]
 mod application;
 mod audio;
 mod blocks;
@@ -24,7 +23,6 @@ mod camera_rig;
 mod cameras;
 mod character;
 mod cloth;
-#[cfg(not(target_arch = "wasm32"))]
 mod compute;
 mod console;
 mod convert;

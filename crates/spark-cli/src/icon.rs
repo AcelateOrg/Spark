@@ -146,6 +146,6 @@ fn create_temp_exe() -> Result<(std::path::PathBuf, std::fs::File), String> {
 }
 
 #[cfg(not(windows))]
-pub fn set_exe_icon(exe: &[u8], _img: &RgbaImage) -> Result<Vec<u8>, String> {
-    Ok(exe.to_vec())
+pub fn set_exe_icon(_exe: &[u8], _img: &RgbaImage) -> Result<Vec<u8>, String> {
+    Err("only Windows can put an icon into a Windows program; the window of the game has it anyway".into())
 }

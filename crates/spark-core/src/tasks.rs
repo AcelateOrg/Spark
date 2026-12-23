@@ -14,10 +14,14 @@ use rayon::prelude::*;
 pub fn threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
     *THREADS.get_or_init(|| {
+        if cfg!(target_arch = "wasm32") {
+            // A browser gives no threads. Left alone, the pool of rayon runs its work on the calling one.
+            return 1;
+        }
         let wanted = std::env::var("SPARK_THREADS").ok().and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n > 0);
         let count = wanted.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).min(64);
         let pool = rayon::ThreadPoolBuilder::new().num_threads(count).thread_name(|i| format!("spark-worker-{i}"));
-        // An embedding application may have started the pool already, and a browser has no threads: both still work.
+        // An embedding application may have started the pool already.
         if let Err(e) = pool.build_global() {
             log::debug!("worker threads: {e}");
         }

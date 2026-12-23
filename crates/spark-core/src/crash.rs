@@ -3,10 +3,10 @@
 //! The runner feeds [`log`] and [`note`] while the game runs and calls [`save`] when it dies. Nothing leaves the
 //! computer by itself: a game reads the report with [`last`] and asks the player before it sends anything.
 
+use crate::clock::{SystemTime, UNIX_EPOCH};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Log lines a report ends with.
 const LINES: usize = 200;

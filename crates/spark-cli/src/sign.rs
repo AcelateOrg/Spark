@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::platform::Platform;
+
 /// Asked for an independent proof of the date, so the signature outlives the certificate.
 const TIME_SERVER: &str = "http://timestamp.digicert.com";
 
@@ -21,19 +23,25 @@ pub(crate) struct Signing {
 
 impl Signing {
     /// `Ok(None)` when nobody asked for a signature.
-    pub(crate) fn new(id: Option<String>, notary: Option<String>) -> Result<Option<Self>, String> {
+    pub(crate) fn new(id: Option<String>, notary: Option<String>, platform: Platform) -> Result<Option<Self>, String> {
         let command = match std::env::var("SPARK_SIGN_COMMAND") {
             Ok(text) if id.is_some() && !text.trim().is_empty() => Some(split(&text)?),
             _ => None,
         };
-        if notary.is_some() && !cfg!(target_os = "macos") {
+        if notary.is_some() && (platform != Platform::MacOs || Platform::current() != Platform::MacOs) {
             return Err("--notarize works on macOS only".into());
         }
         let Some(id) = id else {
             return if notary.is_some() { Err("--notarize needs --sign: Apple only checks signed games".into()) } else { Ok(None) };
         };
-        if command.is_none() && !cfg!(any(windows, target_os = "macos")) {
-            return Err("--sign: this system has no signatures for programs. Set SPARK_SIGN_COMMAND to a program of your own".into());
+        if command.is_none() && platform == Platform::Linux {
+            return Err("--sign: Linux has no signatures for programs. Set SPARK_SIGN_COMMAND to a program of your own".into());
+        }
+        if command.is_none() && platform != Platform::current() {
+            return Err(format!(
+                "--sign: a game for {} is signed on that system. Sign it there, or set SPARK_SIGN_COMMAND to a program that can do it here",
+                platform.label()
+            ));
         }
         Ok(Some(Self { id, command, notary }))
     }

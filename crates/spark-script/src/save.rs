@@ -307,6 +307,13 @@ fn backup(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     for n in 1..=999 {
         let bak = if n == 1 { sibling(path, ".bak") } else { sibling(path, &format!(".bak{n}")) };
+        if cfg!(target_arch = "wasm32") {
+            if spark_core::web_disk::size(&bak).is_some() {
+                continue;
+            }
+            spark_core::web_disk::write(&bak, bytes);
+            return Ok(bak);
+        }
         match std::fs::File::create_new(&bak) {
             Ok(mut file) => {
                 file.write_all(bytes)?;

@@ -187,3 +187,41 @@ impl DebugOverlay {
         lines
     }
 }
+
+/// Draws the debug overlay (FPS, GPU, scene stats, custom lines) on the canvas when it is on.
+/// Called after `game.draw()` so the overlay sits on top of everything. `draw_calls` and `triangles` are
+/// of the previous rendered frame. Custom lines are cleared every frame, also while hidden.
+pub fn draw_overlay(world: &mut crate::World, gpu_name: &str, draw_calls: u32, triangles: u64) {
+    if !world.debug.enabled() {
+        world.debug.clear_lines();
+        return;
+    }
+    let object_count = world.scene.len();
+    let physics_active = world.scene.iter().filter(|(_, o)| o.body.is_some()).count();
+    let lines = world.debug.build_lines(gpu_name, object_count, draw_calls, triangles, physics_active);
+
+    {
+        let c = &mut world.canvas;
+        let prev = c.layer();
+        c.set_layer(crate::Layer::Ui);
+        let size = c.size();
+        let pad = (size.y * 0.02).max(10.0);
+        let text_size = 15.0;
+        let line_height = text_size * 1.2;
+
+        // Semi-transparent background for readability.
+        let bg_height = pad + lines.len() as f32 * line_height + pad * 0.5;
+        c.rect(crate::Vec2::ZERO, crate::Vec2::new(size.x, bg_height), crate::Color::rgba(0.0, 0.0, 0.0, 0.6), crate::Align::TOP_LEFT);
+
+        for (i, line) in lines.iter().enumerate() {
+            let y = pad + i as f32 * line_height;
+            let params =
+                crate::TextParams { size: text_size, color: line.color, align: crate::Align { x: 0.0, y: 0.0 }, ..Default::default() };
+            c.text(&line.text, crate::Vec2::new(pad, y), &params);
+        }
+
+        c.set_layer(prev);
+    }
+
+    world.debug.clear_lines();
+}

@@ -196,3 +196,13 @@ pub(crate) fn flag(value: bool) -> f32 {
 pub(crate) fn normal_matrix(model: &Mat4) -> Mat4 {
     if model.determinant().abs() < 1e-12 { Mat4::IDENTITY } else { model.inverse().transpose() }
 }
+
+/// A shader module. Browsers refuse what other drivers take: a texture read whose level of detail comes from the
+/// neighbour pixels, in a branch that these pixels may not share. The picture is the same as on a computer, where nobody
+/// asks; so the check is off, for the shaders of games too.
+pub(crate) fn wgsl(device: &wgpu::Device, label: &str, source: impl AsRef<str>) -> wgpu::ShaderModule {
+    let source = source.as_ref();
+    let source =
+        if cfg!(target_arch = "wasm32") { format!("diagnostic(off, derivative_uniformity); {source}").into() } else { source.into() };
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source) })
+}

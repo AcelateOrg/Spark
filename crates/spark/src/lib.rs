@@ -40,6 +40,9 @@ pub use spark_render::{FrameStats, GpuInfo, Renderer};
 /// Source commit embedded by the desktop release gate.
 pub const BUILD_REVISION: Option<&str> = option_env!("SPARK_BUILD_REVISION");
 
+/// Is in every program with the engine: `spark build --for` recognizes the player of another system by it.
+pub const PLAYER_MARK: &str = concat!("spark-player/", env!("CARGO_PKG_VERSION"), ";");
+
 pub use spark_audio as audio;
 pub use spark_physics as physics;
 pub use spark_render as render;

@@ -1,9 +1,9 @@
 //! Turns the cells of a level into drawn copies and colliders.
 
+use crate::clock::SystemTime;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use super::grid::{self, Block, BlockGrid, Cell, Chunk, Key, SIDE};
 use super::palette::{self, Collision, Loaded, Origin, Palette, Piece, PieceShape};

@@ -208,6 +208,31 @@ pub(crate) fn service(
     queue(lua, Kind::Service(name), name.into(), PathBuf::new(), PathBuf::new(), Some(Box::new(action)))
 }
 
+/// Where the answer of an [`awaited`] job goes. Without an answer the job fails.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Answer(mpsc::Sender<Msg>);
+
+#[cfg(target_arch = "wasm32")]
+impl Answer {
+    pub(crate) fn give(self, result: Result<serde_json::Value, String>) {
+        let _ = self.0.send(result.map_or_else(Msg::Failed, Msg::Service));
+    }
+}
+
+/// A job the browser works on: `begin` starts it and the answer comes whenever it is ready.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn awaited(lua: &Lua, name: &'static str, begin: impl FnOnce(Answer, Arc<AtomicBool>)) -> mlua::Result<LuaLoading> {
+    let loading = queue(lua, Kind::Service(name), name.into(), PathBuf::new(), PathBuf::new(), None)?;
+    let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("load_async: not available here"))?;
+    if let Some(job) = crate::convert::try_mut(&loader, "loader")?.jobs.last_mut() {
+        let (answer, rx) = mpsc::channel();
+        job.rx = Some(rx);
+        job.started = true;
+        begin(Answer(answer), job.cancel.clone());
+    }
+    Ok(loading)
+}
+
 fn queue(lua: &Lua, kind: Kind, path: String, full: PathBuf, root: PathBuf, service: Option<Service>) -> mlua::Result<LuaLoading> {
     let state: Shared = Rc::default();
     let cancel = Arc::new(AtomicBool::new(false));

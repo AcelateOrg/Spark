@@ -12,15 +12,19 @@ repository.workspace = true
 [dependencies]
 spark-core.workspace = true
 spark-scene.workspace = true
-mlua.workspace = true
+mlua = { workspace = true, features = ["luau"] }
 log.workspace = true
 spark-reflect.workspace = true
 serde_json = "1"
 spark-net.workspace = true
+# URLs, methods and headers of `http`; the same types ureq uses.
+http = "1"
 # The title of game.toml names the game for the network handshake.
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Native code for scripts. WebAssembly cannot make code while it runs.
+mlua = { workspace = true, features = ["luau-jit"] }
 # The script debugger: hooks of the VM, messages, and the field names of the engine's types.
 spark-luau-debug.workspace = true
 spark-devtools.workspace = true
@@ -33,6 +37,16 @@ rfd = "0.17"
 # WebSocket framing; the TLS under it is the rustls above.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 webpki-roots = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortSignal", "BinaryType", "Blob", "CloseEvent", "Document", "Element", "EventTarget", "File", "FileList", "Headers",
+    "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "MessageEvent", "RequestCredentials", "RequestInit",
+    "RequestRedirect", "Response", "Url", "WebSocket", "Window",
+] }
 
 [features]
 default = []

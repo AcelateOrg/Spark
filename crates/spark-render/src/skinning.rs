@@ -182,10 +182,7 @@ pub(crate) struct Skinning {
 
 impl Skinning {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark skinning"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark skinning", SHADER);
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("spark skinning"),
             layout: None,

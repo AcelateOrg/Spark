@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 use engine::sha256::{Sha256, hex};
 use engine::vfs::{PackWriter, strip_pack};
+
+use crate::platform::Platform;
 use spark_project::assets::validate;
 
 use crate::manifest::Manifest;
@@ -577,6 +579,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut zip = true;
     let mut loose = false;
     let mut app = false;
+    let mut platform = Platform::current();
     let mut skip_check = false;
     let mut allow_broken = false;
     let mut check_frames = 0u32;
@@ -588,6 +591,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             "--no-zip" => zip = false,
             "--loose" => loose = true,
             "--app" => app = true,
+            "--for" => platform = Platform::named(it.next().ok_or("--for needs windows, linux or macos")?)?,
             "--sign" => sign = Some(it.next().ok_or("--sign needs a certificate")?.clone()),
             "--notarize" => notarize = Some(it.next().ok_or("--notarize needs a keychain profile")?.clone()),
             "--skip-check" => skip_check = true,
@@ -600,12 +604,14 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             _ => return Err(format!("unexpected argument '{a}'\n{}", crate::USAGE)),
         }
     }
-    if app && !cfg!(target_os = "macos") {
-        log.warn("--app makes a macOS .app bundle; ignored on this OS".into());
+    if app && platform != Platform::MacOs {
+        log.warn(format!("--app makes a macOS .app bundle; ignored for {}", platform.label()));
         app = false;
     }
-    let signing = crate::sign::Signing::new(sign, notarize)?;
-    if signing.is_some() && cfg!(target_os = "macos") && !app {
+    // A Mac runs only programs whose signature fits. The one of `spark` does as long as nothing is packed behind it.
+    app |= platform == Platform::MacOs && platform != Platform::current();
+    let signing = crate::sign::Signing::new(sign, notarize, platform)?;
+    if signing.is_some() && platform == Platform::MacOs && !app {
         return Err("--sign needs --app on macOS: a program with the game packed at its end cannot be signed".into());
     }
     let game = game.unwrap_or_else(|| PathBuf::from("."));
@@ -657,7 +663,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if dir == out_real {
         return Err("the game folder cannot be its own export directory; choose --out dist".into());
     }
-    let exe_name = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
+    let exe_name = platform.exe_name(&name);
+    // Early: the check of the game takes longer than finding out that a program is missing.
+    let raw = platform.player()?;
 
     // Everything this build will put into the output folder.
     let main = if app {
@@ -667,8 +675,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     } else {
         exe_name.clone()
     };
-    let linux = !cfg!(any(windows, target_os = "macos"));
-    let archive = if linux { format!("{name}.tar.gz") } else { format!("{name}.zip") };
+    let archive = platform.archive_name(&name);
     let mut names = vec![main.clone()];
     if !loose {
         names.push(NOTICE_FILE.to_string());
@@ -685,13 +692,11 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         report_assets(log, assets, allow_broken)?;
     }
 
-    // The player executable: this binary without any old pack, console hidden.
-    let me = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
-    let raw = std::fs::read(&me).map_err(|e| format!("cannot read '{}': {e}", me.display()))?;
+    // The player executable: the program without any old pack, console hidden.
     let mut raw = raw;
     engine::vfs::strip_signature(&mut raw);
     let mut exe = strip_pack(&raw).to_vec();
-    if cfg!(windows) && !set_gui_subsystem(&mut exe) {
+    if platform == Platform::Windows && !set_gui_subsystem(&mut exe) {
         log.warn("could not hide the console window (unknown exe format)".into());
     }
     // game.toml `icon`: also the icon of the exe file (Windows) / the .app (macOS).
@@ -702,7 +707,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             None
         }
     });
-    if cfg!(windows)
+    if platform == Platform::Windows
         && let Some(img) = &icon
     {
         match crate::icon::set_exe_icon(&exe, img) {
@@ -794,7 +799,12 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         if !loose {
             entries.push(NOTICE_FILE);
         }
-        crate::archive::write(&stage.dir, &archive, &entries, linux)
+        let program = match (app, loose) {
+            (true, _) => Path::new(&main).join("Contents/MacOS").join(&exe_name),
+            (false, true) => Path::new(&main).join(&exe_name),
+            (false, false) => PathBuf::from(&exe_name),
+        };
+        crate::archive::write(&stage.dir, &archive, &entries, &program)
             .map_err(|why| format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"))?;
         let marker = archive_marker_name(&archive);
         write_marker(&stage.dir.join(&marker), &archive_receipt(&stage.dir, &archive)?)?;

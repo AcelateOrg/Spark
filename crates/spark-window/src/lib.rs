@@ -10,6 +10,7 @@ mod gamepad;
 mod gamepad;
 #[cfg(not(target_arch = "wasm32"))]
 mod motion;
+pub mod pointer;
 pub use gamepad::Gamepads;
 
 use spark_core::{Input, Key, MouseButton, Vec2};

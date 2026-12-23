@@ -7,6 +7,7 @@
 //! - Datagrams are sealed with ChaCha20-Poly1305: a changed, forged or repeated one is dropped.
 //! - A cookie proves that a new client can read what is sent to its address, before the host keeps anything about it.
 
+pub use crate::keys::{HostKey, hex, random};
 use std::net::SocketAddr;
 
 use ring::signature::KeyPair as _;
@@ -20,47 +21,9 @@ pub const COOKIE: usize = 16;
 /// Datagrams that may arrive this far behind the newest one; an older one counts as repeated.
 const WINDOW: u64 = 2048;
 
-/// Random bytes of the system.
-pub fn random<const N: usize>() -> [u8; N] {
-    use rand::SecureRandom as _;
-    let mut out = [0; N];
-    rand::SystemRandom::new().fill(&mut out).expect("the system has no random numbers");
-    out
-}
-
 /// `true` when both are the same; the time does not tell how much of them is.
 pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (a, b)| d | std::hint::black_box(a ^ b)) == 0
-}
-
-/// The public key of a host, written as 64 hexadecimal digits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct HostKey(pub [u8; PUBLIC]);
-
-impl std::fmt::Display for HostKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
-    }
-}
-
-impl std::str::FromStr for HostKey {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, String> {
-        hex(s).map(Self).ok_or_else(|| "a host key is 64 hexadecimal digits".into())
-    }
-}
-
-/// 32 bytes from 64 hexadecimal digits.
-pub fn hex(s: &str) -> Option<[u8; 32]> {
-    let s = s.trim();
-    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(out)
 }
 
 /// The host's own key and the secret of its cookies.
