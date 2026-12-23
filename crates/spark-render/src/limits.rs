@@ -113,7 +113,10 @@ fn request_for(profile: GpuProfile, caps: &AdapterCaps) -> DeviceRequest {
         GpuProfile::Desktop => (base_features() | desktop_features()) & caps.features,
         GpuProfile::Downlevel => base_features() & caps.features,
     };
+    let rays = profile == GpuProfile::Desktop && crate::raytrace::supported(caps.features, &caps.limits);
+    let features = if rays { features | crate::raytrace::features() } else { features };
     let limits = match profile {
+        GpuProfile::Desktop if rays => ray_limits(desktop_limits(&caps.limits), &caps.limits),
         GpuProfile::Desktop => desktop_limits(&caps.limits),
         GpuProfile::Downlevel => downlevel_limits(&caps.limits),
     };
@@ -160,6 +163,24 @@ fn desktop_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
         ..wgpu::Limits::default()
     };
     wanted.or_worse_values_from(adapter)
+}
+
+/// What ray queries need on top: acceleration structures and a list of pictures one shader can choose from.
+fn ray_limits(limits: wgpu::Limits, adapter: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_binding_array_elements_per_shader_stage: adapter.max_binding_array_elements_per_shader_stage,
+        ..limits.using_acceleration_structure_values(adapter.clone())
+    }
+}
+
+/// Features a host that opens the device itself should ask for, with the token wgpu wants for the experimental ones.
+/// Its limits must be the adapter's own.
+pub fn shared_device_features(adapter: &wgpu::Adapter) -> (wgpu::Features, wgpu::ExperimentalFeatures) {
+    let mut features = crate::ViewProfiler::features(adapter.features());
+    if crate::raytrace::supported(adapter.features(), &adapter.limits()) {
+        features |= crate::raytrace::features();
+    }
+    (features, spark_rayquery::token(features))
 }
 
 /// The conservative WebGL2 baseline the limited profile starts from, with the storage-buffer and compute limits
@@ -216,6 +237,7 @@ fn features_list(features: wgpu::Features) -> String {
         (wgpu::Features::INDIRECT_FIRST_INSTANCE, "indirect-first-instance"),
         (wgpu::Features::MULTIVIEW, "multiview"),
         (wgpu::Features::PIPELINE_CACHE, "pipeline-cache"),
+        (wgpu::Features::EXPERIMENTAL_RAY_QUERY, "ray-queries"),
         (wgpu::Features::TEXTURE_COMPRESSION_BC, "bc-textures"),
         (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES, "adapter-format-features"),
     ];

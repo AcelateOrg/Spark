@@ -157,6 +157,7 @@ impl Renderer {
         }
         // The depth it was made from cannot be moved; one frame draws without its help.
         self.forget_occlusion();
+        self.shift_rays(by);
         self.probes.shift(by);
         self.gi_probes.shift(by);
     }
@@ -217,6 +218,10 @@ impl Renderer {
             internal,
             self.scene_format,
         );
+        self.begin_rays(world, !geometry, extra || self.shot.mirror.is_some(), internal);
+        if self.rays().light && rs.rt_ao > 0.0 {
+            self.postfx.ssao = None; // the same shadow twice
+        }
         // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
         // against below. A failed readback only costs this frame's occlusion, never the frame.
         if let Err(err) = self.occlusion_begin() {
@@ -254,12 +259,14 @@ impl Renderer {
             self.ssr.forget();
             self.ssgi.forget();
             self.cloud_view.forget();
+            self.forget_rays();
         } else if cut {
             self.forget_history();
             self.forget_occlusion();
             self.ssr.forget();
             self.ssgi.forget();
             self.cloud_view.forget();
+            self.forget_rays();
         }
         self.last_camera = Some((cam.position, forward));
         // World matrices + visibility of every object in one O(n) pass (interpolated bodies).
@@ -365,6 +372,7 @@ impl Renderer {
         let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
         let max_texture = self.device.limits().max_texture_dimension_2d;
         let light_size = rs.light_shadow_size.clamp(64, max_texture.min(2048));
+        self.assign_ray_lamps(&shadow_requests);
         self.lamp_shadows.assign(shadow_requests, light_max, light_size, max_texture, &mut lights);
         self.lamp_shadows.prepare(&self.device, encoder);
         if !self.lamp_shadows.faces.is_empty() {
@@ -405,43 +413,50 @@ impl Renderer {
             (self.ssr.generation << 32) | (self.ssgi.generation & 0xffff_ffff),
             self.transmission.generation,
             self.frame_group_epoch,
-            layered,
+            (layered, self.tracer.as_ref().map_or(0, |t| t.generation)),
         );
         if key != self.frame_group_key {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
             let sky_view = sky_cube.map_or(&self.sky_dummy.view, |c| &self.cubemaps[c].view);
             let light_shadow_view = self.lamp_shadows.view().unwrap_or(&self.light_shadow_dummy.view);
-            let group = |layout: &wgpu::BindGroupLayout, layers: Option<&wgpu::Buffer>| {
-                frame_bind_group(
-                    &self.device,
-                    layout,
-                    &self.frame_buffer,
-                    &self.lights_buffer,
-                    &self.clusters_buffer,
-                    shadow_view,
-                    &self.shadow_sampler,
-                    sky_view,
-                    &self.sky_sampler,
-                    light_shadow_view,
-                    &self.ibl.diffuse.view,
-                    &self.ibl.specular.view,
-                    &self.ibl.lut,
-                    self.ssr.views(),
-                    &self.records_buffer,
-                    &self.images.view,
-                    (&self.probes.buffer, &self.probes.view),
-                    self.ssgi.view(),
-                    (self.transmission.view(), self.transmission.depth_view()),
-                    self.gi_probes.bindings(),
-                    self.mirrors.view(),
-                    self.clouds.as_ref().map_or(&self.cloud_shadow_off, |c| &c.shadow_view),
-                    &self.lightmaps.view,
-                    layers,
-                )
-            };
-            let layered_group = self.layers.as_ref().filter(|_| layered).map(|l| group(&l.frame_layout, l.buffer()));
-            self.frame_bind_group = group(&self.frame_layout, None);
+            let group =
+                |layout: &wgpu::BindGroupLayout, layers: Option<&wgpu::Buffer>, rays: Option<(&wgpu::Buffer, &wgpu::TextureView)>| {
+                    frame_bind_group(
+                        &self.device,
+                        layout,
+                        &self.frame_buffer,
+                        &self.lights_buffer,
+                        &self.clusters_buffer,
+                        shadow_view,
+                        &self.shadow_sampler,
+                        sky_view,
+                        &self.sky_sampler,
+                        light_shadow_view,
+                        &self.ibl.diffuse.view,
+                        &self.ibl.specular.view,
+                        &self.ibl.lut,
+                        self.ssr.views(),
+                        &self.records_buffer,
+                        &self.images.view,
+                        (&self.probes.buffer, &self.probes.view),
+                        self.ssgi.view(),
+                        (self.transmission.view(), self.transmission.depth_view()),
+                        self.gi_probes.bindings(),
+                        self.mirrors.view(),
+                        self.clouds.as_ref().map_or(&self.cloud_shadow_off, |c| &c.shadow_view),
+                        &self.lightmaps.view,
+                        layers,
+                        rays,
+                    )
+                };
+            let layered_group = self.layers.as_ref().filter(|_| layered).map(|l| group(&l.frame_layout, l.buffer(), None));
+            let traced_group =
+                self.tracer.as_ref().and_then(|t| t.image().map(|image| group(&t.frame_layout, None, Some((&t.info, image)))));
+            self.frame_bind_group = group(&self.frame_layout, None, None);
             self.layered_bind_group = layered_group;
+            if let Some(tracer) = &mut self.tracer {
+                tracer.frame_group = traced_group;
+            }
             // A capture has its own camera and light list, including lamps behind the main camera.
             self.probe_frame_bind_group = frame_bind_group(
                 &self.device,
@@ -467,6 +482,7 @@ impl Renderer {
                 self.mirrors.view(),
                 self.clouds.as_ref().map_or(&self.cloud_shadow_off, |c| &c.shadow_view),
                 &self.lightmaps.view,
+                None,
                 None,
             );
             self.frame_group_key = key;
@@ -1372,6 +1388,7 @@ impl Renderer {
         }
         self.stream_textures(world, wait_for_probes);
         self.ensure_batch_materials(world, nearest);
+        self.ensure_ray_pipelines(samples);
         self.capture_due_probes(world, &frame, due_probes.into_iter(), wait_for_probes);
         stats.probe_refresh = self.probes.refresh();
         self.batches.truncate(color_batches);
@@ -1406,7 +1423,9 @@ impl Renderer {
             layers: layered,
             cloud_shadow: cloud_shadow.map[3] > 0.0,
             clouds: self.cloud_view.seen,
+            rays: self.rays(),
         });
+        self.view_rays(view_proj, frame.camera);
 
         // The 2D canvas vertices are uploaded once per frame here: the "scene" layer pass draws them inside the 3D
         // phase, and with temporal antialiasing that layer is drawn by the post chain instead (see `draw_scene_canvas`).
@@ -1435,6 +1454,7 @@ impl Renderer {
                 ),
                 ScenePassKind::CloudShadow => self.draw_cloud_shadow(encoder),
                 ScenePassKind::Clouds => self.draw_clouds(encoder, samples),
+                ScenePassKind::Rays(step) => self.trace_step(encoder, world, step, wait_for_probes),
                 ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, split),
                 ScenePassKind::Transmission => self.encode_transmission(encoder, samples),
                 ScenePassKind::SceneTransparent => {
@@ -1472,7 +1492,7 @@ impl Renderer {
         }
         // ... and its bounce light, gathered from that history at half resolution.
         let rs = &world.render;
-        match self.ssr.history().filter(|_| rs.ssgi > 0.0) {
+        match self.ssr.history().filter(|_| rs.ssgi > 0.0 && !self.rays().light) {
             Some(history) => self.ssgi.record(
                 &self.device,
                 &self.queue,
@@ -1553,7 +1573,10 @@ impl Renderer {
                 multiview_mask: None,
             });
             let layered = self.layered_bind_group.as_ref().filter(|_| !opaque);
-            pass.set_bind_group(0, layered.unwrap_or(&self.frame_bind_group), &[]);
+            let plain = layered.unwrap_or(&self.frame_bind_group);
+            pass.set_bind_group(0, plain, &[]);
+            let traced = self.tracer.as_ref().filter(|t| opaque && t.wanted.any()).and_then(|t| t.frame_group.as_ref());
+            let mut last_traced = false;
             if sky.is_some() && opaque {
                 pass.set_pipeline(&self.sky_pipelines[&samples]); // ensure_sky_pipeline() above
                 pass.draw(0..3, 0..1);
@@ -1573,13 +1596,25 @@ impl Renderer {
                 // Hair is solid: it goes before the first thing that blends.
                 if hair && blended(b) {
                     hair = false;
+                    if std::mem::take(&mut last_traced) {
+                        pass.set_bind_group(0, plain, &[]);
+                    }
                     if self.draw_hair(&mut pass, samples, diagnostic != 0) {
                         (last_pipe, last_shader, last_mesh, last_texture) = (None, None, usize::MAX, None);
                     }
                 }
                 let pipe_key = (self.scene_format, b.variant | diagnostic, samples);
                 if last_pipe != Some((b.shader, b.variant)) {
-                    let Some(pipe) = self.try_pipeline(b.shader, pipe_key).or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key))
+                    let with_rays = (pipe_key.0, pipe_key.1 | VARIANT_TRACED, pipe_key.2);
+                    let with_rays = traced.filter(|_| !blended(b)).and_then(|group| Some((self.try_pipeline(b.shader, with_rays)?, group)));
+                    if last_traced != with_rays.is_some() {
+                        pass.set_bind_group(0, with_rays.map_or(plain, |r| r.1), &[]);
+                        last_traced = with_rays.is_some();
+                    }
+                    let Some(pipe) = with_rays
+                        .map(|r| r.0)
+                        .or_else(|| self.try_pipeline(b.shader, pipe_key))
+                        .or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key))
                     else {
                         log::error!("scene: missing pipeline for shader {:?} variant {}; skipping batch", b.shader, b.variant);
                         continue;
@@ -1650,6 +1685,9 @@ impl Renderer {
                 }
             }
             if hair {
+                if last_traced {
+                    pass.set_bind_group(0, plain, &[]);
+                }
                 self.draw_hair(&mut pass, samples, diagnostic != 0);
             }
         }
@@ -1882,11 +1920,25 @@ impl Renderer {
     /// Draws the opaque batches into a probe capture pass. Same bindings as the color pass, but no split: a probe
     /// captures the opaque scene only.
     fn draw_capture_batches(&self, pass: &mut wgpu::RenderPass<'_>, nearest: bool) {
+        self.draw_solid_batches(pass, nearest, (self.scene_format, 0), false);
+    }
+
+    /// The opaque batches at one sample per pixel, with pipelines of `format` and `extra` variant bits. `seen` = what the
+    /// main camera sees, after culling on the GPU and with the copies of sets.
+    pub(crate) fn draw_solid_batches(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        nearest: bool,
+        (format, extra): (wgpu::TextureFormat, u16),
+        seen: bool,
+    ) {
+        let compact = seen && self.gpu_cull.active();
+        let sets = self.set_batches.color.iter().filter(|_| seen);
         let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
         let mut last_skin: Option<ObjectId> = None;
-        for b in self.batches.iter().filter(|b| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0) {
+        for b in self.batches.iter().chain(sets).filter(|b| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0) {
             if last_pipe != Some((b.shader, b.variant)) {
-                let key = (self.scene_format, b.variant, 1);
+                let key = (format, b.variant | extra, 1);
                 let Some(pipe) = self.try_pipeline(b.shader, key).or_else(|| self.try_pipeline(ShaderRef::Default, key)) else {
                     continue;
                 };
@@ -1913,6 +1965,14 @@ impl Renderer {
                 pass.set_bind_group(2, group, &[]);
                 last_texture = Some(textures);
             }
+            if compact && let Some(tile) = b.meshlet {
+                let Some((vertices, indices)) = self.meshlet_buffers(tile) else { continue };
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
+                last_mesh = usize::MAX;
+                continue;
+            }
             if b.variant & VARIANT_SHEEN_UVS != 0
                 && let Some(uvs) = &mesh.sheen_uvs
             {
@@ -1932,7 +1992,11 @@ impl Renderer {
                 last_mesh = b.mesh;
                 last_skin = b.skin;
             }
-            pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+            if compact && !b.direct {
+                pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
+            } else {
+                pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+            }
         }
     }
 
@@ -1977,7 +2041,7 @@ impl Renderer {
 }
 
 /// The matrix of an object that turns to the camera: its own place and scale, its axes taken from the camera.
-fn face_camera(m: Mat4, billboard: spark_core::material::Billboard, cam: &spark_core::Camera) -> Mat4 {
+pub(crate) fn face_camera(m: Mat4, billboard: spark_core::material::Billboard, cam: &spark_core::Camera) -> Mat4 {
     use spark_core::material::Billboard;
     let at = m.w_axis.truncate();
     let (x, y, z) = match billboard {

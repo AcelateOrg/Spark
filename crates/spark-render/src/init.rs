@@ -400,6 +400,7 @@ impl Renderer {
             &cloud_shadow_off,
             &lightmaps.view,
             None,
+            None,
         );
         let probe_frame_bind_group = frame_bind_group(
             &device,
@@ -425,6 +426,7 @@ impl Renderer {
             mirrors.view(),
             &cloud_shadow_off,
             &lightmaps.view,
+            None,
             None,
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -594,6 +596,17 @@ impl Renderer {
             label: Some("spark mesh"),
             bind_group_layouts: &[Some(&frame_layout), Some(&object_layout), Some(&texture_layout), Some(&shader_layout)],
             immediate_size: 0,
+        });
+        let tracer = crate::raytrace::supported(device.features(), &granted_limits).then(|| {
+            let mut entries = frame_entries.clone();
+            entries.extend(crate::raytrace::frame_entries());
+            let frame = bind_group_layout(&device, "spark frame with rays", &entries);
+            let mesh = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("spark traced mesh"),
+                bind_group_layouts: &[Some(&frame), Some(&object_layout), Some(&texture_layout), Some(&shader_layout)],
+                immediate_size: 0,
+            });
+            crate::raytrace::Tracer::new(&device, &frame_layout, frame, mesh)
         });
         let writes = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE);
         let layers = (writes && crate::layers::supported(&granted_limits)).then(|| {
@@ -891,6 +904,8 @@ impl Renderer {
             shader_layout,
             mesh_pipeline_layout,
             layers,
+            tracer,
+            rays_missed: false,
             mirrors,
             lightmaps,
             clouds: None,
@@ -1025,6 +1040,23 @@ pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
 }
 
 pub(crate) async fn request_adapter_async(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    // The same variable wgpu's own tools read: a part of the name, for a machine with several devices.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(name) = std::env::var("WGPU_ADAPTER_NAME").ok().map(|n| n.to_lowercase()).filter(|n| !n.is_empty()) {
+        let found = instance
+            .enumerate_adapters(wgpu::Backends::all())
+            .await
+            .into_iter()
+            .find(|a| a.get_info().name.to_lowercase().contains(&name) && surface.is_none_or(|s| a.is_surface_supported(s)));
+        match found {
+            Some(adapter) => {
+                let info = adapter.get_info();
+                log::info!("GPU adapter selected via WGPU_ADAPTER_NAME: {} ({:?})", info.name, info.backend);
+                return Ok(adapter);
+            }
+            None => log::warn!("WGPU_ADAPTER_NAME={name}: no such adapter, choosing one"),
+        }
+    }
     let mut tried: Vec<&str> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
 
@@ -1089,6 +1121,7 @@ pub(crate) async fn request_device_async(adapter: &wgpu::Adapter) -> Result<(wgp
     let desc = wgpu::DeviceDescriptor {
         label: Some("spark"),
         required_features: request.features,
+        experimental_features: spark_rayquery::token(request.features),
         required_limits: request.limits,
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()

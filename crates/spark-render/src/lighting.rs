@@ -109,6 +109,27 @@ pub(crate) fn collect_lights(scene: &spark_core::Scene, cam: Vec3, mats: &[Mat4]
     SelectedLights { lights, dropped, shadows, pictures }
 }
 
+/// Lamps for places a ray finds, seen by the camera or not, nearest first. `params.y` = 1 when they cast shadows.
+pub(crate) fn nearest_lights(
+    scene: &spark_core::Scene,
+    cam: Vec3,
+    (mats, vis): (&[Mat4], &[bool]),
+    distance: f32,
+    most: usize,
+) -> Vec<LightUniform> {
+    let mut found: Vec<(f32, u32, LightUniform)> = active_lights(scene, mats, vis)
+        .map(|(id, light, m, pos)| {
+            let mut u = light_uniform(light, m, pos);
+            u.params[1] = f32::from(u8::from(light.shadows));
+            ((pos.distance(cam) - reach(&light)).max(0.0), id.index(), u)
+        })
+        .filter(|l| l.0 < distance)
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    found.truncate(most);
+    found.into_iter().map(|l| l.2).collect()
+}
+
 /// Keep the nearest influence volumes, then the nearest lamps within them. Break ties by object index.
 /// The six 90-degree frusta form a cube, not a sphere: don't discard lamps near its corners.
 pub(crate) fn collect_probe_lights(

@@ -415,7 +415,7 @@ fn check_noisy_lighting(file: &str, src: &str, scan: &Scan, taa_on: bool, report
     if taa_on {
         return;
     }
-    for setting in ["graphics.ssgi", "graphics.volumetric_light"] {
+    for setting in ["graphics.ssgi", "graphics.rt_gi", "graphics.volumetric_light"] {
         for (start, value) in assignments(scan, src, setting) {
             if is_zero_or_off(&value) {
                 continue;

@@ -22,6 +22,10 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 
 **Rendering**
 
+- Ray tracing on graphics cards with ray queries: `graphics.rt_reflections` shows what is off screen, `rt_shadows` get
+  softer with distance, `rt_ao` darkens corners and `rt_gi` lets light bounce off walls. `rt_distance`, `rt_sun_size`,
+  `rt_light_size` and `rt_half_resolution` set reach, softness and cost. Without such a card the screen-space effects
+  stay, and `graphics.ray_tracing` and `spark doctor` say which it is.
 - Baked light: `spark bake-light` computes bounced light for everything that stands still, `graphics.lightmap` shows it
   and `light.baked` marks the lamps that go into it.
 - `graphics.clouds`: clouds with volume that move with the wind and throw shadows on the ground and into the haze.
@@ -97,6 +101,7 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - Achievements and leaderboards, with a server for them (`spark scores`).
 - Recording video with sound: `recording.start` and `--record`.
 - `spark build --sign` and `--notarize`.
+- `WGPU_ADAPTER_NAME` chooses the graphics card by a part of its name.
 - `spark merge` joins two versions of a scene object by object, and `spark diff` shows how two scenes differ.
 - Models from `.blend` files through an installed Blender, a second UV set and texture transforms in glTF.
 - `spark publish-index-entry --into` writes an entry into a package index. Packages can have a description, author,

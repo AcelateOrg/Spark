@@ -170,6 +170,8 @@ pub struct World {
     /// Largest compute storage binding accepted by the active renderer, in bytes.
     pub(crate) gpu_skinning_max_bytes: u64,
     pub(crate) gpu_skinning_max_workgroups: u32,
+    /// The renderer can trace rays (`graphics.rt_*`). False without one.
+    pub ray_tracing: bool,
     /// Particle emitters (see [`crate::particles`]).
     pub(crate) particles: crate::particles::Particles,
     /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).

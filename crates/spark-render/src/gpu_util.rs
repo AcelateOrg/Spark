@@ -136,6 +136,7 @@ pub(crate) fn frame_bind_group(
     cloud_shadow: &wgpu::TextureView,
     lightmap: &wgpu::TextureView,
     layers: Option<&wgpu::Buffer>,
+    rays: Option<(&wgpu::Buffer, &wgpu::TextureView)>,
 ) -> wgpu::BindGroup {
     let mut entries = vec![
         wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
@@ -172,6 +173,10 @@ pub(crate) fn frame_bind_group(
     ];
     if let Some(buffer) = layers {
         entries.push(wgpu::BindGroupEntry { binding: crate::layers::LAYERS_BINDING, resource: buffer.as_entire_binding() });
+    }
+    if let Some((info, image)) = rays {
+        entries.push(wgpu::BindGroupEntry { binding: crate::raytrace::INFO_BINDING, resource: info.as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: crate::raytrace::IMAGE_BINDING, resource: wgpu::BindingResource::TextureView(image) });
     }
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("spark frame"), layout, entries: &entries })
 }

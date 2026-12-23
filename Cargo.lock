@@ -4709,6 +4709,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-rayquery"
+version = "1.0.2"
+dependencies = [
+ "wgpu",
+]
+
+[[package]]
 name = "spark-reflect"
 version = "1.0.2"
 dependencies = [
@@ -4734,6 +4741,7 @@ dependencies = [
  "meshopt",
  "pollster 1.0.1",
  "spark-core",
+ "spark-rayquery",
  "wgpu",
 ]
 

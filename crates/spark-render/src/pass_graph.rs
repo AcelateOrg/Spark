@@ -35,6 +35,8 @@ pub(crate) enum Resource {
     LightShadow,
     /// The light the clouds let through.
     CloudShadow,
+    /// What rays found for the solid scene.
+    Traced,
     /// The multisampled scene depth (only when MSAA is on). Made with the scene target: an input, never a pass output.
     MsaaDepth,
     /// The single-sample scene depth the post chain and culling phase 2 read.
@@ -66,6 +68,7 @@ impl std::fmt::Display for Resource {
             Self::SunShadow => write!(f, "sun shadow map"),
             Self::LightShadow => write!(f, "light shadow cubes"),
             Self::CloudShadow => write!(f, "cloud shadow map"),
+            Self::Traced => write!(f, "traced light"),
             Self::MsaaDepth => write!(f, "msaa depth"),
             Self::SceneDepth => write!(f, "scene depth"),
             Self::TemporalHistory => write!(f, "previous temporal color and depth"),
@@ -89,6 +92,8 @@ pub(crate) enum ScenePassKind {
     CloudShadow,
     /// Marches through the clouds and lays them over the solid scene.
     Clouds,
+    /// Shoots rays from the solid scene and smooths what they find, for the color pass to read.
+    Rays(crate::raytrace::Step),
     /// The main 3D color pass (sky, opaque, transparent).
     SceneColor,
     /// Copies the opaque scene color into the transmission image and builds its mip chain.
@@ -156,6 +161,8 @@ pub(crate) struct ScenePasses {
     pub(crate) cloud_shadow: bool,
     /// The camera sees the clouds. The color pass splits for them like for glass.
     pub(crate) clouds: bool,
+    /// What rays look for.
+    pub(crate) rays: crate::raytrace::Wanted,
 }
 
 /// Which pass first wrote a resource and which pass read it last (its live range in the frame).
@@ -212,7 +219,26 @@ impl FrameGraph {
         if facts.cloud_shadow {
             g.push(Pass::new("cloud_shadow", PassKind::Scene(ScenePassKind::CloudShadow), Vec::new(), vec![Resource::CloudShadow]));
         }
+        if facts.rays.any() {
+            use crate::raytrace::Step;
+            let steps = [
+                ("ray_surfaces", Step::Surface, true),
+                ("ray_scene", Step::Scene, true),
+                ("ray_shadows", Step::Shadows, facts.rays.shadows),
+                ("ray_reflections", Step::Reflections, facts.rays.reflections),
+                ("ray_light", Step::Light, facts.rays.light),
+                ("ray_smoothing", Step::Smooth, true),
+            ];
+            for (name, step, _) in steps.into_iter().filter(|s| s.2) {
+                let inputs = if facts.cloud_shadow { vec![Resource::CloudShadow] } else { Vec::new() };
+                let inputs = if step == Step::Surface { inputs } else { [inputs, vec![Resource::Traced]].concat() };
+                g.push(Pass::new(name, PassKind::Scene(ScenePassKind::Rays(step)), inputs, vec![Resource::Traced]));
+            }
+        }
         let mut inputs = Vec::new();
+        if facts.rays.any() {
+            inputs.push(Resource::Traced);
+        }
         if facts.cloud_shadow {
             inputs.push(Resource::CloudShadow);
         }

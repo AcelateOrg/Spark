@@ -134,12 +134,16 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
     let mut config = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(create) = &mut config.wgpu_setup {
-        create.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| wgpu::DeviceDescriptor {
-            label: Some("spark editor device"),
-            required_limits: adapter.limits(),
-            // The optional Profiler can only use timestamps enabled when creating the shared device.
-            required_features: engine::render::ViewProfiler::features(adapter.features()),
-            ..Default::default()
+        create.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| {
+            let (required_features, experimental_features) = engine::render::shared_device_features(adapter);
+            wgpu::DeviceDescriptor {
+                label: Some("spark editor device"),
+                required_limits: adapter.limits(),
+                // The optional Profiler and ray tracing can only use what was enabled when creating the shared device.
+                required_features,
+                experimental_features,
+                ..Default::default()
+            }
         });
     }
     config
