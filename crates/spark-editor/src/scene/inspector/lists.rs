@@ -9,7 +9,7 @@ pub(super) fn title(path: &str) -> Option<&'static str> {
         "vehicle.wheels" => "studio.wheels",
         "vehicle.thrusters" => "property.thrusters",
         "vehicle.wings" => "property.wings",
-        "cloth.pins" => "studio.pins",
+        "cloth.pins" | "soft_body.pins" => "studio.pins",
         "animator.states" => "studio.states",
         "animator.transitions" => "studio.transitions",
         "animator.events" => "studio.events",

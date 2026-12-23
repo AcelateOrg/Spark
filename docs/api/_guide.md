@@ -2277,6 +2277,36 @@ local cloth_handle = cloth.attach(flag, {
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 
+## Soft bodies
+
+`soft.attach` makes a mesh bend, squash and spring back. It is a real body: it lies on the ground, rolls, is pushed by
+others and pushes them, floats in water and is found by raycasts.
+
+```luau
+local jelly = spawn(Mesh.sphere(0.6), "#e05070", { position = vec3(0, 3, 0) })
+local wobble = soft.attach(jelly, { mass = 20, stiffness = 4, damping = 0.15 })
+
+local balloon = spawn(Mesh.sphere(0.4), "yellow", { position = vec3(2, 2, 0) })
+soft.attach(balloon, { kind = "shell", mass = 0.05, pressure = 1.2, gravity_scale = -0.1, drag = 1 })
+
+wobble:push(vec3(60, 0, 0), jelly:world_position() + vec3(0, 0.5, 0), 0.5)
+```
+
+- A `"solid"` is filled with cells, `detail` of them along its longest side, and the drawn mesh hangs in them, so a detailed
+  model costs no more than a plain one. Its mesh has to be closed. A `"shell"` is the mesh itself with air inside: every
+  corner is simulated, so keep it simple; `pressure` changes while it runs.
+- `stiffness` is how often per second it swings back, whatever the mass: about 2 for jelly, 8 for foam, 30 for a tyre.
+  `plastic` makes it keep dents: 0.05 is clay.
+- `h:pin(point, radius, object)` hangs a part of it on an object: a bone, a car, a hand. A dynamic body feels the pull.
+  `h:unpin()` lets go. `pins` in the spec are there from the start and hang on the body above the object.
+- `h.volume` tells how far it is squeezed, `h.velocity` how fast it moves; `obj:on("collision", ...)` works as for any body.
+- The object follows its body, so children and `obj.position` do too; setting the position moves the whole body as it is.
+  `body`, joints and forces of the object do not apply to it: use the handle.
+- Cost is about the number of cells: 2 to 3 ms of a step for one body of `detail` 6, a third of that at 3. Nothing while it
+  lies still.
+- The mesh of a character that bones move cannot be soft. A scene file writes `[node.soft_body]` with the same keys.
+- A saved game or a rewind keeps where a soft body is, not how it is bent.
+
 ## Ropes and articulations
 
 `physics.rope(a, b, opts?)` builds a physical rope between two objects or world points: a chain of capsule segments

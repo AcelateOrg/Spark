@@ -42,7 +42,7 @@ fn at(v: &Vertex) -> Vec3 {
     Vec3::from_array(v.position)
 }
 
-fn mix(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
+pub(crate) fn mix(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
     let two = |a: [f32; 2], b: [f32; 2]| Vec2::from_array(a).lerp(Vec2::from_array(b), t).to_array();
     let three = |a: [f32; 3], b: [f32; 3]| Vec3::from_array(a).lerp(Vec3::from_array(b), t);
     let four = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
@@ -121,6 +121,20 @@ fn soup(sources: &[Source]) -> Vec<Tri> {
         }
     }
     out
+}
+
+/// Whether the surface of a mesh is closed, but for a few edges.
+pub fn is_closed(mesh: &MeshData) -> bool {
+    let tris = soup(&[Source { mesh, place: Mat4::IDENTITY, slot: 0 }]);
+    let eps = mesh.bounds().size().max_element() * 1e-5;
+    tris.len() >= 4 && eps > 0.0 && closed(&tris, eps)
+}
+
+/// The number of every point when those within `size` of one another count as one, and how many are left.
+pub fn weld(points: impl IntoIterator<Item = Vec3>, size: f32) -> (Vec<u32>, usize) {
+    let mut weld = Weld::new(size.max(f32::MIN_POSITIVE));
+    let ids = points.into_iter().map(|p| weld.add(p) as u32).collect();
+    (ids, weld.count)
 }
 
 /// Gives points that lie on one another one number.

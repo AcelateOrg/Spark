@@ -200,6 +200,8 @@ pub struct Object {
     pub sequence: Option<crate::sequence::Sequence>,
     /// What it plays: the `sound` component.
     pub sound: Option<crate::audio::SoundEmitter>,
+    /// Bends and wobbles instead of being rigid: the `soft_body` component.
+    pub soft_body: Option<crate::soft::SoftBody>,
     /// A level of pieces on a grid: the `blocks` component.
     pub blocks: Option<crate::blocks::Blocks>,
     /// Authored navigation obstacle component.
@@ -263,6 +265,7 @@ impl Object {
             && self.nav_agent.is_none()
             && self.sequence.is_none()
             && self.sound.is_none()
+            && self.soft_body.is_none()
             && self.blocks.is_none()
             && self.nav_obstacle.is_none()
             && self.script.is_none()
@@ -303,6 +306,7 @@ impl Object {
             nav_agent: None,
             sequence: None,
             sound: None,
+            soft_body: None,
             blocks: None,
             nav_obstacle: None,
             script: None,
@@ -719,6 +723,7 @@ impl Slot {
                 || o.animator.is_some()
                 || o.sequence.is_some()
                 || o.sound.is_some()
+                || o.soft_body.is_some()
                 || o.blocks.is_some()
         })
     }
@@ -1343,6 +1348,13 @@ impl Scene {
         slot.probe_edits.as_ref().map_or(0, |edits| edits.compatible_since(self.probe_before_draw(id)))
     }
 
+    /// The objects with a soft body, in the order of their ids.
+    pub fn soft_objects(&mut self) -> Vec<ObjectId> {
+        let mut out: Vec<ObjectId> = self.runtime_objects().filter(|(_, o)| o.soft_body.is_some()).map(|(id, _)| id).collect();
+        out.sort_unstable();
+        out
+    }
+
     /// The same order as Scene::iter, restricted to objects the three runtime sync passes need.
     /// Check direct edits only after the mutable borrow ended. The first pass prunes plain
     /// transforms and dead slots; subsequent passes reuse that work until another scene edit.
@@ -1660,6 +1672,7 @@ impl Scene {
                 ("particles", o.emitter.is_some()),
                 ("animator", o.animator.is_some()),
                 ("cloth", o.cloth.is_some()),
+                ("soft_body", o.soft_body.is_some()),
                 ("vehicle", o.vehicle.is_some()),
             ]
             .iter()

@@ -15,6 +15,8 @@ pub struct ClothMeshLease {
     owner: ObjectId,
     last_alias: Option<ObjectId>,
     exported: AtomicBool,
+    /// What a soft body was made of.
+    rest: Option<MeshId>,
 }
 
 /// A rewind entry owns only the meshes its payload references. Clones keep the same slots
@@ -50,8 +52,21 @@ fn draws(object: &Object, mesh: MeshId) -> bool {
 impl Assets {
     pub(crate) fn add_cloth_mesh(&mut self, owner: ObjectId, data: MeshData) -> MeshId {
         let id = self.add_mesh(data);
-        self.cloth_meshes.insert(id, Arc::new(ClothMeshLease { owner, last_alias: None, exported: AtomicBool::new(false) }));
+        self.cloth_meshes.insert(id, Arc::new(ClothMeshLease { owner, last_alias: None, exported: AtomicBool::new(false), rest: None }));
         id
+    }
+
+    /// The mesh a soft body is drawn as. `rest` is the one it was made of.
+    pub(crate) fn add_soft_mesh(&mut self, owner: ObjectId, rest: MeshId, data: MeshData) -> MeshId {
+        let id = self.add_mesh(data);
+        let lease = ClothMeshLease { owner, last_alias: None, exported: AtomicBool::new(false), rest: Some(rest) };
+        self.cloth_meshes.insert(id, Arc::new(lease));
+        id
+    }
+
+    /// The mesh as it was made: another one than `id` only for the mesh of a soft body.
+    pub fn rest_mesh(&self, id: MeshId) -> MeshId {
+        self.cloth_meshes.get(&id).and_then(|entry| entry.rest).unwrap_or(id)
     }
 
     pub(crate) fn owns_cloth_mesh(&self, owner: ObjectId, id: MeshId) -> bool {

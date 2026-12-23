@@ -47,6 +47,7 @@ use crate::reflection_probe::ReflectionProbeComponent;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
 use crate::scenery::{FoliageComponent, WaterComponent};
 use crate::sequence::Sequence;
+use crate::soft::SoftBody;
 use crate::spline::Spline;
 use crate::terrain::TerrainComponent;
 use crate::trail::TrailSpec;
@@ -133,6 +134,7 @@ pub fn registry() -> &'static Registry {
             component::<NavAgent>(),
             component::<Sequence>(),
             component::<SoundEmitter>(),
+            component::<SoftBody>(),
             component::<NavObstacle>(),
         ],
     };
@@ -326,6 +328,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("nav_agent", FieldDecision::Component("nav_agent")),
     ("sequence", FieldDecision::Component("sequence")),
     ("sound", FieldDecision::Component("sound")),
+    ("soft_body", FieldDecision::Component("soft_body")),
     ("blocks", FieldDecision::Component("blocks")),
     ("nav_obstacle", FieldDecision::Component("nav_obstacle")),
     ("tags", FieldDecision::Free("tags")),
@@ -745,6 +748,24 @@ impl Component for SoundEmitter {
     }
     fn clear(o: &mut Object) -> bool {
         o.sound.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for SoftBody {
+    const NAME: &'static str = "soft_body";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("soft");
+    fn load(o: &Object) -> Option<Self> {
+        o.soft_body.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.soft_body = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.soft_body.take().is_some()
     }
     fn create() -> Option<Self> {
         Some(Self::default())

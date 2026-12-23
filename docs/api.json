@@ -3918,6 +3918,100 @@
       ]
     },
     {
+      "name": "SoftPin",
+      "def": "{ point: vector, radius: number? }",
+      "doc": "Points of a soft body that are held in place from the start: those within `radius` of `point`, in the object's space.",
+      "fields": [
+        {
+          "name": "point",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "SoftSpec",
+      "def": "{ kind: (\"solid\" | \"shell\")?, detail: number?, mass: number?, stiffness: number?, damping: number?, pressure: number?, plastic: number?, friction: number?, bounciness: number?, gravity_scale: number?, drag: number?, self_collide: boolean?, layer: string?, pins: { SoftPin }?, }",
+      "doc": "Options of `soft.attach`.",
+      "fields": [
+        {
+          "name": "kind",
+          "ty": "(\"solid\" | \"shell\")?",
+          "doc": "\"solid\": full of the same stuff (jelly, rubber, clay); the mesh has to be closed. \"shell\": a skin with air in it (a\nballoon, a ball); at most 8000 triangles.\nDefault \"solid\"."
+        },
+        {
+          "name": "detail",
+          "ty": "number?",
+          "doc": "Cells along the longest side, 1..32: how fine it bends. Longer edges of the mesh are split. The cost of a solid\ngrows with the cube of it.\nDefault 5."
+        },
+        {
+          "name": "mass",
+          "ty": "number?",
+          "doc": "Kilograms. Default 10."
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": "How quickly it springs back, in Hz: 2 is a jelly, 8 rubber foam, 30 a tyre.\nDefault 8."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "0 wobbles on, 1 comes back once.\nDefault 0.3."
+        },
+        {
+          "name": "pressure",
+          "ty": "number?",
+          "doc": "Air in a shell: 1 is as much as it was made with, 0 an empty bag, 1.5 a balloon about to burst.\nDefault 1."
+        },
+        {
+          "name": "plastic",
+          "ty": "number?",
+          "doc": "Stretch beyond which it stays bent, as a share of the length: 0.05 is clay.\nDefault 0 (always comes back)."
+        },
+        {
+          "name": "friction",
+          "ty": "number?",
+          "doc": "Default 0.6."
+        },
+        {
+          "name": "bounciness",
+          "ty": "number?",
+          "doc": "0..1, default 0."
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number?",
+          "doc": "Default 1."
+        },
+        {
+          "name": "drag",
+          "ty": "number?",
+          "doc": "Share of the speed that the air takes per second. Default 0."
+        },
+        {
+          "name": "self_collide",
+          "ty": "boolean?",
+          "doc": "Whether its folds stop at one another. Costs more.\nDefault false."
+        },
+        {
+          "name": "layer",
+          "ty": "string?",
+          "doc": "Collision layer."
+        },
+        {
+          "name": "pins",
+          "ty": "{ SoftPin }?",
+          "doc": "Held by the nearest object above it that has a body, or by the world."
+        }
+      ]
+    },
+    {
       "name": "TerrainLayer",
       "def": "{ texture: Texture | string, normal_map: (Texture | string)?, tiling: number?, surface: string?, }",
       "doc": "One material layer of a terrain.",
@@ -11732,6 +11826,126 @@
       "doc": "A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and\nfills the read-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error."
     },
     {
+      "name": "SoftBody",
+      "fields": [
+        {
+          "name": "stiffness",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "damping",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "pressure",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "plastic",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "friction",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "bounciness",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "velocity",
+          "ty": "vector",
+          "doc": "Mean velocity of its points."
+        },
+        {
+          "name": "read volume",
+          "ty": "number",
+          "doc": "Its volume next to the one it was made with: 0.7 = squeezed by a third. 1 for an open mesh."
+        },
+        {
+          "name": "read resting",
+          "ty": "boolean",
+          "doc": "Whether it lies still."
+        }
+      ],
+      "methods": [
+        {
+          "name": "push",
+          "generics": "",
+          "params": [
+            {
+              "name": "impulse",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "point",
+              "ty": "vector?",
+              "optional": true
+            },
+            {
+              "name": "radius",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "An impulse in N·s on the points within `radius` (default 0.25) of a point of the world; without a point on all of it."
+        },
+        {
+          "name": "pin",
+          "generics": "",
+          "params": [
+            {
+              "name": "point",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "radius",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "to",
+              "ty": "Object?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Holds the points within `radius` (default 0.25) of a point of the world, at `to` or where they are. A dynamic body is\npulled by what hangs on it. The nearest point is held in any case."
+        },
+        {
+          "name": "unpin",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Lets go of everything that is held."
+        },
+        {
+          "name": "reset",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Back to the shape it was made with, where the object is."
+        },
+        {
+          "name": "detach",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Makes the object rigid again, with its own mesh and no body."
+        }
+      ],
+      "doc": "Handle of a soft body. What it does reaches the body at the next fixed step."
+    },
+    {
       "name": "Cloth",
       "fields": [
         {
@@ -15605,6 +15819,47 @@
         }
       ],
       "doc": "Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners."
+    },
+    {
+      "name": "soft",
+      "members": [
+        {
+          "Function": {
+            "name": "attach",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "SoftSpec?",
+                "optional": true
+              }
+            ],
+            "ret": "SoftBody",
+            "doc": "Makes `obj` soft and returns its handle. It takes the place of a `body`. Unknown keys are errors."
+          }
+        },
+        {
+          "Function": {
+            "name": "of",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "SoftBody",
+            "doc": "The handle of an object that is soft already: authored as [node.soft_body] or attached earlier. Errors if it is not."
+          }
+        }
+      ],
+      "doc": "Meshes that bend, squash and spring back: jelly, rubber, clay, balloons."
     },
     {
       "name": "terrain",
@@ -27110,6 +27365,222 @@
             "luau_type": "boolean",
             "doc": "",
             "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "soft_body",
+        "doc": "The `soft_body` component. It takes the place of a `body`.",
+        "required": false,
+        "lua_scope": "handle:soft",
+        "fields": [
+          {
+            "name": "kind",
+            "kind": "enum",
+            "luau_type": "\"solid\" | \"shell\"",
+            "doc": "",
+            "default": "solid",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "solid",
+                "doc": "Full of the same stuff: jelly, rubber, flesh.",
+                "fields": []
+              },
+              {
+                "name": "shell",
+                "doc": "A skin with air in it: a balloon, a ball, an airbag.",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "detail",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Cells along the longest side. More of them bend in finer folds and cost more.",
+            "default": 5,
+            "range": {
+              "min": 1.0,
+              "max": 32.0,
+              "clamp": true
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "mass",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "",
+            "default": 10.0,
+            "range": {
+              "min": 0.001,
+              "max": 1000000.0,
+              "clamp": true
+            },
+            "step": 0.1,
+            "unit": "kg",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "stiffness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How quickly it springs back.",
+            "default": 8.0,
+            "range": {
+              "min": 0.1,
+              "max": 120.0,
+              "clamp": true
+            },
+            "step": 0.1,
+            "unit": "Hz",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "damping",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "0 = wobbles on, 1 = comes back once.",
+            "default": 0.3,
+            "range": {
+              "min": 0.0,
+              "max": 10.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "pressure",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Air in a shell: 1 = as much as it was made with.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 10.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "plastic",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Stretch beyond which it stays bent, as a share of the length; 0 = always comes back.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "friction",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "",
+            "default": 0.6,
+            "range": {
+              "min": 0.0,
+              "max": 10.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "bounciness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "gravity_scale",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "",
+            "default": 1.0,
+            "step": 0.1,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "drag",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Share of the speed that the air takes, per second.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 100.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "self_collide",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Its folds do not go through one another.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layer",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Collision layer; empty = default.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "pins",
+            "kind": "list",
+            "luau_type": "{ SoftPin }",
+            "doc": "What is held: by the nearest body above the object, or by the world.",
+            "default": [],
             "read_only": false,
             "hidden": false,
             "transient": false

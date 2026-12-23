@@ -212,6 +212,7 @@ pub fn component_icon(name: &str) -> &'static str {
         "body2d" => icon::BODY_2D,
         "vehicle" => icon::VEHICLE,
         "cloth" => icon::CLOTH,
+        "soft_body" => icon::BODY,
         "light" => icon::POINT_LIGHT,
         "camera" => icon::CAMERA,
         "particles" => icon::PARTICLES,
@@ -242,7 +243,7 @@ pub fn component_color(name: &str) -> Color32 {
         "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "water" | "foliage" | "terrain" => {
             Color32::from_rgb(0xd8, 0x7a, 0xd0)
         }
-        "body" | "body2d" | "vehicle" | "destructible" | "nav_agent" | "nav_obstacle" => INFO,
+        "body" | "body2d" | "soft_body" | "vehicle" | "destructible" | "nav_agent" | "nav_obstacle" => INFO,
         "light" => WARN,
         "camera" | "camera_rig" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
         "animator" | "script" => OK,

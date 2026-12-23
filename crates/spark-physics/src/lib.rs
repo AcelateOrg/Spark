@@ -14,6 +14,7 @@ mod compound;
 mod contacts;
 mod convex;
 mod planar;
+mod soft;
 mod vehicle;
 
 pub use collider_debug::ColliderDebug;
@@ -73,6 +74,23 @@ fn live_body_cursor(ids: impl Iterator<Item = (ObjectId, BodyKind)>) -> impl FnM
         }
         None
     }
+}
+
+fn layer_bit(layers: &mut Vec<String>, name: &str) -> Result<u32, String> {
+    let name = layer_name(name);
+    if let Some(i) = layers.iter().position(|l| l == name) {
+        return Ok(1 << i);
+    }
+    if layers.len() >= MAX_LAYERS {
+        return Err(format!("physics: layer '{name}' would exceed the {MAX_LAYERS} collision layers"));
+    }
+    layers.push(name.to_string());
+    Ok(1 << (layers.len() - 1))
+}
+
+fn groups_of(bit: u32, filters: &[u32]) -> InteractionGroups {
+    let with = Group::from_bits_retain(filters[bit.trailing_zeros() as usize]);
+    InteractionGroups::new(Group::from_bits_retain(bit), with, InteractionTestMode::And)
 }
 
 fn rv(v: Vec3) -> rp::Vector {
@@ -385,6 +403,7 @@ pub struct RapierBackend {
     error: Option<String>,
     /// See [`RapierBackend::split_precision`].
     split: bool,
+    softs: soft::Softs,
 }
 
 /// The rapier handle of one joint: an articulation or a classic impulse joint.
@@ -432,6 +451,7 @@ impl RapierBackend {
             block_owners: BTreeSet::new(),
             error: None,
             split: false,
+            softs: soft::Softs::default(),
         }
     }
 
@@ -442,15 +462,7 @@ impl RapierBackend {
 
     /// The bit of a layer. A name beyond [`MAX_LAYERS`] is an error, never an alias of the last bit.
     fn layer_bit(&mut self, name: &str) -> Result<u32, String> {
-        let name = layer_name(name);
-        if let Some(i) = self.layers.iter().position(|l| l == name) {
-            return Ok(1 << i);
-        }
-        if self.layers.len() >= MAX_LAYERS {
-            return Err(format!("physics: layer '{name}' would exceed the {MAX_LAYERS} collision layers"));
-        }
-        self.layers.push(name.to_string());
-        Ok(1 << (self.layers.len() - 1))
+        layer_bit(&mut self.layers, name)
     }
 
     /// Bit of every layer and the layers it collides with. Recomputed every step: 32 entries.
@@ -476,8 +488,9 @@ impl RapierBackend {
         if !opts.sensors {
             filter = filter.exclude_sensors();
         }
-        if let Some(e) = opts.ignore.and_then(|id| self.entries.get(&id)) {
-            filter = filter.exclude_rigid_body(e.body);
+        let ignored = opts.ignore.and_then(|id| self.entries.get(&id).map(|e| e.body).or_else(|| self.softs.object_body(&self.world, id)));
+        if let Some(body) = ignored {
+            filter = filter.exclude_rigid_body(body);
         }
         if let Some(e) = opts.ignore.and_then(|id| self.terrain_colliders.get(&id)).and_then(|body| self.entries.get(body)) {
             filter = filter.exclude_collider(e.collider);
@@ -742,7 +755,12 @@ impl RapierBackend {
 
     /// Brings rapier in line with the scene (creates / removes / updates bodies; applies impulses when a step follows).
     fn sync_bodies(&mut self, world: &mut World, step: bool) -> Result<(), String> {
-        let ids: Vec<_> = world.scene.body_objects().filter_map(|(id, o)| o.body.as_ref().map(|b| (id, b.kind))).collect();
+        let ids: Vec<_> = world
+            .scene
+            .body_objects()
+            .filter(|(_, o)| o.soft_body.is_none())
+            .filter_map(|(id, o)| o.body.as_ref().map(|b| (id, b.kind)))
+            .collect();
         // A kind change replaces the body too. Retire the entire sorted batch together:
         // scan the joint graph once, leaf first, instead of once for each changed body.
         let mut live_kind = live_body_cursor(ids.iter().copied());
@@ -831,11 +849,7 @@ impl RapierBackend {
                     special: body.one_way || body.conveyor != Vec3::ZERO || world.blocks.body(id).is_some(),
                     sensor: body.sensor,
                     still: body.kind == BodyKind::Static && !body.sensor,
-                    groups: InteractionGroups::new(
-                        Group::from_bits_retain(bit),
-                        Group::from_bits_retain(filters[bit.trailing_zeros() as usize]),
-                        InteractionTestMode::And,
-                    ),
+                    groups: groups_of(bit, &filters),
                 },
             };
             if let Some(e) = self.entries.get_mut(&id) {
@@ -1231,8 +1245,15 @@ impl RapierBackend {
         }
     }
 
+    fn sync_softs(&mut self, world: &mut World) -> Result<(), String> {
+        let filters = self.layer_filters(world)?;
+        let Self { softs, layers, world: physics, entries, .. } = self;
+        let groups = |name: &str| layer_bit(layers, name).map(|bit| groups_of(bit, &filters));
+        softs.sync(physics, world, groups, |id| entries.get(&id).map(|e| e.body))
+    }
+
     /// Gravity, wind and thick air of the zones, for the bodies that touch them.
-    fn apply_zones(&mut self, world: &World, dt: f32) {
+    fn apply_zones(&mut self, world: &mut World, dt: f32) {
         let mut pulls: BTreeMap<ObjectId, Pull> = BTreeMap::new();
         for &id in &world.physics().zones {
             let Some(zone) = world.scene.get(id).and_then(|o| o.body.as_ref()).and_then(|b| b.zone) else { continue };
@@ -1246,6 +1267,7 @@ impl RapierBackend {
                 zone.add(&world.scene, id, sv(rb.center_of_mass()), pulls.entry(other).or_default());
             }
         }
+        self.softs.push(&mut self.world, world, &mut pulls, dt);
         for (id, e) in &mut self.entries {
             let pull = pulls.remove(id).unwrap_or_default();
             if pull == Pull::default() && e.pull == pull {
@@ -1339,6 +1361,10 @@ impl PhysicsBackend for RapierBackend {
         // Buoyancy samples the colliders it built, so it would float at the place the body left.
         self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
 
+        if let Err(e) = self.sync_softs(world) {
+            self.error = Some(e);
+            return;
+        }
         self.apply_water(world, dt);
         self.split_precision(!ropes && (joints || water));
         self.apply_zones(world, dt);
@@ -1351,6 +1377,7 @@ impl PhysicsBackend for RapierBackend {
         let hooks = contacts::Hooks::new(&self.entries, &self.block_owners, &self.world.colliders);
         self.world.step_with_events(&hooks, &collector);
         self.write_back(world);
+        self.softs.write_back(&mut self.world, world);
         self.tear_joints(world, dt);
 
         while let Ok(event) = collision_recv.try_recv() {
@@ -1498,6 +1525,7 @@ impl PhysicsBackend for RapierBackend {
                 multibody.forward_kinematics(&world.bodies, true);
             }
         }
+        self.softs.shift(world, by);
         world.bodies.propagate_modified_body_positions_to_colliders(&mut world.colliders);
         for (handle, collider) in world.colliders.iter() {
             world.broad_phase.set_aabb(&world.integration_parameters, handle, collider.compute_aabb());
@@ -1510,6 +1538,7 @@ impl PhysicsBackend for RapierBackend {
         self.joints.clear();
         self.error = None;
         self.entries.clear();
+        self.softs = soft::Softs::default();
         self.terrain_heights.clear();
         self.big_terrains.clear();
         self.terrain_colliders.clear();

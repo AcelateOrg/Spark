@@ -2601,6 +2601,77 @@ export type ClothSpec = {
     colliders: { (Object | { center: vector, radius: number }) }?,
 }
 
+-- Points of a soft body that are held in place from the start: those within `radius` of `point`, in the object's space.
+export type SoftPin = { point: vector, radius: number? }
+
+-- Options of `soft.attach`.
+export type SoftSpec = {
+    -- "solid": full of the same stuff (jelly, rubber, clay); the mesh has to be closed. "shell": a skin with air in it (a
+    -- balloon, a ball); at most 8000 triangles.
+    -- Default "solid".
+    kind: ("solid" | "shell")?,
+    -- Cells along the longest side, 1..32: how fine it bends. Longer edges of the mesh are split. The cost of a solid
+    -- grows with the cube of it.
+    -- Default 5.
+    detail: number?,
+    -- Kilograms. Default 10.
+    mass: number?,
+    -- How quickly it springs back, in Hz: 2 is a jelly, 8 rubber foam, 30 a tyre.
+    -- Default 8.
+    stiffness: number?,
+    -- 0 wobbles on, 1 comes back once.
+    -- Default 0.3.
+    damping: number?,
+    -- Air in a shell: 1 is as much as it was made with, 0 an empty bag, 1.5 a balloon about to burst.
+    -- Default 1.
+    pressure: number?,
+    -- Stretch beyond which it stays bent, as a share of the length: 0.05 is clay.
+    -- Default 0 (always comes back).
+    plastic: number?,
+    -- Default 0.6.
+    friction: number?,
+    -- 0..1, default 0.
+    bounciness: number?,
+    -- Default 1.
+    gravity_scale: number?,
+    -- Share of the speed that the air takes per second. Default 0.
+    drag: number?,
+    -- Whether its folds stop at one another. Costs more.
+    -- Default false.
+    self_collide: boolean?,
+    -- Collision layer.
+    layer: string?,
+    -- Held by the nearest object above it that has a body, or by the world.
+    pins: { SoftPin }?,
+}
+
+-- Handle of a soft body. What it does reaches the body at the next fixed step.
+declare extern type SoftBody with
+    stiffness: number
+    damping: number
+    pressure: number
+    plastic: number
+    friction: number
+    bounciness: number
+    -- Mean velocity of its points.
+    velocity: vector
+    -- Its volume next to the one it was made with: 0.7 = squeezed by a third. 1 for an open mesh.
+    read volume: number
+    -- Whether it lies still.
+    read resting: boolean
+    -- An impulse in N·s on the points within `radius` (default 0.25) of a point of the world; without a point on all of it.
+    function push(self, impulse: vector, point: vector?, radius: number?): ()
+    -- Holds the points within `radius` (default 0.25) of a point of the world, at `to` or where they are. A dynamic body is
+    -- pulled by what hangs on it. The nearest point is held in any case.
+    function pin(self, point: vector, radius: number?, to: Object?): ()
+    -- Lets go of everything that is held.
+    function unpin(self): ()
+    -- Back to the shape it was made with, where the object is.
+    function reset(self): ()
+    -- Makes the object rigid again, with its own mesh and no body.
+    function detach(self): ()
+end
+
 -- A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
 declare extern type Cloth with
     -- World-space wind in m/s; NaN and infinity are errors.
@@ -3580,6 +3651,14 @@ declare cloth: {
     attach: (obj: Object, spec: ClothSpec) -> Cloth,
     -- The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none.
     of: (obj: Object) -> Cloth,
+}
+
+-- Meshes that bend, squash and spring back: jelly, rubber, clay, balloons.
+declare soft: {
+    -- Makes `obj` soft and returns its handle. It takes the place of a `body`. Unknown keys are errors.
+    attach: (obj: Object, spec: SoftSpec?) -> SoftBody,
+    -- The handle of an object that is soft already: authored as [node.soft_body] or attached earlier. Errors if it is not.
+    of: (obj: Object) -> SoftBody,
 }
 
 -- CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.

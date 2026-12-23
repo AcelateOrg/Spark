@@ -1399,6 +1399,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.nav_agent = o.nav_agent;
     d.sequence = o.sequence;
     d.sound = o.sound;
+    d.soft_body = o.soft_body;
     d.blocks = o.blocks;
     d.nav_obstacle = o.nav_obstacle;
     // The animator is plain data of the object (no handles), so a level with one keeps it on the way in; capture reads it

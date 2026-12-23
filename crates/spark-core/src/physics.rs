@@ -1084,6 +1084,7 @@ pub struct Physics {
     pub(crate) next_rope: u64,
     /// Only cloths following live nodes need to publish again after the animation pose.
     pub(crate) posed_cloths: BTreeSet<ObjectId>,
+    pub soft: crate::soft::SoftBodies,
     /// Water volumes by handle. Made by code, like joints.
     waters: BTreeMap<u64, Water>,
     next_water: u64,
@@ -1119,6 +1120,7 @@ impl Default for Physics {
             ropes: BTreeMap::new(),
             next_rope: 0,
             posed_cloths: BTreeSet::new(),
+            soft: Default::default(),
             waters: BTreeMap::new(),
             next_water: 0,
             water_time: 0.0,
@@ -1184,6 +1186,7 @@ impl Physics {
     pub(crate) fn remove_object(&mut self, id: ObjectId) {
         self.ragdolls.remove(&id);
         self.posed_cloths.remove(&id);
+        self.soft.remove(id);
     }
     /// Moves the collisions of the frame that just ended into [`Physics::recent`] and clears `events` (frame runner).
     pub(crate) fn end_frame_events(&mut self, frame: u64) {
@@ -1465,6 +1468,7 @@ impl Physics {
         self.ragdolls.clear();
         self.ropes.clear();
         self.posed_cloths.clear();
+        self.soft.clear();
         self.waters.clear();
         self.next_water = 0;
         self.water_time = 0.0;

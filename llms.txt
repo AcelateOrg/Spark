@@ -38,6 +38,7 @@
 - [Terrain](docs/api/terrain.md): Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](docs/api/vehicles.md): Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](docs/api/cloth.md): Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Soft bodies](docs/api/soft-bodies.md): Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
 - [Trails, lines and splines](docs/api/trails.md): Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](docs/api/physics-2d.md): The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](docs/api/drawing.md): 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.

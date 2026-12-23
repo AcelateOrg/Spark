@@ -54,6 +54,7 @@ use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
 use crate::scenery::{FoliageComponent, WaterComponent};
 use crate::sequence::Sequence;
+use crate::soft::SoftBody;
 use crate::terrain::TerrainComponent;
 use crate::vehicle::Vehicle;
 use crate::world::World;
@@ -245,6 +246,8 @@ pub struct NodeDoc {
     pub nav_agent: Option<NavAgent>,
     pub sequence: Option<Sequence>,
     pub sound: Option<SoundEmitter>,
+    /// How soft it is, when it is.
+    pub soft_body: Option<SoftBody>,
     pub blocks: Option<Blocks>,
     pub nav_obstacle: Option<NavObstacle>,
     pub mesh: Option<MeshState>,
@@ -285,6 +288,7 @@ impl Clone for NodeDoc {
             nav_agent: n.nav_agent.clone(),
             sequence: n.sequence.clone(),
             sound: n.sound.clone(),
+            soft_body: n.soft_body.clone(),
             blocks: n.blocks.clone(),
             nav_obstacle: n.nav_obstacle.clone(),
             mesh: n.mesh.clone(),
@@ -332,6 +336,7 @@ impl Default for NodeDoc {
             nav_agent: None,
             sequence: None,
             sound: None,
+            soft_body: None,
             blocks: None,
             nav_obstacle: None,
             mesh: None,
@@ -407,6 +412,7 @@ pub enum ComponentState {
     NavAgent(Option<NavAgent>),
     Sequence(Option<Sequence>),
     Sound(Option<SoundEmitter>),
+    SoftBody(Option<SoftBody>),
     Blocks(Option<Blocks>),
     NavObstacle(Option<NavObstacle>),
     Mesh(Option<MeshState>),
@@ -443,6 +449,7 @@ impl ComponentState {
             ComponentState::NavAgent(_) => "nav_agent",
             ComponentState::Sequence(_) => "sequence",
             ComponentState::Sound(_) => "sound",
+            ComponentState::SoftBody(_) => "soft_body",
             ComponentState::Blocks(_) => "blocks",
             ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
@@ -476,6 +483,7 @@ impl ComponentState {
                 | ComponentState::NavAgent(None)
                 | ComponentState::Sequence(None)
                 | ComponentState::Sound(None)
+                | ComponentState::SoftBody(None)
                 | ComponentState::Blocks(None)
                 | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
@@ -719,6 +727,7 @@ impl World {
         o.nav_agent = n.nav_agent.clone();
         o.sequence = n.sequence.clone();
         o.sound = n.sound.clone();
+        o.soft_body = n.soft_body.clone();
         o.blocks = n.blocks.clone();
         o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
@@ -827,6 +836,7 @@ impl World {
                 nav_agent: ob.nav_agent.clone(),
                 sequence: ob.sequence.clone(),
                 sound: ob.sound.clone(),
+                soft_body: ob.soft_body.clone(),
                 blocks: ob.blocks.clone(),
                 nav_obstacle: ob.nav_obstacle.clone(),
                 mesh: self.mesh_state(ob),
@@ -1093,7 +1103,11 @@ impl World {
     }
 
     pub(crate) fn mesh_state(&self, o: &Object) -> Option<MeshState> {
-        let doc = |m: MeshId| MeshDoc { source: self.assets.mesh_source(m).clone(), handle: Some(m) };
+        // A soft body is written with the mesh it was made of, not with the bent one.
+        let doc = |m: MeshId| {
+            let m = self.assets.rest_mesh(m);
+            MeshDoc { source: self.assets.mesh_source(m).clone(), handle: Some(m) }
+        };
         o.mesh.map(|m| MeshState { mesh: doc(m), lod: o.lod.iter().map(|&(d, m)| (d, doc(m))).collect() })
     }
 
@@ -1124,6 +1138,7 @@ impl World {
             "nav_agent" => ComponentState::NavAgent(o.nav_agent.clone()),
             "sequence" => ComponentState::Sequence(o.sequence.clone()),
             "sound" => ComponentState::Sound(o.sound.clone()),
+            "soft_body" => ComponentState::SoftBody(o.soft_body.clone()),
             "blocks" => ComponentState::Blocks(o.blocks.clone()),
             "nav_obstacle" => ComponentState::NavObstacle(o.nav_obstacle.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
@@ -1164,6 +1179,7 @@ impl World {
             ComponentState::NavAgent(a) => self.scene[oid].nav_agent = a,
             ComponentState::Sequence(s) => self.scene[oid].sequence = s,
             ComponentState::Sound(s) => self.scene[oid].sound = s,
+            ComponentState::SoftBody(s) => self.scene[oid].soft_body = s,
             ComponentState::Blocks(b) => self.scene[oid].blocks = b,
             ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {

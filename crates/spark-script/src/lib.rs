@@ -64,6 +64,7 @@ mod scene_api;
 mod sequence;
 mod shader;
 mod skeleton2d;
+mod soft;
 mod spline;
 mod subtitles;
 mod synth;

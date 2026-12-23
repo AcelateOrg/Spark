@@ -33,6 +33,7 @@ pub(super) fn describe(name: &'static str) -> Description {
         "body2d" => (13, t("inspect_ui.physics"), t("inspect_ui.name_body2d"), t("inspect_ui.about_body2d")),
         "vehicle" => (14, t("inspect_ui.physics"), t("inspect_ui.name_vehicle"), t("inspect_ui.about_vehicle")),
         "cloth" => (15, t("inspect_ui.physics"), t("inspect_ui.name_cloth"), t("inspect_ui.about_cloth")),
+        "soft_body" => (15, t("inspect_ui.physics"), t("inspect_ui.name_soft_body"), t("inspect_ui.about_soft_body")),
         "destructible" => (16, t("inspect_ui.physics"), t("inspect_ui.name_destructible"), t("inspect_ui.about_destructible")),
         "animator" => (17, t("inspect_ui.motion"), t("inspect_ui.name_animator"), t("inspect_ui.about_animator")),
         "particles" => (18, t("inspect_ui.motion"), t("inspect_ui.name_particles"), t("inspect_ui.about_particles")),

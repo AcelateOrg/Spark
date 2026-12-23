@@ -31,6 +31,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Soft bodies](api/soft-bodies.md) - Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
 - [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
@@ -280,6 +281,12 @@ Thousands of copies in a few draw calls: placed by hand, or grass and forests gr
 `cloth.attach` replaces an object's mesh with a simulated grid and returns its handle.
 
 [Read Cloth](api/cloth.md#cloth).
+
+## Soft bodies
+
+`soft.attach` makes the mesh of an object bend and spring back, and returns its handle.
+
+[Read Soft bodies](api/soft-bodies.md#soft-bodies).
 
 ## Ropes and articulations
 

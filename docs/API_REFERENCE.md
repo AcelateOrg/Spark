@@ -332,6 +332,15 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `Cloth` (class) - A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
 - `ClothSpec` (type) - Options of `cloth.attach`. Omitted keys use the defaults below.
 
+## Soft bodies
+
+[Soft bodies](api/soft-bodies.md) - Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
+
+- `soft` (table) - Meshes that bend, squash and spring back: jelly, rubber, clay, balloons.
+- `SoftBody` (class) - Handle of a soft body. What it does reaches the body at the next fixed step.
+- `SoftSpec` (type) - Options of `soft.attach`.
+- `SoftPin` (type) - Points of a soft body that are held in place from the start: those within `radius` of `point`, in the object's space.
+
 ## Trails, lines and splines
 
 [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.

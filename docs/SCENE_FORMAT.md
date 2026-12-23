@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
+`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.soft_body]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
 `[node.animator]`, `[node.reflection_probe]`, `[node.nav_agent]`, `[node.nav_obstacle]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
@@ -171,6 +171,7 @@ grip = 0.9
 - `tracks = { speed = 14, turn = 60 }` makes a tank, `balance = {}` a motorcycle; `thrusters = [{ position, direction, force, top_speed,
   medium, control, swing }]` and `wings = [{ position, up, area, aspect, stall, angle, control, swing }]` make boats and planes.
 - The driver inputs and the per-wheel contact state are runtime state: they are never written and cannot be set here.
+  A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
 
 ### Cloth
 
@@ -194,7 +195,22 @@ gravity_scale = 0.9
 - `pins` lists the particles that follow the node (row 0 is the top). Omitted keys keep their defaults.
 - Colliders (they name objects) and the simulated particles are runtime state: a script sets colliders through
   `cloth.of(obj)`, and the particles are never written.
-  A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
+
+### Soft bodies
+
+`[node.soft_body]` makes the node's mesh bend and spring back. It takes the place of a body.
+
+```toml
+[node.soft_body]
+kind = "solid"
+detail = 6
+mass = 20.0
+stiffness = 4.0
+damping = 0.2
+pins = [{ point = [0.0, 0.5, 0.0], radius = 0.1 }]
+```
+
+- The keys and defaults are those of `soft.attach`; see [Soft bodies](api/soft-bodies.md). `pins` are in the node's space.
 
 ### Trails and lines
 

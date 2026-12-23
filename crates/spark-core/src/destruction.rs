@@ -18,6 +18,8 @@ use crate::scene::{Object, ObjectId, Transform};
 use crate::world::World;
 
 mod shape;
+pub(crate) use shape::mix;
+pub use shape::{is_closed, weld};
 
 /// Fewest chunks a destructible object may have.
 pub const MIN_PIECES: u32 = 2;

@@ -471,6 +471,13 @@ pub const PAGES: &[Page] = &[
         items: &["table:cloth", "class:Cloth", "type:ClothSpec"],
     },
     Page {
+        id: "soft-bodies",
+        title: "Soft bodies",
+        summary: "Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.",
+        sections: &[section("Soft bodies", "`soft.attach` makes the mesh of an object bend and spring back, and returns its handle.")],
+        items: &["table:soft", "class:SoftBody", "type:SoftSpec", "type:SoftPin"],
+    },
+    Page {
         id: "trails",
         title: "Trails, lines and splines",
         summary: "Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.",
