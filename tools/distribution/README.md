@@ -19,6 +19,9 @@ On Linux x64, both programs need ALSA, libudev, D-Bus (`libdbus-1.so.3`) and
 libstdc++. For interactive use, run in an X11 or Wayland session with a Vulkan
 driver. Check the release notes for the library versions required by your build.
 
+On macOS, Spark needs Apple Silicon. A preview that is not notarized is held back at the first start: allow it under
+System Settings, Privacy & Security.
+
 ## Make a playable game
 
 ```sh
