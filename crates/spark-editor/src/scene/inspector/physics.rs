@@ -91,6 +91,9 @@ pub(super) fn variant(path: &str, name: &str) -> Option<&'static str> {
     if path.starts_with("body2d.") && name == "box" {
         return Some(t("physics_fields.rectangle"));
     }
+    if name == "polygon" {
+        return Some(t("property.polygon"));
+    }
     label(name)
 }
 

@@ -1068,6 +1068,7 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
                 "near" => "studio.camera_near",
                 "far" => "studio.camera_far",
                 "ortho" => "studio.camera_ortho",
+                "layers" => "property.layers",
                 _ => return None,
             }));
         }
@@ -1106,6 +1107,8 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
         "sky.bottom" => t("inspector.env_bottom"),
         "sky.blend" => t("inspector.env_blend"),
         "sky.lighting" => t("inspector.env_lighting"),
+        "sky.cubemap" => t("property.cubemap"),
+        "sun.layers" => t("property.layers"),
         _ => return None,
     })
 }
