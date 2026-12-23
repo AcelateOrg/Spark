@@ -7948,7 +7948,7 @@
         },
         {
           "name": "kind",
-          "ty": "\"surface\" | \"post\"",
+          "ty": "\"surface\" | \"post\" | \"compute\"",
           "doc": ""
         },
         {
@@ -7972,6 +7972,31 @@
           "doc": ""
         },
         {
+          "name": "buffer1",
+          "ty": "GpuBuffer?",
+          "doc": "arrays of vec4<f32> in WGSL: a compute shader reads and writes all four, a surface or post shader reads the first two"
+        },
+        {
+          "name": "buffer2",
+          "ty": "GpuBuffer?",
+          "doc": ""
+        },
+        {
+          "name": "buffer3",
+          "ty": "GpuBuffer?",
+          "doc": ""
+        },
+        {
+          "name": "buffer4",
+          "ty": "GpuBuffer?",
+          "doc": ""
+        },
+        {
+          "name": "output",
+          "ty": "Texture?",
+          "doc": "what a compute shader writes with textureStore(output, ...); made with Texture.compute"
+        },
+        {
           "name": "[string]",
           "ty": "any",
           "doc": "`shader.<param>` reads / writes a field of `struct Params` in the WGSL code (any name)."
@@ -7990,8 +8015,104 @@
           ],
           "ret": "()",
           "doc": ""
+        },
+        {
+          "name": "run",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "z",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "compute shaders: calls `compute` for x * y * z ids before the next picture, with the fields as they are now"
         }
       ],
+      "doc": ""
+    },
+    {
+      "name": "GpuBuffer",
+      "fields": [
+        {
+          "name": "count",
+          "ty": "number",
+          "doc": "elements; 0 once it is freed"
+        }
+      ],
+      "methods": [
+        {
+          "name": "write",
+          "generics": "",
+          "params": [
+            {
+              "name": "values",
+              "ty": "{ number } | buffer",
+              "optional": false
+            },
+            {
+              "name": "first",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "a flat list of numbers (4 per element) or a buffer of f32, from element `first` on (counted from 1)"
+        },
+        {
+          "name": "read",
+          "generics": "",
+          "params": [
+            {
+              "name": "first",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "count",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "GpuRead",
+          "doc": "asks for elements; they arrive some frames later"
+        },
+        {
+          "name": "free",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": ""
+        }
+      ],
+      "doc": "Numbers on the GPU, four in every element."
+    },
+    {
+      "name": "GpuRead",
+      "fields": [
+        {
+          "name": "ready",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "data",
+          "ty": "buffer?",
+          "doc": "f32 numbers, 16 bytes per element; nil until it is ready"
+        }
+      ],
+      "methods": [],
       "doc": ""
     },
     {
@@ -14262,6 +14383,47 @@
             ],
             "ret": "Texture",
             "doc": "a picture a camera of `cameras` draws into: use it like any other texture. height defaults to width, at most 4096"
+          }
+        },
+        {
+          "Function": {
+            "name": "compute",
+            "generics": "",
+            "params": [
+              {
+                "name": "width",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "height",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "Texture",
+            "doc": "a picture a compute shader writes (`shader.output`), brighter than white if it wants; black until then"
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "GpuBuffer",
+      "members": [
+        {
+          "Function": {
+            "name": "new",
+            "generics": "",
+            "params": [
+              {
+                "name": "count",
+                "ty": "number | { number } | buffer",
+                "optional": false
+              }
+            ],
+            "ret": "GpuBuffer",
+            "doc": "a number of zeroed elements (up to 8388608), or the values themselves"
           }
         }
       ],
@@ -22070,6 +22232,28 @@
             "name": "fullscreen",
             "ty": "boolean",
             "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "borderless",
+            "ty": "boolean",
+            "doc": "no title bar and frame of the system, for a program that draws its own"
+          }
+        },
+        {
+          "Function": {
+            "name": "drag",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "call it while the left mouse button goes down: the window follows the mouse"
           }
         },
         {

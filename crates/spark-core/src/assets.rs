@@ -163,6 +163,8 @@ pub struct Assets {
     texture_edits: u64,
     /// Textures a camera draws into (see [`Assets::add_render_target`]).
     render_targets: std::collections::HashSet<TextureId>,
+    /// Textures a compute shader writes.
+    storage_textures: std::collections::HashSet<TextureId>,
     /// One recipe per mesh (see [`MeshSource`]).
     mesh_sources: Vec<MeshSource>,
     /// First mesh per recipe (by its `Debug` text), built on demand: a scene with many meshes loads in linear time.
@@ -523,6 +525,7 @@ impl Assets {
         let i = id.0 as usize;
         self.pinned.textures.remove(&id);
         self.render_targets.remove(&id);
+        self.storage_textures.remove(&id);
         self.level.textures.remove(&id);
         // An on_destroy callback can free and refill this slot before the old level is swept.
         if let Some(old) = &mut self.retiring {
@@ -1016,6 +1019,18 @@ impl Assets {
         let id = self.add_texture(ImageData::new(width, height, pixels));
         self.render_targets.insert(id);
         id
+    }
+
+    /// A texture a compute shader writes (`output`): half floats, black until then. Its pixels live on the GPU only.
+    pub fn add_storage_texture(&mut self, width: u32, height: u32) -> TextureId {
+        let id = self.add_render_target(width, height);
+        self.render_targets.remove(&id);
+        self.storage_textures.insert(id);
+        id
+    }
+
+    pub fn is_storage_texture(&self, id: TextureId) -> bool {
+        self.storage_textures.contains(&id)
     }
 
     pub fn is_render_target(&self, id: TextureId) -> bool {

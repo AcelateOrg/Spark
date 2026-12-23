@@ -208,6 +208,47 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   spawn props `shader = s`, `data = {a, b, c, d}`. Reading `obj.data` returns a copy with named fields `.x .y .z .w`, not
   an array. To edit it, use `local d = obj.data; d.x = 1; obj.data = d`. In WGSL these values are `object.data` (e.g. a hit flash).
 
+### Compute shaders
+
+A shader with `@compute` and `fn compute` draws nothing. It works through a large number of things at once on the graphics
+card: a flock, grass that bends, a heat map, a picture. It keeps its state in `GpuBuffer`s (arrays of `vec4<f32>`) or
+writes a texture.
+
+```wgsl
+struct Params { pull: f32 }
+
+@compute @workgroup_size(64)
+fn compute(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= run.size.x) { return; }      // groups are whole: the last one may reach past the end
+    var bird = buffer1[id.x];                // xyz = place, w = phase
+    bird.y += sin(run.time + bird.w) * params.pull * run.delta;
+    buffer1[id.x] = bird;
+}
+```
+
+```lua
+local birds = GpuBuffer.new(20000)
+local move = Shader.load("shaders/birds.wgsl")
+move.buffer1, move.pull = birds, 2
+local look = Shader.load("shaders/bird_look.wgsl") -- a surface shader: `buffer1[...]` in its fn vertex
+look.buffer1 = birds
+
+function update(dt)
+    move:run(birds.count) -- ids 0 .. count-1; run(width, height) for a picture
+end
+```
+
+- A compute shader sees `params`, `texture1`, `texture2` (use `textureSampleLevel` or `textureLoad`), `buffer1` to
+  `buffer4`, `output` and `run` (`size`, `time`, `delta`, `frame`). A surface or post shader reads `buffer1` and `buffer2`.
+- `shader.output = Texture.compute(512, 512)` is written with `textureStore(output, id.xy, color)` and used like any other
+  texture. One run cannot read and write the same texture: keep two and swap them.
+- Runs, writes and reads happen in the order the script asks for them, before the next picture is drawn; every run keeps
+  the parameters it was given. `buffer:write(numbers, first)` puts values in.
+- `local answer = buffer:read(1, 10)` brings numbers back some frames later: wait for `answer.ready`, then
+  `buffer.readf32(answer.data, 0)`. Do not decide anything in a network game with it: every graphics card rounds a little
+  differently, and a server has none. Without a graphics card (`spark check`, `spark test`, `spark serve`) nothing runs
+  and an answer never comes.
+
 ### Built-in post effects
 
 Each effect is `nil` / `false` (off, default), `true` (default settings) or a table: missing keys keep their defaults,

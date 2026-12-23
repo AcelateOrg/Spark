@@ -1252,15 +1252,41 @@ end
 
 declare extern type Shader with
     name: string
-    kind: "surface" | "post"
+    kind: "surface" | "post" | "compute"
     params: { string }
     -- false = ignore the shader's `fn vertex` (engine vertex stage, plain depth: early depth testing stays on)
     vertex: boolean
     texture1: (Texture | string)?
     texture2: (Texture | string)?
+    -- arrays of vec4<f32> in WGSL: a compute shader reads and writes all four, a surface or post shader reads the first two
+    buffer1: GpuBuffer?
+    buffer2: GpuBuffer?
+    buffer3: GpuBuffer?
+    buffer4: GpuBuffer?
+    -- what a compute shader writes with textureStore(output, ...); made with Texture.compute
+    output: Texture?
     -- `shader.<param>` reads / writes a field of `struct Params` in the WGSL code (any name).
     [string]: any
     function set(self, values: { [string]: any }): ()
+    -- compute shaders: calls `compute` for x * y * z ids before the next picture, with the fields as they are now
+    function run(self, x: number, y: number?, z: number?): ()
+end
+
+-- Numbers on the GPU, four in every element.
+declare extern type GpuBuffer with
+    -- elements; 0 once it is freed
+    count: number
+    -- a flat list of numbers (4 per element) or a buffer of f32, from element `first` on (counted from 1)
+    function write(self, values: { number } | buffer, first: number?): ()
+    -- asks for elements; they arrive some frames later
+    function read(self, first: number?, count: number?): GpuRead
+    function free(self): boolean
+end
+
+declare extern type GpuRead with
+    ready: boolean
+    -- f32 numbers, 16 bytes per element; nil until it is ready
+    data: buffer?
 end
 
 declare extern type Font with
@@ -3177,6 +3203,13 @@ declare Texture: {
     solid: (color: ColorLike) -> Texture,
     -- a picture a camera of `cameras` draws into: use it like any other texture. height defaults to width, at most 4096
     target: (width: number, height: number?) -> Texture,
+    -- a picture a compute shader writes (`shader.output`), brighter than white if it wants; black until then
+    compute: (width: number, height: number?) -> Texture,
+}
+
+declare GpuBuffer: {
+    -- a number of zeroed elements (up to 8388608), or the values themselves
+    new: (count: number | { number } | buffer) -> GpuBuffer,
 }
 
 declare Video: {
@@ -4823,6 +4856,10 @@ declare clipboard: {
 
 declare window: {
     fullscreen: boolean,
+    -- no title bar and frame of the system, for a program that draws its own
+    borderless: boolean,
+    -- call it while the left mouse button goes down: the window follows the mouse
+    drag: (self: any) -> (),
     title: string?,
     width: number,
     height: number,

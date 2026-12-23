@@ -60,6 +60,7 @@ pub(crate) struct GpuShader {
     pub(crate) params: wgpu::Buffer,
     pub(crate) resources: wgpu::BindGroup,
     pub(crate) textures: [Option<TextureId>; 2],
+    pub(crate) buffers: [Option<spark_core::compute::BufferId>; spark_core::compute::SLOTS],
 }
 
 /// Which shader draws something.

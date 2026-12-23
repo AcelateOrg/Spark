@@ -693,6 +693,14 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             with(lua, |w| Ok(LuaTexture(w.assets.add_render_target(width, height))))
         })?,
     )?;
+    texture.set(
+        "compute",
+        lua.create_function(|lua, (width, height): (u32, Option<u32>)| {
+            let width = whole_in_range(width, 1, 4096, "Texture.compute: width")?;
+            let height = whole_in_range(height.unwrap_or(width), 1, 4096, "Texture.compute: height")?;
+            with(lua, |w| Ok(LuaTexture(w.assets.add_storage_texture(width, height))))
+        })?,
+    )?;
     g.set("Texture", texture)?;
 
     let material = lua.create_table()?;
@@ -1026,6 +1034,13 @@ impl mlua::UserData for LuaWindow {
                 Ok(())
             })
         });
+        f.add_field_method_get("borderless", |lua, _| with(lua, |w| Ok(w.window.borderless)));
+        f.add_field_method_set("borderless", |lua, _, on: bool| {
+            with(lua, |w| {
+                w.window.borderless = on;
+                Ok(())
+            })
+        });
         f.add_field_method_get("vsync", |lua, _| with(lua, |w| Ok(w.window.vsync)));
         f.add_field_method_set("vsync", |lua, _, on: bool| {
             with(lua, |w| {
@@ -1102,6 +1117,12 @@ impl mlua::UserData for LuaWindow {
                 Ok(())
             })
         });
+        methods.add_method("drag", |lua, _, ()| {
+            with(lua, |w| {
+                w.window.drag = true;
+                Ok(())
+            })
+        });
         methods.add_method("resize", |lua, _, (Num(width), Num(height)): (Num, Num)| {
             let size = window_size(width, height, "window:resize")?;
             with(lua, |w| {
@@ -1146,6 +1167,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::locale::install(lua, &g)?;
     crate::subtitles::install(lua, &g)?;
     crate::crashes::install(lua, &g)?;
+    crate::compute::install(lua, &g)?;
     crate::mods::install(lua, &g)?;
     crate::net::install(lua, &g)?;
     crate::voice::install(lua, &g)?;

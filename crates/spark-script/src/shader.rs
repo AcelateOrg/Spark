@@ -1,6 +1,6 @@
 //! `Shader` (custom WGSL) and `graphics` (resolution, sampling, shaders, post passes) globals.
 
-use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value, Vector};
+use mlua::{IntoLua, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value, Vector};
 use spark_core::quality::Quality;
 use spark_core::{ParamType, PassSize, PostPass, ShaderId, ShaderKind, TextureId, World};
 
@@ -22,6 +22,7 @@ fn kind_name(k: ShaderKind) -> &'static str {
     match k {
         ShaderKind::Surface => "surface",
         ShaderKind::Post => "post",
+        ShaderKind::Compute => "compute",
     }
 }
 
@@ -70,6 +71,12 @@ fn texture_arg(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<TextureId>>
     }
 }
 
+/// `buffer1` -> 0.
+fn buffer_slot(key: &str) -> Option<usize> {
+    let n: usize = key.strip_prefix("buffer")?.parse().ok()?;
+    (1..=spark_core::compute::SLOTS).contains(&n).then(|| n - 1)
+}
+
 fn get_field(lua: &Lua, id: ShaderId, key: &str) -> LuaResult<Value> {
     let data = with(lua, |w| Ok(w.assets.shader(id).cloned()))?.ok_or_else(|| rt("shader was unloaded"))?;
     match key {
@@ -90,12 +97,16 @@ fn get_field(lua: &Lua, id: ShaderId, key: &str) -> LuaResult<Value> {
                 None => Ok(Value::Nil),
             };
         }
+        "output" => return data.output.map(LuaTexture).into_lua(lua),
         _ => {}
+    }
+    if let Some(slot) = buffer_slot(key) {
+        return data.buffers[slot].map(crate::compute::LuaGpuBuffer).into_lua(lua);
     }
     let Some(p) = data.find_param(key) else {
         let names: Vec<&str> = data.params.iter().map(|p| p.name.as_str()).collect();
         return Err(rt(format!(
-            "{}: no param or field '{key}' (params: {}; fields: name, kind, params, vertex, texture1, texture2)",
+            "{}: no param or field '{key}' (params: {}; fields: name, kind, params, vertex, texture1, texture2, buffer1..buffer4, output)",
             data.name,
             if names.is_empty() { "none - declare `struct Params { ... }` in the shader".to_string() } else { names.join(", ") }
         )));
@@ -126,6 +137,31 @@ fn set_field(lua: &Lua, id: ShaderId, key: &str, v: Value) -> LuaResult<()> {
             Ok(())
         });
     }
+    if let Some(slot) = buffer_slot(key) {
+        let buffer = crate::compute::to_buffer(&v, key)?;
+        return with(lua, |w| {
+            let s = w.assets.shader_mut(id).ok_or_else(|| rt("shader was unloaded"))?;
+            if s.kind != ShaderKind::Compute && slot >= spark_core::compute::DRAWN_SLOTS {
+                return Err(rt(format!("{}.{key}: a {} shader reads buffer1 and buffer2", s.name, kind_name(s.kind))));
+            }
+            s.buffers[slot] = buffer;
+            Ok(())
+        });
+    }
+    if key == "output" {
+        let t = texture_arg(lua, &v, key)?;
+        return with(lua, |w| {
+            if t.is_some_and(|t| !w.assets.is_storage_texture(t)) {
+                return Err(rt("output: a compute shader writes a texture made with Texture.compute(width, height)"));
+            }
+            let s = w.assets.shader_mut(id).ok_or_else(|| rt("shader was unloaded"))?;
+            if s.kind != ShaderKind::Compute {
+                return Err(rt(format!("{}.output: only a compute shader has one", s.name)));
+            }
+            s.output = t;
+            Ok(())
+        });
+    }
     with(lua, |w| {
         let s = w.assets.shader_mut(id).ok_or_else(|| rt("shader was unloaded"))?;
         if key == "vertex" && s.find_param(key).is_none() {
@@ -153,6 +189,7 @@ impl UserData for LuaShader {
             }
             Ok(())
         });
+        m.add_method("run", |lua, this, (x, y, z): (Option<u32>, Option<u32>, Option<u32>)| crate::compute::run(lua, this.0, [x, y, z]));
         m.add_meta_method(MetaMethod::Index, |lua, this, key: String| get_field(lua, this.0, &key));
         m.add_meta_method(MetaMethod::NewIndex, |lua, this, (key, v): (String, Value)| set_field(lua, this.0, &key, v));
         m.add_meta_method(MetaMethod::Eq, |_, this, other: mlua::UserDataRef<LuaShader>| Ok(this.0 == other.0));
@@ -203,7 +240,7 @@ fn to_post(w: &World, v: &Value) -> LuaResult<Vec<PostPass>> {
         let shader = shader.ok_or_else(|| rt(format!("{what}: expected a post Shader")))?;
         match w.assets.shader(shader) {
             Some(s) if s.kind == ShaderKind::Post => Ok(PostPass { shader, size }),
-            Some(s) => Err(rt(format!("{what}: {} is a surface shader; post passes need `fn post(p: PostInput) -> vec4<f32>`", s.name))),
+            Some(s) => Err(rt(format!("{what}: {} is not a post shader; post passes need `fn post(p: PostInput) -> vec4<f32>`", s.name))),
             None => Err(rt(format!("{what}: shader was unloaded"))),
         }
     };

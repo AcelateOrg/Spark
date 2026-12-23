@@ -36,6 +36,8 @@ pub enum ShaderKind {
     Surface,
     /// Full-screen pass: `fn post(p: PostInput) -> vec4<f32>`.
     Post,
+    /// Work without a picture: `@compute @workgroup_size(...) fn compute(...)` (see [`crate::compute`]).
+    Compute,
 }
 
 /// Type of one `Params` field.
@@ -90,6 +92,7 @@ const COMMON: &str = include_str!("shaders/common.wgsl");
 pub const OBJECT: &str = include_str!("shaders/object.wgsl");
 const SURFACE: &str = include_str!("shaders/surface.wgsl");
 const POST: &str = include_str!("shaders/post.wgsl");
+const COMPUTE: &str = include_str!("shaders/compute.wgsl");
 /// Sky bindings and helpers (`sky_color`, `ambient_light`): surface shaders and the skybox pass.
 const SKY: &str = include_str!("shaders/sky.wgsl");
 const SKYBOX: &str = include_str!("shaders/skybox.wgsl");
@@ -109,6 +112,12 @@ pub struct ShaderData {
     pub values: Vec<u8>,
     /// `texture1` / `texture2` (white when `None`).
     pub textures: [Option<TextureId>; 2],
+    /// `buffer1` to `buffer4`; a surface or post shader sees the first two.
+    pub buffers: [Option<crate::compute::BufferId>; crate::compute::SLOTS],
+    /// The texture a compute shader writes.
+    pub output: Option<TextureId>,
+    /// `@workgroup_size` of a compute shader.
+    pub workgroup: [u32; 3],
     /// Files the code took in with `#include`, to reload the shader when one of them changes.
     pub includes: Vec<std::path::PathBuf>,
     /// Bumped when the code changes (hot reload); the renderer rebuilds its pipeline.
@@ -208,7 +217,9 @@ pub fn compose(code: &str, kind: ShaderKind) -> String {
 pub fn compose_with(code: &str, kind: ShaderKind, vertex: bool) -> String {
     let mut s = String::with_capacity(code.len() + 8192);
     s.push_str(code);
-    s.push_str(COMMON);
+    if kind != ShaderKind::Compute {
+        s.push_str(COMMON);
+    }
     if !defines_struct(code, "Params") {
         s.push_str("\nstruct Params { spark_unused: vec4<f32>, };\n");
     }
@@ -226,13 +237,14 @@ pub fn compose_with(code: &str, kind: ShaderKind, vertex: bool) -> String {
             s.push_str(&surface);
         }
         ShaderKind::Post => s.push_str(POST),
+        ShaderKind::Compute => s.push_str(COMPUTE),
     }
     s
 }
 
 impl ShaderData {
     /// Validates `code` and builds the shader. `kind` is detected: `fn post(` = post shader,
-    /// anything else = surface shader. Errors are human readable, with line numbers of `code`.
+    /// `fn compute(` = compute shader, anything else = surface shader. Errors are human readable, with line numbers of `code`.
     pub fn compile(name: &str, code: &str) -> Result<Self, String> {
         let post = defines_fn(code, "post");
         if post && (defines_fn(code, "vertex") || defines_fn(code, "fragment")) {
@@ -240,7 +252,19 @@ impl ShaderData {
                 "{name}: a shader is either a post shader (fn post) or a surface shader (fn vertex / fn fragment), not both"
             ));
         }
-        let kind = if post { ShaderKind::Post } else { ShaderKind::Surface };
+        let compute = defines_fn(code, "compute");
+        if compute && (post || defines_fn(code, "vertex") || defines_fn(code, "fragment")) {
+            return Err(format!(
+                "{name}: a compute shader (fn compute) draws nothing: keep fn post, fn vertex and fn fragment in other files"
+            ));
+        }
+        let kind = if compute {
+            ShaderKind::Compute
+        } else if post {
+            ShaderKind::Post
+        } else {
+            ShaderKind::Surface
+        };
         let source = compose(code, kind);
         let module = naga::front::wgsl::parse_str(&source).map_err(|e| {
             let line = e.location(&source).map(|l| l.line_number);
@@ -252,6 +276,13 @@ impl ShaderData {
                 in_included_file(ascii(e.emit_to_string_with_path(&source, name)), &source, name, line)
             },
         )?;
+        let entry = module.entry_points.iter().find(|e| e.stage == naga::ShaderStage::Compute && e.name == "compute");
+        if compute && entry.is_none() {
+            return Err(format!(
+                "{name}: write the compute function as `@compute @workgroup_size(64) fn compute(@builtin(global_invocation_id) id: vec3<u32>)`"
+            ));
+        }
+        let workgroup = entry.map_or([1; 3], |e| e.workgroup_size);
         let (params, size) = params_layout(&module).map_err(|e| format!("{name}: {e}"))?;
         Ok(Self {
             name: name.to_string(),
@@ -261,6 +292,9 @@ impl ShaderData {
             params,
             values: vec![0; size.max(16)],
             textures: [None, None],
+            buffers: [None; crate::compute::SLOTS],
+            output: None,
+            workgroup,
             includes: Vec::new(),
             version: 0,
             vertex: true,
@@ -289,6 +323,8 @@ impl ShaderData {
             }
         }
         new.textures = self.textures;
+        new.buffers = self.buffers;
+        new.output = self.output;
         new.set_vertex(self.vertex);
         new.version = self.version + 1;
         *self = new;

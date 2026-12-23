@@ -24,9 +24,10 @@ mod camera_rig;
 mod cameras;
 mod character;
 mod cloth;
+#[cfg(not(target_arch = "wasm32"))]
+mod compute;
 mod console;
 mod convert;
-#[cfg(not(target_arch = "wasm32"))]
 mod crashes;
 mod data;
 mod debug_api;

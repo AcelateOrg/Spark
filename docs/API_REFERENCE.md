@@ -119,6 +119,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `Material` (table)
 - `Color` (table)
 - `Shader` (table)
+- `GpuBuffer` (table)
 - `Font` (table)
 - `sun(direction: vector, color: ColorLike?, intensity: number?, layers: Layers?)` - global function
 - `ambient(color: ColorLike)` - global function
@@ -133,6 +134,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `Texture` (class)
 - `Material` (class)
 - `Shader` (class)
+- `GpuBuffer` (class) - Numbers on the GPU, four in every element.
+- `GpuRead` (class)
 - `Font` (class)
 - `LightRef` (class)
 - `ColorLike` (type) - "red", "#ff8800", "#f80", "#rrggbbaa", 0xff8800, Color.rgb(...), vec3(r, g, b) or {r, g, b}

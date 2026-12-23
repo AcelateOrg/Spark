@@ -840,10 +840,10 @@ impl Renderer {
             &self.device,
             &self.shader_layout,
             &self.texture_samplers,
-            &self.white,
-            &self.textures,
+            (&self.white, &self.textures),
             &self.built_in_post[i].params,
             [texture, None],
+            self.compute.drawn([None; spark_core::compute::SLOTS]),
         );
         self.built_in_post[i].resources = resources;
         self.built_in_post[i].textures = [texture, None];

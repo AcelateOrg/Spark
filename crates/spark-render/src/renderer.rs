@@ -131,6 +131,7 @@ pub struct Renderer {
     /// `None` where the GPU has no room for them.
     pub(crate) layers: Option<crate::layers::Layers>,
     pub(crate) mirrors: crate::mirrors::Mirrors,
+    pub(crate) compute: crate::compute::Compute,
     pub(crate) post_layout: wgpu::BindGroupLayout,
     pub(crate) post_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) default_surface: GpuShader,

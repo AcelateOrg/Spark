@@ -150,11 +150,13 @@ Texture.load_async(path: string) -> Loading
 Texture.checker(a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture
 Texture.solid(color: ColorLike) -> Texture
 Texture.target(width: number, height: number?) -> Texture
+Texture.compute(width: number, height: number?) -> Texture
 ```
 
 - `load`: Loads a PNG, JPEG, BMP, WebP, HDR or EXR as a single texture; HDR and EXR keep light brighter than white. Use Video for playback.
 - `load_async`: reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
 - `target`: a picture a camera of `cameras` draws into: use it like any other texture. height defaults to width, at most 4096
+- `compute`: a picture a compute shader writes (`shader.output`), brighter than white if it wants; black until then
 
 ### `Material` (table)
 
@@ -195,6 +197,14 @@ Color.CYAN: Color
 Shader.load(path: string) -> Shader
 Shader.new(code: string, name: string?) -> Shader
 ```
+
+### `GpuBuffer` (table)
+
+```luau
+GpuBuffer.new(count: number | { number } | buffer) -> GpuBuffer
+```
+
+- `new`: a number of zeroed elements (up to 8388608), or the values themselves
 
 ### `Font` (table)
 
@@ -407,17 +417,50 @@ material:with_data(a: number, b: number?, c: number?, d: number?) -> Material
 
 ```luau
 shader.name: string
-shader.kind: "surface" | "post"
+shader.kind: "surface" | "post" | "compute"
 shader.params: { string }
 shader.vertex: boolean
 shader.texture1: (Texture | string)?
 shader.texture2: (Texture | string)?
+shader.buffer1: GpuBuffer?
+shader.buffer2: GpuBuffer?
+shader.buffer3: GpuBuffer?
+shader.buffer4: GpuBuffer?
+shader.output: Texture?
 shader.[string]: any
 shader:set(values: { [string]: any })
+shader:run(x: number, y: number?, z: number?)
 ```
 
 - `vertex`: false = ignore the shader's `fn vertex` (engine vertex stage, plain depth: early depth testing stays on)
+- `buffer1`: arrays of vec4<f32> in WGSL: a compute shader reads and writes all four, a surface or post shader reads the first two
+- `output`: what a compute shader writes with textureStore(output, ...); made with Texture.compute
 - `[string]`: `shader.<param>` reads / writes a field of `struct Params` in the WGSL code (any name).
+- `run`: compute shaders: calls `compute` for x * y * z ids before the next picture, with the fields as they are now
+
+### `GpuBuffer` (class)
+
+Numbers on the GPU, four in every element.
+
+```luau
+gpuBuffer.count: number
+gpuBuffer:write(values: { number } | buffer, first: number?)
+gpuBuffer:read(first: number?, count: number?) -> GpuRead
+gpuBuffer:free() -> boolean
+```
+
+- `count`: elements; 0 once it is freed
+- `write`: a flat list of numbers (4 per element) or a buffer of f32, from element `first` on (counted from 1)
+- `read`: asks for elements; they arrive some frames later
+
+### `GpuRead` (class)
+
+```luau
+gpuRead.ready: boolean
+gpuRead.data: buffer?
+```
+
+- `data`: f32 numbers, 16 bytes per element; nil until it is ready
 
 ### `Font` (class)
 

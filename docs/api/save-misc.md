@@ -101,6 +101,8 @@ desktop-only.
 - `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)
 - `window:resize(width, height)` requests a content size in logical pixels. `window:min_size(width, height)` sets the minimum
   and `window:min_size()` clears it. The window manager applies these requests.
+- `window.borderless = true` takes away the title bar and frame. Draw your own bar and call `window:drag()` when the mouse
+  is pressed on it: the window then follows the mouse.
 - For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
 - `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
 
@@ -324,6 +326,8 @@ type ConsoleSettingOptions = { help: string?, min: number?, max: number?, option
 
 ```luau
 window.fullscreen: boolean
+window.borderless: boolean
+window.drag(self: any)
 window.title: string?
 window.width: number
 window.height: number
@@ -335,6 +339,8 @@ window.cursor: string
 window.cursor_image(self: any, image: Texture | string, size: number?, x: number?, y: number?)
 ```
 
+- `borderless`: no title bar and frame of the system, for a program that draws its own
+- `drag`: call it while the left mouse button goes down: the window follows the mouse
 - `resize`: request a content size in logical pixels (the window manager may adjust it)
 - `min_size`: platform minimum in logical pixels; omit both dimensions to clear
 - `vsync`: wait for the monitor (the start value is `vsync` of game.toml); `--no-vsync` wins

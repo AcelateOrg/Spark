@@ -190,6 +190,15 @@ run `spark tests/fixtures/games/graphics/playground`. Press **2** for toon shadi
 outlines, **3** for a 180p scene with ordered dithering, or **1** to compare with the original.
 The three WGSL files are in `tests/fixtures/games/graphics/playground/shaders/`.
 
+## Compute shaders
+
+A file with `@compute @workgroup_size(...) fn compute(...)` draws nothing: it changes `GpuBuffer`s or writes a texture.
+It is plain WGSL with these names ready: `params`, `texture1`, `texture2`, `linear_sampler`, `nearest_sampler`,
+`buffer1` to `buffer4` (`array<vec4<f32>>`, read and write), `output` (`rgba16float`, write only) and
+`run` (`size: vec4<u32>`, `time`, `delta`, `frame`). The functions of "Available in every shader" are not there.
+`shader:run(x, y, z)` starts it before the next picture. Surface and post shaders read `buffer1` and `buffer2`.
+The guide has an example ("Compute shaders").
+
 ## Rust
 
 ```rust

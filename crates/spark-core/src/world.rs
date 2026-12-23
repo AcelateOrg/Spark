@@ -19,6 +19,10 @@ use crate::time::Time;
 pub struct WindowSettings {
     /// Borderless fullscreen on the current monitor (F11 / Alt+Enter toggle it too).
     pub fullscreen: bool,
+    /// Without the title bar and frame of the system.
+    pub borderless: bool,
+    /// One pending request: the window follows the mouse until its button is up. For a title bar the program draws.
+    pub drag: bool,
     /// Window title (`None` = the app's title).
     pub title: Option<String>,
     /// Minimum content size in logical pixels, or None for the platform default.
@@ -34,7 +38,17 @@ pub struct WindowSettings {
 
 impl Default for WindowSettings {
     fn default() -> Self {
-        Self { fullscreen: false, title: None, min_size: None, requested_size: None, vsync: true, max_fps: None, cursor: Cursor::Arrow }
+        Self {
+            fullscreen: false,
+            borderless: false,
+            drag: false,
+            title: None,
+            min_size: None,
+            requested_size: None,
+            vsync: true,
+            max_fps: None,
+            cursor: Cursor::Arrow,
+        }
     }
 }
 
@@ -198,6 +212,8 @@ pub struct World {
     pub(crate) nav: crate::nav::Nav,
     /// Playing video clips and their textures (see [`crate::video`]).
     pub video: crate::video::Videos,
+    /// Compute shaders: their buffers and what waits for the GPU.
+    pub compute: crate::compute::Compute,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
     /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.
@@ -642,6 +658,7 @@ impl World {
         self.audio.clear_cache();
         // Videos own pinned textures: free them before the asset reload, or the textures would survive it.
         crate::video::clear(self);
+        self.compute.clear();
         self.assets.reload();
         self.animator.clear();
         crate::particles::clear(self);

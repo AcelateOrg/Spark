@@ -277,10 +277,19 @@ impl Renderer {
                 uniform_entry(8, false, 0, fs),
             ],
         );
+        let compute = crate::compute::Compute::new(&device);
         let shader_layout = bind_group_layout(
             &device,
             "spark shader resources",
-            &[uniform_entry(0, false, 0, vf), texture_entry(1, vf), texture_entry(2, vf), sampler_entry(3, vf), sampler_entry(4, vf)],
+            &[
+                uniform_entry(0, false, 0, vf),
+                texture_entry(1, vf),
+                texture_entry(2, vf),
+                sampler_entry(3, vf),
+                sampler_entry(4, vf),
+                crate::compute::data_entry(5, true, vf),
+                crate::compute::data_entry(6, true, vf),
+            ],
         );
         let post_layout = bind_group_layout(
             &device,
@@ -645,7 +654,7 @@ impl Renderer {
         let builtin = |name: &str, code: &str| {
             // built-in shaders are known-good at compile time.
             let data = ShaderData::compile(name, code).expect("built-in shader compiles");
-            gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &data)
+            gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &compute, &data)
         };
         let default_surface = builtin("spark default surface", include_str!("sheen_uvs.wgsl"));
         let copy_post = builtin("spark upscale", COPY_POST);
@@ -658,7 +667,7 @@ impl Renderer {
             let code = kind.shader_source();
             // Validated by spark-core's `builtin_post_effects_compile` test.
             let data = ShaderData::compile(name, code).unwrap_or_else(|e| panic!("built-in post shader '{name}': {e}"));
-            let gpu = gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &data);
+            let gpu = gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &compute, &data);
             built_in_post.push(gpu);
             built_in_post_data.push(data);
         }
@@ -856,6 +865,7 @@ impl Renderer {
             mesh_pipeline_layout,
             layers,
             mirrors,
+            compute,
             layered_bind_group: None,
             post_layout,
             post_pipeline_layout,
@@ -1058,7 +1068,7 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 
 /// Minimum storage bindings per stage: object records and lights in both stages, plus draw indices in
 /// the vertex stage or the clustered light grid and the lamp and decal records in the fragment stage.
-pub(crate) const STORAGE_BUFFERS: u32 = 4;
+pub(crate) const STORAGE_BUFFERS: u32 = 6;
 /// Sampled textures the lit surface shader binds in its fragment stage: 14 frame textures in group 0 (sky cube, sun
 /// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy and its depth, the GI probes and the
 /// reflection probe cubes), the 7 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
@@ -1103,8 +1113,8 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     if buffers < STORAGE_BUFFERS || binding < required {
         return Err(format!(
             "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. Spark 1.0 targets desktop GPUs and has no WebGL2 or web \
-             fallback: the 3D pass binds four storage buffers (the scene instance records, the light list, the \
-             clustered light grid and the lamp and decal records), which this device does not grant.\n  \
+             fallback: the 3D pass binds six storage buffers (the scene instance records, the light list, the \
+             clustered light grid and the lamp and decal records and two of the game's own), which this device does not grant.\n  \
              granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
              required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
              fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark doctor` \

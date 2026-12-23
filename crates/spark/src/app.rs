@@ -1401,6 +1401,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         accessibility: None,
         renderer: None,
         applied_fullscreen: false,
+        applied_borderless: false,
         applied_title: None,
         applied_min_size: None,
         started: false,
@@ -1481,6 +1482,7 @@ struct Runner<G: Game> {
     splash: Option<Splash>,
     /// Window state last applied from `world.window`.
     applied_fullscreen: bool,
+    applied_borderless: bool,
     applied_title: Option<String>,
     applied_min_size: Option<(u32, u32)>,
     started: bool,
@@ -1696,12 +1698,21 @@ impl<G: Game> Runner<G> {
         self.cursor = want;
     }
 
-    /// Applies fullscreen / title changes requested through `world.window`.
+    /// Applies fullscreen / frame / title changes requested through `world.window`.
     fn apply_window(&mut self) {
         let Some(window) = &self.window else { return };
         if self.world.window.fullscreen != self.applied_fullscreen {
             self.applied_fullscreen = self.world.window.fullscreen;
             window.set_fullscreen(self.applied_fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if self.world.window.borderless != self.applied_borderless {
+            self.applied_borderless = self.world.window.borderless;
+            window.set_decorations(!self.applied_borderless);
+        }
+        if std::mem::take(&mut self.world.window.drag)
+            && let Err(e) = window.drag_window()
+        {
+            log::debug!("the window cannot be dragged: {e}");
         }
         if self.world.window.title != self.applied_title {
             self.applied_title = self.world.window.title.clone();
@@ -1937,14 +1948,22 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         let icon = self.app.icon.as_ref().and_then(|i| Icon::from_rgba(i.pixels.clone(), i.width, i.height).ok());
         let fullscreen = self.world.window.fullscreen;
         self.applied_fullscreen = fullscreen;
+        self.applied_borderless = self.world.window.borderless;
         let attributes = Window::default_attributes()
             .with_title(self.app.title.clone())
             .with_visible(false)
             // Logical size: the same window size on 100 % and 200 % (HiDPI / Retina) displays.
             .with_inner_size(winit::dpi::LogicalSize::new(w, h))
             .with_window_icon(icon)
+            .with_decorations(!self.world.window.borderless)
             .with_theme(self.app.dialog.then_some(winit::window::Theme::Dark))
             .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            // Without a frame it still has the shadow and round corners of a window.
+            attributes.with_undecorated_shadow(true)
+        };
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("cannot create a window: {e}")),

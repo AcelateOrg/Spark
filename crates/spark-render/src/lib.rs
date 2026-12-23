@@ -36,6 +36,7 @@ mod backdrop;
 mod canvas;
 mod capture;
 mod clusters;
+mod compute;
 mod consts;
 mod culling;
 mod decals;

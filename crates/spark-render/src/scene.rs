@@ -1569,6 +1569,7 @@ impl Renderer {
                     &self.texture_samplers,
                     &self.default_surface.params,
                     [tint, view(roughness)],
+                    self.compute.drawn([None; spark_core::compute::SLOTS]),
                 );
                 self.sheen_groups.insert(b.sheen_maps, group);
             }

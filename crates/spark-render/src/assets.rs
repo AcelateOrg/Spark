@@ -266,6 +266,12 @@ impl Renderer {
                 None,
             );
         }
+        if assets.is_storage_texture(id) {
+            let texture = crate::compute::storage_texture(&self.device, image.width, image.height);
+            let mut gpu = bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture);
+            gpu.has_alpha = false;
+            return gpu;
+        }
         if assets.is_render_target(id) {
             let texture = crate::views::target_texture(&self.device, image.width, image.height);
             let mut gpu = bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture);

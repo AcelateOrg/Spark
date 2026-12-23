@@ -43,6 +43,8 @@ const SPARK_MAP_EMISSIVE: u32 = 3u;
 @group(3) @binding(2) var texture2: texture_2d<f32>;
 @group(3) @binding(3) var linear_sampler: sampler;
 @group(3) @binding(4) var nearest_sampler: sampler;
+@group(3) @binding(5) var<storage, read> buffer1: array<vec4<f32>>;
+@group(3) @binding(6) var<storage, read> buffer2: array<vec4<f32>>;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,

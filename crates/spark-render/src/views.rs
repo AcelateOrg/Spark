@@ -158,6 +158,8 @@ impl Renderer {
     /// Draws the views into textures. Call before the main picture of the frame is recorded.
     pub(crate) fn draw_texture_views(&mut self, world: &World) -> Result<(), String> {
         self.begin_level(world);
+        self.sync_buffers(world);
+        self.run_compute(world);
         self.draw_mirrors(world)?;
         let mirrors = self.mirrors.planes.len() as u64;
         self.views.retain(|id, _| if *id >= MIRROR_VIEWS { *id - MIRROR_VIEWS < mirrors } else { world.views.get(*id).is_some() });

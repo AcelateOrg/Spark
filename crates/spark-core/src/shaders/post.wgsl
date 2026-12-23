@@ -13,6 +13,8 @@ struct PassInfo {
 @group(1) @binding(2) var texture2: texture_2d<f32>;
 @group(1) @binding(3) var linear_sampler: sampler;
 @group(1) @binding(4) var nearest_sampler: sampler;
+@group(1) @binding(5) var<storage, read> buffer1: array<vec4<f32>>;
+@group(1) @binding(6) var<storage, read> buffer2: array<vec4<f32>>;
 
 struct PostInput {
     @builtin(position) position: vec4<f32>,  // output pixel position

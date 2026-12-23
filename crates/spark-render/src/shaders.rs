@@ -17,24 +17,26 @@ impl Renderer {
             // loop bound is assets.shader_count(), so id is in range.
             let Some(data) = assets.shader(spark_core::ShaderId(i as u32)) else { continue };
             if self.shaders.get(i).is_none_or(|s| s.version != data.version) {
-                let g = gpu_shader(&self.device, &self.shader_layout, &self.texture_samplers, &self.white, &self.textures, data);
+                let g =
+                    gpu_shader(&self.device, &self.shader_layout, &self.texture_samplers, &self.white, &self.textures, &self.compute, data);
                 if i < self.shaders.len() {
                     self.shaders[i] = g;
                 } else {
                     self.shaders.push(g);
                 }
-            } else if self.shaders[i].textures != data.textures {
+            } else if self.shaders[i].textures != data.textures || self.shaders[i].buffers != data.buffers {
                 let s = &mut self.shaders[i];
                 s.resources = shader_resources(
                     &self.device,
                     &self.shader_layout,
                     &self.texture_samplers,
-                    &self.white,
-                    &self.textures,
+                    (&self.white, &self.textures),
                     &s.params,
                     data.textures,
+                    self.compute.drawn(data.buffers),
                 );
                 s.textures = data.textures;
+                s.buffers = data.buffers;
             }
             self.queue.write_buffer(&self.shaders[i].params, 0, &data.values);
         }
@@ -124,6 +126,7 @@ impl Renderer {
                 _ => &self.mesh_pipeline_layout,
             },
             ShaderKind::Post => &self.post_pipeline_layout,
+            ShaderKind::Compute => return false,
         };
         ensure_pipeline(&self.device, layout, s, key);
         s.pipelines.get(&key).is_some_and(|p| p.is_some())
@@ -160,6 +163,7 @@ pub(crate) fn gpu_shader(
     samplers: &[wgpu::Sampler; 4],
     white: &GpuTexture,
     textures: &[GpuTexture],
+    compute: &crate::compute::Compute,
     data: &ShaderData,
 ) -> GpuShader {
     let scope = crate::gpu_util::validation_scope(device);
@@ -179,7 +183,7 @@ pub(crate) fn gpu_shader(
         }
     };
     let params = uniform_buffer(device, "spark shader params", data.values.len().clamp(16, MAX_PARAMS_SIZE) as u64);
-    let resources = shader_resources(device, layout, samplers, white, textures, &params, data.textures);
+    let resources = shader_resources(device, layout, samplers, (white, textures), &params, data.textures, compute.drawn(data.buffers));
     GpuShader {
         name: data.name.clone(),
         kind: data.kind,
@@ -190,20 +194,22 @@ pub(crate) fn gpu_shader(
         params,
         resources,
         textures: data.textures,
+        buffers: data.buffers,
     }
 }
 
+/// `white` stands in for a texture that is not among the loaded ones.
 pub(crate) fn shader_resources(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     samplers: &[wgpu::Sampler; 4],
-    white: &GpuTexture,
-    textures: &[GpuTexture],
+    (white, textures): (&GpuTexture, &[GpuTexture]),
     params: &wgpu::Buffer,
     bound: [Option<TextureId>; 2],
+    data: [&wgpu::Buffer; 2],
 ) -> wgpu::BindGroup {
     let view = |t: Option<TextureId>| t.and_then(|t| textures.get(t.0 as usize)).map(|g| &g.view).unwrap_or(&white.view);
-    shader_resource_views(device, layout, samplers, params, bound.map(view))
+    shader_resource_views(device, layout, samplers, params, bound.map(view), data)
 }
 
 pub(crate) fn shader_resource_views(
@@ -212,6 +218,7 @@ pub(crate) fn shader_resource_views(
     samplers: &[wgpu::Sampler; 4],
     params: &wgpu::Buffer,
     views: [&wgpu::TextureView; 2],
+    data: [&wgpu::Buffer; 2],
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark shader resources"),
@@ -222,6 +229,8 @@ pub(crate) fn shader_resource_views(
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views[1]) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samplers[1]) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&samplers[0]) },
+            wgpu::BindGroupEntry { binding: 5, resource: data[0].as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 6, resource: data[1].as_entire_binding() },
         ],
     })
 }
