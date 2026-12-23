@@ -211,7 +211,7 @@ fn fs_blur(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     if (amount <= 0.01) {
         return middle;
     }
-    let from = world_at(p, raw_depth(here.x));
+    let start = world_at(p, raw_depth(here.x));
     let n = unfold(here.yz);
     let last = vec2<i32>(view.size.xy) - 1;
     let wide = i32(job.info.x);
@@ -231,7 +231,7 @@ fn fs_blur(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
                 continue;
             }
             // Off the plane of this surface it is another one.
-            let off = abs(dot(n, world_at(q, raw_depth(there.x)) - from)) / (0.004 * here.x + 0.01);
+            let off = abs(dot(n, world_at(q, raw_depth(there.x)) - start)) / (0.004 * here.x + 0.01);
             let turn = max(dot(n, unfold(there.yz)), 0.0);
             let rough = 1.0 - smoothstep(0.1, 0.3, abs(there.w - here.w));
             let weight = amount * select(0.6, 0.36, x != 0 && y != 0) * exp(-off * off) * pow(turn, 16.0) * rough;

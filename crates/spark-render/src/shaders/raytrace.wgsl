@@ -87,8 +87,8 @@ fn start(clip: vec4<f32>) -> Start {
 
 // Two numbers 0..1 of a pixel. Over the frames they fill the square evenly, which settles faster than plain noise.
 fn random(pixel: vec2<u32>, salt: u32) -> vec2<f32> {
-    let from = vec2<f32>(spark_hash3u(pixel.x, pixel.y, salt), spark_hash3u(pixel.y, pixel.x, salt + 77u));
-    return fract(from + trace.size.w * vec2<f32>(0.7548776662, 0.5698402910));
+    let start = vec2<f32>(spark_hash3u(pixel.x, pixel.y, salt), spark_hash3u(pixel.y, pixel.x, salt + 77u));
+    return fract(start + trace.size.w * vec2<f32>(0.7548776662, 0.5698402910));
 }
 
 fn basis(n: vec3<f32>) -> mat3x3<f32> {
@@ -129,9 +129,9 @@ fn is_solid(id: u32, triangle: u32, bary: vec2<f32>) -> bool {
     return alpha * own * thing.color.a >= thing.glow.a;
 }
 
-fn is_blocked(from: vec3<f32>, dir: vec3<f32>, far: f32, mask: u32) -> bool {
+fn is_blocked(start: vec3<f32>, dir: vec3<f32>, far: f32, mask: u32) -> bool {
     var rq: ray_query;
-    rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, 0.0, far, from, dir));
+    rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, 0.0, far, start, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
         if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && is_solid(c.instance_custom_data, c.primitive_index, c.barycentrics)) {
@@ -208,10 +208,10 @@ fn lamp_light(p: vec3<f32>, n: vec3<f32>, pick: f32) -> vec3<f32> {
 }
 
 // The nearest surface along a ray and the light it sends back. `cone` = width of the ray at its start and per metre.
-fn look(from: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, salt: u32) -> Found {
+fn look(start: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, salt: u32) -> Found {
     var found: Found;
     var rq: ray_query;
-    rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_NONE, SEEN, 0.0, trace.reach.x, from, dir));
+    rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_NONE, SEEN, 0.0, trace.reach.x, start, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
         if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && is_solid(c.instance_custom_data, c.primitive_index, c.barycentrics)) {
@@ -270,7 +270,7 @@ fn look(from: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, salt
     let metal = clamp(thing.surface.x * orm.b, 0.0, 1.0);
     let rough = clamp(thing.surface.y * orm.g, 0.0, 1.0);
 
-    let p = from + dir * hit.t + flat_n * (0.004 + 0.0005 * hit.t);
+    let p = start + dir * hit.t + flat_n * (0.004 + 0.0005 * hit.t);
     let luck = random(pixel, salt);
     var diffuse = lamp_light(p, n, luck.x);
     let to_sun = normalize(-frame.sun_dir.xyz);
