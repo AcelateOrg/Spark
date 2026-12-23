@@ -100,17 +100,27 @@ pub fn compile(folder: &Path) -> Result<u64, String> {
     Ok((packed.len() + glue.len()) as u64)
 }
 
+/// What the compiler already uses and every browser with WebGPU has. Not `--all-features`: the optimizer would write a
+/// module with features that browsers are still trying out.
+const FEATURES: [&str; 9] = [
+    "--enable-exception-handling",
+    "--enable-reference-types",
+    "--enable-multivalue",
+    "--enable-bulk-memory",
+    "--enable-bulk-memory-opt",
+    "--enable-call-indirect-overlong",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+];
+
 /// The module after Emscripten's `wasm-opt`, or as it was when that tool is missing or refuses it.
 fn shrink(sdk: &Path, wasm: &Path) -> PathBuf {
     let tool = sdk.join("upstream/bin/wasm-opt").with_extension(std::env::consts::EXE_EXTENSION);
     let small = wasm.with_file_name("spark_web_small.wasm");
-    match Command::new(&tool)
-        .args(["-O2", "--all-features", "--disable-custom-descriptors", "--strip-debug", "--strip-producers"])
-        .arg(wasm)
-        .arg("-o")
-        .arg(&small)
-        .status()
-    {
+    let mut run = Command::new(&tool);
+    run.args(["-O2", "--strip-debug", "--strip-producers", "--mvp-features"]).args(FEATURES).arg(wasm).arg("-o").arg(&small);
+    match run.status() {
         Ok(status) if status.success() => small,
         Ok(status) => {
             eprintln!("spark build --web: warning: wasm-opt failed ({status}); the engine is larger than it could be");

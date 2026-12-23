@@ -490,7 +490,7 @@ fn report_fatal(msg: &str, stack: &str, interactive: bool) {
         None => text,
     };
     #[cfg(not(windows))]
-    let _ = (written, interactive);
+    let _ = (text, written, interactive);
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::GetConsoleWindow;

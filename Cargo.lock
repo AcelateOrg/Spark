@@ -4463,6 +4463,7 @@ dependencies = [
  "arboard",
  "env_logger",
  "image",
+ "libc",
  "log",
  "serde_json",
  "spark-audio",
