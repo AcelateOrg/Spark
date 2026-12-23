@@ -3434,6 +3434,13 @@ export type SsaoSettings = { radius: number?, samples: number?, strength: number
 export type GiProbesSettings = {
     min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?,
 } | boolean
+-- Output to a monitor in HDR mode (`nil` / `false` = off, `true` = as the monitor says, a table = settings).
+export type HdrSettings = {
+    -- Brightness of white in nits: menus, paper, a white wall in the light. Default: what the system is set to.
+    white: number?,
+    -- Brightest highlight in nits. Default: what the monitor reports.
+    peak: number?,
+} | boolean
 -- Clouds with volume: a layer of air around the world (`nil` / `false` = off, `true` = defaults, a table = settings).
 -- Reading `graphics.clouds` gives a copy: change it and assign it again.
 export type CloudsSettings = {
@@ -3512,6 +3519,8 @@ declare graphics: {
     ssgi_distance: number,
     -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
     gi_probes: GiProbesSettings?,
+    -- highlights brighter than white on a monitor in HDR mode; nil = off
+    hdr: HdrSettings?,
     -- clouds with volume; nil = off
     clouds: CloudsSettings?,
     -- Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
@@ -4193,6 +4202,8 @@ declare screen: {
     ambient: ColorLike,
     pixel_width: number,
     pixel_height: number,
+    -- how many times brighter than white the picture can be now: 1 unless graphics.hdr works on this monitor
+    headroom: number,
     mouse: () -> (number, number),
     center: () -> (number, number),
 }

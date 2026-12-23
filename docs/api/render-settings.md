@@ -145,6 +145,12 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
   `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
   misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.
+- `graphics.hdr` (`nil` = off): `true` sends highlights brighter than white to a monitor whose HDR mode is on: the sun, fire,
+  sparks. Menus, 2D and middle tones look as before. `{ white = 200, peak = 1000 }` sets the brightness of white and of the
+  brightest point in nits; without them Spark uses what the system says. `screen.headroom` is how many times brighter
+  than white the picture can be: 1 means there is no HDR right now, so an options menu can gray out its switch. Works
+  with every `graphics.tonemap`; screenshots and recordings stay ordinary pictures. Own post effects that cut at 1 should
+  cut at `headroom()`. Set the environment variable `SPARK_FORCE_HDR` to run this path without an HDR monitor.
 - `graphics.clouds` (`nil` = off): clouds with volume. `true`, or a table: `coverage` 0..1, `density`, `bottom` and `top`
   (meters), `scale`, `detail`, `wind` (m/s), `distance`, `shadows`, `brightness`, `steps`. The scene sun and the sky light
   them, they throw shadows on the ground and into volumetric light, and a camera can fly through them and above them.
@@ -325,6 +331,7 @@ graphics.ssr_distance: number
 graphics.ssgi: number
 graphics.ssgi_distance: number
 graphics.gi_probes: GiProbesSettings?
+graphics.hdr: HdrSettings?
 graphics.clouds: CloudsSettings?
 graphics.gi_volumes: { GiVolumeSettings }?
 graphics.gi_bake: string?
@@ -373,6 +380,7 @@ graphics.dynamic_resolution: DynamicResolutionSettings?
 - `ssgi`: screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
 - `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
+- `hdr`: highlights brighter than white on a monitor in HDR mode; nil = off
 - `clouds`: clouds with volume; nil = off
 - `gi_volumes`: Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
 - `gi_bake`: Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
@@ -463,6 +471,14 @@ type CloudsSettings = { coverage: number?, density: number?, bottom: number?, to
 
 Clouds with volume: a layer of air around the world (`nil` / `false` = off, `true` = defaults, a table = settings).
 Reading `graphics.clouds` gives a copy: change it and assign it again.
+
+### `HdrSettings` (type)
+
+```luau
+type HdrSettings = { white: number?, peak: number?, } | boolean
+```
+
+Output to a monitor in HDR mode (`nil` / `false` = off, `true` = as the monitor says, a table = settings).
 
 ### `GiVolumeSettings` (type)
 

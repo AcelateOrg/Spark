@@ -455,6 +455,9 @@ pub(crate) struct SurfaceState {
     pub(crate) surface: wgpu::Surface<'static>,
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) view_format: wgpu::TextureFormat,
+    /// The format without HDR.
+    pub(crate) usual_format: wgpu::TextureFormat,
+    pub(crate) adapter: wgpu::Adapter,
 }
 
 pub(crate) type SurfaceFactory = Box<dyn Fn(&wgpu::Instance) -> Option<wgpu::Surface<'static>>>;

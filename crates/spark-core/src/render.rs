@@ -69,6 +69,15 @@ impl Default for GiProbes {
     }
 }
 
+/// Output to a monitor in HDR mode (`graphics.hdr`), in nits. What is `None` comes from the monitor and the system.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hdr {
+    /// How bright white is: a menu, a page, a lit white wall.
+    pub white: Option<f32>,
+    /// The brightest highlight.
+    pub peak: Option<f32>,
+}
+
 /// Clouds with volume (`graphics.clouds`): a layer of air around the whole world, lit by the scene sun and the sky.
 /// Heights are absolute (y = 0 is the ground), lengths in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,6 +239,8 @@ pub struct RenderSettings {
     pub ssgi_distance: f32,
     /// Diffuse irradiance probes off screen (`None` = off). See [`GiProbes`].
     pub gi_probes: Option<GiProbes>,
+    /// Pictures brighter than white on a monitor in HDR mode (`None` = off).
+    pub hdr: Option<Hdr>,
     /// Clouds with volume (`None` = off).
     pub clouds: Option<Clouds>,
     /// Bounded local volumes. A nonempty layout replaces the single grid without changing its settings.
@@ -363,6 +374,7 @@ impl Default for RenderSettings {
             ssgi: 0.0,
             ssgi_distance: 3.0,
             gi_probes: None,
+            hdr: None,
             clouds: None,
             gi_volumes: GiVolumes::default(),
             gi_bake: None,

@@ -243,6 +243,7 @@ pub const PAGES: &[Page] = &[
             "type:SsaoSettings",
             "type:GiProbesSettings",
             "type:CloudsSettings",
+            "type:HdrSettings",
             "type:GiVolumeSettings",
             "type:MotionBlurSettings",
             "type:DofSettings",

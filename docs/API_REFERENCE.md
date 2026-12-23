@@ -155,6 +155,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `SsaoSettings` (type)
 - `GiProbesSettings` (type) - Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
 - `CloudsSettings` (type) - Clouds with volume: a layer of air around the world (`nil` / `false` = off, `true` = defaults, a table = settings).
+- `HdrSettings` (type) - Output to a monitor in HDR mode (`nil` / `false` = off, `true` = as the monitor says, a table = settings).
 - `GiVolumeSettings` (type) - One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
 - `MotionBlurSettings` (type)
 - `DofSettings` (type)

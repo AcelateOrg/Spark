@@ -25,6 +25,7 @@ pub struct Renderer {
     pub(crate) gpu_profile: GpuProfile,
     pub(crate) surface: Option<SurfaceState>,
     pub(crate) surface_factory: Option<SurfaceFactory>,
+    pub(crate) hdr: crate::hdr::Output,
     pub(crate) width: u32,
     pub(crate) height: u32,
 
@@ -347,7 +348,7 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let mut renderer = Self::build(&instance, &adapter, device, queue, width, height)?;
-        renderer.surface = Some(SurfaceState { surface, config, view_format });
+        renderer.surface = Some(SurfaceState { surface, config, view_format, usual_format: format, adapter });
         renderer.surface_factory = Some(Box::new(move |instance| instance.create_surface(window.clone()).ok()));
         Ok(renderer)
     }
@@ -387,7 +388,7 @@ impl Renderer {
         };
         surface.configure(&device, &config);
         let mut renderer = Self::build(&instance, &adapter, device, queue, width, height)?;
-        renderer.surface = Some(SurfaceState { surface, config, view_format });
+        renderer.surface = Some(SurfaceState { surface, config, view_format, usual_format: format, adapter });
         Ok(renderer)
     }
 
@@ -569,7 +570,8 @@ impl Renderer {
         new.surface = self.surface.take();
         new.surface_factory = self.surface_factory.take();
 
-        if let Some(s) = &new.surface {
+        if let Some(s) = &mut new.surface {
+            s.adapter = adapter;
             s.surface.configure(&new.device, &s.config);
         }
 
@@ -611,6 +613,7 @@ impl Renderer {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
+        self.update_hdr(world.render.hdr);
         let Some(state) = &self.surface else {
             return Err("render(): this renderer is headless, use screenshot()".into());
         };
@@ -636,6 +639,8 @@ impl Renderer {
             _ => return Ok((FrameStats::default(), None)),
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
+        let window = view.clone();
+        let (view, view_format) = self.hdr_target().unwrap_or((view, view_format));
         self.ensure_canvas_pipeline(view_format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark frame") });
         self.resolution.begin(&world.render, world.time.unscaled_dt);
@@ -666,6 +671,7 @@ impl Renderer {
                 self.queue.submit([encoder.finish()]);
             }
             self.draw_screen_views(world, &view, view_format)?;
+            self.finish_hdr(&window);
             self.queue.present(frame);
             self.presented = true;
             return Ok((stats, None));
@@ -697,6 +703,7 @@ impl Renderer {
             }),
             _ => self.read_capture(encoder).map(Some),
         };
+        self.finish_hdr(&window);
         self.queue.present(frame);
         self.presented = true;
         Ok((stats, image?))

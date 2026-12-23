@@ -298,6 +298,7 @@ Run full-screen, one after another; each pass reads the previous image. Enabled 
 struct PostInput { position: vec4<f32>, uv: vec2<f32> }   // uv 0..1, top-left = (0, 0)
 input_color(uv) -> vec4<f32>   // previous image (3D scene + scene-layer 2D + earlier passes), sampled with graphics.upscale
 input_size(), output_size()    // pixels
+headroom() -> f32              // how many times brighter than white the screen can be: 1 without graphics.hdr
 scene_depth(uv) -> f32         // raw depth 0..1 (1 = sky)
 linear_depth(uv) -> f32        // meters from the camera
 ```

@@ -34,6 +34,8 @@ pub struct WindowSettings {
     /// Most frames per second; `None` = no limit.
     pub max_fps: Option<f32>,
     pub cursor: Cursor,
+    /// How many times brighter than white the monitor can show a picture now, set by the renderer; 1 without HDR.
+    pub headroom: f32,
 }
 
 impl Default for WindowSettings {
@@ -48,6 +50,7 @@ impl Default for WindowSettings {
             vsync: true,
             max_fps: None,
             cursor: Cursor::Arrow,
+            headroom: 1.0,
         }
     }
 }

@@ -403,6 +403,7 @@ impl Renderer {
         world: &World,
     ) -> u32 {
         let output = (self.width, self.height);
+        let headroom = self.hdr.headroom_of(view);
         let Some(scene_size) = self.scene_target.as_ref().map(|t| t.size) else { return 0 };
         // Every effect after TAA runs on the full-resolution reconstructed image when upscaling; only the TAA link
         // itself reads and writes the low-resolution scene through its own stages.
@@ -523,8 +524,13 @@ impl Renderer {
                         st.size.0 as f32,
                         st.size.1 as f32,
                         st.aux[2],
-                        if dither && st.output == TexRef::Output && st.input != TexRef::Output { 1.0 } else { st.aux[3] },
+                        if (dither || headroom > 1.0) && st.output == TexRef::Output && st.input != TexRef::Output {
+                            1.0
+                        } else {
+                            st.aux[3]
+                        },
                     ],
+                    display: [headroom, 0.0, 0.0, 0.0],
                 };
                 if st.shader == taa {
                     // The non-HDR path stores velocity as data, never in the sRGB scene format.

@@ -253,6 +253,7 @@ impl ObjectUniform {
 pub(crate) struct PassUniform {
     pub(crate) input_size: [f32; 4],
     pub(crate) output_size: [f32; 4],
+    pub(crate) display: [f32; 4],
 }
 
 /// Matches `struct CullParams` in spark-render/src/shaders/gpu_cull.wgsl.

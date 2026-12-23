@@ -14,13 +14,15 @@ fn lut_slice(c: vec3<f32>, slice: f32, n: f32) -> vec3<f32> {
 
 fn post(p: PostInput) -> vec4<f32> {
     let src = input_color(p.uv);
-    let c = linear_to_srgb(clamp(src.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    // A table knows colors up to white. A brighter one keeps its brightness and takes the color of the table.
+    let over = select(1.0, max(1.0, max(src.r, max(src.g, src.b))), headroom() > 1.0);
+    let c = linear_to_srgb(clamp(src.rgb / over, vec3<f32>(0.0), vec3<f32>(1.0)));
     let n = f32(textureDimensions(texture1).y);
     if (n < 2.0) {
         return src;
     }
     let b = c.b * (n - 1.0);
     let low = floor(b);
-    let graded = mix(lut_slice(c, low, n), lut_slice(c, min(low + 1.0, n - 1.0), n), b - low);
+    let graded = mix(lut_slice(c, low, n), lut_slice(c, min(low + 1.0, n - 1.0), n), b - low) * over;
     return vec4<f32>(mix(src.rgb, graded, params.strength), src.a);
 }

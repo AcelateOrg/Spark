@@ -485,10 +485,11 @@ fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
                     "scale" => Value::Number(c.scale() as f64),
                     "ambient" => Value::UserData(lua.create_userdata(LuaColor(c.ambient()))?),
                     "pixel_width" => Value::Number(c.output_size().0 as f64),
+                    "headroom" => Value::Number(f64::from(w.window.headroom)),
                     "pixel_height" => Value::Number(c.output_size().1 as f64),
                     _ => {
                         return Err(rt(format!(
-                            "screen.{k} does not exist (use screen.width, screen.height, screen.scale, screen.ambient, screen.pixel_width, screen.pixel_height, screen.mouse(), screen.center())"
+                            "screen.{k} does not exist (use screen.width, screen.height, screen.scale, screen.ambient, screen.pixel_width, screen.pixel_height, screen.headroom, screen.mouse(), screen.center())"
                         )));
                     }
                 })

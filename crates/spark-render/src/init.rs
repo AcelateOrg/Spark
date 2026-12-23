@@ -49,6 +49,7 @@ impl Renderer {
         // The whole 3D path depends on a storage instance buffer, so a device that cannot grant it is refused before
         // a single GPU resource is built (no constructor panics; the caller reports the code and the numbers).
         let granted_limits = device.limits();
+        let hdr_output = crate::hdr::Output::new(&device);
         let ai = adapter.get_info();
         check_device(ai.backend, &granted_limits)?;
         let info = GpuInfo {
@@ -798,6 +799,7 @@ impl Renderer {
             gpu_profile,
             surface: None,
             surface_factory: None,
+            hdr: hdr_output,
             width: width.max(1),
             height: height.max(1),
             frame_buffer,

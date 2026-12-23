@@ -4708,6 +4708,11 @@
       "doc": "Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,\n`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance\nbetween probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),\na grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes."
     },
     {
+      "name": "HdrSettings",
+      "def": "{ white: number?, peak: number?, } | boolean",
+      "doc": "Output to a monitor in HDR mode (`nil` / `false` = off, `true` = as the monitor says, a table = settings)."
+    },
+    {
       "name": "CloudsSettings",
       "def": "{ coverage: number?, density: number?, bottom: number?, top: number?, scale: number?, detail: number?, wind: (vector | { number })?, distance: number?, shadows: number?, brightness: number?, steps: number?, } | boolean",
       "doc": "Clouds with volume: a layer of air around the world (`nil` / `false` = off, `true` = defaults, a table = settings).\nReading `graphics.clouds` gives a copy: change it and assign it again."
@@ -15441,6 +15446,13 @@
         },
         {
           "Field": {
+            "name": "hdr",
+            "ty": "HdrSettings?",
+            "doc": "highlights brighter than white on a monitor in HDR mode; nil = off"
+          }
+        },
+        {
+          "Field": {
             "name": "clouds",
             "ty": "CloudsSettings?",
             "doc": "clouds with volume; nil = off"
@@ -19253,6 +19265,13 @@
             "name": "pixel_height",
             "ty": "number",
             "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "headroom",
+            "ty": "number",
+            "doc": "how many times brighter than white the picture can be now: 1 unless graphics.hdr works on this monitor"
           }
         },
         {

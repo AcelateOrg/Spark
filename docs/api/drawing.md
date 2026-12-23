@@ -329,11 +329,13 @@ screen.scale: number
 screen.ambient: ColorLike
 screen.pixel_width: number
 screen.pixel_height: number
+screen.headroom: number
 screen.mouse() -> (number, number)
 screen.center() -> (number, number)
 ```
 
 - `ambient`: Ambient light every 2D draw of the frame starts from; white (the default) leaves colors unchanged. Dark + lights = night. The GPU applies it to the whole frame, so its position among the draws does not matter.
+- `headroom`: how many times brighter than white the picture can be now: 1 unless graphics.hdr works on this monitor
 
 ### `particles2d` (table)
 

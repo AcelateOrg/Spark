@@ -1915,6 +1915,7 @@ impl<G: Game> Runner<G> {
             Some(number) => renderer.render_recorded(&self.world, number).map(|()| None),
             None => renderer.render_and_capture_if(&self.world, capture),
         };
+        self.world.window.headroom = renderer.headroom();
         match drawn {
             // The adapter may need a moment to return after a driver reset.
             Err(e) if renderer.is_device_lost() => {

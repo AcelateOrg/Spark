@@ -278,6 +278,7 @@ const RENDER_KEYS: &[&str] = &[
     "ssgi_distance",
     "gi_probes",
     "clouds",
+    "hdr",
     "gi_volumes",
     "gi_bake",
     "gi_stream",
@@ -469,6 +470,14 @@ impl UserData for LuaRender {
             }
             with(lua, |w| {
                 w.render.gi_probes = settings;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("hdr", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.hdr)));
+        f.add_field_method_set("hdr", |lua, _, v: Value| {
+            let settings = fx_from_lua(&v)?;
+            with(lua, |w| {
+                w.render.hdr = settings;
                 Ok(())
             })
         });
@@ -911,7 +920,7 @@ macro_rules! fx_settings {
 }
 
 use spark_core::render::{
-    AutoExposure, Bloom, ChromaticAberration, Clouds, ColorGrading, DepthOfField, DynamicResolution, FilmGrain, GiProbes, GiVolumes,
+    AutoExposure, Bloom, ChromaticAberration, Clouds, ColorGrading, DepthOfField, DynamicResolution, FilmGrain, GiProbes, GiVolumes, Hdr,
     LensFlare, Lut, MotionBlur, PostProcessing, Ssao, Vignette,
 };
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
@@ -1034,6 +1043,29 @@ impl FxSettings for GiProbes {
         t.set("strength", fx_kind::num::write(lua, &self.strength)?)?;
         t.set("auto", fx_kind::flag::write(lua, &self.auto)?)?;
         Ok(())
+    }
+}
+
+impl FxSettings for Hdr {
+    const NAME: &'static str = "hdr";
+    const KEYS: &'static [&'static str] = &["white", "peak"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        let n = fx_kind::num::read(v, what)?;
+        if !n.is_finite() {
+            return Err(rt(format!("{what}: expected a finite number")));
+        }
+        match key {
+            "white" => self.white = Some(n.clamp(40.0, 1000.0)),
+            "peak" => self.peak = Some(n.clamp(80.0, 10_000.0)),
+            _ => unreachable!("key checked against KEYS"),
+        }
+        Ok(())
+    }
+
+    fn write(&self, _: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("white", self.white)?;
+        t.set("peak", self.peak)
     }
 }
 
