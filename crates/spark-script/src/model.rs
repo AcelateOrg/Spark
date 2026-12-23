@@ -5,7 +5,7 @@ use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Va
 use spark_core::anim_graph::{Condition, EventArg, Ik, Motion, State, Transition};
 use spark_core::animation::{self, AnimParams, FootChain, FootIk};
 use spark_core::motion::MotionMatchingSpec;
-use spark_core::{Material, ModelId, ObjectId, Vec3, World};
+use spark_core::{Material, ModelId, ObjectId, Vec3, World, lips};
 
 use crate::convert::*;
 use crate::types::Obj;
@@ -654,6 +654,69 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             with(lua, |w| animation::set_morph_weights(w, this.0, &node, weights).map_err(|e| rt(format!("morph_weights: {e}"))))?;
         }
         with(lua, |w| animation::morph_weights(w, this.0, &node).map_err(|e| rt(format!("morph_weights: {e}"))))
+    });
+    m.add_method("lips", |lua, this, (source, opts): (Value, Option<Table>)| {
+        must_exist(lua, this.0)?;
+        let speech = match &source {
+            Value::Nil => {
+                return with(lua, |w| {
+                    lips::hush(w, this.0);
+                    Ok(())
+                });
+            }
+            Value::UserData(ud) if ud.is::<crate::audio::LuaSound>() => {
+                let id = ud.borrow::<crate::audio::LuaSound>()?.0;
+                match with(lua, |w| Ok(w.audio().path(id).cloned()))? {
+                    Some(path) => lips::Speech::Sound(id, path),
+                    // Dropped at once: too many sounds, or over already.
+                    None if !with(lua, |w| Ok(w.audio().is_playing(id)))? => return Ok(()),
+                    None => return Err(rt("lips: this sound has no file; use a file, a player or \"mic\"")),
+                }
+            }
+            Value::String(s) if s.to_str().is_ok_and(|s| s == "mic") => lips::Speech::Microphone,
+            Value::Integer(_) | Value::Number(_) => {
+                let n = to_num(&source, "lips")?;
+                if n < 0.0 || n.fract() != 0.0 {
+                    return Err(rt("lips: expected the number of a player"));
+                }
+                lips::Speech::Live(crate::voice::lips(lua, n as u32)?)
+            }
+            _ => return Err(rt("lips: expected a Sound, the number of a player, \"mic\" or nil")),
+        };
+        let mut how = lips::Lips::default();
+        let (mut jaw, mut angle, mut axis) = (None, 20.0, Vec3::X);
+        for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
+            let (key, value) = pair?;
+            let at = format!("lips: {key}");
+            match key.as_str() {
+                "strength" => how.strength = non_negative(to_num(&value, &at)?, &at)?.min(4.0),
+                "jaw" => jaw = Some(to_str(&value, &at)?),
+                "jaw_angle" => angle = to_num(&value, &at)?,
+                "jaw_axis" => axis = to_vec3(&value, &at)?,
+                "targets" => {
+                    let Value::Table(t) = &value else { return Err(rt(format!("{at}: expected {{ aa = \"name\", ... }}"))) };
+                    for pair in t.pairs::<String, String>() {
+                        let (shape, name) = pair?;
+                        if !lips::SHAPES.contains(&shape.as_str()) {
+                            return Err(rt(format!("{at}: no shape '{shape}' ({})", lips::SHAPES.join(", "))));
+                        }
+                        how.targets.insert(shape, name);
+                    }
+                }
+                _ => return Err(unknown_key("lips", &key, "strength, targets, jaw, jaw_angle, jaw_axis")),
+            }
+        }
+        how.jaw = jaw.map(|bone| (bone.to_string(), angle, axis));
+        with(lua, |w| lips::speak(w, this.0, speech, &how).map_err(|e| rt(format!("lips: {e}"))))
+    });
+    m.add_method("mouth", |lua, this, ()| {
+        must_exist(lua, this.0)?;
+        let Some(mouth) = with(lua, |w| Ok(w.speakers.mouth(this.0)))? else { return Ok(None) };
+        let t = lua.create_table()?;
+        for (shape, share) in lips::SHAPES.iter().zip(mouth) {
+            t.set(*shape, share)?;
+        }
+        Ok(Some(t))
     });
     m.add_method("animation_events", |lua, this, (clip, markers): (String, Table)| {
         must_exist(lua, this.0)?;

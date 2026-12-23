@@ -902,6 +902,12 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   animated bones. Supply explicit names for ambiguous matches. This does not invent missing joints or foot contacts.
 - `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
   finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
+- `obj:lips(sound)` moves the mouth to what a sound says; the shapes are found in the sound itself, so any language works and
+  nothing has to be prepared. `hero:lips(sound.play("voice/hello.ogg", { at = hero }))`, `avatar:lips(player)` for the
+  voice chat, `me:lips("mic")` for the microphone. Morph targets are found by their usual names (VRM and MMD vowels, Oculus
+  visemes, ARKit); others are named with `{ targets = { aa = "Mouth_Open" } }`, and a face of bones with
+  `{ jaw = "Jaw", jaw_angle = 20 }`. It is added to the clip that plays. `obj:mouth()` tells the shapes, for a mouth you
+  draw yourself.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
   `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
 - `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children (the table is

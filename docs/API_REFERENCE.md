@@ -192,6 +192,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `BoneConstraintSpec` (type) - A bone that follows another bone of the model or, when the model has no bone of that name, an object of the scene.
 - `SequenceSpec` (type)
 - `SequenceTrackSpec` (type) - One track of a sequence. `target` is the name of an object; without it the track moves the owner.
+- `LipsOptions` (type) - How a mouth moves (`obj:lips`).
 - `AnimStates` (type) - A state that others name as their `parent` is a group: it plays nothing itself, `start` is the state it begins in, and
 - `AnimTransition` (type)
 - `AnimSpec` (type)

@@ -992,6 +992,11 @@ impl Audio {
         id
     }
 
+    /// The file of a sound that plays.
+    pub fn path(&self, id: SoundId) -> Option<&PathBuf> {
+        self.voices.path(id)
+    }
+
     /// Gives a sound that was queued with `params` a place in the world.
     pub fn place(&mut self, id: SoundId, params: PlayParams, source: SoundSource, range: f32) {
         let last_pos = match source {

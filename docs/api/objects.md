@@ -222,6 +222,8 @@ object:play_layer(name: string, clip: string, opts: { speed: number?, loop: bool
 object:stop_layer(name: string, fade: number?) -> boolean
 object:set_layer_weight(name: string, weight: number, fade: number?) -> boolean
 object:morph_weights(node: string, weights: { number }?) -> { number }
+object:lips(speech: (Sound | number | "mic")?, opts: LipsOptions?)
+object:mouth() -> { aa: number, ee: number, ih: number, oh: number, ou: number, ss: number }?
 object:stop(fade: number?)
 object:is_playing(clip: string?) -> boolean
 object:animation() -> string?
@@ -335,6 +337,8 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `play`: animation (glTF models)
 - `stop_layer`: fade = seconds to fade out before the layer is removed (default 0, at once)
 - `set_layer_weight`: moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer
+- `lips`: The mouth follows a sound, the voice of a player (0 = one's own with `voice.echo`) or the microphone ("mic"); nil closes it. An error when the model has neither morph targets with known names nor a `jaw`.
+- `mouth`: How much of each shape the mouth has now, 0..1; nil when it does not speak.
 - `particles`: With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object already has, including a saved one (an error when it has none).
 - `trail`: With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is saved with the scene. Without a spec: the trail the object already has (an error when it has none).
 - `attach_skeleton2d`: Attaches a 2D skeleton (Skeleton2d.load) to this object; it follows the object's x, y and Z rotation.

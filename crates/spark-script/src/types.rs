@@ -264,6 +264,8 @@ const OBJ_METHODS: &[&str] = &[
     "play_layer",
     "stop_layer",
     "morph_weights",
+    "lips",
+    "mouth",
     "stop",
     "is_playing",
     "animation",

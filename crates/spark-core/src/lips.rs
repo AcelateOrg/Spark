@@ -97,7 +97,7 @@ pub fn analyse(samples: &[f32], rate: u32) -> Vec<Mouth> {
 }
 
 /// First and second resonance (Hz) of the vowels, for the first five of [`SHAPES`].
-const VOWELS: [(f32, f32); 5] = [(780.0, 1250.0), (520.0, 1850.0), (320.0, 2350.0), (500.0, 900.0), (330.0, 780.0)];
+const VOWELS: [(f32, f32); 5] = [(850.0, 1350.0), (560.0, 1950.0), (330.0, 2550.0), (560.0, 1000.0), (350.0, 1250.0)];
 
 fn shape(look: &[f32], loud: f32) -> Mouth {
     let mut mouth = Mouth::default();
@@ -283,6 +283,11 @@ impl Speakers {
             log::warn!("no thread for the lips: {e}");
         }
         Some(track)
+    }
+
+    /// Another scene: nobody speaks any more. What is known about the files stays.
+    pub fn forget(&mut self) {
+        self.all.clear();
     }
 
     /// The shapes a mouth has now.

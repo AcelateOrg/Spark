@@ -757,6 +757,17 @@ export type SoundOptions = {
     -- spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
     voice: boolean?,
 }
+-- How a mouth moves (`obj:lips`).
+export type LipsOptions = {
+    -- 1 = as heard, more is livelier
+    strength: number?,
+    -- which morph target makes which shape, when their names are not the usual ones
+    targets: { aa: string?, ee: string?, ih: string?, oh: string?, ou: string?, ss: string? }?,
+    -- a bone that opens by up to `jaw_angle` degrees (20) around an axis of its own (x)
+    jaw: string?,
+    jaw_angle: number?,
+    jaw_axis: vector?,
+}
 -- How another player is heard (`voice.set`).
 export type VoiceOptions = {
     volume: number?,
@@ -2023,6 +2034,11 @@ declare extern type Object with
     -- moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer
     function set_layer_weight(self, name: string, weight: number, fade: number?): boolean
     function morph_weights(self, node: string, weights: { number }?): { number }
+    -- The mouth follows a sound, the voice of a player (0 = one's own with `voice.echo`) or the microphone ("mic"); nil
+    -- closes it. An error when the model has neither morph targets with known names nor a `jaw`.
+    function lips(self, speech: (Sound | number | "mic")?, opts: LipsOptions?): ()
+    -- How much of each shape the mouth has now, 0..1; nil when it does not speak.
+    function mouth(self): { aa: number, ee: number, ih: number, oh: number, ou: number, ss: number }?
     function stop(self, fade: number?): ()
     function is_playing(self, clip: string?): boolean
     function animation(self): string?

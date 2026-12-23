@@ -72,6 +72,12 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   animated bones. Supply explicit names for ambiguous matches. This does not invent missing joints or foot contacts.
 - `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
   finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
+- `obj:lips(sound)` moves the mouth to what a sound says; the shapes are found in the sound itself, so any language works and
+  nothing has to be prepared. `hero:lips(sound.play("voice/hello.ogg", { at = hero }))`, `avatar:lips(player)` for the
+  voice chat, `me:lips("mic")` for the microphone. Morph targets are found by their usual names (VRM and MMD vowels, Oculus
+  visemes, ARKit); others are named with `{ targets = { aa = "Mouth_Open" } }`, and a face of bones with
+  `{ jaw = "Jaw", jaw_angle = 20 }`. It is added to the clip that plays. `obj:mouth()` tells the shapes, for a mouth you
+  draw yourself.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
   `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
 - `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children (the table is
@@ -627,6 +633,20 @@ One track of a sequence. `target` is the name of an object; without it the track
 - `target`: `string?`
 - `muted`: `boolean?`
 - `kind`: `{ type: "property", property: string, keys: { { time: number, value: { number }, ease: ("smooth" | "linear" | "hold" | "in" | "out" | "in_out")? } } } | { type: "clips", cues: { { time: number, clip: string, fade: number?, speed: number?, looping: boolean? } } } | { type: "sounds", cues: { { time: number, path: string, volume: number?, range: number? } } } | { type: "events", cues: { { time: number, name: string, text: string? } } } | { type: "cameras", cues: { { time: number, camera: string?, blend: number? } } }`
+
+### `LipsOptions` (type)
+
+```luau
+type LipsOptions = { strength: number?, targets: { aa: string?, ee: string?, ih: string?, oh: string?, ou: string?, ss: string? }?, jaw: string?, jaw_angle: number?, jaw_axis: vector?, }
+```
+
+How a mouth moves (`obj:lips`).
+
+- `strength`: `number?` - 1 = as heard, more is livelier
+- `targets`: `{ aa: string?, ee: string?, ih: string?, oh: string?, ou: string?, ss: string? }?` - which morph target makes which shape, when their names are not the usual ones
+- `jaw`: `string?` - a bone that opens by up to `jaw_angle` degrees (20) around an axis of its own (x)
+- `jaw_angle`: `number?`
+- `jaw_axis`: `vector?`
 
 ### `AnimStates` (type)
 

@@ -289,6 +289,7 @@ pub const PAGES: &[Page] = &[
             "type:BoneConstraintSpec",
             "type:SequenceSpec",
             "type:SequenceTrackSpec",
+            "type:LipsOptions",
             "type:AnimStates",
             "type:AnimTransition",
             "type:AnimSpec",

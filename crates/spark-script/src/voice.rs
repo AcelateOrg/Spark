@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use mlua::{Function, Lua, RegistryKey, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::audio::event::Shot;
 use spark_core::audio::feed::Source;
+use spark_core::lips::Live;
 use spark_core::{SoundId, SoundSource};
 use spark_net::voice::{FRAME, Listener, RATE, Talker, read};
 
@@ -35,6 +36,8 @@ struct How {
 
 struct Peer {
     how: How,
+    /// For the mouth of the avatar.
+    lips: Live,
     ear: Option<(Arc<Mutex<Listener>>, SoundId)>,
     level: f32,
     heard: f64,
@@ -78,6 +81,7 @@ impl Default for State {
 
 /// Turns the packets of one player into sound, at the rate of the device.
 struct Ear {
+    lips: Live,
     voice: Arc<Mutex<Listener>>,
     frame: [f32; FRAME],
     /// Place in the frame.
@@ -93,6 +97,7 @@ impl Source for Ear {
                 self.at -= FRAME as f64;
                 self.last = self.frame[FRAME - 1];
                 self.voice.lock().unwrap_or_else(|e| e.into_inner()).pull(&mut self.frame);
+                self.lips.hear(&self.frame);
             }
             let i = self.at as usize;
             let before = if i == 0 { self.last } else { self.frame[i - 1] };
@@ -237,7 +242,13 @@ fn how(lua: &Lua, mut how: How, opts: &Table) -> LuaResult<How> {
 impl State {
     fn peer(&mut self, p: u32) -> &mut Peer {
         let usual = &self.usual;
-        self.peers.entry(p).or_insert_with(|| Peer { how: usual.clone(), ear: None, level: 0.0, heard: f64::NEG_INFINITY })
+        self.peers.entry(p).or_insert_with(|| Peer {
+            how: usual.clone(),
+            lips: Live::new(RATE),
+            ear: None,
+            level: 0.0,
+            heard: f64::NEG_INFINITY,
+        })
     }
 }
 
@@ -280,7 +291,7 @@ impl Peer {
         }
         if self.ear.is_none() {
             let voice = Arc::new(Mutex::new(Listener::new().map_err(rt)?));
-            let ear = Ear { voice: voice.clone(), frame: [0.0; FRAME], at: FRAME as f64, last: 0.0 };
+            let ear = Ear { lips: self.lips.clone(), voice: voice.clone(), frame: [0.0; FRAME], at: FRAME as f64, last: 0.0 };
             let mut shot = self.how.shot.clone();
             shot.params.volume = self.how.volume;
             let at =
@@ -414,6 +425,11 @@ pub(crate) fn frame(lua: &Lua) -> LuaResult<()> {
         }
     }
     Ok(())
+}
+
+/// The voice of a player for the lips of a model; the number 0 is the player's own with `voice.echo`.
+pub(crate) fn lips(lua: &Lua, player: u32) -> LuaResult<Live> {
+    Ok(state(lua)?.borrow_mut().peer(player).lips.clone())
 }
 
 /// A player left, or got another number.

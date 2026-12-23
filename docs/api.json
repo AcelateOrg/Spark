@@ -1737,6 +1737,38 @@
       ]
     },
     {
+      "name": "LipsOptions",
+      "def": "{ strength: number?, targets: { aa: string?, ee: string?, ih: string?, oh: string?, ou: string?, ss: string? }?, jaw: string?, jaw_angle: number?, jaw_axis: vector?, }",
+      "doc": "How a mouth moves (`obj:lips`).",
+      "fields": [
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": "1 = as heard, more is livelier"
+        },
+        {
+          "name": "targets",
+          "ty": "{ aa: string?, ee: string?, ih: string?, oh: string?, ou: string?, ss: string? }?",
+          "doc": "which morph target makes which shape, when their names are not the usual ones"
+        },
+        {
+          "name": "jaw",
+          "ty": "string?",
+          "doc": "a bone that opens by up to `jaw_angle` degrees (20) around an axis of its own (x)"
+        },
+        {
+          "name": "jaw_angle",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "jaw_axis",
+          "ty": "vector?",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "VoiceOptions",
       "def": "{ volume: number?, muted: boolean?, at: (vector | Object | false)?, range: number?, near: number?, falloff: (SoundFalloff | { { number } })?, occlusion: boolean?, bend: boolean?, hrtf: boolean?, bus: (string | Bus)?, }",
       "doc": "How another player is heard (`voice.set`).",
@@ -9809,6 +9841,31 @@
           ],
           "ret": "{ number }",
           "doc": ""
+        },
+        {
+          "name": "lips",
+          "generics": "",
+          "params": [
+            {
+              "name": "speech",
+              "ty": "(Sound | number | \"mic\")?",
+              "optional": true
+            },
+            {
+              "name": "opts",
+              "ty": "LipsOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "The mouth follows a sound, the voice of a player (0 = one's own with `voice.echo`) or the microphone (\"mic\"); nil\ncloses it. An error when the model has neither morph targets with known names nor a `jaw`."
+        },
+        {
+          "name": "mouth",
+          "generics": "",
+          "params": [],
+          "ret": "{ aa: number, ee: number, ih: number, oh: number, ou: number, ss: number }?",
+          "doc": "How much of each shape the mouth has now, 0..1; nil when it does not speak."
         },
         {
           "name": "stop",

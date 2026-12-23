@@ -54,6 +54,10 @@ impl Voice {
 }
 
 impl Voices {
+    pub fn path(&self, id: SoundId) -> Option<&PathBuf> {
+        self.list.iter().find(|v| v.id == id)?.path.as_ref()
+    }
+
     pub fn add(&mut self, id: SoundId, path: Option<PathBuf>, params: PlayParams) {
         let gain = params.volume;
         self.list.push(Voice { id, path, params, gain, paused: false, spatial: false, length: 0.0, resting: None, unheard: 0.0 });

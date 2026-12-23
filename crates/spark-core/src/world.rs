@@ -668,6 +668,7 @@ impl World {
         self.ui = crate::ui::Ui::default();
         self.locale = Default::default();
         self.subtitles = Default::default();
+        self.speakers.forget();
         self.window.cursor = Cursor::Arrow;
         self.stream = crate::stream::StreamStats::default();
     }
