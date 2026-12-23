@@ -24,9 +24,9 @@ mod store;
 
 pub(crate) const INFO_BINDING: u32 = 27;
 pub(crate) const IMAGE_BINDING: u32 = 28;
-/// Appended to every surface shader on a device that traces.
 /// Rounds of rays before a still.
 const STILL_FRAMES: u32 = 32;
+/// Appended to every surface shader on a device that traces.
 pub(crate) const SURFACE: &str = include_str!("../shaders/surface_raytrace.wgsl");
 /// Pictures the materials in reach may use together, white included. Ten bits of a record name one.
 const PICTURES: u32 = 512;

@@ -168,7 +168,8 @@ impl Renderer {
     fn placed_things(&self, world: &World, reach: f32, camera: &spark_core::Camera) -> (Vec<Placed>, bool) {
         let (scene, assets) = (&world.scene, &world.assets);
         let mut placed = Vec::new();
-        let mut complete = true;
+        // Rays do not meet hair: its shadow comes from the shadow maps.
+        let mut complete = !world.hairs.iter().any(|(_, h)| h.spec.cast_shadow && !h.is_empty());
         for (id, obj) in scene.iter() {
             let i = id.index() as usize;
             let Some(base) = obj.mesh else { continue };
