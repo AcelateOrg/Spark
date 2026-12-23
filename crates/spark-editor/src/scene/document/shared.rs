@@ -50,6 +50,8 @@ pub(super) struct Shared {
     question: bool,
     /// A file arrived: what could not be shown is tried again.
     retry: bool,
+    /// Something had no place while files were still on their way.
+    unfinished: bool,
 }
 
 fn nodes_of(cmd: &Command, out: &mut HashSet<NodeId>, placed: &mut bool) {
@@ -117,6 +119,7 @@ impl SceneDocument {
             written: None,
             question: false,
             retry: false,
+            unfinished: false,
         });
         Ok(model)
     }
@@ -270,6 +273,8 @@ impl SceneDocument {
         let Some(shared) = &mut self.shared else { return };
         let Some((copy, mirror)) = &mut shared.copy else { return };
         let done = mirror.write(&mut self.world, &mut self.prefab_loader.pinned(), copy.model(), before, &shared.name);
+        // Not only files can be missing: two edits that met can leave a node without a place.
+        shared.retry |= mirror.is_waiting();
         self.applied.extend(done.commands);
         self.remember_instances();
         self.after_change();
@@ -389,7 +394,8 @@ impl SceneDocument {
     pub(crate) fn mend_shared(&mut self, complete: bool) {
         let Some(shared) = &mut self.shared else { return };
         let Some((copy, mirror)) = &mut shared.copy else { return };
-        if !std::mem::take(&mut shared.retry) {
+        let later = std::mem::take(&mut shared.unfinished) && complete;
+        if !std::mem::take(&mut shared.retry) && !later {
             return;
         }
         let mut commands = Vec::new();
@@ -397,6 +403,7 @@ impl SceneDocument {
             commands = mirror.retry(&mut self.world, &mut self.prefab_loader.pinned(), copy.model(), &shared.name).commands;
         }
         let ops = if complete { mirror.repairs(&mut self.prefab_loader.pinned(), copy.model()) } else { Vec::new() };
+        shared.unfinished = !complete;
         let mut before = Rollback::default();
         if let Some((no, _, back)) = (!ops.is_empty()).then(|| copy.edit_unseen(ops.clone())).flatten() {
             before = back;

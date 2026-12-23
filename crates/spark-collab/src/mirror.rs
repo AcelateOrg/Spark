@@ -17,7 +17,7 @@ use spark_core::{Command, NodeId, ObjectId, SceneDoc, World};
 use spark_reflect::Value;
 use spark_scene::{PrefabSource, collapse, expand_reusing};
 
-use crate::model::{Header, Item, Model, Op, Place, Rollback, header_ops, node_ops, place_of, rekey, tidy};
+use crate::model::{Header, Item, Model, Op, Place, Rollback, header_ops, is_taken_out, node_ops, place_of, rekey, tidy};
 
 /// What [`Mirror::write`] did to the world.
 #[derive(Debug, Default)]
@@ -112,12 +112,14 @@ fn expanded(world: &World, home: Home<'_>, file: &SceneFile, source: &mut dyn Pr
     let mut own: HashSet<NodeId> = HashSet::new();
     let mut ids: HashMap<(NodeId, NodeId), NodeId> = HashMap::new();
     for node in file.nodes.iter().filter(|n| n.prefab.is_some()) {
-        for (key, id) in world.prefab_instance(&node.id).into_iter().flat_map(|i| &i.members) {
+        // An id the document uses for a node of its own is not for a part.
+        let members = world.prefab_instance(&node.id).into_iter().flat_map(|i| &i.members);
+        for (key, id) in members.filter(|(_, id)| *id == node.id || home.model.item(id).is_none()) {
             own.insert(id.clone());
             ids.insert((node.id.clone(), key.clone()), id.clone());
         }
     }
-    let taken = |id: &NodeId| own.contains(id) || world.find_node(id).is_some();
+    let taken = |id: &NodeId| own.contains(id) || world.find_node(id).is_some() || home.model.item(id).is_some();
     let known = |root: &NodeId, key: &NodeId| ids.get(&(root.clone(), key.clone())).cloned();
     let mut out = expand_reusing(file, home.name, source, &taken, &known).map_err(|e| e.to_string())?;
     out.kind = FileKind::Prefab; // never touches the environment
@@ -339,6 +341,12 @@ impl Mirror {
         placed.sort_by_cached_key(|id| {
             (model.depth(id), std::cmp::Reverse(model.item(id).map(|i| i.order.clone())), std::cmp::Reverse((*id).clone()))
         });
+        // A node comes back whose id a part of an instance has here (somebody took the making of a prefab back).
+        let is_part = |world: &World, id: &NodeId| world.find_node(id).is_some() && unit(world, id) != *id;
+        let clashing: HashSet<NodeId> = placed.iter().filter(|id| is_part(world, id)).map(|id| unit(world, id)).collect();
+        for root in &clashing {
+            self.take_down(world, model, root, &mut out);
+        }
         let mut fresh: HashSet<NodeId> = HashSet::new();
         for id in placed {
             if fresh.contains(id) {
@@ -369,7 +377,27 @@ impl Mirror {
             self.refresh(world, source, home, (id, old.map(|i| &i.node)), &mut touched, &mut out);
         }
         self.reread(world, source, touched);
+        if !clashing.is_empty() {
+            self.build_absent(world, source, model, name, &mut out);
+        }
         out
+    }
+
+    /// Removes a live node with everything below it, to be built again from the document.
+    fn take_down(&mut self, world: &mut World, model: &Model, root: &NodeId, out: &mut Written) {
+        let mut todo: Vec<ObjectId> = world.find_node(root).into_iter().collect();
+        while let Some(object) = todo.pop() {
+            todo.extend(world.scene[object].child_ids());
+            let Some(id) = world.node_id_of(object) else { continue };
+            self.seen.remove(id);
+            self.behind.remove(id);
+            if model.item(id).is_some() {
+                self.absent.insert(id.clone());
+            }
+        }
+        if world.find_node(root).is_some() {
+            run(world, Command::Delete { node: root.clone() }, out);
+        }
     }
 
     /// Tries again what could not be shown: files arrived.
@@ -388,10 +416,10 @@ impl Mirror {
     }
 
     /// What the document says about nodes a prefab no longer has: such overrides are dropped, and what hung from such a
-    /// node moves to the instance itself. Every editor finds the same, so it does not matter whose operations come first.
+    /// node moves to the instance itself. What hangs below a part that was deleted goes too. Every editor finds the same, so it does not matter whose operations come first.
     /// Only sensible once all files have arrived.
     pub fn repairs(&self, source: &mut dyn PrefabSource, model: &Model) -> Vec<Op> {
-        let mut keys: HashMap<String, Option<HashSet<NodeId>>> = HashMap::new();
+        let mut keys: HashMap<String, Option<Parts>> = HashMap::new();
         let mut out = Vec::new();
         let mut ids: Vec<&NodeId> = model.ids().collect();
         ids.sort();
@@ -401,16 +429,21 @@ impl Mirror {
                 let known = keys.entry(path.clone()).or_insert_with(|| keys_of(path, source));
                 for (key, _) in &node.overrides {
                     let inner = key.rsplit_once('/').map(|(inner, _)| inner);
-                    if known.as_ref().zip(inner).is_some_and(|(known, inner)| !known.iter().any(|k| k.as_str() == inner)) {
+                    if known.as_ref().zip(inner).is_some_and(|(known, inner)| !known.keys().any(|k| k.as_str() == inner)) {
                         out.push(Op::Set { node: Some(node.id.clone()), path: vec!["o".into(), key.clone()], value: None });
                     }
                 }
             }
             let Some((parent, inner)) = node.parent.as_ref().zip(node.parent_in.as_ref()) else { continue };
-            let Some(path) = model.item(parent).and_then(|p| p.node.prefab.clone()) else { continue };
+            let Some(instance) = model.item(parent).map(|p| &p.node) else { continue };
+            let Some(path) = instance.prefab.clone() else { continue };
             let known = keys.entry(path.clone()).or_insert_with(|| keys_of(&path, source));
-            if known.as_ref().is_some_and(|known| !known.contains(inner)) {
-                out.push(Op::Move { node: node.id.clone(), to: Place { parent_in: None, ..place_of(item) } });
+            match known {
+                Some(known) if !known.contains_key(inner) => {
+                    out.push(Op::Move { node: node.id.clone(), to: Place { parent_in: None, ..place_of(item) } });
+                }
+                Some(known) if goes_with(instance, known, inner) => out.push(Op::Delete { node: node.id.clone() }),
+                _ => {}
             }
         }
         out
@@ -657,13 +690,30 @@ impl Mirror {
     }
 }
 
-/// The nodes of a prefab as overrides name them. `None` = it cannot be read.
-fn keys_of(path: &str, source: &mut dyn PrefabSource) -> Option<HashSet<NodeId>> {
+/// The nodes of a prefab as overrides name them, each with the one it hangs from.
+type Parts = HashMap<NodeId, Option<NodeId>>;
+
+/// Whether the instance leaves out this part, or one above it.
+fn goes_with(instance: &FileNode, parts: &Parts, inner: &NodeId) -> bool {
+    let above = |part: &NodeId| {
+        let moved = instance.overrides.iter().find(|(key, _)| key.strip_suffix("/node.parent") == Some(part.as_str()));
+        match moved {
+            Some((_, Value::Str(to))) => parts.keys().find(|key| key.as_str() == to).cloned(),
+            _ => parts.get(part).cloned().flatten(),
+        }
+    };
+    std::iter::successors(Some(inner.clone()), above).take(parts.len()).any(|part| is_taken_out(instance, &part))
+}
+
+/// `None` = the prefab cannot be read.
+fn keys_of(path: &str, source: &mut dyn PrefabSource) -> Option<Parts> {
     let mut node = FileNode::new(NodeId::new("instance").ok()?);
     node.components.clear();
     node.prefab = Some(path.to_owned());
     let expanded = expand_reusing(&piece(FileKind::Scene, [node]), "", source, &|_| false, &|_, _| None).ok()?;
-    Some(expanded.nodes.into_iter().filter_map(|n| n.member.map(|m| m.node)).collect())
+    let names: HashMap<&NodeId, &NodeId> = expanded.nodes.iter().filter_map(|n| Some((&n.id, &n.member.as_ref()?.node))).collect();
+    let above = |n: &FileNode| n.parent.as_ref().and_then(|p| names.get(p)).map(|key| (*key).clone());
+    Some(expanded.nodes.iter().filter_map(|n| Some((n.member.as_ref()?.node.clone(), above(n)))).collect())
 }
 
 fn same_content(a: &FileNode, b: &FileNode) -> bool {

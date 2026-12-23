@@ -558,9 +558,49 @@ impl Model {
                 changes.push(Change::Set { node: Some(id.clone()), path, before, after: None });
             }
         }
+        // What goes with this value comes first in the list: undo has the place back before it needs it.
+        changes.extend(self.let_go(&old.node, &node));
         let after = node_value(&node, path);
         changes.push(Change::Set { node: Some(id.clone()), path: path.to_vec(), before, after });
         self.place(id.clone(), Some(Arc::new(Item { node, order: old.order.clone() })));
+        changes
+    }
+
+    /// An instance loses parts, or stops being an instance. Someone may have hung a node there at the same time, which
+    /// would leave a file that cannot be read: below a deleted part it is deleted too, of an unpacked instance it hangs
+    /// from the object itself.
+    fn let_go(&mut self, old: &FileNode, new: &FileNode) -> Vec<Change> {
+        let mut changes = Vec::new();
+        if old.prefab.is_none() || (new.prefab.is_some() && old.overrides == new.overrides) {
+            return changes;
+        }
+        let inside: Vec<Arc<Item>> = self
+            .children(Some(&old.id))
+            .filter_map(|id| self.items.get(id))
+            .filter(|item| item.node.parent_in.as_ref().is_some_and(|inner| new.prefab.is_none() || is_taken_out(new, inner)))
+            .cloned()
+            .collect();
+        for item in inside {
+            let id = &item.node.id;
+            if new.prefab.is_some() {
+                changes.extend(self.apply(&Op::Delete { node: id.clone() }));
+                continue;
+            }
+            let mut free = item.as_ref().clone();
+            free.node.parent_in = None;
+            changes.push(Change::Moved { node: id.clone(), before: place_of(&item), after: place_of(&free) });
+            self.place(id.clone(), Some(Arc::new(free)));
+        }
+        if new.prefab.is_none() {
+            // The overrides end with the instance, and it gets what every plain node has.
+            let set = |head: &str, name: &str, before, after| {
+                let path = vec![head.to_owned(), name.to_owned()];
+                Change::Set { node: Some(old.id.clone()), path, before, after }
+            };
+            changes.extend(old.overrides.iter().map(|(key, value)| set(OVERRIDE, key, Some(value.clone()), None)));
+            let added = new.components.iter().filter(|(name, _)| !has(old, name));
+            changes.extend(added.map(|(name, value)| set(COMPONENT, name, None, Some(value.clone()))));
+        }
         changes
     }
 
@@ -661,6 +701,10 @@ impl Model {
                 }
             }
         }
+        // A part goes when everything that is to stay has left it.
+        let takes_out = |op: &Op| matches!(op, Op::Set { path, value: Some(Value::Bool(true)), .. } if path.last().is_some_and(|key| key.ends_with("/node.removed")));
+        let (last, mut ops): (Vec<Op>, Vec<Op>) = ops.into_iter().partition(takes_out);
+        ops.extend(last);
         let gone = |id: &NodeId| !other.items.contains_key(id);
         for item in self.in_order() {
             if gone(&item.node.id) && !item.node.parent.as_ref().is_some_and(gone) {
@@ -723,8 +767,9 @@ fn has(node: &FileNode, component: &str) -> bool {
     node.component(component).is_some()
 }
 
-/// Whether the instance leaves out this node of its prefab, or the nested instance it is in.
-fn is_taken_out(instance: &FileNode, inner: &NodeId) -> bool {
+/// Whether the instance leaves out this node of its prefab, or the nested instance it is in. What hangs below such a node
+/// inside the prefab only the file of the prefab tells: see `Mirror::repairs`.
+pub(crate) fn is_taken_out(instance: &FileNode, inner: &NodeId) -> bool {
     instance.overrides.iter().any(|(key, value)| {
         *value == Value::Bool(true)
             && key

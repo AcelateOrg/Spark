@@ -24,6 +24,7 @@ There are four operations: `Set` one value by path (or remove it), `Create`, `De
 
 - The last writer of a value wins, per field of a component. Lists, vectors and meshes are one value.
 - Deleting beats editing: an edit of a node that is gone does nothing.
+- A node that hangs from a part of an instance goes when the part is deleted, and hangs from the object itself when the instance is unpacked. Otherwise two edits at the same moment would leave a file nobody can open. What only the file of the prefab tells (a part below a deleted part, a part the prefab no longer has) every editor repairs with the same operations.
 - A move that would make a cycle, a node below a missing parent and a value the registry does not accept do nothing.
 
 ### Order and optimism
