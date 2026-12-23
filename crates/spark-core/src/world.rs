@@ -137,6 +137,8 @@ pub struct World {
     /// How far the world was moved to stay near zero (see [`crate::origin`]).
     pub origin: crate::origin::Origin,
     pub assets: Assets,
+    /// Which objects are drawn with `render.lightmap`.
+    pub lightmap: crate::lightmap::LightmapState,
     pub input: Input,
     /// Language and texts.
     pub locale: crate::locale::Locale,

@@ -66,7 +66,7 @@ fn light_uniform(light: Light, m: &Mat4, pos: Vec3) -> LightUniform {
         position: pos.extend(reach(&light)).to_array(),
         color: [c[0] * li, c[1] * li, c[2] * li, kind],
         direction: dir.extend(outer).to_array(),
-        params: [inner, 0.0, 0.0, 0.0],
+        params: [inner, 0.0, 0.0, f32::from(u8::from(light.baked))],
         right: right.extend(half[0]).to_array(),
         extra: [light.layers, 0, 0, half[1].to_bits()],
     }

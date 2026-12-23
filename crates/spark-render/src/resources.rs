@@ -131,6 +131,8 @@ pub(crate) struct Candidate {
     pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
     pub(crate) map_uvs: MapUvs,
+    /// Shape of the baked light it is drawn with.
+    pub(crate) baked: Option<u32>,
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
@@ -165,6 +167,8 @@ pub(crate) struct BatchKey {
     pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
     pub(crate) map_uvs: MapUvs,
+    /// Shape of the baked light it is drawn with.
+    pub(crate) baked: Option<u32>,
 }
 
 /// Only depth batches use this bit. Surface variants have their own namespace.
@@ -191,6 +195,7 @@ impl Candidate {
             fine_maps: [None; 3],
             sheen_maps: [None; 2],
             map_uvs: MapUvs::NONE,
+            baked: None,
         }
     }
 }
@@ -209,6 +214,8 @@ pub(crate) struct Batch3 {
     pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
     pub(crate) map_uvs: MapUvs,
+    /// Shape of the baked light it is drawn with.
+    pub(crate) baked: Option<u32>,
     /// Visible-list index of the batch's first draw (`first_instance`); not an object slot.
     pub(crate) first: u32,
     pub(crate) count: u32,
@@ -331,6 +338,7 @@ impl Candidate {
             fine_maps: self.fine_maps,
             sheen_maps: self.sheen_maps,
             map_uvs: self.map_uvs,
+            baked: self.baked,
         }
     }
 }
@@ -370,6 +378,7 @@ impl Batch3 {
             fine_maps: key.fine_maps,
             sheen_maps: key.sheen_maps,
             map_uvs: key.map_uvs,
+            baked: key.baked,
             first,
             count: 1,
             arg: 0,
@@ -392,6 +401,7 @@ impl Batch3 {
             fine_maps: self.fine_maps,
             sheen_maps: self.sheen_maps,
             map_uvs: self.map_uvs,
+            baked: self.baked,
         }
     }
 

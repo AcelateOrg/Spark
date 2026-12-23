@@ -504,6 +504,7 @@ const LIGHT_ACCESSORS: &[LightAccessor] = &[
     LightAccessor { path: "light.layers", get: |lua, l| layers_table(lua, l.layers) },
     LightAccessor { path: "light.cookie", get: |lua, l| l.cookie.map(LuaTexture).into_lua(lua) },
     LightAccessor { path: "light.profile", get: |lua, l| l.profile.map(LuaTexture).into_lua(lua) },
+    LightAccessor { path: "light.baked", get: |_, l| Ok(Value::Boolean(l.baked)) },
 ];
 
 /// `(luau name, registry path)` of the fields of the object that are bound from the registry, in registry order:

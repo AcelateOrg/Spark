@@ -205,6 +205,16 @@ impl Renderer {
             // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
             uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
             wgpu::BindGroupLayoutEntry {
+                binding: crate::lightmap::LIGHTMAP_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
                 binding: crate::mirrors::MIRRORS_BINDING,
                 visibility: fs,
                 ty: wgpu::BindingType::Texture {
@@ -359,6 +369,7 @@ impl Renderer {
         let transmission = crate::transmission::Transmission::new(&device, scene_format);
         let gi_probes = crate::gi_probes::GiProbes::new(&device);
         let mirrors = crate::mirrors::Mirrors::new(&device, scene_format);
+        let lightmaps = crate::lightmap::Lightmaps::new(&device);
         let probes = crate::probes::Probes::new(&device, ibl.format, scene_format);
         // Uniform block of a probe capture pass: the same layout as the frame, written per cube face while the scene
         // is captured (see `capture_probe` in `scene.rs`).
@@ -387,6 +398,7 @@ impl Renderer {
             gi_probes.bindings(),
             mirrors.view(),
             &cloud_shadow_off,
+            &lightmaps.view,
             None,
         );
         let probe_frame_bind_group = frame_bind_group(
@@ -412,6 +424,7 @@ impl Renderer {
             gi_probes.bindings(),
             mirrors.view(),
             &cloud_shadow_off,
+            &lightmaps.view,
             None,
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -871,6 +884,7 @@ impl Renderer {
             mesh_pipeline_layout,
             layers,
             mirrors,
+            lightmaps,
             clouds: None,
             cloud_view: Default::default(),
             cloud_shadow_off,
@@ -1081,10 +1095,10 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 pub(crate) const STORAGE_BUFFERS: u32 = 6;
 /// Sampled textures the lit surface shader binds in its fragment stage: 16 frame textures in group 0 (sky cube, sun
 /// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy and its depth, the GI probes, the
-/// reflection probe cubes, the mirrors and the shadow of the clouds), the 7 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
+/// reflection probe cubes, the mirrors, the shadow of the clouds and baked light), the 7 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
 /// default limit is 16, which a host that opens its own device (the editor through eframe) gets unless it asks for the
 /// adapter's limits.
-pub(crate) const SAMPLED_TEXTURES: u32 = 25;
+pub(crate) const SAMPLED_TEXTURES: u32 = 26;
 
 /// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
 /// light list and one 256-byte instance record.

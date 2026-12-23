@@ -97,8 +97,11 @@ fn probe_box_direction(local: vec3<f32>, half: vec3<f32>, dir: vec3<f32>, box_fr
 
 // Reflection of the environment seen at `world_pos` along `r`, prefiltered to `roughness`: the scene sky with the
 // reflection probes whose box contains the point blended over it, in slot order.
+// How much of the sky the surface sees, known where its light is baked: no sky shines in a cellar.
+var<private> spark_sky_seen: f32 = 1.0;
+
 fn probe_specular(world_pos: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
-    var env = ambient_reflection(r, roughness);
+    var env = ambient_reflection(r, roughness) * spark_sky_seen;
     let count = min(frame.light_count.z, 32u);
     let lod = clamp(roughness, 0.0, 1.0) * SPARK_PROBE_MIPS;
     for (var i = 0u; i < count; i = i + 1u) {

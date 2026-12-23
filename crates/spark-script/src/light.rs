@@ -12,7 +12,7 @@ const MIN_RANGE: f32 = 0.01;
 /// Light-spec keys read by `to_light`; the rest of `LightSpec` (`position`, `rotation`, `parent`, `name`) are ordinary
 /// object properties handled by `apply_props`. The list is the same as the light component's fields.
 pub(crate) const LIGHT_KEYS: &[&str] =
-    &["type", "color", "intensity", "range", "shadows", "layers", "cookie", "profile", "angle", "softness", "width", "height"];
+    &["type", "color", "intensity", "range", "shadows", "layers", "cookie", "profile", "baked", "angle", "softness", "width", "height"];
 
 fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
     match kind {
@@ -66,6 +66,7 @@ fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()>
             fresh.layers = l.layers;
             fresh.cookie = l.cookie;
             fresh.profile = l.profile;
+            fresh.baked = l.baked;
             *l = fresh;
         }
         "color" => l.color = to_color(v, &w)?,
@@ -79,6 +80,7 @@ fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()>
         }
         "shadows" => l.shadows = to_bool(v, &w)?,
         "layers" => l.layers = to_layers(v, &w)?,
+        "baked" => l.baked = to_bool(v, &w)?,
         "width" | "height" => {
             let n = in_range(to_num(v, &w)?, 0.01, 1000.0, &w, " metres")?;
             let LightKind::Rect { width, height } = &mut l.kind else {

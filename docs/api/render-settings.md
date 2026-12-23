@@ -109,6 +109,24 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   reload the game to read a changed file. This is a bounded warm start, not background disk streaming.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
+- `graphics.lightmap` (game-relative `.sparklight` path or `nil`) is light worked out ahead of time by tracing rays, for
+  everything that stands still. It holds what costs too much live: light bounced several times between walls, the glow of
+  emissive materials, lamps with soft edges, and how much of the sky each place sees.
+  Write `graphics.lightmap = "assets/level.sparklight"` in `start()`, then run
+  `spark bake-light . --out assets/level.sparklight` and again after changing the level. It needs no GPU.
+  `--texels 5` (texels per metre of surface), `--rays 256` (rays per texel, less grain) and `--bounces 4` set the
+  quality; `--frames N` first runs the game for N frames, for a level that is built after `start()`.
+  - **What gets it:** visible opaque objects without a moving body, cloth, soft body, vehicle or animator, with all
+    their `lod` meshes. Tag an object `moving` if a script moves it: it is then left out and throws no baked shadow.
+    Terrain, water, instanced copies, glass and unlit materials keep their ordinary light; terrain still throws light back.
+  - **Nothing goes stale loudly:** a surface is found by its triangles and its place in the world. An object that has
+    moved, or was added after the bake, has ordinary live light until the next bake.
+  - **What stays live:** the sun with its shadows, and the color of the sky. Only the light that *bounces* off things
+    the sun shines on is baked, for the sun of the baked scene; bake one file per time of day if it matters.
+  - **Lamps:** all lamps give baked bounces. A lamp with `baked = true` puts its direct light and shadows into the file
+    too, so surfaces skip it while drawing; things that move are still lit by it, but throw no shadow from it onto baked
+    surfaces, and there are no highlights from it there. Leave `baked` off for lamps that flicker or switch.
+  - Baked surfaces use this instead of `graphics.gi_probes` and `graphics.ssgi`; moving things keep those.
 - `graphics.gi_stream` loads fixed rooms in the background on desktop. For example, with two boxes in
   `graphics.gi_volumes`, run `spark bake-gi . --room 1 --out assets/hall.sparkgi` and
   `spark bake-gi . --room 2 --out assets/study.sparkgi`. In `start()` set
@@ -335,6 +353,7 @@ graphics.hdr: HdrSettings?
 graphics.clouds: CloudsSettings?
 graphics.gi_volumes: { GiVolumeSettings }?
 graphics.gi_bake: string?
+graphics.lightmap: string?
 graphics.gi_stream: { string }?
 graphics.gi_stream_status: { string }?
 graphics.contact_shadows: number
@@ -384,6 +403,7 @@ graphics.dynamic_resolution: DynamicResolutionSettings?
 - `clouds`: clouds with volume; nil = off
 - `gi_volumes`: Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
 - `gi_bake`: Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
+- `lightmap`: Game-relative .sparklight file made by `spark bake-light`: bounced light, glow, lamps with `baked = true` and the share of the sky for everything that stands still. A missing file reads back as nil.
 - `gi_stream`: One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears.
 - `gi_stream_status`: Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable.
 - `contact_shadows`: screen-space contact shadows from the sun and local lights (0 = off, 1 = full)

@@ -390,6 +390,7 @@ impl Renderer {
             visible: plain_proj.w_axis.w < 0.5 && !water.is_some_and(|w| w.under),
         };
         let cloud_shadow = self.prepare_clouds(world, &seen, geometry);
+        self.prepare_lightmap(world);
         let key = (
             self.shadow.as_ref().map(|m| m.size * 8 + m.layers.len() as u32),
             sky_cube,
@@ -428,6 +429,7 @@ impl Renderer {
                     self.gi_probes.bindings(),
                     self.mirrors.view(),
                     self.clouds.as_ref().map_or(&self.cloud_shadow_off, |c| &c.shadow_view),
+                    &self.lightmaps.view,
                     layers,
                 )
             };
@@ -458,6 +460,7 @@ impl Renderer {
                 self.gi_probes.bindings(),
                 self.mirrors.view(),
                 self.clouds.as_ref().map_or(&self.cloud_shadow_off, |c| &c.shadow_view),
+                &self.lightmaps.view,
                 None,
             );
             self.frame_group_key = key;
@@ -753,7 +756,9 @@ impl Renderer {
             let (in_view, caster, light_caster) = if set.is_some() { (false, 0, false) } else { (in_view, caster, light_caster) };
             let first_candidate = cands.len() as u32;
             for (sub, pick) in picks.iter().flatten().enumerate() {
-                let mesh = pick.mesh;
+                let skinned = world.animator.gpu_job(id).is_some();
+                let baked = if set.is_some() || skinned { None } else { self.baked_light(world, id, pick.mesh, &model) };
+                let mesh = baked.map_or(pick.mesh, |b| b.mesh);
                 let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
                 // A far picture brings its own textures, one per side it was taken from.
                 let impostor = world.assets.impostor(spark_core::MeshId(mesh as u32));
@@ -774,7 +779,13 @@ impl Renderer {
                 let variant = variant
                     | if layered && transparent { VARIANT_LAYERED } else { 0 }
                     | if map_uvs.is_none() { 0 } else { VARIANT_UV_MAPS }
-                    | if wants_uv2 && gpu_mesh.uv2.is_some() { VARIANT_UV2 } else { 0 };
+                    | if baked.is_some() {
+                        VARIANT_LIGHTMAP
+                    } else if wants_uv2 && gpu_mesh.uv2.is_some() {
+                        VARIANT_UV2
+                    } else {
+                        0
+                    };
                 let normal_map =
                     impostor.map_or(m.normal_map, |i| Some(i.normal)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
                 let normal_two_channel = self.normal_map_is_two_channel(&world.assets, normal_map);
@@ -901,6 +912,7 @@ impl Renderer {
                         ],
                         extra: [rs.wind.x * m.wind, rs.wind.y * m.wind, (t_wind % 6000.0) as f32, impostor.map_or(0.0, |i| i.views as f32)],
                         film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior, shows],
+                        light: baked.map_or([0.0; 4], |b| b.record),
                     },
                     shader,
                     variant,
@@ -913,6 +925,7 @@ impl Renderer {
                     fine_maps,
                     sheen_maps,
                     map_uvs,
+                    baked: baked.map(|b| b.shape),
                     depth: -view.transform_point3(center).z,
                     in_view,
                     caster,
@@ -1538,6 +1551,9 @@ impl Renderer {
                 {
                     pass.set_vertex_buffer(1, uvs.slice(..));
                 }
+                if let Some(uvs) = self.lightmaps.stream(b.mesh, b.baked) {
+                    pass.set_vertex_buffer(2, uvs.slice(..));
+                }
                 if b.variant & VARIANT_UV2 != 0
                     && let Some((uvs, _)) = &mesh.uv2
                 {
@@ -1821,6 +1837,9 @@ impl Renderer {
                 && let Some(uvs) = &mesh.sheen_uvs
             {
                 pass.set_vertex_buffer(1, uvs.slice(..));
+            }
+            if let Some(uvs) = self.lightmaps.stream(b.mesh, b.baked) {
+                pass.set_vertex_buffer(2, uvs.slice(..));
             }
             if b.variant & VARIANT_UV2 != 0
                 && let Some((uvs, _)) = &mesh.uv2

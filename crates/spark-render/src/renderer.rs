@@ -132,6 +132,7 @@ pub struct Renderer {
     /// `None` where the GPU has no room for them.
     pub(crate) layers: Option<crate::layers::Layers>,
     pub(crate) mirrors: crate::mirrors::Mirrors,
+    pub(crate) lightmaps: crate::lightmap::Lightmaps,
     /// Made when a game first turns the clouds on.
     pub(crate) clouds: Option<crate::clouds::Kit>,
     pub(crate) cloud_view: crate::clouds::CloudView,

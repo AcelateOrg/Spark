@@ -247,6 +247,8 @@ pub struct RenderSettings {
     pub gi_volumes: GiVolumes,
     /// Optional CPU-baked initial irradiance. A box without a matching source is traced normally.
     pub gi_bake: Option<crate::gi_bake::GiBake>,
+    /// Light worked out ahead of time for what stands still (`None` = none). See [`crate::lightmap`].
+    pub lightmap: Option<std::sync::Arc<crate::lightmap::Lightmap>>,
     /// Optional per-room background caches. Configured slots take precedence over `gi_bake`.
     pub gi_stream: Option<crate::gi_bake::GiStream>,
     /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
@@ -378,6 +380,7 @@ impl Default for RenderSettings {
             clouds: None,
             gi_volumes: GiVolumes::default(),
             gi_bake: None,
+            lightmap: None,
             gi_stream: None,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,

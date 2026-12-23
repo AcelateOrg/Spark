@@ -45,6 +45,7 @@ pub mod file_tx;
 pub mod game;
 pub mod gi_bake;
 pub mod history;
+pub mod lightmap;
 pub use spark_types::input;
 pub use spark_types::material;
 pub mod math;

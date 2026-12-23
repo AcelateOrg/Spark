@@ -193,6 +193,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     game.draw(world);
     crate::particles2d::draw(world);
+    crate::lightmap::update(world);
     world.profile.record(Phase::Scripts, t);
     world.phases.enter(FramePhase::Ui);
     t = world.profile.mark();

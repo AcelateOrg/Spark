@@ -211,7 +211,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | The 3D pass needs 6 storage buffers per shader stage, a 1,797,152-byte storage binding and 25 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
+| `SPK-1501` | The 3D pass needs 6 storage buffers per shader stage, a 1,797,152-byte storage binding and 26 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions

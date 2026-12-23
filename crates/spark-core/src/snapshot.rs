@@ -1118,6 +1118,7 @@ struct LightSnap {
     layers: u32,
     cookie: Option<u32>,
     profile: Option<u32>,
+    baked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1701,6 +1702,7 @@ fn light_snap(light: &Light) -> LightSnap {
         layers: light.layers,
         cookie: light.cookie.map(|t| t.0),
         profile: light.profile.map(|t| t.0),
+        baked: light.baked,
     }
 }
 
@@ -1718,6 +1720,7 @@ fn light_from_snap(snap: &LightSnap) -> Light {
         layers: snap.layers,
         cookie: snap.cookie.map(TextureId),
         profile: snap.profile.map(TextureId),
+        baked: snap.baked,
     }
 }
 

@@ -544,6 +544,10 @@ pub struct Light {
     /// Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
     #[reflect(transient, lua = "profile")]
     pub profile: Option<TextureId>,
+    /// The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps
+    /// cost little. Things that move are still lit live.
+    #[reflect(lua = "baked")]
+    pub baked: bool,
 }
 
 impl Default for Light {
@@ -575,7 +579,7 @@ impl Light {
     }
 
     fn of(kind: LightKind, color: Color, intensity: f32, range: f32) -> Self {
-        Self { kind, color, intensity, range, shadows: false, layers: ALL_LAYERS, cookie: None, profile: None }
+        Self { kind, color, intensity, range, shadows: false, layers: ALL_LAYERS, cookie: None, profile: None, baked: false }
     }
 }
 

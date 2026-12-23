@@ -278,7 +278,10 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
     };
     let scope = crate::gpu_util::validation_scope(device);
     let fabric = variant & VARIANT_SHEEN_UVS != 0;
-    let uv2 = variant & VARIANT_UV2 != 0;
+    let baked = variant & VARIANT_LIGHTMAP != 0;
+    let uv2 = baked || variant & VARIANT_UV2 != 0;
+    const SECOND_UVS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![6 => Float32x2];
+    const LIGHT_UVS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![6 => Float32x4];
     let vertex_buffers = [
         Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
@@ -291,9 +294,9 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
             attributes: const { &wgpu::vertex_attr_array![5 => Float32x4] },
         }),
         Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<[f32; 2]>() as u64,
+            array_stride: if baked { size_of::<[f32; 4]>() } else { size_of::<[f32; 2]>() } as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![6 => Float32x2],
+            attributes: if baked { &LIGHT_UVS } else { &SECOND_UVS },
         }),
     ];
     let layered = variant & VARIANT_LAYERED != 0;
@@ -314,6 +317,8 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
             entry_point: Some(match (fabric, uv2) {
                 (false, false) => "spark_vs",
                 (true, false) => "spark_sheen_vs",
+                (false, true) if baked => "spark_light_vs",
+                (true, true) if baked => "spark_sheen_light_vs",
                 (false, true) => "spark_uv2_vs",
                 (true, true) => "spark_sheen_uv2_vs",
             }),

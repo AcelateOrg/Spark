@@ -43,6 +43,7 @@ pub(super) fn caption(name: &str) -> Option<&'static str> {
         "intensity" => "property.intensity",
         "range" => "property.range",
         "shadows" => "property.shadows",
+        "baked" => "property.baked",
         "rate" => "property.rate",
         "life" => "property.life",
         "speed" => "property.speed",

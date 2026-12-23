@@ -4536,6 +4536,7 @@ dependencies = [
  "glam 0.34.1",
  "image",
  "log",
+ "miniz_oxide 0.8.9",
  "naga",
  "rayon",
  "serde",

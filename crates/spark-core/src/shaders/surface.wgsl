@@ -65,6 +65,7 @@ struct Fragment {
     @location(5) tangent: vec4<f32>,
     @location(6) vertex_color: vec4<f32>, // interpolated COLOR_0
     @location(7) uv2: vec2<f32>,          // second UV set with the same tiling; `uv` where the mesh has none
+    @location(8) light_uv: vec2<f32>,     // place on the picture of its baked light, engine-managed
 };
 
 // Where a map of the material is read at this pixel (SPARK_MAP_NORMAL, ...). Everything but an imported model that says
@@ -422,11 +423,40 @@ fn local_visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, dist: f32,
     return visibility * contact_shadow(p, n, l, reach, true);
 }
 
+// ─── Light worked out ahead of time (crates/spark-core/src/lightmap.rs) ───
+
+// Three pictures per page: light, share of the sky, direction the light comes from.
+@group(0) @binding(26) var spark_baked_light: texture_2d_array<f32>;
+var<private> spark_light_uv: vec2<f32>;
+var<private> spark_light_normal: vec3<f32>;
+
+fn spark_is_baked() -> bool {
+    return object.light.x > 0.0;
+}
+
+// Diffuse light from all around. `sky` is what an open place gets from the sky; baked surfaces know how much of it
+// reaches them and what comes from everything else.
+fn spark_indirect(n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
+    if (!spark_is_baked()) {
+        return sky;
+    }
+    let page = floor(object.light.z);
+    let uv = vec2<f32>(object.light.z - page, object.light.w) + spark_light_uv * object.light.xy;
+    let layer = i32(page) * 3;
+    let light = textureSampleLevel(spark_baked_light, spark_sky_sampler, uv, layer, 0.0).rgb;
+    let share = textureSampleLevel(spark_baked_light, spark_sky_sampler, uv, layer + 1, 0.0).rgb;
+    let origin = textureSampleLevel(spark_baked_light, spark_sky_sampler, uv, layer + 2, 0.0).rgb * 2.0 - 1.0;
+    // Bumps that turn towards the light catch more of it.
+    let bump = (0.5 + 0.5 * dot(n, origin)) / max(0.5 + 0.5 * dot(spark_light_normal, origin), 0.1);
+    spark_sky_seen = clamp(dot(share, vec3<f32>(0.4)), 0.0, 1.0);
+    return light * bump + sky * share;
+}
+
 // Light arriving at a point: ambient + sun (with shadows) + lamps (linear rgb).
 fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let n = normalize(normal);
     let sun = max(dot(n, normalize(-frame.sun_dir.xyz)), 0.0);
-    var light = ambient_light(n);
+    var light = spark_indirect(n, ambient_light(n));
     if (sun > 0.0 && spark_shares_layer(u32(frame.sun_dir.w))) {
         light = light + frame.sun_color.rgb * sun * sun_shadow(world_pos, n) * spark_sun_in_water(world_pos);
     }
@@ -439,7 +469,7 @@ fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         let to_light = li.position.xyz - world_pos;
         let dist = length(to_light);
         let range = li.position.w;
-        if (dist >= range || !spark_shares_layer(li.extra.x)) {
+        if (dist >= range || !spark_shares_layer(li.extra.x) || (li.params.w > 0.5 && spark_is_baked())) {
             continue;
         }
         let ldir = to_light / max(dist, 0.0001);
@@ -805,12 +835,12 @@ fn pbr_ambient(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>
         // metal; adding it back keeps rough gold gold instead of grey.
         let energy = vec3<f32>(1.0) + f0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0);
         let specular = (f0 * ab.x + vec3<f32>(ab.y)) * energy;
-        let diffuse = ibl_diffuse(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base * frame.sky.z;
+        let diffuse = spark_indirect(n, ibl_diffuse(n) * frame.sky.z) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
         return diffuse + probe_specular(world_pos, r, roughness) * specular;
     }
     // No sky lighting (or no prefiltered maps): a flat split by the normal-incidence Fresnel.
     let specular = f0;
-    let diffuse = ambient_light(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
+    let diffuse = spark_indirect(n, ambient_light(n)) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
     return diffuse + probe_specular(world_pos, r, roughness) * specular;
 }
 
@@ -872,13 +902,18 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
     var rgb = pbr_ambient(world_pos, n, v, base, m, r);
     // Diffuse GI from the irradiance probe grid (`graphics.gi_probes`): light bounced by nearby geometry, including
     // geometry off screen. It is added to the sky's indirect light; SSGI below still adds screen-space detail.
-    let probe = probe_irradiance(world_pos, n);
+    // Baked surfaces already have both.
+    var probe = vec4<f32>(0.0);
+    var gi = vec4<f32>(0.0);
+    if (!spark_is_baked()) {
+        probe = probe_irradiance(world_pos, n);
+        gi = ssgi_gather(world_pos, n);
+    }
     if (probe.a > 0.0) {
         let f0 = spark_base_reflectance(base, m);
         rgb = rgb + probe.rgb * (vec3<f32>(1.0) - f0) * (1.0 - m) * base * probe.a;
     }
     // Screen-space GI: where bounce rays hit nearby surfaces, their light replaces that share of the sky's diffuse light.
-    let gi = ssgi_gather(world_pos, n);
     if (gi.a > 0.0) {
         let f0 = spark_base_reflectance(base, m);
         let sky_diffuse = select(ambient_light(n), ibl_diffuse(n) * frame.sky.z, frame.sky.z > 0.0 && frame.ibl.x > 0.0);
@@ -924,7 +959,7 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
         let to_light = li.position.xyz - world_pos;
         let dist = length(to_light);
         let range = li.position.w;
-        if (dist >= range || !spark_shares_layer(li.extra.x)) {
+        if (dist >= range || !spark_shares_layer(li.extra.x) || (li.params.w > 0.5 && spark_is_baked())) {
             continue;
         }
         let ldir = to_light / max(dist, 0.0001);
@@ -1597,6 +1632,8 @@ fn spark_turned(v: VertexInput) -> VertexInput {
 // Loads the object of a pixel. While two levels of detail swap, each keeps its share of the pixels.
 fn spark_begin(f: Fragment) {
     object = spark_objects[f.spark_instance & SPARK_SLOT];
+    spark_light_uv = f.light_uv;
+    spark_light_normal = normalize(f.normal);
     let fade = f.spark_instance >> 24u;
     if (fade != 0u) {
         let noise = fract(52.9829189 * fract(dot(floor(f.clip.xy), vec2<f32>(0.06711056, 0.00583715))));
@@ -1618,6 +1655,7 @@ fn spark_vs_body(v: VertexInput, spark_ii: u32) -> Fragment {
     // Also cover older vertex shaders that build a Fragment without calling default_vertex.
     f.vertex_color = vec4<f32>(v.color.rgb * spark_tint, v.color.a);
     f.uv2 = f.uv;
+    f.light_uv = vec2<f32>(0.0);
     f.spark_instance = word;
     return f;
 }
@@ -1627,6 +1665,15 @@ fn spark_vs_body(v: VertexInput, spark_ii: u32) -> Fragment {
 fn spark_uv2_vs(v: VertexInput, @location(6) spark_uv2: vec2<f32>, @builtin(instance_index) spark_ii: u32) -> Fragment {
     var f = spark_vs_body(v, spark_ii);
     f.uv2 = spark_uv2 * object.info.xy + spark_texture_offset();
+    return f;
+}
+
+// Meshes with baked light: the second UV set (or the first again) and the place on the picture.
+@vertex
+fn spark_light_vs(v: VertexInput, @location(6) spark_uv2: vec4<f32>, @builtin(instance_index) spark_ii: u32) -> Fragment {
+    var f = spark_vs_body(v, spark_ii);
+    f.uv2 = spark_uv2.xy * object.info.xy + spark_texture_offset();
+    f.light_uv = spark_uv2.zw;
     return f;
 }
 

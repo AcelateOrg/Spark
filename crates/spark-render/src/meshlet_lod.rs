@@ -8,7 +8,7 @@ mod imported;
 use bytemuck::{Pod, Zeroable};
 use spark_core::{Aabb, Mat4, MeshData, MeshId, Vec3, World};
 
-use crate::consts::{VARIANT_ADDITIVE, VARIANT_ALPHA, VARIANT_SHEEN_UVS, VARIANT_UV2};
+use crate::consts::{VARIANT_ADDITIVE, VARIANT_ALPHA, VARIANT_LIGHTMAP, VARIANT_SHEEN_UVS, VARIANT_UV2};
 use crate::renderer::Renderer;
 use crate::residency::InstanceWrites;
 use crate::resources::{INSTANCE_RECORD_BYTES, ShaderRef};
@@ -277,7 +277,7 @@ impl Renderer {
         for (arg, b) in self.batches.iter_mut().enumerate() {
             if b.count != 1
                 || b.skin.is_some()
-                || b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE | VARIANT_SHEEN_UVS | VARIANT_UV2) != 0
+                || b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE | VARIANT_SHEEN_UVS | VARIANT_UV2 | VARIANT_LIGHTMAP) != 0
                 || b.shader != ShaderRef::Default
             {
                 continue;

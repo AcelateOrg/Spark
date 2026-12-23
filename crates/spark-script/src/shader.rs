@@ -281,6 +281,7 @@ const RENDER_KEYS: &[&str] = &[
     "hdr",
     "gi_volumes",
     "gi_bake",
+    "lightmap",
     "gi_stream",
     "gi_stream_status",
     "contact_shadows",
@@ -526,6 +527,19 @@ impl UserData for LuaRender {
                     None
                 };
                 w.render.gi_bake = bake;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("lightmap", |lua, _| with(lua, |w| Ok(w.render.lightmap.as_ref().map(|m| m.name.clone()))));
+        f.add_field_method_set("lightmap", |lua, _, value: Value| {
+            let path = if value.is_nil() { None } else { Some(to_str(&value, "graphics.lightmap")?) };
+            with(lua, |w| {
+                w.render.lightmap = match path {
+                    Some(path) => crate::untimed(|| spark_core::lightmap::load(&w.assets.root, &path))
+                        .map_err(|e| rt(format!("graphics.lightmap: {e}")))?
+                        .map(std::sync::Arc::new),
+                    None => None,
+                };
                 Ok(())
             })
         });

@@ -482,6 +482,7 @@ lightRef.shadows: boolean
 lightRef.layers: number
 lightRef.cookie: Texture?
 lightRef.profile: Texture?
+lightRef.baked: boolean
 lightRef.angle: number?
 lightRef.softness: number?
 lightRef.width: number?
@@ -496,6 +497,7 @@ lightRef.height: number?
 - `layers`: Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a layer with it (`Material::layers`).
 - `cookie`: Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped around a point light (longitude / latitude), shown on the face of a rectangle light.
 - `profile`: Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
+- `baked`: The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps cost little. Things that move are still lit live.
 - `angle`: Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot". Reads `nil` on a point light.
 - `softness`: 0..1 = blurry edge. Range 0 to 1. Used by "spot". Reads `nil` on a point light.
 - `width`: Side along the object's X in meters. Range 0.01 to 1000 m. Used by "rect". Reads `nil` on a point light.
@@ -527,7 +529,7 @@ type MeshOptions = { tile: number?, cell: number? }
 ### `LightOptions` (type)
 
 ```luau
-type LightOptions = { type: ("point" | "spot" | "rect")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, angle: number?, softness: number?, width: number?, height: number?, }
+type LightOptions = { type: ("point" | "spot" | "rect")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, baked: boolean?, angle: number?, softness: number?, width: number?, height: number?, }
 ```
 
 - `type`: `("point" | "spot" | "rect")?` - Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`). Default "point".
@@ -538,6 +540,7 @@ type LightOptions = { type: ("point" | "spot" | "rect")?, color: ColorLike?, int
 - `layers`: `number?` - Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a layer with it (`Material::layers`). Default 1048575.
 - `cookie`: `Texture?` - Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped around a point light (longitude / latitude), shown on the face of a rectangle light.
 - `profile`: `Texture?` - Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
+- `baked`: `boolean?` - The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps cost little. Things that move are still lit live. Default false.
 - `angle`: `number?` - Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: `number?` - 0..1 = blurry edge. Range 0 to 1. Default 0.3. Used by "spot".
 - `width`: `number?` - Side along the object's X in meters. Range 0.01 to 1000 m. Default 1. Used by "rect".
@@ -546,7 +549,7 @@ type LightOptions = { type: ("point" | "spot" | "rect")?, color: ColorLike?, int
 ### `LightSpec` (type)
 
 ```luau
-type LightSpec = { type: ("point" | "spot" | "rect")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, angle: number?, softness: number?, width: number?, height: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }
+type LightSpec = { type: ("point" | "spot" | "rect")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, layers: number?, cookie: Texture?, profile: Texture?, baked: boolean?, angle: number?, softness: number?, width: number?, height: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }
 ```
 
 - `type`: `("point" | "spot" | "rect")?` - Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`). Default "point".
@@ -557,6 +560,7 @@ type LightSpec = { type: ("point" | "spot" | "rect")?, color: ColorLike?, intens
 - `layers`: `number?` - Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a layer with it (`Material::layers`). Default 1048575.
 - `cookie`: `Texture?` - Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped around a point light (longitude / latitude), shown on the face of a rectangle light.
 - `profile`: `Texture?` - Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
+- `baked`: `boolean?` - The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps cost little. Things that move are still lit live. Default false.
 - `angle`: `number?` - Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: `number?` - 0..1 = blurry edge. Range 0 to 1. Default 0.3. Used by "spot".
 - `width`: `number?` - Side along the object's X in meters. Range 0.01 to 1000 m. Default 1. Used by "rect".

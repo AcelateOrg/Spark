@@ -272,6 +272,10 @@ export type LightOptions = {
     cookie: Texture?,
     -- Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
     profile: Texture?,
+    -- The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps
+    -- cost little. Things that move are still lit live.
+    -- Default false.
+    baked: boolean?,
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
     angle: number?,
@@ -315,6 +319,10 @@ export type LightSpec = {
     cookie: Texture?,
     -- Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
     profile: Texture?,
+    -- The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps
+    -- cost little. Things that move are still lit live.
+    -- Default false.
+    baked: boolean?,
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
     angle: number?,
@@ -1745,6 +1753,9 @@ declare extern type LightRef with
     cookie: Texture?
     -- Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
     profile: Texture?
+    -- The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps
+    -- cost little. Things that move are still lit live.
+    baked: boolean
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
     -- Reads `nil` on a point light.
@@ -3527,6 +3538,9 @@ declare graphics: {
     gi_volumes: { GiVolumeSettings }?,
     -- Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
     gi_bake: string?,
+    -- Game-relative .sparklight file made by `spark bake-light`: bounced light, glow, lamps with `baked = true` and the
+    -- share of the sky for everything that stands still. A missing file reads back as nil.
+    lightmap: string?,
     -- One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears.
     gi_stream: { string }?,
     -- Read-only per-path snapshot: idle, queued, loading, ready, missing, invalid, stale or unavailable.

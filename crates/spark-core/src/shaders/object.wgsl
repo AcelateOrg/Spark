@@ -18,6 +18,7 @@ struct Object {
     detail: vec4<f32>,          // detail maps: tiling, strength of the color (0 = none), strength of the relief (0 = none), two-channel normals
     extra: vec4<f32>,           // sway of the wind along x and z per metre of height, its clock, views of an impostor (0 = none)
     film: vec4<f32>,            // thin film: amount (0 = none), thickness in nanometres, index of refraction; w = picture of a flat mirror + 1 (0 = none), plus 8 x the axis it faces along
+    light: vec4<f32>,           // baked light: size of its picture (0 = none), page + left edge, upper edge
 };
 
 // One resident record per drawable object. `object` is the record used by this invocation.

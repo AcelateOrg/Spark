@@ -209,7 +209,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | The 3D pass needs 6 storage buffers per shader stage, a 1,797,152-byte storage binding and 25 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
+| `SPK-1501` | The 3D pass needs 6 storage buffers per shader stage, a 1,797,152-byte storage binding and 26 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions
@@ -1521,6 +1521,24 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   reload the game to read a changed file. This is a bounded warm start, not background disk streaming.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
+- `graphics.lightmap` (game-relative `.sparklight` path or `nil`) is light worked out ahead of time by tracing rays, for
+  everything that stands still. It holds what costs too much live: light bounced several times between walls, the glow of
+  emissive materials, lamps with soft edges, and how much of the sky each place sees.
+  Write `graphics.lightmap = "assets/level.sparklight"` in `start()`, then run
+  `spark bake-light . --out assets/level.sparklight` and again after changing the level. It needs no GPU.
+  `--texels 5` (texels per metre of surface), `--rays 256` (rays per texel, less grain) and `--bounces 4` set the
+  quality; `--frames N` first runs the game for N frames, for a level that is built after `start()`.
+  - **What gets it:** visible opaque objects without a moving body, cloth, soft body, vehicle or animator, with all
+    their `lod` meshes. Tag an object `moving` if a script moves it: it is then left out and throws no baked shadow.
+    Terrain, water, instanced copies, glass and unlit materials keep their ordinary light; terrain still throws light back.
+  - **Nothing goes stale loudly:** a surface is found by its triangles and its place in the world. An object that has
+    moved, or was added after the bake, has ordinary live light until the next bake.
+  - **What stays live:** the sun with its shadows, and the color of the sky. Only the light that *bounces* off things
+    the sun shines on is baked, for the sun of the baked scene; bake one file per time of day if it matters.
+  - **Lamps:** all lamps give baked bounces. A lamp with `baked = true` puts its direct light and shadows into the file
+    too, so surfaces skip it while drawing; things that move are still lit by it, but throw no shadow from it onto baked
+    surfaces, and there are no highlights from it there. Leave `baked` off for lamps that flicker or switch.
+  - Baked surfaces use this instead of `graphics.gi_probes` and `graphics.ssgi`; moving things keep those.
 - `graphics.gi_stream` loads fixed rooms in the background on desktop. For example, with two boxes in
   `graphics.gi_volumes`, run `spark bake-gi . --room 1 --out assets/hall.sparkgi` and
   `spark bake-gi . --room 2 --out assets/study.sparkgi`. In `start()` set
@@ -3490,6 +3508,7 @@ What static checking does **not** cover:
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--types]
 spark bake-gi path/to/game --out assets/rooms.sparkgi [--room 1..4] [--frames N] [--json] # GPU-free; 0 frames means start() only
+spark bake-light path/to/game --out assets/level.sparklight [--texels N] [--rays N] [--bounces N] [--frames N] [--json]
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every

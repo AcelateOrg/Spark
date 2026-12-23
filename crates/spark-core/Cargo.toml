@@ -21,6 +21,7 @@ spark-video.workspace = true
 # Component reflection (ADR 0004); `glam` = reflected Vec2/Vec3/Vec4/Quat fields.
 spark-reflect = { workspace = true, features = ["glam"] }
 bytemuck.workspace = true
+miniz_oxide = "0.8"
 serde.workspace = true
 serde_json.workspace = true
 bincode.workspace = true

@@ -54,6 +54,7 @@ mod instancing;
 mod lamp_shadows;
 mod layers;
 mod lighting;
+mod lightmap;
 mod limits;
 mod meshlet_lod;
 mod mips;
