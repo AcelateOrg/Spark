@@ -277,6 +277,7 @@ const RENDER_KEYS: &[&str] = &[
     "ssgi",
     "ssgi_distance",
     "gi_probes",
+    "clouds",
     "gi_volumes",
     "gi_bake",
     "gi_stream",
@@ -468,6 +469,17 @@ impl UserData for LuaRender {
             }
             with(lua, |w| {
                 w.render.gi_probes = settings;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("clouds", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.clouds)));
+        f.add_field_method_set("clouds", |lua, _, v: Value| {
+            let settings: Option<Clouds> = fx_from_lua(&v)?;
+            if settings.is_some_and(|c| c.top <= c.bottom) {
+                return Err(rt("graphics.clouds: top must be above bottom"));
+            }
+            with(lua, |w| {
+                w.render.clouds = settings;
                 Ok(())
             })
         });
@@ -899,8 +911,8 @@ macro_rules! fx_settings {
 }
 
 use spark_core::render::{
-    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, DynamicResolution, FilmGrain, GiProbes, GiVolumes, LensFlare,
-    Lut, MotionBlur, PostProcessing, Ssao, Vignette,
+    AutoExposure, Bloom, ChromaticAberration, Clouds, ColorGrading, DepthOfField, DynamicResolution, FilmGrain, GiProbes, GiVolumes,
+    LensFlare, Lut, MotionBlur, PostProcessing, Ssao, Vignette,
 };
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
 fx_settings!(AutoExposure, "auto_exposure", {
@@ -1022,6 +1034,52 @@ impl FxSettings for GiProbes {
         t.set("strength", fx_kind::num::write(lua, &self.strength)?)?;
         t.set("auto", fx_kind::flag::write(lua, &self.auto)?)?;
         Ok(())
+    }
+}
+
+impl FxSettings for Clouds {
+    const NAME: &'static str = "clouds";
+    const KEYS: &'static [&'static str] =
+        &["coverage", "density", "bottom", "top", "scale", "detail", "wind", "distance", "shadows", "brightness", "steps"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        if key == "wind" {
+            let wind = fx_kind::point::read(v, what)?;
+            self.wind = spark_core::Vec2::new(wind.x, wind.z);
+            return Ok(());
+        }
+        let n = fx_kind::num::read(v, what)?;
+        if !n.is_finite() {
+            return Err(rt(format!("{what}: expected a finite number")));
+        }
+        match key {
+            "coverage" => self.coverage = n.clamp(0.0, 1.0),
+            "density" => self.density = n.clamp(0.0, 20.0),
+            "bottom" => self.bottom = n,
+            "top" => self.top = n,
+            "scale" => self.scale = n.clamp(100.0, 100_000.0),
+            "detail" => self.detail = n.clamp(0.0, 1.0),
+            "distance" => self.distance = n.clamp(1000.0, 200_000.0),
+            "shadows" => self.shadows = n.clamp(0.0, 1.0),
+            "brightness" => self.brightness = n.clamp(0.0, 100.0),
+            "steps" => self.steps = n.clamp(8.0, 256.0) as u32,
+            _ => unreachable!("key checked against KEYS"),
+        }
+        Ok(())
+    }
+
+    fn write(&self, lua: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("coverage", self.coverage)?;
+        t.set("density", self.density)?;
+        t.set("bottom", self.bottom)?;
+        t.set("top", self.top)?;
+        t.set("scale", self.scale)?;
+        t.set("detail", self.detail)?;
+        t.set("wind", fx_kind::point::write(lua, &spark_core::Vec3::new(self.wind.x, 0.0, self.wind.y))?)?;
+        t.set("distance", self.distance)?;
+        t.set("shadows", self.shadows)?;
+        t.set("brightness", self.brightness)?;
+        t.set("steps", self.steps)
     }
 }
 

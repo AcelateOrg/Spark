@@ -148,6 +148,11 @@ fn surface_color(uv: vec2<f32>) -> vec4<f32> {
 
 // How much sun reaches a point: 1 = lit, 0 = in shadow (contact-hardening PCSS, fades out at the shadow distance).
 fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    return spark_mesh_shadow(world_pos, normal) * cloud_shadow(world_pos);
+}
+
+// The shadow of the scene's own geometry.
+fn spark_mesh_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     if (frame.shadow.x < 0.5) {
         return 1.0;
     }
@@ -1122,7 +1127,8 @@ fn volumetric_sun(world_pos: vec3<f32>) -> vec3<f32> {
     var lit = 0.0;
     for (var i = 0u; i < SPARK_VOLUME_STEPS; i = i + 1u) {
         let t = (f32(i) + jitter) / f32(SPARK_VOLUME_STEPS);
-        lit = lit + sun_visible_at(frame.camera_pos.xyz + dir * (len * t));
+        let p = frame.camera_pos.xyz + dir * (len * t);
+        lit = lit + sun_visible_at(p) * cloud_shadow(p);
     }
     lit = lit / f32(SPARK_VOLUME_STEPS);
     let cos_theta = dot(dir, normalize(-frame.sun_dir.xyz));

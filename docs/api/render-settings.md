@@ -145,6 +145,12 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
   `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
   misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.
+- `graphics.clouds` (`nil` = off): clouds with volume. `true`, or a table: `coverage` 0..1, `density`, `bottom` and `top`
+  (meters), `scale`, `detail`, `wind` (m/s), `distance`, `shadows`, `brightness`, `steps`. The scene sun and the sky light
+  them, they throw shadows on the ground and into volumetric light, and a camera can fly through them and above them.
+  Weather is a script: `local c = graphics.clouds; c.coverage += dt * 0.01; graphics.clouds = c`. At 1920x1080 they cost
+  about 2.5 ms on a GTX 1660 SUPER; `graphics.quality` changes the number of steps. Mirrors and extra cameras see them;
+  reflection probes, the sky light and orthographic cameras do not. `sky { clouds = 0.5 }` is the cheap painted kind.
 - `graphics.transparent_layers` (0..16, default 0 = off): see-through surfaces in the right order for every pixel. Without
   it whole objects are sorted by distance, which cannot order glass that crosses glass, a bottle inside a bottle, smoke
   around a window or the far side of the same mesh. The number is how many surfaces cover a pixel on average, and so
@@ -319,6 +325,7 @@ graphics.ssr_distance: number
 graphics.ssgi: number
 graphics.ssgi_distance: number
 graphics.gi_probes: GiProbesSettings?
+graphics.clouds: CloudsSettings?
 graphics.gi_volumes: { GiVolumeSettings }?
 graphics.gi_bake: string?
 graphics.gi_stream: { string }?
@@ -366,6 +373,7 @@ graphics.dynamic_resolution: DynamicResolutionSettings?
 - `ssgi`: screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
 - `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
+- `clouds`: clouds with volume; nil = off
 - `gi_volumes`: Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
 - `gi_bake`: Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.
 - `gi_stream`: One to four game-relative .sparkgi paths, in authored room order. Reassign to reload. nil or {} clears.
@@ -446,6 +454,15 @@ Diffuse irradiance probes: the bounce light of nearby geometry, including what i
 `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
 between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce. With `auto` (default false),
 a grid up to 32 m wide follows the camera instead of using `min` / `max`. Each axis holds at most 32 probes.
+
+### `CloudsSettings` (type)
+
+```luau
+type CloudsSettings = { coverage: number?, density: number?, bottom: number?, top: number?, scale: number?, detail: number?, wind: (vector | { number })?, distance: number?, shadows: number?, brightness: number?, steps: number?, } | boolean
+```
+
+Clouds with volume: a layer of air around the world (`nil` / `false` = off, `true` = defaults, a table = settings).
+Reading `graphics.clouds` gives a copy: change it and assign it again.
 
 ### `GiVolumeSettings` (type)
 

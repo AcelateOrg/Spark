@@ -33,6 +33,8 @@ pub(crate) enum Resource {
     SunShadow,
     /// The point / spot light shadow cube array.
     LightShadow,
+    /// The light the clouds let through.
+    CloudShadow,
     /// The multisampled scene depth (only when MSAA is on). Made with the scene target: an input, never a pass output.
     MsaaDepth,
     /// The single-sample scene depth the post chain and culling phase 2 read.
@@ -63,6 +65,7 @@ impl std::fmt::Display for Resource {
         match self {
             Self::SunShadow => write!(f, "sun shadow map"),
             Self::LightShadow => write!(f, "light shadow cubes"),
+            Self::CloudShadow => write!(f, "cloud shadow map"),
             Self::MsaaDepth => write!(f, "msaa depth"),
             Self::SceneDepth => write!(f, "scene depth"),
             Self::TemporalHistory => write!(f, "previous temporal color and depth"),
@@ -82,6 +85,10 @@ pub(crate) enum ScenePassKind {
     SunShadow,
     /// Six depth-only passes per light shadow cube.
     LightShadow,
+    /// The light the clouds let through, seen from above.
+    CloudShadow,
+    /// Marches through the clouds and lays them over the solid scene.
+    Clouds,
     /// The main 3D color pass (sky, opaque, transparent).
     SceneColor,
     /// Copies the opaque scene color into the transmission image and builds its mip chain.
@@ -145,6 +152,10 @@ pub(crate) struct ScenePasses {
     pub(crate) transmission: bool,
     /// See-through surfaces are kept as layers and put together after them. Needs `transmission`.
     pub(crate) layers: bool,
+    /// Clouds darken the ground.
+    pub(crate) cloud_shadow: bool,
+    /// The camera sees the clouds. The color pass splits for them like for glass.
+    pub(crate) clouds: bool,
 }
 
 /// Which pass first wrote a resource and which pass read it last (its live range in the frame).
@@ -198,7 +209,13 @@ impl FrameGraph {
         if facts.light_shadows {
             g.push(Pass::new("light_shadow", PassKind::Scene(ScenePassKind::LightShadow), Vec::new(), vec![Resource::LightShadow]));
         }
+        if facts.cloud_shadow {
+            g.push(Pass::new("cloud_shadow", PassKind::Scene(ScenePassKind::CloudShadow), Vec::new(), vec![Resource::CloudShadow]));
+        }
         let mut inputs = Vec::new();
+        if facts.cloud_shadow {
+            inputs.push(Resource::CloudShadow);
+        }
         if facts.shadows {
             inputs.push(Resource::SunShadow);
         }
@@ -211,20 +228,34 @@ impl FrameGraph {
         let mut outputs = vec![Resource::SceneColor];
         outputs.push(if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth });
         g.push(Pass::new("scene", PassKind::Scene(ScenePassKind::SceneColor), inputs, outputs));
+        let depth = if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth };
+        if facts.clouds {
+            g.push(Pass::new(
+                "clouds",
+                PassKind::Scene(ScenePassKind::Clouds),
+                vec![Resource::SceneColor, depth],
+                vec![Resource::SceneColor],
+            ));
+        }
         // Glass refracts the opaque scene: the color pass splits, and this copy (plus its mip chain) runs after the
         // opaque objects, before any blended pixel is composited over the image.
         if facts.transmission {
-            let depth = if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth };
             g.push(Pass::new(
                 "transmission",
                 PassKind::Scene(ScenePassKind::Transmission),
                 vec![Resource::SceneColor],
                 vec![Resource::Transmission],
             ));
+        }
+        if facts.transmission || facts.clouds {
+            let mut inputs = vec![Resource::SceneColor, depth];
+            if facts.transmission {
+                inputs.push(Resource::Transmission);
+            }
             g.push(Pass::new(
                 "scene_transparent",
                 PassKind::Scene(ScenePassKind::SceneTransparent),
-                vec![Resource::SceneColor, Resource::Transmission, depth],
+                inputs,
                 vec![Resource::SceneColor, depth],
             ));
             if facts.layers {

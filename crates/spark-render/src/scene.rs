@@ -248,11 +248,13 @@ impl Renderer {
             self.forget_occlusion();
             self.ssr.forget();
             self.ssgi.forget();
+            self.cloud_view.forget();
         } else if cut {
             self.forget_history();
             self.forget_occlusion();
             self.ssr.forget();
             self.ssgi.forget();
+            self.cloud_view.forget();
         }
         self.last_camera = Some((cam.position, forward));
         // World matrices + visibility of every object in one O(n) pass (interpolated bodies).
@@ -380,6 +382,14 @@ impl Renderer {
         // The prefiltered sky (irradiance / specular cubes) is regenerated when the sky changes;
         // its generation is part of the bind group key. Do this before the key is compared.
         self.sync_ibl(&world.assets, sky, sky_cube_id, world.time.frame);
+        let water = spark_core::water::nearest(world, cam.position).filter(|_| mirror.is_none());
+        let seen = crate::clouds::Sky {
+            camera: cam.position,
+            to_sun: -scene.sun.direction.normalize_or(Vec3::NEG_Y),
+            sun: [sun[0] * si, sun[1] * si, sun[2] * si],
+            visible: plain_proj.w_axis.w < 0.5 && !water.is_some_and(|w| w.under),
+        };
+        let cloud_shadow = self.prepare_clouds(world, &seen, geometry);
         let key = (
             self.shadow.as_ref().map(|m| m.size * 8 + m.layers.len() as u32),
             sky_cube,
@@ -417,6 +427,7 @@ impl Renderer {
                     (self.transmission.view(), self.transmission.depth_view()),
                     self.gi_probes.bindings(),
                     self.mirrors.view(),
+                    self.clouds.as_ref().map_or(&self.cloud_shadow_off, |c| &c.shadow_view),
                     layers,
                 )
             };
@@ -446,6 +457,7 @@ impl Renderer {
                 (self.transmission.view(), self.transmission.depth_view()),
                 self.gi_probes.bindings(),
                 self.mirrors.view(),
+                self.clouds.as_ref().map_or(&self.cloud_shadow_off, |c| &c.shadow_view),
                 None,
             );
             self.frame_group_key = key;
@@ -461,7 +473,6 @@ impl Renderer {
 
         let t = &world.time;
         let (probes, probes_info) = self.gi_probes.frame_params();
-        let water = spark_core::water::nearest(world, cam.position).filter(|_| mirror.is_none());
         // Only a new frame moves the read side of history. An editor redraw of the same frame stores its latest
         // camera for the next one, just as the temporal color, depth and object transforms do.
         let plain = plain_proj * view;
@@ -539,6 +550,8 @@ impl Renderer {
                 [c[0], c[1], c[2], w.look.caustics.max(0.0)]
             }),
             water_absorb: water.map_or([0.0; 4], |w| w.look.absorption().extend(1.0).to_array()),
+            clouds: cloud_shadow.map,
+            clouds_layer: cloud_shadow.layer,
         };
         // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow faces
         // were written into `params.y`.
@@ -1309,6 +1322,8 @@ impl Renderer {
             occlusion: !geometry && self.occlusion_enabled(),
             transmission: transmission_on,
             layers: layered,
+            cloud_shadow: cloud_shadow.map[3] > 0.0,
+            clouds: self.cloud_view.seen,
         });
 
         // The 2D canvas vertices are uploaded once per frame here: the "scene" layer pass draws them inside the 3D
@@ -1320,6 +1335,7 @@ impl Renderer {
             stats.canvas_quads = canvas.quads;
         }
 
+        let split = transmission_on || self.cloud_view.seen;
         // Execute the declared 3D passes in order: typed as `ScenePassKind`, so post passes are excluded at compile time.
         for (index, name, kind) in self.graph.scene_passes() {
             self.graph_pass_begin(encoder, index);
@@ -1335,7 +1351,9 @@ impl Renderer {
                     &self.light_batch_faces,
                     nearest,
                 ),
-                ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, transmission_on),
+                ScenePassKind::CloudShadow => self.draw_cloud_shadow(encoder),
+                ScenePassKind::Clouds => self.draw_clouds(encoder, samples),
+                ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, split),
                 ScenePassKind::Transmission => self.encode_transmission(encoder, samples),
                 ScenePassKind::SceneTransparent => {
                     if layered && let Some(layers) = &self.layers {

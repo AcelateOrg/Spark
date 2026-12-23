@@ -96,6 +96,9 @@ const COMPUTE: &str = include_str!("shaders/compute.wgsl");
 /// Sky bindings and helpers (`sky_color`, `ambient_light`): surface shaders and the skybox pass.
 const SKY: &str = include_str!("shaders/sky.wgsl");
 const SKYBOX: &str = include_str!("shaders/skybox.wgsl");
+const CLOUDS_DENSITY: &str = include_str!("shaders/clouds_density.wgsl");
+const CLOUDS_SHADOW: &str = include_str!("shaders/clouds_shadow.wgsl");
+const CLOUDS: &str = include_str!("shaders/clouds.wgsl");
 
 /// A compiled (validated) shader plus its parameter values.
 #[derive(Clone, Debug)]
@@ -221,6 +224,16 @@ fn defines_struct(code: &str, name: &str) -> bool {
 /// shaders, so the sky behind objects matches their reflections.
 pub fn skybox_source() -> String {
     format!("{COMMON}{SKY}{SKYBOX}")
+}
+
+/// Full WGSL of the passes that draw the clouds (`cloud_fs`, `cloud_over_fs`).
+pub fn clouds_source() -> String {
+    format!("{COMMON}{SKY}{CLOUDS_DENSITY}{CLOUDS}")
+}
+
+/// Full WGSL of the shadow map of the clouds (`cloud_shadow_fs`). It uses nothing of the frame.
+pub fn cloud_shadow_source() -> String {
+    format!("{CLOUDS_DENSITY}{CLOUDS_SHADOW}")
 }
 
 /// Game code + engine prelude for `kind`.

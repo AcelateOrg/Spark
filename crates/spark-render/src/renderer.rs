@@ -131,6 +131,11 @@ pub struct Renderer {
     /// `None` where the GPU has no room for them.
     pub(crate) layers: Option<crate::layers::Layers>,
     pub(crate) mirrors: crate::mirrors::Mirrors,
+    /// Made when a game first turns the clouds on.
+    pub(crate) clouds: Option<crate::clouds::Kit>,
+    pub(crate) cloud_view: crate::clouds::CloudView,
+    /// A white pixel: no cloud takes light away.
+    pub(crate) cloud_shadow_off: wgpu::TextureView,
     pub(crate) compute: crate::compute::Compute,
     pub(crate) post_layout: wgpu::BindGroupLayout,
     pub(crate) post_pipeline_layout: wgpu::PipelineLayout,

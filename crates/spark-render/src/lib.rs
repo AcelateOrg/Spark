@@ -35,6 +35,7 @@ mod assets;
 mod backdrop;
 mod canvas;
 mod capture;
+mod clouds;
 mod clusters;
 mod compute;
 mod consts;

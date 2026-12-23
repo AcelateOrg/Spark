@@ -133,6 +133,7 @@ pub(crate) fn frame_bind_group(
     transmission: (&wgpu::TextureView, &wgpu::TextureView),
     gi_probes: (&wgpu::TextureView, &wgpu::Buffer),
     mirrors: &wgpu::TextureView,
+    cloud_shadow: &wgpu::TextureView,
     layers: Option<&wgpu::Buffer>,
 ) -> wgpu::BindGroup {
     let mut entries = vec![
@@ -165,6 +166,7 @@ pub(crate) fn frame_bind_group(
         wgpu::BindGroupEntry { binding: crate::gi_probes::PROBES_BINDING, resource: wgpu::BindingResource::TextureView(gi_probes.0) },
         wgpu::BindGroupEntry { binding: crate::gi_probes::GI_BOXES_BINDING, resource: gi_probes.1.as_entire_binding() },
         wgpu::BindGroupEntry { binding: crate::mirrors::MIRRORS_BINDING, resource: wgpu::BindingResource::TextureView(mirrors) },
+        wgpu::BindGroupEntry { binding: crate::clouds::CLOUD_SHADOW_BINDING, resource: wgpu::BindingResource::TextureView(cloud_shadow) },
     ];
     if let Some(buffer) = layers {
         entries.push(wgpu::BindGroupEntry { binding: crate::layers::LAYERS_BINDING, resource: buffer.as_entire_binding() });

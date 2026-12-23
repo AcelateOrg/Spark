@@ -69,6 +69,49 @@ impl Default for GiProbes {
     }
 }
 
+/// Clouds with volume (`graphics.clouds`): a layer of air around the whole world, lit by the scene sun and the sky.
+/// Heights are absolute (y = 0 is the ground), lengths in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clouds {
+    /// How much of the sky they cover, 0..1.
+    pub coverage: f32,
+    /// How thick they are to look through; 1 = a summer cloud.
+    pub density: f32,
+    pub bottom: f32,
+    pub top: f32,
+    /// After this distance the pattern of the billows repeats: smaller = smaller clouds.
+    pub scale: f32,
+    /// How frayed the edges are, 0..1.
+    pub detail: f32,
+    /// Where they drift (x and z, m/s).
+    pub wind: crate::Vec2,
+    /// Clouds farther than this melt into the sky.
+    pub distance: f32,
+    /// How dark their shadow on the ground is, 0..1.
+    pub shadows: f32,
+    pub brightness: f32,
+    /// Most steps along a ray. The graphics level scales it.
+    pub steps: u32,
+}
+
+impl Default for Clouds {
+    fn default() -> Self {
+        Self {
+            coverage: 0.5,
+            density: 1.0,
+            bottom: 1500.0,
+            top: 4000.0,
+            scale: 6000.0,
+            detail: 1.0,
+            wind: crate::Vec2::new(12.0, 5.0),
+            distance: 40_000.0,
+            shadows: 0.7,
+            brightness: 1.0,
+            steps: 64,
+        }
+    }
+}
+
 /// Fixed boxes for diffuse GI. Validate the entire layout before replacing a live set: all boxes
 /// share the same probe capacity, even if an author temporarily mutes one with zero strength.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -187,6 +230,8 @@ pub struct RenderSettings {
     pub ssgi_distance: f32,
     /// Diffuse irradiance probes off screen (`None` = off). See [`GiProbes`].
     pub gi_probes: Option<GiProbes>,
+    /// Clouds with volume (`None` = off).
+    pub clouds: Option<Clouds>,
     /// Bounded local volumes. A nonempty layout replaces the single grid without changing its settings.
     pub gi_volumes: GiVolumes,
     /// Optional CPU-baked initial irradiance. A box without a matching source is traced normally.
@@ -318,6 +363,7 @@ impl Default for RenderSettings {
             ssgi: 0.0,
             ssgi_distance: 3.0,
             gi_probes: None,
+            clouds: None,
             gi_volumes: GiVolumes::default(),
             gi_bake: None,
             gi_stream: None,

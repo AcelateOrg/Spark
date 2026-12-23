@@ -59,6 +59,9 @@ pub(crate) struct FrameUniform {
     pub(crate) water_max: [f32; 4],
     pub(crate) water_color: [f32; 4],
     pub(crate) water_absorb: [f32; 4],
+    /// The shadow of the clouds; see `common.wgsl`.
+    pub(crate) clouds: [f32; 4],
+    pub(crate) clouds_layer: [f32; 4],
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.

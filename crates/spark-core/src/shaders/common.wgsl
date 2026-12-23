@@ -48,6 +48,8 @@ struct Frame {
     water_max: vec4<f32>,   // max corner (y = its surface), w = its clock (s)
     water_color: vec4<f32>, // rgb = color of deep water, w = caustics (0 = off)
     water_absorb: vec4<f32>, // rgb = light lost per metre, w = 1 while there is such a volume
+    clouds: vec4<f32>,      // shadow of the clouds: xy = middle of its map (x and z, m), z = 1 / its size, w = strength (0 = off)
+    clouds_layer: vec4<f32>, // x = lower side of the clouds (m), y = upper side
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

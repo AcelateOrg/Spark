@@ -114,6 +114,7 @@ spark_map_uv(f, map) -> vec2<f32>          // where an imported material reads a
                                            // SPARK_MAP_OCCLUSION or SPARK_MAP_EMISSIVE; f.uv unless the model says otherwise
 pbr_lighting(world_pos, normal, base_rgb, metallic, roughness) -> vec3<f32>  // PBR version of base * lighting()
 sun_shadow(world_pos, normal) -> f32       // 1 = lit, 0 = in the sun's shadow (PCF); 1 when shadows are off
+cloud_shadow(world_pos) -> f32             // how much sun `graphics.clouds` let through; sun_shadow already has it
 light_shadow(i, world_pos, normal) -> f32  // the same for lights[i]; 1 when that light has no shadow cube
 apply_fog(rgb, world_pos) -> vec3<f32>
 sky_color(dir, blur) -> vec3<f32>          // sky in a world direction (blur 0 = sharp .. 1 = blurriest mip); black without a sky

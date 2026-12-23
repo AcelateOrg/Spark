@@ -3434,6 +3434,31 @@ export type SsaoSettings = { radius: number?, samples: number?, strength: number
 export type GiProbesSettings = {
     min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?,
 } | boolean
+-- Clouds with volume: a layer of air around the world (`nil` / `false` = off, `true` = defaults, a table = settings).
+-- Reading `graphics.clouds` gives a copy: change it and assign it again.
+export type CloudsSettings = {
+    -- How much of the sky they cover, 0..1. Default 0.5.
+    coverage: number?,
+    -- How thick they are to look through. Default 1.
+    density: number?,
+    -- Heights of the lower and the upper side in meters. Default 1500 and 4000.
+    bottom: number?,
+    top: number?,
+    -- Meters after which the billows repeat: smaller = smaller clouds. Default 6000.
+    scale: number?,
+    -- How frayed the edges are, 0..1. Default 1.
+    detail: number?,
+    -- Where they drift, in meters per second (x and z). Default vec3(12, 0, 5).
+    wind: (vector | { number })?,
+    -- Clouds farther than this many meters melt into the sky. Default 40000.
+    distance: number?,
+    -- How dark their shadow on the ground is, 0..1. Default 0.7.
+    shadows: number?,
+    -- Brightness of their light. Default 1.
+    brightness: number?,
+    -- Most steps along a view ray, 8..256: more = finer and slower. Default 64.
+    steps: number?,
+} | boolean
 -- One fixed diffuse GI box. At most four boxes share 32768 probes (32 per axis) and a 64-probe frame budget.
 export type GiVolumeSettings = {
     min: (vector | { number }), max: (vector | { number }), spacing: number?, strength: number?,
@@ -3487,6 +3512,8 @@ declare graphics: {
     ssgi_distance: number,
     -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
     gi_probes: GiProbesSettings?,
+    -- clouds with volume; nil = off
+    clouds: CloudsSettings?,
     -- Local boxes override the single grid; nil or {} restores it. Overlapping boxes blend, not add.
     gi_volumes: { GiVolumeSettings }?,
     -- Optional game-relative .sparkgi cache. Missing files and changed rooms use live tracing.

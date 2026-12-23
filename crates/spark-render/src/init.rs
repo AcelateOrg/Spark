@@ -200,6 +200,7 @@ impl Renderer {
                 },
                 count: None,
             },
+            texture_entry(crate::clouds::CLOUD_SHADOW_BINDING, fs),
             // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
             uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
             wgpu::BindGroupLayoutEntry {
@@ -361,6 +362,7 @@ impl Renderer {
         // Uniform block of a probe capture pass: the same layout as the frame, written per cube face while the scene
         // is captured (see `capture_probe` in `scene.rs`).
         let probe_frame_buffer = uniform_buffer(&device, "spark probe frame", frame_size);
+        let cloud_shadow_off = crate::clouds::white(&device, &queue);
         let scene_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -383,6 +385,7 @@ impl Renderer {
             (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
             mirrors.view(),
+            &cloud_shadow_off,
             None,
         );
         let probe_frame_bind_group = frame_bind_group(
@@ -407,6 +410,7 @@ impl Renderer {
             (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
             mirrors.view(),
+            &cloud_shadow_off,
             None,
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -865,6 +869,9 @@ impl Renderer {
             mesh_pipeline_layout,
             layers,
             mirrors,
+            clouds: None,
+            cloud_view: Default::default(),
+            cloud_shadow_off,
             compute,
             layered_bind_group: None,
             post_layout,
@@ -1070,12 +1077,12 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 /// Minimum storage bindings per stage: object records and lights in both stages, plus draw indices in
 /// the vertex stage or the clustered light grid and the lamp and decal records in the fragment stage.
 pub(crate) const STORAGE_BUFFERS: u32 = 6;
-/// Sampled textures the lit surface shader binds in its fragment stage: 14 frame textures in group 0 (sky cube, sun
-/// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy and its depth, the GI probes and the
-/// reflection probe cubes), the 7 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
+/// Sampled textures the lit surface shader binds in its fragment stage: 16 frame textures in group 0 (sky cube, sun
+/// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy and its depth, the GI probes, the
+/// reflection probe cubes, the mirrors and the shadow of the clouds), the 7 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
 /// default limit is 16, which a host that opens its own device (the editor through eframe) gets unless it asks for the
 /// adapter's limits.
-pub(crate) const SAMPLED_TEXTURES: u32 = 24;
+pub(crate) const SAMPLED_TEXTURES: u32 = 25;
 
 /// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
 /// light list and one 256-byte instance record.

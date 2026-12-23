@@ -619,6 +619,27 @@ fn spark_sun_in_water(p: vec3<f32>) -> vec3<f32> {
     return light;
 }
 
+// ─── The shadow of the clouds (crates/spark-render/src/clouds.rs) ───
+
+// The light that gets through, on the plane of their lower side around the camera.
+@group(0) @binding(25) var spark_cloud_shadow: texture_2d<f32>;
+
+// How much of the sun the clouds (`graphics.clouds`) leave for a point: 1 = all of it.
+fn cloud_shadow(p: vec3<f32>) -> f32 {
+    if (frame.clouds.w <= 0.0) {
+        return 1.0;
+    }
+    let l = normalize(-frame.sun_dir.xyz);
+    let up = (frame.clouds_layer.x - p.y) / max(l.y, 0.05);
+    let uv = (p.xz + l.xz * up - frame.clouds.xy) * frame.clouds.z + 0.5;
+    let light = textureSampleLevel(spark_cloud_shadow, spark_sky_sampler, uv, 0.0).r;
+    // Outside the map, and high in the clouds, there is no shadow.
+    let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    let above = clamp((p.y - frame.clouds_layer.x) / max(frame.clouds_layer.y - frame.clouds_layer.x, 1.0), 0.0, 1.0);
+    let strength = frame.clouds.w * (1.0 - smoothstep(0.4, 0.5, edge)) * (1.0 - above);
+    return mix(1.0, light, strength);
+}
+
 // ─── Local fog (crates/spark-core/src/zones.rs) ───
 
 // Four Gauss points: exact for the density polynomials below.
