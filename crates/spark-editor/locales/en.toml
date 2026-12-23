@@ -1807,6 +1807,8 @@ welcome_tpl_2d = "2D Starter"
 welcome_tpl_2d_hint = "Orthographic 2D setup"
 
 [property]
+inside_color = "Color of the inside"
+inside_texture = "Texture of the inside"
 balance = "Balance"
 max_lean = "Largest lean"
 force = "Force · N"

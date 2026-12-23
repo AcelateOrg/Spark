@@ -128,7 +128,7 @@ pub use command::{Applied, Command, CommandError, ComponentState, MeshDoc, MeshS
 pub use curve::{ColorStop, Curve, CurveKey, Ease, gradient};
 pub use debug::{DebugLine, DebugOverlay};
 pub use decal::DecalComponent;
-pub use destruction::{BreakEvent, Chunk, Destructible, DestructibleOptions, Destruction};
+pub use destruction::{BreakEvent, Chunk, Destructible, DestructibleOptions, DestructibleShape, Destruction};
 pub use doc::{Environment, FileKind, FileNode, InstantiateError, Instantiated, SceneFile};
 pub use events::{EventBus, ListenerId};
 pub use game::{Game, run_frame, run_frame_fixed};

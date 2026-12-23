@@ -736,13 +736,23 @@
     },
     {
       "name": "DestructibleSpec",
-      "def": "{ pieces: number?, strength: number?, seed: number?, debris_life: number?, impulse_scale: number?, }",
-      "doc": "Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.\nThe fracture is built now from the current local bounds; the same seed always gives the same chunks.",
+      "def": "{ pieces: number?, shape: (\"mesh\" | \"box\")?, inside: (Material | Texture | ColorLike)?, strength: number?, seed: number?, debris_life: number?, impulse_scale: number?, }",
+      "doc": "Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.\nThe fracture is built now from the mesh and the meshes below the object; the same seed always gives the same chunks.",
       "fields": [
         {
           "name": "pieces",
           "ty": "number?",
-          "doc": "How many convex chunks the object breaks into.\nDefault 12."
+          "doc": "How many chunks the object breaks into; a chunk that falls apart by itself counts once.\nDefault 12."
+        },
+        {
+          "name": "shape",
+          "ty": "(\"mesh\" | \"box\")?",
+          "doc": "\"mesh\": the chunks keep the surface of a closed mesh. \"box\": they are cut from the box around the object, which is\nalso what happens to an open mesh.\nDefault \"mesh\"."
+        },
+        {
+          "name": "inside",
+          "ty": "(Material | Texture | ColorLike)?",
+          "doc": "What the breaks look like: a material, a texture or a colour. Default the material of the surface."
         },
         {
           "name": "strength",
@@ -26538,6 +26548,48 @@
               "max": 100.0,
               "clamp": false
             },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "shape",
+            "kind": "enum",
+            "luau_type": "\"mesh\" | \"box\"",
+            "doc": "What the chunks follow: the mesh or the box around it.",
+            "default": "mesh",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "mesh",
+                "doc": "The mesh with everything below the object, when its surface is closed.",
+                "fields": []
+              },
+              {
+                "name": "box",
+                "doc": "The box around the object.",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "inside_color",
+            "kind": "option",
+            "luau_type": "Color?",
+            "doc": "Colour of what was inside; absent = the material of the surface.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "inside_texture",
+            "kind": "asset",
+            "luau_type": "Texture",
+            "doc": "Texture of what was inside.",
+            "default": "",
             "read_only": false,
             "hidden": false,
             "transient": false

@@ -2,7 +2,8 @@
 //! (see `spark_core::destruction`).
 
 use mlua::{Lua, MultiValue, Table, Value};
-use spark_core::destruction::{self, DestructibleOptions, MAX_PIECES, MIN_PIECES};
+use spark_core::destruction::{self, DestructibleOptions, DestructibleShape, MAX_PIECES, MIN_PIECES};
+use spark_core::material::Material;
 
 use crate::convert::*;
 use crate::names;
@@ -10,13 +11,13 @@ use crate::runtime::{self, object_event};
 use crate::types::Obj;
 
 /// Every key `obj:destructible` accepts.
-pub(crate) const KEYS: &[&str] = &["pieces", "strength", "seed", "debris_life", "impulse_scale"];
+pub(crate) const KEYS: &[&str] = &["pieces", "strength", "seed", "debris_life", "impulse_scale", "shape", "inside"];
 
 /// The whole-number seed of the fracture pattern. Luau numbers are doubles: 2^53 is every seed that survives the trip.
 const MAX_SEED: f64 = 9_007_199_254_740_992.0;
 
-fn spec(t: &Table) -> LuaResult<DestructibleOptions> {
-    let mut out = DestructibleOptions::default();
+fn spec(t: &Table) -> LuaResult<(DestructibleOptions, Option<Material>)> {
+    let (mut out, mut inside) = (DestructibleOptions::default(), None);
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let w = format!("destructible.{k}");
@@ -38,6 +39,14 @@ fn spec(t: &Table) -> LuaResult<DestructibleOptions> {
             }
             "debris_life" => out.debris_life = non_negative(to_num(&v, &w)?, &w)?,
             "impulse_scale" => out.impulse_scale = non_negative(to_num(&v, &w)?, &w)?,
+            "shape" => {
+                out.shape = match to_str(&v, &w)?.as_str() {
+                    "mesh" => DestructibleShape::Mesh,
+                    "box" => DestructibleShape::Box,
+                    other => return Err(rt(format!("{w}: expected \"mesh\" or \"box\", got \"{other}\""))),
+                }
+            }
+            "inside" => inside = Some(to_material(&v, &w)?),
             _ => {
                 return Err(rt(format!(
                     "destructible: unknown option '{k}'{} (allowed: {})",
@@ -47,16 +56,16 @@ fn spec(t: &Table) -> LuaResult<DestructibleOptions> {
             }
         }
     }
-    Ok(out)
+    Ok((out, inside))
 }
 
-/// `obj:destructible(opts)`: fractures the object now, from its current local bounds.
+/// `obj:destructible(opts)`: fractures the object now, from its current mesh.
 fn destructible(lua: &Lua, id: spark_core::ObjectId, opts: Option<Table>) -> LuaResult<()> {
-    let options = match opts {
+    let (options, inside) = match opts {
         Some(t) => spec(&t)?,
-        None => DestructibleOptions::default(),
+        None => (DestructibleOptions::default(), None),
     };
-    with(lua, |w| destruction::make_destructible(w, id, options).map_err(rt))
+    with(lua, |w| destruction::make_destructible(w, id, options, inside).map_err(rt))
 }
 
 /// `obj:shatter(point, force)` / `obj:shatter(force)`: breaks it when `force` is above its strength.

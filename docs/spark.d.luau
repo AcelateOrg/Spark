@@ -451,11 +451,17 @@ export type SpawnProps = {
 -- @generated components end
 
 -- Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.
--- The fracture is built now from the current local bounds; the same seed always gives the same chunks.
+-- The fracture is built now from the mesh and the meshes below the object; the same seed always gives the same chunks.
 export type DestructibleSpec = {
-    -- How many convex chunks the object breaks into.
+    -- How many chunks the object breaks into; a chunk that falls apart by itself counts once.
     -- Default 12.
     pieces: number?,
+    -- "mesh": the chunks keep the surface of a closed mesh. "box": they are cut from the box around the object, which is
+    -- also what happens to an open mesh.
+    -- Default "mesh".
+    shape: ("mesh" | "box")?,
+    -- What the breaks look like: a material, a texture or a colour. Default the material of the surface.
+    inside: (Material | Texture | ColorLike)?,
     -- Impact force that breaks it. A contact uses the reduced mass times its impact speed; the hit breaks it only when
     -- the force is strictly above this.
     -- Default 100.

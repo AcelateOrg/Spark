@@ -1,18 +1,23 @@
-//! Pre-fractured destructible objects: a mesh breaks into convex chunks when a hit is strong enough.
+//! Pre-fractured destructible objects: a mesh breaks into chunks when a hit is strong enough.
 //!
-//! The fracture is deterministic: the same seed and bounds give the same chunks. A cell of a 3D Voronoi diagram is
-//! clipped by the object's local bounding box, and each cell becomes a convex mesh with its own mass. The original
+//! The fracture is deterministic: the same seed and mesh give the same chunks. A closed mesh is cut along the cells of a
+//! 3D Voronoi diagram ([`shape`]) and keeps its surface; for an open one, or when asked, the cells are clipped by the
+//! object's local bounding box, and each becomes a convex mesh. Every chunk has its own mass. The original
 //! object stays in the scene after it breaks (hidden, without a mesh or a body) so that listeners on its `broken` event
 //! stay alive; the chunks are transient objects with dynamic bodies.
 
 use std::collections::BTreeMap;
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
+use crate::color::Color;
+use crate::material::Material;
 use crate::mesh::{Aabb, MeshData, ShapeHint, Vertex};
 use crate::physics::{Body, BodyKind, Collision};
 use crate::scene::{Object, ObjectId, Transform};
 use crate::world::World;
+
+mod shape;
 
 /// Fewest chunks a destructible object may have.
 pub const MIN_PIECES: u32 = 2;
@@ -33,6 +38,18 @@ const MAX_DEBRIS_SPEED: f32 = 100.0;
 /// Most pending `broken` events kept before the oldest are dropped (the script host drains them every frame).
 const MAX_PENDING_EVENTS: usize = 256;
 
+/// What the chunks follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, spark_reflect::ReflectEnum)]
+pub enum DestructibleShape {
+    /// The mesh with everything below the object, when its surface is closed.
+    #[default]
+    #[reflect(name = "mesh")]
+    Mesh,
+    /// The box around the object.
+    #[reflect(name = "box")]
+    Box,
+}
+
 /// Options of `obj:destructible`.
 #[derive(Clone, Debug, PartialEq, spark_reflect::Reflect)]
 pub struct DestructibleOptions {
@@ -50,23 +67,43 @@ pub struct DestructibleOptions {
     /// Multiplier of the speed chunks fly away from the hit point.
     #[reflect(range = 0.0..=100.0)]
     pub impulse_scale: f32,
+    /// What the chunks follow: the mesh or the box around it.
+    pub shape: DestructibleShape,
+    /// Colour of what was inside; absent = the material of the surface.
+    pub inside_color: Option<Color>,
+    /// Texture of what was inside.
+    #[reflect(asset = "texture")]
+    pub inside_texture: String,
 }
 
 impl Default for DestructibleOptions {
     fn default() -> Self {
-        Self { pieces: 12, strength: 100.0, seed: 1, debris_life: 10.0, impulse_scale: 1.0 }
+        Self {
+            pieces: 12,
+            strength: 100.0,
+            seed: 1,
+            debris_life: 10.0,
+            impulse_scale: 1.0,
+            shape: DestructibleShape::Mesh,
+            inside_color: None,
+            inside_texture: String::new(),
+        }
     }
 }
 
-/// One convex piece of a fractured object, in the object's local space.
+/// One piece of a fractured object, in the object's local space.
 #[derive(Clone, Debug)]
 pub struct Chunk {
     /// Volume centroid (local).
     centroid: Vec3,
     /// Volume in local units cubed.
     volume: f32,
-    /// Mesh centered on the centroid (chunk-local space).
+    /// Mesh centered on the centroid (chunk-local space). It holds the corners of the whole chunk, for the collider.
     mesh: MeshData,
+    /// The material of the mesh, by its number in the destructible.
+    slot: u32,
+    /// What the chunk has of other materials.
+    rest: Vec<(u32, MeshData)>,
 }
 
 impl Chunk {
@@ -80,7 +117,7 @@ impl Chunk {
         self.volume
     }
 
-    /// The convex mesh, centered on [`Chunk::centroid`].
+    /// The mesh, centered on [`Chunk::centroid`].
     pub fn mesh(&self) -> &MeshData {
         &self.mesh
     }
@@ -93,6 +130,8 @@ pub struct Destructible {
     debris_life: f32,
     impulse_scale: f32,
     chunks: Vec<Chunk>,
+    /// The materials of the object's parts, its own first, then the one of the inside.
+    materials: Vec<Material>,
     broken: bool,
 }
 
@@ -178,20 +217,105 @@ impl Destruction {
     }
 }
 
-/// Makes an object destructible. The fracture is built now from its local bounds, so the mesh does not change later.
-pub fn make_destructible(world: &mut World, id: ObjectId, options: DestructibleOptions) -> Result<(), String> {
+/// The meshes of an object and of what hangs on it without a body of its own, in the object's space.
+fn sources(world: &World, id: ObjectId) -> Vec<(crate::MeshId, Mat4, Material)> {
+    let to_local = world.scene.world_matrix(id).inverse();
+    let mut out = Vec::new();
+    let mut stack = vec![id];
+    while let Some(next) = stack.pop() {
+        let Some(o) = world.scene.get(next) else { continue };
+        if next != id && (!o.visible || o.body.is_some()) {
+            continue;
+        }
+        if let Some(mesh) = o.mesh {
+            let place = if next == id { Mat4::IDENTITY } else { to_local * world.scene.world_matrix(next) };
+            out.push((mesh, place, o.material));
+        }
+        stack.extend(world.scene.children(next).into_iter().rev());
+    }
+    out
+}
+
+/// The chunks that follow the meshes. `None` = they do not close around a volume.
+fn mesh_chunks(world: &World, parts: &[(crate::MeshId, Mat4, Material)], options: &DestructibleOptions, plain: bool) -> Option<Vec<Chunk>> {
+    let sources: Vec<shape::Source> = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (mesh, place, _))| Some(shape::Source { mesh: world.assets.mesh(*mesh)?, place: *place, slot: i as u32 }))
+        .collect();
+    let inside = parts.len() as u32;
+    let pieces = shape::split(&sources, options.pieces, options.seed)?;
+    let chunk = |piece: shape::Piece| {
+        let mut meshes = piece.meshes;
+        // Without a material of its own the inside looks like the biggest part of the surface.
+        if let Some(cap) = meshes.iter().position(|m| m.0 == shape::INSIDE) {
+            let (_, cap) = meshes.remove(cap);
+            match meshes.first_mut().filter(|_| plain) {
+                Some((_, first)) => {
+                    let base = first.vertices.len() as u32;
+                    first.vertices.extend(cap.vertices);
+                    first.indices.extend(cap.indices.iter().map(|i| i + base));
+                }
+                None => meshes.push((if plain { 0 } else { inside }, cap)),
+            }
+        }
+        let mut meshes = meshes.into_iter();
+        let (slot, mut mesh) = meshes.next()?;
+        let rest: Vec<(u32, MeshData)> = meshes.collect();
+        for (_, other) in &rest {
+            mesh.vertices.extend_from_slice(&other.vertices);
+        }
+        Some(Chunk { centroid: piece.centroid, volume: piece.volume, mesh, slot, rest })
+    };
+    Some(pieces.into_iter().filter_map(chunk).collect())
+}
+
+/// Makes an object destructible. The fracture is built now from its mesh, so the chunks do not change later. `inside` is
+/// the material of what the mesh hides; it goes before the one of the options.
+pub fn make_destructible(world: &mut World, id: ObjectId, options: DestructibleOptions, inside: Option<Material>) -> Result<(), String> {
     check_options(&options)?;
     if world.destruction.entries.contains_key(&id) {
         return Err("destructible: the object is already destructible".into());
     }
     let object = world.scene.get(id).ok_or("destructible: the object does not exist")?;
-    let bounds = object.local_bounds;
+    let mut bounds = object.local_bounds;
+    let own = object.material;
+    let parts = sources(world, id);
+    if world.scene.get(id).is_some_and(|o| o.mesh.is_none()) {
+        let boxes = parts.iter().filter_map(|(mesh, place, _)| Some(world.assets.mesh(*mesh)?.bounds().transform(place)));
+        bounds = boxes.fold(Aabb::EMPTY, |a, b| a.union(&b));
+        if bounds.is_empty() {
+            return Err("destructible: the object has no mesh".into());
+        }
+    }
+    let inside = match inside {
+        None if options.inside_color.is_some() || !options.inside_texture.is_empty() => {
+            let mut material = Material::color(options.inside_color.unwrap_or(Color::WHITE));
+            if !options.inside_texture.is_empty() {
+                material.texture = Some(world.assets.load_texture(&options.inside_texture)?);
+            }
+            Some(material)
+        }
+        given => given,
+    };
     let size = bounds.size();
     let eps = size.max_element().max(1.0) * RELATIVE_EPS;
     if size.min_element() <= eps {
         return Err("destructible: the mesh has no volume (a flat mesh cannot break into chunks)".into());
     }
-    let chunks = fracture(bounds, &options);
+    let mut materials: Vec<Material> = parts.iter().map(|p| p.2).collect();
+    let followed = match options.shape {
+        DestructibleShape::Mesh => mesh_chunks(world, &parts, &options, inside.is_none()),
+        DestructibleShape::Box => None,
+    };
+    let chunks = match followed {
+        Some(chunks) => chunks,
+        None => {
+            materials = vec![parts.first().map_or(own, |p| p.2)];
+            fracture(bounds, &options)
+        }
+    };
+    materials.extend(inside);
     if chunks.is_empty() {
         return Err("destructible: the fracture produced no chunks".into());
     }
@@ -202,10 +326,22 @@ pub fn make_destructible(world: &mut World, id: ObjectId, options: DestructibleO
             debris_life: options.debris_life,
             impulse_scale: options.impulse_scale,
             chunks,
+            materials,
             broken: false,
         },
     );
     Ok(())
+}
+
+/// An object that a scene file made destructible is split at the first hit.
+fn authored(world: &mut World, id: ObjectId) -> Result<(), String> {
+    if world.destruction.entries.contains_key(&id) {
+        return Ok(());
+    }
+    match world.scene.get(id).and_then(|o| o.destructible.clone()) {
+        Some(options) => make_destructible(world, id, options, None),
+        None => Ok(()),
+    }
 }
 
 /// Breaks an object when `force` is above its strength. Returns `true` when it broke now, `false` when it was already
@@ -214,6 +350,7 @@ pub fn break_object(world: &mut World, id: ObjectId, point: Option<Vec3>, force:
     if !force.is_finite() || force < 0.0 {
         return Err("break: force must be a finite number, 0 or more".into());
     }
+    authored(world, id)?;
     let Some(state) = world.destruction.entries.get(&id) else {
         return Err("break: the object is not destructible (call obj:destructible first)".into());
     };
@@ -221,6 +358,7 @@ pub fn break_object(world: &mut World, id: ObjectId, point: Option<Vec3>, force:
         return Ok(false);
     }
     let chunks = state.chunks.clone();
+    let materials = state.materials.clone();
     let impulse_scale = state.impulse_scale;
     let debris_life = state.debris_life;
     if let Some(state) = world.destruction.entries.get_mut(&id) {
@@ -229,7 +367,8 @@ pub fn break_object(world: &mut World, id: ObjectId, point: Option<Vec3>, force:
 
     let Some(object) = world.scene.get(id) else { return Err("break: the object was destroyed".into()) };
     let (scale, rotation, position) = world.scene.world_parts(id);
-    let material = object.material;
+    let own = object.material;
+    let material = |slot: u32| materials.get(slot as usize).copied().unwrap_or(own);
     let name = if object.name.is_empty() { "object".to_string() } else { object.name.clone() };
     let source_body = object.body.clone();
     let hit = point.unwrap_or(position);
@@ -272,11 +411,21 @@ pub fn break_object(world: &mut World, id: ObjectId, point: Option<Vec3>, force:
         object.name = format!("{name} debris {}", i + 1);
         object.mesh = Some(mesh);
         object.local_bounds = bounds;
-        object.material = material;
+        object.material = material(chunk.slot);
         object.transform = Transform { position: center, rotation, scale };
         object.body = Some(body);
         object.transient = true;
         let debris = world.scene.add(object);
+        for (slot, mesh) in chunk.rest {
+            let bounds = mesh.bounds();
+            let mut part = Object::empty();
+            part.mesh = Some(world.assets.add_mesh(mesh));
+            part.local_bounds = bounds;
+            part.material = material(slot);
+            part.transient = true;
+            let part = world.scene.add(part);
+            let _ = world.scene.set_parent(part, Some(debris));
+        }
         // 0 means "keep it": the entry stays so the count, reset and destroy paths still see the chunk.
         world.destruction.debris.insert(debris, debris_life);
     }
@@ -435,7 +584,7 @@ fn cell_chunk(planes: &[Plane], bounds: Aabb, eps: f32) -> Option<Chunk> {
         vertex.position = (Vec3::from_array(vertex.position) - centroid).to_array();
     }
     let mesh = MeshData { vertices, indices, shape: ShapeHint::Custom };
-    Some(Chunk { centroid, volume, mesh })
+    Some(Chunk { centroid, volume, mesh, slot: 0, rest: Vec::new() })
 }
 
 /// The vertices of the convex region where all half-spaces meet. The first six planes are the bounding box: the cell
@@ -543,11 +692,14 @@ fn dynamic_mass(world: &World, id: ObjectId) -> Option<f32> {
 /// A contact impulse above an object's strength breaks it. Sensors, endings and zero-speed contacts are skipped.
 fn contact_break(world: &mut World, collision: &Collision) {
     for (me, other) in [(collision.a, collision.b), (collision.b, collision.a)] {
-        let Some(state) = world.destruction.entries.get(&me) else { continue };
-        if state.broken {
-            continue;
-        }
-        let strength = state.strength;
+        let strength = match world.destruction.entries.get(&me) {
+            Some(state) if state.broken => continue,
+            Some(state) => state.strength,
+            None => match world.scene.get(me).and_then(|o| o.destructible.as_ref()) {
+                Some(options) => options.strength,
+                None => continue,
+            },
+        };
         // Static and kinematic bodies have infinite mass: the other body's momentum is the whole impulse, and two
         // static objects cannot move into each other at all.
         let impulse = match (dynamic_mass(world, me), dynamic_mass(world, other)) {
@@ -570,9 +722,10 @@ fn contact_break(world: &mut World, collision: &Collision) {
 /// Destroys a debris chunk and frees its mesh: every chunk owns a mesh made for it, so a level that breaks walls all
 /// game long would otherwise keep every chunk's geometry for good.
 fn free_chunk(world: &mut World, id: ObjectId) {
-    let mesh = world.scene.get(id).and_then(|o| o.mesh);
+    let parts = std::iter::once(id).chain(world.scene.children(id));
+    let meshes: Vec<_> = parts.filter_map(|id| world.scene.get(id).and_then(|o| o.mesh)).collect();
     world.destroy_object(id);
-    if let Some(mesh) = mesh {
+    for mesh in meshes {
         world.assets.free_mesh(mesh);
     }
 }

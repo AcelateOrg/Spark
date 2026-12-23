@@ -1807,6 +1807,8 @@ welcome_tpl_2d = "2D Старт"
 welcome_tpl_2d_hint = "Базовая 2D-сцена"
 
 [property]
+inside_color = "Цвет внутри"
+inside_texture = "Текстура внутри"
 balance = "Удержание равновесия"
 max_lean = "Наибольший наклон"
 force = "Сила · Н"

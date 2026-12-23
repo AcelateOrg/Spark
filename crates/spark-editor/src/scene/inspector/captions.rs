@@ -84,6 +84,8 @@ pub(super) fn caption(name: &str) -> Option<&'static str> {
         "collision_radius" => "property.collision_radius",
         "pieces" => "property.pieces",
         "strength" => "property.strength",
+        "inside_color" => "property.inside_color",
+        "inside_texture" => "property.inside_texture",
         "debris_life" => "property.debris_life",
         "impulse_scale" => "property.impulse_scale",
         "radius" => "property.radius",
